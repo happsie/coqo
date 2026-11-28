@@ -93,6 +93,7 @@ Usage limits are shared by every agent, so match the model to the task, and set 
 - CI is green (fmt, clippy `-D warnings`, tests, `cargo-deny`, API-boundary check).
 - New behaviour has tests, and UI work matches its design board.
 - Docs, ADR and PLAN.md are updated if the design changed.
+- Tests follow docs/testing.md; a test that fails then passes on rerun gets an issue.
 - The PR is linked with `Closes #<n>` and merged.
 
 ## Hard rules

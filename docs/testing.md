@@ -1,0 +1,127 @@
+# Testing
+
+Most Coqo tests are integration tests: a real `coqod` serves on a temporary
+socket, a GPUI window renders the UI, and files change on a real disk. Every
+one of those runs on its own threads and its own clock, so a test can only
+know something happened by looking for it. These rules keep such tests
+deterministic. A test that breaks one is a bug, even if it passes today.
+
+## Wait on the state you assert
+
+A test may assert only state it has waited for. The classic flake waits for
+one thing and then asserts another:
+
+```rust
+ui.wait_for("the file on disk", |_| project.join("a.txt").exists());
+assert_eq!(ui.selected(), Some("a.txt")); // the tree may not have caught up
+```
+
+The file exists before the tree lists it, so the assertion can run too soon.
+On a loaded macOS runner it does. Wait on what you assert:
+
+```rust
+ui.wait_until(|ui| assert_eq!(ui.selected(), Some("a.txt")));
+```
+
+`test_support::wait_until(state, settle, check)` (crates/coqo) retries
+`check` until it stops panicking, running `settle` (run the executor until
+parked, render a frame) in between. After `TIMEOUT` it runs `check` once more
+and lets that panic through, so the failure shows the assertion's own
+`left`/`right`, not "timed out waiting for X". A UI test harness wraps it as
+a method:
+
+```rust
+fn wait_until<R>(&mut self, check: impl FnMut(&mut Self) -> R) -> R {
+    test_support::wait_until(self, Self::settle, check)
+}
+```
+
+`check` only reads state. It may return a value, such as the row it found,
+for the next step to use.
+
+When the wait needs a boolean (`wait_for(what, |ui| ...)`), make the boolean
+the whole condition the next assertions rely on, and make `what` say what was
+seen on timeout. When an action has several effects (a file on disk, a tree
+row, a selection, a toast), wait for the last one the test reads, or for each.
+
+In the daemon's async tests, wait on the event that carries the change, such
+as the next `buffer/changes` or `fs/changes` notification, or poll the state
+with an `eventually` helper. Don't wait for "some event" and then read state
+that a later event brings.
+
+## Never sleep
+
+`sleep` is not synchronisation. A test that sleeps "long enough" for
+something to happen is wrong on a slower machine and wastes time on a faster
+one. The only sleep allowed is the poll interval inside a wait helper.
+
+If nothing observable tells the test that a thing happened, add something
+(a notification, a status field, a `#[cfg(test)]` hook) rather than guessing
+a delay. To test that something does *not* happen, make it observable too:
+wait for a later event that would come after it, then assert it didn't.
+
+## No retries, no longer timeouts
+
+Don't retry a failing test, a failing step or a failing assertion, and don't
+raise a timeout to make a flake go away. `TIMEOUT` (10 s) is already far
+beyond what any correct wait needs. A wait that takes longer is waiting for
+something that will never come: an event lost to a race, a watcher that
+didn't start, a lock held by another test. Find that cause. Earlier flakes
+were real product bugs often enough (#313, #324, #376) that a retry would
+have shipped them.
+
+## Files and watchers, especially on macOS
+
+Watcher-driven tests (the tree, git status, buffers reloading from disk,
+worktrees) are where most flakes have come from. On macOS the watcher is
+FSEvents:
+
+- **Events are coalesced and late.** Several writes to one path can arrive
+  as one event, after a latency of tens of milliseconds or more. Don't count
+  events, and don't expect one event per write.
+- **Setup writes can arrive after the watch starts.** Files the fixture wrote
+  before subscribing may still show up in the first batch (#165). Assert on
+  the paths you care about, not on "nothing else changed".
+- **Order isn't guaranteed across paths.** A rename can arrive as a delete
+  and a create, in either order, or as a change to the parent folder.
+- **A watch takes time to start.** A change made right after subscribing can
+  land before the watch is live and be missed (#313). Wait until the watch is
+  up (its first listing or status is in), or have the code reconcile once the
+  watch starts.
+
+So wait on the resulting state (the tree shows the row, the buffer has the
+text), never on a count or a sequence of watcher events. Write files the way
+the test means: write aside and rename (like `replace_file` in coqod's buffer
+tests) unless the test is about half-written files.
+
+## Isolate every test
+
+- Each test makes its own `tempfile::tempdir()` for the project, the daemon's
+  data, its runtime dir (socket and lock), its config and its trash. Never use
+  a fixed path, the user's home, `~/.config`, the real trash or the real
+  runtime dir. `test_support::TestDaemon` and `Fixture` already do this.
+- Nothing is shared between tests through global state: no fixed ports, no
+  process-wide environment variables (`std::env::set_var` races every other
+  test in the binary), no shared SQLite file.
+- Release what you start. A daemon or watcher that outlives its test keeps an
+  inotify instance, and enough of those make *other* tests' watchers fail
+  (#313). `TempDir` and the test daemon must drop at the end of the test.
+- Tests run in parallel (`--test-threads` defaults to the CPU count) and in
+  any order. A test must pass alone, and alongside every other test.
+
+## A flake is a bug
+
+A test that fails and then passes on rerun is flaky, and a flaky test is a
+bug, in the test or in the product. The first time you see one:
+
+1. Open an issue, "Flaky on <OS> CI: <test path>", with the run link and the
+   panic, or comment on the open one. Do this even if a rerun went green.
+2. Find the root cause. Reproduce under load: run the test's module 30 times
+   with a niced build running alongside (`--test-threads=4`).
+3. Fix the cause. Not a sleep, a retry or a longer timeout.
+4. Done means 30 runs in a row under load, and two green macOS CI reruns.
+
+The nightly [stress workflow](../.github/workflows/stress.yml) runs the whole
+suite several times on Linux and macOS and files these issues itself, with the
+label `flaky`. Run it by hand with
+`gh workflow run stress.yml -R happsie/coqo -f runs=10`.

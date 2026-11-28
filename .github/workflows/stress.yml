@@ -1,0 +1,76 @@
+name: Stress
+
+# Runs the test suite several times in a row on both CI platforms, to catch
+# flaky tests before they fail someone's PR. Every test that fails gets an
+# issue labelled `flaky`, or a comment on its open issue (docs/testing.md).
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: How many times to run the test suite
+        type: number
+        default: 5
+
+permissions:
+  contents: read
+
+# One stress run at a time; a scheduled run waits for a manual one.
+concurrency:
+  group: stress
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  RUNS: ${{ inputs.runs || 5 }}
+
+jobs:
+  stress:
+    name: stress (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    # Building takes about 10 minutes; the runs stop at a 100-minute budget
+    # (scripts/stress-tests.py), so the report step always gets to run.
+    timeout-minutes: 140
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      # GPUI links against these on Linux (ADR 0002). macOS needs nothing extra.
+      - name: Install GPUI system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
+            libfreetype-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libzstd-dev \
+            libasound2-dev libssl-dev
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build the tests
+        run: cargo test --workspace --lib --bins --tests --no-run
+
+      - name: Run the tests ${{ env.RUNS }} times
+        id: stress
+        run: python3 scripts/stress-tests.py run "$RUNS" stress-out --budget-minutes 100
+
+      - name: File issues for the failing tests
+        if: always() && hashFiles('stress-out/failures.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OS_NAME: ${{ runner.os == 'macOS' && 'macOS' || 'Linux' }}
+        run: python3 scripts/stress-tests.py report stress-out "$OS_NAME"
