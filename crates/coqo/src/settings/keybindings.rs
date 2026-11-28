@@ -357,6 +357,7 @@ impl Render for KeybindingsEditor {
         panel(p.panel, cx)
             .id("settings-keyboard")
             .test_support()
+            .size_full()
             .px(px(18.))
             .py(px(18.))
             .gap(px(12.))
@@ -450,23 +451,36 @@ impl Render for KeybindingsEditor {
                     .text_size(t.metrics.text_sm)
                     .child(self.query.clone()),
             )
-            .child(div().flex().flex_col().gap(px(2.)).children(rows))
-            .when(empty, |d| {
-                d.child(
-                    div()
-                        .id("kb-empty")
-                        .test_support()
-                        .py(px(10.))
-                        .text_color(p.text_muted.hsla())
-                        .child("No command or key matches"),
-                )
-            })
+            // Only the rows scroll: the header and search stay put.
             .child(
                 div()
-                    .text_size(t.metrics.text_sm)
-                    .font_family(t.metrics.font_mono.clone())
-                    .text_color(p.text_subtle.hsla())
-                    .child(path),
+                    .id("kb-list")
+                    .test_support()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children(rows)
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .id("kb-empty")
+                                .test_support()
+                                .py(px(10.))
+                                .text_color(p.text_muted.hsla())
+                                .child("No command or key matches"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .pt(px(10.))
+                            .text_size(t.metrics.text_sm)
+                            .font_family(t.metrics.font_mono.clone())
+                            .text_color(p.text_subtle.hsla())
+                            .child(path),
+                    ),
             )
     }
 }

@@ -8,8 +8,8 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 use coqo_ui::{
     Appearance,
     gpui::{
-        self, AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Point, Window,
-        WindowBounds, WindowOptions, px, size,
+        self, AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Point, ScrollDelta,
+        Window, WindowBounds, WindowOptions, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
 };
@@ -406,4 +406,49 @@ fn keybindings_screenshots() {
         image.save(&path).expect("save png");
         println!("wrote {}", path.display());
     }
+}
+
+#[test]
+fn a_long_list_scrolls_with_the_search_staying_put() {
+    let mut ui = open_ui("");
+    ui.cx.update(|cx| {
+        registry::register(
+            cx,
+            (0..60)
+                .map(|i| Command::new(format!("zz.cmd{i:02}"), format!("Zed {i:02}"), "Zz", Alpha))
+                .collect::<Vec<_>>(),
+        );
+    });
+    let editor = ui.editor.clone();
+    ui.cx.update(|cx| editor.update(cx, |_, cx| cx.notify()));
+    ui.settle();
+    let window_bottom = px(700.);
+    let (list, last) = ui.frame(|window, _| {
+        (
+            window.find("kb-list").bounds(),
+            window.try_find("kb-row-zz.cmd59").map(|s| s.bounds()),
+        )
+    });
+    assert!(list.bottom() <= window_bottom, "{list:?}");
+    assert!(last.is_none_or(|b| b.top() >= list.bottom()), "{last:?}");
+    let search_before = ui.frame(|window, _| window.find("kb-search").bounds());
+
+    ui.frame(|window, cx| {
+        window.scroll(
+            "kb-list",
+            ScrollDelta::Pixels(Point::new(px(0.), px(-100_000.))),
+            cx,
+        )
+    });
+    ui.settle();
+    let (list, last, search) = ui.frame(|window, _| {
+        (
+            window.find("kb-list").bounds(),
+            window.try_find("kb-row-zz.cmd59").map(|s| s.bounds()),
+            window.find("kb-search").bounds(),
+        )
+    });
+    let last = last.expect("the last row is drawn");
+    assert!(last.bottom() <= list.bottom() + px(1.), "{last:?} {list:?}");
+    assert_eq!(search, search_before);
 }
