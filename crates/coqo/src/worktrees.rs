@@ -48,7 +48,7 @@ use coqo_ui::{
         Styled as _, Subscription, Task, Window, deferred, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised},
+    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, tooltip},
 };
 
 use crate::{
@@ -95,13 +95,55 @@ struct NewForm {
     _events: Vec<Subscription>,
 }
 
-/// A removal that needs the user: the worktree has work.
+/// Why a worktree is locked (`git worktree lock`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockNote {
+    /// The reason git has for it, if any.
+    pub reason: Option<String>,
+    /// The reason names a process that is alive: an agent is using the
+    /// worktree right now.
+    pub active: bool,
+}
+
+impl LockNote {
+    fn of(wt: &Worktree) -> Option<Self> {
+        wt.locked.then(|| Self {
+            reason: wt.lock_reason.clone(),
+            active: wt.lock_pid_alive,
+        })
+    }
+
+    /// "Locked: <reason>", for a tooltip.
+    fn tooltip(&self) -> String {
+        match &self.reason {
+            Some(reason) => format!("Locked: {reason}"),
+            None => "Locked".to_owned(),
+        }
+    }
+
+    /// The sentence a removal's confirmation starts with.
+    fn warning(&self) -> String {
+        let used = if self.active {
+            "An agent is using it right now."
+        } else {
+            "An agent may still be using it."
+        };
+        match &self.reason {
+            Some(reason) => format!("This worktree is locked: {reason}. {used}"),
+            None => format!("This worktree is locked. {used}"),
+        }
+    }
+}
+
+/// A removal that needs the user: the worktree is locked, or has work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingRemoval {
     pub path: String,
     pub name: String,
     pub changes: u32,
     pub unpushed: u32,
+    /// Set for a locked worktree: confirming unlocks it, then removes it.
+    pub locked: Option<LockNote>,
 }
 
 /// The worktree switcher of one window. See the module docs.
@@ -401,6 +443,39 @@ impl WorktreeSwitcher {
     /// Remove the worktree at `path` (`confirm`: although it has commits no
     /// other branch has). Work in it asks the user first.
     pub fn remove(&mut self, path: &str, confirm: bool, cx: &mut Context<Self>) {
+        self.remove_with(path, confirm, None, cx);
+    }
+
+    /// The trash button of a row: a worktree with no lock goes (or asks
+    /// about its work) at once; a locked one asks first, since an agent may
+    /// be using it.
+    fn ask_remove(&mut self, wt: &Worktree, cx: &mut Context<Self>) {
+        match LockNote::of(wt) {
+            None => self.remove(&wt.path, false, cx),
+            Some(lock) => {
+                self.error = None;
+                self.removal = Some(PendingRemoval {
+                    name: folder_name(&wt.path),
+                    path: wt.path.clone(),
+                    changes: wt.changes.unwrap_or(0),
+                    unpushed: 0,
+                    locked: Some(lock),
+                });
+                cx.notify();
+            }
+        }
+    }
+
+    /// [`remove`](Self::remove); with `lock` the worktree is locked and
+    /// the user has confirmed unlocking it (the daemon still checks its
+    /// work first, and never forces).
+    fn remove_with(
+        &mut self,
+        path: &str,
+        confirm: bool,
+        lock: Option<LockNote>,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(repo), Some(daemon)) = (self.repo(cx), Self::daemon(cx)) else {
             return;
         };
@@ -422,6 +497,7 @@ impl WorktreeSwitcher {
                 root: repo.root,
                 path: path.to_owned(),
                 confirm,
+                unlock: lock.is_some(),
             });
         let path = path.to_owned();
         self.busy = true;
@@ -449,6 +525,7 @@ impl WorktreeSwitcher {
                             path,
                             changes: r.changes,
                             unpushed: r.unpushed,
+                            locked: lock,
                         });
                     }
                     Err(err) => {
@@ -469,6 +546,19 @@ impl WorktreeSwitcher {
         self.list = Some(list);
         self.open = open;
         cx.notify();
+    }
+
+    /// Click the trash of row `ix`, for screenshots.
+    #[cfg(test)]
+    pub fn ask_remove_for_tests(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(wt) = self
+            .list
+            .as_ref()
+            .and_then(|l| l.worktrees.get(ix))
+            .cloned()
+        {
+            self.ask_remove(&wt, cx);
+        }
     }
 
     fn cancel_removal(&mut self, cx: &mut Context<Self>) {
@@ -756,8 +846,9 @@ impl WorktreeSwitcher {
             None => "no commits".into(),
         });
         let path = wt.path.clone();
-        let remove_path = wt.path.clone();
-        let removable = !wt.main && !wt.locked;
+        let removable = !wt.main;
+        let lock = LockNote::of(wt);
+        let row_wt = wt.clone();
         let text = if light { p.panel_raised } else { p.ground };
         div()
             .id(("worktree-row", ix))
@@ -773,6 +864,14 @@ impl WorktreeSwitcher {
             .when(current, |d| d.bg(p.surface_selected.hsla()))
             .hover(|s| s.bg(p.surface_selected.hsla()))
             .on_click(cx.listener(move |this, _, _, cx| this.select(&path, cx)))
+            .when(wt.main, |d| {
+                d.tooltip(|_, cx| {
+                    tooltip(
+                        "The main worktree: the repository's own checkout. It can't be removed.",
+                        cx,
+                    )
+                })
+            })
             .child(
                 div()
                     .w(px(14.))
@@ -864,6 +963,15 @@ impl WorktreeSwitcher {
                     .font_weight(FontWeight::BOLD)
                     .child(n.to_string())
             }))
+            .children(lock.map(|lock| {
+                let tip = lock.tooltip();
+                div()
+                    .id(("worktree-lock", ix))
+                    .test_support()
+                    .flex_none()
+                    .child(icon(Icon::Lock, px(13.), p.text_subtle.hsla()))
+                    .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            }))
             .children(removable.then(|| {
                 div()
                     .id(("worktree-remove", ix))
@@ -875,7 +983,7 @@ impl WorktreeSwitcher {
                     .child(icon(Icon::Trash, px(13.), p.text_muted.hsla()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.remove(&remove_path, false, cx);
+                        this.ask_remove(&row_wt, cx);
                     }))
             }))
             .into_any_element()
@@ -885,8 +993,13 @@ impl WorktreeSwitcher {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let dirty = removal.changes > 0;
+        let lock_line = removal.locked.as_ref().map(LockNote::warning);
+        let with_lock = |text: String| match &lock_line {
+            Some(lock) => format!("{lock} {text}"),
+            None => text,
+        };
         let message: SharedString = if dirty {
-            format!(
+            with_lock(format!(
                 "{} has {} uncommitted {}. Commit or stash {} first: Coqo never forces a removal.",
                 removal.name,
                 removal.changes,
@@ -896,9 +1009,12 @@ impl WorktreeSwitcher {
                     "changes"
                 },
                 if removal.changes == 1 { "it" } else { "them" },
-            )
+            ))
+        } else if removal.unpushed == 0 {
+            // A locked worktree with nothing at risk: the lock is the news.
+            lock_line.clone().unwrap_or_default()
         } else {
-            format!(
+            with_lock(format!(
                 "{} has {} {} no other branch has. Its branch stays, so {} kept.",
                 removal.name,
                 removal.unpushed,
@@ -912,9 +1028,12 @@ impl WorktreeSwitcher {
                 } else {
                     "they are"
                 },
-            )
+            ))
         }
         .into();
+        let lock = removal.locked.clone();
+        // Commits only this worktree has were warned about already.
+        let confirmed = removal.unpushed > 0;
         let path = removal.path.clone();
         div()
             .id("worktree-removal")
@@ -937,7 +1056,7 @@ impl WorktreeSwitcher {
                     .items_start()
                     .gap(px(8.))
                     .child(icon(Icon::CircleAlert, px(14.), p.sand.hsla()))
-                    .child(div().flex_1().child(message)),
+                    .child(div().flex_1().min_w_0().child(message)),
             )
             .child(
                 div()
@@ -965,9 +1084,9 @@ impl WorktreeSwitcher {
                                 .text_color(p.ground.hsla())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Remove anyway")
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.remove(&path, true, cx)),
-                                ),
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_with(&path, confirmed, lock.clone(), cx)
+                                })),
                         )
                     }),
             )

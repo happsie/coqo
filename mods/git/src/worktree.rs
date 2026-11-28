@@ -32,8 +32,21 @@ pub struct Worktree {
     pub main: bool,
     /// `git worktree lock`ed: git refuses to remove it.
     pub locked: bool,
+    /// The reason it was locked with, if any.
+    pub lock_reason: Option<String>,
     /// Its folder is gone; `git worktree prune` forgets it.
     pub prunable: bool,
+}
+
+impl Worktree {
+    /// The process id a lock reason names, as Claude Code writes it:
+    /// `claude agent agent-a5c4 (pid 6034 start 26842)`.
+    pub fn lock_pid(&self) -> Option<u32> {
+        let reason = self.lock_reason.as_deref()?;
+        let rest = &reason[reason.find("pid ")? + 4..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok().filter(|pid| *pid > 0)
+    }
 }
 
 /// Work a worktree's removal would put at risk.
@@ -114,6 +127,7 @@ fn parse_list(out: &[u8]) -> Vec<Worktree> {
                     branch: None,
                     main: false,
                     locked: false,
+                    lock_reason: None,
                     prunable: false,
                 },
                 false,
@@ -136,7 +150,10 @@ fn parse_list(out: &[u8]) -> Vec<Worktree> {
                 );
             }
             "bare" => *bare = true,
-            "locked" => wt.locked = true,
+            "locked" => {
+                wt.locked = true;
+                wt.lock_reason = Some(value.trim().to_owned()).filter(|r| !r.is_empty());
+            }
             "prunable" => wt.prunable = true,
             _ => {}
         }
@@ -306,6 +323,19 @@ impl Repo {
     /// [`Removal::HasWork`]. The main worktree and a locked one are
     /// refused. A worktree whose folder is gone is pruned.
     pub fn remove_worktree(&self, path: &Path, confirm: bool) -> Result<Removal> {
+        self.remove_worktree_with(path, confirm, false)
+    }
+
+    /// [`remove_worktree`](Self::remove_worktree), and with `unlock` a
+    /// locked worktree too: once it has no work at risk it is unlocked
+    /// (`git worktree unlock`), then removed, still without `--force`. If
+    /// the removal then fails, the lock is put back.
+    pub fn remove_worktree_with(
+        &self,
+        path: &Path,
+        confirm: bool,
+        unlock: bool,
+    ) -> Result<Removal> {
         let wanted = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let list = self.worktrees()?;
         let Some(wt) = list.iter().find(|w| w.path == wanted) else {
@@ -320,7 +350,7 @@ impl Repo {
                 "the main worktree can't be removed",
             ));
         }
-        if wt.locked {
+        if wt.locked && !unlock {
             return Err(GitError::new(
                 ErrorKind::Invalid,
                 format!("{} is locked (git worktree unlock)", wt.path.display()),
@@ -332,7 +362,16 @@ impl Repo {
             .main_worktree_dir()
             .or_else(|| self.common_dir().canonicalize().ok())
             .unwrap_or_else(|| self.workdir().to_path_buf());
+        let Some(target) = wt.path.to_str() else {
+            return Err(GitError::new(
+                ErrorKind::Invalid,
+                "a worktree's path must be UTF-8",
+            ));
+        };
         if wt.prunable {
+            if wt.locked {
+                self.git_in(&from, ["worktree", "unlock", target])?;
+            }
             self.git_in(&from, ["worktree", "prune"])?;
             return Ok(Removal::Removed);
         }
@@ -340,13 +379,22 @@ impl Repo {
         if work.changes > 0 || (work.unpushed > 0 && !confirm) {
             return Ok(Removal::HasWork(work));
         }
-        let Some(target) = wt.path.to_str() else {
-            return Err(GitError::new(
-                ErrorKind::Invalid,
-                "a worktree's path must be UTF-8",
-            ));
-        };
-        self.git_in(&from, ["worktree", "remove", target])?;
+        if wt.locked {
+            self.git_in(&from, ["worktree", "unlock", target])?;
+        }
+        if let Err(err) = self.git_in(&from, ["worktree", "remove", target]) {
+            if wt.locked {
+                // Put the lock back, as it was.
+                let reason = wt.lock_reason.as_deref().unwrap_or("");
+                let mut args = vec!["worktree", "lock"];
+                if !reason.is_empty() {
+                    args.extend(["--reason", reason]);
+                }
+                args.push(target);
+                let _ = self.git_in(&from, args);
+            }
+            return Err(err);
+        }
         Ok(Removal::Removed)
     }
 }
@@ -374,6 +422,7 @@ worktree /nowhere/gone\0HEAD 3333333333333333333333333333333333333333\0branch re
         assert_eq!(list[0].path, PathBuf::from("/nowhere/repo"));
         assert_eq!(list[0].branch.as_deref(), Some("main"));
         assert!(list[1].branch.is_none() && list[1].locked);
+        assert_eq!(list[1].lock_reason, None);
         assert_eq!(list[2].branch.as_deref(), Some("feature/x"));
         assert!(list[2].prunable);
         // A bare repository's own entry is left out.

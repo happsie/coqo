@@ -65,11 +65,13 @@ pub enum Icon {
     CaretUp,
     /// A filled triangle pointing down.
     CaretDown,
+    /// A padlock: something locked.
+    Lock,
 }
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 44] = [
+    pub const ALL: [Icon; 45] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -114,6 +116,7 @@ impl Icon {
         Icon::MarkerDiamond,
         Icon::CaretUp,
         Icon::CaretDown,
+        Icon::Lock,
     ];
 
     pub(crate) fn path(self) -> &'static str {
@@ -162,6 +165,7 @@ impl Icon {
             Icon::MarkerDiamond => "icons/marker-diamond.svg",
             Icon::CaretUp => "icons/caret-up.svg",
             Icon::CaretDown => "icons/caret-down.svg",
+            Icon::Lock => "icons/lock.svg",
         }
     }
 }

@@ -50,6 +50,8 @@ None of them is open to agent sessions (no `SESSION_ROUTES` entry).
 - with **uncommitted changes** (tracked or untracked), returns `removed: false` with the counts, even when confirmed. Removing them would need `--force`, so the user has to commit or stash first;
 - with **unpushed commits** (ones no other branch, remote-tracking branch or tag has: `git rev-list --count HEAD --not --exclude=<branch> --branches --remotes --tags`), returns `removed: false` unless `confirm` is set. Confirming is safe because the branch is kept, so the commits survive.
 
+**A locked worktree is removable with an explicit `unlock` (#399).** Claude Code locks its agents' worktrees, and the list carries `lockReason` (git's) and `lockPidAlive` (the daemon checks a `pid N` in the reason, best effort). Without `unlock: true` a locked worktree is still refused; with it, and once there is no work at risk, the daemon runs `git worktree unlock` and then the same non-forced `remove` (the lock is put back if that fails). The switcher shows a lock icon with the reason, and its trash asks first ("This worktree is locked: <reason>. An agent may still be using it." or "…is using it right now.").
+
 Otherwise it runs `git worktree remove <path>` from the main worktree. The daemon then forgets the workspaces whose first root is in the removed folder (`workspace/remove`) and returns their ids. The branch is never deleted.
 
 **The switcher** (`crates/coqo/src/worktrees.rs`) is per window, at the top of the sidebar. Choosing a worktree switches the window to its workspace, opening one on the folder the first time. If the window's own worktree is removed, the window shows the main worktree. The palette commands are `worktree.switch` and `worktree.new`.

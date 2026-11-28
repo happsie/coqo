@@ -210,3 +210,61 @@ fn removal_never_forces_and_never_takes_the_main_worktree() {
         ErrorKind::NotFound
     );
 }
+
+#[test]
+fn a_locked_worktree_reports_its_reason_and_needs_the_unlock_to_go() {
+    let (_tmp, f) = fixture();
+    let repo = open(f.path());
+    let wt = repo.add_worktree("agent", None, None).unwrap();
+    let wt_dir = wt.path.to_str().unwrap();
+    let reason = "claude agent agent-a5c4 (pid 6034 start 26842)";
+    f.git(&["worktree", "lock", "--reason", reason, wt_dir]);
+    let listed = repo
+        .worktrees()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.path == wt.path)
+        .unwrap();
+    assert!(listed.locked);
+    assert_eq!(listed.lock_reason.as_deref(), Some(reason));
+    assert_eq!(listed.lock_pid(), Some(6034));
+
+    // Refused without the flag; work still stops it with the flag, and the
+    // lock stays.
+    assert_eq!(
+        repo.remove_worktree(&wt.path, true).unwrap_err().kind,
+        ErrorKind::Invalid
+    );
+    std::fs::write(wt.path.join("a.txt"), "edited\n").unwrap();
+    assert!(matches!(
+        repo.remove_worktree_with(&wt.path, true, true).unwrap(),
+        Removal::HasWork(_)
+    ));
+    assert!(wt.path.exists());
+    assert!(
+        repo.worktrees()
+            .unwrap()
+            .iter()
+            .any(|w| w.path == wt.path && w.locked)
+    );
+
+    // Clean again: unlocked, then removed, without `--force`.
+    std::fs::remove_file(wt.path.join("a.txt")).unwrap();
+    assert_eq!(
+        repo.remove_worktree_with(&wt.path, false, true).unwrap(),
+        Removal::Removed
+    );
+    assert!(!wt.path.exists());
+    assert_eq!(repo.worktrees().unwrap().len(), 1);
+
+    // A lock with no reason has none to show.
+    let bare = repo.add_worktree("bare-lock", None, None).unwrap();
+    f.git(&["worktree", "lock", bare.path.to_str().unwrap()]);
+    let listed = repo
+        .worktrees()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.path == bare.path)
+        .unwrap();
+    assert!(listed.locked && listed.lock_reason.is_none() && listed.lock_pid().is_none());
+}

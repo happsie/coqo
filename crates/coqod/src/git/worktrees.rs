@@ -22,13 +22,28 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// Whether process `pid` is alive on this machine (best effort: `kill -0`
+/// answers no for another user's process, and a pid can be reused).
+fn pid_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn worktree(w: Worktree, changes: Option<usize>) -> gm::Worktree {
+    let lock_pid_alive = w.lock_pid().is_some_and(pid_alive);
     gm::Worktree {
         path: w.path.to_string_lossy().into_owned(),
         branch: w.branch,
         head: w.head,
         main: w.main,
         locked: w.locked,
+        lock_pid_alive,
+        lock_reason: w.lock_reason,
         prunable: w.prunable,
         changes: changes.map(count),
     }
@@ -91,10 +106,11 @@ impl GitService {
         p: gm::RemoveWorktreeParams,
     ) -> Result<gm::RemoveWorktreeResult, ErrorObject> {
         let (path, confirm) = (PathBuf::from(&p.path), p.confirm);
+        let unlock = p.unlock;
         let target = path.clone();
         let removal = self
             .with_repo(&p.workspace, p.root, move |repo| {
-                repo.remove_worktree(&target, confirm)
+                repo.remove_worktree_with(&target, confirm, unlock)
             })
             .await?;
         if let Removal::HasWork(work) = removal {
