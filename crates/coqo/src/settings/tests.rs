@@ -409,3 +409,25 @@ fn the_rail_settings_button_opens_the_tab_and_brings_it_forward() {
     });
     assert_eq!(tabs, 1);
 }
+
+#[test]
+fn the_keyboard_page_inside_settings_stays_in_the_window_and_scrolls() {
+    let mut ui = open_ui("");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.page().is_some());
+    ui.click("settings-nav-keyboard");
+    ui.wait_for("the list", |ui| ui.shows("kb-list"));
+    let list = ui.frame(|window, _| window.find(name("kb-list")).bounds());
+    assert!(list.bottom() <= px(900.), "{list:?}");
+    let before = ui.frame(|window, _| window.find(name("kb-search")).bounds());
+    ui.frame(|window, cx| {
+        window.scroll(
+            name("kb-list"),
+            coqo_ui::gpui::ScrollDelta::Pixels(Point::new(px(0.), px(-100_000.))),
+            cx,
+        )
+    });
+    ui.cx.run_until_parked();
+    let after = ui.frame(|window, _| window.find(name("kb-search")).bounds());
+    assert_eq!(before, after);
+}
