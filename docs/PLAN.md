@@ -32,7 +32,8 @@ Teams that work 100% agentically ship faster, but over time they lose their grip
 6. **Local-first and private.** No telemetry by default. Secrets go in the OS keychain. Trace data stays on the machine.
 7. **Calm by default ("zen").** Floating rounded panels with breathing room, raised (tactile) buttons, and a relaxed, warm, low-contrast-but-accessible palette. Attention colours appear only when something actually needs you.
 8. **Lean by default.** Full language intelligence is opt-in per language with the ⚡ **bolt** (§7.1.1). Syntax highlighting is always on.
-9. **Native speed.** GPU-rendered UI. Budgets: keystroke-to-paint under 8 ms (120 fps), cold UI start under 500 ms with the daemon running, a 100k-line file opens in under 200 ms, under 150 MB RAM for the UI.
+9. **Care over speed.** Coqo is for engineers who care while going fast. The moments where a person reads, decides and understands (a skeleton review, a walkthrough, a review thread) are the product, not friction to minimise. They are designed so that approving means having understood, and are never reduced to a rubber stamp.
+10. **Native speed.** GPU-rendered UI. Budgets: keystroke-to-paint under 8 ms (120 fps), cold UI start under 500 ms with the daemon running, a 100k-line file opens in under 200 ms, under 150 MB RAM for the UI.
 
 ---
 
@@ -392,6 +393,13 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
 
 **Idea:** before the agent writes a change, it proposes the change's **skeleton**: where the pieces go and in what order things happen, without the details. The user reads it in the code where it will live, edits it, and approves it. The agent then fills it in, and Coqo checks the result against what was approved. This is Coqo's plan mode. A plan in chat is prose that gets skimmed; a skeleton is the structure itself, and a user who chose the names, the placement and the order of operations still knows them afterwards. It also catches a wrong direction before forty files exist.
 
+**Approval means understanding** (principle 9). The review takes the time it takes; it is never a single click. The review is designed so the user cannot approve without having engaged:
+- **Every decision is answered first.** Each of the skeleton's `decisions[]` is an anchored question on its element. **Approve** stays disabled until every one has an answer, chosen from the options or written in. There is no "approve all" and no default answer.
+- **Every element is seen in place.** Stubs are shown in the real files as a diff, and flow steps as ghost lines between the existing statements, not as a summary list. The outline marks each element as seen once the user has opened it, and Approve also waits for every element to be seen. A large skeleton is a reason to split the task, not to skim.
+- **Editing is the normal path.** Renaming, moving, changing a signature and rewording or reordering steps happen directly in the stubs, and the user's edits become the contract.
+- **The agent cannot shortcut it.** The agent never approves its own skeleton, and there is no auto-approve rule for skeletons (§9). "To save time" is never a reason for the agent to skip one.
+- **It is checked afterwards.** The drift guard and the walkthrough show how the approved shape was filled in and where it drifted, so the approval stays meaningful after the build.
+
 **Two kinds of element** in one proposal:
 
 | Kind | For | Form | Checked afterwards by |
@@ -428,7 +436,7 @@ Decision { id, question, options[], element_refs[] }
 
 **Flow:**
 1. **Propose:** the agent explores, then calls `propose_skeleton`. It blocks with progress like `ask_question` (or `wait: false`), the session is `needs_input`, and an alert is raised (§7.9).
-2. **Skeleton review** (board 9): an outline of the elements (files → symbols, marked new, changed, removed or moved, with each function's flow steps under it) beside the stub diff, with the flow steps as ghost lines and each decision as an anchored question (§7.5) on its element. The user edits stubs and steps directly (rename, move, change a signature, reword, reorder, add or delete a step), comments on lines through review threads (§7.7), and then **approves** or **sends it back**. Sending back returns the comments and edits as the tool result, and the agent's next revision is shown as a change against the last one.
+2. **Skeleton review** (board 9): an outline of the elements (files → symbols, marked new, changed, removed or moved, with each function's flow steps under it, and a seen mark on each) beside the stub diff, with the flow steps as ghost lines and each decision as an anchored question (§7.5) on its element. The user edits stubs and steps directly (rename, move, change a signature, reword, reorder, add or delete a step), comments on lines through review threads (§7.7), and then **approves** (enabled only once every decision is answered and every element seen) or **sends it back** (always available). Sending back returns the comments and edits as the tool result, and the agent's next revision is shown as a change against the last one.
 3. **Contract:** on approval Coqo records what was agreed: the files, the public symbols and their signatures (from the approved stubs, with `coqo-syntax`) and the flow steps.
 4. **Build:** the agent fills the skeleton in. If the shape turns out wrong, it proposes a new revision instead of drifting.
 5. **Drift guard:** at `publish_walkthrough` and `request_review`, Coqo compares the change with the contract and lists public symbols and files that were added, are missing or were renamed, changed signatures, flow steps with no hunk, and hunks outside every element. Drift is **flagged, not blocked**, like the coverage guard (§7.6): the tool result leads with it so the agent explains it or proposes a revision, and the reader sees a banner. Coqo checks that the mapping is complete, not that the code does what a step says; that stays with the reader and the walkthrough.
@@ -436,7 +444,7 @@ Decision { id, question, options[], element_refs[] }
 
 **When** (`skeleton.mode`: a global default, a per-repo default in `.coqo/settings.toml`, and a per-session choice beside the composer's mode chip):
 - `always`: every task that changes code starts with a skeleton, and the session starts in the provider's read-only mode where it has one.
-- `auto` (default): the agent decides, following Coqo's guide (§7.4). It proposes one when the change adds files or public symbols, changes signatures, or adds logic with more than one decision point, and skips it for a bug fix, a one-branch edit, a rename or formatting. A skeleton of one step is an anchored question, so it asks that instead.
+- `auto` (default): the agent decides, following Coqo's guide (§7.4), and leans towards proposing. It proposes one whenever the change touches more than one file, adds files or public symbols, changes signatures, or adds logic with more than one decision point. It skips one only for a bug fix inside one function, a one-branch edit, a rename or formatting. Speed is never a reason to skip. A skeleton of one step is an anchored question, so it asks that instead.
 - `never`: `propose_skeleton` is not offered, so it costs no context.
 
 **Session panel:** a stage line, Skeleton → Build → Walkthrough, with the skeleton's state, a link to its review, and the drift count once there is a change to compare.
@@ -462,7 +470,7 @@ Decision { id, question, options[], element_refs[] }
 - Secrets live only in the keychain and never in files or logs.
 - **Daemon socket:** a user-only directory (verified, never adopted: no symlinks, no other owner, no group or other access), 0600 permissions, a peer credential check (`SO_PEERCRED` / `LOCAL_PEERCRED`), a per-start daemon token in `coqod.token` (0600) that every `coqo/hello` must present, and per-session MCP tokens scoped to a workspace (one-time, since agent adapters may put an MCP server's environment on a command line; [ADR 0012](adr/0012-editor-mcp-bridge.md)). The daemon token is an ephemeral capability in a user-only runtime file, not a long-lived secret, so it does not go in the keychain. See [ADR 0007](adr/0007-daemon-lifecycle.md).
 - WASM mods are sandboxed through WASI capabilities. Process mods and core mods are trusted and declare their permissions.
-- Every mod install shows its permission list and one of four trust levels: content only, prompts for Claude, sandboxed code, or runs programs as you.
+- Every mod install shows its permission list and one of three trust levels: content only, sandboxed code, or runs programs as you ([ADR 0033](adr/0033-mods-from-github.md)).
 - Installs from GitHub are pinned to a commit, never auto-updated, and re-approved when their permissions or trust level grow ([ADR 0033](adr/0033-mods-from-github.md)).
 - Trace redaction runs before writing, and tracing is never used against production.
 - Agent permission prompts are always shown, and auto-approve rules can be set per workspace. Rules are an allowlist kept by the daemon: they only match simple commands (word-wise prefix) and files inside the workspace's roots (glob), never shell operators, paths outside the workspace or programs such as `rm`, `sudo` or `curl`; everything else is asked ([chat design](design/chat.md#permissions)).
