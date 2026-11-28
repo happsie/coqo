@@ -755,21 +755,24 @@ fn save_conflicts_offer_overwrite_and_reload() {
     let (mut ui, tab) = open_main(&fixture);
     let file = fixture.project.join("src/main.rs");
 
-    // An unsaved edit, then the file changes on disk right before saving.
+    // An unsaved edit, then the file changes on disk right before saving:
+    // a line is added at its end. Their change never takes away what is
+    // on disk, so an attempt the watcher won (and saved, `// mine` with
+    // it) doesn't have the next one's change delete `// mine` (#384).
     let conflict = |ui: &mut Ui, disk: &str| {
         for attempt in 0.. {
             ui.wait_for("the edits to reach the daemon", |ui| ui.synced(&tab));
-            write(
-                &fixture.project,
-                "src/main.rs",
-                format!("{disk}{attempt}\n"),
+            let theirs = format!(
+                "{}{disk}{attempt}\n",
+                std::fs::read_to_string(&file).unwrap()
             );
+            write(&fixture.project, "src/main.rs", &theirs);
             ui.press(SAVE);
             ui.wait_for("the save to finish", |ui| {
                 ui.cx.read(|cx| tab.read(cx).notice().is_some()) || !ui.dirty(&tab)
             });
             if ui.cx.read(|cx| tab.read(cx).notice().is_some()) {
-                return format!("{disk}{attempt}\n");
+                return theirs;
             }
             // The watcher was faster and the save went through; try again.
             assert!(attempt < 5, "no save conflict after {attempt} attempts");
@@ -784,9 +787,10 @@ fn save_conflicts_offer_overwrite_and_reload() {
         assert!(window.find("file-notice").visible());
         assert!(window.find("file-conflict-overwrite").visible());
     });
-    // The disk change was merged into the buffer.
+    // The disk change that conflicted was merged into the buffer.
+    let theirs = on_disk.lines().last().unwrap().to_owned();
     ui.wait_for("the merge", |ui| {
-        ui.text(&tab).is_some_and(|t| t.contains("// theirs"))
+        ui.text(&tab).is_some_and(|t| t.contains(&theirs))
     });
 
     // Overwrite: the buffer (with the merge) is written.
@@ -795,8 +799,11 @@ fn save_conflicts_offer_overwrite_and_reload() {
         !ui.dirty(&tab) && std::fs::read_to_string(&file).unwrap() == ui.text(&tab).unwrap()
     });
     assert!(ui.cx.read(|cx| tab.read(cx).notice().is_none()));
-    assert!(std::fs::read_to_string(&file).unwrap().contains("// mine"));
-    let _ = on_disk;
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        saved.contains("// mine") && saved.contains(&theirs),
+        "{saved:?}"
+    );
 
     // Reload: the unsaved edit is dropped for the file on disk.
     ui.type_at(&tab, 0, "// again\n");
@@ -1815,7 +1822,12 @@ fn copies_pastes_and_duplicates_in_the_tree() {
     );
     ui.right_click_row("src");
     ui.click("file-menu-paste");
-    ui.wait_for("src/README.md", |_| project.join("src/README.md").is_file());
+    // The paste is done when the tree shows it, not when the file is on
+    // disk: its reply can come later (#387).
+    ui.wait_for("src/README.md, on disk and selected", |ui| {
+        project.join("src/README.md").is_file()
+            && ui.selected_path().as_deref() == Some("src/README.md")
+    });
     ui.right_click_row("src");
     ui.click("file-menu-paste");
     // The file lands on disk before the tree lists it and selects it.
@@ -1871,6 +1883,82 @@ fn copies_pastes_and_duplicates_in_the_tree() {
         let tree = ui.tree();
         ui.cx.read(|cx| tree.read(cx).op_error().is_some())
     });
+}
+
+/// An operation started while another is still in flight never cancels it
+/// (issue #387): two pastes sent before the first one's reply both land in
+/// the history, and a paste while an undo is in flight lets the undo
+/// finish, so undo keeps working.
+#[test]
+fn operations_in_flight_each_land() {
+    use super::{history::FileOp, tree::Target};
+
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    let tree = ui.tree();
+    let project = &fixture.project;
+    let root = ui.rows()[0].root;
+    let file = |path: &str| Target {
+        root,
+        path: path.to_owned(),
+        kind: EntryKind::File,
+    };
+    let copy = |from: &str, path: &str| FileOp::Copy {
+        root,
+        from: from.to_owned(),
+        path: path.to_owned(),
+        kind: EntryKind::File,
+    };
+    let ends_with = |ui: &mut Ui, ops: &[FileOp]| {
+        ui.cx
+            .read(|cx| tree.read(cx).history().read(cx).ends_with(ops))
+    };
+
+    // Both pastes are sent in one go: the second before the first's reply.
+    ui.frame(|window, cx| {
+        tree.update(cx, |tree, cx| {
+            tree.copy_entry(file("README.md"), cx);
+            tree.paste((root, "src".to_owned()), window, cx);
+            tree.copy_entry(file(".gitignore"), cx);
+            tree.paste((root, "src".to_owned()), window, cx);
+        })
+    });
+    let (readme, ignore) = (
+        copy("README.md", "src/README.md"),
+        copy(".gitignore", "src/.gitignore"),
+    );
+    ui.wait_for("both copies in the history", |ui| {
+        ends_with(ui, &[readme.clone(), ignore.clone()])
+            || ends_with(ui, &[ignore.clone(), readme.clone()])
+    });
+    assert!(project.join("src/README.md").is_file());
+    assert!(project.join("src/.gitignore").is_file());
+
+    // An undo, and a paste sent before the undo's reply.
+    let last = ui.next_undo().expect("a copy to undo");
+    let FileOp::Copy { path: undone, .. } = &last else {
+        panic!("not a copy: {last:?}");
+    };
+    let undone = project.join(undone);
+    ui.frame(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse(UNDO).unwrap(), cx);
+        tree.update(cx, |tree, cx| {
+            tree.copy_entry(file("src/lib.rs"), cx);
+            tree.paste((root, String::new()), window, cx);
+        })
+    });
+    ui.wait_for_toast(&format!("Undid {}", last.describe()));
+    assert!(!undone.exists());
+    let lib = copy("src/lib.rs", "lib.rs");
+    ui.wait_for("the paste in the history", |ui| {
+        ends_with(ui, std::slice::from_ref(&lib))
+    });
+    assert!(project.join("lib.rs").is_file());
+    // The undo isn't stuck in flight: the next one runs.
+    ui.press(UNDO);
+    ui.wait_for_toast("Undid copy of “lib.rs”");
+    assert!(!project.join("lib.rs").exists());
 }
 
 impl Ui {

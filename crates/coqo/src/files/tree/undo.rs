@@ -291,7 +291,7 @@ impl FileTree {
         cx: &mut Context<Self>,
     ) {
         self.undoing = true;
-        self._op = Some(cx.spawn_in(window, async move |this, cx| {
+        self.run_op(cx.spawn_in(window, async move |this, cx| {
             let outcome = step.await;
             this.update_in(cx, |this, window, cx| {
                 this.stepped(workspace, op, undo, outcome, window, cx)

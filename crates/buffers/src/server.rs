@@ -579,6 +579,21 @@ impl ServerBuffer {
         }
     }
 
+    /// Make `unsaved` the identity if the text is the file again: typed and
+    /// deleted, undone, or the same text reached another way, such as a
+    /// reload whose diff deleted a different one of a run of equal
+    /// characters than the one typed (#384). Same length as the file is
+    /// necessary for that, so only then is it worth looking.
+    fn settle_unsaved(&mut self) {
+        if self.unsaved.is_noop() || self.unsaved.base_len() != self.unsaved.target_len() {
+            return;
+        }
+        self.unsaved = self.unsaved.simplify(&self.disk);
+        if !self.unsaved.is_noop() && self.text == self.disk {
+            self.unsaved = TextOp::identity(self.disk.len());
+        }
+    }
+
     /// Apply a checked `op` at the head. `unsaved` is updated by the caller
     /// for disk changes and composed here for everything else.
     fn commit(
@@ -594,12 +609,8 @@ impl ServerBuffer {
             .expect("ops are checked against the head before commit");
         if unsaved == Unsaved::Compose {
             self.unsaved = TextOp::compose(&self.unsaved, &op).expect("lengths match");
-            // Same length as the file is necessary for being clean again
-            // (typed and deleted, or undone): only then is it worth looking.
-            if !self.unsaved.is_noop() && self.unsaved.base_len() == self.unsaved.target_len() {
-                self.unsaved = self.unsaved.simplify(&self.disk);
-            }
         }
+        self.settle_unsaved();
         self.rev += 1;
         for a in self.anchors.values_mut() {
             let was_empty = a.start == a.end;

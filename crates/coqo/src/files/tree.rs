@@ -246,7 +246,8 @@ pub struct FileTree {
     /// The file tab auto-reveal last showed, so it reveals each switch once.
     followed: Option<(WorkspaceId, RootId, String)>,
     _toast_timer: Option<Task<()>>,
-    _op: Option<Task<()>>,
+    /// The file operations in flight ([`run_op`](Self::run_op)).
+    ops: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -396,7 +397,7 @@ impl FileTree {
             decorations,
             followed: None,
             _toast_timer: None,
-            _op: None,
+            ops: Vec::new(),
             _subscriptions: subscriptions,
         };
         this.set_workspace(current, cx);
@@ -532,6 +533,9 @@ impl FileTree {
             self.history.update(cx, |h, _| h.clear());
             self.toast = None;
             self.followed = None;
+            // What's in flight was the other workspace's.
+            self.ops.clear();
+            self.undoing = false;
         }
         self.loading.clear();
         self.stale.clear();
@@ -1170,6 +1174,15 @@ impl FileTree {
         }
     }
 
+    /// Run `task`, a file operation, to its end beside any others in
+    /// flight. A new one never cancels an earlier one (issue #387): that
+    /// one's reply would be dropped, and with it its history entry, the
+    /// tree's update and, for an undo, the end of `undoing`.
+    fn run_op(&mut self, task: Task<()>) {
+        self.ops.retain(|op| !op.is_ready());
+        self.ops.push(task);
+    }
+
     fn create_entry(
         &mut self,
         root: RootId,
@@ -1188,7 +1201,7 @@ impl FileTree {
             path: path.clone(),
             kind,
         });
-        self._op = Some(cx.spawn_in(window, async move |this, cx| {
+        self.run_op(cx.spawn_in(window, async move |this, cx| {
             let result = create.await;
             this.update_in(cx, |this, window, cx| {
                 this.created(root, &path, kind, result, window, cx)
@@ -1261,7 +1274,7 @@ impl FileTree {
             from: from.clone(),
             to: to.clone(),
         });
-        self._op = Some(cx.spawn_in(window, async move |this, cx| {
+        self.run_op(cx.spawn_in(window, async move |this, cx| {
             let result = rename.await;
             this.update_in(cx, |this, window, cx| {
                 this.renamed(workspace, root, &from, &to, result, window, cx)
@@ -1411,7 +1424,7 @@ impl FileTree {
             from: from.path.clone(),
             dir: dir.1,
         });
-        self._op = Some(cx.spawn_in(window, async move |this, cx| {
+        self.run_op(cx.spawn_in(window, async move |this, cx| {
             let result = copy.await;
             this.update_in(cx, |this, window, cx| {
                 this.copied_to(from, rename, result, window, cx)
@@ -1529,7 +1542,7 @@ impl FileTree {
             path: target.path.clone(),
             permanent: pending.permanent,
         });
-        self._op = Some(cx.spawn_in(window, async move |this, cx| {
+        self.run_op(cx.spawn_in(window, async move |this, cx| {
             let result = delete.await;
             this.update_in(cx, |this, window, cx| {
                 this.deleted(workspace, target, result, window, cx)
