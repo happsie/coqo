@@ -31,6 +31,14 @@ fn dirty_tracks_the_difference_to_disk() {
     assert!(b.is_dirty());
     let c = b.apply_head(format, &[TextEdit::new(0..2, "ab")]).unwrap();
     assert!(!c.dirty);
+    // The file's text again, with another of equal characters deleted than
+    // the one typed (as a reload's diff may do, #384).
+    let mut b = buffer("xxA");
+    assert!(client(&mut b, "a", 1, 0, TextEdit::insert(0, "x")).dirty);
+    let c = client(&mut b, "a", 2, 1, TextEdit::delete(2..3));
+    assert_eq!(b.text().to_string(), "xxA");
+    assert!(!c.dirty, "the file's text: clean");
+    assert!(!b.is_dirty());
 }
 
 #[test]
