@@ -386,6 +386,53 @@ fn ask() -> PermissionAsk {
 }
 
 #[test]
+fn the_status_bar_counts_working_and_waiting_agents_and_opens_the_overview() {
+    let release = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new()
+        .turn([
+            Step::Wait(Arc::clone(&release)),
+            Step::Stop(StopReason::EndTurn),
+        ])
+        .turn([Step::Permission(ask()), Step::Stop(StopReason::EndTurn)]);
+    let fixture = Fixture::new(&provider);
+    let a = fixture.open_workspace(&fixture.a);
+    let mut ui = open_ui(&fixture, Rc::new(MemoryLastSeen::at(None)));
+    let item = |ui: &mut Ui, id: &'static str| ui.shows(ElementId::Name(id.into()));
+
+    // The top bar keeps only the bolt; nothing runs.
+    assert!(item(&mut ui, "bolt"));
+    assert!(item(&mut ui, "status-agents-none"));
+
+    // A working turn.
+    let working = fixture.start_session(&a, "Cart discount line");
+    fixture.wait_state(&working, AgentState::Working);
+    ui.wait_for("one working agent", |ui| {
+        item(ui, "status-agents-working") && !item(ui, "status-agents-waiting")
+    });
+    release.notify_one();
+    fixture.wait_state(&working, AgentState::Done);
+    ui.wait_for("no agents", |ui| item(ui, "status-agents-none"));
+
+    // A permission request waits for the user.
+    let waiting = fixture.start_session(&a, "Fix flaky OrderControllerIT");
+    fixture.wait_state(&waiting, AgentState::NeedsPermission);
+    ui.wait_for("one waiting agent", |ui| {
+        item(ui, "status-agents-waiting") && !item(ui, "status-agents-working")
+    });
+
+    // A click opens the overview, where allowing ends the turn.
+    assert!(ui.overview().is_none());
+    ui.click(ElementId::Name("status-agents".into()));
+    ui.wait_for("the overview", |ui| ui.overview().is_some());
+    ui.wait_for("the permission request", |ui| {
+        ui.shows(("agents-primary", 0usize))
+    });
+    ui.click(("agents-primary", 0usize));
+    fixture.wait_state(&waiting, AgentState::Done);
+    ui.wait_for("no agents again", |ui| item(ui, "status-agents-none"));
+}
+
+#[test]
 fn the_overview_groups_sessions_of_every_workspace_and_leads_to_them() {
     let (release_ask, release_work) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
     let provider = ScriptedProvider::new()

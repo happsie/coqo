@@ -75,6 +75,7 @@ use crate::{
 };
 
 pub mod rail;
+mod status_agents;
 
 use rail::{Rail, RailEvent};
 
@@ -226,6 +227,10 @@ impl Shell {
         }
         if let Some(known) = KnownWorkspaces::global(cx) {
             subscriptions.push(cx.observe(&known, |_, _, cx| cx.notify()));
+        }
+        if let Some(activity) = activity::AgentActivity::global(cx) {
+            // The status bar's agents item follows the live sessions.
+            subscriptions.push(cx.observe(&activity, |_, _, cx| cx.notify()));
         }
         if let Some(events) = files::ops::FileEvents::global(cx) {
             // A file tab followed a rename (or lost its file): save the
@@ -1606,7 +1611,7 @@ fn register_builtin_slots(cx: &mut App) {
                 .flex()
                 .items_center()
                 .gap_2()
-                .px(px(14.))
+                .px(px(12.))
                 .py(px(7.))
                 .rounded(m.radius_field)
                 .text_size(m.text_sm)
@@ -1615,8 +1620,8 @@ fn register_builtin_slots(cx: &mut App) {
         )
         .id("bolt")
         .test_support()
+        .tooltip(|_, cx| coqo_ui::widgets::tooltip("Language intelligence: off", cx))
         .child(icon(Icon::Zap, px(15.), p.text_muted.hsla()))
-        .child("Intellisense · off")
         .into_any_element()
     });
     Slots::register(cx, Slot::StatusBarStart, "problems", 10, |_, cx| {
@@ -1630,12 +1635,7 @@ fn register_builtin_slots(cx: &mut App) {
             .child("0 problems")
             .into_any_element()
     });
-    Slots::register(cx, Slot::StatusBarEnd, "agents", 0, |_, _| {
-        div()
-            .id("status-agents")
-            .child("0 agents")
-            .into_any_element()
-    });
+    Slots::register(cx, Slot::StatusBarEnd, "agents", 0, status_agents::render);
 }
 
 /// What an empty tab area shows.

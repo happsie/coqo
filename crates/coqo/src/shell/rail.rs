@@ -987,10 +987,10 @@ impl TooltipSession {
 
 /// A rail button's tooltip: the workspace's name and its key, and what its
 /// busy agents are doing.
-struct RailTooltip {
-    name: SharedString,
-    key: Option<SharedString>,
-    sessions: Vec<TooltipSession>,
+pub(crate) struct RailTooltip {
+    pub(crate) name: SharedString,
+    pub(crate) key: Option<SharedString>,
+    pub(crate) sessions: Vec<TooltipSession>,
 }
 
 impl Render for RailTooltip {
