@@ -3465,6 +3465,45 @@
       },
       "type": "object"
     },
+    "FetchParams": {
+      "description": "Params of [`Fetch`].",
+      "properties": {
+        "all": {
+          "default": false,
+          "description": "Every remote (`--all`), not just the current branch's.",
+          "type": "boolean"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root whose repository to fetch."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
+      ],
+      "type": "object"
+    },
+    "FetchResult": {
+      "description": "What [`Fetch`] did.",
+      "properties": {
+        "remotes": {
+          "description": "The remotes fetched from, by name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "remotes"
+      ],
+      "type": "object"
+    },
     "FieldInfo": {
       "description": "One setting of a section.",
       "properties": {
@@ -6150,6 +6189,110 @@
       "required": [
         "workspace",
         "window"
+      ],
+      "type": "object"
+    },
+    "PullMode": {
+      "description": "How [`Pull`] joins the upstream's commits with the branch's (the\n`git.pull_mode` setting).",
+      "oneOf": [
+        {
+          "const": "ffOnly",
+          "description": "`git pull --ff-only`: a diverged branch fails with `GIT_DIVERGED`.",
+          "type": "string"
+        },
+        {
+          "const": "rebase",
+          "description": "`git pull --rebase`.",
+          "type": "string"
+        },
+        {
+          "const": "merge",
+          "description": "`git pull --no-rebase`: a merge commit when they diverged.",
+          "type": "string"
+        }
+      ]
+    },
+    "PullParams": {
+      "description": "Params of [`Pull`].",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How; fast-forward only when absent."
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root whose repository to pull into."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
+      ],
+      "type": "object"
+    },
+    "PullResult": {
+      "description": "What [`Pull`] did.",
+      "properties": {
+        "commits": {
+          "description": "Commits of the upstream the branch did not have; `0` is \"already up\nto date\".",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "upstream": {
+          "description": "The upstream pulled from, such as `origin/main`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "upstream",
+        "commits"
+      ],
+      "type": "object"
+    },
+    "PushResult": {
+      "description": "What [`Push`] did.",
+      "properties": {
+        "branch": {
+          "description": "The branch pushed.",
+          "type": "string"
+        },
+        "commits": {
+          "description": "Commits the remote did not have.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "remote": {
+          "description": "The remote pushed to, by name.",
+          "type": "string"
+        },
+        "setUpstream": {
+          "description": "The branch had no upstream: it was pushed with `-u` and now tracks\n`remote/branch`.",
+          "type": "boolean"
+        },
+        "upToDate": {
+          "description": "The remote already had everything.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "remote",
+        "branch",
+        "setUpstream",
+        "commits",
+        "upToDate"
       ],
       "type": "object"
     },
@@ -12731,7 +12874,11 @@
     "COMMAND_FAILED": 1902,
     "FILE_TOO_LARGE": 1005,
     "FORBIDDEN": -32007,
+    "GIT_AUTH_FAILED": 1605,
+    "GIT_DIVERGED": 1604,
     "GIT_FAILED": 1603,
+    "GIT_IN_PROGRESS": 1607,
+    "GIT_PUSH_REJECTED": 1606,
     "INCOMPATIBLE_PROTOCOL": -32001,
     "INTERNAL_ERROR": -32603,
     "INVALID_EDIT": 1204,
@@ -13360,6 +13507,17 @@
         "$ref": "#/$defs/DiscardResult"
       }
     },
+    "git/fetch": {
+      "description": "Fetch from the current branch's remote (or all), with the user's git; never prompts.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FetchParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FetchResult"
+      }
+    },
     "git/log": {
       "description": "Commits newest first, a page at a time, with graph lanes.",
       "direction": "client→server",
@@ -13369,6 +13527,28 @@
       },
       "result": {
         "$ref": "#/$defs/LogResult"
+      }
+    },
+    "git/pull": {
+      "description": "Pull the current branch: fast-forward only unless a mode says rebase or merge.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PullParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PullResult"
+      }
+    },
+    "git/push": {
+      "description": "Push the current branch (-u when it has no upstream); never forced.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RepoParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PushResult"
       }
     },
     "git/removeWorktree": {

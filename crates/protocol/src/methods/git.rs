@@ -21,6 +21,15 @@
 //!   default settings ([`FileChange::Renamed`] with an `origPath`), and
 //!   work-tree files are read through `.gitattributes` (eol, filters;
 //!   `binary` and `-diff` make a diff binary).
+//! - Network (ADR 0034), through the user's `git` with prompts off:
+//!   [`Fetch`], [`Pull`] (fast-forward only unless a [`PullMode`] says
+//!   otherwise) and [`Push`] (never forced; `-u` for a branch without an
+//!   upstream). One runs at a time per repository. Errors name remotes,
+//!   never their URLs, and userinfo is redacted from git's output:
+//!   [`GIT_AUTH_FAILED`](super::codes::GIT_AUTH_FAILED),
+//!   [`GIT_DIVERGED`](super::codes::GIT_DIVERGED),
+//!   [`GIT_PUSH_REJECTED`](super::codes::GIT_PUSH_REJECTED),
+//!   [`GIT_IN_PROGRESS`](super::codes::GIT_IN_PROGRESS).
 //! - Worktrees (ADR 0028): [`Worktrees`], [`AddWorktree`] (which opens a
 //!   workspace on the new one) and [`RemoveWorktree`] (never forced, never
 //!   the main worktree).
@@ -952,6 +961,131 @@ impl Topic for Changes {
     const NAME: &'static str = "git/changes";
     type Params = ChangesParams;
     type Event = GitChanges;
+}
+
+// ---- fetch, pull, push (#398, ADR 0034) --------------------------------------
+
+/// Params of [`Fetch`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct FetchParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root whose repository to fetch.
+    pub root: RootId,
+    /// Every remote (`--all`), not just the current branch's.
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// What [`Fetch`] did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct FetchResult {
+    /// The remotes fetched from, by name.
+    pub remotes: Vec<String>,
+}
+
+/// How [`Pull`] joins the upstream's commits with the branch's (the
+/// `git.pull_mode` setting).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum PullMode {
+    /// `git pull --ff-only`: a diverged branch fails with `GIT_DIVERGED`.
+    #[default]
+    FfOnly,
+    /// `git pull --rebase`.
+    Rebase,
+    /// `git pull --no-rebase`: a merge commit when they diverged.
+    Merge,
+}
+
+impl PullMode {
+    /// The mode a `git.pull_mode` value names (`ff-only`, `rebase`,
+    /// `merge`); `None` for anything else.
+    pub fn from_setting(value: &str) -> Option<Self> {
+        Some(match value {
+            "ff-only" => PullMode::FfOnly,
+            "rebase" => PullMode::Rebase,
+            "merge" => PullMode::Merge,
+            _ => return None,
+        })
+    }
+}
+
+/// Params of [`Pull`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PullParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root whose repository to pull into.
+    pub root: RootId,
+    /// How; fast-forward only when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PullMode>,
+}
+
+/// What [`Pull`] did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PullResult {
+    /// The upstream pulled from, such as `origin/main`.
+    pub upstream: String,
+    /// Commits of the upstream the branch did not have; `0` is "already up
+    /// to date".
+    pub commits: u32,
+}
+
+/// What [`Push`] did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PushResult {
+    /// The remote pushed to, by name.
+    pub remote: String,
+    /// The branch pushed.
+    pub branch: String,
+    /// The branch had no upstream: it was pushed with `-u` and now tracks
+    /// `remote/branch`.
+    pub set_upstream: bool,
+    /// Commits the remote did not have.
+    pub commits: u32,
+    /// The remote already had everything.
+    pub up_to_date: bool,
+}
+
+/// `git/fetch`: `git fetch --prune` from the current branch's remote (or
+/// every remote). The ahead and behind counts of `git/status` follow.
+#[derive(Debug)]
+pub enum Fetch {}
+impl Method for Fetch {
+    const NAME: &'static str = "git/fetch";
+    type Params = FetchParams;
+    type Result = FetchResult;
+}
+
+/// `git/pull`: `git pull` the current branch from its upstream. Refused
+/// with `GIT_IN_PROGRESS` while a merge or rebase is in progress; a
+/// fast-forward-only pull of a diverged branch fails with `GIT_DIVERGED`.
+#[derive(Debug)]
+pub enum Pull {}
+impl Method for Pull {
+    const NAME: &'static str = "git/pull";
+    type Params = PullParams;
+    type Result = PullResult;
+}
+
+/// `git/push`: `git push` the current branch, with `-u <remote> <branch>`
+/// when it has no upstream. Never forced: a non-fast-forward rejection is
+/// `GIT_PUSH_REJECTED`.
+#[derive(Debug)]
+pub enum Push {}
+impl Method for Push {
+    const NAME: &'static str = "git/push";
+    type Params = RepoParams;
+    type Result = PushResult;
 }
 
 // ---- worktrees (#92, ADR 0028) -----------------------------------------------

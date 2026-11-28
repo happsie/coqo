@@ -532,6 +532,21 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Commits newest first, a page at a time, with graph lanes.",
         ),
+        request::<git::Fetch>(
+            g,
+            "client→server",
+            "Fetch from the current branch's remote (or all), with the user's git; never prompts.",
+        ),
+        request::<git::Pull>(
+            g,
+            "client→server",
+            "Pull the current branch: fast-forward only unless a mode says rebase or merge.",
+        ),
+        request::<git::Push>(
+            g,
+            "client→server",
+            "Push the current branch (-u when it has no upstream); never forced.",
+        ),
         request::<git::Worktrees>(
             g,
             "client→server",
@@ -726,6 +741,10 @@ fn error_codes() -> Value {
         ("NOT_A_REPOSITORY", methods::codes::NOT_A_REPOSITORY),
         ("STALE_SELECTION", methods::codes::STALE_SELECTION),
         ("GIT_FAILED", methods::codes::GIT_FAILED),
+        ("GIT_DIVERGED", methods::codes::GIT_DIVERGED),
+        ("GIT_AUTH_FAILED", methods::codes::GIT_AUTH_FAILED),
+        ("GIT_PUSH_REJECTED", methods::codes::GIT_PUSH_REJECTED),
+        ("GIT_IN_PROGRESS", methods::codes::GIT_IN_PROGRESS),
         ("UNKNOWN_WALKTHROUGH", methods::codes::UNKNOWN_WALKTHROUGH),
         ("INVALID_WALKTHROUGH", methods::codes::INVALID_WALKTHROUGH),
         ("UNKNOWN_THREAD", methods::codes::UNKNOWN_THREAD),

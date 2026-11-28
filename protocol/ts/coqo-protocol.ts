@@ -11,7 +11,11 @@ export const ErrorCodes = {
   COMMAND_FAILED: 1902,
   FILE_TOO_LARGE: 1005,
   FORBIDDEN: -32007,
+  GIT_AUTH_FAILED: 1605,
+  GIT_DIVERGED: 1604,
   GIT_FAILED: 1603,
+  GIT_IN_PROGRESS: 1607,
+  GIT_PUSH_REJECTED: 1606,
   INCOMPATIBLE_PROTOCOL: -32001,
   INTERNAL_ERROR: -32603,
   INVALID_EDIT: 1204,
@@ -1222,6 +1226,22 @@ export type EventsParams = {
   workspace?: WorkspaceId | null;
 };
 
+/** Params of [`Fetch`]. */
+export type FetchParams = {
+  /** Every remote (`--all`), not just the current branch's. */
+  all?: boolean;
+  /** The root whose repository to fetch. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** What [`Fetch`] did. */
+export type FetchResult = {
+  /** The remotes fetched from, by name. */
+  remotes: Array<string>;
+};
+
 /** One setting of a section. */
 export type FieldInfo = {
   /** The value when nobody set it. */
@@ -2089,6 +2109,41 @@ export type PublishContextParams = {
   window: string;
   /** The workspace the window shows. */
   workspace: WorkspaceId;
+};
+
+/** How [`Pull`] joins the upstream's commits with the branch's (the `git.pull_mode` setting). */
+export type PullMode = "ffOnly" | "rebase" | "merge";
+
+/** Params of [`Pull`]. */
+export type PullParams = {
+  /** How; fast-forward only when absent. */
+  mode?: PullMode | null;
+  /** The root whose repository to pull into. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** What [`Pull`] did. */
+export type PullResult = {
+  /** Commits of the upstream the branch did not have; `0` is "already up to date". */
+  commits: number;
+  /** The upstream pulled from, such as `origin/main`. */
+  upstream: string;
+};
+
+/** What [`Push`] did. */
+export type PushResult = {
+  /** The branch pushed. */
+  branch: string;
+  /** Commits the remote did not have. */
+  commits: number;
+  /** The remote pushed to, by name. */
+  remote: string;
+  /** The branch had no upstream: it was pushed with `-u` and now tracks `remote/branch`. */
+  setUpstream: boolean;
+  /** The remote already had everything. */
+  upToDate: boolean;
 };
 
 /** A question or note, as the daemon keeps it. */
@@ -4344,6 +4399,12 @@ export interface Requests {
   "git/blame": { params: BlameParams; result: BlameResult };
   /** Commits newest first, a page at a time, with graph lanes. (client→server) */
   "git/log": { params: LogParams; result: LogResult };
+  /** Fetch from the current branch's remote (or all), with the user's git; never prompts. (client→server) */
+  "git/fetch": { params: FetchParams; result: FetchResult };
+  /** Pull the current branch: fast-forward only unless a mode says rebase or merge. (client→server) */
+  "git/pull": { params: PullParams; result: PullResult };
+  /** Push the current branch (-u when it has no upstream); never forced. (client→server) */
+  "git/push": { params: RepoParams; result: PushResult };
   /** Every worktree of a root's repository, with its branch and change count. (client→server) */
   "git/worktrees": { params: RepoParams; result: WorktreesResult };
   /** Check a branch out in a new worktree and open a workspace on it. (client→server) */

@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Git sidebar pane (board 1's "Git" tab): the branch and its picker,
-//! a commit box, changed files grouped staged / unstaged (conflicts on
-//! their own) with per-file stage and unstage, and the stash list.
+//! Fetch, Pull and Push beside it (#398, [`super::network`]), a commit box,
+//! changed files grouped staged / unstaged (conflicts on their own) with
+//! per-file stage and unstage, and the stash list.
+//!
+//! The branch picker is a popover over the pane, as the worktree switcher's
+//! list is: it lists the local branches and ends with **New branch…**,
+//! which asks for the name in the popover.
 //!
 //! Clicking a file opens its diff tab (staged: `HEAD` → index; unstaged:
 //! index → work tree). With several roots that are repositories, chips at
@@ -14,6 +19,8 @@
 //! each file loses: tracked files go back to their index version, and
 //! untracked ones go to the trash, which the note after it can undo.
 
+use std::time::{Duration, Instant};
+
 use coqo_protocol::methods::{
     git::{self as gm, Branch, ChangedFile, FileChange, StatusEntry},
     workspace::RootId,
@@ -24,8 +31,8 @@ use coqo_ui::{
     gpui::{
         AnyElement, AnyView, App, AppContext as _, Context, Entity, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
-        px,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+        deferred, div, px,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{
@@ -40,9 +47,20 @@ use super::{
     diff::{self, DiffTab},
     draft::{CommitDrafter, DraftEvent, DraftRequest, DraftState},
     model::{GitModel, GitModelEvent, RootGit, StashAction},
+    network,
 };
 
 const ROW_HEIGHT: f32 = 26.;
+
+/// A click on the branch button right after a click outside closed the
+/// picker is that same click: it must not open it again.
+const REOPEN_GUARD: Duration = Duration::from_millis(250);
+
+/// The picker's "New branch" form.
+struct NewBranchForm {
+    name: Entity<PromptInput>,
+    _events: Subscription,
+}
 
 /// Which list a file row is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,8 +143,11 @@ pub struct GitPane {
     message: Entity<PromptInput>,
     /// Drafts the commit message with an agent (#224).
     drafter: Entity<CommitDrafter>,
-    new_branch: Entity<PromptInput>,
+    /// The picker's "New branch" form, while it asks for a name.
+    new_branch: Option<NewBranchForm>,
     picker_open: bool,
+    /// When a click outside last closed the picker.
+    picker_closed_at: Option<Instant>,
     pending_discard: Option<PendingDiscard>,
     _subscriptions: Vec<Subscription>,
 }
@@ -148,7 +169,6 @@ impl GitPane {
     pub fn new(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = GitModel::for_window(window, cx);
         let message = cx.new(|cx| PromptInput::new("Commit message", 2, 8, window, cx));
-        let new_branch = cx.new(|cx| PromptInput::new("New branch name", 1, 1, window, cx));
         let drafter = cx.new(CommitDrafter::new);
         let subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
@@ -173,38 +193,91 @@ impl GitPane {
                     this.commit(cx);
                 }
             }),
-            cx.subscribe_in(
-                &new_branch,
-                window,
-                |this, input, event, window, cx| match event {
-                    PromptInputEvent::Submit => {
-                        let name = input.read(cx).text(cx).trim().to_owned();
-                        if let (false, Some(root)) = (name.is_empty(), this.root(cx)) {
-                            this.model
-                                .update(cx, |m, cx| m.create_branch(root, name, cx));
-                            input.update(cx, |i, cx| i.set_text("", window, cx));
-                            this.picker_open = false;
-                            cx.notify();
-                        }
-                    }
-                    PromptInputEvent::Cancel => {
-                        this.picker_open = false;
-                        cx.notify();
-                    }
-                    _ => {}
-                },
-            ),
         ];
         Self {
             dock,
             model,
             message,
             drafter,
-            new_branch,
+            new_branch: None,
             picker_open: false,
+            picker_closed_at: None,
             pending_discard: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Whether the branch picker is open.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_picker_open(&self) -> bool {
+        self.picker_open
+    }
+
+    /// Open the branch picker, or close it.
+    pub fn toggle_picker(&mut self, cx: &mut Context<Self>) {
+        if !self.picker_open
+            && self
+                .picker_closed_at
+                .is_some_and(|t| t.elapsed() < REOPEN_GUARD)
+        {
+            return;
+        }
+        if self.picker_open {
+            self.close_picker(cx);
+        } else {
+            self.picker_open = true;
+            cx.notify();
+        }
+    }
+
+    fn close_picker(&mut self, cx: &mut Context<Self>) {
+        self.picker_open = false;
+        self.new_branch = None;
+        cx.notify();
+    }
+
+    /// The picker's "New branch…": ask for the name in the popover.
+    pub fn start_new_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker_open = true;
+        let name = cx.new(|cx| PromptInput::new("Branch name", 1, 1, window, cx));
+        let events = cx.subscribe(&name, |this, _, event, cx| match event {
+            PromptInputEvent::Submit => this.create_branch(cx),
+            PromptInputEvent::Cancel => {
+                this.new_branch = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        let focus = coqo_ui::gpui::Focusable::focus_handle(name.read(cx), cx);
+        window.focus(&focus, cx);
+        self.new_branch = Some(NewBranchForm {
+            name,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// The "New branch" form's name field, while it is open.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn new_branch_input(&self) -> Option<Entity<PromptInput>> {
+        self.new_branch.as_ref().map(|f| f.name.clone())
+    }
+
+    /// Create the branch the form names at `HEAD` and switch to it.
+    pub fn create_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.new_branch else {
+            return;
+        };
+        let name = form.name.read(cx).text(cx).trim().to_owned();
+        let Some(root) = self.root(cx) else {
+            return;
+        };
+        if name.is_empty() {
+            return;
+        }
+        self.model
+            .update(cx, |m, cx| m.create_branch(root, name, cx));
+        self.close_picker(cx);
     }
 
     /// The discard waiting for a yes, if any.
@@ -452,6 +525,8 @@ impl GitPane {
         let button = raised(
             div()
                 .flex()
+                .flex_1()
+                .min_w_0()
                 .items_center()
                 .gap_2()
                 .px(px(10.))
@@ -478,103 +553,215 @@ impl GitPane {
         .when_some(track, |d, track| {
             d.child(
                 div()
+                    .id("git-tracking")
+                    .test_support()
+                    .flex_none()
                     .text_size(m.text_xs)
                     .text_color(p.text_subtle.hsla())
                     .child(track),
             )
         })
-        .child(icon(
-            if self.picker_open {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            },
-            px(12.),
-            p.text_subtle.hsla(),
-        ))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.picker_open = !this.picker_open;
-            cx.notify();
-        }));
-        let picker = self.picker_open.then(|| {
-            let root = repo.root;
-            // Where HEAD is comes from the status, as on the button: the
-            // list can be a switch behind, and clicking the branch HEAD
-            // just left would then do nothing.
-            let locals: Vec<_> = repo
-                .branches
-                .iter()
-                .filter(|b| !b.remote)
-                .map(|b| Branch {
-                    current: repo.is_current(b),
-                    ..b.clone()
-                })
-                .collect();
-            div()
-                .id("git-branch-picker")
-                .test_support()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .p_1()
-                .rounded(m.radius_control)
-                .border_1()
-                .border_color(p.border.hsla())
-                .children(locals.into_iter().enumerate().map(|(ix, b)| {
-                    let name = b.name.clone();
-                    div()
-                        .id(("git-branch-item", ix))
-                        .test_support()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .h(px(ROW_HEIGHT))
-                        .rounded(px(8.))
-                        .text_size(m.text_sm)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(p.surface.hsla()))
-                        .child(
-                            div().w(px(14.)).flex_none().children(
-                                b.current.then(|| icon(Icon::Check, px(12.), p.sage.hsla())),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_color(if b.current { p.text } else { p.text_muted }.hsla())
-                                .child(b.name.clone()),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.picker_open = false;
-                            if !b.current {
-                                let name = name.clone();
-                                this.model
-                                    .update(cx, |m, cx| m.switch_branch(root, name, cx));
-                            }
-                            cx.notify();
-                        }))
-                }))
-                .child(
-                    div()
-                        .id("git-new-branch")
-                        .test_support()
-                        .px_1()
-                        .text_size(m.text_sm)
-                        .child(self.new_branch.clone()),
+        .child(icon(Icon::ChevronDown, px(12.), p.text_subtle.hsla()))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_picker(cx)));
+        let row = div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(button)
+            .child(network::buttons(&self.model, repo, cx))
+            .when(self.picker_open, |row| {
+                row.child(
+                    deferred(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .right(px(0.))
+                            .top(px(34.))
+                            .child(self.render_picker(repo, cx)),
+                    )
+                    .with_priority(3),
                 )
-        });
+            });
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(6.))
             .px_2()
-            .child(button)
-            .children(picker)
+            .child(row)
+            .children(network::notice(&self.model, "git-remote", true, cx))
+            .into_any_element()
+    }
+
+    /// The branch picker's popover: the local branches (a click switches),
+    /// then "New branch…" or its form.
+    fn render_picker(&self, repo: &RootGit, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let root = repo.root;
+        // Where HEAD is comes from the status, as on the button: the list
+        // can be a switch behind, and clicking the branch HEAD just left
+        // would then do nothing.
+        let locals: Vec<_> = repo
+            .branches
+            .iter()
+            .filter(|b| !b.remote)
+            .map(|b| Branch {
+                current: repo.is_current(b),
+                ..b.clone()
+            })
+            .collect();
+        let rows = locals.into_iter().enumerate().map(|(ix, b)| {
+            let name = b.name.clone();
+            div()
+                .id(("git-branch-item", ix))
+                .test_support()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .mx(px(6.))
+                .px(px(10.))
+                .h(px(ROW_HEIGHT + 4.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .when(b.current, |d| d.bg(p.surface_selected.hsla()))
+                .hover(|s| s.bg(p.surface_selected.hsla()))
+                .child(
+                    div()
+                        .w(px(14.))
+                        .flex_none()
+                        .children(b.current.then(|| icon(Icon::Check, px(13.), p.sage.hsla()))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(if b.current { p.text } else { p.text_muted }.hsla())
+                        .when(b.current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .child(b.name.clone()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.close_picker(cx);
+                    if !b.current {
+                        let name = name.clone();
+                        this.model
+                            .update(cx, |m, cx| m.switch_branch(root, name, cx));
+                    }
+                }))
+        });
+        let rows: Vec<_> = rows.collect();
+        let new = match &self.new_branch {
+            Some(form) => self.render_new_branch(form, cx),
+            None => div()
+                .id("git-new-branch")
+                .test_support()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .mx(px(6.))
+                .px(px(10.))
+                .py(px(7.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .text_color(p.text.hsla())
+                .hover(|s| s.bg(p.surface_selected.hsla()))
+                .child(icon(Icon::Plus, px(14.), p.text.hsla()))
+                .child("New branch…")
+                .on_click(cx.listener(|this, _, window, cx| this.start_new_branch(window, cx)))
+                .into_any_element(),
+        };
+        popover(cx)
+            .id("git-branch-picker")
+            .occlude()
+            .test_support()
+            .w_full()
+            .min_w(px(220.))
+            .py(px(6.))
+            .text_size(m.text_sm)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.picker_open {
+                    this.picker_closed_at = Some(Instant::now());
+                    this.close_picker(cx);
+                }
+            }))
+            .child(
+                div()
+                    .px(px(16.))
+                    .pt(px(6.))
+                    .pb(px(6.))
+                    .text_size(m.text_label)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_subtle.hsla())
+                    .child("BRANCHES"),
+            )
+            .children(rows)
+            .child(
+                div()
+                    .h(px(1.))
+                    .mx(px(12.))
+                    .my(px(5.))
+                    .bg(p.border_strong.hsla()),
+            )
+            .child(new)
+            .into_any_element()
+    }
+
+    /// "New branch": the name, then Create (the worktree switcher's form).
+    fn render_new_branch(&self, form: &NewBranchForm, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let busy = self.model.read(cx).is_busy();
+        div()
+            .id("git-new-branch-form")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(6.))
+            .child(
+                div()
+                    .text_size(m.text_label)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_subtle.hsla())
+                    .child("NEW BRANCH"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_subtle.hsla())
+                            .child("Branch, from HEAD"),
+                    )
+                    .child(
+                        div()
+                            .id("git-new-branch-name")
+                            .test_support()
+                            .px(px(10.))
+                            .py(px(6.))
+                            .rounded(m.radius_control)
+                            .bg(p.panel_raised.hsla())
+                            .border_1()
+                            .border_color(p.border_strong.hsla())
+                            .child(form.name.clone()),
+                    ),
+            )
+            .child(
+                div().flex().items_center().child(div().flex_1()).child(
+                    primary(div().px(px(12.)).py(px(4.)).rounded(px(8.)), cx)
+                        .id("git-new-branch-create")
+                        .test_support()
+                        .cursor_pointer()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if busy { "Creating…" } else { "Create" })
+                        .on_click(cx.listener(|this, _, _, cx| this.create_branch(cx))),
+                ),
+            )
             .into_any_element()
     }
 
@@ -1391,7 +1578,7 @@ impl GitPane {
     }
 }
 
-fn tooltip(text: SharedString, cx: &mut App) -> AnyView {
+pub(super) fn tooltip(text: SharedString, cx: &mut App) -> AnyView {
     cx.new(|_| Tip(text)).into()
 }
 

@@ -13,6 +13,7 @@ pub mod decorations;
 pub mod diff;
 pub mod draft;
 pub mod model;
+pub mod network;
 pub mod pane;
 
 use coqo_ui::{
@@ -37,10 +38,11 @@ coqo_ui::gpui::actions!(
 pub const PANE: &str = "git";
 
 /// Register the Git pane (with its tab's badge), the status bar's branch,
-/// the `git-diff` tab kind, the git commands and the file tree's status
-/// letters.
+/// the `git-diff` tab kind, the git commands (fetch, pull and push among
+/// them) and the file tree's status letters.
 pub fn init(cx: &mut App) {
     decorations::init(cx);
+    network::init(cx);
     register_tab_kind(cx, diff::KIND, |state, window, cx| {
         diff::restore(state, window, cx)
     });

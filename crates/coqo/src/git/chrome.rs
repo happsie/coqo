@@ -4,22 +4,38 @@
 //! files on the sidebar's "Git" tab, in `sand`, and the branch in the status
 //! bar.
 //!
+//! The branch is a button (#398): it opens a menu with Fetch, Pull and
+//! Push, which stays open to show "Pulling…" and then what happened. While
+//! one runs the status bar says so, and its result shows there for a few
+//! seconds too, so a fetch started from the palette is seen without the Git
+//! pane.
+//!
 //! Both describe the root the Git pane shows ([`GitModel::shown_root`]).
 //! Each is a small view kept per window over the window's [`GitModel`], so
 //! it re-renders by itself when `git/changes` lands, with no help from the
 //! shell.
 
+use std::time::{Duration, Instant};
+
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, AnyWindowHandle, App, AppContext as _, Context, Empty, Entity, Global,
-        InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
-        Subscription, Window, div, px,
+        AnyElement, AnyWindowHandle, App, AppContext as _, Context, Empty, Entity, FontWeight,
+        Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
+        px,
     },
-    widgets::{Icon, TestSupportExt as _, icon},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, popover},
 };
 
-use super::model::GitModel;
+use super::model::{GitModel, GitModelEvent, RemoteOp};
+use super::network;
+
+/// How long a result shows in the status bar.
+const FLASH_FOR: Duration = Duration::from_secs(6);
+/// A click on the branch right after a click outside closed the menu is
+/// that same click.
+const REOPEN_GUARD: Duration = Duration::from_millis(250);
 
 /// What the status bar shows without a repository.
 pub const NO_REPOSITORY: &str = "No repository";
@@ -37,7 +53,13 @@ pub enum ChromePart {
 pub struct GitChrome {
     model: Entity<GitModel>,
     part: ChromePart,
-    _observe: Subscription,
+    /// The branch's menu is open.
+    menu_open: bool,
+    menu_closed_at: Option<Instant>,
+    /// Show the last result until then.
+    flash_until: Option<Instant>,
+    _flash: Option<Task<()>>,
+    _observe: Vec<Subscription>,
 }
 
 impl std::fmt::Debug for GitChrome {
@@ -56,11 +78,73 @@ impl Global for ChromeViews {}
 
 impl GitChrome {
     fn new(model: Entity<GitModel>, part: ChromePart, cx: &mut Context<Self>) -> Self {
+        let mut observe = vec![cx.observe(&model, |_, _, cx| cx.notify())];
+        if part == ChromePart::Branch {
+            observe.push(cx.subscribe(&model, |this, _, event, cx| {
+                if let GitModelEvent::Remote { .. } = event {
+                    this.flash(cx);
+                }
+            }));
+        }
         Self {
-            _observe: cx.observe(&model, |_, _, cx| cx.notify()),
+            _observe: observe,
             model,
             part,
+            menu_open: false,
+            menu_closed_at: None,
+            flash_until: None,
+            _flash: None,
         }
+    }
+
+    /// Show the last result in the status bar for a while.
+    fn flash(&mut self, cx: &mut Context<Self>) {
+        if self.menu_open {
+            return;
+        }
+        self.flash_until = Some(Instant::now() + FLASH_FOR);
+        self._flash = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FLASH_FOR).await;
+            this.update(cx, |this, cx| {
+                this.flash_until = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Whether the branch's menu is open.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_menu_open(&self) -> bool {
+        self.menu_open
+    }
+
+    /// Open the branch's menu (Fetch, Pull, Push), or close it.
+    pub fn toggle_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.menu_open
+            && self
+                .menu_closed_at
+                .is_some_and(|t| t.elapsed() < REOPEN_GUARD)
+        {
+            return;
+        }
+        self.menu_open = !self.menu_open;
+        self.flash_until = None;
+        cx.notify();
+    }
+
+    /// What the status bar adds after the branch: "Pulling…" while it
+    /// runs, then the result for a while.
+    pub fn activity(&self, cx: &App) -> Option<(String, bool)> {
+        let model = self.model.read(cx);
+        if let Some(run) = model.remote_run().filter(|r| !r.quiet) {
+            return Some((run.op.running().to_owned(), false));
+        }
+        if self.flash_until.is_some_and(|t| Instant::now() < t) {
+            return model.remote_notice().map(|n| (n.text.clone(), n.failed));
+        }
+        None
     }
 
     /// `window`'s view of `part`, made on first use. The views hold the
@@ -137,16 +221,150 @@ impl Render for GitChrome {
                     .into_any_element(),
                 None => Empty.into_any_element(),
             },
-            ChromePart::Branch => div()
-                .id("status-branch")
-                .test_support()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(icon(Icon::GitBranch, px(12.), p.text_muted.hsla()))
-                .child(self.branch_text(cx))
-                .into_any_element(),
+            ChromePart::Branch => {
+                let has_repo = self.model.read(cx).shown_root().is_some_and(|r| {
+                    self.model
+                        .read(cx)
+                        .root(r)
+                        .is_some_and(|r| r.status.is_some())
+                });
+                let activity = self.activity(cx);
+                let item = div()
+                    .id("status-branch")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(4.))
+                    .rounded(px(6.))
+                    .child(icon(Icon::GitBranch, px(12.), p.text_muted.hsla()))
+                    .child(self.branch_text(cx))
+                    .children(activity.map(|(text, failed)| {
+                        div()
+                            .id("status-git-activity")
+                            .test_support()
+                            .max_w(px(360.))
+                            .truncate()
+                            .text_color(if failed { p.rose } else { p.text_subtle }.hsla())
+                            .child(format!("· {text}"))
+                    }))
+                    .when(has_repo, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(p.surface.hsla()))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(cx)))
+                    });
+                let menu = (self.menu_open && has_repo).then(|| {
+                    deferred(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .bottom(px(24.))
+                            .child(self.render_menu(cx)),
+                    )
+                    .with_priority(3)
+                });
+                div()
+                    .relative()
+                    .child(item)
+                    .children(menu)
+                    .into_any_element()
+            }
         }
+    }
+}
+
+impl GitChrome {
+    /// The branch's menu: what the last operation did, then Fetch, Pull
+    /// and Push.
+    fn render_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let model = self.model.read(cx);
+        let repo = model.shown_root().and_then(|r| model.root(r)).cloned();
+        let running = model.remote_run();
+        let rows: Vec<AnyElement> = [RemoteOp::Fetch, RemoteOp::Pull, RemoteOp::Push]
+            .into_iter()
+            .map(|op| {
+                let (detail, ok) = repo
+                    .as_ref()
+                    .map(|r| (network::detail(op, r), network::describe(op, r).1))
+                    .unwrap_or_default();
+                let enabled = ok && running.is_none();
+                let this_runs = running.is_some_and(|r| r.op == op);
+                let label = match op {
+                    RemoteOp::Fetch => "Fetch",
+                    RemoteOp::Pull => "Pull",
+                    RemoteOp::Push => "Push",
+                };
+                let root = repo.as_ref().map(|r| r.root);
+                let model = self.model.clone();
+                div()
+                    .id(network::op_id("status-git", op))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .mx(px(6.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .text_color(if enabled { p.text } else { p.text_subtle }.hsla())
+                    .child(icon(
+                        match (this_runs, op) {
+                            (true, _) => Icon::LoaderCircle,
+                            (_, RemoteOp::Fetch) => Icon::RefreshCw,
+                            (_, RemoteOp::Pull) => Icon::ArrowDown,
+                            (_, RemoteOp::Push) => Icon::ArrowUp,
+                        },
+                        px(13.),
+                        if this_runs { p.sand } else { p.text_muted }.hsla(),
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_subtle.hsla())
+                            .child(detail),
+                    )
+                    .when(enabled, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(p.surface_selected.hsla()))
+                            .on_click(move |_, _, cx| {
+                                if let Some(root) = root {
+                                    model.update(cx, |m, cx| m.start_remote(root, op, None, cx));
+                                }
+                            })
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let notice = network::notice(&self.model, "status-git", false, cx)
+            .map(|n| div().px(px(8.)).pb(px(4.)).child(n));
+        popover(cx)
+            .id("status-git-menu")
+            .occlude()
+            .test_support()
+            .w(px(300.))
+            .py(px(6.))
+            .text_size(m.text_sm)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.menu_open {
+                    this.menu_open = false;
+                    this.menu_closed_at = Some(Instant::now());
+                    cx.notify();
+                }
+            }))
+            .children(notice)
+            .children(rows)
+            .into_any_element()
     }
 }
 

@@ -152,6 +152,18 @@ pub mod codes {
     /// `git` ran and failed (a hook, a conflict, nothing to commit); the
     /// message is what it said.
     pub const GIT_FAILED: i64 = 1603;
+    /// A fast-forward-only pull found that the branch and its upstream have
+    /// diverged; the message has both counts. Pull with rebase or merge.
+    pub const GIT_DIVERGED: i64 = 1604;
+    /// A fetch, pull or push couldn't sign in to the remote: no credential
+    /// helper or SSH key that works (Coqo never prompts).
+    pub const GIT_AUTH_FAILED: i64 = 1605;
+    /// The remote rejected the push as not a fast-forward: pull first.
+    /// Coqo never forces a push.
+    pub const GIT_PUSH_REJECTED: i64 = 1606;
+    /// A merge, rebase, cherry-pick or revert is in progress, or there are
+    /// unmerged paths: finish or abort it first.
+    pub const GIT_IN_PROGRESS: i64 = 1607;
 
     /// No walkthrough has the given id (it was deleted).
     pub const UNKNOWN_WALKTHROUGH: i64 = 1701;

@@ -53,6 +53,10 @@ pub enum Icon {
     CircleX,
     LogIn,
     ArrowUp,
+    /// An arrow down: pull.
+    ArrowDown,
+    /// Two arrows round: fetch.
+    RefreshCw,
     /// Four squares: the agents overview.
     LayoutGrid,
     /// A clock with a return arrow: "while you were away".
@@ -71,7 +75,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 45] = [
+    pub const ALL: [Icon; 47] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -110,6 +114,8 @@ impl Icon {
         Icon::CircleX,
         Icon::LogIn,
         Icon::ArrowUp,
+        Icon::ArrowDown,
+        Icon::RefreshCw,
         Icon::LayoutGrid,
         Icon::History,
         Icon::Undo,
@@ -159,6 +165,8 @@ impl Icon {
             Icon::CircleX => "icons/circle-x.svg",
             Icon::LogIn => "icons/log-in.svg",
             Icon::ArrowUp => "icons/arrow-up.svg",
+            Icon::ArrowDown => "icons/arrow-down.svg",
+            Icon::RefreshCw => "icons/refresh-cw.svg",
             Icon::LayoutGrid => "icons/layout-grid.svg",
             Icon::History => "icons/history.svg",
             Icon::Undo => "icons/undo-2.svg",
