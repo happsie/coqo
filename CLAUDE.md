@@ -80,6 +80,7 @@ Usage limits are shared by every agent, so match the model to the task, and set 
   gh issue edit <n> -R happsie/coqo --remove-label status:in-progress
   ```
 - If CI fails, fix it on the branch and push again. Never merge a red PR, and never bypass branch protection.
+- Until #392, PR CI is the fast gate only (fmt, clippy, cargo-deny, mod boundary, Linux tests). macOS tests run after merge on `main`. If `main` goes red, CI opens a `main-red` issue: fixing it forward comes before any other work.
 - If the merge conflicts with `main`, rebase onto `main`, re-run the checks locally, push, and merge.
 
 ## When you get stuck
