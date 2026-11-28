@@ -18,6 +18,7 @@
 //!   the agents did meanwhile, with a link to the first one that needs you.
 
 pub mod away;
+pub mod palette;
 pub mod view;
 
 #[cfg(test)]
@@ -85,6 +86,7 @@ pub fn init(cx: &mut App) {
         keys::binding("enter", Confirm, Some(KEY_CONTEXT)),
     ]);
     register_tab_kind(cx, KIND, |_, window, cx| Some(view::new(window, cx)));
+    palette::init(cx);
 }
 
 // ---- order ------------------------------------------------------------------

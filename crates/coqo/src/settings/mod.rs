@@ -22,6 +22,7 @@
 
 pub mod keybindings;
 pub mod page;
+pub mod palette;
 
 #[cfg(test)]
 mod tests;

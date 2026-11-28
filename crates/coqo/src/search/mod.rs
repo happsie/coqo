@@ -55,6 +55,7 @@ const SHOW_KEY: &str = "ctrl-shift-f";
 /// Register the Search pane and its commands.
 pub fn init(cx: &mut App) {
     use crate::commands::Command;
+    crate::commands::palette::register_provider(cx, std::rc::Rc::new(TextProvider));
     crate::commands::register(
         cx,
         [
@@ -105,6 +106,74 @@ pub fn init(cx: &mut App) {
             cx.new(|cx| pane::SearchPane::new(dock, window, cx)).into()
         }),
     );
+}
+
+// ---- the palette's text mode -----------------------------------------------
+
+/// The palette prefix of the text search mode.
+pub const PALETTE_PREFIX: &str = "%";
+
+/// The palette's "text in files" mode: one row that opens the Search pane
+/// with the query (the pane does the searching).
+#[derive(Debug)]
+pub struct TextProvider;
+
+impl crate::commands::PaletteProvider for TextProvider {
+    fn prefix(&self) -> &'static str {
+        PALETTE_PREFIX
+    }
+
+    fn label(&self) -> coqo_ui::gpui::SharedString {
+        "Text".into()
+    }
+
+    fn section_title(&self) -> coqo_ui::gpui::SharedString {
+        "Text in files".into()
+    }
+
+    fn order(&self) -> u8 {
+        90
+    }
+
+    fn last(&self) -> bool {
+        true
+    }
+
+    fn placeholder(&self) -> coqo_ui::gpui::SharedString {
+        "Search text in files".into()
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        _: &crate::commands::PaletteScope,
+        _: &mut App,
+    ) -> coqo_ui::gpui::Task<Vec<crate::commands::PaletteItem>> {
+        let title = if query.is_empty() {
+            "Search in files".to_owned()
+        } else {
+            format!("Search for \"{query}\" in files")
+        };
+        let mut item = crate::commands::PaletteItem::new(format!("text:{query}"), title);
+        item.icon = Some(coqo_ui::widgets::Icon::Search);
+        coqo_ui::gpui::Task::ready(vec![item])
+    }
+
+    fn confirm(
+        &self,
+        item: &crate::commands::PaletteItem,
+        scope: &crate::commands::PaletteScope,
+        window: &mut coqo_ui::gpui::Window,
+        cx: &mut App,
+    ) {
+        let query = item.id.strip_prefix("text:").unwrap_or_default().to_owned();
+        let Some(shell) = crate::shell::Shell::of_window(scope.window, cx) else {
+            return;
+        };
+        shell.update(cx, |shell, cx| {
+            shell.show_search_for((!query.is_empty()).then_some(query), window, cx)
+        });
+    }
 }
 
 #[cfg(test)]

@@ -24,7 +24,7 @@
 
 use std::{any::TypeId, ops::Range, rc::Rc};
 
-use coqo_protocol::methods::workspace::WorkspaceId;
+use coqo_protocol::methods::{agents::AgentState, workspace::WorkspaceId};
 use coqo_ui::{
     ActiveTokens as _,
     dock::Dock,
@@ -134,6 +134,8 @@ pub struct PaletteItem {
     pub glyph: Option<SharedString>,
     /// Recently used: the list labels it.
     pub recent: bool,
+    /// An agent session's state: the row leads with its status dot.
+    pub status: Option<AgentState>,
 }
 
 impl PaletteItem {
@@ -148,6 +150,7 @@ impl PaletteItem {
             icon: None,
             glyph: None,
             recent: false,
+            status: None,
         }
     }
 }
@@ -157,6 +160,26 @@ pub trait PaletteProvider: 'static {
     /// The field's first characters that pick this mode: `>`, `@`, or `""`
     /// for the default mode.
     fn prefix(&self) -> &'static str;
+    /// The mode's name: its chip and its section's title.
+    fn label(&self) -> SharedString {
+        "Results".into()
+    }
+    /// The title of its section in the mixed list.
+    fn section_title(&self) -> SharedString {
+        self.label()
+    }
+    /// How many rows its section shows in the mixed list before "More".
+    fn section_limit(&self) -> usize {
+        5
+    }
+    /// Where its chip and, on a tie, its section go (lowest first).
+    fn order(&self) -> u8 {
+        50
+    }
+    /// Its section stays below the ranked ones (the text search row).
+    fn last(&self) -> bool {
+        false
+    }
     /// What the empty field says when this is the default mode.
     fn placeholder(&self) -> SharedString;
     /// What the list says when nothing matches.
@@ -227,6 +250,56 @@ pub fn provider_for(text: &str, cx: &App) -> Option<(Rc<dyn PaletteProvider>, St
     Some((Rc::clone(provider), query.trim().to_owned()))
 }
 
+/// The registered providers in chip order.
+fn ordered_providers(cx: &App) -> Vec<Rc<dyn PaletteProvider>> {
+    let mut list: Vec<_> = cx
+        .try_global::<PaletteProviders>()
+        .map(|p| p.0.clone())
+        .unwrap_or_default();
+    list.sort_by_key(|p| p.order());
+    list
+}
+
+/// The registered non-default provider the text's first characters pick.
+fn prefixed_provider(text: &str, cx: &App) -> Option<Rc<dyn PaletteProvider>> {
+    cx.try_global::<PaletteProviders>()?
+        .0
+        .iter()
+        .filter(|p| !p.prefix().is_empty() && text.starts_with(p.prefix()))
+        .max_by_key(|p| p.prefix().len())
+        .cloned()
+}
+
+/// The chips and what a click on one does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Chip {
+    /// Everything, in sections.
+    All,
+    /// Only the default provider (files).
+    Files,
+    /// Only the provider with this prefix.
+    Prefix(&'static str),
+}
+
+/// How the default (unprefixed) text is searched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pin {
+    /// Every provider, in sections.
+    All,
+    /// Only the default provider.
+    Files,
+}
+
+/// What a row does besides its provider's confirm.
+#[derive(Clone)]
+struct RowMeta {
+    provider: Rc<dyn PaletteProvider>,
+    /// A "More" row: where it leads.
+    more: Option<Chip>,
+    /// The section title shown above the row.
+    header: Option<SharedString>,
+}
+
 /// Emitted by the [`Palette`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteEvent {
@@ -239,8 +312,12 @@ pub struct Palette {
     input: Entity<PromptInput>,
     scope: PaletteScope,
     provider: Option<Rc<dyn PaletteProvider>>,
+    pin: Pin,
+    /// Whether the list is the mixed sections.
+    sectioned: bool,
     /// What the list shows, for `query`.
     items: Vec<PaletteItem>,
+    meta: Vec<RowMeta>,
     query: String,
     selected: usize,
     scroll: ScrollHandle,
@@ -271,9 +348,13 @@ impl Palette {
         cx: &mut Context<Self>,
     ) -> Self {
         // The default mode's placeholder: the field is empty only there.
-        let placeholder = provider_for("", cx)
-            .map(|(p, _)| p.placeholder())
-            .unwrap_or_else(|| "Search".into());
+        let placeholder: SharedString = if ordered_providers(cx).len() > 1 {
+            "Search files, commands, settings and agents".into()
+        } else {
+            provider_for("", cx)
+                .map(|(p, _)| p.placeholder())
+                .unwrap_or_else(|| "Search".into())
+        };
         let input = cx.new(|cx| {
             let mut input = PromptInput::new(placeholder, 1, 1, window, cx);
             input.set_capture(true);
@@ -295,7 +376,10 @@ impl Palette {
             input,
             scope,
             provider: None,
+            pin: Pin::All,
+            sectioned: false,
             items: Vec::new(),
+            meta: Vec::new(),
             query: String::new(),
             selected: 0,
             scroll: ScrollHandle::new(),
@@ -339,6 +423,15 @@ impl Palette {
         &self.items
     }
 
+    /// The section titles of the mixed list, top to bottom.
+    #[cfg(test)]
+    pub fn headers(&self) -> Vec<String> {
+        self.meta
+            .iter()
+            .filter_map(|m| m.header.as_ref().map(|h| h.to_string()))
+            .collect()
+    }
+
     /// The selected row.
     pub fn selected(&self) -> Option<&PaletteItem> {
         self.items.get(self.selected)
@@ -352,17 +445,35 @@ impl Palette {
 
     fn search(&mut self, cx: &mut Context<Self>) {
         let text = self.text(cx);
+        let sections = prefixed_provider(&text, cx).is_none()
+            && self.pin == Pin::All
+            && ordered_providers(cx).len() > 1
+            && provider_for("", cx).is_some_and(|(p, _)| p.prefix().is_empty());
+        self.sectioned = sections;
+        if sections {
+            self.search_sections(text.trim().to_owned(), cx);
+            return;
+        }
         let Some((provider, query)) = provider_for(&text, cx) else {
             self.provider = None;
             self.items.clear();
+            self.meta.clear();
             cx.notify();
             return;
         };
         let task = provider.search(&query, &self.scope, cx);
-        self.provider = Some(provider);
+        self.provider = Some(Rc::clone(&provider));
         self.searching = Some(cx.spawn(async move |this, cx| {
             let items = task.await;
             this.update(cx, |this, cx| {
+                this.meta = items
+                    .iter()
+                    .map(|_| RowMeta {
+                        provider: Rc::clone(&provider),
+                        more: None,
+                        header: None,
+                    })
+                    .collect();
                 this.items = items;
                 this.query = query;
                 this.selected = 0;
@@ -373,6 +484,138 @@ impl Palette {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// The default mode: every provider answers, and the sections go best
+    /// match first.
+    fn search_sections(&mut self, query: String, cx: &mut Context<Self>) {
+        let providers = ordered_providers(cx);
+        let default = provider_for("", cx).map(|(p, _)| p);
+        self.provider = default;
+        let tasks: Vec<_> = providers
+            .into_iter()
+            .map(|p| {
+                let task = p.search(&query, &self.scope, cx);
+                (p, task)
+            })
+            .collect();
+        self.searching = Some(cx.spawn(async move |this, cx| {
+            let mut sections = Vec::new();
+            for (provider, task) in tasks {
+                let items = task.await;
+                if !items.is_empty() {
+                    sections.push((provider, items));
+                }
+            }
+            let score = |items: &[PaletteItem]| -> i64 {
+                if query.is_empty() {
+                    return 0;
+                }
+                items
+                    .first()
+                    .and_then(|i| crate::chat::tab::composer::fuzzy(&query, &i.title))
+                    .map_or(0, |(s, _)| s)
+            };
+            sections.sort_by_key(|(p, items)| {
+                (
+                    p.last(),
+                    std::cmp::Reverse(if p.last() { 0 } else { score(items) }),
+                    p.order(),
+                )
+            });
+            this.update(cx, |this, cx| {
+                let (mut rows, mut meta) = (Vec::new(), Vec::new());
+                for (provider, mut items) in sections {
+                    let limit = provider.section_limit();
+                    let more = items.len() > limit;
+                    items.truncate(limit);
+                    let chip = if provider.prefix().is_empty() {
+                        Chip::Files
+                    } else {
+                        Chip::Prefix(provider.prefix())
+                    };
+                    for (ix, item) in items.into_iter().enumerate() {
+                        rows.push(item);
+                        meta.push(RowMeta {
+                            provider: Rc::clone(&provider),
+                            more: None,
+                            header: (ix == 0).then(|| provider.section_title()),
+                        });
+                    }
+                    if more {
+                        let mut item = PaletteItem::new(
+                            format!("more:{}", provider.prefix()),
+                            format!("More {}", provider.label().to_lowercase()),
+                        );
+                        item.icon = Some(Icon::ChevronRight);
+                        rows.push(item);
+                        meta.push(RowMeta {
+                            provider: Rc::clone(&provider),
+                            more: Some(chip),
+                            header: None,
+                        });
+                    }
+                }
+                this.items = rows;
+                this.meta = meta;
+                this.query = query;
+                this.selected = 0;
+                this.scroll.scroll_to_item(0);
+                this.searching = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// The chip the field's mode lights.
+    pub fn active_chip(&self, cx: &App) -> Chip {
+        let text = self.text(cx);
+        if let Some(p) = prefixed_provider(&text, cx) {
+            return Chip::Prefix(p.prefix());
+        }
+        match self.pin {
+            Pin::Files => Chip::Files,
+            Pin::All if ordered_providers(cx).len() > 1 => Chip::All,
+            Pin::All => Chip::Files,
+        }
+    }
+
+    /// Switch to a mode, keeping the query.
+    pub fn switch(&mut self, chip: Chip, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        let rest = match prefixed_provider(&text, cx) {
+            Some(p) => text[p.prefix().len()..].to_owned(),
+            None => text,
+        };
+        let rest = rest.trim().to_owned();
+        let text = match chip {
+            Chip::All => {
+                self.pin = Pin::All;
+                rest
+            }
+            Chip::Files => {
+                self.pin = Pin::Files;
+                rest
+            }
+            Chip::Prefix(prefix) => format!("{prefix}{rest}"),
+        };
+        self.set_text(&text, window, cx);
+        self.focus(window, cx);
+    }
+
+    /// Whether the default mode is files only.
+    pub fn pin(&self) -> Pin {
+        self.pin
+    }
+
+    /// Set whether the default mode is files only.
+    pub fn set_pin(&mut self, pin: Pin, cx: &mut Context<Self>) {
+        if self.pin != pin {
+            self.pin = pin;
+            self.search(cx);
+        }
     }
 
     fn move_selection(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -404,9 +647,17 @@ impl Palette {
     }
 
     fn run_selected(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(item), Some(provider)) = (self.selected().cloned(), self.provider.clone()) else {
+        let (Some(item), Some(meta)) = (
+            self.selected().cloned(),
+            self.meta.get(self.selected).cloned(),
+        ) else {
             return;
         };
+        if let Some(chip) = meta.more {
+            self.switch(chip, window, cx);
+            return;
+        }
+        let provider = meta.provider;
         let scope = self.scope.clone();
         self.close(window, cx);
         if secondary {
@@ -459,9 +710,10 @@ impl Palette {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let selected = ix == self.selected;
         let recent_label = self
-            .provider
-            .as_ref()
-            .map_or_else(|| "recently used".into(), |p| p.recent_label());
+            .meta
+            .get(ix)
+            .map_or_else(|| "recently used".into(), |m| m.provider.recent_label());
+        let more = self.meta.get(ix).is_some_and(|m| m.more.is_some());
         div()
             .id(("palette-item", ix))
             .test_support()
@@ -480,6 +732,10 @@ impl Palette {
                 this.select(ix, cx);
                 this.confirm(window, cx);
             }))
+            .children(
+                item.status
+                    .map(|state| crate::chat::agent_dot(state, ("palette-dot", ix), cx)),
+            )
             .children(item.icon.map(|i| icon(i, px(14.), p.text_muted.hsla())))
             .children(
                 item.glyph
@@ -501,11 +757,11 @@ impl Palette {
                             .text_color(p.text_subtle.hsla())
                             .child(SharedString::from(format!("{prefix}:")))
                     }))
-                    .child(div().text_color(p.text.hsla()).child(highlighted(
-                        &item.title,
-                        &item.highlights,
-                        p.sage.hsla(),
-                    )))
+                    .child(
+                        div()
+                            .text_color(if more { p.text_muted } else { p.text }.hsla())
+                            .child(highlighted(&item.title, &item.highlights, p.sage.hsla())),
+                    )
                     .children(item.detail.clone().map(|detail| {
                         div()
                             .min_w_0()
@@ -531,16 +787,87 @@ impl Render for Palette {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let rows: Vec<_> = self
-            .items
-            .iter()
-            .enumerate()
-            .map(|(ix, item)| self.render_row(ix, item, cx).into_any_element())
-            .collect();
+        let mut rows = Vec::new();
+        for (ix, item) in self.items.iter().enumerate() {
+            if let Some(title) = self.meta.get(ix).and_then(|m| m.header.clone()) {
+                rows.push(
+                    div()
+                        .id(("palette-section", ix))
+                        .test_support()
+                        .px(px(10.))
+                        .pt(px(if ix == 0 { 2. } else { 10. }))
+                        .pb(px(3.))
+                        .text_size(m.text_xs)
+                        .text_color(p.text_subtle.hsla())
+                        .child(title)
+                        .into_any_element(),
+                );
+            }
+            rows.push(self.render_row(ix, item, cx).into_any_element());
+        }
+        let active = self.active_chip(cx);
+        let chips: Vec<_> = {
+            let mut chips = Vec::new();
+            let providers = ordered_providers(cx);
+            if providers.len() > 1 {
+                chips.push((Chip::All, SharedString::from("All")));
+            }
+            for provider in providers {
+                let chip = if provider.prefix().is_empty() {
+                    Chip::Files
+                } else {
+                    Chip::Prefix(provider.prefix())
+                };
+                chips.push((chip, provider.label()));
+            }
+            chips
+                .into_iter()
+                .map(|(chip, label)| {
+                    let on = chip == active;
+                    div()
+                        .id(SharedString::from(format!(
+                            "palette-chip-{}",
+                            label.to_lowercase()
+                        )))
+                        .test_support()
+                        .cursor_pointer()
+                        .px(px(9.))
+                        .py(px(2.))
+                        .rounded_full()
+                        .text_size(m.text_sm)
+                        .when(on, |c| {
+                            c.bg(p.surface_selected.hsla()).text_color(p.text.hsla())
+                        })
+                        .when(!on, |c| {
+                            c.text_color(p.text_muted.hsla())
+                                .hover(|c| c.bg(p.surface_strong.hsla()))
+                        })
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.switch(chip, window, cx)),
+                        )
+                        .child(label)
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let chip_row = (!chips.is_empty()).then(|| {
+            div()
+                .id("palette-chips")
+                .test_support()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(10.))
+                .py(px(7.))
+                .border_b_1()
+                .border_color(p.border.hsla())
+                .children(chips)
+        });
         let nothing = self.items.is_empty() && self.searching.is_none();
         let empty_text = self
             .provider
             .as_ref()
+            .filter(|_| !self.sectioned)
             .map(|p| p.empty_text())
             .unwrap_or_else(|| "Nothing matches".into());
 
@@ -620,6 +947,7 @@ impl Render for Palette {
                     this.confirm_secondary(window, cx);
                 }
             }))
+            .children(chip_row)
             .child(field)
             .child(list)
             .children(problems);

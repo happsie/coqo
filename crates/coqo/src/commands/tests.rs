@@ -482,7 +482,7 @@ fn palette_screenshots() {
     let dir = std::env::var_os("COQO_SHOT_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    for (query, suffix) in [(">", ""), (">new", "-query")] {
+    for (query, suffix) in [("", ""), ("key", "-query")] {
         for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
             let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
                 crate::workspace::init(None, cx);
