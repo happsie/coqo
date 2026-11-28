@@ -56,8 +56,11 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
+      # PRs run only the fast gate (Linux). macOS runs after merge, on pushes to
+      # main; a red main is fixed forward (see the main-red job). Temporary
+      # until #392 restores the full PR gate before v1.0.
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -117,3 +120,33 @@ jobs:
 
       - name: Mod boundary check
         run: scripts/check-mod-boundary.sh
+
+  # A red main opens (or updates) one issue, so the next free agent fixes it
+  # forward before taking other work.
+  main-red:
+    name: report a red main
+    needs: [rust, policy]
+    if: failure() && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh label create main-red -R "$REPO" --color B60205 \
+            --description "CI failed on main; fix forward first" 2>/dev/null || true
+          body="CI failed on \`main\` at $SHA: $RUN"
+          n=$(gh issue list -R "$REPO" --state open --label main-red --json number -q '.[0].number')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" -R "$REPO" --body "$body"
+          else
+            gh issue create -R "$REPO" --label main-red --title "CI is red on main" \
+              --body "$body
+
+          Fix forward in a PR before taking other work. Close this issue when main is green again."
+          fi
