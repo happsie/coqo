@@ -389,3 +389,23 @@ fn settings_screenshots() {
         println!("wrote {}", path.display());
     }
 }
+
+#[test]
+fn the_rail_settings_button_opens_the_tab_and_brings_it_forward() {
+    let mut ui = open_ui("");
+    assert!(ui.page().is_none());
+    ui.click("settings");
+    ui.wait_for("the settings tab", |ui| ui.page().is_some());
+    ui.click("settings");
+    ui.cx.run_until_parked();
+    let tabs = ui.cx.read(|cx| {
+        let dock = ui.shell.read(cx).dock().clone();
+        let dock = dock.read(cx);
+        dock.tree()
+            .tabs()
+            .into_iter()
+            .filter(|t| t.kind == page::KIND)
+            .count()
+    });
+    assert_eq!(tabs, 1);
+}

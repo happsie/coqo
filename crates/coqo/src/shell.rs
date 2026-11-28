@@ -259,6 +259,7 @@ impl Shell {
             |this, _, event: &RailEvent, window, cx| match event {
                 RailEvent::OpenAlert(alert) => this.open_alert((**alert).clone(), window, cx),
                 RailEvent::ShowAgents => this.show_agents(window, cx),
+                RailEvent::ShowSettings => this.show_settings(None, window, cx),
             },
         ));
         ShellWindows::add(window.window_handle(), cx.entity().downgrade(), cx);

@@ -113,6 +113,8 @@ pub enum RailEvent {
     OpenAlert(Box<Alert>),
     /// Show the agents overview (its button was clicked).
     ShowAgents,
+    /// Open the Settings tab (its button was clicked).
+    ShowSettings,
 }
 
 /// A click on the bell this soon after the alert center closed by a click
@@ -384,6 +386,7 @@ impl Render for Rail {
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let muted = p.text_muted.hsla();
+        let hover = p.surface.hsla();
         div()
             .id("workspace-rail")
             .test_support()
@@ -409,7 +412,22 @@ impl Render for Rail {
             .child(div().flex_1())
             .child(self.render_agents(window, cx))
             .child(self.render_bell(cx))
-            .child(rail_button("settings", cx).child(icon(Icon::Settings, px(20.), muted)))
+            .child(
+                rail_button("settings", cx)
+                    .test_support()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(icon(Icon::Settings, px(20.), muted))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(RailEvent::ShowSettings)))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| RailTooltip {
+                            name: "Settings".into(),
+                            key: Some(shortcut("Ctrl ,")),
+                            sessions: Vec::new(),
+                        })
+                        .into()
+                    }),
+            )
     }
 }
 
