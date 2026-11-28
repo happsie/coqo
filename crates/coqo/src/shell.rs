@@ -548,13 +548,31 @@ impl Shell {
     /// commands, `""` for the default mode). Asked again for the mode it
     /// shows, it closes; for another mode, it switches.
     pub fn toggle_palette(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_palette_mode(text, false, window, cx)
+    }
+
+    /// [`Shell::toggle_palette`], with the default mode limited to files
+    /// when `files_only` (Go to file).
+    pub fn toggle_palette_mode(
+        &mut self,
+        text: &str,
+        files_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::commands::palette::Pin;
+        let pin = if files_only { Pin::Files } else { Pin::All };
         if let Some((palette, _)) = &self.palette {
             let palette = palette.clone();
-            let same = palette.read(cx).text(cx).trim() == text;
+            let same = {
+                let p = palette.read(cx);
+                p.text(cx).trim() == text && (!text.is_empty() || p.pin() == pin)
+            };
             palette.update(cx, |palette, cx| {
                 if same {
                     palette.close(window, cx);
                 } else {
+                    palette.set_pin(pin, cx);
                     palette.set_text(text, window, cx);
                     palette.focus(window, cx);
                 }
@@ -564,7 +582,11 @@ impl Shell {
         let fallback = Some(self.dock.read(cx).focus_handle(cx));
         let workspace = self.workspaces.read(cx).current().map(|c| c.id.clone());
         let scope = PaletteScope::capture(fallback, self.dock.downgrade(), workspace, window, cx);
-        let palette = cx.new(|cx| Palette::new(scope, text, window, cx));
+        let palette = cx.new(|cx| {
+            let mut palette = Palette::new(scope, text, window, cx);
+            palette.set_pin(pin, cx);
+            palette
+        });
         let closed = cx.subscribe(&palette, |this, _, event, cx| match event {
             PaletteEvent::Closed => {
                 this.palette = None;
@@ -930,12 +952,23 @@ impl Shell {
     /// `Ctrl/Cmd+Shift+F`: the Search pane, its query focused and seeded
     /// with the active editor's selection.
     fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let selection = {
+        self.show_search_for(None, window, cx)
+    }
+
+    /// The Search pane with `query` in its field (the palette's "Search for
+    /// … in files"), or, without one, the editor's selection.
+    pub fn show_search_for(
+        &mut self,
+        query: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = query.or_else(|| {
             let dock = self.dock.read(cx);
             dock.active_tab()
                 .and_then(|id| dock.tab(id)?.downcast::<files::editor::FileEditor>())
                 .and_then(|f| f.read(cx).selected_text(cx))
-        };
+        });
         let Some(view) = self.show_pane(crate::search::PANE, window, cx) else {
             return;
         };
@@ -1062,7 +1095,7 @@ impl Render for Shell {
             }))
             .on_action(
                 cx.listener(|this, _: &files::finder::FindFile, window, cx| {
-                    this.toggle_palette("", window, cx)
+                    this.toggle_palette_mode("", true, window, cx)
                 }),
             )
             .map(|el| files::actions::on_active_file(el, cx))
@@ -1483,15 +1516,17 @@ fn top_bar(
         .child(
             div()
                 .flex_1()
-                .child("Search files, symbols, commands, agents"),
+                .child("Search files, commands, settings, agents"),
         )
         .children(search_keys.map(|keys| kbd(keys, cx)));
     // The command palette opens right under the search, as wide.
     let search = div()
         .relative()
-        .flex_1()
-        .max_w(px(520.))
-        .mx_auto()
+        .id("command-search-slot")
+        .test_support()
+        .flex_none()
+        .w(px(520.))
+        .min_w_0()
         .child(search)
         .children(palette.map(|palette| {
             div()
@@ -1512,13 +1547,26 @@ fn top_bar(
             .gap(px(14.))
             .px(px(6.))
             .py(px(2.))
-            .child(brand)
+            // The two sides share the rest equally, so the search sits in
+            // the middle of the window, not of what is left between them.
+            .child(
+                div()
+                    .flex_1()
+                    .flex_basis(px(0.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(brand),
+            )
             .child(search)
             .child(
                 div()
                     .id("top-bar-end")
+                    .flex_1()
+                    .flex_basis(px(0.))
+                    .min_w_0()
                     .flex()
                     .items_center()
+                    .justify_end()
                     .gap(px(10.))
                     .children(end),
             ),

@@ -75,7 +75,7 @@ const INDEXING_RETRIES: usize = 40;
 /// and the recently opened list. Called by [`super::init`].
 pub fn init(cx: &mut App) {
     palette::register_provider(cx, Rc::new(FilesProvider::default()));
-    cx.on_action(|_: &FindFile, cx| commands::open_in_active_window("", cx));
+    cx.on_action(|_: &FindFile, cx| commands::open_palette_in_active_window("", true, cx));
     commands::register(
         cx,
         [Command::new(FIND_FILE, "Go to file…", "File", FindFile).key(FIND_FILE_KEY)],
@@ -475,6 +475,18 @@ impl FilesProvider {
 impl PaletteProvider for FilesProvider {
     fn prefix(&self) -> &'static str {
         ""
+    }
+
+    fn label(&self) -> SharedString {
+        "Files".into()
+    }
+
+    fn order(&self) -> u8 {
+        0
+    }
+
+    fn section_limit(&self) -> usize {
+        6
     }
 
     fn placeholder(&self) -> SharedString {

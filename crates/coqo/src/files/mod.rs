@@ -146,6 +146,8 @@ mod actions_tests;
 #[cfg(test)]
 mod finder_tests;
 #[cfg(test)]
+mod palette_tests;
+#[cfg(test)]
 mod status_tests;
 #[cfg(test)]
 mod tests;

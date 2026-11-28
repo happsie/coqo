@@ -2,18 +2,21 @@
 
 The command palette opens from the top bar's command search (design board 1). Every command, its keys and the user's `keybindings.toml` are covered here. The code is in `crates/coqo/src/commands/`, and the decisions are in [ADR 0023](../adr/0023-commands-and-keybindings.md).
 
-![The palette on the commands, with two recently used ones first](screenshots/palette-dark.png)
+![The default mode: every kind of result in sections](screenshots/palette-dark.png)
 
 ## Opening it
 
 - **`Ctrl Shift P`** (`⌘⇧P` on macOS) opens it on the commands. The field starts with `>`.
-- **`Ctrl P`** (`⌘P`), **`Ctrl K`** (`⌘K`, the key the search field shows) and a **click on the search field** open it in its default mode: the [file finder](#the-file-finder).
+- **`Ctrl K`** (`⌘K`, the key the search field shows) and a **click on the search field** open it in its default mode: [one mixed search](#the-default-mode-one-search-in-sections).
+- **`Ctrl P`** (`⌘P`, Go to file) opens the default mode limited to files: the [file finder](#the-file-finder).
 - Pressing the same key again closes it. Pressing the other one switches mode.
 - **Esc** or a click outside closes it, and the focus goes back to where it was.
 
 ## Layout
 
 - **Card:** a popover (`surface`, `border_strong` hairline, 14 px radius, deep shadow). It hangs 44 px below the top of the command search, as wide as the search (at least 420 px), and above everything else in the window.
+- **Placement:** the top bar's search is centred on the window (the two sides of the bar share the rest equally, so sidebar and rail widths don't move it), 520 px wide at most. The card hangs under it with the same width and centre.
+- **Chips:** a row of mode chips at the top of the card, above the field: All, Files, Commands, Settings, Agents, Text (and Symbols once a provider registers). A click on one switches the mode and keeps the query. The lit chip follows the field, so typing a prefix lights its chip. They are controls, not key hints, and explain no keys. Go to file lights Files.
 - **Field:** a search icon in `text_muted` and a one-line field at `text_md`, 14 px side padding, with a `border` hairline under it. The placeholder belongs to the default mode ("Search files by name (add :line to go to a line)").
 - **Rows:** 10 px padding and a `radius_control` corner.
   - The category comes first in `text_subtle` ("Diff:"), then the title in `text`, with the matched characters semibold in `sage`.
@@ -23,8 +26,6 @@ The command palette opens from the top bar's command search (design board 1). Ev
 - **Empty:** "No command matches here" in `text_subtle`.
 - **Problems:** if `keybindings.toml` has problems, a `sand` line says how many and points to the log.
 - **No footer:** the palette shows no key hints (see the [README](README.md)). The keys still work.
-
-![Typing "new" after the >: fuzzy matches highlighted in sage](screenshots/palette-query-dark.png)
 
 ## What it lists
 
@@ -40,18 +41,36 @@ The command palette opens from the top bar's command search (design board 1). Ev
 
 The field's first character picks the provider (`commands::PaletteProvider`):
 
-| Prefix | Mode | State |
+| Prefix | Mode (chip) | State |
 |---|---|---|
 | `>` | Commands | #25 |
-| none | Default: files | The file finder, #162 (`Ctrl/Cmd+P`) |
-| `@` | Symbols | Free |
-| `#` | Free | Free |
+| none | Default: every mode in sections (All); Files alone is the Files chip and Go to file | #162 |
+| `#` | Settings | The settings schema and the Settings tab's pages |
+| `&` | Agents | Open agent sessions |
+| `%` | Text | One row that opens the Search pane with the query |
+| `@` | Symbols | Free (#301); a chip and a section appear once a provider registers |
+
+Nothing needs a prefix: the default mode searches every provider and the chips are filters.
 
 A provider returns a `Task` of items, so a daemon query (`fs/find`) fits. It also gets the `PaletteScope` (window, previous focus, dock, workspace) to open what the user picks. `confirm_secondary` is `Ctrl/Cmd+Enter` (the same as Enter unless the mode has a second way):
 
 ```rust
 commands::palette::register_provider(cx, Rc::new(FilesProvider::default())); // prefix ""
 ```
+
+## The default mode: one search in sections
+
+With no prefix the palette asks every provider and lists the answers in sections, each capped to a few rows (Files 6, Commands, Settings and Agents 4). When there is more, the section ends with a **More files** (or commands, …) row that switches to that mode.
+
+- **Section order:** best match first. A section ranks by how well its top row's title matches the query (the chat composer's matcher), so "settings" can put Commands or Settings above Files. Ties fall back to Files, Commands, Settings, Agents. **Text in files** is always last.
+- **Files:** as in [the finder](#the-file-finder).
+- **Commands:** the matching commands, as in `>`.
+- **Settings** (`settings/palette.rs`): the Settings tab's sections and pages (Keyboard shortcuts), and every field of the schema, matched on its title, key and description. A row shows the setting's title and its section. Picking one opens the Settings tab at that section.
+- **Agents** (`agents/palette.rs`): the open sessions from the agents overview's feed, matched on title, worktree folder or workspace name. A row starts with the status dot (working, waiting, error, idle) and says the state. Picking one opens or focuses its chat.
+- **Text in files** (`search/mod.rs`): one row, `Search for "query" in files`, that opens the Search pane with the query.
+- **Symbols:** only when a provider with prefix `@` is registered (#301, not built).
+
+![Typing "key": commands, settings and the text row](screenshots/palette-query-dark.png)
 
 ## The file finder
 
@@ -139,9 +158,9 @@ The file lives in the config directory: `~/.config/coqo/keybindings.toml` (`$XDG
 
 ## Light appearance
 
-![The palette in the light appearance](screenshots/palette-light.png)
+![The default mode in the light appearance](screenshots/palette-light.png)
 
-![Fuzzy matches in the light appearance](screenshots/palette-query-light.png)
+![Sections in the light appearance](screenshots/palette-query-light.png)
 
 ![The file finder in the light appearance](screenshots/finder-light.png)
 

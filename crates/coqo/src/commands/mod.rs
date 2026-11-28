@@ -54,9 +54,9 @@ const OPEN_COMMANDS_KEY: &str = "cmd-shift-p";
 #[cfg(not(target_os = "macos"))]
 const OPEN_COMMANDS_KEY: &str = "ctrl-shift-p";
 #[cfg(target_os = "macos")]
-const OPEN_SEARCH_KEY: &str = "cmd-k";
+pub(crate) const OPEN_SEARCH_KEY: &str = "cmd-k";
 #[cfg(not(target_os = "macos"))]
-const OPEN_SEARCH_KEY: &str = "ctrl-k";
+pub(crate) const OPEN_SEARCH_KEY: &str = "ctrl-k";
 
 /// Marks [`init`] as done.
 struct Initialized;
@@ -188,6 +188,12 @@ pub fn is_available(command: &Command, scope: &PaletteScope) -> bool {
 /// workbench handles the actions itself while the focus is in it; this is
 /// for when nothing in the window has the focus.
 pub(crate) fn open_in_active_window(text: &'static str, cx: &mut App) {
+    open_palette_in_active_window(text, false, cx)
+}
+
+/// Like [`open_in_active_window`]; `files_only` keeps the default mode to
+/// files (Go to file).
+pub(crate) fn open_palette_in_active_window(text: &'static str, files_only: bool, cx: &mut App) {
     let Some(handle) = cx.active_window() else {
         return;
     };
@@ -198,7 +204,9 @@ pub(crate) fn open_in_active_window(text: &'static str, cx: &mut App) {
         };
         handle
             .update(cx, |_, window, cx| {
-                shell.update(cx, |shell, cx| shell.toggle_palette(text, window, cx))
+                shell.update(cx, |shell, cx| {
+                    shell.toggle_palette_mode(text, files_only, window, cx)
+                })
             })
             .ok();
     });
@@ -262,6 +270,18 @@ pub struct CommandsProvider;
 impl PaletteProvider for CommandsProvider {
     fn prefix(&self) -> &'static str {
         COMMANDS_PREFIX
+    }
+
+    fn label(&self) -> SharedString {
+        "Commands".into()
+    }
+
+    fn order(&self) -> u8 {
+        10
+    }
+
+    fn section_limit(&self) -> usize {
+        4
     }
 
     fn placeholder(&self) -> SharedString {
