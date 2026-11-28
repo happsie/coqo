@@ -27,6 +27,72 @@ use tokio_util::sync::CancellationToken;
 /// How long tests wait for the daemon.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Wait until `check` passes, and return what it returns.
+///
+/// `check` asserts the very state the test goes on to rely on, with
+/// `assert_eq!`, `assert!` or `expect`, and only reads it. Until it stops
+/// panicking, `settle` runs (run the executor until parked, render a frame)
+/// and `check` is tried again. Once [`TIMEOUT`] has passed, `check` runs one
+/// last time with its panic let through, so a timeout fails with the
+/// assertion's own message: what was expected, and what the state was.
+///
+/// Prefer it to a `wait_for(.., |ui| condition)` followed by assertions on
+/// related state: those assertions can run before that state caught up
+/// (docs/testing.md).
+pub fn wait_until<S, R>(
+    state: &mut S,
+    settle: impl FnMut(&mut S),
+    check: impl FnMut(&mut S) -> R,
+) -> R {
+    wait_until_within(TIMEOUT, state, settle, check)
+}
+
+fn wait_until_within<S, R>(
+    timeout: Duration,
+    state: &mut S,
+    mut settle: impl FnMut(&mut S),
+    mut check: impl FnMut(&mut S) -> R,
+) -> R {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        settle(state);
+        if std::time::Instant::now() >= deadline {
+            eprintln!("wait_until: still failing after {timeout:?}");
+            return check(state);
+        }
+        let attempt =
+            quietly(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(state))));
+        if let Ok(value) = attempt {
+            return value;
+        }
+        // Polling, not synchronisation: the daemon runs on real threads.
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Run `f` with this thread's panic messages silenced, so [`wait_until`]'s
+/// failed attempts don't fill the test's output. Other threads still report
+/// theirs.
+fn quietly<R>(f: impl FnOnce() -> R) -> R {
+    use std::cell::Cell;
+    thread_local! {
+        static QUIET: Cell<bool> = const { Cell::new(false) };
+    }
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if !QUIET.with(Cell::get) {
+                report(info);
+            }
+        }));
+    });
+    QUIET.with(|quiet| quiet.set(true));
+    let result = f();
+    QUIET.with(|quiet| quiet.set(false));
+    result
+}
+
 /// A `coqod` served on a background runtime.
 pub struct TestDaemon {
     pub runtime: Runtime,
@@ -420,4 +486,36 @@ pub fn record_key_actions(
         })
     });
     (seen, subscription)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{wait_until, wait_until_within};
+
+    #[test]
+    fn waits_until_the_assertion_holds_and_returns_its_value() {
+        let mut polls = 0;
+        let seen = wait_until(
+            &mut polls,
+            |polls| *polls += 1,
+            |polls| {
+                assert!(*polls >= 3, "only {polls} polls");
+                *polls
+            },
+        );
+        assert_eq!(seen, 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "assertion `left == right` failed: the count\n  left: 1\n right: 2")]
+    fn a_timeout_fails_with_the_last_assertion() {
+        wait_until_within(
+            Duration::from_millis(50),
+            &mut 1,
+            |_| (),
+            |n| assert_eq!(*n, 2, "the count"),
+        );
+    }
 }

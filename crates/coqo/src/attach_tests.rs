@@ -36,7 +36,7 @@ use crate::{
     layout::{DaemonLayoutStore, LAYOUT_KEY, parse},
     resume::{Resumable, Update},
     shell::{DEFAULT_WORKSPACE, Shell},
-    test_support::{Fixture, TIMEOUT, write},
+    test_support::{self, Fixture, TIMEOUT, write},
     welcome, windows,
     workspace::{self, KnownWorkspaces, Workspaces},
 };
@@ -112,14 +112,25 @@ impl Ui {
             .unwrap()
     }
 
+    /// Run the executor until parked and render every window.
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        for ix in 0..self.windows.len() {
+            self.frame(ix, |_, _| ());
+        }
+    }
+
+    /// Run until `check`'s assertions hold, letting real time pass for the
+    /// daemon; a timeout fails with the last assertion (docs/testing.md).
+    fn wait_until<R>(&mut self, check: impl FnMut(&mut Self) -> R) -> R {
+        test_support::wait_until(self, Self::settle, check)
+    }
+
     /// Run until `done` holds, letting real time pass for the daemon.
     fn wait_for(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
-            self.cx.run_until_parked();
-            for ix in 0..self.windows.len() {
-                self.frame(ix, |_, _| ());
-            }
+            self.settle();
             if done(self) {
                 return;
             }
@@ -562,7 +573,7 @@ fn layouts_live_with_their_workspace_in_the_daemon() {
     });
     let (project, _) = ui.current(0).unwrap();
     // The old layout was imported into the workspace, once.
-    assert_eq!(ui.layout(0).sidebar.width, 333.);
+    ui.wait_until(|ui| assert_eq!(ui.layout(0).sidebar.width, 333.));
     assert_eq!(fallback.load(DEFAULT_WORKSPACE).unwrap(), None);
     ui.open_tab(0, welcome::new);
     ui.save_now(0);
@@ -578,13 +589,12 @@ fn layouts_live_with_their_workspace_in_the_daemon() {
                 .and_then(parse)
         })
     };
-    let deadline = Instant::now() + TIMEOUT;
-    while saved(&fixture, &project).is_none_or(|l| tab_kinds(&l).is_empty()) {
-        assert!(Instant::now() < deadline, "the layout never reached coqod");
-        ui.cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(saved(&fixture, &project).unwrap().sidebar.width, 333.);
+    let layout = ui.wait_until(|_| {
+        let layout = saved(&fixture, &project).expect("the layout reached coqod");
+        assert_eq!(tab_kinds(&layout), ["welcome"], "the saved tabs");
+        layout
+    });
+    assert_eq!(layout.sidebar.width, 333.);
     assert_eq!(fallback.load(project.0.as_str()).unwrap(), None);
 
     // Another workspace in the same window starts from the default layout.
@@ -593,35 +603,37 @@ fn layouts_live_with_their_workspace_in_the_daemon() {
         ui.current_name(0).as_deref() == Some("other-service")
     });
     let (other_id, _) = ui.current(0).unwrap();
-    assert!(ui.tab_kinds(0).is_empty());
-    assert_ne!(ui.layout(0).sidebar.width, 333.);
+    ui.wait_until(|ui| {
+        assert!(ui.tab_kinds(0).is_empty());
+        assert_ne!(ui.layout(0).sidebar.width, 333.);
+    });
     ui.open_tab(0, welcome::new);
     ui.open_tab(0, welcome::new);
     ui.save_now(0);
 
     // Back to the first: its layout comes back.
     ui.open_folder(0, fixture.project.clone());
-    ui.wait_for("the first workspace again", |ui| {
-        ui.current(0).map(|c| c.0) == Some(project.clone())
+    ui.wait_until(|ui| {
+        assert_eq!(ui.current(0).map(|c| c.0), Some(project.clone()));
+        assert_eq!(ui.tab_kinds(0), ["welcome"]);
+        assert_eq!(ui.layout(0).sidebar.width, 333.);
     });
-    assert_eq!(ui.tab_kinds(0), ["welcome"]);
-    assert_eq!(ui.layout(0).sidebar.width, 333.);
     ui.quit();
 
     // A new UI, with nothing on disk: the daemon's copy comes back.
     let mut ui = start_ui(&fixture, None, MemoryLayoutStore::default());
-    ui.wait_for("the last workspace", |ui| {
-        ui.current(0).map(|c| c.0) == Some(project.clone())
+    ui.wait_until(|ui| {
+        assert_eq!(ui.current(0).map(|c| c.0), Some(project.clone()));
+        assert_eq!(ui.tab_kinds(0), ["welcome"]);
+        assert_eq!(ui.layout(0).sidebar.width, 333.);
     });
-    assert_eq!(ui.tab_kinds(0), ["welcome"]);
-    assert_eq!(ui.layout(0).sidebar.width, 333.);
     // A second window on the other workspace opens with its layout.
     let second = ui.open_window();
     ui.open_folder(second, other);
-    ui.wait_for("the other workspace", |ui| {
-        ui.current(second).map(|c| c.0) == Some(other_id.clone())
+    ui.wait_until(|ui| {
+        assert_eq!(ui.current(second).map(|c| c.0), Some(other_id.clone()));
+        assert_eq!(ui.tab_kinds(second), ["welcome", "welcome"]);
     });
-    assert_eq!(ui.tab_kinds(second), ["welcome", "welcome"]);
 }
 
 #[test]
