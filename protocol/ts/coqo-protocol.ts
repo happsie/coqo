@@ -2273,6 +2273,8 @@ export type RemoveWorktreeParams = {
   path: string;
   /** A root in the worktree's repository (any of its worktrees). */
   root: RootId;
+  /** Remove it although it is locked (`git worktree lock`; Claude Code locks an agent's worktree while it uses it): unlock it, then remove it, still never forced. Without this a locked worktree is refused. */
+  unlock?: boolean;
   /** The workspace. */
   workspace: WorkspaceId;
 };
@@ -4126,6 +4128,10 @@ export type Worktree = {
   changes?: number | null;
   /** The commit checked out; absent on a branch with no commits yet. */
   head?: string | null;
+  /** The lock reason names a process (`pid N`) that is alive on this machine: an agent is using the worktree right now (best effort). */
+  lock_pid_alive?: boolean;
+  /** Why it is locked, as `git worktree lock --reason` or the tool that locked it wrote it (Claude Code: `claude agent agent-… (pid 6034 …)`). Absent when unlocked or locked without a reason. */
+  lock_reason?: string | null;
   /** Locked (`git worktree lock`): git refuses to remove it. */
   locked: boolean;
   /** The main worktree, which is never removed. */

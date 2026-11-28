@@ -197,6 +197,20 @@ impl Ui {
         });
     }
 
+    /// Ask the daemon for the list again (files changed by hand aren't
+    /// announced) and wait for it.
+    fn refresh_list(&mut self) {
+        let switcher = self.switcher();
+        self.cx
+            .update_window(self.window, |_, _, cx| {
+                switcher.update(cx, |s, cx| s.refresh(cx));
+            })
+            .unwrap();
+        self.wait_for("the list again", |ui| {
+            ui.cx.read(|cx| !ui.switcher().read(cx).is_busy()) && ui.shows("worktree-popover")
+        });
+    }
+
     /// The row of the worktree in folder `name`.
     fn row_of(&self, name: &str) -> usize {
         self.listed()
@@ -510,6 +524,105 @@ fn removal_warns_never_forces_and_keeps_the_main_worktree() {
     );
     ui.open_list(1);
     assert!(!ui.shows(("worktree-remove", 0usize)));
+}
+
+/// #399: Claude Code locks its agents' worktrees, and they still can be
+/// removed: the row shows the lock (the reason in its tooltip), the trash
+/// opens a confirmation that says an agent may be using it, and
+/// "Remove anyway" unlocks and removes it, never forcing.
+#[test]
+fn a_locked_worktree_can_be_removed_after_confirming() {
+    let mut ui = open(&ScriptedProvider::new());
+    let agent_dir = ui.tmp.path().join("agent-wt");
+    let dir = agent_dir.to_str().unwrap().to_owned();
+    ui.repo.git(&["worktree", "add", "-q", "-b", "agent", &dir]);
+    // A process that is gone, so the wording is "may".
+    let reason = "claude agent agent-a5c4 (pid 999999999 start 26842)";
+    ui.repo.git(&["worktree", "lock", "--reason", reason, &dir]);
+    ui.open_list(2);
+    let row = ui.row_of("agent-wt");
+    let main_row = ui.row_of("shop");
+
+    // The lock shows on its row only, and the main worktree has no trash.
+    assert!(ui.shows(("worktree-lock", row)));
+    assert!(!ui.shows(("worktree-lock", main_row)));
+    assert!(!ui.shows(("worktree-remove", main_row)));
+    assert!(ui.shows(("worktree-remove", row)));
+    let locked = ui
+        .cx
+        .read(|cx| ui.switcher().read(cx).worktrees()[row].clone());
+    assert!(locked.locked && locked.lock_reason.as_deref() == Some(reason));
+
+    // The trash asks first, in words for a lock; nothing is removed yet.
+    ui.click(("worktree-remove", row));
+    assert!(ui.shows("worktree-removal"));
+    let pending = ui
+        .cx
+        .read(|cx| ui.switcher().read(cx).pending_removal().cloned())
+        .unwrap();
+    let lock = pending.locked.clone().unwrap();
+    assert_eq!(lock.reason.as_deref(), Some(reason));
+    assert!(!lock.active);
+    assert_eq!(
+        lock.warning(),
+        format!("This worktree is locked: {reason}. An agent may still be using it.")
+    );
+    assert!(ui.shows("worktree-remove-anyway"));
+    assert!(agent_dir.exists());
+    ui.click("worktree-remove-cancel");
+    assert!(!ui.shows("worktree-removal"));
+    assert!(agent_dir.exists());
+
+    // Work in it still stops removal: no way to force it.
+    std::fs::write(agent_dir.join("notes.txt"), "half done\n").unwrap();
+    ui.refresh_list();
+    let row = ui.row_of("agent-wt");
+    ui.wait_for("the change count", |ui| ui.listed()[row].2 == Some(1));
+    ui.click(("worktree-remove", row));
+    assert!(ui.shows("worktree-removal"));
+    assert!(!ui.shows("worktree-remove-anyway"));
+    ui.click("worktree-remove-cancel");
+    std::fs::remove_file(agent_dir.join("notes.txt")).unwrap();
+
+    // Confirmed: unlocked and removed.
+    ui.refresh_list();
+    let row = ui.row_of("agent-wt");
+    ui.wait_for("the change count", |ui| ui.listed()[row].2 == Some(0));
+    ui.click(("worktree-remove", row));
+    assert!(ui.shows("worktree-remove-anyway"));
+    ui.click("worktree-remove-anyway");
+    ui.wait_for("the worktree to go", |_| !agent_dir.exists());
+    ui.wait_for("the list to follow", |ui| {
+        ui.cx.read(|cx| !ui.switcher().read(cx).is_busy()) && ui.listed().len() == 1
+    });
+    assert!(!ui.shows("worktree-removal"));
+    assert!(
+        ui.repo
+            .git(&["branch", "--list", "agent"])
+            .contains("agent")
+    );
+}
+
+#[test]
+fn lock_wording_says_when_an_agent_is_using_the_worktree_right_now() {
+    use super::LockNote;
+    let note = |reason: Option<&str>, active| LockNote {
+        reason: reason.map(str::to_owned),
+        active,
+    };
+    assert_eq!(
+        note(Some("claude agent x (pid 1)"), true).warning(),
+        "This worktree is locked: claude agent x (pid 1). An agent is using it right now."
+    );
+    assert_eq!(
+        note(None, false).warning(),
+        "This worktree is locked. An agent may still be using it."
+    );
+    assert_eq!(
+        note(Some("claude agent x (pid 1)"), true).tooltip(),
+        "Locked: claude agent x (pid 1)"
+    );
+    assert_eq!(note(None, false).tooltip(), "Locked");
 }
 
 /// What the row of the worktree in folder `name` says a chat elsewhere

@@ -973,6 +973,15 @@ pub struct Worktree {
     pub main: bool,
     /// Locked (`git worktree lock`): git refuses to remove it.
     pub locked: bool,
+    /// Why it is locked, as `git worktree lock --reason` or the tool that
+    /// locked it wrote it (Claude Code: `claude agent agent-… (pid 6034 …)`).
+    /// Absent when unlocked or locked without a reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_reason: Option<String>,
+    /// The lock reason names a process (`pid N`) that is alive on this
+    /// machine: an agent is using the worktree right now (best effort).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lock_pid_alive: bool,
     /// Its folder is gone; removing it only forgets it.
     pub prunable: bool,
     /// Changed files, staged or not, untracked included; absent when its
@@ -1040,6 +1049,11 @@ pub struct RemoveWorktreeParams {
     /// Coqo never forces it.
     #[serde(default)]
     pub confirm: bool,
+    /// Remove it although it is locked (`git worktree lock`; Claude Code
+    /// locks an agent's worktree while it uses it): unlock it, then remove
+    /// it, still never forced. Without this a locked worktree is refused.
+    #[serde(default)]
+    pub unlock: bool,
 }
 
 /// Result of [`RemoveWorktree`].

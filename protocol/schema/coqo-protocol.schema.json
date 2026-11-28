@@ -6686,6 +6686,11 @@
           "$ref": "#/$defs/RootId",
           "description": "A root in the worktree's repository (any of its worktrees)."
         },
+        "unlock": {
+          "default": false,
+          "description": "Remove it although it is locked (`git worktree lock`; Claude Code\nlocks an agent's worktree while it uses it): unlock it, then remove\nit, still never forced. Without this a locked worktree is refused.",
+          "type": "boolean"
+        },
         "workspace": {
           "$ref": "#/$defs/WorkspaceId",
           "description": "The workspace."
@@ -12636,6 +12641,17 @@
         },
         "head": {
           "description": "The commit checked out; absent on a branch with no commits yet.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lock_pid_alive": {
+          "description": "The lock reason names a process (`pid N`) that is alive on this\nmachine: an agent is using the worktree right now (best effort).",
+          "type": "boolean"
+        },
+        "lock_reason": {
+          "description": "Why it is locked, as `git worktree lock --reason` or the tool that\nlocked it wrote it (Claude Code: `claude agent agent-… (pid 6034 …)`).\nAbsent when unlocked or locked without a reason.",
           "type": [
             "string",
             "null"

@@ -729,6 +729,7 @@ async fn worktrees_are_workspaces_of_one_project() {
         root: main.roots[0].id,
         path: path.to_owned(),
         confirm,
+        unlock: false,
     };
     let err = h
         .fail::<gm::RemoveWorktree>(remove(f.path().to_str().unwrap(), true))
@@ -763,6 +764,79 @@ async fn worktrees_are_workspaces_of_one_project() {
         f.git(&["branch", "--list", "feature/x"])
             .contains("feature/x")
     );
+}
+
+/// #399: Claude Code locks an agent's worktree while it uses it. The list
+/// says why (and whether the process it names is alive); removing it needs
+/// the explicit `unlock` flag, and then it goes.
+#[tokio::test]
+async fn a_locked_worktree_lists_its_reason_and_is_removed_only_with_unlock() {
+    let (tmp, f) = repo_fixture();
+    let h = harness(true).await;
+    let main = h.open(f.path()).await;
+    let lock = |name: &str, reason: &str| {
+        let dir = tmp.path().join(name);
+        f.git(&["worktree", "add", "-q", "-b", name, dir.to_str().unwrap()]);
+        let dir = dir.canonicalize().unwrap();
+        f.git(&[
+            "worktree",
+            "lock",
+            "--reason",
+            reason,
+            dir.to_str().unwrap(),
+        ]);
+        dir
+    };
+    let live = format!(
+        "claude agent agent-live (pid {} start 1)",
+        std::process::id()
+    );
+    let live_dir = lock("live", &live);
+    let dead_reason = "claude agent agent-dead (pid 999999999 start 1)";
+    let dead_dir = lock("dead", dead_reason);
+
+    let list = h.call::<gm::Worktrees>(repo(&main)).await;
+    let find = |dir: &Path| {
+        list.worktrees
+            .iter()
+            .find(|w| w.path == dir.to_str().unwrap())
+            .unwrap()
+            .clone()
+    };
+    let (live_wt, dead_wt) = (find(&live_dir), find(&dead_dir));
+    assert!(live_wt.locked && dead_wt.locked);
+    assert_eq!(live_wt.lock_reason.as_deref(), Some(live.as_str()));
+    assert_eq!(dead_wt.lock_reason.as_deref(), Some(dead_reason));
+    assert!(live_wt.lock_pid_alive);
+    assert!(!dead_wt.lock_pid_alive);
+    assert!(!list.worktrees[0].locked && list.worktrees[0].lock_reason.is_none());
+
+    // Without the flag it is refused, and stays locked.
+    let remove = |dir: &Path, unlock: bool| gm::RemoveWorktreeParams {
+        workspace: main.id.clone(),
+        root: main.roots[0].id,
+        path: dir.to_str().unwrap().to_owned(),
+        confirm: false,
+        unlock,
+    };
+    let err = h.fail::<gm::RemoveWorktree>(remove(&dead_dir, false)).await;
+    assert_eq!(err.code, coqo_protocol::codes::INVALID_PARAMS);
+    assert!(dead_dir.exists());
+
+    // Uncommitted work still stops it, flag or not, and keeps the lock.
+    std::fs::write(dead_dir.join("a.txt"), "edited\n").unwrap();
+    let refused = h.call::<gm::RemoveWorktree>(remove(&dead_dir, true)).await;
+    assert!(!refused.removed);
+    assert_eq!(refused.changes, 1);
+    assert!(dead_dir.exists());
+    f.git(&["-C", dead_dir.to_str().unwrap(), "checkout", "--", "a.txt"]);
+
+    // With it, it is unlocked and removed; the branch stays.
+    let removed = h.call::<gm::RemoveWorktree>(remove(&dead_dir, true)).await;
+    assert!(removed.removed);
+    assert!(!dead_dir.exists());
+    assert!(live_dir.exists());
+    assert!(f.git(&["branch", "--list", "dead"]).contains("dead"));
 }
 
 /// Drop the events already sent, so the next wait sees only new ones.

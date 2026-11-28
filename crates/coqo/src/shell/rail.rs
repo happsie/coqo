@@ -1113,6 +1113,8 @@ mod screenshots {
             head: Some("4f1c2ab".into()),
             main,
             locked: false,
+            lock_reason: None,
+            lock_pid_alive: false,
             prunable: false,
             changes: Some(changes),
         }
@@ -1149,6 +1151,7 @@ mod screenshots {
             ("", false, false),
             ("-menu", true, false),
             ("-worktrees", false, true),
+            ("-worktrees-locked", false, true),
         ] {
             for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
                 let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
@@ -1222,19 +1225,28 @@ mod screenshots {
                                 // workspace, its work the main chat's.
                                 Worktree {
                                     branch: None,
+                                    locked: true,
+                                    lock_reason: Some(
+                                        "claude agent agent-a1b2 (pid 6034 start 26842)".into(),
+                                    ),
+                                    lock_pid_alive: true,
                                     ..row(
                                         &format!("{MAIN}/.claude/worktrees/agent-a1b2"),
                                         "",
                                         false,
-                                        2,
+                                        0,
                                     )
                                 },
                             ],
                             worktrees_dir: format!("{MAIN}-worktrees"),
                         };
-                        shell
-                            .switcher()
-                            .update(cx, |s, cx| s.set_for_tests(rows, switcher, cx));
+                        shell.switcher().update(cx, |s, cx| {
+                            s.set_for_tests(rows, switcher, cx);
+                            if suffix == "-worktrees-locked" {
+                                // The trash of the locked row, asked.
+                                s.ask_remove_for_tests(3, cx);
+                            }
+                        });
                         if menu {
                             shell
                                 .rail()
