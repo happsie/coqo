@@ -19,7 +19,7 @@ The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two 
 - Then one entry per section, 8 × 10 px padding, radius 10.
   - The chosen entry is `raised`, `text` and semibold.
   - The others are flat, in `text_muted`.
-- The order is the sections' own order: Appearance 10, Files 20, Questions and notes 25, Claude Code 30, Updates 40, mods without an order after them by title. Pages of their own are placed by their order. Keyboard shortcuts is 900.
+- The order is the sections' own order: Appearance 10, Files 20, Questions and notes 25, Claude Code 30, Git 35, Updates 40, mods without an order after them by title. Pages of their own are placed by their order. Keyboard shortcuts is 900.
 - At the bottom, in `text_xs` and `text_subtle`: "Workspace overrides are stored in `.coqo/settings.toml`", with the path in mono.
 
 **The main column** scrolls. From the top:

@@ -17,6 +17,10 @@
 //!   [`Repo::create_branch`], [`Repo::switch_branch`], the stash
 //!   operations, and worktrees ([`Repo::worktrees`], [`Repo::add_worktree`]
 //!   and [`Repo::remove_worktree`], which never forces).
+//! - **Network** (ADR 0034), the user's `git` with prompts off and URLs
+//!   [redacted](redact): [`Repo::fetch`], [`Repo::pull`] (fast-forward
+//!   only unless asked) and [`Repo::push`] (never forced). The mod
+//!   registers the `git.pull_mode` and `git.auto_fetch_minutes` settings.
 //!
 //! **Paths** are relative to the repository's work tree and `/`-separated.
 //! A repository opened from a subdirectory reports it as
@@ -39,6 +43,7 @@ mod diff;
 mod log;
 mod patch;
 mod refs;
+mod remote;
 mod rename;
 mod status;
 pub mod testing;
@@ -53,6 +58,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use coqo_mod_api::contrib::{Setting, SettingsSection};
 use coqo_mod_api::{BoxFuture, Manifest, Mod, ModContext, ModError, Service, ServiceVersion};
 
 pub use blame::{Blame, BlameCommit, BlameHunk};
@@ -61,6 +67,7 @@ pub use diff::{ChangedFile, DiffLine, FileDiff, FileSide, Hunk, LineKind, Side};
 pub use log::{EdgeKind, GraphEdge, GraphRow, LogCommit, LogOptions, LogPage};
 pub use patch::LineSelection;
 pub use refs::{Branch, Stash};
+pub use remote::{Fetched, PullMode, Pulled, Pushed, redact};
 pub use status::{Change, Conflict, Head, Status, StatusEntry};
 pub use worktree::{Removal, Worktree, WorktreeWork};
 
@@ -89,6 +96,17 @@ pub enum ErrorKind {
     Invalid,
     /// `git` ran and failed; the message carries what it said.
     Command,
+    /// A fetch, pull or push couldn't sign in to the remote (no credential
+    /// helper, SSH key or agent that works, and prompts are off).
+    Auth,
+    /// A fast-forward-only pull found the branch and its upstream diverged;
+    /// the message has both counts. Pull with rebase or merge instead.
+    Diverged,
+    /// The remote rejected a push as not a fast-forward: pull first.
+    Rejected,
+    /// A merge, rebase, cherry-pick or revert is in progress, or there are
+    /// unmerged paths: a pull would make it worse.
+    InProgress,
     /// Anything else (I/O, a corrupt object).
     Other,
 }
@@ -276,8 +294,37 @@ impl GitMod {
     }
 }
 
+/// `git.pull_mode`: `ff-only` (default), `rebase` or `merge`.
+pub const PULL_MODE: &str = "git.pull_mode";
+/// `git.auto_fetch_minutes`: fetch every n minutes; `0` (default) is off.
+pub const AUTO_FETCH_MINUTES: &str = "git.auto_fetch_minutes";
+
 impl Mod for GitMod {
     fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
-        Box::pin(async move { cx.provide::<Git>(Arc::new(Git::new(self.options.clone()))) })
+        Box::pin(async move {
+            cx.register_settings(
+                SettingsSection::new("git".parse()?, "Git")
+                    .with_description("Fetching, pulling and pushing, through your own git.")
+                    .with_order(35),
+                [
+                    Setting::enumeration(
+                        PULL_MODE.parse()?,
+                        "Pull",
+                        ["ff-only", "rebase", "merge"],
+                        "ff-only",
+                    )
+                    .with_description(
+                        "Fast-forward only never makes a merge commit or rewrites your \
+                         commits; when the branch has diverged, Coqo asks which to do.",
+                    ),
+                    Setting::integer(AUTO_FETCH_MINUTES.parse()?, "Fetch every n minutes", 0)
+                        .with_description(
+                            "0 is off. Fetching uses the network and your git credentials.",
+                        )
+                        .with_bounds(Some(0.), Some(1440.)),
+                ],
+            )?;
+            cx.provide::<Git>(Arc::new(Git::new(self.options.clone())))
+        })
     }
 }

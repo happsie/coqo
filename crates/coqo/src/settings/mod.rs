@@ -56,6 +56,11 @@ pub const AUTO_REVEAL: &str = "files.auto_reveal";
 /// chat message (ADR 0030). On by default.
 pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 
+/// `git.pull_mode`: `ff-only`, `rebase` or `merge` (ADR 0034).
+pub const PULL_MODE: &str = "git.pull_mode";
+/// `git.auto_fetch_minutes`: fetch every n minutes; 0 is off.
+pub const AUTO_FETCH_MINUTES: &str = "git.auto_fetch_minutes";
+
 /// The defaults of the settings the UI reads, for before the daemon sent
 /// the schema (they match `coqod`'s `settings::workbench`).
 fn ui_default(key: &str) -> Option<Value> {
@@ -63,6 +68,8 @@ fn ui_default(key: &str) -> Option<Value> {
         THEME => Value::String("system".into()),
         AUTO_REVEAL => Value::Bool(false),
         FINDINGS_IN_GUTTER => Value::Bool(true),
+        PULL_MODE => Value::String("ff-only".into()),
+        AUTO_FETCH_MINUTES => Value::from(0),
         _ => return None,
     })
 }

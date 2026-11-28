@@ -55,6 +55,8 @@ icons!(
     "circle-x",
     "log-in",
     "arrow-up",
+    "arrow-down",
+    "refresh-cw",
     "layout-grid",
     "history",
     "undo-2",

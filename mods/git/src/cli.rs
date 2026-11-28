@@ -7,7 +7,7 @@
 use std::ffi::OsStr;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use crate::status::Change;
 use crate::{ErrorKind, GitError, Repo, Result, check_path};
@@ -58,6 +58,27 @@ impl Repo {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
+        let out = self.run_at(dir, args, stdin, &[])?;
+        if out.status.success() {
+            return Ok(out.stdout);
+        }
+        Err(GitError::new(ErrorKind::Command, failure(&out)))
+    }
+
+    /// Run `git args…` in `dir` with `env` set on top of the usual
+    /// environment (`None` removes a variable); what it printed, whether it
+    /// failed or not. Only a `git` that cannot start is an error.
+    pub(crate) fn run_at<I, S>(
+        &self,
+        dir: &Path,
+        args: I,
+        stdin: Option<&[u8]>,
+        env: &[(&str, Option<&OsStr>)],
+    ) -> Result<Output>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
         let mut cmd = Command::new(&self.options.program);
         cmd.args(args)
             .current_dir(dir)
@@ -75,6 +96,12 @@ impl Repo {
         for var in REPO_ENV {
             cmd.env_remove(var);
         }
+        for (var, value) in env {
+            match value {
+                Some(v) => cmd.env(var, v),
+                None => cmd.env_remove(var),
+            };
+        }
         let mut child = cmd.spawn().map_err(|e| {
             GitError::new(
                 ErrorKind::Command,
@@ -85,25 +112,7 @@ impl Repo {
             // A git that exits early closes the pipe; its status says why.
             let _ = pipe.write_all(input);
         }
-        let out = child.wait_with_output().map_err(GitError::other)?;
-        if out.status.success() {
-            return Ok(out.stdout);
-        }
-        let said = String::from_utf8_lossy(if out.stderr.trim_ascii().is_empty() {
-            &out.stdout
-        } else {
-            &out.stderr
-        })
-        .trim()
-        .to_owned();
-        Err(GitError::new(
-            ErrorKind::Command,
-            if said.is_empty() {
-                format!("git failed ({})", out.status)
-            } else {
-                said
-            },
-        ))
+        child.wait_with_output().map_err(GitError::other)
     }
 
     /// Stage whole files: `git add -A -- paths` (new, changed and deleted
@@ -283,6 +292,23 @@ impl Repo {
         let stash = format!("stash@{{{index}}}");
         self.git(["stash", op, "-q", stash.as_str()], None)
             .map(drop)
+    }
+}
+
+/// What a failed `git` said: its stderr, else its stdout, else its exit
+/// status.
+pub(crate) fn failure(out: &Output) -> String {
+    let said = String::from_utf8_lossy(if out.stderr.trim_ascii().is_empty() {
+        &out.stdout
+    } else {
+        &out.stderr
+    })
+    .trim()
+    .to_owned();
+    if said.is_empty() {
+        format!("git failed ({})", out.status)
+    } else {
+        said
     }
 }
 

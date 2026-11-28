@@ -10,13 +10,21 @@
 //! [`GitModel::discard`] (#226) records the untracked files it moves to
 //! the trash in the window's file history, so they come back with the
 //! note's Undo or the file tree's.
+//!
+//! Fetch, pull and push (#398, ADR 0034) run one at a time per window
+//! ([`GitModel::start_remote`]); what they did is the [`RemoteNotice`]
+//! until dismissed or replaced. `git.auto_fetch_minutes` fetches the shown
+//! root quietly on a timer.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use coqo_protocol::methods::{
     codes,
     fs::{self, EntryKind, RestoreParams},
-    git::{self as gm, Branch, GitChangeKind, GitChanges, Stash, StatusEntry, StatusResult},
+    git::{
+        self as gm, Branch, GitChangeKind, GitChanges, PullMode, Stash, StatusEntry, StatusResult,
+    },
     workspace::{RootId, WorkspaceId, WorkspaceInfo},
 };
 use coqo_ui::gpui::{
@@ -132,6 +140,9 @@ pub enum GitModelEvent {
     },
     /// A commit landed.
     Committed { root: RootId, summary: String },
+    /// A fetch, pull or push finished ([`GitModel::remote_notice`] says
+    /// how).
+    Remote { root: RootId, op: RemoteOp },
 }
 
 /// What a stash row's buttons do.
@@ -179,6 +190,106 @@ pub fn discard_text(tracked: &[String], trashed: &[String]) -> String {
     }
 }
 
+/// A network operation on a root's repository.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteOp {
+    Fetch,
+    Pull,
+    Push,
+}
+
+impl RemoteOp {
+    /// While it runs: "Fetching…", "Pulling…", "Pushing…".
+    pub fn running(self) -> &'static str {
+        match self {
+            RemoteOp::Fetch => "Fetching…",
+            RemoteOp::Pull => "Pulling…",
+            RemoteOp::Push => "Pushing…",
+        }
+    }
+}
+
+/// The operation running now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemoteRun {
+    pub root: RootId,
+    pub op: RemoteOp,
+    /// An auto-fetch: no notice unless it fails in a new way.
+    pub quiet: bool,
+}
+
+/// A one-off follow-up a failed operation offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// Diverged: pull once with rebase.
+    PullRebase,
+    /// Diverged: pull once with a merge.
+    PullMerge,
+    /// Push rejected: pull first.
+    Pull,
+}
+
+impl Offer {
+    pub fn label(self) -> &'static str {
+        match self {
+            Offer::PullRebase => "Pull with rebase",
+            Offer::PullMerge => "Pull with merge",
+            Offer::Pull => "Pull",
+        }
+    }
+}
+
+/// What the last fetch, pull or push did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteNotice {
+    pub root: RootId,
+    /// "Pulled 21 commits", "Pushed main to origin", or why it failed.
+    pub text: String,
+    pub failed: bool,
+    pub offers: Vec<Offer>,
+}
+
+/// "Pulled n commits" or "Already up to date".
+pub fn pulled_text(commits: u32) -> String {
+    match commits {
+        0 => "Already up to date".into(),
+        1 => "Pulled 1 commit".into(),
+        n => format!("Pulled {n} commits"),
+    }
+}
+
+/// What a push did, in words.
+pub fn pushed_text(r: &gm::PushResult) -> String {
+    if r.up_to_date {
+        format!("{} already has everything on {}", r.remote, r.branch)
+    } else if r.set_upstream {
+        format!(
+            "Pushed {b} to {r}, and {b} now tracks {r}/{b}",
+            b = r.branch,
+            r = r.remote
+        )
+    } else {
+        format!("Pushed {} to {}", r.branch, r.remote)
+    }
+}
+
+/// What a fetch found, from the status after it.
+pub fn fetched_text(remotes: &[String], head: Option<&gm::Head>) -> String {
+    let from = match remotes {
+        [one] => one.clone(),
+        _ => "every remote".into(),
+    };
+    match head {
+        Some(h) if h.behind > 0 => format!(
+            "Fetched {from}: {} has {} new {}",
+            h.upstream.as_deref().unwrap_or("the upstream"),
+            h.behind,
+            if h.behind == 1 { "commit" } else { "commits" }
+        ),
+        _ => format!("Fetched {from}: nothing new"),
+    }
+}
+
 /// The git state of one window's workspace.
 pub struct GitModel {
     workspace: Option<WorkspaceInfo>,
@@ -197,6 +308,15 @@ pub struct GitModel {
     history: Option<Entity<History>>,
     /// Writes in flight.
     busy: usize,
+    /// The fetch, pull or push running now.
+    remote: Option<RemoteRun>,
+    /// What the last one did.
+    remote_notice: Option<RemoteNotice>,
+    /// The last auto-fetch failure, shown once.
+    auto_fetch_error: Option<String>,
+    /// `git.auto_fetch_minutes` the timer runs on (0: none).
+    auto_fetch_minutes: u64,
+    _auto_fetch: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -267,10 +387,14 @@ impl GitModel {
                     this.in_flight.clear();
                     this.stale.clear();
                     this.busy = 0;
+                    this.remote = None;
                     cx.notify();
                 }
             }));
         }
+        subscriptions.push(
+            cx.observe_global::<crate::settings::Settings>(|this, cx| this.arm_auto_fetch(cx)),
+        );
         let current = workspaces
             .as_ref()
             .and_then(|w| w.read(cx).current().cloned());
@@ -284,10 +408,16 @@ impl GitModel {
             notice: None,
             history,
             busy: 0,
+            remote: None,
+            remote_notice: None,
+            auto_fetch_error: None,
+            auto_fetch_minutes: 0,
+            _auto_fetch: None,
             _changes: None,
             _subscriptions: subscriptions,
         };
         this.set_workspace(current, cx);
+        this.arm_auto_fetch(cx);
         this
     }
 
@@ -373,6 +503,8 @@ impl GitModel {
             self.selected = None;
             self.error = None;
             self.notice = None;
+            self.remote_notice = None;
+            self.auto_fetch_error = None;
         }
         self.in_flight.clear();
         self.stale.clear();
@@ -888,6 +1020,231 @@ impl GitModel {
                 self.write::<gm::StashDrop>(root, params, parts, |_, (), _| {}, cx);
             }
         }
+    }
+
+    // ---- fetch, pull, push (#398) --------------------------------------------
+
+    /// The fetch, pull or push running now.
+    pub fn remote_run(&self) -> Option<RemoteRun> {
+        self.remote
+    }
+
+    /// What the last fetch, pull or push did, until dismissed.
+    pub fn remote_notice(&self) -> Option<&RemoteNotice> {
+        self.remote_notice.as_ref()
+    }
+
+    pub fn dismiss_remote_notice(&mut self, cx: &mut Context<Self>) {
+        self.remote_notice = None;
+        cx.notify();
+    }
+
+    /// `git.pull_mode` in this workspace.
+    fn pull_mode(&self, cx: &App) -> PullMode {
+        let workspace = self.workspace.as_ref().map(|w| &w.id);
+        crate::settings::get(cx)
+            .value(crate::settings::PULL_MODE, workspace)
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .and_then(PullMode::from_setting)
+            .unwrap_or_default()
+    }
+
+    /// Fetch, pull or push `root`'s repository, unless one runs already.
+    /// A pull without `mode` uses `git.pull_mode`.
+    pub fn start_remote(
+        &mut self,
+        root: RootId,
+        op: RemoteOp,
+        mode: Option<PullMode>,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_remote(root, op, mode, false, cx);
+    }
+
+    fn run_remote(
+        &mut self,
+        root: RootId,
+        op: RemoteOp,
+        mode: Option<PullMode>,
+        quiet: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote.is_some() {
+            return;
+        }
+        let (Some(params), Some(daemon)) = (self.params(root), Daemon::global(cx)) else {
+            return;
+        };
+        let workspace = params.workspace.clone();
+        let mode = mode.unwrap_or_else(|| self.pull_mode(cx));
+        let d = daemon.read(cx);
+        /// What a call brings back: a fetch's remotes, or the notice's text.
+        enum Done {
+            Fetched(Vec<String>),
+            Text(String),
+        }
+        let call: futures_util::future::BoxFuture<'static, Result<Done, DaemonError>> = match op {
+            RemoteOp::Fetch => {
+                let call = d.request::<gm::Fetch>(gm::FetchParams {
+                    workspace: params.workspace.clone(),
+                    root,
+                    all: false,
+                });
+                Box::pin(async move { call.await.map(|r| Done::Fetched(r.remotes)) })
+            }
+            RemoteOp::Pull => {
+                let call = d.request::<gm::Pull>(gm::PullParams {
+                    workspace: params.workspace.clone(),
+                    root,
+                    mode: Some(mode),
+                });
+                Box::pin(async move { call.await.map(|r| Done::Text(pulled_text(r.commits))) })
+            }
+            RemoteOp::Push => {
+                let call = d.request::<gm::Push>(params.clone());
+                Box::pin(async move { call.await.map(|r| Done::Text(pushed_text(&r))) })
+            }
+        };
+        self.remote = Some(RemoteRun { root, op, quiet });
+        if !quiet {
+            self.remote_notice = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = match call.await {
+                // What's new, from the status after it.
+                Ok(Done::Fetched(remotes)) => {
+                    let status = this
+                        .update(cx, |_, cx| {
+                            Daemon::global(cx).map(|d| d.read(cx).request::<gm::Status>(params))
+                        })
+                        .ok()
+                        .flatten();
+                    let head = match status {
+                        Some(call) => call.await.ok().map(|s| s.head),
+                        None => None,
+                    };
+                    Ok(fetched_text(&remotes, head.as_ref()))
+                }
+                Ok(Done::Text(text)) => Ok(text),
+                Err(err) => Err(err),
+            };
+            this.update(cx, |this, cx| {
+                if this.workspace.as_ref().map(|w| &w.id) != Some(&workspace) {
+                    this.remote = None;
+                    return;
+                }
+                this.remote = None;
+                for part in [Part::Status, Part::Branches] {
+                    this.load(root, part, cx);
+                }
+                match result {
+                    Ok(text) if !quiet => {
+                        this.remote_notice = Some(RemoteNotice {
+                            root,
+                            text,
+                            failed: false,
+                            offers: Vec::new(),
+                        });
+                    }
+                    Ok(_) => this.auto_fetch_error = None,
+                    Err(DaemonError::NotConnected) => {}
+                    Err(err) => {
+                        let text = err.to_string();
+                        if quiet && this.auto_fetch_error.as_deref() == Some(text.as_str()) {
+                            return;
+                        }
+                        if quiet {
+                            this.auto_fetch_error = Some(text.clone());
+                        }
+                        let offers = match err.code() {
+                            Some(codes::GIT_DIVERGED) => vec![Offer::PullRebase, Offer::PullMerge],
+                            Some(codes::GIT_PUSH_REJECTED) => vec![Offer::Pull],
+                            _ => Vec::new(),
+                        };
+                        this.remote_notice = Some(RemoteNotice {
+                            root,
+                            text,
+                            failed: true,
+                            offers,
+                        });
+                    }
+                }
+                cx.emit(GitModelEvent::Remote { root, op });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Run what a notice offers.
+    pub fn take_offer(&mut self, offer: Offer, cx: &mut Context<Self>) {
+        let Some(root) = self.remote_notice.as_ref().map(|n| n.root) else {
+            return;
+        };
+        let mode = match offer {
+            Offer::PullRebase => Some(PullMode::Rebase),
+            Offer::PullMerge => Some(PullMode::Merge),
+            Offer::Pull => None,
+        };
+        self.start_remote(root, RemoteOp::Pull, mode, cx);
+    }
+
+    /// Follow `git.auto_fetch_minutes`: (re)start the timer when it
+    /// changed.
+    fn arm_auto_fetch(&mut self, cx: &mut Context<Self>) {
+        let workspace = self.workspace.as_ref().map(|w| &w.id);
+        let minutes = crate::settings::get(cx)
+            .value(crate::settings::AUTO_FETCH_MINUTES, workspace)
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            .min(24 * 60);
+        if minutes == self.auto_fetch_minutes {
+            return;
+        }
+        self.auto_fetch_minutes = minutes;
+        self._auto_fetch = (minutes > 0).then(|| {
+            let every = Duration::from_secs(minutes * 60);
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(every).await;
+                    if this.update(cx, |this, cx| this.auto_fetch(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+    }
+
+    /// One auto-fetch tick: the shown root, if it tracks an upstream and
+    /// nothing else runs.
+    fn auto_fetch(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.shown_root() else {
+            return;
+        };
+        let tracks = self
+            .root(root)
+            .and_then(|r| r.status.as_ref())
+            .is_some_and(|s| s.head.upstream.is_some());
+        if tracks {
+            self.run_remote(root, RemoteOp::Fetch, None, true, cx);
+        }
+    }
+
+    /// Show `notice` as the last network operation's (screenshots).
+    #[cfg(test)]
+    pub fn set_remote_notice_for_tests(&mut self, notice: RemoteNotice, cx: &mut Context<Self>) {
+        self.remote_notice = Some(notice);
+        cx.notify();
+    }
+
+    /// Show `run` as running (screenshots).
+    #[cfg(test)]
+    pub fn set_remote_run_for_tests(&mut self, run: Option<RemoteRun>, cx: &mut Context<Self>) {
+        self.remote = run;
+        cx.notify();
     }
 
     /// Show `roots` without a daemon (screenshots, tests).

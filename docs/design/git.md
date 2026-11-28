@@ -4,24 +4,37 @@ This page covers the Git sidebar pane (board 1's "Git" tab) and the `git-diff` t
 
 - **Code:** `crates/coqo/src/git/`. It moves into the git mod once the mod API carries UI contributions (#147).
 - **Data:** the daemon's `git/*` methods and `git/changes` (ADR 0018).
-- **Screenshots:** offscreen renders from `git_screenshots` and `git_discard_screenshots` (#226).
+- **Screenshots:** offscreen renders from `git_screenshots`, `git_discard_screenshots` (#226) and `git_network_screenshots` (#398).
 
 ![The Git pane with a staged diff open](screenshots/git-dark.png)
 
 ![Discard all, asked, and the note of an earlier discard](screenshots/git-discard-dark.png)
 
-Light: [pane](screenshots/git-light.png), [discard](screenshots/git-discard-light.png).
+![A fast-forward-only pull of a diverged branch, with its offers](screenshots/git-remote-dark.png)
+
+![The branch picker over the pane, asking for a new branch's name](screenshots/git-picker-dark.png)
+
+![The status bar's branch menu while a push runs](screenshots/git-status-menu-dark.png)
+
+Light: [pane](screenshots/git-light.png), [discard](screenshots/git-discard-light.png), [pull](screenshots/git-remote-light.png), [picker](screenshots/git-picker-light.png), [status bar menu](screenshots/git-status-menu-light.png).
 
 ## The pane
 
 From top to bottom:
 
 - **Root chips:** shown only when the workspace has more than one root that is a repository. The chip for the root being shown is raised.
-- **Branch button:** a raised button with the `git-branch` icon, the branch name in semibold `text`, and `↑n ↓m` against the upstream in `text_subtle` at `text_xs`.
-  - A detached `HEAD` shows `detached at <short oid>`.
-  - Clicking the button opens the picker below it:
-    - the local branches, with a sage check on the current one; clicking another branch switches to it;
-    - a "New branch name" field; `Enter` creates the branch at `HEAD` and switches to it.
+- **Branch row:** the branch button, then Fetch, Pull and Push (#398, ADR 0034).
+  - **Branch button:** a raised button with the `git-branch` icon, the branch name in semibold `text`, `↑n ↓m` against the upstream in `text_subtle` at `text_xs`, and a chevron. A detached `HEAD` shows `detached at <short oid>`.
+  - **Branch picker:** clicking the button opens a popover over the pane (the worktree switcher's: `popover`, deferred, closed by a click outside). The pane below it doesn't move.
+    - Under a `BRANCHES` label, the local branches. The current one has a sage check on `surface_selected`. Clicking another branch switches to it.
+    - After a hairline, **New branch…** (a `plus` row, like the switcher's "New worktree…"). Clicking it shows a `NEW BRANCH` form in the popover: a "Branch, from HEAD" field and a sage **Create** button. Create (or submitting the field) makes the branch at `HEAD`, switches to it and closes the popover.
+  - **Fetch, Pull, Push:** 28 px raised icon buttons (`refresh-cw`, `arrow-down`, `arrow-up`) in `text_muted`.
+    - Tooltips say what each does: "Fetch from origin", "Pull from origin/main", "Push main to origin", or "Push main and set its upstream".
+    - Pull is off with no upstream, and Pull and Push are off on a detached `HEAD`; the tooltip says why.
+    - While one runs, its icon is a `sand` loader and all three are off.
+  - **Notice:** under the row, a `surface` band says "Fetching…", "Pulling…" or "Pushing…" with a `sand` loader, then what happened with a `green` check: "Fetched origin: origin/main has 3 new commits", "Pulled 21 commits", "Already up to date", "Pushed main to origin". An `x` closes it.
+    - A failure is a `rose` 12% band with a `rose` alert and the reason, for example "main has diverged from origin/main (↑2 ↓3)" or "Git couldn't sign in to origin. Set up a credential helper or SSH key, then try again."
+    - A diverged branch offers raised **Pull with rebase** and **Pull with merge** buttons, for that pull only. A rejected push ("origin has commits you don't have; pull first") offers **Pull**.
 - **Commit box:** a `PromptInput` (2–8 rows) on `surface`, with the field radius and a `border` hairline.
   - `Enter` commits and `Shift+Enter` adds a newline.
   - Below it are two buttons:
@@ -66,6 +79,15 @@ These describe the root the pane shows (`GitModel::shown_root`: the picked root 
 
 - **Tab badge:** the sidebar's "Git" tab reads "Git N", where N is the number of changed files (staged, unstaged, untracked or conflicted, each file once) in `sand`, 4 px after the title. A clean tree, or a folder that isn't a repository, shows no number.
 - **Status bar:** the `branch` item at the start of the status bar shows the `git-branch` icon and the branch, with `↑n ↓m` against the upstream (`detached at <short oid>` for a detached `HEAD`). Without a repository it reads "No repository".
+  - With a repository it is a button (a `surface` hover). It opens a 300 px popover above it with Fetch, Pull and Push rows: the icon, the name in semibold, and a short detail in `text_subtle` (`origin`, `origin/main`, `main → origin`).
+  - The menu stays open while the operation runs (a `sand` loader on its row) and then shows the pane's notice, offers included. A click outside closes it.
+  - While an operation runs, the bar adds "· Pulling…" after the branch. Afterwards it shows the result for six seconds (`rose` for a failure), so an operation started from the palette is seen without the pane.
+
+## Fetch, pull and push
+
+- **Palette:** "Git: Fetch", "Git: Pull" and "Git: Push" act on the root the pane shows.
+- **Settings** (the "Git" section): `git.pull_mode` (Fast-forward only, the default, Rebase or Merge) and `git.auto_fetch_minutes` (0 = off, the default). Auto-fetch is quiet: it shows nothing on success, and a failure only once until it changes.
+- One operation runs at a time per window, and the daemon runs one at a time per repository. They run the user's own `git`, which never prompts (ADR 0034).
 
 ## Diff tab
 

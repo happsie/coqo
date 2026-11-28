@@ -925,3 +925,5 @@ async fn changes_topic_reports_worktrees_made_outside_coqo() {
     until_kind(&mut sub, GitChangeKind::Worktrees).await;
     assert_eq!(listed().await, 3);
 }
+
+mod network;

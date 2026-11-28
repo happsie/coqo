@@ -21,6 +21,11 @@
 //! workspace's `fs/delete` path (#161), so they can be restored; tracked
 //! files go back to their index version through the mod.
 //!
+//! **Fetch, pull and push** (ADR 0034) run the user's own `git` through the
+//! mod, with prompts off and URLs' userinfo redacted. They run one at a time
+//! per repository (keyed by its common directory, so a repository's
+//! worktrees queue behind each other too).
+//!
 //! **Access:** every route needs the daemon token. Agents have their own
 //! git; the editor's MCP tools stay to what harnesses lack, so no git tools
 //! are offered to them.
@@ -64,6 +69,9 @@ pub struct GitService {
     watches: Mutex<HashMap<WorkspaceId, Weak<GitWatch>>>,
     /// Held while a watch starts, so two first subscribers share one.
     starting: tokio::sync::Mutex<()>,
+    /// One fetch, pull or push at a time per repository (its common
+    /// directory).
+    network: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 fn error(e: GitError) -> ErrorObject {
@@ -75,6 +83,10 @@ fn error(e: GitError) -> ErrorObject {
         K::Unsupported => ErrorObject::new(codes::UNSUPPORTED, e.message),
         K::Invalid => ErrorObject::invalid_params(e.message),
         K::Command => ErrorObject::new(codes::GIT_FAILED, e.message),
+        K::Auth => ErrorObject::new(codes::GIT_AUTH_FAILED, e.message),
+        K::Diverged => ErrorObject::new(codes::GIT_DIVERGED, e.message),
+        K::Rejected => ErrorObject::new(codes::GIT_PUSH_REJECTED, e.message),
+        K::InProgress => ErrorObject::new(codes::GIT_IN_PROGRESS, e.message),
         K::Other => ErrorObject::new(codes::IO_ERROR, e.message),
     }
 }
@@ -97,6 +109,7 @@ impl GitService {
             debounce,
             watches: Mutex::default(),
             starting: tokio::sync::Mutex::new(()),
+            network: Mutex::default(),
         })
     }
 
@@ -543,6 +556,78 @@ impl GitService {
         };
         self.changed(&p.workspace, p.root, kinds);
         Ok(())
+    }
+
+    /// Run the network operation `f` on `(workspace, root)`'s repository
+    /// once no other one runs on it.
+    async fn network<T, F>(
+        &self,
+        workspace: &WorkspaceId,
+        root: RootId,
+        f: F,
+    ) -> Result<T, ErrorObject>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Repo) -> Result<T, GitError> + Send + 'static,
+    {
+        let common = self
+            .with_repo(workspace, root, |repo| {
+                let dir = repo.common_dir();
+                Ok(dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()))
+            })
+            .await?;
+        let turn = Arc::clone(lock(&self.network).entry(common).or_default());
+        let _turn = turn.lock().await;
+        self.with_repo(workspace, root, f).await
+    }
+
+    /// `git/fetch`.
+    pub async fn fetch(&self, p: gm::FetchParams) -> Result<gm::FetchResult, ErrorObject> {
+        let all = p.all;
+        let fetched = self
+            .network(&p.workspace, p.root, move |repo| repo.fetch(all))
+            .await?;
+        self.changed(&p.workspace, p.root, &[GitChangeKind::Refs]);
+        Ok(gm::FetchResult {
+            remotes: fetched.remotes,
+        })
+    }
+
+    /// `git/pull`.
+    pub async fn pull(&self, p: gm::PullParams) -> Result<gm::PullResult, ErrorObject> {
+        let mode = match p.mode.unwrap_or_default() {
+            gm::PullMode::FfOnly => mg::PullMode::FfOnly,
+            gm::PullMode::Rebase => mg::PullMode::Rebase,
+            gm::PullMode::Merge => mg::PullMode::Merge,
+        };
+        let result = self
+            .network(&p.workspace, p.root, move |repo| repo.pull(mode))
+            .await;
+        use GitChangeKind as K;
+        // A failed pull can still have fetched, or stopped mid-merge.
+        self.changed(
+            &p.workspace,
+            p.root,
+            &[K::Head, K::Index, K::Refs, K::Worktree],
+        );
+        let pulled = result?;
+        Ok(gm::PullResult {
+            upstream: pulled.upstream,
+            commits: pulled.commits,
+        })
+    }
+
+    /// `git/push`.
+    pub async fn push(&self, p: gm::RepoParams) -> Result<gm::PushResult, ErrorObject> {
+        let pushed = self.network(&p.workspace, p.root, Repo::push).await?;
+        self.changed(&p.workspace, p.root, &[GitChangeKind::Refs]);
+        Ok(gm::PushResult {
+            remote: pushed.remote,
+            branch: pushed.branch,
+            set_upstream: pushed.set_upstream,
+            commits: pushed.commits,
+            up_to_date: pushed.up_to_date,
+        })
     }
 
     /// `git/stashPush`.
@@ -1159,6 +1244,9 @@ pub fn register(router: Router, svc: Arc<GitService>) -> Router {
         .stash_op(p, StashOp::Drop));
     let router = route!(router, svc, gm::Blame, |s, p| s.blame(p));
     let router = route!(router, svc, gm::Log, |s, p| s.log(p));
+    let router = route!(router, svc, gm::Fetch, |s, p| s.fetch(p));
+    let router = route!(router, svc, gm::Pull, |s, p| s.pull(p));
+    let router = route!(router, svc, gm::Push, |s, p| s.push(p));
     let router = route!(router, svc, gm::Worktrees, |s, p| s.worktrees(p));
     let router = route!(router, svc, gm::AddWorktree, |s, p| s.add_worktree(p));
     let router = route!(router, svc, gm::RemoveWorktree, |s, p| s.remove_worktree(p));

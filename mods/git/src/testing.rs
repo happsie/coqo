@@ -52,6 +52,23 @@ impl Fixture {
         f
     }
 
+    /// A fixture whose `origin` is `remote` (a [`bare`] repository, say),
+    /// with `main` checked out from it and tracking `origin/main` when the
+    /// remote has one.
+    pub fn clone_of(remote: &Path, dir: &Path) -> Self {
+        let f = Self::init(dir);
+        let url = remote.to_str().expect("UTF-8 path");
+        f.git(&["remote", "add", "origin", url]);
+        f.git(&["fetch", "-q", "origin"]);
+        if f.try_git(&["rev-parse", "--verify", "-q", "origin/main"], None)
+            .is_ok()
+        {
+            f.git(&["checkout", "-q", "-B", "main", "origin/main"]);
+            f.git(&["branch", "-q", "-u", "origin/main"]);
+        }
+        f
+    }
+
     /// The work tree.
     pub fn path(&self) -> &Path {
         &self.dir
@@ -120,4 +137,24 @@ impl Fixture {
         self.git(&["commit", "-q", "-m", message]);
         self.git(&["rev-parse", "HEAD"]).trim().to_owned()
     }
+}
+
+/// `git init --bare -b main` in `dir`, to be a fixture's remote; its
+/// canonical path.
+pub fn bare(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).expect("create the bare repository's folder");
+    let out = Command::new("git")
+        .args(["init", "-q", "--bare", "-b", "main"])
+        .arg(dir)
+        .env("LC_ALL", "C")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .output()
+        .expect("run git init --bare");
+    assert!(
+        out.status.success(),
+        "git init --bare failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    dir.canonicalize().expect("canonical bare repository")
 }

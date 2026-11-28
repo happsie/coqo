@@ -1200,3 +1200,5 @@ fn discard_a_hunk_and_a_line_from_the_review() {
         &StaticSource::default()
     ));
 }
+
+mod network;
