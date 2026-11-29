@@ -1,4 +1,6 @@
 /target
+# Build output of nested workspaces (spikes, fixtures) has its own target/
+target/
 **/*.rs.bk
 .DS_Store
 .idea/
