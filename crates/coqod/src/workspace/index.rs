@@ -18,6 +18,10 @@
 //!
 //! Queries match against a snapshot: an immutable list per root, rebuilt
 //! on the first query after a change, so matching never holds the lock.
+//!
+//! After every walk and every batch it applies, the index says so on
+//! [`FileIndex::updates`], so what is built on its files (the symbol index,
+//! [`crate::symbols`]) follows it without a second watcher.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -43,6 +47,19 @@ struct RootFiles {
     snapshot: Option<Arc<[Arc<str>]>>,
 }
 
+/// What changed in a [`FileIndex`], sent after it changed.
+#[derive(Clone, Debug)]
+pub(crate) enum IndexUpdate {
+    /// Every root was walked again.
+    Rebuilt,
+    /// One watcher batch was applied.
+    Applied(Arc<FsChanges>),
+}
+
+/// Updates kept for a slow follower; one that falls behind further starts
+/// over from a full comparison.
+const UPDATES_KEPT: usize = 256;
+
 /// One workspace's files. See the module docs.
 #[derive(Debug)]
 pub(crate) struct FileIndex {
@@ -51,6 +68,8 @@ pub(crate) struct FileIndex {
     ready: tokio::sync::watch::Sender<bool>,
     /// The task that builds and updates it.
     task: Mutex<Option<tokio::task::AbortHandle>>,
+    /// What changed, for followers.
+    updates: tokio::sync::broadcast::Sender<IndexUpdate>,
 }
 
 impl Drop for FileIndex {
@@ -76,6 +95,7 @@ impl FileIndex {
             ),
             ready: tokio::sync::watch::channel(false).0,
             task: Mutex::new(None),
+            updates: tokio::sync::broadcast::channel(UPDATES_KEPT).0,
         }
     }
 
@@ -105,6 +125,11 @@ impl FileIndex {
         if let Some(task) = self.task.lock().unwrap_or_else(|e| e.into_inner()).take() {
             task.abort();
         }
+    }
+
+    /// What changes from now on: each walk and each batch applied.
+    pub fn updates(&self) -> tokio::sync::broadcast::Receiver<IndexUpdate> {
+        self.updates.subscribe()
     }
 
     /// Whether every root has been walked once.
@@ -147,6 +172,7 @@ impl FileIndex {
             self.replace(id, files);
         }
         self.ready.send_replace(true);
+        let _ = self.updates.send(IndexUpdate::Rebuilt);
     }
 
     fn replace(&self, root: RootId, files: Vec<String>) {
@@ -160,6 +186,13 @@ impl FileIndex {
     /// Bring a root up to date with one watcher batch. Blocking: it checks
     /// the reported paths on disk.
     pub fn apply(&self, changes: &FsChanges, ignores: &IgnoreCache) {
+        self.apply_batch(changes, ignores);
+        let _ = self
+            .updates
+            .send(IndexUpdate::Applied(Arc::new(changes.clone())));
+    }
+
+    fn apply_batch(&self, changes: &FsChanges, ignores: &IgnoreCache) {
         let Some(root) = self
             .lock()
             .iter()

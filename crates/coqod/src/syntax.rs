@@ -173,6 +173,11 @@ fn language(doc: Option<&Document>) -> Option<String> {
     doc.map(|d| d.language().id().to_owned())
 }
 
+/// The wire form of a symbol kind (`symbols/*` shares it).
+pub(crate) fn wire_kind(k: coqo_syntax::SymbolKind) -> synm::SymbolKind {
+    kind(k)
+}
+
 fn kind(k: coqo_syntax::SymbolKind) -> synm::SymbolKind {
     use coqo_syntax::SymbolKind as S;
     use synm::SymbolKind as W;

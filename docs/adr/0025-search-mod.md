@@ -56,5 +56,5 @@ A cold cache is bounded by the disk; the walk still reports the first file it fi
 
 - Search results match what the user sees, unsaved edits included.
 - A replace across a hundred files is one request, and open tabs keep a single undo step for it.
-- Symbol search still has to be built (follow-up issue).
+- Symbol search is built outside this mod, on a workspace symbol index in the daemon ([ADR 0043](0043-workspace-symbol-index.md)).
 - The UI lives in `crates/coqo/src/search/` until the mod API carries UI contributions (#147).

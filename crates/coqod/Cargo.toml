@@ -69,10 +69,15 @@ coqo-secrets = { path = "../secrets" }
 coqo-storage = { path = "../storage" }
 # The always-on syntax layer: `syntax/*` and the built-in `coqo.syntax` mod.
 coqo-syntax = { path = "../syntax" }
+# The workspace symbol index behind `symbols/*`.
+coqo-symbols = { path = "../symbols" }
 # The in-app updater: the daemon checks, downloads and verifies (ADR 0031).
 coqo-updater = { path = "../updater" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = { version = "0.3", features = ["std"] }
+# `symbols/search`'s path filter (MIT OR Unlicense; ripgrep's, already in
+# the tree through `ignore`).
+globset = "0.4"
 ignore = "0.4"
 nix = { version = "0.30", default-features = false, features = ["fs", "process", "signal"] }
 notify = "8"

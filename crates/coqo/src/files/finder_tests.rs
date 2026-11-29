@@ -403,7 +403,12 @@ fn finder_screenshots() {
                 .and_then(|id| dock.tab(id)?.downcast::<FileEditor>())
                 .is_some_and(|tab| tab.read(cx).editor().is_some())
         });
-        for (query, suffix) in [("", ""), ("tree", "-query")] {
+        // The finder, and the symbol mode (#301) on the same repository.
+        for (query, expect, suffix) in [
+            ("", "", ""),
+            ("tree", "tree", "-query"),
+            ("@palprov", "PaletteProvider", "-symbols"),
+        ] {
             cx.update_window(handle, |_, window, cx| {
                 shell.update(cx, |shell, cx| {
                     if shell.palette().is_none() {
@@ -417,7 +422,11 @@ fn finder_screenshots() {
             settle(&mut cx, &|cx| {
                 shell.read(cx).palette().is_some_and(|p| {
                     let p = p.read(cx);
-                    p.items().len() > 5 && (query.is_empty() || p.items()[0].title.contains(query))
+                    p.items().len() > 5
+                        && p.items()[0]
+                            .title
+                            .to_lowercase()
+                            .contains(&expect.to_lowercase())
                 })
             });
             for _ in 0..10 {

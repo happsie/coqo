@@ -4,8 +4,8 @@
 module Shop\Checkout [3-3]
 class CheckoutService [11-29]
   constant LIMIT [13-13]
-  field $cart [15-15]
-  method __construct [17-20]
+  field cart [15-15]
+  constructor __construct [17-20]
   method checkout [22-28]
 interface Payable [31-34]
   method pay [33-33]
@@ -20,8 +20,8 @@ function helper [50-53]
 module Shop\Checkout
 class CheckoutService
 constant CheckoutService.LIMIT
-field CheckoutService.$cart
-method CheckoutService.__construct
+field CheckoutService.cart
+constructor CheckoutService.__construct
 method CheckoutService.checkout
 interface Payable
 method Payable.pay

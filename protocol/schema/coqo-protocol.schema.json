@@ -3364,6 +3364,41 @@
       ],
       "type": "object"
     },
+    "Confidence": {
+      "description": "How a definition was found, most certain first. All are heuristics: the\nsyntax layer knows names and scopes, not types.",
+      "oneOf": [
+        {
+          "const": "declaration",
+          "description": "The position is on the definition's own name.",
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "A local (parameter, binding, loop variable) visible from the\nposition.",
+          "type": "string"
+        },
+        {
+          "const": "sameFile",
+          "description": "A definition of that name in the same file.",
+          "type": "string"
+        },
+        {
+          "const": "imported",
+          "description": "A definition the file imports (an import names its type or file).",
+          "type": "string"
+        },
+        {
+          "const": "samePackage",
+          "description": "A definition in the same package folder.",
+          "type": "string"
+        },
+        {
+          "const": "nameMatch",
+          "description": "Only the name matches.",
+          "type": "string"
+        }
+      ]
+    },
     "ConfigOptionValue": {
       "description": "One entry of a select [`SessionConfigOption`].",
       "properties": {
@@ -4296,6 +4331,95 @@
         "id",
         "question",
         "element_refs"
+      ],
+      "type": "object"
+    },
+    "DefinitionLocation": {
+      "description": "A definition [`DefinitionAt`] found.",
+      "properties": {
+        "confidence": {
+          "$ref": "#/$defs/Confidence",
+          "description": "How it was found."
+        },
+        "container": {
+          "description": "Its container path, outermost first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SymbolKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is; absent for a local."
+        },
+        "language": {
+          "type": "string"
+        },
+        "name": {
+          "description": "The name.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/Range",
+          "description": "The name's range."
+        },
+        "root": {
+          "$ref": "#/$defs/RootId"
+        }
+      },
+      "required": [
+        "name",
+        "root",
+        "path",
+        "language",
+        "range",
+        "confidence"
+      ],
+      "type": "object"
+    },
+    "DefinitionResult": {
+      "description": "Result of [`DefinitionAt`].",
+      "properties": {
+        "approximate": {
+          "description": "Always `true`: found by heuristics, not a language server.",
+          "type": "boolean"
+        },
+        "definitions": {
+          "description": "The candidates, best first. Several when the name is defined in\nseveral places and nothing tells them apart.",
+          "items": {
+            "$ref": "#/$defs/DefinitionLocation"
+          },
+          "type": "array"
+        },
+        "identifier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentifierAt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The identifier at the position; `null` when there is none."
+        },
+        "indexing": {
+          "description": "The index is still being built: candidates in files not read yet\nare missing.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "definitions",
+        "approximate"
       ],
       "type": "object"
     },
@@ -7495,6 +7619,31 @@
       ],
       "type": "object"
     },
+    "IdentifierAt": {
+      "description": "The identifier at the asked position.",
+      "properties": {
+        "name": {
+          "description": "Its text.",
+          "type": "string"
+        },
+        "qualifier": {
+          "description": "The identifier before a `.`, `->` or `::` right before it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "range": {
+          "$ref": "#/$defs/Range",
+          "description": "Its range."
+        }
+      },
+      "required": [
+        "name",
+        "range"
+      ],
+      "type": "object"
+    },
     "IdlePhase": {
       "description": "Where the daemon is in its idle policy.",
       "oneOf": [
@@ -10274,6 +10423,34 @@
       ],
       "type": "object"
     },
+    "PositionParams": {
+      "description": "A position in a file of a workspace.",
+      "properties": {
+        "path": {
+          "description": "The file, relative to the root. Its open buffer's text is used when\nit has one.",
+          "type": "string"
+        },
+        "position": {
+          "$ref": "#/$defs/Position",
+          "description": "On (or right after) the identifier."
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace. It must be open."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "position"
+      ],
+      "type": "object"
+    },
     "PrActor": {
       "description": "A user, bot or other account on the host.",
       "properties": {
@@ -12537,6 +12714,56 @@
       ],
       "type": "object"
     },
+    "ReferenceConfidence": {
+      "description": "How a reference was found.",
+      "oneOf": [
+        {
+          "const": "scoped",
+          "description": "An identifier in the scope of the local it refers to.",
+          "type": "string"
+        },
+        {
+          "const": "name",
+          "description": "An identifier with the same name in a file of the same language\nfamily (Java and Kotlin; TypeScript, TSX and JavaScript). Never in a\ncomment or a string, but it may be another thing of that name.",
+          "type": "string"
+        }
+      ]
+    },
+    "ReferenceLocation": {
+      "description": "A reference [`ReferencesAt`] found.",
+      "properties": {
+        "confidence": {
+          "$ref": "#/$defs/ReferenceConfidence",
+          "description": "How it was found."
+        },
+        "definition": {
+          "description": "It is a definition's (or a local's declaration's) name.",
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "preview": {
+          "description": "Its line, trimmed (at most 200 characters).",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/Range",
+          "description": "The identifier's range."
+        },
+        "root": {
+          "$ref": "#/$defs/RootId"
+        }
+      },
+      "required": [
+        "root",
+        "path",
+        "range",
+        "preview",
+        "confidence"
+      ],
+      "type": "object"
+    },
     "ReferencesParams": {
       "description": "Params of [`References`].",
       "properties": {
@@ -12576,6 +12803,94 @@
         "root",
         "path",
         "at"
+      ],
+      "type": "object"
+    },
+    "ReferencesParams2": {
+      "description": "Params of [`ReferencesAt`].",
+      "properties": {
+        "limit": {
+          "description": "At most this many. Default [`DEFAULT_REFERENCES_LIMIT`], at most\n[`MAX_REFERENCES_LIMIT`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, relative to the root. Its open buffer's text is used when\nit has one.",
+          "type": "string"
+        },
+        "position": {
+          "$ref": "#/$defs/Position",
+          "description": "On (or right after) the identifier."
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace. It must be open."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "position"
+      ],
+      "type": "object"
+    },
+    "ReferencesResult": {
+      "description": "Result of [`ReferencesAt`].",
+      "properties": {
+        "approximate": {
+          "description": "Always `true`: found by heuristics, not a language server.",
+          "type": "boolean"
+        },
+        "filesSearched": {
+          "description": "How many files' text was searched.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "identifier": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IdentifierAt"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The identifier at the position; `null` when there is none."
+        },
+        "indexing": {
+          "description": "The index is still being built: files not read yet are missing.",
+          "type": "boolean"
+        },
+        "local": {
+          "description": "They are a local's, in its scope only.",
+          "type": "boolean"
+        },
+        "references": {
+          "description": "The references, by file then position.",
+          "items": {
+            "$ref": "#/$defs/ReferenceLocation"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "The limit or the time budget cut the search short.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "references",
+        "filesSearched",
+        "approximate"
       ],
       "type": "object"
     },
@@ -14023,6 +14338,50 @@
       ],
       "type": "object"
     },
+    "SearchParams": {
+      "description": "Params of [`Search`].",
+      "properties": {
+        "kinds": {
+          "description": "Only these kinds. Default: every kind.",
+          "items": {
+            "$ref": "#/$defs/SymbolKind"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "How many to return, best first. Default [`DEFAULT_SEARCH_LIMIT`], at\nmost [`MAX_SEARCH_LIMIT`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Only files whose root-relative path matches this glob\n(`src/**/*.ts`); a pattern without `/` matches anywhere in the path\n(`*.kt`, `checkout`). Default: every file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "A fuzzy pattern over the name (`plcOrd`, `CheckoutService`),\nignoring case; a matched character in the same case ranks a little\nhigher. With a separator (`.`, `::`, `#`, `->`) the part before it\nmatches the container: `Checkout.place`. Whitespace is ignored.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace. It must be open."
+        }
+      },
+      "required": [
+        "workspace",
+        "query"
+      ],
+      "type": "object"
+    },
     "SearchQuery": {
       "description": "What to search for.",
       "properties": {
@@ -14062,6 +14421,50 @@
       },
       "required": [
         "pattern"
+      ],
+      "type": "object"
+    },
+    "SearchResult": {
+      "description": "Result of [`Search`].",
+      "properties": {
+        "files": {
+          "description": "How many files and definitions the index holds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "indexing": {
+          "description": "The index is still being built (or brought up to date after a\nrestart): ask again for complete results.",
+          "type": "boolean"
+        },
+        "symbols": {
+          "description": "The best matches, best first.",
+          "items": {
+            "$ref": "#/$defs/SymbolMatch"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "How many definitions matched in all.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "description": "More matched than were returned (`total` > the limit).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "symbols",
+        "total",
+        "files",
+        "indexed"
       ],
       "type": "object"
     },
@@ -18020,6 +18423,104 @@
         {
           "const": "other",
           "description": "A kind this version of Coqo does not know.",
+          "type": "string"
+        }
+      ]
+    },
+    "SymbolMatch": {
+      "description": "One definition found by [`Search`].",
+      "properties": {
+        "container": {
+          "description": "The names of the symbols containing it, outermost first\n(`[\"CheckoutService\"]` for a method of it).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "endLine": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/SymbolKind",
+          "description": "What it is."
+        },
+        "language": {
+          "description": "The file's language id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its file, relative to the root.",
+          "type": "string"
+        },
+        "positions": {
+          "description": "Byte offsets in `name` of the characters the query matched.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "range": {
+          "$ref": "#/$defs/Range",
+          "description": "The name's range."
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root its file is in."
+        },
+        "score": {
+          "description": "How well it matched: higher is better. Only comparable within one\nresult.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/SymbolSource",
+          "description": "Where it came from."
+        },
+        "startLine": {
+          "description": "The definition's first and last line (0-based, inclusive).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "root",
+        "path",
+        "language",
+        "range",
+        "startLine",
+        "endLine",
+        "score",
+        "source"
+      ],
+      "type": "object"
+    },
+    "SymbolSource": {
+      "description": "Where a symbol came from.",
+      "oneOf": [
+        {
+          "const": "index",
+          "description": "The index of the files on disk.",
+          "type": "string"
+        },
+        {
+          "const": "buffer",
+          "description": "An open buffer's text, unsaved edits included.",
+          "type": "string"
+        },
+        {
+          "const": "lsp",
+          "description": "A language server's workspace symbols (⚡ bolt on).",
           "type": "string"
         }
       ]
@@ -23185,6 +23686,39 @@
       "kind": "topic",
       "params": {
         "$ref": "#/$defs/WatchSkeletonParams"
+      }
+    },
+    "symbols/definitionAt": {
+      "description": "The approximate definition of the identifier at a position, with no language server.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PositionParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DefinitionResult"
+      }
+    },
+    "symbols/referencesAt": {
+      "description": "The approximate references of the identifier at a position, with no language server.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ReferencesParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/ReferencesResult"
+      }
+    },
+    "symbols/search": {
+      "description": "Definitions across a workspace by fuzzy name (the tree-sitter symbol index), with kind and path filters.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SearchParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SearchResult"
       }
     },
     "syntax/folding": {

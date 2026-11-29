@@ -21,7 +21,7 @@ struct Circle
 field Circle.Radius
 field Circle.name
 type_alias Names
-method Area
+method Circle.Area
 function Describe
 
 # folds (lines kind)

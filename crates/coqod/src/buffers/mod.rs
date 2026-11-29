@@ -1511,6 +1511,24 @@ impl BufferService {
             .collect()
     }
 
+    /// The open buffers of `workspace`: id, real path and revision, without
+    /// copying their text (the symbol index lays them over the disk).
+    pub fn open_buffers_in(&self, workspace: &WorkspaceId) -> Vec<(BufferId, PathBuf, u64)> {
+        let open: Vec<Arc<OpenBuffer>> = self
+            .registry()
+            .buffers
+            .values()
+            .filter(|b| &b.workspace == workspace)
+            .cloned()
+            .collect();
+        open.into_iter()
+            .map(|b| {
+                let rev = b.lock().buf.rev();
+                (b.id, b.real(), rev)
+            })
+            .collect()
+    }
+
     /// The revision and text of an open buffer, taken together.
     pub fn head(&self, buffer: BufferId) -> Result<(u64, String), ErrorObject> {
         let b = self.get(buffer)?;

@@ -42,6 +42,8 @@
 //!   command palette and keybindings.
 //! - [`search`]: `search/*`, project search and replace (the `coqo.search`
 //!   mod).
+//! - [`symbols`]: `symbols/*`, the workspace symbol index: search by name,
+//!   and approximate definition and references with no language server.
 //! - [`update`]: `update/*`, the in-app updater (ADR 0031).
 //! - [`settings`]: `settings/*`, the user's and the workspaces'
 //!   `settings.toml`, and the schema mods contribute.
@@ -80,6 +82,7 @@ pub mod search;
 pub mod secrets;
 pub mod settings;
 pub mod skeletons;
+pub mod symbols;
 pub mod syntax;
 pub mod terminal;
 pub mod threads;

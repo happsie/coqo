@@ -94,6 +94,7 @@ pub mod secrets;
 pub mod settings;
 pub mod skeleton_mode;
 pub mod skeletons;
+pub mod symbols;
 pub mod syntax;
 pub mod terminal;
 pub mod threads;
