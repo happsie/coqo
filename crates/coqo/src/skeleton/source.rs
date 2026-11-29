@@ -408,6 +408,7 @@ fn source_file(f: &StubFile) -> SourceFile {
         additions: f.diff.additions,
         deletions: f.diff.deletions,
         binary: false,
+        hash: None,
     }
 }
 

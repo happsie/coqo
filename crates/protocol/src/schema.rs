@@ -27,7 +27,7 @@ use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
     self, agents, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, pr_worktree,
-    questions, search, secrets, settings, skeletons, syntax, terminal, threads, update,
+    prs, questions, search, secrets, settings, skeletons, syntax, terminal, threads, update,
     walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
@@ -95,6 +95,7 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
     g.subschema_for::<IncompatibleProtocol>();
     g.subschema_for::<ResumeGap>();
     g.subschema_for::<fs::FileTooLarge>();
+    g.subschema_for::<prs::RateLimited>();
     g.subschema_for::<walkthroughs::WalkthroughProblems>();
     g.subschema_for::<skeletons::SkeletonProblems>();
     g.subschema_for::<skeletons::ReviewGaps>();
@@ -763,6 +764,31 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             g,
             "What the daemon is doing to change requests' worktrees (live only).",
         ),
+        request::<prs::Get>(
+            g,
+            "client→server",
+            "A change request from its code host: header, description, checks, reviews, merge base and the host's capabilities.",
+        ),
+        request::<prs::Files>(
+            g,
+            "client→server",
+            "The files a change request changes, without their contents.",
+        ),
+        request::<prs::File>(
+            g,
+            "client→server",
+            "One file of a change request at the merge base or the head, as of the last prs/get.",
+        ),
+        request::<prs::Threads>(
+            g,
+            "client→server",
+            "A change request's review threads, with their lines, outdated and resolved states.",
+        ),
+        request::<prs::Conversation>(
+            g,
+            "client→server",
+            "A change request's comments and timeline events, oldest first.",
+        ),
         request::<secrets::Status>(
             g,
             "client→server",
@@ -949,6 +975,21 @@ fn error_codes() -> Value {
             methods::codes::CODE_HOST_UNREACHABLE,
         ),
         ("GH_UNAVAILABLE", methods::codes::GH_UNAVAILABLE),
+        ("CODE_HOST_SIGNED_OUT", methods::codes::CODE_HOST_SIGNED_OUT),
+        (
+            "CODE_HOST_AUTH_FAILED",
+            methods::codes::CODE_HOST_AUTH_FAILED,
+        ),
+        ("CODE_HOST_FORBIDDEN", methods::codes::CODE_HOST_FORBIDDEN),
+        (
+            "CODE_HOST_RATE_LIMITED",
+            methods::codes::CODE_HOST_RATE_LIMITED,
+        ),
+        (
+            "CHANGE_REQUEST_NOT_FOUND",
+            methods::codes::CHANGE_REQUEST_NOT_FOUND,
+        ),
+        ("CODE_HOST_REJECTED", methods::codes::CODE_HOST_REJECTED),
     ];
     Value::Object(
         all.iter()
@@ -1400,6 +1441,11 @@ fn schema_covers_the_application_methods() {
         pr_worktree::Checkout::NAME,
         pr_worktree::LocalStateOf::NAME,
         pr_worktree::UpdateWorktree::NAME,
+        prs::Get::NAME,
+        prs::Files::NAME,
+        prs::File::NAME,
+        prs::Threads::NAME,
+        prs::Conversation::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }

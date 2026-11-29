@@ -1955,6 +1955,31 @@
       "description": "Params of [`Changes`].",
       "type": "object"
     },
+    "CheckOutcome": {
+      "description": "How one check stands.",
+      "oneOf": [
+        {
+          "const": "passed",
+          "description": "Passed.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Failed, errored, timed out, was cancelled or needs action.",
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "Queued or running.",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "Skipped, neutral or stale: neither passed nor failed.",
+          "type": "string"
+        }
+      ]
+    },
     "CheckoutParams": {
       "description": "Params of [`Checkout`].",
       "properties": {
@@ -6768,6 +6793,26 @@
       ],
       "type": "object"
     },
+    "Mergeable": {
+      "description": "Whether a change request merges cleanly.",
+      "oneOf": [
+        {
+          "const": "mergeable",
+          "description": "Merges cleanly.",
+          "type": "string"
+        },
+        {
+          "const": "conflicting",
+          "description": "Conflicts with its base.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "Not computed yet.",
+          "type": "string"
+        }
+      ]
+    },
     "Modes": {
       "description": "Terminal modes that change how a client encodes input.",
       "properties": {
@@ -7603,6 +7648,729 @@
       ],
       "type": "object"
     },
+    "PrActor": {
+      "description": "A user, bot or other account on the host.",
+      "properties": {
+        "bot": {
+          "description": "An app or bot account.",
+          "type": "boolean"
+        },
+        "login": {
+          "description": "Login, e.g. `sara-l`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "login"
+      ],
+      "type": "object"
+    },
+    "PrCheck": {
+      "description": "A check run or a commit status of the head commit.",
+      "properties": {
+        "name": {
+          "description": "Its name (`test (ubuntu-latest)`) or status context (`ci/jenkins`).",
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/CheckOutcome",
+          "description": "How it stands."
+        },
+        "required": {
+          "description": "Branch rules require it.",
+          "type": "boolean"
+        },
+        "suite": {
+          "description": "The workflow or app it belongs to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Its page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "PrChecks": {
+      "description": "The head commit's checks.",
+      "properties": {
+        "checks": {
+          "description": "The checks (the first page: up to 100).",
+          "items": {
+            "$ref": "#/$defs/PrCheck"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/ChecksState",
+          "description": "Combined."
+        },
+        "truncated": {
+          "description": "The host has more than `checks`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "state",
+        "checks"
+      ],
+      "type": "object"
+    },
+    "PrConversation": {
+      "description": "Result of [`Conversation`].",
+      "properties": {
+        "items": {
+          "description": "Oldest first.",
+          "items": {
+            "$ref": "#/$defs/PrTimelineItem"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "The host has more than the daemon fetched ([`MAX_PAGES`] pages).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
+    "PrDetails": {
+      "description": "A change request's header and description.",
+      "properties": {
+        "additions": {
+          "description": "Lines added.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "assignees": {
+          "default": [],
+          "description": "Assignees' logins.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrActor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who opened it (absent for a deleted account)."
+        },
+        "baseRef": {
+          "description": "The branch it merges into (`main`).",
+          "type": "string"
+        },
+        "baseSha": {
+          "description": "The base branch's tip, as the host last saw it.",
+          "type": "string"
+        },
+        "body": {
+          "description": "The description, in markdown.",
+          "type": "string"
+        },
+        "changedFiles": {
+          "description": "Files changed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "closedAt": {
+          "description": "Closed, Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "createdAt": {
+          "description": "Opened, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "deletions": {
+          "description": "Lines removed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "draft": {
+          "description": "A draft.",
+          "type": "boolean"
+        },
+        "headRef": {
+          "description": "The branch it merges from.",
+          "type": "string"
+        },
+        "headRepo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepoRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The repository the head branch is in, for one from a fork."
+        },
+        "headSha": {
+          "description": "The head commit.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "Its id."
+        },
+        "labels": {
+          "default": [],
+          "description": "Labels.",
+          "items": {
+            "$ref": "#/$defs/PrLabel"
+          },
+          "type": "array"
+        },
+        "mergeBase": {
+          "description": "The commit the diff is against: the merge base of the base branch\nand the head. `prs/file` with `side: base` reads files there.",
+          "type": "string"
+        },
+        "mergeable": {
+          "$ref": "#/$defs/Mergeable",
+          "description": "Whether it merges cleanly."
+        },
+        "mergedAt": {
+          "description": "Merged, Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reviewDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The reviews' verdict, where the repository requires reviews."
+        },
+        "reviewRequests": {
+          "default": [],
+          "description": "Reviews still requested.",
+          "items": {
+            "$ref": "#/$defs/ReviewRequest"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/ChangeState",
+          "description": "Open, closed or merged."
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "Last changed, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "url": {
+          "description": "The web page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "title",
+        "body",
+        "state",
+        "draft",
+        "createdAt",
+        "updatedAt",
+        "additions",
+        "deletions",
+        "changedFiles",
+        "baseRef",
+        "headRef",
+        "baseSha",
+        "headSha",
+        "mergeBase",
+        "mergeable"
+      ],
+      "type": "object"
+    },
+    "PrDiffSide": {
+      "description": "Which side of a diff a thread's line is on.",
+      "oneOf": [
+        {
+          "const": "left",
+          "description": "The base: a removed or unchanged line, numbered at the merge base.",
+          "type": "string"
+        },
+        {
+          "const": "right",
+          "description": "The head: an added or unchanged line, numbered at the head.",
+          "type": "string"
+        }
+      ]
+    },
+    "PrEvent": {
+      "description": "What happened in a [`PrTimelineItem`].",
+      "oneOf": [
+        {
+          "description": "A conversation comment.",
+          "properties": {
+            "body": {
+              "description": "In markdown.",
+              "type": "string"
+            },
+            "editedAt": {
+              "description": "Last edited, Unix milliseconds.",
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "The host's id.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "comment",
+              "type": "string"
+            },
+            "url": {
+              "description": "The web page.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "body",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A review was submitted (its line comments are in the threads).",
+          "properties": {
+            "body": {
+              "description": "Its summary comment (may be empty).",
+              "type": "string"
+            },
+            "kind": {
+              "const": "reviewed",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/PrReviewState",
+              "description": "Its verdict."
+            }
+          },
+          "required": [
+            "kind",
+            "state",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A commit was pushed.",
+          "properties": {
+            "headline": {
+              "description": "Its message's first line.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "committed",
+              "type": "string"
+            },
+            "sha": {
+              "description": "Its sha.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sha",
+            "headline"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The head branch was force-pushed.",
+          "properties": {
+            "kind": {
+              "const": "force_pushed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A review was requested.",
+          "properties": {
+            "kind": {
+              "const": "review_requested",
+              "type": "string"
+            },
+            "reviewer": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ReviewRequest"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "From whom (absent when the reviewer is gone)."
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Marked ready for review.",
+          "properties": {
+            "kind": {
+              "const": "ready_for_review",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turned back into a draft.",
+          "properties": {
+            "kind": {
+              "const": "converted_to_draft",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Merged.",
+          "properties": {
+            "kind": {
+              "const": "merged",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Closed.",
+          "properties": {
+            "kind": {
+              "const": "closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Reopened.",
+          "properties": {
+            "kind": {
+              "const": "reopened",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PrFile": {
+      "description": "A file the change request changes, without its contents.",
+      "properties": {
+        "additions": {
+          "description": "Lines added.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "binary": {
+          "description": "The host shows no line diff for it and counts no lines: a binary\nfile.",
+          "type": "boolean"
+        },
+        "deletions": {
+          "description": "Lines removed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The path at the head.",
+          "type": "string"
+        },
+        "previousPath": {
+          "description": "The path at the base, for a rename or copy.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/PrFileStatus",
+          "description": "How it changed."
+        }
+      },
+      "required": [
+        "path",
+        "status",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "PrFileContent": {
+      "description": "Result of [`File`]: a file's contents at one side.",
+      "oneOf": [
+        {
+          "description": "The file does not exist on that side (an added file at the base).",
+          "properties": {
+            "kind": {
+              "const": "missing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "UTF-8 text.",
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Not text (not UTF-8, or it has NUL bytes).",
+          "properties": {
+            "kind": {
+              "const": "binary",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Larger than the PR view shows ([`MAX_FILE_BYTES`]).",
+          "properties": {
+            "kind": {
+              "const": "too_large",
+              "type": "string"
+            },
+            "sizeBytes": {
+              "description": "Its size in bytes.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "sizeBytes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PrFileParams": {
+      "description": "Params of [`File`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        },
+        "path": {
+          "description": "The path on that side (a renamed file's old path at the base).",
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/PrSide",
+          "description": "Which version."
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "side"
+      ],
+      "type": "object"
+    },
+    "PrFileStatus": {
+      "description": "How a file changed.",
+      "oneOf": [
+        {
+          "const": "added",
+          "description": "Added.",
+          "type": "string"
+        },
+        {
+          "const": "modified",
+          "description": "Changed in place (or its mode changed).",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "Removed.",
+          "type": "string"
+        },
+        {
+          "const": "renamed",
+          "description": "Renamed (perhaps also changed).",
+          "type": "string"
+        },
+        {
+          "const": "copied",
+          "description": "Copied.",
+          "type": "string"
+        }
+      ]
+    },
+    "PrFiles": {
+      "description": "Result of [`Files`].",
+      "properties": {
+        "files": {
+          "description": "The files, in the host's order (by path).",
+          "items": {
+            "$ref": "#/$defs/PrFile"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "The host lists no more than these (GitHub: 3000).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
+    "PrLabel": {
+      "description": "A label.",
+      "properties": {
+        "color": {
+          "description": "Colour, `rrggbb`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "color"
+      ],
+      "type": "object"
+    },
+    "PrOverview": {
+      "description": "Result of [`Get`].",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/HostCapabilities",
+          "description": "What the host can do: the UI hides the rest."
+        },
+        "checks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrChecks"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The head commit's checks; absent when the host has none\n(`capabilities.checks`)."
+        },
+        "details": {
+          "$ref": "#/$defs/PrDetails",
+          "description": "The header and description."
+        },
+        "reviews": {
+          "description": "The reviews, oldest first.",
+          "items": {
+            "$ref": "#/$defs/PrReview"
+          },
+          "type": "array"
+        },
+        "viewer": {
+          "description": "The signed-in user's login on the host, once known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "details",
+        "reviews",
+        "capabilities"
+      ],
+      "type": "object"
+    },
     "PrParams": {
       "description": "Params naming one change request.",
       "properties": {
@@ -7613,6 +8381,334 @@
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "PrParams2": {
+      "description": "Params of [`Get`], [`Files`], [`Threads`] and [`Conversation`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "PrReview": {
+      "description": "A review.",
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrActor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who."
+        },
+        "body": {
+          "description": "The summary comment, in markdown (may be empty).",
+          "type": "string"
+        },
+        "id": {
+          "description": "The host's id.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PrReviewState",
+          "description": "Its state."
+        },
+        "submittedAt": {
+          "description": "Submitted, Unix milliseconds (absent while pending).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The web page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "state",
+        "body",
+        "url"
+      ],
+      "type": "object"
+    },
+    "PrReviewState": {
+      "description": "A review's state.",
+      "oneOf": [
+        {
+          "const": "pending",
+          "description": "Not submitted: only its author sees it.",
+          "type": "string"
+        },
+        {
+          "const": "commented",
+          "description": "A comment without a verdict.",
+          "type": "string"
+        },
+        {
+          "const": "approved",
+          "description": "Approved.",
+          "type": "string"
+        },
+        {
+          "const": "changes_requested",
+          "description": "Changes requested.",
+          "type": "string"
+        },
+        {
+          "const": "dismissed",
+          "description": "Dismissed.",
+          "type": "string"
+        }
+      ]
+    },
+    "PrSide": {
+      "description": "Which version of a file.",
+      "oneOf": [
+        {
+          "const": "base",
+          "description": "At the merge base: the diff's old side.",
+          "type": "string"
+        },
+        {
+          "const": "head",
+          "description": "At the head commit: the diff's new side.",
+          "type": "string"
+        }
+      ]
+    },
+    "PrThread": {
+      "description": "A review thread: comments on a line, a range of lines or a file.\n\nLines are 1-based file lines on `side` (the base's at the merge base,\nthe head's at the head). `line` is absent for a file thread, and for an\noutdated one whose line is gone at the head (`original_line` has it).",
+      "properties": {
+        "canReply": {
+          "description": "The user may reply.",
+          "type": "boolean"
+        },
+        "canResolve": {
+          "description": "The user may resolve or unresolve it.",
+          "type": "boolean"
+        },
+        "comments": {
+          "description": "Its comments, oldest first (the first 100).",
+          "items": {
+            "$ref": "#/$defs/PrThreadComment"
+          },
+          "type": "array"
+        },
+        "commentsTruncated": {
+          "description": "It has more than `comments`.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The host's id.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The last line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "onFile": {
+          "description": "On the whole file, not on lines.",
+          "type": "boolean"
+        },
+        "originalLine": {
+          "description": "The last line at the commit it was written on.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "originalStartLine": {
+          "description": "The first line of a range there.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outdated": {
+          "description": "The code it was written on changed since.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The file, at the head.",
+          "type": "string"
+        },
+        "resolved": {
+          "description": "Resolved.",
+          "type": "boolean"
+        },
+        "resolvedBy": {
+          "description": "Who resolved it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "side": {
+          "$ref": "#/$defs/PrDiffSide",
+          "description": "The side of `line`."
+        },
+        "startLine": {
+          "description": "The first line of a range.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "startSide": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrDiffSide"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The side of `start_line`."
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "side",
+        "comments"
+      ],
+      "type": "object"
+    },
+    "PrThreadComment": {
+      "description": "A comment in a review thread.",
+      "properties": {
+        "author": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrActor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who."
+        },
+        "body": {
+          "description": "In markdown.",
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "Written, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "diffHunk": {
+          "description": "The diff hunk it was written on, ending at its line, when the host\ngives it: what an outdated thread shows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "editedAt": {
+          "description": "Last edited, Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The host's id.",
+          "type": "string"
+        },
+        "pending": {
+          "description": "In the user's pending review: only they can see it.",
+          "type": "boolean"
+        },
+        "url": {
+          "description": "The web page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "body",
+        "createdAt",
+        "url"
+      ],
+      "type": "object"
+    },
+    "PrThreads": {
+      "description": "Result of [`Threads`].",
+      "properties": {
+        "threads": {
+          "description": "Every thread, in the host's order.",
+          "items": {
+            "$ref": "#/$defs/PrThread"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "The host has more than the daemon fetched ([`MAX_PAGES`] pages).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "threads"
+      ],
+      "type": "object"
+    },
+    "PrTimelineItem": {
+      "description": "One entry of the conversation.",
+      "properties": {
+        "actor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrActor"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who (absent when unknown or deleted)."
+        },
+        "at": {
+          "description": "When, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "event": {
+          "$ref": "#/$defs/PrEvent",
+          "description": "What."
+        },
+        "id": {
+          "description": "The host's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "at",
+        "event"
       ],
       "type": "object"
     },
@@ -8512,6 +9608,20 @@
       "required": [
         "start",
         "end"
+      ],
+      "type": "object"
+    },
+    "RateLimited": {
+      "description": "The `data` of a\n[`CODE_HOST_RATE_LIMITED`](super::codes::CODE_HOST_RATE_LIMITED) error.",
+      "properties": {
+        "resetAt": {
+          "description": "When the host takes requests again, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "resetAt"
       ],
       "type": "object"
     },
@@ -15988,6 +17098,12 @@
   "x-error-codes": {
     "ALREADY_EXISTS": 1010,
     "AUTH_REQUIRED": 1107,
+    "CHANGE_REQUEST_NOT_FOUND": 2514,
+    "CODE_HOST_AUTH_FAILED": 2511,
+    "CODE_HOST_FORBIDDEN": 2512,
+    "CODE_HOST_RATE_LIMITED": 2513,
+    "CODE_HOST_REJECTED": 2515,
+    "CODE_HOST_SIGNED_OUT": 2510,
     "CODE_HOST_UNREACHABLE": 2505,
     "COMMAND_FAILED": 1902,
     "DEVICE_FLOW_UNAVAILABLE": 2504,
@@ -17013,6 +18129,50 @@
         "$ref": "#/$defs/CheckoutResult"
       }
     },
+    "prs/conversation": {
+      "description": "A change request's comments and timeline events, oldest first.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/PrConversation"
+      }
+    },
+    "prs/file": {
+      "description": "One file of a change request at the merge base or the head, as of the last prs/get.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrFileParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PrFileContent"
+      }
+    },
+    "prs/files": {
+      "description": "The files a change request changes, without their contents.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/PrFiles"
+      }
+    },
+    "prs/get": {
+      "description": "A change request from its code host: header, description, checks, reviews, merge base and the host's capabilities.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/PrOverview"
+      }
+    },
     "prs/localState": {
       "description": "Where a change request's local worktree stands: none, ready, behind or dirty.",
       "direction": "client→server",
@@ -17033,6 +18193,17 @@
       "kind": "topic",
       "params": {
         "type": "null"
+      }
+    },
+    "prs/threads": {
+      "description": "A change request's review threads, with their lines, outdated and resolved states.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/PrThreads"
       }
     },
     "prs/updateWorktree": {

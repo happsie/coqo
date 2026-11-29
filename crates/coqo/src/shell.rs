@@ -103,6 +103,7 @@ pub fn init(cx: &mut App) {
     crate::search::init(cx);
     alerts::init(cx);
     crate::inbox::init(cx);
+    crate::pr_view::init(cx);
     crate::update::init(cx);
     crate::diff::init(cx);
     crate::walkthrough::init(cx);
@@ -527,14 +528,15 @@ impl Shell {
                     self.open_file_at(workspace, root, path, range, window, cx);
                 }
             }
-            // The PR Inbox's alerts (#104); the inbox tab (#105) opens them.
-            // A PR inbox alert: its row, in the inbox tab.
+            // A PR inbox alert (#104): its row in the inbox, and its PR view
+            // beside it.
             Some(AlertTarget::ChangeRequest { id }) => {
                 self.show_inbox(window, cx);
                 if let Some(inbox) = Inbox::global(cx) {
                     let id = id.clone();
                     inbox.update(cx, |inbox, cx| inbox.reveal(id, cx));
                 }
+                self.open_change_request(id.clone(), window, cx);
             }
             None => {
                 if let Some(session) = &alert.session {
@@ -680,6 +682,17 @@ impl Shell {
         }
         let tab = inbox::view::new(window, cx);
         dock.update(cx, |dock, cx| dock.open_tab(tab, window, cx));
+    }
+
+    /// Open the PR view of change request `id` (#106), or show its tab.
+    pub fn open_change_request(
+        &mut self,
+        id: coqo_protocol::methods::inbox::ChangeRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dock = self.dock.clone();
+        crate::pr_view::open(&dock, id, window, cx);
     }
 
     /// Whether the PR inbox is the shown tab of a tab group.
@@ -1133,6 +1146,11 @@ impl Render for Shell {
             .on_action(cx.listener(
                 |this, _: &crate::settings::page::OpenSettings, window, cx| {
                     this.show_settings(None, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, action: &crate::pr_view::OpenChangeRequest, window, cx| {
+                    this.open_change_request(action.id.clone(), window, cx)
                 },
             ))
             .on_action(cx.listener(

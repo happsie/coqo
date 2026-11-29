@@ -7,7 +7,10 @@
 //! - **Data:** a [`DiffSource`] lists the files and loads each one's
 //!   [`FileDiff`] (with full context, so every fold can open). The view
 //!   loads them all, so counts, hashes and "viewed" are known up front, and
-//!   reloads when the source's `watch` says so.
+//!   reloads when the source's `watch` says so. A [lazy](DiffSource::lazy)
+//!   source (a pull request with hundreds of files) is loaded one file at a
+//!   time, when the file is shown; its files' [`SourceFile::hash`] keep the
+//!   "viewed" marks.
 //! - **Body:** [`coqo_ui::diff`]: syntax and word highlights, folds,
 //!   selection, gutter markers and slots.
 //! - **Viewed:** per workspace and source identity, keyed by the file's
@@ -276,6 +279,8 @@ pub struct DiffView {
     reveal_hunk: Option<usize>,
     focus: FocusHandle,
     _loading: Option<Task<()>>,
+    /// A lazy source's files being loaded.
+    fetching: HashMap<String, Task<()>>,
     _staging: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -350,6 +355,7 @@ impl DiffView {
             reveal_hunk: None,
             focus: cx.focus_handle(),
             _loading: None,
+            fetching: HashMap::new(),
             _staging: None,
             _subscriptions: subscriptions,
         };
@@ -433,6 +439,13 @@ impl DiffView {
                     return;
                 }
             };
+            if this
+                .update(cx, |this, _| this.source.lazy())
+                .unwrap_or(false)
+            {
+                this.update(cx, |this, cx| this.listed(files, cx)).ok();
+                return;
+            }
             let Ok(calls) = this.update(cx, |this, cx| {
                 files
                     .iter()
@@ -466,13 +479,85 @@ impl DiffView {
             })
             .collect();
         self.files = files;
+        self.after_listing(previous, cx);
+    }
+
+    /// A lazy source's files are listed: keep the diffs whose change is the
+    /// same, and load the shown file.
+    pub(crate) fn listed(&mut self, files: Vec<SourceFile>, cx: &mut Context<Self>) {
+        let previous: Vec<String> = self.files.iter().map(|f| f.path.clone()).collect();
+        let same: Vec<String> = files
+            .iter()
+            .filter(|f| {
+                f.hash.is_some()
+                    && self
+                        .files
+                        .iter()
+                        .any(|g| g.path == f.path && g.hash == f.hash)
+            })
+            .map(|f| f.path.clone())
+            .collect();
+        self.loaded.retain(|path, _| same.contains(path));
+        self.fetching.retain(|path, _| same.contains(path));
+        self.files = files;
+        self.after_listing(previous, cx);
+    }
+
+    /// A lazy source's file `path` was loaded (or failed).
+    pub(crate) fn file_loaded(
+        &mut self,
+        path: &str,
+        diff: Result<FileDiff, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.fetching.remove(path);
+        let loaded = match diff {
+            Ok(diff) => Loaded::new(diff),
+            Err(err) => Loaded::Failed(err),
+        };
+        self.loaded.insert(path.to_owned(), loaded);
+        if self.selected.as_deref() == Some(path) {
+            self.install(cx);
+        }
+        cx.notify();
+    }
+
+    /// Load `path` from a lazy source, unless it is loaded or loading.
+    fn ensure_loaded(&mut self, path: &str, cx: &mut Context<Self>) {
+        if !self.source.lazy() || self.loaded.contains_key(path) || self.fetching.contains_key(path)
+        {
+            return;
+        }
+        let Some(file) = self.files.iter().find(|f| f.path == path).cloned() else {
+            return;
+        };
+        let call = self.source.file(&file, cx);
+        let key = path.to_owned();
+        let task = cx.spawn(async move |this, cx| {
+            let diff = call.await;
+            this.update(cx, |this, cx| this.file_loaded(&key, diff, cx))
+                .ok();
+        });
+        self.fetching.insert(path.to_owned(), task);
+    }
+
+    /// Whether `path` is loaded or being loaded (a lazy source's files are
+    /// only once shown).
+    pub fn is_requested(&self, path: &str) -> bool {
+        self.loaded.contains_key(path) || self.fetching.contains_key(path)
+    }
+
+    /// The files' list is in: keep the selection, forget stale marks.
+    fn after_listing(&mut self, previous: Vec<String>, cx: &mut Context<Self>) {
         self.status = Status::Ready;
-        let forgot = self.viewed.retain_current(self.files.iter().map(|f| {
-            (
-                f.path.as_str(),
-                self.loaded.get(&f.path).and_then(Loaded::hash),
-            )
-        }));
+        let hashes: Vec<(String, Option<String>)> = self
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), self.hash_of(&f.path)))
+            .collect();
+        let forgot = self
+            .viewed
+            .retain_current(hashes.iter().map(|(p, h)| (p.as_str(), h.as_deref())));
         if forgot {
             self.save_viewed(cx);
         }
@@ -495,9 +580,27 @@ impl DiffView {
                 cx.emit(DiffViewEvent::FileSelected(path.clone()));
             }
         }
+        if let Some(path) = self.selected.clone() {
+            self.ensure_loaded(&path, cx);
+        }
         self.install(cx);
         cx.emit(DiffViewEvent::Loaded);
         cx.notify();
+    }
+
+    /// The fingerprint "viewed" keeps for `path`: the source's, or the
+    /// loaded diff's content hash.
+    fn hash_of(&self, path: &str) -> Option<String> {
+        self.files
+            .iter()
+            .find(|f| f.path == path)
+            .and_then(|f| f.hash.clone())
+            .or_else(|| {
+                self.loaded
+                    .get(path)
+                    .and_then(Loaded::hash)
+                    .map(str::to_owned)
+            })
     }
 
     /// Put the shown file's diff in the body, if it changed.
@@ -546,6 +649,7 @@ impl DiffView {
         self.selected = Some(path.to_owned());
         self.reveal_hunk = None;
         self.pending_discard = None;
+        self.ensure_loaded(path, cx);
         self.install(cx);
         cx.emit(DiffViewEvent::FileSelected(path.to_owned()));
         cx.notify();
@@ -612,10 +716,8 @@ impl DiffView {
 
     /// Whether `path` is marked viewed with its current change.
     pub fn is_viewed(&self, path: &str) -> bool {
-        self.loaded
-            .get(path)
-            .and_then(Loaded::hash)
-            .is_some_and(|h| self.viewed.is_viewed(path, h))
+        self.hash_of(path)
+            .is_some_and(|h| self.viewed.is_viewed(path, &h))
     }
 
     /// Viewed files and all files.
@@ -630,12 +732,7 @@ impl DiffView {
 
     /// Mark `path` viewed (at its current change) or not.
     pub fn set_viewed(&mut self, path: &str, viewed: bool, cx: &mut Context<Self>) {
-        let Some(hash) = self
-            .loaded
-            .get(path)
-            .and_then(Loaded::hash)
-            .map(str::to_owned)
-        else {
+        let Some(hash) = self.hash_of(path) else {
             return;
         };
         if self.is_viewed(path) == viewed {

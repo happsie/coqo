@@ -257,7 +257,7 @@ fn filter_of(key: SectionKey) -> ChangeFilter {
     }
 }
 
-fn capabilities(c: coqo_githost::Capabilities) -> HostCapabilities {
+pub(crate) fn capabilities(c: coqo_githost::Capabilities) -> HostCapabilities {
     HostCapabilities {
         pending_reviews: c.pending_reviews,
         review_verdicts: c.review_verdicts,

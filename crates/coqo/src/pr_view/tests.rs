@@ -1,0 +1,898 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The PR view on GPUI's headless platform, over a fixed backend: the
+//! header, the tabs, the shared diff with the threads on their lines, a big
+//! pull request read lazily, and the account states. The daemon's routes
+//! are tested in `coqod` (`pr_view/tests.rs`); the inbox opening the view
+//! in `inbox/tests.rs`.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use coqo_protocol::methods::{
+    inbox::{
+        ChangeRef, ChangeState, ChecksState, HostCapabilities, LocalMatch, LocalProject,
+        LocalWorktree, RepoRef,
+    },
+    pr_worktree::{CheckoutResult, LocalState, Phase, PrWorktree, ProgressEvent},
+    prs::{
+        CheckOutcome, Mergeable, PrActor, PrCheck, PrChecks, PrConversation, PrDetails, PrDiffSide,
+        PrEvent, PrFile, PrFileContent, PrFileStatus, PrFiles, PrOverview, PrReviewState, PrSide,
+        PrThread, PrThreadComment, PrThreads, PrTimelineItem,
+    },
+    workspace::{RootId, WorkspaceId},
+};
+use coqo_ui::{
+    ActiveTokens as _, Appearance,
+    diff::Side,
+    gpui::{
+        AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity,
+        InteractiveElement as _, IntoElement, ParentElement as _, Point, Render, Styled as _,
+        Window, WindowBounds, WindowOptions, div, px, size,
+    },
+    test::{TestAppContext, TestWindowExt as _},
+};
+
+use super::{
+    backend::{PrError, StaticBackend},
+    key,
+    source::{build_diff, source_file},
+    threads::{Placed, thread_element},
+    view::{Checkout, LocalChip, PrTab, PrView, checks_summary, conversation_count},
+};
+use crate::settings::{code_hosts, page::OpenSettingsAt};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+// ---- fixtures -------------------------------------------------------------------
+
+fn now() -> i64 {
+    crate::alerts::now_ms()
+}
+
+fn id() -> ChangeRef {
+    ChangeRef {
+        repo: RepoRef {
+            provider: "github".into(),
+            host: "github.com".into(),
+            owner: "acme".into(),
+            name: "checkout-service".into(),
+        },
+        number: 482,
+    }
+}
+
+fn actor(login: &str) -> Option<PrActor> {
+    Some(PrActor {
+        login: login.into(),
+        bot: false,
+    })
+}
+
+fn overview(changed_files: u64) -> PrOverview {
+    let checks = (0..6)
+        .map(|i| PrCheck {
+            name: format!("build ({i})"),
+            suite: None,
+            outcome: CheckOutcome::Passed,
+            required: true,
+            url: None,
+        })
+        .collect();
+    PrOverview {
+        details: PrDetails {
+            id: id(),
+            url: "https://github.com/acme/checkout-service/pull/482".into(),
+            title: "Volume discount for bulk orders".into(),
+            body: "Adds a **volume discount** for orders of 10 units or more.\n\n- loyalty members get a bonus\n- capped by `maxDiscount`".into(),
+            state: ChangeState::Open,
+            draft: false,
+            author: actor("jonas-b"),
+            created_at: now() - 3 * 3_600_000,
+            updated_at: now() - 3_600_000,
+            additions: 42,
+            deletions: 3,
+            changed_files,
+            base_ref: "main".into(),
+            head_ref: "feature/volume-discount".into(),
+            base_sha: "base0000".into(),
+            head_sha: "head0000".into(),
+            merge_base: "base0000".into(),
+            head_repo: None,
+            review_decision: None,
+            review_requests: Vec::new(),
+            labels: Vec::new(),
+            assignees: Vec::new(),
+            mergeable: Mergeable::Mergeable,
+            merged_at: None,
+            closed_at: None,
+        },
+        checks: Some(PrChecks {
+            state: ChecksState::Passing,
+            checks,
+            truncated: false,
+        }),
+        reviews: Vec::new(),
+        capabilities: HostCapabilities {
+            pending_reviews: true,
+            review_verdicts: true,
+            request_changes: true,
+            resolvable_threads: true,
+            multi_line_threads: true,
+            file_threads: true,
+            suggestions: true,
+            checks: true,
+            drafts: true,
+            ..HostCapabilities::default()
+        },
+        viewer: Some("me".into()),
+    }
+}
+
+const SERVICE: &str = "checkout-core/src/main/kotlin/com/acme/checkout/pricing/DiscountService.kt";
+
+const SERVICE_OLD: &str = "\
+package com.acme.checkout.pricing
+
+import java.math.BigDecimal
+
+class DiscountService(
+    private val config: PricingConfig,
+    private val loyalty: LoyaltyClient,
+) {
+    fun volumeDiscount(order: Order): BigDecimal {
+        return BigDecimal.ZERO  // TODO ACME-1423
+    }
+}
+";
+
+const SERVICE_NEW: &str = "\
+package com.acme.checkout.pricing
+
+import java.math.BigDecimal
+
+class DiscountService(
+    private val config: PricingConfig,
+    private val loyalty: LoyaltyClient,
+) {
+    fun volumeDiscount(order: Order): BigDecimal {
+        val units = order.lines.sumOf { it.quantity }
+        if (units < config.volumeThreshold) return BigDecimal.ZERO
+
+        var rate = config.volumeRate
+        if (loyalty.isMember(order.customerId)) {
+            rate += config.loyaltyBonus
+        }
+        val discount = order.subtotal * rate
+        return discount.min(config.maxDiscount)
+    }
+}
+";
+
+const CONFIG: &str = "checkout-core/src/main/kotlin/com/acme/checkout/pricing/PricingConfig.kt";
+const CONFIG_OLD: &str = "data class PricingConfig(\n    val saleRate: BigDecimal,\n)\n";
+const CONFIG_NEW: &str = "data class PricingConfig(\n    val saleRate: BigDecimal,\n    val volumeThreshold: Int = 10,\n    val volumeRate: BigDecimal = BigDecimal(\"0.05\"),\n    val loyaltyBonus: BigDecimal = BigDecimal(\"0.02\"),\n    val maxDiscount: BigDecimal = BigDecimal(\"50.00\"),\n)\n";
+const TEST: &str = "checkout-core/src/test/kotlin/com/acme/checkout/pricing/DiscountServiceTest.kt";
+const TEST_NEW: &str = "class DiscountServiceTest {\n    @Test\n    fun `ten units get the volume rate`() {\n        assertEquals(BigDecimal(\"5.00\"), service.volumeDiscount(order(units = 10)))\n    }\n}\n";
+
+fn file(path: &str, status: PrFileStatus, additions: u64, deletions: u64) -> PrFile {
+    PrFile {
+        path: path.into(),
+        previous_path: None,
+        status,
+        additions,
+        deletions,
+        binary: false,
+    }
+}
+
+fn comment(id: &str, login: &str, body: &str, hunk: Option<&str>) -> PrThreadComment {
+    PrThreadComment {
+        id: id.into(),
+        author: actor(login),
+        body: body.into(),
+        created_at: now() - 3_600_000,
+        edited_at: None,
+        url: format!("https://github.com/acme/checkout-service/pull/482#discussion_{id}"),
+        pending: false,
+        diff_hunk: hunk.map(str::to_owned),
+    }
+}
+
+fn thread(id: &str, path: &str, side: PrDiffSide, line: Option<u32>, body: &str) -> PrThread {
+    PrThread {
+        id: id.into(),
+        path: path.into(),
+        on_file: false,
+        side,
+        line,
+        start_line: None,
+        start_side: None,
+        original_line: line,
+        original_start_line: None,
+        outdated: false,
+        resolved: false,
+        resolved_by: None,
+        can_reply: true,
+        can_resolve: true,
+        comments: vec![comment(&format!("{id}-1"), "priya-k", body, None)],
+        comments_truncated: false,
+    }
+}
+
+/// Board 5's threads: one on a head line, one on a base line (a removed
+/// line), one outdated, one resolved.
+fn board_threads() -> Vec<PrThread> {
+    let mut range = thread(
+        "t-head",
+        SERVICE,
+        PrDiffSide::Right,
+        Some(16),
+        "Should the loyalty bonus apply before the cap or after it? Product said *after*.",
+    );
+    range.start_line = Some(14);
+    range.start_side = Some(PrDiffSide::Right);
+    let base = thread(
+        "t-base",
+        SERVICE,
+        PrDiffSide::Left,
+        Some(10),
+        "Good riddance to this TODO.",
+    );
+    let mut outdated = thread(
+        "t-outdated",
+        SERVICE,
+        PrDiffSide::Right,
+        None,
+        "Name this `units`, not `n`.",
+    );
+    outdated.outdated = true;
+    outdated.original_line = Some(10);
+    outdated.comments[0].diff_hunk = Some(
+        "@@ -8,3 +8,4 @@\n     fun volumeDiscount(order: Order): BigDecimal {\n+        val n = order.lines.sumOf { it.quantity }".into(),
+    );
+    let mut resolved = thread(
+        "t-resolved",
+        CONFIG,
+        PrDiffSide::Right,
+        Some(3),
+        "Ten units is the threshold from the pricing doc.",
+    );
+    resolved.resolved = true;
+    resolved.resolved_by = Some("jonas-b".into());
+    vec![range, base, outdated, resolved]
+}
+
+fn conversation() -> PrConversation {
+    PrConversation {
+        items: vec![
+            PrTimelineItem {
+                id: "c1".into(),
+                actor: actor("priya-k"),
+                at: now() - 2 * 3_600_000,
+                event: PrEvent::Comment {
+                    id: "c1".into(),
+                    body: "Looks good overall; one question on the cap.".into(),
+                    edited_at: None,
+                    url: "https://github.com/acme/checkout-service/pull/482#issuecomment-1".into(),
+                },
+            },
+            PrTimelineItem {
+                id: "p1".into(),
+                actor: actor("jonas-b"),
+                at: now() - 90 * 60_000,
+                event: PrEvent::Committed {
+                    sha: "1a2b3c4d5e".into(),
+                    headline: "Cap the volume discount".into(),
+                },
+            },
+            PrTimelineItem {
+                id: "r1".into(),
+                actor: actor("sam-r"),
+                at: now() - 60 * 60_000,
+                event: PrEvent::Reviewed {
+                    state: PrReviewState::Approved,
+                    body: String::new(),
+                },
+            },
+        ],
+        truncated: false,
+    }
+}
+
+fn board_backend() -> StaticBackend {
+    let mut contents = HashMap::new();
+    contents.insert((SERVICE.to_owned(), PrSide::Base), text(SERVICE_OLD));
+    contents.insert((SERVICE.to_owned(), PrSide::Head), text(SERVICE_NEW));
+    contents.insert((CONFIG.to_owned(), PrSide::Base), text(CONFIG_OLD));
+    contents.insert((CONFIG.to_owned(), PrSide::Head), text(CONFIG_NEW));
+    contents.insert((TEST.to_owned(), PrSide::Head), text(TEST_NEW));
+    StaticBackend {
+        overview: Some(Ok(overview(3))),
+        files: Some(PrFiles {
+            files: vec![
+                file(SERVICE, PrFileStatus::Modified, 10, 1),
+                file(CONFIG, PrFileStatus::Modified, 4, 0),
+                file(TEST, PrFileStatus::Added, 6, 0),
+            ],
+            truncated: false,
+        }),
+        contents,
+        threads: Some(PrThreads {
+            threads: board_threads(),
+            truncated: false,
+        }),
+        conversation: Some(conversation()),
+        reads: RefCell::default(),
+        checkout: None,
+        checkouts: Default::default(),
+        update: None,
+        updates: Default::default(),
+    }
+}
+
+fn text(t: &str) -> PrFileContent {
+    PrFileContent::Text { text: t.into() }
+}
+
+// ---- the harness ------------------------------------------------------------------
+
+/// The window's root: the view, and the settings pages it asked for.
+struct Root {
+    view: Entity<PrView>,
+    settings: Rc<RefCell<Vec<String>>>,
+}
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = Rc::clone(&self.settings);
+        div()
+            .size_full()
+            .bg(cx.tokens().palette.ground.hsla())
+            .font_family(cx.tokens().metrics.font_ui.clone())
+            .on_action(move |a: &OpenSettingsAt, _, _| {
+                settings.borrow_mut().push(a.section.to_string());
+            })
+            .child(self.view.clone())
+    }
+}
+
+struct Harness {
+    cx: TestAppContext,
+    window: AnyWindowHandle,
+    view: Entity<PrView>,
+    backend: Rc<StaticBackend>,
+    settings: Rc<RefCell<Vec<String>>>,
+}
+
+fn open(backend: StaticBackend) -> Harness {
+    open_at(backend, 900.)
+}
+
+fn open_at(backend: StaticBackend, height: f32) -> Harness {
+    let cx = TestAppContext::single();
+    let backend = Rc::new(backend);
+    let settings = Rc::new(RefCell::new(Vec::new()));
+    let (window, root) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        crate::diff::init(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1440.), px(height)),
+            })),
+            ..Default::default()
+        };
+        let (backend, settings) = (Rc::clone(&backend), Rc::clone(&settings));
+        coqo_ui::open_window(options, cx, move |window, cx| {
+            let view = cx.new(|cx| PrView::with_backend(id(), backend, window, cx));
+            cx.new(|_| Root { view, settings })
+        })
+        .expect("open window")
+    });
+    let view = cx.read(|cx| root.read(cx).view.clone());
+    let mut h = Harness {
+        cx,
+        window,
+        view,
+        backend,
+        settings,
+    };
+    h.settle();
+    h
+}
+
+impl Harness {
+    fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                f(window, cx)
+            })
+            .unwrap()
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.cx.run_until_parked();
+            self.frame(|_, _| ());
+        }
+    }
+
+    fn wait_for(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.settle();
+            if done(self) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        }
+    }
+
+    fn shows(&mut self, id: impl Into<ElementId>) -> bool {
+        let id = id.into();
+        self.frame(|window, _| window.try_find(id).is_some_and(|e| e.visible()))
+    }
+
+    fn click(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
+        self.frame(|window, cx| window.click(id, cx));
+        self.settle();
+    }
+
+    fn tab(&mut self) -> PrTab {
+        self.cx.read(|cx| self.view.read(cx).tab())
+    }
+
+    fn reads(&self) -> Vec<(String, PrSide)> {
+        self.backend
+            .reads
+            .borrow()
+            .iter()
+            .map(|r| (r.path.clone(), r.side))
+            .collect()
+    }
+
+    fn select_file(&mut self, path: &str) {
+        let diff = self
+            .cx
+            .read(|cx| self.view.read(cx).diff().cloned())
+            .expect("the diff");
+        let path = path.to_owned();
+        diff.update(&mut self.cx, |d, cx| d.select_file(&path, cx));
+        self.settle();
+    }
+}
+
+fn name(id: &str) -> ElementId {
+    ElementId::Name(id.to_owned().into())
+}
+
+// ---- the view -----------------------------------------------------------------------
+
+#[test]
+fn the_header_renders_and_the_tabs_switch() {
+    let mut h = open(board_backend());
+    for id in [
+        "pr-header",
+        "pr-repo",
+        "pr-title",
+        "pr-merge-line",
+        "pr-checks",
+        "pr-open-walkthrough",
+    ] {
+        assert!(h.shows(name(id)), "{id} shows");
+    }
+    assert_eq!(h.tab(), PrTab::Files, "board 5 opens on Files");
+    let title =
+        h.cx.update(|cx| coqo_ui::dock::TabItem::title(h.view.read(cx), cx));
+    assert_eq!(title.as_ref(), "#482 Volume discount for bulk orders");
+
+    h.click(name("pr-tab-conversation"));
+    assert_eq!(h.tab(), PrTab::Conversation);
+    assert!(h.shows(name("pr-description")));
+    assert!(h.shows(name("pr-item-c1")), "a comment");
+    assert!(h.shows(name("pr-item-p1")), "a push");
+    assert!(h.shows(name("pr-item-r1")), "a review");
+
+    h.click(name("pr-tab-walkthrough"));
+    assert!(h.shows(name("pr-walkthrough-soon")));
+    h.click(name("pr-tab-ai-review"));
+    assert!(h.shows(name("pr-ai-review-soon")));
+    h.click(name("pr-tab-files"));
+    assert_eq!(h.tab(), PrTab::Files);
+    assert!(h.shows(name("diff-body")));
+    h.click(name("pr-open-walkthrough"));
+    assert_eq!(h.tab(), PrTab::Walkthrough, "#109 opens the player here");
+    // Read-only: the review footer is #107's.
+    assert!(!h.shows(name("pr-submit-review")));
+}
+
+#[test]
+fn threads_sit_on_their_lines_in_the_shared_diff() {
+    // Tall enough for the whole file and its cards.
+    let mut h = open_at(board_backend(), 1600.);
+    assert!(h.shows(name("diff-body")));
+    let diff = h.cx.read(|cx| h.view.read(cx).diff().cloned()).unwrap();
+    let placed = h.cx.read(|cx| {
+        let file = diff.read(cx).file_diff(SERVICE).cloned().expect("loaded");
+        h.view.read(cx).threads().read(cx).placed(SERVICE, &file)
+    });
+    assert_eq!(
+        placed,
+        vec![
+            // A range on the head: lines 14–16 of the new file.
+            Placed {
+                ix: 0,
+                at: Some((Side::New, 14, 16)),
+            },
+            // A LEFT thread: line 10 of the merge base, the removed line.
+            Placed {
+                ix: 1,
+                at: Some((Side::Old, 10, 10)),
+            },
+            // Outdated, its line gone: under the file's header.
+            Placed { ix: 2, at: None },
+        ]
+    );
+    // The diff has those lines, on those sides.
+    let has = |side, line| {
+        h.cx.read(|cx| {
+            diff.read(cx).viewer().has_line(
+                &coqo_ui::diff::LineRef::new(SERVICE.to_owned(), side, line),
+                cx,
+            )
+        })
+    };
+    assert!(has(Side::New, 16));
+    assert!(has(Side::Old, 10));
+
+    for t in ["t-head", "t-base", "t-outdated"] {
+        assert!(h.shows(thread_element(t)), "{t}'s card shows");
+    }
+    assert!(h.shows(name("pr-thread-outdated-t-outdated")));
+    assert!(!h.shows(name("pr-thread-outdated-t-head")));
+    assert!(h.shows(("pr-thread-marker", 0usize)), "a gutter marker");
+    // The head thread sits below the base one: line 16 of the head comes
+    // after line 10 of the base in the diff.
+    let top = |h: &mut Harness, id: &str| {
+        let id = thread_element(id);
+        h.frame(|window, _| window.find(id).bounds().origin.y)
+    };
+    assert!(top(&mut h, "t-head") > top(&mut h, "t-base"));
+    // Read-only: the reply field is drawn, disabled (#107).
+    assert!(h.shows(name("pr-thread-reply-t-head")));
+
+    // The resolved one is folded until shown.
+    h.select_file(CONFIG);
+    assert!(h.shows(thread_element("t-resolved")));
+    assert!(h.shows(name("pr-thread-show-t-resolved")));
+    assert!(!h.shows(name("pr-comment-t-resolved-1")));
+    h.click(name("pr-thread-show-t-resolved"));
+    assert!(h.shows(name("pr-comment-t-resolved-1")));
+    h.click(name("pr-thread-hide-t-resolved"));
+    assert!(!h.shows(name("pr-comment-t-resolved-1")));
+}
+
+#[test]
+fn a_big_pull_request_reads_only_the_files_shown() {
+    let mut backend = board_backend();
+    let mut files = Vec::new();
+    for i in 0..150 {
+        let path = format!("src/module_{i:03}.rs");
+        backend.contents.insert(
+            (path.clone(), PrSide::Base),
+            text(&format!("fn f{i}() {{}}\n")),
+        );
+        backend.contents.insert(
+            (path.clone(), PrSide::Head),
+            text(&format!("fn f{i}() {{}}\nfn g{i}() {{}}\n")),
+        );
+        files.push(file(&path, PrFileStatus::Modified, 1, 0));
+    }
+    backend.overview = Some(Ok(overview(150)));
+    backend.files = Some(PrFiles {
+        files,
+        truncated: false,
+    });
+    backend.threads = Some(PrThreads {
+        threads: Vec::new(),
+        truncated: false,
+    });
+    let mut h = open(backend);
+    assert!(h.shows(name("diff-body")));
+    let diff = h.cx.read(|cx| h.view.read(cx).diff().cloned()).unwrap();
+    assert_eq!(h.cx.read(|cx| diff.read(cx).files().len()), 150);
+    // The first file, both sides; nothing else.
+    assert_eq!(
+        h.reads(),
+        vec![
+            ("src/module_000.rs".to_owned(), PrSide::Base),
+            ("src/module_000.rs".to_owned(), PrSide::Head),
+        ]
+    );
+    assert!(h.shows(("diff-file", 0usize)), "the list shows");
+    h.select_file("src/module_120.rs");
+    h.wait_for("file 120", |h| {
+        h.cx.read(|cx| diff.read(cx).file_diff("src/module_120.rs").is_some())
+    });
+    assert_eq!(h.reads().len(), 4);
+    // Back to the first: already in, not read again.
+    h.select_file("src/module_000.rs");
+    assert_eq!(h.reads().len(), 4);
+    assert!(
+        !h.cx
+            .read(|cx| diff.read(cx).is_requested("src/module_001.rs"))
+    );
+}
+
+#[test]
+fn signed_out_links_to_code_hosts() {
+    let mut backend = board_backend();
+    backend.overview = Some(Err(PrError::SignedOut {
+        host: "github.com".into(),
+        rejected: false,
+    }));
+    backend.files = None;
+    let mut h = open(backend);
+    assert!(h.shows(name("pr-problem")));
+    assert!(!h.shows(name("pr-retry")), "signing in is the way out");
+    h.click(name("pr-sign-in"));
+    assert_eq!(*h.settings.borrow(), vec![code_hosts::PAGE.to_owned()]);
+    assert!(h.reads().is_empty());
+}
+
+#[test]
+fn a_rate_limit_says_until_when() {
+    let mut backend = board_backend();
+    let reset_at = crate::alerts::now_ms() + 12 * 60_000;
+    backend.overview = Some(Err(PrError::RateLimited { reset_at }));
+    let mut h = open(backend);
+    assert!(h.shows(name("pr-problem")));
+    assert!(h.shows(name("pr-retry")));
+    assert!(matches!(
+        h.cx.read(|cx| h.view.read(cx).overview().clone()),
+        super::view::Load::Failed(PrError::RateLimited { .. })
+    ));
+}
+
+#[test]
+fn a_forbidden_host_says_so() {
+    let mut backend = board_backend();
+    backend.overview = Some(Err(PrError::Forbidden(
+        "Resource protected by organization SAML enforcement".into(),
+    )));
+    let mut h = open(backend);
+    assert!(h.shows(name("pr-problem")));
+    assert!(h.shows(name("pr-sign-in")));
+}
+
+// ---- the parts ----------------------------------------------------------------------
+
+#[test]
+fn the_checks_line_counts_what_ran() {
+    let mut o = overview(3);
+    assert_eq!(
+        checks_summary(&o),
+        Some(("all 6 checks passed".into(), ChecksState::Passing))
+    );
+    let checks = &mut o.checks.as_mut().unwrap().checks;
+    checks[0].outcome = CheckOutcome::Failed;
+    checks[1].outcome = CheckOutcome::Failed;
+    assert_eq!(
+        checks_summary(&o),
+        Some(("2 of 6 checks failing".into(), ChecksState::Failing))
+    );
+    o.capabilities.checks = false;
+    assert_eq!(checks_summary(&o), None, "the host has no checks");
+}
+
+#[test]
+fn the_conversation_counts_comments_and_reviews() {
+    assert_eq!(conversation_count(&conversation()), 2);
+}
+
+#[test]
+fn the_local_chip_follows_the_inbox_row() {
+    let project = LocalProject {
+        workspace: WorkspaceId("ws-1".into()),
+        root: RootId(0),
+    };
+    let cloned = LocalMatch {
+        projects: vec![project],
+        worktree: None,
+    };
+    let with = |state: Option<LocalState>| LocalMatch {
+        worktree: Some(LocalWorktree {
+            path: "/work/checkout-482".into(),
+            branch: "pr/482-volume-discount".into(),
+            workspace: None,
+            state,
+        }),
+        ..cloned.clone()
+    };
+    let path = || "/work/checkout-482".to_owned();
+    assert_eq!(LocalChip::of(None), LocalChip::Unknown);
+    assert_eq!(LocalChip::of(Some(None)), LocalChip::NotCloned);
+    assert_eq!(LocalChip::of(Some(Some(&cloned))), LocalChip::CheckOut);
+    // A worktree on the branch made outside Coqo: ready, state unknown.
+    assert_eq!(LocalChip::of(Some(Some(&with(None)))), LocalChip::Ready);
+    let ready = with(Some(LocalState::Ready { path: path() }));
+    assert_eq!(LocalChip::of(Some(Some(&ready))), LocalChip::Ready);
+    let behind = with(Some(LocalState::Behind {
+        path: path(),
+        local_sha: "aaa".into(),
+        head_sha: "bbb".into(),
+    }));
+    assert_eq!(LocalChip::of(Some(Some(&behind))), LocalChip::Behind);
+    let dirty = with(Some(LocalState::Dirty { path: path() }));
+    assert_eq!(LocalChip::of(Some(Some(&dirty))), LocalChip::Dirty);
+    let gone = with(Some(LocalState::None));
+    assert_eq!(LocalChip::of(Some(Some(&gone))), LocalChip::CheckOut);
+}
+
+fn worktree() -> CheckoutResult {
+    CheckoutResult {
+        worktree: PrWorktree {
+            workspace: WorkspaceId("ws-482".into()),
+            path: "/data/pr-worktrees/acme-checkout-service-482".into(),
+            branch: "pr/482-volume-discount".into(),
+        },
+        created: true,
+    }
+}
+
+#[test]
+fn check_out_locally_makes_the_worktree() {
+    let mut backend = board_backend();
+    backend.checkout = Some(Ok(worktree()));
+    let mut h = open(backend);
+    // Nothing local before the user asks.
+    assert_eq!(h.backend.checkouts.get(), 0);
+    let view = h.view.clone();
+    view.update(&mut h.cx, |v, cx| v.set_local(LocalChip::CheckOut, cx));
+    h.settle();
+    h.click(name("pr-local"));
+    assert_eq!(h.backend.checkouts.get(), 1);
+    assert_eq!(
+        h.cx.read(|cx| view.read(cx).checkout().clone()),
+        Checkout::Done
+    );
+    // Ready, though the inbox row has not caught up yet.
+    assert!(!h.shows(name("pr-local-update")));
+    assert!(h.shows(name("pr-local")));
+}
+
+#[test]
+fn a_checkout_that_fails_says_why_and_can_be_tried_again() {
+    let mut backend = board_backend();
+    backend.checkout = Some(Err(PrError::Other(
+        "acme/checkout-service isn't cloned here".into(),
+    )));
+    let mut h = open(backend);
+    let view = h.view.clone();
+    view.update(&mut h.cx, |v, cx| v.set_local(LocalChip::CheckOut, cx));
+    h.settle();
+    h.click(name("pr-local"));
+    assert!(h.shows(name("pr-local-error")));
+    h.click(name("pr-local"));
+    assert_eq!(h.backend.checkouts.get(), 2);
+}
+
+#[test]
+fn a_worktree_behind_offers_an_update_and_progress_shows() {
+    let mut backend = board_backend();
+    backend.update = Some(Err(PrError::Other(
+        "Not updated: an agent is working in it".into(),
+    )));
+    let mut h = open(backend);
+    let view = h.view.clone();
+    view.update(&mut h.cx, |v, cx| v.set_local(LocalChip::Behind, cx));
+    h.settle();
+    h.click(name("pr-local-update"));
+    assert_eq!(h.backend.updates.get(), 1);
+    assert!(h.shows(name("pr-local-error")), "refused while busy");
+    // `prs/progress` from a checkout started elsewhere.
+    view.update(&mut h.cx, |v, cx| {
+        v.on_progress(
+            ProgressEvent {
+                id: id(),
+                phase: Phase::Started,
+                message: "Checking out #482 locally…".into(),
+            },
+            cx,
+        )
+    });
+    h.settle();
+    assert_eq!(
+        h.cx.read(|cx| view.read(cx).checkout().clone()),
+        Checkout::Running("Checking out #482 locally…".into())
+    );
+    assert!(!h.shows(name("pr-local-update")), "busy while it runs");
+}
+
+#[test]
+fn a_files_fingerprint_changes_with_the_head() {
+    let f = file(SERVICE, PrFileStatus::Modified, 10, 1);
+    let a = source_file(&f, "head0000").hash;
+    assert_eq!(a, source_file(&f, "head0000").hash);
+    assert_ne!(a, source_file(&f, "head1111").hash, "a push");
+    let added = source_file(&file(TEST, PrFileStatus::Added, 6, 0), "head0000");
+    let d = build_diff(&added, None, Some(TEST_NEW));
+    assert!(d.old.is_none() && d.new.is_some());
+    assert_eq!((d.additions, d.deletions), (6, 0));
+}
+
+#[test]
+fn tabs_are_keyed_per_change_request() {
+    assert_eq!(key(&id()), "github:github.com/acme/checkout-service#482");
+    let mut other = id();
+    other.repo.host = "GitHub.com".into();
+    assert_eq!(key(&other), key(&id()), "hosts compare without case");
+}
+
+#[test]
+fn pr_view_text_has_no_key_hints() {
+    let source = [
+        include_str!("mod.rs"),
+        include_str!("view.rs"),
+        include_str!("threads.rs"),
+        include_str!("source.rs"),
+    ]
+    .concat();
+    for hint in ["Enter", "Esc", "Ctrl", "Cmd", "press", "⌘"] {
+        let found = source
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .filter(|l| l.contains('"'))
+            .any(|l| l.contains(hint));
+        assert!(!found, "a key hint in the PR view: {hint}");
+    }
+}
+
+/// The PR view offscreen, for visual review against board 5. Needs a GPU:
+/// `COQO_SHOT_DIR=<dir> cargo test -p coqo -- --ignored pr_view_screenshots`.
+#[test]
+#[ignore = "needs a GPU; run manually"]
+fn pr_view_screenshots() {
+    use coqo_ui::test::render_offscreen;
+
+    struct Shot(Entity<PrView>);
+    impl Render for Shot {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .bg(cx.tokens().palette.ground.hsla())
+                .font_family(cx.tokens().metrics.font_ui.clone())
+                .child(self.0.clone())
+        }
+    }
+
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
+            crate::diff::init(cx);
+            let backend = board_backend();
+            let view = cx.new(|cx| {
+                let mut v = PrView::with_backend(id(), Rc::new(board_backend()), window, cx);
+                v.inject(&backend, cx);
+                v
+            });
+            // Make the diff and load the shown file now: the backend
+            // would answer on the next tick.
+            view.update(cx, |v, cx| v.inject_diff(&backend, window, cx));
+            cx.new(|_| Shot(view))
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("pr-view-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
+}

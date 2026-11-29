@@ -253,14 +253,18 @@ impl InboxTab {
         cx.notify();
     }
 
-    /// Open `row`: its PR page in the browser, and it is read.
-    fn open(&mut self, row: &InboxRow, cx: &mut Context<Self>) {
+    /// Open `row`: its PR view (#106) beside the inbox, and it is read.
+    fn open(&mut self, row: &InboxRow, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(row.id.clone());
         if let Some(inbox) = Inbox::global(cx) {
             inbox.update(cx, |inbox, cx| inbox.mark_read(&row.id, cx));
         }
-        // TODO(#106): open the PR view tab here instead of the browser.
-        cx.open_url(&row.url);
+        if let Some(shell) = Shell::of_window(self.window, cx) {
+            let id = row.id.clone();
+            window.defer(cx, move |window, cx| {
+                shell.update(cx, |shell, cx| shell.open_change_request(id, window, cx));
+            });
+        }
         cx.notify();
     }
 
@@ -565,7 +569,7 @@ impl InboxTab {
                             .border_color(coqo_ui::gpui::transparent_black())
                             .hover(|s| s.bg(p.surface.hsla()))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.open(&open, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open(&open, window, cx)))
                     .child(
                         meta(div())
                             .flex()

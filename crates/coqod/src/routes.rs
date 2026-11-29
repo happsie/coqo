@@ -37,8 +37,8 @@ use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
-    agents, alerts, code_hosts, commands, file_ops, inbox, methods, path_moves, pr_worktree,
-    secrets, terminal, updates,
+    agents, alerts, code_hosts, commands, file_ops, inbox, methods, path_moves, pr_view,
+    pr_worktree, secrets, terminal, updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -152,6 +152,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         }),
     );
     let router = pr_worktree::register(inbox::register(router, inbox_service), pr_worktrees);
+    // The PR view (#106): one change request, read from its code host.
+    let router = pr_view::register(router, pr_view::PrService::new(Arc::clone(&ctx.git_hosts)));
     let thread_service = ThreadService::open(
         &ctx.data.global_db(),
         Arc::clone(&workspaces),

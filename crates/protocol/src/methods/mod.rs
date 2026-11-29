@@ -48,6 +48,8 @@
 //!   involved in on each signed-in code-host account.
 //! - [`pr_worktree`]: `prs/*`, a change request's local worktree, made on
 //!   demand (check out, state, update).
+//! - [`prs`]: `prs/*`, one change request read from its code host for the
+//!   PR view: details, files, file contents, review threads, conversation.
 
 pub mod agents;
 pub mod alerts;
@@ -60,6 +62,7 @@ pub mod git;
 pub mod inbox;
 pub mod mcp;
 pub mod pr_worktree;
+pub mod prs;
 pub mod questions;
 pub mod search;
 pub mod secrets;
@@ -287,4 +290,24 @@ pub mod codes {
     /// gh is not installed, not logged in to the host, or failed; the
     /// message says which.
     pub const GH_UNAVAILABLE: i64 = 2506;
+    /// No account is signed in to the change request's code host (its
+    /// provider and host): sign in from Settings → Code hosts.
+    pub const CODE_HOST_SIGNED_OUT: i64 = 2510;
+    /// The code host rejected the account's token (revoked or expired):
+    /// sign in again.
+    pub const CODE_HOST_AUTH_FAILED: i64 = 2511;
+    /// Signed in, but the host does not allow it: a missing scope, or an
+    /// organisation's SAML single sign-on not authorised for the token.
+    /// The message is the host's.
+    pub const CODE_HOST_FORBIDDEN: i64 = 2512;
+    /// The host's rate limit ran out, or it asked to slow down. Nothing was
+    /// done; `data` is [`RateLimited`](super::prs::RateLimited) with when
+    /// to try again.
+    pub const CODE_HOST_RATE_LIMITED: i64 = 2513;
+    /// The change request (or its repository, or a file of it) does not
+    /// exist, or the account cannot see it.
+    pub const CHANGE_REQUEST_NOT_FOUND: i64 = 2514;
+    /// The host refused the request, or answered with more than Coqo
+    /// accepts; the message says why.
+    pub const CODE_HOST_REJECTED: i64 = 2515;
 }

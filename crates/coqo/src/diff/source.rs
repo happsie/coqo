@@ -2,7 +2,7 @@
 
 //! Where a [`DiffView`](super::DiffView) gets its files: the [`DiffSource`]
 //! trait, and [`GitDiffSource`] over `git/diffFiles` and `git/diff`.
-//! Walkthroughs (#100) and pull requests (#103) bring their own sources.
+//! Walkthroughs (#100) and pull requests (#106) bring their own sources.
 
 use std::rc::Rc;
 
@@ -31,6 +31,10 @@ pub struct SourceFile {
     pub additions: u32,
     pub deletions: u32,
     pub binary: bool,
+    /// A stable fingerprint of the file's change, known before its diff is
+    /// loaded (a [lazy](DiffSource::lazy) source's). "Viewed" marks use it
+    /// instead of the loaded diff's content hash.
+    pub hash: Option<String>,
 }
 
 /// What a source's line staging does.
@@ -93,6 +97,13 @@ pub trait DiffSource: 'static {
 
     /// The new side (`working tree`, `feature/volume-discount`).
     fn head_label(&self) -> SharedString;
+
+    /// Whether the view loads a file's diff only when the file is shown,
+    /// not every file up front: a remote source with many files (a pull
+    /// request). Its files should carry a [`SourceFile::hash`].
+    fn lazy(&self) -> bool {
+        false
+    }
 
     /// The changed files, in display order.
     fn files(&self, cx: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>>;
@@ -266,6 +277,7 @@ impl DiffSource for GitDiffSource {
                     additions: f.additions,
                     deletions: f.deletions,
                     binary: f.binary,
+                    hash: None,
                 })
                 .collect();
             for path in untracked {
@@ -277,6 +289,7 @@ impl DiffSource for GitDiffSource {
                         additions: 0,
                         deletions: 0,
                         binary: false,
+                        hash: None,
                     });
                 }
             }
@@ -484,6 +497,7 @@ impl StaticSource {
                 additions: d.additions,
                 deletions: d.deletions,
                 binary: d.binary,
+                hash: None,
             })
             .collect()
     }
