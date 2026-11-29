@@ -167,11 +167,19 @@ impl FoldMap {
         self.candidates = candidates;
 
         // Remove any folded ranges that are no longer in candidates
-        self.folded.retain(|fold| {
-            self.candidates
-                .iter()
-                .any(|c| c.start_line == fold.start_line)
-        });
+        // Coqo patch: a fold that stays takes its candidate's current end.
+        let candidates = &self.candidates;
+        self.folded = self
+            .folded
+            .iter()
+            .filter_map(|fold| {
+                candidates
+                    .iter()
+                    .find(|c| c.start_line == fold.start_line)
+                    .copied()
+            })
+            .collect();
+        self.needs_rebuild = true;
     }
 
     /// Merge new candidates extracted from an edited region into existing candidates.

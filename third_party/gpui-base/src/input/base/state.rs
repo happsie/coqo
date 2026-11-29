@@ -568,6 +568,8 @@ pub struct InputBaseState<M: InputModeKind> {
     projected_editor_style: InputEditorStyle,
     pub(super) fold_placeholder_renderer: Option<FoldPlaceholderRenderer>,
     pub(super) fold_background: Option<Hsla>,
+    /// Coqo patch: fold candidates come from the owner, not the highlighter.
+    pub(super) external_folds: bool,
     pub(super) accessibility: Option<InputAccessibility>,
     /// What paints in place of Base's editor scrollbar, when a consumer
     /// supplies its own.
@@ -1070,6 +1072,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             projected_editor_style: InputEditorStyle::default(),
             fold_placeholder_renderer: None,
             fold_background: None,
+            external_folds: false,
             accessibility: None,
             scrollbar_renderer: None,
             diagnostic_popover: None,
@@ -1237,7 +1240,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         candidates: Vec<crate::input::FoldRange>,
         cx: &mut Context<Self>,
     ) {
-        if self.mode.is_folding() {
+        if self.mode.is_folding() && !self.external_folds {
             self.display_map.set_fold_candidates(candidates);
         }
         cx.notify();
@@ -4767,7 +4770,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Update fold candidates from tree-sitter syntax tree (full extraction).
     /// Used only on initial load or language changes.
     fn update_fold_candidates(&mut self) {
-        if !self.mode.is_folding() {
+        if !self.mode.is_folding() || self.external_folds {
             return;
         }
 
@@ -4787,7 +4790,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Incrementally update fold candidates after a text edit.
     /// Only traverses the edited region of the syntax tree instead of the full tree.
     fn update_fold_candidates_incremental(&mut self, edit_range: &Range<usize>, new_text: &str) {
-        if !self.mode.is_folding() {
+        if !self.mode.is_folding() || self.external_folds {
             return;
         }
 

@@ -79,7 +79,9 @@ use coqo_ui::{
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised},
 };
 
-use super::navigation::{Breadcrumbs, OutlinePanel, OutlineToggled, ToggleOutline};
+use super::navigation::{
+    Breadcrumbs, FoldAll, FoldImports, OutlinePanel, OutlineToggled, ToggleOutline, UnfoldAll,
+};
 use super::ops::{self, FileEvent, FileEvents};
 use crate::{
     daemon::{Daemon, DaemonError, DaemonEvent, EventStream, ServerNotification},
@@ -584,6 +586,17 @@ impl FileEditor {
             .editor
             .update(cx, |editor, cx| editor.reveal(bytes, window, cx));
         cx.notify();
+    }
+
+    /// Run `f` on the open editor, if the tab shows one.
+    fn with_editor(
+        &self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut CodeEditor, &mut Context<CodeEditor>),
+    ) {
+        if let Some(session) = &self.session {
+            session.editor.update(cx, f);
+        }
     }
 
     /// Show or hide the outline panel.
@@ -2406,6 +2419,15 @@ impl Render for FileEditor {
             .on_action(
                 cx.listener(|this, _: &ToggleOutline, window, cx| this.toggle_outline(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &FoldAll, _, cx| {
+                this.with_editor(cx, |editor, cx| editor.fold_all(cx))
+            }))
+            .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| {
+                this.with_editor(cx, |editor, cx| editor.unfold_all(cx))
+            }))
+            .on_action(cx.listener(|this, _: &FoldImports, _, cx| {
+                this.with_editor(cx, |editor, cx| editor.fold_imports(cx))
+            }))
             .on_action(cx.listener(|this, _: &AskAboutCode, window, cx| {
                 this.ask_about_selection(window, cx)
             }))

@@ -35,12 +35,12 @@ function helper
 # folds (lines kind)
 5-6 imports
 8-10 comment
-12-29 region
-18-20 region
-23-28 region
+11-29 region
+17-20 region
+22-28 region
 24-26 region
-32-34 region
-37-42 region
-39-41 region
-45-48 region
-51-53 region
+31-34 region
+36-42 region
+38-41 region
+44-48 region
+50-53 region
