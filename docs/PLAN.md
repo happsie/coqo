@@ -201,7 +201,7 @@ Rules:
 | `lang-web` | TS/JS/React (vtsls), ESLint, Prettier, HTML/CSS/JSON servers, Emmet |
 | `lang-java` | Eclipse JDT LS (Maven import via m2e) |
 | `lang-kotlin` | JetBrains `kotlin-lsp` |
-| `jvm-mixed` | Mixed Java+Kotlin: per-language routing, compile-on-save to keep diagnostics clean (§7.2) |
+| `jvm-mixed` | Mixed Java+Kotlin: per-language routing, navigation stitched across the two servers, Kotlin classes on JDT LS's classpath, compile-on-save to keep diagnostics clean (§7.2, [ADR 0041](adr/0041-jvm-mixed-navigation.md)) |
 | `maven` | Module tree, goals, run configs, test explorer, dependency tree, agent tools |
 | `git` | Status, hunk staging, commit, branches, **worktrees**, stash, blame, log |
 | `diff` | Shared diff component + comment threads |
@@ -248,11 +248,19 @@ JDT LS and kotlin-lsp alone can use 1–3 GB, and often you only want to read co
 - **TS/JS/React/HTML/CSS:** vtsls, ESLint LSP, Prettier, html/css/json servers, Emmet. Tree-sitter grammars handle highlighting.
 - **Java:** JDT LS with Maven import (m2e), plus the java-debug plugin bundle that is also used for trace (§7.10).
 - **Kotlin:** JetBrains `kotlin-lsp`. According to the Kotlin docs it supports JVM Gradle and **Maven** projects.
-- **Mixed Java+Kotlin.** The goal is **coexistence, not cross-language navigation**. Both languages live in the same Maven project, each gets full editing support, and the project compiles and runs. Jumping from Java code to its Kotlin definition (or the reverse) is **not required**.
-  - Routing: `.java` files go to JDT LS and `.kt` files go to kotlin-lsp. Both servers attach to the same Maven project and must not conflict, for example over output dirs or the project model.
-  - Build: the standard mixed setup, where `kotlin-maven-plugin` compiles first (both `src/main/kotlin` and `src/main/java` as source dirs, execution id `kotlin-compile`, which kotlin-lsp's Maven import recognises), followed by `maven-compiler-plugin`. The `maven` mod includes a **mixed-project doctor** that checks the plugin ordering and source dirs and offers a fix.
-  - No false errors: JDT LS only sees Kotlin types through compiled classes. `jvm-mixed` therefore triggers an incremental Kotlin compile when `.kt` files are saved, so Java files that use Kotlin types don't show bogus "cannot resolve" diagnostics.
-  - **Spike S1** checks that both servers run side by side on a mixed multi-module Maven sample, that diagnostics stay clean after cross-language edits, and that `mvn verify` passes.
+- **Mixed Java+Kotlin.** Both languages live in the same Maven project, each gets full editing support, and the project compiles and runs. **Code navigation crosses the boundary** (changed 2026-11-29, [ADR 0041](adr/0041-jvm-mixed-navigation.md)): go to definition, references, implementations, and type and call hierarchy work from Java into Kotlin and from Kotlin into Java, as one experience (#451).
+  - Routing: `.java` files go to JDT LS and `.kt` files go to kotlin-lsp. Both servers attach to the same Maven project. kotlin-lsp answers nothing anchored in a `.java` file, and JDT LS doesn't see Kotlin on its own, so `jvm-mixed` **stitches** the two:
+    - a JDT LS result in a Kotlin class file is mapped to the `.kt` source through kotlin-lsp's symbols;
+    - a Java name that JDT LS can't resolve yet is matched by kotlin-lsp's references;
+    - references, callers and implementations in the other language are found by text, and each hit's own server confirms it;
+    - the results of the two servers are merged.
+  - Build: the standard mixed setup, where `kotlin-maven-plugin` compiles first (both `src/main/kotlin` and `src/main/java` as source dirs, execution id `kotlin-compile`, which kotlin-lsp's Maven import recognises), followed by `maven-compiler-plugin`. The `maven` mod includes a **mixed-project doctor** that checks the plugin ordering, the source dirs, and that the IDE metadata JDT LS writes (`.project`, `.classpath`, `.settings/`) is ignored, and offers a fix.
+  - No conflicts, and no false errors. As shipped, JDT LS never reads Kotlin classes. Its build also deletes the Kotlin compiler's output from `target/classes`, which then breaks an incremental `mvn compile` (spike S1). `jvm-mixed` therefore:
+    - turns the scrub off (`cleanOutputFolder=ignore`);
+    - copies the Kotlin output into `target/coqo-kotlin-classes/`, which it adds to each module's `.classpath` as a library;
+    - makes m2e ignore `kotlin-maven-plugin`;
+    - on a `.kt` save, compiles the module (`mvn compile -pl <m> -am`), copies the classes and notifies JDT LS. Java diagnostics were clean about 3 s after the save on the fixture.
+  - **Spike S1** ([ADR 0041](adr/0041-jvm-mixed-navigation.md)) measured this on `fixtures/checkout-service`. It passed 36/36 navigation cases, against 14/36 for kotlin-lsp alone and 15/36 for plain routing. Warm definition took 6 ms p50 and 62 ms p95, and the two servers used about 2.2 GB.
 - Language servers live in the **daemon**, so JDT LS and kotlin-lsp **stay indexed across UI restarts**.
 - **Maven mod:** detects `pom.xml`/`mvnw`, shows a module tree with goals and plugins, handles run configs, parses surefire/failsafe reports into a test explorer, and shows the dependency tree. Agent tools: `maven_run`, `maven_test`, `maven_modules`.
 
@@ -515,7 +523,7 @@ docs/                    PLAN.md, ADRs, protocol docs
 
 | # | Risk | Spike (time-boxed) | Fallback |
 |---|---|---|---|
-| **S1** | Java + Kotlin coexisting in one Maven project | JDT LS + kotlin-lsp side by side on a mixed multi-module Maven sample: no server conflicts, clean diagnostics after cross-language edits (compile-on-save), `mvn verify` passes, mixed-project doctor rules | Run kotlin-lsp only for `.kt` with JDT LS reading compiled classes; JetBrains "Java and Kotlin" LSP if it can run standalone |
+| **S1** | Java + Kotlin in one Maven project, with **cross-language navigation** (required since 2026-11-29) | On `fixtures/checkout-service`, 36 navigation cases in both directions. kotlin-lsp alone: 14/36 (it answers nothing anchored in `.java`). JDT LS + kotlin-lsp routed per file: 15/36, and JDT LS deletes the Kotlin classes from `target/classes`, which breaks `mvn compile`. Routed, plus Coqo's classpath glue (no scrub, Kotlin classes as a JDT library) and stitching across the two servers: 36/36 on restart, warm definition 6 ms p50 / 62 ms p95, about 2.2 GB, Java diagnostics clean about 3 s after a `.kt` save. **Go** ([ADR 0041](adr/0041-jvm-mixed-navigation.md)) | Stitching only, without the classpath glue (30/36, false Java errors filtered); JetBrains' commercial "Java and Kotlin by IntelliJ IDEA" server as an opt-in backend for licensed users |
 | **S2** | Non-blocking JVM capture in mixed projects (one JDWP connection) | Run each of kotlin-lsp DAP (`start_debug_server`), java-debug, and a minimal JDI prototype against a Maven Spring Boot app with `.java` + `.kt` probes. Check: logpoint support, thread-only suspend, `.java` resolution in kotlin-lsp DAP, `.kt` resolution in java-debug, p50/p99 overhead per hit under load | `coqo-jvm-probe` (JDI/JDWP) |
 | **S3** | Claude via ACP, policy-safe auth, daemon-owned sessions | Claude Agent ACP adapter: lifecycle, MCP injection, permissions, `available_commands`, `session/load` after daemon restart, billing-source detection; terminal mode + `--mcp-config` in a daemon PTY | Terminal mode only for subscription users. **Go** ([ADR 0005](adr/0005-claude-integration.md)) |
 | **S4** | GPUI editor capability | gpui-component editor: 100k-line file, 500 decorations, anchored popovers, inline ghost values, side-by-side diff of a 5k-line file, multi-cursor feel | Own editor element on rope + tree-sitter |
@@ -552,7 +560,7 @@ Each milestone becomes a GitHub milestone. Each bullet becomes an epic issue wit
 
 **M5 · Editor MCP, questions, workspaces, alerts:** `coqod mcp` + tool registry, `coqo-anchors`, anchored questions + panel, `set_status`, workspace rail, alert engine + daemon OS notifications + center, agents overview.
 
-**M6 · JVM:** `lang-java`, `lang-kotlin`, `jvm-mixed` (routing + compile-on-save), `maven` mod + mixed-project doctor, `dap-jvm` interactive debugging (adapter chosen by S2).
+**M6 · JVM:** `lang-java`, `lang-kotlin`, `jvm-mixed` (routing, cross-language navigation stitching, Kotlin classes on JDT LS's classpath, compile-on-save; [ADR 0041](adr/0041-jvm-mixed-navigation.md)), `maven` mod + mixed-project doctor, `dap-jvm` interactive debugging (adapter chosen by S2).
 
 **M7 · Git, diff, walkthrough:** git mod, worktrees, diff view, comment threads → agent, walkthrough schema + skill + coverage guard + player + storage modes; skeleton (§7.11, after spike S8): schema + `propose_skeleton` + skill, skeleton review, contract + drift guard, `skeleton.mode`.
 
@@ -576,7 +584,7 @@ Dependencies: M1 → M2 → M3 → M4 → M5 → (M6 ∥ M7) → M8. M9 depends 
 | 4 | GitHub auth: reuse `gh`, else device flow | ✅ decided |
 | 5 | Name: Coqo | ✅ decided |
 | 6 | Agents run in a background daemon that survives the UI and supports reattach | ✅ decided |
-| 7 | Mixed Java+Kotlin: coexist and compile together; no cross-language code navigation required | ✅ decided |
+| 7 | Mixed Java+Kotlin: coexist and compile together, **with cross-language code navigation** (revised 2026-11-29): JDT LS + kotlin-lsp, routed per file, with Coqo's classpath glue and stitching ([ADR 0041](adr/0041-jvm-mixed-navigation.md)) | ✅ decided by spike S1 |
 | 8 | JVM debug/trace adapter: kotlin-lsp DAP vs java-debug vs `coqo-jvm-probe`, chosen per project behind one interface | decided by spike S2 |
 | 9 | Claude: the Claude Agent ACP adapter on the user's installed `claude`, with terminal mode beside it ([ADR 0005](adr/0005-claude-integration.md)) | ✅ decided by spike S3 |
 

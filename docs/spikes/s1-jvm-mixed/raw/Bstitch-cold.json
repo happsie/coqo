@@ -1,0 +1,368 @@
+{
+ "option": "Bstitch",
+ "reuse": false,
+ "mvn_test_compile_s": 8.4,
+ "ready": {
+  "first_kotlin_result_s": 12.372734206001041,
+  "first_java_result_s": 10.23357503200532,
+  "settled_s": 29.383798631999525
+ },
+ "classes_after_start": [
+  "checkout-app/target/classes/com/acme/checkout/CheckoutApplication.class",
+  "checkout-app/target/classes/com/acme/checkout/CheckoutController.class",
+  "checkout-app/target/classes/com/acme/checkout/CheckoutRequest$Line.class",
+  "checkout-app/target/classes/com/acme/checkout/CheckoutRequest.class",
+  "checkout-app/target/classes/com/acme/checkout/CheckoutService.class",
+  "checkout-app/target/classes/com/acme/checkout/InMemoryLoyaltyClient.class",
+  "checkout-app/target/classes/com/acme/checkout/OrderRepository.class",
+  "checkout-app/target/classes/com/acme/checkout/PricingConfiguration.class",
+  "checkout-core/target/classes/com/acme/checkout/loyalty/LoyaltyClient.class",
+  "checkout-core/target/classes/com/acme/checkout/order/Order.class",
+  "checkout-core/target/classes/com/acme/checkout/payment/PaymentGateway.class",
+  "checkout-core/target/classes/com/acme/checkout/pricing/AbstractDiscountRule.class",
+  "checkout-core/target/classes/com/acme/checkout/pricing/VolumeDiscountRule.class"
+ ],
+ "cases": [
+  {
+   "id": "D01 J\u2192K method",
+   "kind": "definition",
+   "ok": true,
+   "ms": 241.8,
+   "detail": "DiscountService.kt:18"
+  },
+  {
+   "id": "D02 J\u2192K class (field type)",
+   "kind": "definition",
+   "ok": true,
+   "ms": 137.5,
+   "detail": "DiscountService.kt:13"
+  },
+  {
+   "id": "D03 J\u2192K top-level fn (@JvmName)",
+   "kind": "definition",
+   "ok": true,
+   "ms": 115.7,
+   "detail": "Money.kt:11, Money.kt:11"
+  },
+  {
+   "id": "D04 J\u2192K extension fn",
+   "kind": "definition",
+   "ok": true,
+   "ms": 567.6,
+   "detail": "Money.kt:14, Money.kt:14"
+  },
+  {
+   "id": "D05 J\u2192K data class getter",
+   "kind": "definition",
+   "ok": true,
+   "ms": 223.0,
+   "detail": "OrderLine.kt:9"
+  },
+  {
+   "id": "D06 J\u2192K companion @JvmStatic",
+   "kind": "definition",
+   "ok": true,
+   "ms": 241.7,
+   "detail": "PricingConfig.kt:22"
+  },
+  {
+   "id": "D07 J\u2192K Companion.fn",
+   "kind": "definition",
+   "ok": true,
+   "ms": 86.7,
+   "detail": "PricingConfig.kt:24"
+  },
+  {
+   "id": "D08 J\u2192K const val",
+   "kind": "definition",
+   "ok": true,
+   "ms": 66.5,
+   "detail": "PricingConfig.kt:19"
+  },
+  {
+   "id": "D09 J\u2192K is-property getter",
+   "kind": "definition",
+   "ok": true,
+   "ms": 69.7,
+   "detail": "PaymentResult.kt:10"
+  },
+  {
+   "id": "D10 J\u2192K @JvmOverloads ctor",
+   "kind": "definition",
+   "ok": true,
+   "ms": 81.5,
+   "detail": "CardPaymentGateway.kt:7"
+  },
+  {
+   "id": "D11 J\u2192K implemented interface",
+   "kind": "definition",
+   "ok": true,
+   "ms": 104.1,
+   "detail": "DiscountRule.kt:7"
+  },
+  {
+   "id": "D12 K\u2192J method",
+   "kind": "definition",
+   "ok": true,
+   "ms": 4.4,
+   "detail": "Order.java:60"
+  },
+  {
+   "id": "D13 K\u2192J getter as property",
+   "kind": "definition",
+   "ok": true,
+   "ms": 1.8,
+   "detail": "Order.java:34"
+  },
+  {
+   "id": "D14 K\u2192J interface method",
+   "kind": "definition",
+   "ok": true,
+   "ms": 1.9,
+   "detail": "LoyaltyClient.java:6"
+  },
+  {
+   "id": "D15 K\u2192J superclass",
+   "kind": "definition",
+   "ok": true,
+   "ms": 8.8,
+   "detail": "AbstractDiscountRule.java:14"
+  },
+  {
+   "id": "D16 J\u2192J control",
+   "kind": "definition",
+   "ok": true,
+   "ms": 7.5,
+   "detail": "OrderRepository.java:17"
+  },
+  {
+   "id": "D17 K\u2192K control",
+   "kind": "definition",
+   "ok": true,
+   "ms": 8.0,
+   "detail": "Money.kt:11"
+  },
+  {
+   "id": "R01 K decl, used from Java",
+   "kind": "references",
+   "ok": true,
+   "ms": 62.9,
+   "detail": "2/2 expected; CheckoutService.java:28, DiscountServiceTest.kt:20, DiscountServiceTest.kt:27, DiscountServiceTest.kt:34"
+  },
+  {
+   "id": "R02 K top-level fn, used from Java and Kotlin",
+   "kind": "references",
+   "ok": true,
+   "ms": 156.7,
+   "detail": "4/4 expected; Money.kt:14, OrderLine.kt:3, OrderLine.kt:17, Order.java:65"
+  },
+  {
+   "id": "R03 J decl, used from Kotlin and Java",
+   "kind": "references",
+   "ok": true,
+   "ms": 129.2,
+   "detail": "4/4 expected; CheckoutService.java:30, Order.java:73, Order.java:78, AbstractDiscountRule.java:28"
+  },
+  {
+   "id": "R04 K property, used from Java",
+   "kind": "references",
+   "ok": true,
+   "ms": 186.5,
+   "detail": "2/2 expected; OrderLine.kt:13, OrderLine.kt:13, OrderLine.kt:17, VolumeDiscountRule.java:27"
+  },
+  {
+   "id": "I01 K interface \u2192 J and K impls",
+   "kind": "implementation",
+   "ok": true,
+   "ms": 29.6,
+   "detail": "2/2 expected; AbstractDiscountRule.java:11, SeasonalDiscountRule.kt:7, VolumeDiscountRule.java:8"
+  },
+  {
+   "id": "I02 J interface \u2192 K impl",
+   "kind": "implementation",
+   "ok": true,
+   "ms": 71.1,
+   "detail": "1/1 expected; CardPaymentGateway.kt:7"
+  },
+  {
+   "id": "I03 J abstract method \u2192 J and K overrides",
+   "kind": "implementation",
+   "ok": true,
+   "ms": 67.5,
+   "detail": "2/2 expected; VolumeDiscountRule.java:19, SeasonalDiscountRule.kt:10"
+  },
+  {
+   "id": "T01 subtypes of K interface (J, then J and K)",
+   "kind": "subtypes",
+   "ok": false,
+   "ms": 50.0,
+   "detail": "2/3: ['AbstractDiscountRule', 'VolumeDiscountRule']"
+  },
+  {
+   "id": "T02 supertypes of K class (J, then K)",
+   "kind": "supertypes",
+   "ok": false,
+   "ms": 39.5,
+   "detail": "1/2: ['AbstractDiscountRule', 'Object']"
+  },
+  {
+   "id": "T03 subtypes of J interface (K)",
+   "kind": "subtypes",
+   "ok": true,
+   "ms": 80.5,
+   "detail": "1/1: ['CardPaymentGateway']"
+  },
+  {
+   "id": "C01 callers of K fn (from J)",
+   "kind": "incoming",
+   "ok": false,
+   "ms": 84.2,
+   "detail": "0/1: ['DiscountServiceTest.members get the loyalty bonus()', 'DiscountServiceTest.the best rule wins()', 'DiscountServiceTest.the discount is capped()']"
+  },
+  {
+   "id": "C02 callers of J method (from K)",
+   "kind": "incoming",
+   "ok": true,
+   "ms": 33.0,
+   "detail": "1/1: ['charge']"
+  },
+  {
+   "id": "C03 calls out of J method (into K and J)",
+   "kind": "outgoing",
+   "ok": false,
+   "ms": 38.4,
+   "detail": "2/3: ['applyDiscount(BigDecimal) : void', 'create(CheckoutRequest) : Order', 'getDiscount() : BigDecimal', 'getId() : String', 'info(String, Object...) : void', 'subtotal() : BigDecimal']"
+  },
+  {
+   "id": "W01 workspace symbol, Kotlin class",
+   "kind": "symbol",
+   "ok": true,
+   "ms": 40.4,
+   "detail": "2 symbols: ['DiscountService.kt', 'DiscountServiceTest.kt']"
+  },
+  {
+   "id": "W02 workspace symbol, Java class",
+   "kind": "symbol",
+   "ok": true,
+   "ms": 47.4,
+   "detail": "1 symbols: ['AbstractDiscountRule.java']"
+  },
+  {
+   "id": "S01 completion in J on a K receiver",
+   "kind": "completion",
+   "ok": false,
+   "ms": 41.0,
+   "detail": "0/2 of 0 items"
+  },
+  {
+   "id": "S02 completion in K on a J receiver",
+   "kind": "completion",
+   "ok": true,
+   "ms": 904.6,
+   "detail": "2/2 of 30 items"
+  },
+  {
+   "id": "S03 Java file using Kotlin is clean",
+   "kind": "diagnostics",
+   "ok": false,
+   "ms": 0.2,
+   "detail": "7 errors: ['The import com.acme.checkout.payment.PaymentResult cannot be resolved', 'DiscountService cannot be resolved to a type', 'DiscountService cannot be resolved to a type']"
+  },
+  {
+   "id": "S04 Kotlin file using Java is clean",
+   "kind": "diagnostics",
+   "ok": true,
+   "ms": 14.7,
+   "detail": "0 errors: []"
+  }
+ ],
+ "score": "30/36",
+ "warm_ms": {
+  "definition": {
+   "p50": 18.5,
+   "p95": 322.2,
+   "n": 170
+  },
+  "references": {
+   "p50": 47.3,
+   "p95": 74.4,
+   "n": 40
+  },
+  "implementation": {
+   "p50": 19.8,
+   "p95": 38.4,
+   "n": 30
+  },
+  "subtypes": {
+   "p50": 27.6,
+   "p95": 39.4,
+   "n": 20
+  },
+  "supertypes": {
+   "p50": 5.4,
+   "p95": 6.7,
+   "n": 10
+  },
+  "incoming": {
+   "p50": 15.3,
+   "p95": 19.2,
+   "n": 20
+  },
+  "outgoing": {
+   "p50": 14.8,
+   "p95": 19.2,
+   "n": 10
+  },
+  "symbol": {
+   "p50": 19.4,
+   "p95": 21.1,
+   "n": 20
+  },
+  "completion": {
+   "p50": 69.3,
+   "p95": 187.4,
+   "n": 20
+  },
+  "all": {
+   "p50": 19.0,
+   "p95": 146.5,
+   "n": 340
+  }
+ },
+ "rss_mb": {
+  "kotlin-lsp": 2149,
+  "jdtls": 955
+ },
+ "peak_rss_mb": {
+  "kotlin-lsp": 2364,
+  "jdtls": 1006
+ },
+ "edit": {
+  "no_compile": {
+   "definition_ok_after_s": 0.182897550999769,
+   "java_clean_after_s": null,
+   "java_errors": [
+    "The import com.acme.checkout.payment.PaymentResult cannot be resolved",
+    "DiscountService cannot be resolved to a type",
+    "DiscountService cannot be resolved to a type"
+   ]
+  },
+  "after_kotlin_compile": {
+   "compile_s": 3.55,
+   "compile_rc": 1,
+   "compile_errors": [
+    "[ERROR] $S1_TOOLS/results/Bstitch/ws/checkout-service/checkout-app/src/main/java/com/acme/checkout/CheckoutService.java:[31,31] cannot access PaymentResult",
+    "[ERROR] $S1_TOOLS/results/Bstitch/ws/checkout-service/checkout-app/src/main/java/com/acme/checkout/OrderRepository.java:[21,81] incompatible types: java.util.List<com.acme.checkout.order.OrderLine> cannot be converted to java.util.List<OrderLine>",
+    "[ERROR] $S1_TOOLS/results/Bstitch/ws/checkout-service/checkout-app/src/main/java/com/acme/checkout/PricingConfiguration.java:[19,16] incompatible types: com.acme.checkout.pricing.VolumeDiscountRule cannot be converted to com.acme.checkout.pricing.DiscountRule"
+   ],
+   "definition_ok_after_s": 0.10693907299719285,
+   "java_clean_after_s": null,
+   "java_errors": [
+    "The import com.acme.checkout.payment.PaymentResult cannot be resolved",
+    "DiscountService cannot be resolved to a type",
+    "DiscountService cannot be resolved to a type"
+   ]
+  }
+ },
+ "classes_after_edit": 18
+}
