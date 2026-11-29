@@ -724,6 +724,9 @@ impl Shell {
             AgentTarget::Chat(session) => {
                 chat::open_session(self.dock.downgrade(), session.clone(), window, cx);
             }
+            AgentTarget::Skeleton { skeleton, .. } => {
+                crate::skeleton::open(&self.dock, skeleton.clone(), window, cx);
+            }
             AgentTarget::Walkthrough {
                 session,
                 walkthrough,

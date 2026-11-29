@@ -21,6 +21,7 @@ mod criteria;
 mod findings;
 mod permission;
 mod question;
+mod skeletons;
 mod walkthroughs;
 
 #[cfg(test)]
@@ -110,6 +111,8 @@ pub struct ChatTab {
     questions: question::QuestionCards,
     /// Findings in the agent's messages, pinned as notes (#345).
     findings: findings::Findings,
+    /// The workspace's skeletons, for the skeleton cards (#420).
+    skeletons: Option<Entity<crate::skeleton_status::WorkspaceSkeletons>>,
     _updates: Option<Task<()>>,
     _index: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -186,6 +189,7 @@ impl ChatTab {
             permissions: permission::Permissions::new(cx.focus_handle()),
             questions: question::QuestionCards::new(cx.focus_handle()),
             findings: findings::Findings::default(),
+            skeletons: None,
             _updates: None,
             _index: None,
             _subscriptions: subscriptions,
@@ -315,6 +319,7 @@ impl ChatTab {
             t.commands = snapshot.available_commands;
         }
         self.info = Some(snapshot.info);
+        self.follow_skeletons(cx);
         self.start_findings(snapshot.head, cx);
         self.ensure_rules(cx);
         cx.notify();
@@ -726,6 +731,7 @@ impl ChatTab {
             Entry::Question(question) => self.render_question(ix, &question, cx),
             Entry::Walkthrough(w) => self.render_walkthrough_card(ix, &w, cx),
             Entry::WalkthroughUpdated(w) => self.render_walkthrough_updated(ix, &w, cx),
+            Entry::Skeleton(s) => self.render_skeleton_card(ix, &s, cx),
         };
         let top = if ix == 0 { px(18.) } else { px(0.) };
         column(body).pt(top).pb(px(14.)).into_any_element()

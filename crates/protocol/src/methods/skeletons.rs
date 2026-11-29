@@ -948,6 +948,7 @@ impl Skeleton {
                 .filter(|e| self.review.seen.contains(&e.id))
                 .count() as u32,
             verdict: self.outcome.as_ref().map(|o| o.verdict),
+            written: self.outcome.as_ref().map_or(0, |o| o.written.len() as u32),
             created_at: self.created_at,
             resolved_at: self.outcome.as_ref().map(|o| o.at),
         }
@@ -987,11 +988,18 @@ pub struct SkeletonSummary {
     /// How it ended, once it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<SkeletonVerdict>,
+    /// Approved: how many files its approval wrote into the worktree.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub written: u32,
     /// Proposed, Unix milliseconds.
     pub created_at: i64,
     /// When it ended, Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<i64>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl SkeletonSummary {

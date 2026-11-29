@@ -27,6 +27,7 @@ mod tests;
 use coqo_protocol::methods::{
     agents::{AgentState, PermissionRequest, SessionId, SessionInfo},
     questions::{Question, QuestionId},
+    skeletons::SkeletonId,
     walkthroughs::{WalkthroughId, WalkthroughSummary},
     workspace::WorkspaceId,
 };
@@ -35,6 +36,7 @@ use coqo_ui::{dock::register_tab_kind, gpui::App};
 
 use crate::{
     questions::{self, primary_anchor},
+    skeleton_status,
     workspace::KnownWorkspaces,
 };
 
@@ -311,6 +313,11 @@ pub enum AgentTarget {
         session: SessionId,
         walkthrough: WalkthroughId,
     },
+    /// A skeleton it waits on, in its review tab.
+    Skeleton {
+        session: SessionId,
+        skeleton: SkeletonId,
+    },
 }
 
 impl AgentTarget {
@@ -319,7 +326,8 @@ impl AgentTarget {
         match self {
             Self::Chat(session)
             | Self::Question { session, .. }
-            | Self::Walkthrough { session, .. } => session,
+            | Self::Walkthrough { session, .. }
+            | Self::Skeleton { session, .. } => session,
         }
     }
 }
@@ -348,8 +356,11 @@ pub fn questions_of<'a>(
     list
 }
 
-/// Where the next step of `info` is: the question it waits on, else its
-/// chat.
+/// What a row says of a session that waits for a skeleton's review.
+pub const WAITING_FOR_SKELETON: &str = "Waiting for your skeleton approval";
+
+/// Where the next step of `info` is: the skeleton it waits on, the question
+/// it waits on, else its chat.
 pub fn target_of(info: &SessionInfo, cx: &mut App) -> AgentTarget {
     let chat = AgentTarget::Chat(info.id.clone());
     if info.state != AgentState::NeedsInput {
@@ -358,6 +369,14 @@ pub fn target_of(info: &SessionInfo, cx: &mut App) -> AgentTarget {
     let Some(workspace) = info.workspace.clone().map(WorkspaceId) else {
         return chat;
     };
+    if let Some(skeleton) = skeleton_status::skeletons_for(&workspace, cx)
+        .and_then(|store| store.read(cx).waiting_for(&info.id).map(|s| s.id.clone()))
+    {
+        return AgentTarget::Skeleton {
+            session: info.id.clone(),
+            skeleton,
+        };
+    }
     let Some(store) = questions::questions_for(&workspace, cx) else {
         return chat;
     };

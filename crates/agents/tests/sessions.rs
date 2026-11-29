@@ -2463,6 +2463,7 @@ mod skeleton_mode {
             answered: 0,
             seen: 0,
             verdict: None,
+            written: 0,
             created_at: 1,
             resolved_at: None,
         }
