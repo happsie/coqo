@@ -29,7 +29,7 @@ For logic added inside an existing function, a `flow` element anchored after the
 - an error path ("unknown code: raise, do not ignore"),
 - a boundary ("at exactly the threshold, the discount applies").
 
-"Loop over the items" or "add a variable" are details and do not belong.
+"Loop over the items" or "add a variable" are details and do not belong. Neither do wiring, registration, docs or test lists (those are shape, in the changed file's stub, or left out), nor a step saying something is unchanged. (Added after the S8 runs, untested.)
 
 ## 4. Decisions: real choices only
 
