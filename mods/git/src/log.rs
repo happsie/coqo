@@ -96,6 +96,31 @@ pub struct LogPage {
     pub more: bool,
 }
 
+/// One commit in full, for [`Repo::commit_details`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitDetails {
+    /// Its id.
+    pub oid: String,
+    /// Its parents' ids, first parent first.
+    pub parents: Vec<String>,
+    /// The author's name.
+    pub author: String,
+    /// The author's email.
+    pub email: String,
+    /// The author time, in Unix seconds.
+    pub time: i64,
+    /// The committer's name.
+    pub committer: String,
+    /// The committer's email.
+    pub committer_email: String,
+    /// The commit time, in Unix seconds.
+    pub commit_time: i64,
+    /// The whole message, without trailing blank lines.
+    pub message: String,
+    /// Branches and tags pointing at it (short names), and `HEAD`.
+    pub refs: Vec<String>,
+}
+
 /// Lanes: the commit each lane waits for.
 #[derive(Debug, Default)]
 struct Lanes(Vec<Option<gix::ObjectId>>);
@@ -255,6 +280,56 @@ impl Repo {
             });
         }
         Ok(LogPage { commits, more })
+    }
+
+    /// One commit in full (`git show -s`): its whole message, author,
+    /// committer, parents and the refs at it.
+    pub fn commit_details(&self, rev: &str) -> Result<CommitDetails> {
+        let repo = self.gix();
+        let commit = repo
+            .rev_parse_single(rev)
+            .map_err(GitError::other)
+            .and_then(|id| id.object().map_err(GitError::other))
+            .and_then(|o| o.peel_to_commit().map_err(GitError::other))
+            .map_err(|e| {
+                GitError::new(
+                    ErrorKind::NotFound,
+                    format!("unknown revision {rev:?}: {e}"),
+                )
+            })?;
+        let (author, email, time) = match commit.author() {
+            Ok(a) => (
+                a.name.to_str_lossy().trim().to_owned(),
+                a.email.to_str_lossy().trim().to_owned(),
+                a.seconds(),
+            ),
+            Err(_) => Default::default(),
+        };
+        let (committer, committer_email, commit_time) = match commit.committer() {
+            Ok(c) => (
+                c.name.to_str_lossy().trim().to_owned(),
+                c.email.to_str_lossy().trim().to_owned(),
+                c.seconds(),
+            ),
+            Err(_) => Default::default(),
+        };
+        let message = commit
+            .message_raw()
+            .map(|m| m.to_str_lossy().trim_end().to_owned())
+            .unwrap_or_default();
+        let decorations = self.decorations()?;
+        Ok(CommitDetails {
+            oid: commit.id.to_string(),
+            parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+            author,
+            email,
+            time,
+            committer,
+            committer_email,
+            commit_time,
+            message,
+            refs: decorations.get(&commit.id).cloned().unwrap_or_default(),
+        })
     }
 
     /// Short names of the branches and tags at each commit, with `HEAD`

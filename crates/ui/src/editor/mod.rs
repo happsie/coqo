@@ -29,7 +29,7 @@
 //!
 //! Offsets are UTF-8 byte offsets, as in the buffer protocol.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use gpui_kit::component::input::{
     Editor, EditorState, GutterDecoration, GutterDecorationCollection, GutterStyle,
@@ -151,6 +151,37 @@ pub enum HistoryAction {
 pub type HistoryHandler =
     Box<dyn FnMut(&mut CodeEditor, HistoryAction, &mut Window, &mut Context<CodeEditor>)>;
 
+/// An item the owner adds to the editor's right-click menu
+/// ([`CodeEditor::set_menu_items`]): the action is dispatched from the
+/// editor, so it reaches the owner's handlers.
+pub struct MenuItem {
+    pub label: SharedString,
+    pub action: Box<dyn gpui_kit::Action>,
+}
+
+impl MenuItem {
+    pub fn new(label: impl Into<SharedString>, action: impl gpui_kit::Action) -> Self {
+        Self {
+            label: label.into(),
+            action: Box::new(action),
+        }
+    }
+}
+
+impl std::fmt::Debug for MenuItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MenuItem")
+            .field("label", &self.label)
+            .field("action", &self.action.name())
+            .finish()
+    }
+}
+
+/// The height of a line of code, the same for every editor.
+pub fn line_height() -> gpui_kit::Pixels {
+    px(CODE_LINE_HEIGHT)
+}
+
 /// A code editor whose text can also be changed by others.
 pub struct CodeEditor {
     state: Entity<EditorState>,
@@ -159,6 +190,10 @@ pub struct CodeEditor {
     highlights: Option<(RangeDecorationCollection, GutterDecorationCollection)>,
     /// Markers and the anchored overlay.
     overlays: markers::Overlays,
+    /// The text can be selected and copied, not changed.
+    read_only: bool,
+    /// The owner's items, after the clipboard's in the right-click menu.
+    menu_items: Rc<Vec<MenuItem>>,
     _edits: Subscription,
 }
 
@@ -205,6 +240,8 @@ impl CodeEditor {
             history: None,
             highlights: None,
             overlays: markers::Overlays::default(),
+            read_only: false,
+            menu_items: Rc::default(),
             _edits: edits,
         }
     }
@@ -420,6 +457,48 @@ impl CodeEditor {
         self.history = None;
     }
 
+    /// Make the text read-only: it can still be selected, searched and
+    /// copied (a file at an old revision, #437).
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only != read_only {
+            self.read_only = read_only;
+            cx.notify();
+        }
+    }
+
+    /// Whether the text is read-only.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    /// Scroll the text by `dy` (a wheel's delta: positive shows the lines
+    /// above), for a view beside the editor that scrolls with it (the blame
+    /// column, #437).
+    pub fn scroll_by(&mut self, dy: gpui_kit::Pixels, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.scroll_by_y_f64(f64::from(f32::from(dy)), cx)
+        });
+    }
+
+    /// The owner's items in the right-click menu, after Cut, Copy, Paste and
+    /// Select All.
+    pub fn set_menu_items(&mut self, items: Vec<MenuItem>) {
+        self.menu_items = Rc::new(items);
+    }
+
+    /// The right-click menu as it would show now: each item's label and
+    /// whether it is enabled; `None` is a separator.
+    pub fn menu(&self, cx: &App) -> Vec<Option<(SharedString, bool)>> {
+        menu_entries(self.read_only, self.has_selection(cx), &self.menu_items)
+            .into_iter()
+            .map(|e| e.map(|(label, enabled, _)| (label, enabled)))
+            .collect()
+    }
+
+    fn has_selection(&self, cx: &App) -> bool {
+        self.selections(cx).iter().any(|r| !r.is_empty())
+    }
+
     fn on_history(&mut self, action: HistoryAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut handler) = self.history.take() else {
             // No handler: let the action reach the editor's own history.
@@ -430,6 +509,32 @@ impl CodeEditor {
         // The handler may have installed a new one; keep that.
         self.history.get_or_insert(handler);
     }
+}
+
+/// A right-click menu entry: label, enabled, action; `None` a separator.
+type MenuEntry = Option<(SharedString, bool, Box<dyn gpui_kit::Action>)>;
+
+/// The right-click menu: the clipboard's items (as gpui-component's own
+/// menu has them; Coqo's editors have no language server behind "Go to
+/// Definition" yet), then the owner's.
+fn menu_entries(read_only: bool, selection: bool, extra: &[MenuItem]) -> Vec<MenuEntry> {
+    use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
+    let mut entries: Vec<MenuEntry> = vec![
+        Some(("Cut".into(), !read_only && selection, Box::new(Cut))),
+        Some(("Copy".into(), selection, Box::new(Copy))),
+        Some(("Paste".into(), !read_only, Box::new(Paste))),
+        None,
+        Some(("Select All".into(), true, Box::new(SelectAll))),
+    ];
+    if !extra.is_empty() {
+        entries.push(None);
+        entries.extend(
+            extra
+                .iter()
+                .map(|item| Some((item.label.clone(), true, item.action.boxed_clone()))),
+        );
+    }
+    entries
 }
 
 /// Whether the edits' ranges don't overlap (touching inserts are fine).
@@ -472,6 +577,27 @@ impl Render for CodeEditor {
             .child(
                 Editor::new(&self.state)
                     .h_full()
+                    .readonly(self.read_only)
+                    .context_menu({
+                        let (state, extra, read_only) =
+                            (self.state.clone(), self.menu_items.clone(), self.read_only);
+                        move |mut menu, _, cx| {
+                            let selection = state
+                                .read(cx)
+                                .selected_ranges()
+                                .iter()
+                                .any(|r| !r.is_empty());
+                            for entry in menu_entries(read_only, selection, &extra) {
+                                menu = match entry {
+                                    Some((label, enabled, action)) => {
+                                        menu.menu_with_disabled(label, !enabled, action)
+                                    }
+                                    None => menu.separator(),
+                                };
+                            }
+                            menu
+                        }
+                    })
                     .bordered(false)
                     .gutter_style(gutter)
                     .text_size(px(CODE_TEXT_SIZE))

@@ -24,7 +24,7 @@ PLAN §7.7 wants a git mod: status, hunk and line staging, commit, branches, sta
 - Calls run on blocking threads.
 
 **Reads with `gix`, writes with the user's `git`.**
-- `gix` handles status, diffs, blame, log, branches and the stash list.
+- `gix` handles status, diffs, log, branches and the stash list. Blame runs `git blame` ([ADR 0040](0040-blame-and-history.md)).
 - Writes run `git`: `add`, `restore --staged`, `rm --cached` (on an unborn branch), `apply --cached`, `commit`, `switch`, `branch` and `stash`. They run with `LC_ALL=C`, no terminal prompt, `GIT_EDITOR=:`, and the inherited `GIT_DIR`/`GIT_WORK_TREE` removed.
 - Pathspecs are passed with `--literal-pathspecs` per command, not through the environment, because the environment variable breaks `stash -u`.
 - Hooks and signing are the user's own config. Coqo neither adds nor skips them.

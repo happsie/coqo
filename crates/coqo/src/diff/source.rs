@@ -105,6 +105,12 @@ pub trait DiffSource: 'static {
         false
     }
 
+    /// The header's title: "Review changes", or what the diff is (a
+    /// commit's summary, #437).
+    fn title(&self) -> SharedString {
+        "Review changes".into()
+    }
+
     /// The changed files, in display order.
     fn files(&self, cx: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>>;
 

@@ -760,7 +760,7 @@ fn blame_matches_git_blame_porcelain() {
             })
         })
         .collect();
-    let blame = open(&f).blame("f.txt", None).unwrap();
+    let blame = open(&f).blame("f.txt", None, false).unwrap();
     let ours: Vec<(String, u32, u32)> = blame
         .hunks
         .iter()
@@ -778,7 +778,102 @@ fn blame_matches_git_blame_porcelain() {
             .any(|h| h.orig_path.as_deref() == Some("old-name.txt"))
     );
     assert_eq!(
-        open(&f).blame("missing.txt", None).unwrap_err().kind,
+        open(&f).blame("missing.txt", None, false).unwrap_err().kind,
+        ErrorKind::NotFound
+    );
+    assert_eq!(
+        open(&f)
+            .blame("f.txt", Some("--output=x"), false)
+            .unwrap_err()
+            .kind,
+        ErrorKind::NotFound,
+        "a revision is never passed on as an option"
+    );
+}
+
+#[test]
+fn blame_gives_the_text_and_the_commit_before() {
+    let (_tmp, f) = fixture();
+    f.write("a.txt", "one\ntwo\n");
+    let first = f.commit_all("first");
+    f.write("a.txt", "one\nTWO\n");
+    let second = f.commit_all("second");
+    f.git(&["mv", "a.txt", "b.txt"]);
+    f.commit_all("rename");
+    let blame = open(&f).blame("b.txt", None, true).unwrap();
+    assert_eq!(
+        blame.text.as_deref(),
+        Some(&["one".to_owned(), "TWO".to_owned()][..])
+    );
+    let line2 = blame.hunks.iter().find(|h| h.start == 2).unwrap();
+    assert_eq!(line2.oid, second);
+    assert_eq!(line2.orig_path.as_deref(), Some("a.txt"));
+    assert_eq!(line2.previous.as_deref(), Some(first.as_str()));
+    assert_eq!(line2.previous_path.as_deref(), Some("a.txt"));
+    // Blame before `second`: line 2 was `first`'s.
+    let before = open(&f).blame("a.txt", Some(&first), true).unwrap();
+    assert_eq!(
+        before.text.as_deref(),
+        Some(&["one".to_owned(), "two".to_owned()][..])
+    );
+    assert!(
+        before
+            .hunks
+            .iter()
+            .all(|h| h.oid == first && h.previous.is_none())
+    );
+}
+
+#[test]
+fn blame_skips_the_commits_in_git_blame_ignore_revs() {
+    let (_tmp, f) = fixture();
+    f.write("a.txt", "fn a() {\n  x\n}\n");
+    let real = f.commit_all("real change");
+    // A formatting commit that touches every line's indent.
+    f.write("a.txt", "fn a() {\n    x\n}\n");
+    let format = f.commit_all("reformat");
+    let blame = open(&f).blame("a.txt", None, false).unwrap();
+    assert!(!blame.ignored_revs);
+    assert!(blame.hunks.iter().any(|h| h.oid == format));
+
+    f.write(
+        crate::IGNORE_REVS_FILE,
+        &format!("# formatting\n{format}\n"),
+    );
+    let blame = open(&f).blame("a.txt", None, false).unwrap();
+    assert!(blame.ignored_revs);
+    assert!(
+        blame.hunks.iter().all(|h| h.oid == real),
+        "{:?}",
+        blame.hunks
+    );
+    // A list git can't read doesn't take blame away.
+    f.write(crate::IGNORE_REVS_FILE, "not-a-commit\n");
+    let blame = open(&f).blame("a.txt", None, false).unwrap();
+    assert!(blame.hunks.iter().any(|h| h.oid == format));
+}
+
+#[test]
+fn commit_details_have_the_whole_message() {
+    let (_tmp, f) = fixture();
+    f.write("a.txt", "a\n");
+    let first = f.commit_all("Subject line\n\nThe body,\nover two lines.\n");
+    f.write("a.txt", "b\n");
+    let second = f.commit_all("second");
+    f.git(&["tag", "v1"]);
+    let d = open(&f).commit_details(&second).unwrap();
+    assert_eq!(d.parents, vec![first.clone()]);
+    assert_eq!(d.message, "second");
+    assert!(d.refs.contains(&"v1".to_owned()), "{:?}", d.refs);
+    assert!(d.refs.contains(&"HEAD".to_owned()), "{:?}", d.refs);
+    let d = open(&f).commit_details(&first).unwrap();
+    assert!(d.parents.is_empty());
+    assert_eq!(d.message, "Subject line\n\nThe body,\nover two lines.");
+    assert_eq!(d.author, "Fixture Author");
+    assert_eq!(d.committer_email, "author@example.com");
+    assert!(d.time > 0 && d.commit_time >= d.time);
+    assert_eq!(
+        open(&f).commit_details("nope").unwrap_err().kind,
         ErrorKind::NotFound
     );
 }

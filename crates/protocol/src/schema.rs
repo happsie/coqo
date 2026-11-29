@@ -539,6 +539,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Which commit last changed each line of a file.",
         ),
+        request::<git::CommitDetails>(
+            g,
+            "client→server",
+            "One commit in full: message, author, committer, parents, refs.",
+        ),
         request::<git::Log>(
             g,
             "client→server",

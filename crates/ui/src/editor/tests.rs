@@ -698,3 +698,44 @@ fn the_ask_button_has_the_owners_tooltip() {
         Some("Ask an agent".into())
     );
 }
+
+gpui_kit::actions!(editor_tests, [OwnerAction]);
+
+#[test]
+fn the_menu_has_the_clipboard_then_the_owners_items() {
+    let labels = |entries: Vec<MenuEntry>| -> Vec<Option<(String, bool)>> {
+        entries
+            .into_iter()
+            .map(|e| e.map(|(label, enabled, _)| (label.to_string(), enabled)))
+            .collect()
+    };
+    let own = |l: &str, on: bool| Some((l.to_owned(), on));
+    assert_eq!(
+        labels(menu_entries(false, true, &[])),
+        [
+            own("Cut", true),
+            own("Copy", true),
+            own("Paste", true),
+            None,
+            own("Select All", true)
+        ]
+    );
+    let extra = [MenuItem::new("Toggle blame", OwnerAction)];
+    // Read-only and nothing selected: no cutting, copying or pasting, but
+    // the owner's items work.
+    assert_eq!(
+        labels(menu_entries(true, false, &extra)),
+        [
+            own("Cut", false),
+            own("Copy", false),
+            own("Paste", false),
+            None,
+            own("Select All", true),
+            None,
+            own("Toggle blame", true),
+        ]
+    );
+    let entries = menu_entries(true, false, &extra);
+    let (_, _, action) = entries.last().unwrap().as_ref().unwrap();
+    assert!(action.partial_eq(&OwnerAction));
+}

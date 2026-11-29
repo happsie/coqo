@@ -91,6 +91,7 @@ use crate::{
 };
 use coqo_protocol::methods::questions::{Question, QuestionId, QuestionStatus};
 
+mod blame;
 mod steps;
 pub mod threads;
 
@@ -327,6 +328,10 @@ pub struct FileEditor {
     /// there whose card opens once it is marked.
     thread_composer: Option<threads::OpenComposer>,
     card_pending: Option<coqo_protocol::methods::threads::ThreadId>,
+    /// The blame column (#437), and whether it was asked for before the
+    /// file opened.
+    blame: Option<Entity<crate::git::blame_view::BlameGutter>>,
+    blame_wanted: bool,
     _opening: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _saving: Option<Task<()>>,
@@ -479,6 +484,8 @@ impl FileEditor {
             thread_review: None,
             thread_composer: None,
             card_pending: None,
+            blame: None,
+            blame_wanted: false,
             _opening: None,
             _changes: None,
             _saving: None,
@@ -619,6 +626,7 @@ impl FileEditor {
         self.path = path;
         self.walkthroughs_changed(window, cx);
         self.threads_changed(window, cx);
+        self.blame_moved(cx);
         if let Some(session) = &self.session {
             let language = editor::language_for(&self.path, &session.replica.text().to_string());
             session
@@ -886,6 +894,10 @@ impl FileEditor {
                 });
                 let weak = cx.entity().downgrade();
                 editor.update(cx, |editor, _| {
+                    editor.set_menu_items(vec![editor::MenuItem::new(
+                        "Toggle blame",
+                        crate::git::history::ToggleBlame,
+                    )]);
                     editor.set_history_handler(move |editor, action, window, cx| {
                         let edits = weak
                             .update(cx, |this, cx| this.history(action, cx))
@@ -985,6 +997,7 @@ impl FileEditor {
         if self.popover.is_none() && self.ask.is_none() {
             self.place_step(window, cx);
         }
+        self.show_blame(window, cx);
         // Resolve the walkthroughs' anchors against the open buffer.
         if let Some(store) = self.walkthroughs.clone()
             && !self.walkthrough_host
@@ -2292,7 +2305,15 @@ impl Render for FileEditor {
                 .flex_1()
                 .min_h_0()
                 .pt(px(6.))
-                .child(session.editor.clone())
+                .flex()
+                .children(self.blame.clone())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(session.editor.clone()),
+                )
                 .into_any_element(),
             (Content::Text, None) | (Content::Loading, _) => {
                 message("Loading…".into(), self.path.clone())
@@ -2335,6 +2356,11 @@ impl Render for FileEditor {
             .on_action(cx.listener(|this, _: &AskAboutCode, window, cx| {
                 this.ask_about_selection(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &crate::git::history::ToggleBlame, window, cx| {
+                    this.toggle_blame(window, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &crate::threads::AddReviewComment, window, cx| {
                     this.comment_on_selection(window, cx)

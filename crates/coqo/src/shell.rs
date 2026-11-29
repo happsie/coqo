@@ -1182,6 +1182,7 @@ impl Render for Shell {
             )
             .map(|el| files::actions::on_active_file(el, cx))
             .map(git::network::on_actions)
+            .map(|el| git::history::on_actions(el, cx))
             .on_action(cx.listener(|this, _: &chat::NewChat, window, cx| {
                 chat::new_chat(this.dock.downgrade(), window, cx)
             }))
