@@ -25,13 +25,15 @@ env:
 
 jobs:
   # A PR that only touches docs/ or root-level Markdown skips the Rust
-  # jobs. Pushes to main always run them.
+  # jobs, and only a PR that touches the fixture projects runs the fixtures
+  # job. Pushes to main always run them all.
   changes:
     name: changed files
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      fixtures: ${{ steps.diff.outputs.fixtures }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,12 +45,16 @@ jobs:
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           if [ "$EVENT" != "pull_request" ]; then
-            echo "code=true" >> "$GITHUB_OUTPUT"; exit 0
+            { echo "code=true"; echo "fixtures=true"; } >> "$GITHUB_OUTPUT"; exit 0
           fi
-          code=$(git diff --name-only "$BASE...$HEAD" \
-            | grep -v -E '^(docs/|[^/]+\.md$|LICENSE$)' || true)
+          changed=$(git diff --name-only "$BASE...$HEAD")
+          code=$(echo "$changed" | grep -v -E '^(docs/|[^/]+\.md$|LICENSE$)' || true)
           if [ -n "$code" ]; then echo "code=true"; else echo "code=false"; fi >> "$GITHUB_OUTPUT"
           echo "Code changes:"; echo "${code:-none}"
+          fixtures=$(echo "$changed" \
+            | grep -E '^(fixtures/(checkout-service|web-storefront)/|\.github/workflows/ci\.yml$)' || true)
+          if [ -n "$fixtures" ]; then echo "fixtures=true"; else echo "fixtures=false"; fi >> "$GITHUB_OUTPUT"
+          echo "Fixture changes:"; echo "${fixtures:-none}"
 
   rust:
     name: fmt, clippy, test (${{ matrix.os }})
@@ -121,11 +127,49 @@ jobs:
       - name: Mod boundary check
         run: scripts/check-mod-boundary.sh
 
+  # The fixture projects build and pass their own tests (fixtures/README.md).
+  # Slow (a Maven and an npm install), so a PR runs it only when it touches
+  # them; main always does.
+  fixtures:
+    name: fixtures (mvnw verify, npm test)
+    needs: changes
+    if: needs.changes.outputs.fixtures == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: fixtures/checkout-service/**/pom.xml
+
+      - name: checkout-service (./mvnw verify)
+        working-directory: fixtures/checkout-service
+        run: ./mvnw -B -ntp verify
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: fixtures/web-storefront/package-lock.json
+
+      - name: web-storefront (lint, format, types, npm test)
+        working-directory: fixtures/web-storefront
+        run: |
+          npm ci --no-audit --no-fund
+          npm run lint
+          npm run format:check
+          npm run typecheck
+          npm test
+
   # A red main opens (or updates) one issue, so the next free agent fixes it
   # forward before taking other work.
   main-red:
     name: report a red main
-    needs: [rust, policy]
+    needs: [rust, policy, fixtures]
     if: failure() && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5

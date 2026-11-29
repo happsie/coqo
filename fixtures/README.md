@@ -2,4 +2,10 @@
 
 Sample projects that spikes, language integrations, live trace and end-to-end tests run against. One directory per project, each with its own README describing how to run and debug it.
 
-Planned fixtures (issue #7): `checkout-service` (mixed Java + Kotlin Maven/Spring Boot) and `web-storefront` (Vite + React + TypeScript).
+| Fixture | What it is | Checked in CI by |
+|---|---|---|
+| [`checkout-service`](checkout-service/) | Multi-module Maven + Spring Boot, Java and Kotlin in the same modules, calling each other both ways; `POST /checkout` | the `fixtures` job: `./mvnw verify` |
+| [`web-storefront`](web-storefront/) | Vite + React + TypeScript with ESLint, Prettier and Vitest; calls `checkout-service` | the `fixtures` job: lint, format check, type check, `npm test` |
+| [`mod-boundary`](mod-boundary/) | A tiny Cargo workspace for the mod-boundary check's self-test | the `policy` job |
+
+The `fixtures` CI job runs on pushes to `main` and on pull requests that change `fixtures/`.
