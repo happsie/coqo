@@ -40,12 +40,15 @@
 //! - [`update`]: `update/*`, the in-app updater (ADR 0031).
 //! - [`settings`]: `settings/*`, the user's and the workspaces'
 //!   `settings.toml`, and the schema mods contribute.
+//! - [`codehosts`]: `codehosts/*`, signing in to code hosts (GitHub and
+//!   GitHub Enterprise): the keychain, gh's login, the device flow.
 //! - [`secrets`]: `secrets/*`, tokens and keys in the OS keychain (daemon
 //!   token only; values are never read back).
 
 pub mod agents;
 pub mod alerts;
 pub mod buffer;
+pub mod codehosts;
 pub mod commands;
 pub mod editor;
 pub mod fs;
@@ -246,4 +249,23 @@ pub mod codes {
     /// The keychain failed otherwise; the message says how (never the
     /// value).
     pub const SECRETS_FAILED: i64 = 2404;
+
+    /// No code host has the given provider and host (add it first), or no
+    /// provider has the id.
+    pub const UNKNOWN_CODE_HOST: i64 = 2501;
+    /// The host's address is not valid, it is already added, or it can't
+    /// be removed (github.com); the message says why.
+    pub const INVALID_CODE_HOST: i64 = 2502;
+    /// The host refused the token (revoked, expired, mistyped). It was not
+    /// kept.
+    pub const TOKEN_REJECTED: i64 = 2503;
+    /// The device flow can't sign in to this host: no OAuth app is set up
+    /// for it, or the app doesn't allow the device flow. Paste a token or
+    /// use gh's login instead.
+    pub const DEVICE_FLOW_UNAVAILABLE: i64 = 2504;
+    /// The host didn't answer, or answered something unexpected.
+    pub const CODE_HOST_UNREACHABLE: i64 = 2505;
+    /// gh is not installed, not logged in to the host, or failed; the
+    /// message says which.
+    pub const GH_UNAVAILABLE: i64 = 2506;
 }

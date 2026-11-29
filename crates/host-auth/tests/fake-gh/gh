@@ -1,0 +1,25 @@
+#!/bin/sh
+# A fake GitHub CLI for Coqo's tests. It is checked in (not written by the
+# tests) so that running it never races a test writing it.
+#
+# `gh auth token --hostname <host>` prints the token FAKE_GH_TOKENS has for
+# the host ("host=token host=token ..."), or fails the way gh does when it
+# is not logged in. FAKE_GH_HANG makes it hang, for the timeout. It uses
+# shell builtins only: PATH is just this folder.
+if [ "$1" != auth ] || [ "$2" != token ] || [ "$3" != --hostname ] || [ -z "$4" ]; then
+  echo "fake gh: unexpected arguments: $*" >&2
+  exit 2
+fi
+if [ -n "$FAKE_GH_HANG" ]; then
+  exec /bin/sleep 60
+fi
+for pair in $FAKE_GH_TOKENS; do
+  case "$pair" in
+    "$4="*)
+      echo "${pair#*=}"
+      exit 0
+      ;;
+  esac
+done
+echo "no oauth token found for $4" >&2
+exit 1

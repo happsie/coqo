@@ -42,6 +42,31 @@
       ],
       "type": "object"
     },
+    "AddParams": {
+      "description": "Params of `codehosts/add`.",
+      "properties": {
+        "address": {
+          "description": "What the user typed: `ghe.example.com`, or a URL on it.",
+          "type": "string"
+        },
+        "oauthClientId": {
+          "description": "The client id of an OAuth app registered on that host, for the\ndevice flow. Public, not a secret.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "`github`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "address"
+      ],
+      "type": "object"
+    },
     "AddRootParams": {
       "description": "Params of [`AddRoot`].",
       "properties": {
@@ -1894,6 +1919,45 @@
         "range",
         "textHash",
         "text"
+      ],
+      "type": "object"
+    },
+    "CodeHostsChanged": {
+      "description": "One event of `codehosts/changes`.",
+      "properties": {
+        "generation": {
+          "description": "Goes up with each change.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "generation"
+      ],
+      "type": "object"
+    },
+    "CodeHostsList": {
+      "description": "Result of `codehosts/list`.",
+      "properties": {
+        "hosts": {
+          "description": "The hosts, github.com first.",
+          "items": {
+            "$ref": "#/$defs/HostStatus"
+          },
+          "type": "array"
+        },
+        "providers": {
+          "description": "The providers a host can be added for.",
+          "items": {
+            "$ref": "#/$defs/ProviderInfo2"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "providers",
+        "hosts"
       ],
       "type": "object"
     },
@@ -4844,6 +4908,31 @@
       ],
       "type": "object"
     },
+    "GhState": {
+      "description": "What the user's gh says about a host.",
+      "oneOf": [
+        {
+          "const": "missing",
+          "description": "gh is not installed.",
+          "type": "string"
+        },
+        {
+          "const": "loggedOut",
+          "description": "gh is not logged in to the host.",
+          "type": "string"
+        },
+        {
+          "const": "loggedIn",
+          "description": "gh is logged in to the host.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "gh failed or took too long.",
+          "type": "string"
+        }
+      ]
+    },
     "GitChangeKind": {
       "description": "What may have changed, in a [`GitChanges`] event.",
       "oneOf": [
@@ -5032,6 +5121,137 @@
         "protocol",
         "build",
         "client"
+      ],
+      "type": "object"
+    },
+    "HostParams": {
+      "description": "Params naming a host.",
+      "properties": {
+        "host": {
+          "description": "`github.com`.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "`github`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "host"
+      ],
+      "type": "object"
+    },
+    "HostStatus": {
+      "description": "A host and who is signed in to it.",
+      "properties": {
+        "apiUrl": {
+          "description": "The REST API base.",
+          "type": "string"
+        },
+        "deviceFlow": {
+          "description": "Whether the device flow can sign in here (an OAuth app's client id\nis configured for the host).",
+          "type": "boolean"
+        },
+        "gh": {
+          "$ref": "#/$defs/GhState",
+          "description": "What gh says about this host."
+        },
+        "host": {
+          "description": "`github.com`, `ghe.example.com`.",
+          "type": "string"
+        },
+        "missingScopes": {
+          "description": "Scopes the PR Inbox needs that the token lacks.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TokenOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the token comes from now, if there is one."
+        },
+        "problem": {
+          "description": "What is wrong, for people: the host refused the token, could not be\nreached, the keychain is unavailable.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "`github`.",
+          "type": "string"
+        },
+        "providerName": {
+          "description": "`GitHub`.",
+          "type": "string"
+        },
+        "removable": {
+          "description": "Whether it can be removed (github.com can't).",
+          "type": "boolean"
+        },
+        "scopes": {
+          "description": "The token's scopes, when the host tells (classic tokens and OAuth\napps; not fine-grained tokens).",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "signIn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PendingSignIn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A device flow waiting for the user's approval."
+        },
+        "signInError": {
+          "description": "Why the last device flow failed (expired, denied).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "useGh": {
+          "description": "Whether gh's login is used when Coqo has no token of its own.",
+          "type": "boolean"
+        },
+        "user": {
+          "description": "The signed-in user's login, once the token was checked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "webUrl": {
+          "description": "`https://github.com`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "providerName",
+        "host",
+        "webUrl",
+        "apiUrl",
+        "useGh",
+        "gh",
+        "deviceFlow",
+        "removable"
       ],
       "type": "object"
     },
@@ -5438,6 +5658,10 @@
       "required": [
         "workspace"
       ],
+      "type": "object"
+    },
+    "ListParams5": {
+      "description": "Params of `codehosts/list` and `codehosts/changes`.",
       "type": "object"
     },
     "ListResult": {
@@ -6170,6 +6394,31 @@
       ],
       "type": "object"
     },
+    "PendingSignIn": {
+      "description": "A device flow waiting for the user.",
+      "properties": {
+        "expiresAtMs": {
+          "description": "When the code expires, in ms since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "userCode": {
+          "description": "The code to enter, `ABCD-1234`.",
+          "type": "string"
+        },
+        "verificationUri": {
+          "description": "Where to enter it: `https://github.com/login/device`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "userCode",
+        "verificationUri",
+        "expiresAtMs"
+      ],
+      "type": "object"
+    },
     "PermissionOption": {
       "description": "One answer to a permission request.",
       "properties": {
@@ -6733,6 +6982,29 @@
         "name",
         "kind",
         "available"
+      ],
+      "type": "object"
+    },
+    "ProviderInfo2": {
+      "description": "A code host provider.",
+      "properties": {
+        "addHostLabel": {
+          "description": "What \"Add host\" asks for: `GitHub Enterprise Server address`.",
+          "type": "string"
+        },
+        "id": {
+          "description": "`github`.",
+          "type": "string"
+        },
+        "name": {
+          "description": "`GitHub`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "addHostLabel"
       ],
       "type": "object"
     },
@@ -10071,6 +10343,29 @@
       ],
       "type": "object"
     },
+    "SetTokenParams": {
+      "description": "Params of `codehosts/setToken`. Its `Debug` never shows the token.",
+      "properties": {
+        "host": {
+          "description": "`github.com`.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "`github`.",
+          "type": "string"
+        },
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "The personal access token."
+        }
+      },
+      "required": [
+        "provider",
+        "host",
+        "token"
+      ],
+      "type": "object"
+    },
     "SettingsChanged": {
       "description": "One event of [`Changes`]: something changed; [`Get`] again.",
       "properties": {
@@ -12633,6 +12928,21 @@
         }
       ]
     },
+    "TokenOrigin": {
+      "description": "Where a host's token comes from.",
+      "oneOf": [
+        {
+          "const": "keychain",
+          "description": "Coqo's own, in the OS keychain (device flow or a pasted token).",
+          "type": "string"
+        },
+        {
+          "const": "gh",
+          "description": "The user's GitHub CLI.",
+          "type": "string"
+        }
+      ]
+    },
     "ToolCall": {
       "description": "A tool call, as first reported.",
       "properties": {
@@ -14600,9 +14910,12 @@
   "x-error-codes": {
     "ALREADY_EXISTS": 1010,
     "AUTH_REQUIRED": 1107,
+    "CODE_HOST_UNREACHABLE": 2505,
     "COMMAND_FAILED": 1902,
+    "DEVICE_FLOW_UNAVAILABLE": 2504,
     "FILE_TOO_LARGE": 1005,
     "FORBIDDEN": -32007,
+    "GH_UNAVAILABLE": 2506,
     "GIT_AUTH_FAILED": 1605,
     "GIT_DIVERGED": 1604,
     "GIT_FAILED": 1603,
@@ -14610,6 +14923,7 @@
     "GIT_PUSH_REJECTED": 1606,
     "INCOMPATIBLE_PROTOCOL": -32001,
     "INTERNAL_ERROR": -32603,
+    "INVALID_CODE_HOST": 2502,
     "INVALID_EDIT": 1204,
     "INVALID_PARAMS": -32602,
     "INVALID_QUERY": 2001,
@@ -14649,9 +14963,11 @@
     "SPAWN_FAILED": 1302,
     "STALE_SELECTION": 1602,
     "STORAGE_ERROR": 1109,
+    "TOKEN_REJECTED": 2503,
     "TRASH_FAILED": 1012,
     "UNAUTHORIZED": -32006,
     "UNKNOWN_BUFFER": 1201,
+    "UNKNOWN_CODE_HOST": 2501,
     "UNKNOWN_COMMAND": 1901,
     "UNKNOWN_COMMENT": 1802,
     "UNKNOWN_PERMISSION_REQUEST": 1105,
@@ -14889,6 +15205,105 @@
       },
       "result": {
         "$ref": "#/$defs/SaveResult"
+      }
+    },
+    "codehosts/add": {
+      "description": "Add a code host (a GitHub Enterprise Server) by its address.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AddParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HostStatus"
+      }
+    },
+    "codehosts/cancelSignIn": {
+      "description": "Stop a host's device flow.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/HostParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HostStatus"
+      }
+    },
+    "codehosts/changes": {
+      "description": "Code hosts or sign-ins changed; list again (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/CodeHostsChanged"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ListParams5"
+      }
+    },
+    "codehosts/list": {
+      "description": "The code host providers and every host: who is signed in, from where (Coqo's keychain or gh), scopes, problems.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ListParams5"
+      },
+      "result": {
+        "$ref": "#/$defs/CodeHostsList"
+      }
+    },
+    "codehosts/remove": {
+      "description": "Remove a code host and Coqo's token for it.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/HostParams"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    "codehosts/setToken": {
+      "description": "Check a pasted personal access token with its host and keep it in the keychain.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SetTokenParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HostStatus"
+      }
+    },
+    "codehosts/signIn": {
+      "description": "Start the OAuth device flow for a host: the code to enter; the daemon waits for the approval.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/HostParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PendingSignIn"
+      }
+    },
+    "codehosts/signOut": {
+      "description": "Forget Coqo's token for a host and stop using gh's; gh stays logged in.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/HostParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HostStatus"
+      }
+    },
+    "codehosts/useGh": {
+      "description": "Use gh's login for a host, forgetting Coqo's own token for it.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/HostParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HostStatus"
       }
     },
     "commands/list": {

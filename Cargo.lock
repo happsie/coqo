@@ -1235,6 +1235,7 @@ dependencies = [
  "coqo-agents",
  "coqo-buffers",
  "coqo-client",
+ "coqo-host-auth",
  "coqo-kernel",
  "coqo-mcp",
  "coqo-mod-api",
@@ -1375,6 +1376,28 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "coqo-host-auth"
+version = "0.1.1"
+dependencies = [
+ "bytes",
+ "coqo-protocol",
+ "coqo-secrets",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
  "tracing",
 ]
 
@@ -1576,6 +1599,7 @@ dependencies = [
  "coqo-anchors",
  "coqo-buffers",
  "coqo-client",
+ "coqo-host-auth",
  "coqo-kernel",
  "coqo-mcp",
  "coqo-mod-api",

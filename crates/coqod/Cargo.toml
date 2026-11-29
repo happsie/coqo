@@ -39,6 +39,8 @@ coqo-agents = { path = "../agents" }
 coqo-anchors = { path = "../anchors" }
 coqo-buffers = { path = "../buffers" }
 coqo-client = { path = "../client" }
+# Signing in to code hosts (`codehosts/*`, ADR 0038).
+coqo-host-auth = { path = "../host-auth" }
 coqo-kernel = { path = "../kernel" }
 # `coqod mcp`: the coqo-editor MCP server.
 coqo-mcp = { path = "../mcp" }

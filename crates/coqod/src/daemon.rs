@@ -102,6 +102,9 @@ pub struct DaemonContext {
     /// in-process daemons (tests), which must never touch the user's
     /// keychain (ADR 0037).
     pub secrets: coqo_secrets::Secrets,
+    /// The code hosts and their sign-ins (`codehosts/*`, ADR 0038), and
+    /// the token source the PR Inbox reads from.
+    pub code_hosts: coqo_host_auth::CodeHosts,
 }
 
 /// Why the daemon could not start.
@@ -317,7 +320,7 @@ pub async fn serve(
         lock,
         listener,
         (Trash::System, crate::settings::config_dir()),
-        coqo_secrets::Secrets::keychain(),
+        (coqo_secrets::Secrets::keychain(), crate::code_hosts::config),
         UpdatesConfig::detect(),
         AcceptFaults::default(),
     )
@@ -344,7 +347,10 @@ pub async fn serve_with(
         lock,
         listener,
         (trash, config_dir),
-        coqo_secrets::Secrets::memory(),
+        (
+            coqo_secrets::Secrets::memory(),
+            crate::code_hosts::in_process_config,
+        ),
         UpdatesConfig::Off(coqo_protocol::methods::update::OffReason::DevBuild),
         AcceptFaults::default(),
     )
@@ -359,7 +365,10 @@ async fn serve_inner(
     lock: InstanceLock,
     listener: UnixListener,
     (trash, config_dir): (Trash, PathBuf),
-    secrets: coqo_secrets::Secrets,
+    (secrets, code_hosts): (
+        coqo_secrets::Secrets,
+        fn(&Path) -> coqo_host_auth::CodeHostsConfig,
+    ),
     updates: UpdatesConfig,
     faults: AcceptFaults,
 ) -> Result<()> {
@@ -396,6 +405,7 @@ async fn serve_inner(
         agent_terminals,
         trash,
         updates,
+        code_hosts: coqo_host_auth::CodeHosts::open(secrets.clone(), code_hosts(&config_dir)),
         config_dir,
         secrets,
     };
@@ -552,7 +562,10 @@ mod tests {
                 Trash::Folder(tmp.path().join("trash")),
                 tmp.path().join("config"),
             ),
-            coqo_secrets::Secrets::memory(),
+            (
+                coqo_secrets::Secrets::memory(),
+                crate::code_hosts::in_process_config,
+            ),
             UpdatesConfig::Off(coqo_protocol::methods::update::OffReason::DevBuild),
             faults.clone(),
         ));
