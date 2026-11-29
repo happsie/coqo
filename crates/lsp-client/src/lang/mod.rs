@@ -36,6 +36,7 @@
 
 pub mod go;
 pub mod java;
+pub mod kotlin;
 pub mod rust;
 pub mod web;
 

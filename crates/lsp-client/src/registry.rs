@@ -887,53 +887,11 @@ impl Registry {
     }
 }
 
-const JVM_ROOTS: &[&str] = crate::lang::java::ROOT_MARKERS;
-
 fn builtin_defs() -> Vec<ServerDef> {
     vec![
         crate::lang::web::vtsls(),
         crate::lang::java::server(),
-        ServerDef::new(
-            "kotlin-lsp",
-            "Kotlin (JetBrains kotlin-lsp)",
-            "kotlin-lsp",
-            vec![DocumentFilter::new("kotlin", &["*.kt", "*.kts"])],
-        )
-        .also(&["kotlin-lsp.sh"])
-        .args(&["--stdio"])
-        .roots(RootMode::Outermost, JVM_ROOTS)
-        // Library classes and the JDK; fetched with LSP's generic request
-        // until #82 knows better.
-        .virtual_docs(&["jar", "jrt"], None)
-        // The standalone server with its own JetBrains Runtime 25: it needs
-        // no JDK to run (ADR 0041). Pinned in ADR 0045.
-        .install(
-            InstallRecipe::Archive {
-                url_template:
-                    "https://download.jetbrains.com/language-server/kotlin-server/{version}/{asset}"
-                        .into(),
-                version: "271.3588.0".into(),
-                assets: vec![
-                    ArchiveAsset::pinned(
-                        "linux-x64",
-                        "kotlin-server-271.3588.0.tar.gz",
-                        ArchiveFormat::TarGz,
-                        "0232cf959ff59e138c7ce2e8665018ca4622cad1088d63aa727e5b4f6ce73717",
-                        375_052_873,
-                    ),
-                    // A zip, despite its name.
-                    ArchiveAsset::pinned(
-                        "darwin-arm64",
-                        "kotlin-server-271.3588.0-aarch64.sit",
-                        ArchiveFormat::Zip,
-                        "db72f02b4a70936133d66ffbe7540bbed1da3740ab4822dc6684edd04e51b296",
-                        365_630_939,
-                    ),
-                ],
-                entry: "kotlin-server-271.3588.0/bin/intellij-server".into(),
-            },
-            None,
-        ),
+        crate::lang::kotlin::server(),
         ServerDef::new(
             "phpactor",
             "PHP (Phpactor)",
