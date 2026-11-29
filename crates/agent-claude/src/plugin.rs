@@ -2,7 +2,8 @@
 
 //! Coqo's Claude Code plugin (`integrations/claude-code/coqo-plugin`): the
 //! `coqo-walkthrough` skill and the `/coqo:walkthrough` command (PLAN §7.6,
-//! #98).
+//! #98), and the `coqo-skeleton` skill and the `/coqo:skeleton` command
+//! (PLAN §7.11, #281).
 //!
 //! The plugin is compiled in. [`install`] writes it to
 //! `<data dir>/claude-plugins/coqo` (Coqo's own directory, replaced whole
@@ -24,6 +25,9 @@ pub const PLUGIN_NAME: &str = "coqo";
 /// The skill that writes walkthroughs.
 pub const WALKTHROUGH_SKILL: &str = "coqo-walkthrough";
 
+/// The skill that proposes a change's skeleton.
+pub const SKELETON_SKILL: &str = "coqo-skeleton";
+
 /// The plugin's files: path inside the plugin, contents.
 pub const PLUGIN_FILES: &[(&str, &str)] = &[
     (
@@ -39,6 +43,14 @@ pub const PLUGIN_FILES: &[(&str, &str)] = &[
     (
         "commands/walkthrough.md",
         include_str!("../../../integrations/claude-code/coqo-plugin/commands/walkthrough.md"),
+    ),
+    (
+        "skills/coqo-skeleton/SKILL.md",
+        include_str!("../../../integrations/claude-code/coqo-plugin/skills/coqo-skeleton/SKILL.md"),
+    ),
+    (
+        "commands/skeleton.md",
+        include_str!("../../../integrations/claude-code/coqo-plugin/commands/skeleton.md"),
     ),
 ];
 
@@ -221,6 +233,98 @@ mod tests {
         // It is loaded into context when used: keep it tight.
         let words = skill.split_whitespace().count();
         assert!(words <= 900, "{words} words");
+    }
+
+    #[test]
+    fn the_skeleton_skill_has_a_precise_trigger_and_the_s8_rules() {
+        let skill = file("skills/coqo-skeleton/SKILL.md");
+        let fields = frontmatter(skill).expect("frontmatter");
+        assert_eq!(field(&fields, "name"), Some(SKELETON_SKILL));
+        assert!(kebab(SKELETON_SKILL));
+        let description = field(&fields, "description").unwrap();
+        assert!(description.len() <= 1024, "{} bytes", description.len());
+        for words in [
+            "propose_skeleton",
+            "more than one file",
+            "plan mode",
+            "ExitPlanMode",
+            "Not for",
+            "regression test",
+        ] {
+            assert!(description.contains(words), "{words}: {description}");
+        }
+        // Every field of the draft the agent writes, by name (#274's schema).
+        let schema: Value =
+            serde_json::from_str(coqo_protocol::methods::skeletons::SCHEMA_JSON).unwrap();
+        let mut fields: Vec<String> = schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        for def in [
+            "ElementDraft",
+            "ShapeDraft",
+            "FlowDraft",
+            "FlowAnchorDraft",
+            "FlowStepDraft",
+            "DecisionDraft",
+        ] {
+            let props = schema["$defs"][def]["properties"].as_object();
+            fields.extend(props.unwrap_or_else(|| panic!("{def}")).keys().cloned());
+        }
+        for f in fields {
+            // `root` defaults to the first root: the skill need not name it.
+            if f != "root" {
+                assert!(skill.contains(&f), "the skill does not name `{f}`");
+            }
+        }
+        for kind in [
+            "`shape`", "`flow`", "`add`", "`modify`", "`remove`", "`move`",
+        ] {
+            assert!(skill.contains(kind), "{kind}");
+        }
+        assert!(skill.contains(coqo_protocol::methods::skeletons::SCHEMA_URI));
+        // What S8 (ADR 0035) found the skill has to say.
+        for rule in [
+            // Plan mode: the tool replaces the plan file and ExitPlanMode.
+            "`propose_skeleton` **is** the plan approval",
+            "Do not write a plan file and do not call ExitPlanMode",
+            // The threshold made fixes drop their tests.
+            "like a regression test for a fix, do not count as a second file",
+            "Never leave work out",
+            "Speed is never a reason",
+            // Flow steps are decisions, not wiring or details.
+            "Every step is something the user could disagree with",
+            "wiring, registration, docs edits or test lists",
+            "belong in the shape stubs or are left out",
+            // Decisions gate Approve.
+            "Approve waits until the user has answered every entry",
+            "Never filler",
+            // A revision applies what the user sent back, and says so.
+            "keeps their edits as they are, and applies every comment",
+            "what changed since the last revision",
+            "ask_question",
+        ] {
+            assert!(skill.contains(rule), "the skill does not say: {rule}");
+        }
+        // Plan mode comes before the steps: P1 followed plan mode's own
+        // workflow when the skill did not say so up front.
+        assert!(skill.find("## In plan mode") < skill.find("## 1."));
+        // Loaded when used; beside the schema it carries plan mode and the
+        // threshold, so a little more than the walkthrough's.
+        let words = skill.split_whitespace().count();
+        assert!(words <= 1000, "{words} words");
+    }
+
+    #[test]
+    fn the_skeleton_command_runs_its_skill() {
+        let command = file("commands/skeleton.md");
+        let fields = frontmatter(command).expect("frontmatter");
+        assert!(!field(&fields, "description").unwrap().is_empty());
+        assert!(command.contains(SKELETON_SKILL));
+        assert!(command.contains("propose_skeleton"));
+        assert!(command.contains("$ARGUMENTS"));
     }
 
     #[test]

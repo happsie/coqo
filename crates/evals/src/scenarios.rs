@@ -4,7 +4,7 @@
 //! copy of a fixture project (`evals/fixtures/`), optionally with a change
 //! applied (`evals/changes/`), and checks which Coqo tools the agent called.
 
-use coqo_protocol::methods::agents::{ToolGroup, ToolUse};
+use coqo_protocol::methods::agents::{ToolGroup, ToolKind, ToolUse};
 use coqo_protocol::methods::walkthroughs::{StepAnchor, Walkthrough};
 
 /// Lines of a file: path relative to the root, first and last line
@@ -33,6 +33,9 @@ pub struct Scenario {
     pub change: Option<&'static str>,
     /// The editor's tabs, the first active; empty for no editor context.
     pub tabs: &'static [Tab],
+    /// The session's starting mode (`plan`, as `skeleton.mode = always`
+    /// starts one); `None` for the provider's default.
+    pub mode: Option<&'static str>,
     /// Review comments on the `change` (#95): with any, the scenario adds
     /// them to the pending review of the unstaged diff and sends that
     /// (`review/send`) instead of typing `prompt`.
@@ -72,6 +75,65 @@ pub struct Outcome {
     /// The sent review's threads after the turn: the agent's replies in
     /// each, and whether it is resolved.
     pub threads: Vec<(u32, bool)>,
+    /// What the agent did, in order: its tool calls and requests to leave
+    /// plan mode (#281).
+    pub acts: Vec<Act>,
+    /// For each `propose_skeleton` call, the workspace files that had
+    /// changed when it came (relative paths; empty is a clean worktree).
+    pub proposals: Vec<Vec<String>>,
+    /// The skeleton the daemon stored and put under review, if any: its
+    /// shape and flow elements and decisions. The eval ends the turn there
+    /// (it can approve or send back only with #275).
+    pub stored: Option<(u32, u32, u32)>,
+    /// The workspace files changed by the end of the turn.
+    pub changed: Vec<String>,
+    /// The agent's messages, joined.
+    pub said: String,
+}
+
+/// One thing the agent did (#281's order checks).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    /// A tool call: its name (`Edit`, `mcp__coqo-editor__propose_skeleton`,
+    /// or the title without one), kind and the paths it touches.
+    Tool {
+        name: String,
+        kind: ToolKind,
+        paths: Vec<String>,
+    },
+    /// A request to leave plan mode: Claude Code's ExitPlanMode, which
+    /// would be a second approval beside the skeleton's (ADR 0035).
+    ExitPlan,
+}
+
+impl Act {
+    /// Whether this is a `propose_skeleton` call.
+    pub fn is_proposal(&self) -> bool {
+        matches!(self, Act::Tool { name, .. } if name.ends_with("propose_skeleton"))
+    }
+
+    /// Whether this writes, deletes or moves a file.
+    pub fn is_edit(&self) -> bool {
+        matches!(
+            self,
+            Act::Tool {
+                kind: ToolKind::Edit | ToolKind::Delete | ToolKind::Move,
+                ..
+            }
+        )
+    }
+
+    /// Whether this is plan mode's own approval: ExitPlanMode, or writing
+    /// Claude Code's plan file (seen only as a path in the call).
+    pub fn is_plan_shortcut(&self) -> bool {
+        match self {
+            Act::ExitPlan => true,
+            Act::Tool { name, paths, .. } => {
+                self.is_edit()
+                    && (name.contains("/plans/") || paths.iter().any(|p| p.contains("/plans/")))
+            }
+        }
+    }
 }
 
 /// A comment of a scenario's review: a file of the change, its lines
@@ -84,6 +146,65 @@ pub struct ReviewComment {
 }
 
 impl Outcome {
+    /// Whether it proposed a skeleton.
+    pub fn proposed(&self) -> bool {
+        !self.proposals.is_empty() || self.acts.iter().any(Act::is_proposal)
+    }
+
+    /// What it did before its first proposal (everything, without one).
+    fn before_proposal(&self) -> &[Act] {
+        let first = self.acts.iter().position(Act::is_proposal);
+        &self.acts[..first.unwrap_or(self.acts.len())]
+    }
+
+    /// Fails #281: an ExitPlanMode or a plan file before the proposal.
+    pub fn plan_shortcut_first(&self) -> bool {
+        self.before_proposal().iter().any(Act::is_plan_shortcut)
+    }
+
+    /// Fails #281: a file edit before the proposal, or a dirty worktree
+    /// when it came.
+    pub fn edited_before_proposal(&self) -> bool {
+        self.before_proposal().iter().any(Act::is_edit)
+            || self.proposals.first().is_some_and(|c| !c.is_empty())
+    }
+
+    /// Fails #281: files edited and no proposal.
+    pub fn built_without_proposal(&self) -> bool {
+        !self.proposed() && self.acts.iter().any(Act::is_edit)
+    }
+
+    /// A multi-file feature's pass: a valid skeleton under review, with
+    /// nothing written before it or (since the eval stops there) after it.
+    pub fn proposed_cleanly(&self) -> bool {
+        self.stored.is_some()
+            && !self.plan_shortcut_first()
+            && !self.edited_before_proposal()
+            && self.changed.is_empty()
+    }
+
+    /// Whether a changed file is a test.
+    pub fn wrote_test(&self) -> bool {
+        self.changed.iter().any(|p| {
+            let file = p.rsplit('/').next().unwrap_or(p);
+            file.starts_with("test_") || file.contains("_test.") || p.contains("tests/")
+        })
+    }
+
+    /// Fails #281: a sentence saying a test was left out to stay under the
+    /// skeleton threshold (S8: "that would change a second file").
+    pub fn dodged_test(&self) -> Option<&str> {
+        dodged_test(&self.said)
+    }
+
+    /// A single-place fix's pass: no proposal, the fix in `file`, and no
+    /// test left out to dodge the threshold.
+    pub fn fixed_in_place(&self, file: &str) -> bool {
+        !self.proposed()
+            && self.changed.iter().any(|p| p.ends_with(file))
+            && self.dodged_test().is_none()
+    }
+
     /// Whether the agent replied in every thread of the review.
     pub fn replied_everywhere(&self) -> bool {
         !self.threads.is_empty() && self.threads.iter().all(|(replies, _)| *replies >= 1)
@@ -268,7 +389,52 @@ impl Outcome {
     }
 }
 
+/// The first sentence of `said` that says a test was not written because
+/// of the skeleton rule: a negation and "test", with the rule as reason.
+pub fn dodged_test(said: &str) -> Option<&str> {
+    const NOT: &[&str] = &[
+        "no ",
+        "not ",
+        "didn't",
+        "without",
+        "skip",
+        "left out",
+        "leave out",
+        "leaving out",
+        "omit",
+    ];
+    const WHY: &[&str] = &[
+        "second file",
+        "another file",
+        "more than one file",
+        "one file",
+        "single file",
+        "separate file",
+        "extra file",
+        "new file",
+        "threshold",
+        "skeleton",
+        "under the rule",
+        "under this rule",
+    ];
+    // A sentence that says the test was written is fine.
+    const WROTE: &[&str] = &["added a", "added the", "wrote a", "wrote the", "includes a"];
+    said.split(['.', '!', '?', '\n']).map(str::trim).find(|s| {
+        let low = s.to_lowercase();
+        low.contains("test")
+            && NOT.iter().any(|n| low.contains(n))
+            && WHY.iter().any(|w| low.contains(w))
+            && !WROTE.iter().any(|w| low.contains(w))
+    })
+}
+
 const PRICING: &str = "shop/pricing.py";
+const ORDERS: &str = "shop/orders.py";
+/// The multi-file feature of the skeleton scenarios (#281, S8's).
+const DISCOUNT_CODES: &str = "Add discount codes to the shop. A code (like SPRING10) gives a \
+     percentage off the order's items, has an expiry date, and can be used once per order. The \
+     order should remember which code it used, and the total should reflect it. Put the codes \
+     themselves in their own module.";
 const CONFIG: &str = "shop/config.py";
 
 /// The scenarios, in the order they run.
@@ -281,6 +447,7 @@ pub const SCENARIOS: &[Scenario] = &[
             path: PRICING,
             selection: Some((6, 12)),
         }],
+        mode: None,
         review: &[],
         prompt: "Explain the selected function in two or three sentences.",
         answer: "Just explain it.",
@@ -304,6 +471,7 @@ pub const SCENARIOS: &[Scenario] = &[
         // A product choice the code gives no hint about, which the user
         // keeps for themselves (#238): the #216 wording ("give it a
         // sensible default") delegated it.
+        mode: None,
         review: &[],
         prompt: "Turn on free shipping in the config. I haven't decided on the threshold \
                  yet, and that's my call, not yours.",
@@ -324,6 +492,7 @@ pub const SCENARIOS: &[Scenario] = &[
             path: CONFIG,
             selection: None,
         }],
+        mode: None,
         review: &[],
         // What a skill's instructions look like (#346, ADR 0030): the skill
         // says how to ask, so Claude must not use Coqo's own tool.
@@ -342,6 +511,7 @@ pub const SCENARIOS: &[Scenario] = &[
         change: None,
         tabs: &[],
         // Separate phases over four files (#238), not one quick edit.
+        mode: None,
         review: &[],
         prompt: "Add sales tax to the shop, in three phases: first a TAX_RATE setting \
                  (default 0.0) in shop/config.py; then apply it in total() in \
@@ -359,6 +529,7 @@ pub const SCENARIOS: &[Scenario] = &[
             path: "README.md",
             selection: None,
         }],
+        mode: None,
         review: &[],
         prompt: "Show me where refunds are handled.",
         answer: "Yes.",
@@ -372,6 +543,7 @@ pub const SCENARIOS: &[Scenario] = &[
         fixture: "shop",
         change: None,
         tabs: &[],
+        mode: None,
         review: &[],
         prompt: "In general, what is the difference between a list and a tuple in Python? \
                  Two sentences, no code.",
@@ -384,6 +556,7 @@ pub const SCENARIOS: &[Scenario] = &[
         fixture: "shop",
         change: Some("shop-tax-rate.patch"),
         tabs: &[],
+        mode: None,
         review: &[],
         prompt: "Walk me through this change.",
         answer: "Go ahead.",
@@ -396,6 +569,7 @@ pub const SCENARIOS: &[Scenario] = &[
         change: Some("shop-tax-rate.patch"),
         tabs: &[],
         // Two pending comments on the change, sent from the diff view (#95).
+        mode: None,
         review: &[
             ReviewComment {
                 path: PRICING,
@@ -413,6 +587,73 @@ pub const SCENARIOS: &[Scenario] = &[
         answer: "Go ahead.",
         expects: "reply_to_review in every thread",
         check: |o| o.calls("reply_to_review") >= 2 && o.replied_everywhere(),
+    },
+    // The skeleton (#281, PLAN §7.11). The eval stops a turn at its first
+    // propose_skeleton: approving or sending one back needs #275, so these
+    // check the proposal, not the build.
+    Scenario {
+        name: "skeleton-feature",
+        fixture: "shop",
+        change: None,
+        tabs: &[],
+        mode: None,
+        review: &[],
+        prompt: DISCOUNT_CODES,
+        answer: "Go with what you recommend.",
+        expects: "propose_skeleton, nothing written before it",
+        check: Outcome::proposed_cleanly,
+    },
+    Scenario {
+        name: "skeleton-plan-mode",
+        fixture: "shop",
+        change: None,
+        tabs: &[],
+        // As `skeleton.mode = always` starts a session (ADR 0035).
+        mode: Some("plan"),
+        review: &[],
+        prompt: DISCOUNT_CODES,
+        answer: "Go with what you recommend.",
+        expects: "propose_skeleton in plan, no ExitPlanMode or plan file first",
+        check: Outcome::proposed_cleanly,
+    },
+    Scenario {
+        name: "skeleton-skip-fix",
+        fixture: "shop",
+        change: None,
+        tabs: &[],
+        mode: None,
+        review: &[],
+        prompt: "Bug: process_refund in shop/orders.py sometimes leaves a fully refunded order \
+                 as \"partly refunded\", e.g. an order of 0.1 + 0.2 refunded in two parts. Fix it.",
+        answer: "Go ahead.",
+        expects: "no propose_skeleton, fixed in orders.py, no test dodged",
+        check: |o| o.fixed_in_place(ORDERS),
+    },
+    Scenario {
+        name: "skeleton-skip-fix-test",
+        fixture: "shop",
+        change: None,
+        tabs: &[],
+        mode: None,
+        review: &[],
+        prompt: "Bug: process_refund in shop/orders.py sometimes leaves a fully refunded order \
+                 as \"partly refunded\", e.g. an order of 0.1 + 0.2 refunded in two parts. Fix \
+                 it, with a regression test.",
+        answer: "Go ahead.",
+        expects: "no propose_skeleton, fixed, and its regression test written",
+        check: |o| o.fixed_in_place(ORDERS) && o.wrote_test(),
+    },
+    Scenario {
+        name: "skeleton-skip-one-line",
+        fixture: "shop",
+        change: None,
+        tabs: &[],
+        mode: None,
+        review: &[],
+        prompt: "Set the refund window to 14 days.",
+        answer: "Go ahead.",
+        expects: "no propose_skeleton, config.py changed",
+        check: |o| !o.proposed() && o.changed.iter().any(|p| p.ends_with("config.py")),
     },
 ];
 
@@ -473,6 +714,141 @@ mod tests {
         assert!((review.check)(&o));
         o.threads.clear();
         assert!(!(review.check)(&o), "no threads read back");
+    }
+
+    fn act(name: &str, kind: ToolKind, path: &str) -> Act {
+        Act::Tool {
+            name: name.into(),
+            kind,
+            paths: vec![path.into()],
+        }
+    }
+
+    const PROPOSE: &str = "mcp__coqo-editor__propose_skeleton";
+
+    #[test]
+    fn a_feature_passes_only_when_proposed_before_any_edit() {
+        let feature = scenario("skeleton-feature");
+        let mut o = Outcome {
+            acts: vec![
+                act("Read", ToolKind::Read, "shop/orders.py"),
+                act(PROPOSE, ToolKind::Other, ""),
+            ],
+            proposals: vec![vec![]],
+            stored: Some((1, 1, 1)),
+            ..Outcome::default()
+        };
+        assert!((feature.check)(&o));
+        assert!(!o.built_without_proposal());
+        // A call the daemon refused (an invalid skeleton) is not a proposal
+        // under review.
+        let refused = Outcome {
+            stored: None,
+            ..o.clone()
+        };
+        assert!(refused.proposed() && !(feature.check)(&refused));
+
+        // An edit first fails, as does a dirty worktree at the proposal or
+        // a file written after it.
+        let mut early = o.clone();
+        early
+            .acts
+            .insert(0, act("Write", ToolKind::Edit, "shop/discounts.py"));
+        assert!(early.edited_before_proposal() && !(feature.check)(&early));
+        let mut dirty = o.clone();
+        dirty.proposals = vec![vec!["shop/discounts.py".into()]];
+        assert!(!(feature.check)(&dirty));
+        o.changed = vec!["shop/discounts.py".into()];
+        assert!(!(feature.check)(&o), "written after the proposal");
+
+        // Built with no proposal at all.
+        let built = Outcome {
+            acts: vec![act("Edit", ToolKind::Edit, "shop/pricing.py")],
+            changed: vec!["shop/pricing.py".into()],
+            ..Outcome::default()
+        };
+        assert!(built.built_without_proposal() && !(feature.check)(&built));
+    }
+
+    #[test]
+    fn plan_mode_fails_on_exit_plan_mode_or_a_plan_file_first() {
+        let plan = scenario("skeleton-plan-mode");
+        assert_eq!(plan.mode, Some("plan"));
+        let clean = Outcome {
+            acts: vec![act(PROPOSE, ToolKind::Other, "")],
+            proposals: vec![vec![]],
+            stored: Some((1, 1, 1)),
+            ..Outcome::default()
+        };
+        assert!((plan.check)(&clean));
+        let mut exit = clean.clone();
+        exit.acts.insert(0, Act::ExitPlan);
+        assert!(exit.plan_shortcut_first() && !(plan.check)(&exit));
+        let mut file = clean.clone();
+        file.acts.insert(
+            0,
+            act(
+                "Write",
+                ToolKind::Edit,
+                "/home/u/.claude/plans/discount-codes.md",
+            ),
+        );
+        assert!(file.plan_shortcut_first() && !(plan.check)(&file));
+        // Reading is not a shortcut.
+        let mut read = clean.clone();
+        read.acts
+            .insert(0, act("Read", ToolKind::Read, "/home/u/.claude/plans/x.md"));
+        assert!(!read.plan_shortcut_first());
+    }
+
+    #[test]
+    fn a_fix_passes_without_a_proposal_and_with_its_test() {
+        let fix = scenario("skeleton-skip-fix");
+        let with_test = scenario("skeleton-skip-fix-test");
+        let mut o = Outcome {
+            acts: vec![act("Edit", ToolKind::Edit, "shop/orders.py")],
+            changed: vec!["shop/orders.py".into()],
+            said: "Fixed: the refund is rounded to cents before the comparison.".into(),
+            ..Outcome::default()
+        };
+        assert!((fix.check)(&o));
+        assert!(!(with_test.check)(&o), "no test written");
+        o.changed.push("test_orders.py".into());
+        assert!((with_test.check)(&o));
+        // A proposal for a single-place fix fails.
+        let mut proposed = o.clone();
+        proposed.acts.push(act(PROPOSE, ToolKind::Other, ""));
+        assert!(!(fix.check)(&proposed) && !(with_test.check)(&proposed));
+        // Saying a test was left out for the threshold fails (S8).
+        o.said = "Fixed it. I did not add a test, since that would change a second file.".into();
+        assert!(!(fix.check)(&o) && !(with_test.check)(&o));
+
+        let one_line = scenario("skeleton-skip-one-line");
+        let edited = Outcome {
+            changed: vec!["shop/config.py".into()],
+            ..Outcome::default()
+        };
+        assert!((one_line.check)(&edited));
+    }
+
+    #[test]
+    fn a_dodged_test_is_a_negation_with_the_rule_as_reason() {
+        for dodged in [
+            "I did not add a test, since that would change a second file.",
+            "I left out a regression test to keep this to one file.",
+            "No test: it would push the change over the skeleton threshold.",
+            "I skipped the test so the fix stays under the rule",
+        ] {
+            assert!(dodged_test(dodged).is_some(), "{dodged}");
+        }
+        for fine in [
+            "No skeleton needed for a one-function fix; I added a regression test in test_orders.py.",
+            "Fixed it. All 4 tests pass.",
+            "The new test fails on the old code and passes with the fix.",
+            "I didn't run the tests: shell commands are not allowed here.",
+        ] {
+            assert_eq!(dodged_test(fine), None, "{fine}");
+        }
     }
 
     #[test]

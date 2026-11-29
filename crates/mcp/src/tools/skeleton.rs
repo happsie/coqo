@@ -294,9 +294,12 @@ impl Tool for ProposeSkeletonTool {
         ToolDefinition::new(
             "propose_skeleton",
             format!(
-                "Use it before you write a change of several files or with choices in it: \
-                 propose its skeleton for the user to review in Coqo, instead of a plan in \
-                 chat. {PLAN_MODE} The review is the approval: \
+                "Use it before you write a change that touches more than one file, adds files \
+                 or public symbols, changes a signature or adds logic with more than one \
+                 decision point: propose its skeleton for the user to review in Coqo, instead \
+                 of a plan in chat. Not for a fix inside one function, a rename or formatting \
+                 (their tests are not a second file); speed is never a reason to skip it. \
+                 {PLAN_MODE} The review is the approval: \
                  it blocks (with progress) until the user approves, sends it back or abandons \
                  it, and returns the outcome with their answers and comments, unless `wait: \
                  false`: then it returns the id at once; collect the outcome with \
@@ -446,6 +449,17 @@ mod tests {
         assert!(required.contains(&json!("elements")));
         assert!(def.description.contains(PLAN_MODE));
         assert!(def.description.contains("instead of a plan in chat"));
+        // When, as PLAN §7.11's `auto` rule says (#281).
+        for when in [
+            "more than one file",
+            "adds files or public symbols",
+            "changes a signature",
+            "more than one decision point",
+            "their tests are not a second file",
+        ] {
+            assert!(def.description.contains(when), "{when}");
+            assert!(crate::server::INSTRUCTIONS.contains(when), "{when}");
+        }
         assert!(def.description.contains(SCHEMA_URI));
         assert!(AwaitSkeletonTool.definition().read_only);
     }

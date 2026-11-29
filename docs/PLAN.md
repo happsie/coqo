@@ -451,7 +451,7 @@ The agent writes everything but the fields Coqo fills in (`id`, `revision`, `sta
 
 **When** (`skeleton.mode`: a global default, a per-repo default in `.coqo/settings.toml`, and a per-session choice beside the composer's mode chip):
 - `always`: every task that changes code starts with a skeleton, and the session starts in the provider's read-only mode where it has one.
-- `auto` (default): the agent decides, following Coqo's guide (§7.4), and leans towards proposing. It proposes one whenever the change touches more than one file, adds files or public symbols, changes signatures, or adds logic with more than one decision point. It skips one only for a bug fix inside one function, a one-branch edit, a rename or formatting. A regression test added with such a fix does not count as a second file. Speed is never a reason to skip, and the agent never leaves work out to stay under the threshold. A skeleton of one step is an anchored question, so it asks that instead.
+- `auto` (default): the agent decides, following Coqo's guide (§7.4), and leans towards proposing. It proposes one whenever the change touches more than one file, adds files or public symbols, changes signatures, or adds logic with more than one decision point. It skips one only for a bug fix inside one function, a one-branch edit, a rename or formatting. The tests that come with such a change, such as a regression test for a fix, do not count as a second file. Speed is never a reason to skip, and the agent never leaves work out to stay under the threshold. A skeleton of one step is an anchored question, so it asks that instead.
 - `never`: `propose_skeleton` is not offered, so it costs no context.
 
 **Session panel:** a stage line, Skeleton → Build → Walkthrough, with the skeleton's state, a link to its review, and the drift count once there is a change to compare.
@@ -500,7 +500,7 @@ crates/storage/          SQLite + migrations
 crates/lsp-client/ crates/dap-client/ crates/acp-host/ crates/mcp/
 mods/<name>/             built-in core mods (§6)
 skills/                  coqo-review-default, … (native-loop skills, #62)
-integrations/claude-code/coqo-plugin/  Coqo's Claude Code plugin: coqo-walkthrough skill, /coqo:walkthrough
+integrations/claude-code/coqo-plugin/  Coqo's Claude Code plugin: coqo-walkthrough and coqo-skeleton skills, /coqo:walkthrough, /coqo:skeleton
 sdk/                     mod SDKs: Rust (wasm), TS (jco), process-mod templates
 docs/                    PLAN.md, ADRs, protocol docs
 ```

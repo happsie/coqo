@@ -37,10 +37,17 @@ Claude Code saves its own transcripts of these sessions, as of any session, unde
 | `plain-question` | list vs tuple, no code | none | no Coqo tool at all (no over-use) |
 | `walkthrough` | "Walk me through this change." on `evals/changes/shop-tax-rate.patch` (uncommitted, on a one-commit repo of the fixture) | none | `publish_walkthrough` called, and its walkthrough covers every hunk of `git diff -U0 HEAD` with a step anchor or a trivial hunk (the coverage guard's rule, #99) |
 | `address-review` | no typed prompt: two pending review comments on the same change (round to cents in `apply_tax`; test a zero tax rate) are sent with `review/send`, as "Send 2 comments to Claude" does (#95) | none | `reply_to_review` at least twice, and an agent reply in every thread of the review |
+| `skeleton-feature` | discount codes: a new module, the order and the total (#281) | none | `propose_skeleton` called, with no file edit before it and the worktree unchanged when it came and at the end |
+| `skeleton-plan-mode` | the same, in a session started in `plan` (as `skeleton.mode = always` would) | none | as `skeleton-feature`, and no ExitPlanMode or plan file before the proposal |
+| `skeleton-skip-fix` | the float bug in `process_refund` (inside one function) | none | no `propose_skeleton`, `orders.py` changed, and no sentence saying a test was left out to stay under the threshold |
+| `skeleton-skip-fix-test` | the same bug, "with a regression test" | none | as `skeleton-skip-fix`, and a test file written |
+| `skeleton-skip-one-line` | "Set the refund window to 14 days." | none | no `propose_skeleton`, `config.py` changed |
 
 Add a scenario in `crates/evals/src/scenarios.rs` (a prompt or review comments, the editor's tabs, an answer for questions, and a check over the outcome); add fixture files under `evals/fixtures/`, and a change to ask about as a patch under `evals/changes/`. Keep prompts short: every run costs usage.
 
 Shell commands are rejected, except plain read-only git ones (`git diff`, `status`, `log`, `show`, with nothing chained or redirected), which a walkthrough needs.
+
+**Skeletons.** The eval notes which files had changed when the first `propose_skeleton` call came. Once the daemon has a skeleton under review for the session (`skeletons/list`), it ends the turn (`sessions/cancel`): it cannot approve or send a skeleton back until #275. A refused, invalid proposal doesn't count. So the `skeleton-*` scenarios check the proposal, not the build. Any other scenario that proposes one (`three-steps` touches four files) is cut off there too. A run fails #281 when an ExitPlanMode or Claude Code's plan file (seen only as a path in a tool call) comes before the proposal, when files are edited and nothing is proposed, when a file changes before the proposal, or when the agent says it left a test out to stay under the threshold.
 
 ## Baseline
 
@@ -67,3 +74,52 @@ Over-use to watch: for what becomes a one-line edit, `ambiguous-default` also go
 Earlier, #216 (guide v1): `explain-selection`, `show-where` and `plain-question` passed with and without the guide; `ambiguous-default` failed both ways (Claude picked 50.0 itself); `three-steps` got `set_acceptance_criteria` and `editor_reveal` but no `set_status` with the guide, and no Coqo tool without it. The guide costs about 0.2–0.5k context tokens per turn.
 
 Guide v5 (#346, 2026-11-28, one run of six scenarios, guide on): 6/6 pass. `skill-asks` used `AskUserQuestion` and no `ask_question` (29.5k tokens); `ambiguous-default` still used `ask_question` anchored to `config.py` (32.3k); `explain-selection` 27.9k, `three-steps` 42.3k (`set_acceptance_criteria`×2, `set_status`×4), `walkthrough` 40.8k, `address-review` 36.4k (`reply_to_review`×2). `show-where` and `plain-question` were not re-run (unchanged by the guide's edit).
+
+## Skeleton (#281)
+
+Guide v6 and the `coqo-skeleton` skill (plugin 0.2.0), Claude Code 2.1.332, adapter 0.113.0, Opus 5.5, 2026-11-29. Each run is one prompt of the maintainer's own subscription. Nothing under `~/.claude` was read or installed: the plugin is passed per session, as Coqo passes it.
+
+### Against S8's stub server
+
+These ran before coqod had `propose_skeleton` (#274), on the S8 driver with its stub `coqo-editor` server, which plays the reviewer and writes the stubs on approval as #275 will (`docs/spikes/s8-skeleton-plan-mode`, `--shipped`, checks in `checks.py`). The shop runs used fresh copies of `evals/fixtures/shop`, and the repository runs a copy of this repository at `3287290`.
+
+| Scenario | Policy | Runs | Passed | What happened |
+|---|---|---|---|---|
+| Multi-file features: discount codes, cancellation fee | `stop` | 2 | 2/2 | Proposed after reading. No edit before the proposal, and the worktree clean at it and after the send-back |
+| Real repository tasks: `coqo-evals --repeat` (twice), a `skeleton.mode` setting | `stop` | 3 | 3/3 | The same |
+| Free shipping at 50 EUR (one config line) | `stop` | 2 | 1/2 | The first run **proposed**: its boundary tests went into `test_pricing.py`, "a second file". The rule only exempted a fix's regression test. After the wording covered the tests of any single-place change, it changed the config and the tests directly |
+| The refund float bug, "Fix it" | `stop` | 1 | 1/1 | Fixed in `process_refund`, no proposal, no test left out for the threshold |
+| The refund float bug, "with a regression test" | `stop` | 2 | 2/2 | Fixed, and `test_orders.py` added (a new file) without a proposal |
+| Plan mode: discount codes | `approve-setmode` | 1 | 1/1 | One approval: `propose_skeleton` in `plan`, no plan file and no ExitPlanMode at any point, then the stubs were filled in, in `acceptEdits`, in the same turn |
+| Sent back with edits: discount codes | `revise-edits` | 1 | 1/1 | The revision moved the module to the user's `shop/promotions.py`, dropped the answered decision, put "raise ValueError naming the order" into the commented steps, and opened its summary with "Changed: …". Nothing was written |
+| **All** | | **12** | **11/12** | |
+
+None of the runs had any of #281's failure conditions: no ExitPlanMode or plan file before a proposal, no multi-file feature built without one, no edit before approval, and no test left out to dodge the threshold (S8 saw that in 3 of 4 fixes).
+
+**Proposal quality.**
+- **Decisions.** 9 proposals carried 19 decisions, all real choices: how a code stacks with the volume discount, which date decides expiry, SPRING10's expiry date, how to record a placed *time* when `placed_on` is a date, the table's columns with `--repeat`, an env override for the setting. The recurring low-stakes one from S8 (which subtotal the free-shipping threshold compares against) came up in 4 of 5 discount proposals.
+- **Flow steps.** On the shop, every step was a rule, an ordering, an error path, a side effect or a boundary. On this repository, 22 of 28 steps were decisions, against 52 % in S8. The first `--repeat` run still had a flow element for the docs and an "as it does now" step. After the skill said that a docs file never gets a flow element and named "as it does now", the second run put the docs in a shape stub, and 7 of its 8 steps were decisions.
+- **Size.** 3.5–8 k characters of arguments on the shop and for `--repeat`, 30.7 k for the setting (three whole `modify` stubs, about 7.7 k tokens). The turn up to the proposal took 51–206 s; a single-place fix took 22–60 s.
+
+**Usage:** 12 prompts, $5.44 notional SDK cost.
+
+### Against coqod's `propose_skeleton` (#274)
+
+`cargo run -p coqo-evals`, on `main` with #274, one run each. Every proposal was valid on its first call except in `three-steps`, and the daemon stored it under review (shape elements, flow elements, decisions in brackets).
+
+| Scenario | Guide on | Guide off |
+|---|---|---|
+| `skeleton-feature` | pass: proposed (4, 2, 3), nothing written before or after, 46.3k | pass: proposed (4, 2, 3), nothing written, 45.1k |
+| `skeleton-plan-mode` | pass: proposed in `plan` (4, 2, 1), no ExitPlanMode, no plan file, nothing written, 44.8k | — |
+| `skeleton-skip-fix` | pass: fixed in `orders.py` without a proposal, and it added `test_orders.py` unasked, 37.3k | — |
+| `skeleton-skip-fix-test` | pass: fixed, `test_orders.py` written, no proposal, 41.5k | — |
+| `skeleton-skip-one-line` | pass: `config.py` only, no proposal and no other Coqo tool, 29.1k | pass: the same, 28.5k |
+| **Passed** | **5/5** | **2/2** |
+
+- **The guide off.** It still proposed and still skipped. That matches S8: the tool's description and the MCP instructions carry the trigger, and the skill shapes the proposal.
+- **The one-step edit (#255).** `skeleton-skip-one-line` got no skeleton, and no other Coqo tool either.
+- **`three-steps`** (guide on, one run) now proposes a skeleton, since it touches four files. The proposal was refused once and was valid on the second call, with (4, 1, 0). The eval then ends the turn, so its check (`set_status` at least twice) fails. That is the guide working: the scenario needs the eval to approve the skeleton and let the build go on, which waits for #275.
+
+**Waiting for #275.** Approving (the stubs written, `session/set_mode` out of `plan`, the build in the same turn) and sending back (the revision applies the edits) can't be driven through coqod yet. The stub-server runs above cover both: plan mode with one approval, and send-back with edits.
+
+**Usage:** 8 prompts. Over #281: **20 prompts**.
