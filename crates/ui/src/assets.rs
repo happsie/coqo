@@ -73,6 +73,10 @@ icons!(
     "marker-diamond",
     "caret-up",
     "caret-down",
+    // Coqo's logo mark (assets/brand/) in two layers that take theme
+    // colours: the ring and the sign-off dot. See widgets::logo_mark.
+    "coqo-mark-ring",
+    "coqo-mark-dot",
 );
 
 /// Serves Coqo's bundled icons, then gpui-kit's defaults.
@@ -112,6 +116,29 @@ mod tests {
                 .unwrap_or_else(|| panic!("{icon:?}: missing"));
             assert!(bytes.starts_with(b"<svg"), "{icon:?} is not an SVG");
         }
+    }
+
+    #[test]
+    fn the_logo_layers_match_the_brand_master() {
+        // The in-app mark is the master mark split in two; keep them in step.
+        let master = include_str!("../../../assets/brand/coqo-mark.svg");
+        for (layer, shape) in [
+            (
+                "icons/coqo-mark-ring.svg",
+                r#"d="M80 50A30 30 0 1 1 50 20" fill="none" stroke="currentColor" stroke-width="14""#,
+            ),
+            (
+                "icons/coqo-mark-dot.svg",
+                r#"cx="71.21" cy="28.79" r="8.5""#,
+            ),
+        ] {
+            let bytes = CoqoAssets.load(layer).unwrap().unwrap();
+            let svg = std::str::from_utf8(&bytes).unwrap();
+            assert!(svg.contains(shape), "{layer} lost {shape}");
+        }
+        assert!(master.contains(r#"d="M80 50A30 30 0 1 1 50 20""#));
+        assert!(master.contains(r#"stroke-width="14""#));
+        assert!(master.contains(r#"cx="71.21" cy="28.79" r="8.5""#));
     }
 
     #[test]

@@ -1,4 +1,9 @@
-# Coqo
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/coqo-logo-on-dark.svg">
+    <img src="assets/brand/coqo-logo.svg" alt="Coqo" width="220">
+  </picture>
+</h1>
 
 **Agents write the code. Humans keep the knowledge.**
 

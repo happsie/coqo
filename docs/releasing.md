@@ -15,7 +15,9 @@ Notarization, dmg and AppImage are out of scope here (issue #124).
   `ci.yml`. The build job prints the highest `GLIBC_*` symbol the binaries
   need to its step summary; the measured minimum is **glibc 2.35** (highest symbol `GLIBC_2.35`, reported
   in the build job's log and step summary). That covers Ubuntu 22.04+, Debian 12+ and Fedora 36+.
-  The archive holds `coqo/bin/{coqo,coqod}` (stripped).
+  The archive holds `coqo/bin/{coqo,coqod}` (stripped) and the app icons in
+  `coqo/bin/icons/hicolor/` (inside `coqo/bin/`, the only folder the updater
+  accepts; see [assets/brand](../assets/brand/README.md)).
   Runtime libraries a desktop needs: libxkbcommon (and libxkbcommon-x11),
   Wayland or X11 (libwayland-client, libxcb), Vulkan (a loader plus a Mesa or
   vendor driver), fontconfig, freetype. Any normal Fedora/Ubuntu desktop has
@@ -58,12 +60,14 @@ this, and the workflow refuses to publish while it contains `PLACEHOLDER`.
 ## What the workflow does
 
 1. **build** (macOS arm64 and Linux x86_64; the Linux one tars
-   `coqo/bin/{coqo,coqod}`, checks `file` says x86-64 ELF and that
+   `coqo/bin/{coqo,coqod}` and the icons, checks `file` says x86-64 ELF and that
    `coqod --version` matches): `cargo build --release --locked` for `coqo` and
    `coqod`, assembles `Coqo.app` (`Info.plist`, bundle id `dev.coqo.Coqo`,
-   both binaries in `Contents/MacOS/`), signs it ad hoc (`codesign -s -`),
-   checks `lipo -info` says arm64 and that `--version` prints the workspace
-   version, then tars it as `coqo-X.Y.Z-<target>.tar.gz`.
+   both binaries in `Contents/MacOS/`, `CFBundleIconFile` naming
+   `Contents/Resources/coqo.icns`), signs it ad hoc (`codesign -s -`),
+   checks `lipo -info` says arm64, that `--version` prints the workspace
+   version and that the plist and `.icns` are valid, then tars it as
+   `coqo-X.Y.Z-<target>.tar.gz`.
 2. **sign**: writes `manifest.json`, signs every archive and the manifest
    with minisign (pinned 0.12, download checked against a sha256 in
    `scripts/release/install-minisign.sh`), and verifies each signature with
@@ -101,8 +105,11 @@ curl -fsSL https://raw.githubusercontent.com/happsie/coqo/main/scripts/install.s
 It installs to `~/Applications/Coqo.app` on macOS (curl does not set the
 Gatekeeper quarantine flag, so the ad-hoc signed app opens), and to
 `~/.local/share/coqo/bin` with symlinks in `~/.local/bin` on Linux, plus
-`~/.local/share/applications/coqo.desktop` (and an icon if the archive ships
-`coqo/share/coqo.png`; none exists in the repo yet).
+`${XDG_DATA_HOME:-~/.local/share}/applications/coqo.desktop` (`Icon=coqo`,
+`StartupWMClass=dev.coqo.Coqo`, the window's app id) and the app icons in
+`${XDG_DATA_HOME:-~/.local/share}/icons/hicolor/`. Nothing is installed
+system-wide. `scripts/test-install-icons.sh` tests this step in a throwaway
+`HOME`.
 `COQO_VERSION=X.Y.Z` picks a version.
 
 ### Trust model

@@ -84,6 +84,10 @@ impl Ui {
 fn the_page_shows_versions_and_calls_out_a_mismatch() {
     let mut same = Ui::open(Some(BUILD));
     assert!(same.shows("about-app") && same.shows("about-daemon"));
+    assert!(
+        same.shows("about-mark"),
+        "the logo mark heads the page (#484)"
+    );
     assert!(!same.shows("about-mismatch"));
 
     let mut old = Ui::open(Some("0.0.1-old"));
@@ -102,15 +106,20 @@ fn about_screenshot() {
     let dir = std::env::var_os("COQO_SHOT_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    let image = render_offscreen(Appearance::Light, size(700., 220.), |window, cx| {
-        cx.new(|cx| {
-            let mut page = AboutPage::new(window, cx);
-            page.daemon_for_tests = Some(Some("0.1.1".into()));
-            page
+    for (appearance, name) in [
+        (Appearance::Light, "about-light.png"),
+        (Appearance::Dark, "about-dark.png"),
+    ] {
+        let image = render_offscreen(appearance, size(700., 220.), |window, cx| {
+            cx.new(|cx| {
+                let mut page = AboutPage::new(window, cx);
+                page.daemon_for_tests = Some(Some("0.1.1".into()));
+                page
+            })
         })
-    })
-    .expect("offscreen render");
-    let path = dir.join("about.png");
-    image.save(&path).expect("save png");
-    println!("wrote {}", path.display());
+        .expect("offscreen render");
+        let path = dir.join(name);
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
 }

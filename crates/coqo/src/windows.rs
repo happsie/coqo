@@ -70,6 +70,35 @@ pub fn init(store: Rc<dyn LayoutStore>, cx: &mut App) {
     });
 }
 
+/// The windows' app id: the bundle identifier on macOS, the Wayland app id
+/// and X11 `WM_CLASS` on Linux. `scripts/install.sh` writes it to the desktop
+/// entry as `StartupWMClass`.
+pub const APP_ID: &str = "dev.coqo.Coqo";
+
+/// The X11 window icon: the 128 px Linux app icon from `assets/brand/`
+/// (Wayland compositors take the icon from the desktop entry instead).
+#[cfg(target_os = "linux")]
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    use std::sync::{Arc, OnceLock};
+    static ICON: OnceLock<Option<Arc<image::RgbaImage>>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        let png = include_bytes!("../../../assets/brand/icon/hicolor/128x128/apps/coqo.png");
+        image::load_from_memory_with_format(png, image::ImageFormat::Png)
+            .map(|icon| Arc::new(icon.into_rgba8()))
+            .ok()
+    })
+    .clone()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn the_window_icon_is_the_128_px_app_icon() {
+    let icon = window_icon().expect("the bundled icon decodes");
+    assert_eq!(icon.dimensions(), (128, 128));
+    // The centre of the ring is the dark tile, not transparent.
+    assert_eq!(icon.get_pixel(64, 64).0[3], 255);
+}
+
 /// Like [`init`], for tests: windows open at the origin.
 #[cfg(test)]
 pub fn init_for_tests(store: Rc<dyn LayoutStore>, cx: &mut App) {
@@ -107,7 +136,10 @@ pub fn open(cx: &mut App) -> gpui::Result<(AnyWindowHandle, Entity<Shell>)> {
             width: px(900.),
             height: px(560.),
         }),
-        app_id: Some("dev.coqo.Coqo".into()),
+        // On Linux, taskbars match this to coqo.desktop's StartupWMClass.
+        app_id: Some(APP_ID.into()),
+        #[cfg(target_os = "linux")]
+        icon: window_icon(),
         ..Default::default()
     };
     coqo_ui::open_window(options, cx, |window, cx| {

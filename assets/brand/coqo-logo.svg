@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4 -4 294 100" width="294" height="100">
+  <title>Coqo</title>
+  <!-- The mark plus the "coqo" wordmark, drawn from circles and 9-unit strokes (no font). For light grounds. -->
+  <g transform="translate(0 8) scale(0.72)">
+    <path d="M80 50A30 30 0 1 1 50 20" fill="none" stroke="#23221F" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="71.21" cy="28.79" r="8.5" fill="#3D6840"/>
+  </g>
+  <g transform="translate(90 4)" fill="none" stroke="#23221F" stroke-width="9" stroke-linecap="round">
+    <path d="M34.02 27.98A17 17 0 1 0 34.02 52.02"/>
+    <circle cx="72" cy="40" r="17"/>
+    <circle cx="122" cy="40" r="17"/>
+    <line x1="139" y1="23" x2="139" y2="78"/>
+    <circle cx="172" cy="40" r="17"/>
+  </g>
+</svg>

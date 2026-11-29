@@ -13,7 +13,7 @@ use coqo_ui::{
         IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
         Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
     },
-    widgets::{TestSupportExt as _, panel, raised},
+    widgets::{TestSupportExt as _, logo_mark, panel, raised},
 };
 
 use super::page::{CustomPage, OpenSettingsAt, register_page};
@@ -159,18 +159,32 @@ impl Render for AboutPage {
             .gap(px(12.))
             .child(
                 div()
-                    .id("about-app")
-                    .test_support()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(app_line())),
-            )
-            .child(
-                div()
-                    .id("about-daemon")
-                    .test_support()
-                    .text_color(p.text_muted.hsla())
-                    .child(daemon_text),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(14.))
+                    .child(logo_mark(px(44.), cx).id("about-mark").test_support())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .id("about-app")
+                                    .test_support()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(SharedString::from(app_line())),
+                            )
+                            .child(
+                                div()
+                                    .id("about-daemon")
+                                    .test_support()
+                                    .text_color(p.text_muted.hsla())
+                                    .child(daemon_text),
+                            ),
+                    ),
             )
             .when_some(note, |d, note| {
                 d.child(

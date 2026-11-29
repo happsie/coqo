@@ -1250,6 +1250,7 @@ dependencies = [
  "dirs 6.0.0",
  "futures",
  "futures-util",
+ "image",
  "regex",
  "ropey",
  "serde_json",
