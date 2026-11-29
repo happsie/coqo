@@ -307,12 +307,14 @@ impl GitService {
 
     /// `git/blame`.
     pub async fn blame(&self, p: gm::BlameParams) -> Result<gm::BlameResult, ErrorObject> {
-        let (path, rev) = (p.path, p.rev);
+        let (path, rev, text) = (p.path, p.rev, p.text);
         self.with_repo(&p.workspace, p.root, move |repo| {
-            let b = repo.blame(&path, rev.as_deref())?;
+            let b = repo.blame(&path, rev.as_deref(), text)?;
             Ok(gm::BlameResult {
                 rev: b.rev,
                 line_count: b.line_count,
+                text: b.text,
+                ignored_revs: b.ignored_revs,
                 hunks: b
                     .hunks
                     .into_iter()
@@ -322,6 +324,8 @@ impl GitService {
                         orig_start: h.orig_start,
                         oid: h.oid,
                         orig_path: h.orig_path,
+                        previous: h.previous,
+                        previous_path: h.previous_path,
                     })
                     .collect(),
                 commits: b
@@ -340,6 +344,30 @@ impl GitService {
                         )
                     })
                     .collect::<BTreeMap<_, _>>(),
+            })
+        })
+        .await
+    }
+
+    /// `git/commitDetails`.
+    pub async fn commit_details(
+        &self,
+        p: gm::CommitDetailsParams,
+    ) -> Result<gm::CommitDetailsResult, ErrorObject> {
+        let rev = p.rev;
+        self.with_repo(&p.workspace, p.root, move |repo| {
+            let d = repo.commit_details(&rev)?;
+            Ok(gm::CommitDetailsResult {
+                oid: d.oid,
+                parents: d.parents,
+                author: d.author,
+                email: d.email,
+                time: d.time,
+                committer: d.committer,
+                committer_email: d.committer_email,
+                commit_time: d.commit_time,
+                message: d.message,
+                refs: d.refs,
             })
         })
         .await
@@ -1310,6 +1338,7 @@ pub fn register(router: Router, svc: Arc<GitService>) -> Router {
     let router = route!(router, svc, gm::StashDrop, |s, p| s
         .stash_op(p, StashOp::Drop));
     let router = route!(router, svc, gm::Blame, |s, p| s.blame(p));
+    let router = route!(router, svc, gm::CommitDetails, |s, p| s.commit_details(p));
     let router = route!(router, svc, gm::Log, |s, p| s.log(p));
     let router = route!(router, svc, gm::Fetch, |s, p| s.fetch(p));
     let router = route!(router, svc, gm::Pull, |s, p| s.pull(p));

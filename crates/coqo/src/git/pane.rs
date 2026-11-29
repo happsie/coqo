@@ -170,7 +170,7 @@ impl GitPane {
         let model = GitModel::for_window(window, cx);
         let message = cx.new(|cx| PromptInput::new("Commit message", 2, 8, window, cx));
         let drafter = cx.new(CommitDrafter::new);
-        let subscriptions = vec![
+        let mut subscriptions = vec![
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe(&drafter, |_, _, cx| cx.notify()),
             // The draft fills the commit box, to edit before committing.
@@ -194,6 +194,10 @@ impl GitPane {
                 }
             }),
         ];
+        // The History section is about the active file tab.
+        if let Some(dock) = dock.upgrade() {
+            subscriptions.push(cx.observe(&dock, |_, _, cx| cx.notify()));
+        }
         Self {
             dock,
             model,
@@ -1310,6 +1314,84 @@ impl GitPane {
             .into_any_element()
     }
 
+    /// The active tab, if it is a file tab of `root`.
+    pub fn active_file(&self, root: RootId, cx: &App) -> Option<Entity<FileEditor>> {
+        let dock = self.dock.upgrade()?;
+        let dock = dock.read(cx);
+        let tab = dock.tab(dock.active_tab()?)?.downcast::<FileEditor>()?;
+        let workspace = self.model.read(cx).workspace()?.id.clone();
+        let ours = {
+            let t = tab.read(cx);
+            t.root() == root && t.workspace() == &workspace
+        };
+        ours.then_some(tab)
+    }
+
+    /// History (#437): the active file's blame.
+    fn render_history(&self, repo: &RootGit, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let file = self.active_file(repo.root, cx);
+        let row = |id: &'static str, icon_name: Icon, text: String, detail: String| {
+            div()
+                .id(id)
+                .test_support()
+                .h(px(ROW_HEIGHT))
+                .mx_1()
+                .px_2()
+                .rounded(px(8.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(m.text_sm)
+                .text_color(p.text_muted.hsla())
+                .cursor_pointer()
+                .hover(|s| s.bg(p.surface_strong.hsla()).text_color(p.text.hsla()))
+                .child(icon(icon_name, px(13.), p.text_subtle.hsla()))
+                .child(text)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(m.text_xs)
+                        .text_color(p.text_subtle.hsla())
+                        .child(detail),
+                )
+        };
+        let body: AnyElement = match file {
+            Some(tab) => {
+                let name = {
+                    let path = tab.read(cx).path();
+                    path.rsplit('/').next().unwrap_or(path).to_owned()
+                };
+                let label = if tab.read(cx).shows_blame() {
+                    "Hide blame"
+                } else {
+                    "Show blame"
+                };
+                row("git-history-blame", Icon::History, label.into(), name)
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        tab.update(cx, |tab, cx| tab.toggle_blame(window, cx));
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            None => div()
+                .px_3()
+                .text_size(m.text_xs)
+                .text_color(p.text_subtle.hsla())
+                .child("Open a file of this repository for its blame")
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(section_label("History", cx))
+            .child(body)
+            .into_any_element()
+    }
+
     /// The card asking before a discard: each file and what it loses.
     fn render_discard(&self, pending: &PendingDiscard, cx: &mut Context<Self>) -> AnyElement {
         const SHOWN: usize = 6;
@@ -1644,6 +1726,7 @@ impl Render for GitPane {
                 parts.extend(self.render_group(r, Group::Staged, cx));
                 parts.extend(self.render_group(r, Group::Unstaged, cx));
                 parts.push(self.render_stashes(r, cx));
+                parts.push(self.render_history(r, cx));
                 parts
             }
         };

@@ -8,10 +8,15 @@
 //! registries. [`model::GitModel`] holds a window's git state for every
 //! view that needs it.
 
+pub mod blame;
+pub mod blame_tab;
+pub mod blame_view;
 pub mod chrome;
+pub mod commit;
 pub mod decorations;
 pub mod diff;
 pub mod draft;
+pub mod history;
 pub mod model;
 pub mod network;
 pub mod pane;
@@ -43,6 +48,7 @@ pub const PANE: &str = "git";
 pub fn init(cx: &mut App) {
     decorations::init(cx);
     network::init(cx);
+    history::init(cx);
     register_tab_kind(cx, diff::KIND, |state, window, cx| {
         diff::restore(state, window, cx)
     });
@@ -67,5 +73,7 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod draft_tests;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod tests;

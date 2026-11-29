@@ -513,6 +513,10 @@ export type BlameHunk = {
   origPath?: string | null;
   /** 1-based first line in the file as that commit left it. */
   origStart: number;
+  /** The commit's parent the lines are blamed past (`previous` in `git blame --porcelain`): blame it at `previousPath` to see the lines before this commit. Absent for lines a root commit added. */
+  previous?: string | null;
+  /** The file's path in `previous`. */
+  previousPath?: string | null;
   /** 1-based first line in the file. */
   start: number;
 };
@@ -525,6 +529,8 @@ export type BlameParams = {
   rev?: string | null;
   /** The root. */
   root: RootId;
+  /** Return the file's lines at `rev` too ([`BlameResult::text`]). */
+  text?: boolean;
   /** The workspace. */
   workspace: WorkspaceId;
 };
@@ -535,10 +541,14 @@ export type BlameResult = {
   commits: Record<string, unknown>;
   /** Hunks in line order, covering every line. */
   hunks: Array<BlameHunk>;
+  /** Commits listed in the work tree's `.git-blame-ignore-revs` were skipped (as with `git blame --ignore-revs-file`). */
+  ignoredRevs?: boolean;
   /** Lines in the file at that commit. */
   lineCount: number;
   /** The commit blamed. */
   rev: string;
+  /** With [`BlameParams::text`]: the file's lines at `rev`, without their line breaks. */
+  text?: Array<string> | null;
 };
 
 /** A branch, in [`BranchesResult`]. */
@@ -895,6 +905,40 @@ export type CommentId = number;
 export type CommentParams = {
   /** The comment: one of the user's. */
   comment: CommentId;
+};
+
+/** Params of [`CommitDetails`]. */
+export type CommitDetailsParams = {
+  /** The commit: an id, a branch, `HEAD~2`, … */
+  rev: string;
+  /** The root. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`CommitDetails`]: one commit in full (`git show -s`). */
+export type CommitDetailsResult = {
+  /** The author's name. */
+  author: string;
+  /** The commit time, in Unix seconds. */
+  commitTime: number;
+  /** The committer's name. */
+  committer: string;
+  /** The committer's email. */
+  committerEmail: string;
+  /** The author's email. */
+  email: string;
+  /** The whole message, without trailing blank lines. */
+  message: string;
+  /** Its id. */
+  oid: string;
+  /** Its parents, first parent first; empty for a root commit. */
+  parents: Array<string>;
+  /** Branches and tags at it (short names), and `HEAD`. */
+  refs: Array<string>;
+  /** The author time, in Unix seconds. */
+  time: number;
 };
 
 /** A commit blame points at. */
@@ -5773,6 +5817,8 @@ export interface Requests {
   "git/stashDrop": { params: StashParams; result: null };
   /** Which commit last changed each line of a file. (client→server) */
   "git/blame": { params: BlameParams; result: BlameResult };
+  /** One commit in full: message, author, committer, parents, refs. (client→server) */
+  "git/commitDetails": { params: CommitDetailsParams; result: CommitDetailsResult };
   /** Commits newest first, a page at a time, with graph lanes. (client→server) */
   "git/log": { params: LogParams; result: LogResult };
   /** Fetch from the current branch's remote (or all), with the user's git; never prompts. (client→server) */

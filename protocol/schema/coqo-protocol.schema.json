@@ -1358,6 +1358,20 @@
           "minimum": 0,
           "type": "integer"
         },
+        "previous": {
+          "description": "The commit's parent the lines are blamed past (`previous` in `git\nblame --porcelain`): blame it at `previousPath` to see the lines\nbefore this commit. Absent for lines a root commit added.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previousPath": {
+          "description": "The file's path in `previous`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "start": {
           "description": "1-based first line in the file.",
           "format": "uint32",
@@ -1391,6 +1405,10 @@
           "$ref": "#/$defs/RootId",
           "description": "The root."
         },
+        "text": {
+          "description": "Return the file's lines at `rev` too ([`BlameResult::text`]).",
+          "type": "boolean"
+        },
         "workspace": {
           "$ref": "#/$defs/WorkspaceId",
           "description": "The workspace."
@@ -1420,6 +1438,10 @@
           },
           "type": "array"
         },
+        "ignoredRevs": {
+          "description": "Commits listed in the work tree's `.git-blame-ignore-revs` were\nskipped (as with `git blame --ignore-revs-file`).",
+          "type": "boolean"
+        },
         "lineCount": {
           "description": "Lines in the file at that commit.",
           "format": "uint32",
@@ -1429,6 +1451,16 @@
         "rev": {
           "description": "The commit blamed.",
           "type": "string"
+        },
+        "text": {
+          "description": "With [`BlameParams::text`]: the file's lines at `rev`, without their\nline breaks.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         }
       },
       "required": [
@@ -2488,6 +2520,95 @@
       },
       "required": [
         "comment"
+      ],
+      "type": "object"
+    },
+    "CommitDetailsParams": {
+      "description": "Params of [`CommitDetails`].",
+      "properties": {
+        "rev": {
+          "description": "The commit: an id, a branch, `HEAD~2`, …",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "rev"
+      ],
+      "type": "object"
+    },
+    "CommitDetailsResult": {
+      "description": "Result of [`CommitDetails`]: one commit in full (`git show -s`).",
+      "properties": {
+        "author": {
+          "description": "The author's name.",
+          "type": "string"
+        },
+        "commitTime": {
+          "description": "The commit time, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "committer": {
+          "description": "The committer's name.",
+          "type": "string"
+        },
+        "committerEmail": {
+          "description": "The committer's email.",
+          "type": "string"
+        },
+        "email": {
+          "description": "The author's email.",
+          "type": "string"
+        },
+        "message": {
+          "description": "The whole message, without trailing blank lines.",
+          "type": "string"
+        },
+        "oid": {
+          "description": "Its id.",
+          "type": "string"
+        },
+        "parents": {
+          "description": "Its parents, first parent first; empty for a root commit.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "refs": {
+          "description": "Branches and tags at it (short names), and `HEAD`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "time": {
+          "description": "The author time, in Unix seconds.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "oid",
+        "parents",
+        "author",
+        "email",
+        "time",
+        "committer",
+        "committerEmail",
+        "commitTime",
+        "message",
+        "refs"
       ],
       "type": "object"
     },
@@ -17819,6 +17940,17 @@
       },
       "result": {
         "$ref": "#/$defs/CommitResult"
+      }
+    },
+    "git/commitDetails": {
+      "description": "One commit in full: message, author, committer, parents, refs.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CommitDetailsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CommitDetailsResult"
       }
     },
     "git/createBranch": {

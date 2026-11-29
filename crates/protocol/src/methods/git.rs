@@ -10,8 +10,10 @@
 //! ([`RepoInfo::prefix`]), so a file tree can map them.
 //!
 //! - Reads: [`Status`], [`Diff`] (one file's hunks between two
-//!   [`DiffSide`]s), [`DiffFiles`] (which files differ), [`Blame`], [`Log`]
-//!   (paged, with graph lanes), [`Branches`], [`StashList`].
+//!   [`DiffSide`]s), [`DiffFiles`] (which files differ), [`Blame`] (the
+//!   user's `git blame`, `.git-blame-ignore-revs` honoured),
+//!   [`CommitDetails`], [`Log`] (paged, with graph lanes), [`Branches`],
+//!   [`StashList`].
 //! - Writes, through the user's `git`: [`Stage`] and [`Unstage`] (whole
 //!   files, or chosen lines of one file via `git apply --cached`),
 //!   [`Discard`] (back to the index version; untracked files to the
@@ -611,6 +613,9 @@ pub struct BlameParams {
     /// blamed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rev: Option<String>,
+    /// Return the file's lines at `rev` too ([`BlameResult::text`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text: bool,
 }
 
 /// Consecutive lines last changed by one commit.
@@ -629,6 +634,14 @@ pub struct BlameHunk {
     /// The file's path in that commit, if it was renamed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_path: Option<String>,
+    /// The commit's parent the lines are blamed past (`previous` in `git
+    /// blame --porcelain`): blame it at `previousPath` to see the lines
+    /// before this commit. Absent for lines a root commit added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    /// The file's path in `previous`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_path: Option<String>,
 }
 
 /// A commit blame points at.
@@ -660,6 +673,53 @@ pub struct BlameResult {
     pub hunks: Vec<BlameHunk>,
     /// The commits the hunks name, by id.
     pub commits: BTreeMap<String, CommitInfo>,
+    /// With [`BlameParams::text`]: the file's lines at `rev`, without their
+    /// line breaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<Vec<String>>,
+    /// Commits listed in the work tree's `.git-blame-ignore-revs` were
+    /// skipped (as with `git blame --ignore-revs-file`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignored_revs: bool,
+}
+
+/// Params of [`CommitDetails`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct CommitDetailsParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root.
+    pub root: RootId,
+    /// The commit: an id, a branch, `HEAD~2`, …
+    pub rev: String,
+}
+
+/// Result of [`CommitDetails`]: one commit in full (`git show -s`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CommitDetailsResult {
+    /// Its id.
+    pub oid: String,
+    /// Its parents, first parent first; empty for a root commit.
+    pub parents: Vec<String>,
+    /// The author's name.
+    pub author: String,
+    /// The author's email.
+    pub email: String,
+    /// The author time, in Unix seconds.
+    pub time: i64,
+    /// The committer's name.
+    pub committer: String,
+    /// The committer's email.
+    pub committer_email: String,
+    /// The commit time, in Unix seconds.
+    pub commit_time: i64,
+    /// The whole message, without trailing blank lines.
+    pub message: String,
+    /// Branches and tags at it (short names), and `HEAD`.
+    pub refs: Vec<String>,
 }
 
 /// Params of [`Log`].
@@ -942,6 +1002,15 @@ impl Method for Blame {
     const NAME: &'static str = "git/blame";
     type Params = BlameParams;
     type Result = BlameResult;
+}
+
+/// `git/commitDetails`: one commit in full.
+#[derive(Debug)]
+pub enum CommitDetails {}
+impl Method for CommitDetails {
+    const NAME: &'static str = "git/commitDetails";
+    type Params = CommitDetailsParams;
+    type Result = CommitDetailsResult;
 }
 
 /// `git/log`: commits newest first, a page at a time, with graph lanes.

@@ -1053,7 +1053,8 @@ impl DiffView {
                             .text_size(px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text.hsla())
-                            .child("Review changes"),
+                            .truncate()
+                            .child(self.source.title()),
                     )
                     .child(
                         div()

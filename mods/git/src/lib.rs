@@ -61,10 +61,10 @@ use std::sync::Arc;
 use coqo_mod_api::contrib::{Setting, SettingsSection};
 use coqo_mod_api::{BoxFuture, Manifest, Mod, ModContext, ModError, Service, ServiceVersion};
 
-pub use blame::{Blame, BlameCommit, BlameHunk};
+pub use blame::{Blame, BlameCommit, BlameHunk, IGNORE_REVS_FILE};
 pub use cli::Commit;
 pub use diff::{ChangedFile, DiffLine, FileDiff, FileSide, Hunk, LineKind, Side};
-pub use log::{EdgeKind, GraphEdge, GraphRow, LogCommit, LogOptions, LogPage};
+pub use log::{CommitDetails, EdgeKind, GraphEdge, GraphRow, LogCommit, LogOptions, LogPage};
 pub use patch::LineSelection;
 pub use refs::{Branch, Stash};
 pub use remote::{Cloned, Fetched, PullMode, Pulled, Pushed, is_ssh_url, redact};

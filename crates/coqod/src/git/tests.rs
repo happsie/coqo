@@ -197,9 +197,24 @@ async fn status_stage_and_commit_over_the_protocol() {
             root: ws.roots[0].id,
             path: "a.txt".into(),
             rev: None,
+            text: true,
         })
         .await;
     assert_eq!(blame.hunks[0].oid, commit.oid);
+    assert_eq!(
+        blame.text.as_ref().map(Vec::len),
+        Some(blame.line_count as usize)
+    );
+    let details = h
+        .call::<gm::CommitDetails>(gm::CommitDetailsParams {
+            workspace: ws.id.clone(),
+            root: ws.roots[0].id,
+            rev: commit.oid.clone(),
+        })
+        .await;
+    assert_eq!(details.oid, commit.oid);
+    assert_eq!(details.message, "Change a, add new");
+    assert_eq!(details.parents.len(), 1);
 
     // git's own refusal comes back as GIT_FAILED with its message.
     let err = h
