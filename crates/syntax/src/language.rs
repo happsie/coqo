@@ -76,6 +76,12 @@ impl Language {
         self.highlights.join("\n")
     }
 
+    /// The source of the symbols (tags) query, so an index of symbols can
+    /// tell it was made by other queries.
+    pub fn symbols_query(&self) -> &'static str {
+        self.symbols_source
+    }
+
     /// The compiled symbol and fold queries. They are checked by the tests,
     /// so failing to compile is a bug.
     pub(crate) fn queries(&self) -> &Queries {

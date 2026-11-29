@@ -75,11 +75,21 @@ pub enum Icon {
     ListTree,
     /// A pull request: the PR inbox (its rail button and tab).
     GitPullRequest,
+    /// A box: a class, struct, object or enum (symbol search).
+    Box,
+    /// A function in a square: a function, method or constructor.
+    SquareFunction,
+    /// Braces: a module, namespace or package.
+    Braces,
+    /// A variable: a field, constant or variable.
+    Variable,
+    /// A `T`: an interface, trait or type alias.
+    Type,
 }
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 49] = [
+    pub const ALL: [Icon; 54] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -129,6 +139,11 @@ impl Icon {
         Icon::Lock,
         Icon::ListTree,
         Icon::GitPullRequest,
+        Icon::Box,
+        Icon::SquareFunction,
+        Icon::Braces,
+        Icon::Variable,
+        Icon::Type,
     ];
 
     pub(crate) fn path(self) -> &'static str {
@@ -182,6 +197,11 @@ impl Icon {
             Icon::Lock => "icons/lock.svg",
             Icon::ListTree => "icons/list-tree.svg",
             Icon::GitPullRequest => "icons/git-pull-request.svg",
+            Icon::Box => "icons/box.svg",
+            Icon::SquareFunction => "icons/square-function.svg",
+            Icon::Braces => "icons/braces.svg",
+            Icon::Variable => "icons/variable.svg",
+            Icon::Type => "icons/type.svg",
         }
     }
 }

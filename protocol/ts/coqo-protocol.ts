@@ -1197,6 +1197,9 @@ export type CompletionResult = {
   rev: number;
 };
 
+/** How a definition was found, most certain first. All are heuristics: the syntax layer knows names and scopes, not types. */
+export type Confidence = "declaration" | "local" | "sameFile" | "imported" | "samePackage" | "nameMatch";
+
 /** One entry of a select [`SessionConfigOption`]. */
 export type ConfigOptionValue = {
   /** Description. */
@@ -1492,6 +1495,35 @@ export type DecisionDraft = {
   options?: Array<string>;
   /** The question, in markdown. */
   question: string;
+};
+
+/** A definition [`DefinitionAt`] found. */
+export type DefinitionLocation = {
+  /** How it was found. */
+  confidence: Confidence;
+  /** Its container path, outermost first. */
+  container?: Array<string>;
+  /** What it is; absent for a local. */
+  kind?: SymbolKind | null;
+  language: string;
+  /** The name. */
+  name: string;
+  path: string;
+  /** The name's range. */
+  range: Range;
+  root: RootId;
+};
+
+/** Result of [`DefinitionAt`]. */
+export type DefinitionResult = {
+  /** Always `true`: found by heuristics, not a language server. */
+  approximate: boolean;
+  /** The candidates, best first. Several when the name is defined in several places and nothing tells them apart. */
+  definitions: Array<DefinitionLocation>;
+  /** The identifier at the position; `null` when there is none. */
+  identifier?: IdentifierAt | null;
+  /** The index is still being built: candidates in files not read yet are missing. */
+  indexing?: boolean;
 };
 
 /** Result of [`DeleteComment`]. */
@@ -2565,6 +2597,16 @@ export type Hunk = {
   section?: string | null;
 };
 
+/** The identifier at the asked position. */
+export type IdentifierAt = {
+  /** Its text. */
+  name: string;
+  /** The identifier before a `.`, `->` or `::` right before it. */
+  qualifier?: string | null;
+  /** Its range. */
+  range: Range;
+};
+
 /** Where the daemon is in its idle policy. */
 export type IdlePhase = "active" | "idle" | "servicesStopped";
 
@@ -3449,6 +3491,18 @@ export type Position = {
   line: number;
 };
 
+/** A position in a file of a workspace. */
+export type PositionParams = {
+  /** The file, relative to the root. Its open buffer's text is used when it has one. */
+  path: string;
+  /** On (or right after) the identifier. */
+  position: Position;
+  /** The root the path is relative to. */
+  root: RootId;
+  /** The workspace. It must be open. */
+  workspace: WorkspaceId;
+};
+
 /** A user, bot or other account on the host. */
 export type PrActor = {
   /** An app or bot account. */
@@ -4179,6 +4233,23 @@ export type ReadResult = {
   text?: string | null;
 };
 
+/** How a reference was found. */
+export type ReferenceConfidence = "scoped" | "name";
+
+/** A reference [`ReferencesAt`] found. */
+export type ReferenceLocation = {
+  /** How it was found. */
+  confidence: ReferenceConfidence;
+  /** It is a definition's (or a local's declaration's) name. */
+  definition?: boolean;
+  path: string;
+  /** Its line, trimmed (at most 200 characters). */
+  preview: string;
+  /** The identifier's range. */
+  range: Range;
+  root: RootId;
+};
+
 /** Params of [`References`]. */
 export type ReferencesParams = {
   /** The position. */
@@ -4193,6 +4264,38 @@ export type ReferencesParams = {
   root: RootId;
   /** The workspace. */
   workspace: WorkspaceId;
+};
+
+/** Params of [`ReferencesAt`]. */
+export type ReferencesParams2 = {
+  /** At most this many. Default [`DEFAULT_REFERENCES_LIMIT`], at most [`MAX_REFERENCES_LIMIT`]. */
+  limit?: number | null;
+  /** The file, relative to the root. Its open buffer's text is used when it has one. */
+  path: string;
+  /** On (or right after) the identifier. */
+  position: Position;
+  /** The root the path is relative to. */
+  root: RootId;
+  /** The workspace. It must be open. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`ReferencesAt`]. */
+export type ReferencesResult = {
+  /** Always `true`: found by heuristics, not a language server. */
+  approximate: boolean;
+  /** How many files' text was searched. */
+  filesSearched: number;
+  /** The identifier at the position; `null` when there is none. */
+  identifier?: IdentifierAt | null;
+  /** The index is still being built: files not read yet are missing. */
+  indexing?: boolean;
+  /** They are a local's, in its scope only. */
+  local?: boolean;
+  /** The references, by file then position. */
+  references: Array<ReferenceLocation>;
+  /** The limit or the time budget cut the search short. */
+  truncated?: boolean;
 };
 
 /** Params of [`Refresh`]: one account, or every one. */
@@ -4717,6 +4820,20 @@ export type SearchMatch = {
   start: number;
 };
 
+/** Params of [`Search`]. */
+export type SearchParams = {
+  /** Only these kinds. Default: every kind. */
+  kinds?: Array<SymbolKind> | null;
+  /** How many to return, best first. Default [`DEFAULT_SEARCH_LIMIT`], at most [`MAX_SEARCH_LIMIT`]. */
+  limit?: number | null;
+  /** Only files whose root-relative path matches this glob (`src/**/*.ts`); a pattern without `/` matches anywhere in the path (`*.kt`, `checkout`). Default: every file. */
+  path?: string | null;
+  /** A fuzzy pattern over the name (`plcOrd`, `CheckoutService`), ignoring case; a matched character in the same case ranks a little higher. With a separator (`.`, `::`, `#`, `->`) the part before it matches the container: `Checkout.place`. Whitespace is ignored. */
+  query: string;
+  /** The workspace. It must be open. */
+  workspace: WorkspaceId;
+};
+
 /** What to search for. */
 export type SearchQuery = {
   /** Match case; otherwise case is ignored. */
@@ -4731,6 +4848,21 @@ export type SearchQuery = {
   regex?: boolean;
   /** Only matches with a word boundary at both ends. */
   whole_word?: boolean;
+};
+
+/** Result of [`Search`]. */
+export type SearchResult = {
+  /** How many files and definitions the index holds. */
+  files: number;
+  indexed: number;
+  /** The index is still being built (or brought up to date after a restart): ask again for complete results. */
+  indexing?: boolean;
+  /** The best matches, best first. */
+  symbols: Array<SymbolMatch>;
+  /** How many definitions matched in all. */
+  total: number;
+  /** More matched than were returned (`total` > the limit). */
+  truncated?: boolean;
 };
 
 /** How a search went: the last event of [`Run`]. */
@@ -5906,6 +6038,36 @@ export type SymbolKind = "module" | "class" | "interface" | "trait" | "struct" |
 
 /** What a symbol is (LSP's symbol kinds). */
 export type SymbolKind2 = "file" | "module" | "namespace" | "package" | "class" | "method" | "property" | "field" | "constructor" | "enum" | "interface" | "function" | "variable" | "constant" | "string" | "number" | "boolean" | "array" | "object" | "key" | "null" | "enumMember" | "struct" | "event" | "operator" | "typeParameter" | "other";
+
+/** One definition found by [`Search`]. */
+export type SymbolMatch = {
+  /** The names of the symbols containing it, outermost first (`["CheckoutService"]` for a method of it). */
+  container?: Array<string>;
+  endLine: number;
+  /** What it is. */
+  kind: SymbolKind;
+  /** The file's language id. */
+  language: string;
+  /** The name. */
+  name: string;
+  /** Its file, relative to the root. */
+  path: string;
+  /** Byte offsets in `name` of the characters the query matched. */
+  positions?: Array<number>;
+  /** The name's range. */
+  range: Range;
+  /** The root its file is in. */
+  root: RootId;
+  /** How well it matched: higher is better. Only comparable within one result. */
+  score: number;
+  /** Where it came from. */
+  source: SymbolSource;
+  /** The definition's first and last line (0-based, inclusive). */
+  startLine: number;
+};
+
+/** Where a symbol came from. */
+export type SymbolSource = "index" | "buffer" | "lsp";
 
 /** Result of [`Symbols`]. */
 export type SymbolsResult = {
@@ -7176,6 +7338,12 @@ export interface Requests {
   "review/reply": { params: AgentReplyParams; result: Thread };
   /** Replace a search's matches in chosen files: open buffers are edited, other files written. (client→server) */
   "search/replace": { params: ReplaceParams; result: ReplaceResult };
+  /** Definitions across a workspace by fuzzy name (the tree-sitter symbol index), with kind and path filters. (client→server) */
+  "symbols/search": { params: SearchParams; result: SearchResult };
+  /** The approximate definition of the identifier at a position, with no language server. (client→server) */
+  "symbols/definitionAt": { params: PositionParams; result: DefinitionResult };
+  /** The approximate references of the identifier at a position, with no language server. (client→server) */
+  "symbols/referencesAt": { params: ReferencesParams2; result: ReferencesResult };
   /** The code host providers and every host: who is signed in, from where (Coqo's keychain or gh), scopes, problems. (client→server) */
   "codehosts/list": { params: ListParams6; result: CodeHostsList };
   /** Add a code host (a GitHub Enterprise Server) by its address. (client→server) */

@@ -63,6 +63,11 @@ icons!(
     "lock",
     "list-tree",
     "git-pull-request",
+    "box",
+    "square-function",
+    "braces",
+    "variable",
+    "type",
     // Coqo's own filled shapes (not Lucide): the question marker in the
     // gutter and the caret of a popover anchored to code.
     "marker-diamond",

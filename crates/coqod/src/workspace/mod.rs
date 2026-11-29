@@ -66,7 +66,7 @@ use coqo_protocol::{Access, ErrorObject, EventFeed, Router, Scope};
 use coqo_storage::{DataDirs, GlobalDb, StorageError};
 
 use self::ignores::IgnoreCache;
-use self::index::FileIndex;
+pub(crate) use self::index::{FileIndex, IndexUpdate};
 pub(crate) use self::ops::Renamed;
 pub use self::ops::Trash;
 pub(crate) use self::project::common_dir as project_of;
@@ -115,6 +115,8 @@ pub struct WorkspaceService {
     renames: tokio::sync::broadcast::Sender<PathMove>,
     /// What deleted entries can be restored from (undo).
     restores: Arc<Restores>,
+    /// Each file index started, for what is built on it (the symbol index).
+    indexes_started: tokio::sync::broadcast::Sender<(WorkspaceId, Arc<FileIndex>)>,
 }
 
 fn now_ms() -> i64 {
@@ -182,6 +184,7 @@ impl WorkspaceService {
             watch_config,
             trash: Trash::default(),
             renames: tokio::sync::broadcast::channel(RENAMES_SEEN).0,
+            indexes_started: tokio::sync::broadcast::channel(RENAMES_SEEN).0,
             restores: Arc::new(Restores::new(
                 dirs.root().join("undo"),
                 Restores::copies_by_default(),
@@ -359,6 +362,9 @@ impl WorkspaceService {
             if let Some(old) = indexes.insert(info.id.clone(), Arc::clone(&index)) {
                 old.stop();
             }
+            let _ = self
+                .indexes_started
+                .send((info.id.clone(), Arc::clone(&index)));
             index
         };
         // The task holds the service only while it subscribes, so it never
@@ -423,6 +429,33 @@ impl WorkspaceService {
         if indexed {
             self.start_index(info);
         }
+    }
+
+    /// The file indexes started from now on (a workspace opened, or its
+    /// roots changed).
+    pub(crate) fn indexes_started(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<(WorkspaceId, Arc<FileIndex>)> {
+        self.indexes_started.subscribe()
+    }
+
+    /// The file index of an open workspace (started if it isn't running),
+    /// and the workspace.
+    pub(crate) async fn file_index(
+        self: &Arc<Self>,
+        id: &WorkspaceId,
+    ) -> Result<(Arc<FileIndex>, WorkspaceInfo), ErrorObject> {
+        let info = {
+            let id = id.clone();
+            self.blocking(move |s| Self::load(s.db().connection(), &id))
+                .await?
+        };
+        if !info.open {
+            return Err(error::closed(&info.id));
+        }
+        let existing = self.indexes().get(&info.id).cloned();
+        let index = existing.unwrap_or_else(|| self.start_index(&info));
+        Ok((index, info))
     }
 
     // ---- workspace/* --------------------------------------------------------

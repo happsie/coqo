@@ -286,7 +286,7 @@ fn the_outline_lists_symbols_per_language_and_jumps() {
         (
             "a.php",
             PHP,
-            &["Shop\\Checkout", "CheckoutService", "  LIMIT", "  $cart"],
+            &["Shop\\Checkout", "CheckoutService", "  LIMIT", "  cart"],
             "checkout",
         ),
     ];

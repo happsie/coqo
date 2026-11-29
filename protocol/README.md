@@ -314,7 +314,7 @@ Replicated text buffers ([ADR 0006](../docs/adr/0006-buffer-replication.md), det
 
 ### Syntax (`syntax/*`)
 
-The always-on syntax layer of an open buffer (PLAN §7.1.1, [ADR 0011](../docs/adr/0011-syntax-layer.md); types in `coqo_protocol::methods::syntax`, model in `coqo-syntax`). The daemon parses the buffer's current text, unsaved edits included, with tree-sitter and re-parses incrementally as changes land. No language server is started, so these work whether or not the language's ⚡ bolt is on. Every result has the `rev` it describes and the `language` id (`rust`, `typescript`, `tsx`, `javascript`, `java`, `kotlin`, `json`, `toml`, `markdown`, `yaml`, `html`, `css`, `xml`), or `null` and empty lists for other files. Ranges are `{start, end}` UTF-8 byte offsets at that revision; lines are 0-based and inclusive.
+The always-on syntax layer of an open buffer (PLAN §7.1.1, [ADR 0011](../docs/adr/0011-syntax-layer.md); types in `coqo_protocol::methods::syntax`, model in `coqo-syntax`). The daemon parses the buffer's current text, unsaved edits included, with tree-sitter and re-parses incrementally as changes land. No language server is started, so these work whether or not the language's ⚡ bolt is on. Every result has the `rev` it describes and the `language` id (`rust`, `typescript`, `tsx`, `javascript`, `java`, `kotlin`, `go`, `php`, `json`, `toml`, `markdown`, `yaml`, `html`, `css`, `xml`), or `null` and empty lists for other files. Ranges are `{start, end}` UTF-8 byte offsets at that revision; lines are 0-based and inclusive.
 
 | Method | Params → result |
 |---|---|
@@ -323,6 +323,18 @@ The always-on syntax layer of an open buffer (PLAN §7.1.1, [ADR 0011](../docs/a
 | `syntax/folding` | `{buffer}` → `{rev, language, ranges}`: `{startLine, endLine, kind}` with `kind` `region`, `comment` (runs of line comments fold together) or `imports`. |
 
 `kind` is one of `module`, `class`, `interface`, `trait`, `struct`, `enum`, `enumMember`, `typeAlias`, `impl`, `function`, `method`, `constructor`, `field`, `constant`, `variable`, `macro`, `heading` (Markdown), `key` (JSON, YAML, TOML), `table` (TOML), `element` (HTML, XML) or `rule` (CSS). A session token may call these for buffers in its own workspace; other buffers are `FORBIDDEN`.
+
+### Workspace symbols (`symbols/*`)
+
+The workspace symbol index ([ADR 0043](../docs/adr/0043-workspace-symbol-index.md); types in `coqo_protocol::methods::symbols`, index in `coqo-symbols`): the definitions in the workspace's code files (`rust`, `typescript`, `tsx`, `javascript`, `java`, `kotlin`, `go`, `php`), from the same tree-sitter tags as `syntax/symbols`, without the files `fs/find` leaves out. It follows the watcher, lays open buffers' unsaved text over their files, and is saved in the workspace's data folder so a restart is warm. Positions are `{line, character}`, 0-based, in Unicode scalar values (as `editor/*`). Every result has `indexing: true` while the index is first catching up with the files; what is indexed so far is answered meanwhile.
+
+| Method | Params → result |
+|---|---|
+| `symbols/search` | `{workspace, query, kinds?, path?, limit?}` → `{symbols, total, truncated, indexing, files, indexed}`. Fuzzy match on the name; a query with `.`, `::`, `->` or `#` matches the last part against the name and the rest against the container (`Checkout.place`). `kinds` filters by kind; `path` is a glob over the root-relative path (one without `/` matches any path component, one without glob characters any path containing it). `limit` defaults to 50, at most 500. Each symbol is `{name, kind, container, root, path, language, range, startLine, endLine, score, positions, source}`: `range` is the name's, `positions` the matched byte offsets in `name`, `source` `index`, `buffer` (unsaved text) or `lsp` (a language server's `workspace/symbol`, when the ⚡ bolt is on). |
+| `symbols/definitionAt` | `{workspace, root, path, position}` → `{identifier?, definitions, approximate: true, indexing}`. The identifier under the position (`{name, range, qualifier?}`) and its likely definitions, best first, each `{name, kind?, container, root, path, language, range, confidence}`; `confidence` is `declaration`, `local`, `sameFile`, `imported`, `samePackage` or `nameMatch`. No types: see the ADR for what it gets wrong. |
+| `symbols/referencesAt` | `{workspace, root, path, position, limit?}` → `{identifier?, references, local, filesSearched, truncated, approximate: true, indexing}`. Each reference is `{root, path, range, preview, definition, confidence}`; `confidence` is `scoped` (a local, resolved in its scope) or `name` (an identifier with that name in a file of the same language family). Comments and strings never count. `limit` defaults to 500, at most 5000; a search stops after 5 s with `truncated`. |
+
+The daemon token only; agents reach them through the editor MCP tools (#205).
 
 ### Terminals (`terminal/*`)
 

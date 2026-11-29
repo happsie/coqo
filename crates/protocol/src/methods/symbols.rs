@@ -1,0 +1,355 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `symbols/*`: the workspace symbol index (PLAN §7.1.1, issue #301,
+//! ADR 0043).
+//!
+//! The daemon keeps an index of the definitions in every code file of each
+//! open workspace, from the always-on syntax layer's tree-sitter tags
+//! queries. It is built in the background when the workspace opens, kept
+//! current from the file watcher, saved in the workspace's data folder so a
+//! restart is warm, and open buffers' unsaved text takes the place of their
+//! files. No language server is involved, so these work with every ⚡ bolt
+//! off.
+//!
+//! - **`symbols/search`**: find definitions by a fuzzy name, with kind and
+//!   path filters. When a language server is on for a language, its
+//!   workspace symbols can be merged in (`source: "lsp"`).
+//! - **`symbols/definitionAt`**, **`symbols/referencesAt`**: the
+//!   *approximate* definition and references of the identifier at a
+//!   position, by name, scope and import heuristics: navigation's fallback
+//!   when no server runs. Every result says how it was found.
+//!
+//! Positions are 0-based lines and characters (Unicode scalar values), as
+//! in `editor/*`. Paths are root-relative and `/`-separated.
+
+use serde::{Deserialize, Serialize};
+
+use super::editor::{Position, Range};
+use super::syntax::SymbolKind;
+use super::workspace::{RootId, WorkspaceId};
+use crate::method::Method;
+
+/// Default [`SearchParams::limit`].
+pub const DEFAULT_SEARCH_LIMIT: u32 = 50;
+/// Largest [`SearchParams::limit`].
+pub const MAX_SEARCH_LIMIT: u32 = 500;
+/// Default [`ReferencesParams::limit`].
+pub const DEFAULT_REFERENCES_LIMIT: u32 = 500;
+/// Largest [`ReferencesParams::limit`].
+pub const MAX_REFERENCES_LIMIT: u32 = 5000;
+
+/// Params of [`Search`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SearchParams {
+    /// The workspace. It must be open.
+    pub workspace: WorkspaceId,
+    /// A fuzzy pattern over the name (`plcOrd`, `CheckoutService`),
+    /// ignoring case; a matched character in the same case ranks a little
+    /// higher. With a separator (`.`, `::`, `#`, `->`) the part before it
+    /// matches the container: `Checkout.place`. Whitespace is ignored.
+    pub query: String,
+    /// Only these kinds. Default: every kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<SymbolKind>>,
+    /// Only files whose root-relative path matches this glob
+    /// (`src/**/*.ts`); a pattern without `/` matches anywhere in the path
+    /// (`*.kt`, `checkout`). Default: every file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// How many to return, best first. Default [`DEFAULT_SEARCH_LIMIT`], at
+    /// most [`MAX_SEARCH_LIMIT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Where a symbol came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum SymbolSource {
+    /// The index of the files on disk.
+    Index,
+    /// An open buffer's text, unsaved edits included.
+    Buffer,
+    /// A language server's workspace symbols (⚡ bolt on).
+    Lsp,
+}
+
+/// One definition found by [`Search`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SymbolMatch {
+    /// The name.
+    pub name: String,
+    /// What it is.
+    pub kind: SymbolKind,
+    /// The names of the symbols containing it, outermost first
+    /// (`["CheckoutService"]` for a method of it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub container: Vec<String>,
+    /// The root its file is in.
+    pub root: RootId,
+    /// Its file, relative to the root.
+    pub path: String,
+    /// The file's language id.
+    pub language: String,
+    /// The name's range.
+    pub range: Range,
+    /// The definition's first and last line (0-based, inclusive).
+    pub start_line: u32,
+    pub end_line: u32,
+    /// How well it matched: higher is better. Only comparable within one
+    /// result.
+    pub score: i64,
+    /// Byte offsets in `name` of the characters the query matched.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub positions: Vec<u32>,
+    /// Where it came from.
+    pub source: SymbolSource,
+}
+
+/// Result of [`Search`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResult {
+    /// The best matches, best first.
+    pub symbols: Vec<SymbolMatch>,
+    /// How many definitions matched in all.
+    pub total: u64,
+    /// More matched than were returned (`total` > the limit).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// The index is still being built (or brought up to date after a
+    /// restart): ask again for complete results.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
+    /// How many files and definitions the index holds.
+    pub files: u64,
+    pub indexed: u64,
+}
+
+/// A position in a file of a workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PositionParams {
+    /// The workspace. It must be open.
+    pub workspace: WorkspaceId,
+    /// The root the path is relative to.
+    pub root: RootId,
+    /// The file, relative to the root. Its open buffer's text is used when
+    /// it has one.
+    pub path: String,
+    /// On (or right after) the identifier.
+    pub position: Position,
+}
+
+/// How a definition was found, most certain first. All are heuristics: the
+/// syntax layer knows names and scopes, not types.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum Confidence {
+    /// The position is on the definition's own name.
+    Declaration,
+    /// A local (parameter, binding, loop variable) visible from the
+    /// position.
+    Local,
+    /// A definition of that name in the same file.
+    SameFile,
+    /// A definition the file imports (an import names its type or file).
+    Imported,
+    /// A definition in the same package folder.
+    SamePackage,
+    /// Only the name matches.
+    NameMatch,
+}
+
+/// The identifier at the asked position.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct IdentifierAt {
+    /// Its text.
+    pub name: String,
+    /// Its range.
+    pub range: Range,
+    /// The identifier before a `.`, `->` or `::` right before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualifier: Option<String>,
+}
+
+/// A definition [`DefinitionAt`] found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct DefinitionLocation {
+    /// The name.
+    pub name: String,
+    /// What it is; absent for a local.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<SymbolKind>,
+    /// Its container path, outermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub container: Vec<String>,
+    pub root: RootId,
+    pub path: String,
+    pub language: String,
+    /// The name's range.
+    pub range: Range,
+    /// How it was found.
+    pub confidence: Confidence,
+}
+
+/// Result of [`DefinitionAt`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct DefinitionResult {
+    /// The identifier at the position; `null` when there is none.
+    pub identifier: Option<IdentifierAt>,
+    /// The candidates, best first. Several when the name is defined in
+    /// several places and nothing tells them apart.
+    pub definitions: Vec<DefinitionLocation>,
+    /// Always `true`: found by heuristics, not a language server.
+    pub approximate: bool,
+    /// The index is still being built: candidates in files not read yet
+    /// are missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
+}
+
+/// Params of [`ReferencesAt`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ReferencesParams {
+    /// The identifier.
+    #[serde(flatten)]
+    pub at: PositionParams,
+    /// At most this many. Default [`DEFAULT_REFERENCES_LIMIT`], at most
+    /// [`MAX_REFERENCES_LIMIT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// How a reference was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum ReferenceConfidence {
+    /// An identifier in the scope of the local it refers to.
+    Scoped,
+    /// An identifier with the same name in a file of the same language
+    /// family (Java and Kotlin; TypeScript, TSX and JavaScript). Never in a
+    /// comment or a string, but it may be another thing of that name.
+    Name,
+}
+
+/// A reference [`ReferencesAt`] found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceLocation {
+    pub root: RootId,
+    pub path: String,
+    /// The identifier's range.
+    pub range: Range,
+    /// Its line, trimmed (at most 200 characters).
+    pub preview: String,
+    /// It is a definition's (or a local's declaration's) name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub definition: bool,
+    /// How it was found.
+    pub confidence: ReferenceConfidence,
+}
+
+/// Result of [`ReferencesAt`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ReferencesResult {
+    /// The identifier at the position; `null` when there is none.
+    pub identifier: Option<IdentifierAt>,
+    /// The references, by file then position.
+    pub references: Vec<ReferenceLocation>,
+    /// They are a local's, in its scope only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
+    /// How many files' text was searched.
+    pub files_searched: u64,
+    /// The limit or the time budget cut the search short.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// Always `true`: found by heuristics, not a language server.
+    pub approximate: bool,
+    /// The index is still being built: files not read yet are missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
+}
+
+/// `symbols/search`: definitions across the workspace by fuzzy name.
+#[derive(Debug)]
+pub enum Search {}
+impl Method for Search {
+    const NAME: &'static str = "symbols/search";
+    type Params = SearchParams;
+    type Result = SearchResult;
+}
+
+/// `symbols/definitionAt`: the approximate definition of the identifier at
+/// a position (bolt off).
+#[derive(Debug)]
+pub enum DefinitionAt {}
+impl Method for DefinitionAt {
+    const NAME: &'static str = "symbols/definitionAt";
+    type Params = PositionParams;
+    type Result = DefinitionResult;
+}
+
+/// `symbols/referencesAt`: the approximate references of the identifier at
+/// a position (bolt off).
+#[derive(Debug)]
+pub enum ReferencesAt {}
+impl Method for ReferencesAt {
+    const NAME: &'static str = "symbols/referencesAt";
+    type Params = ReferencesParams;
+    type Result = ReferencesResult;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn wire_shapes() {
+        let p: SearchParams = serde_json::from_value(json!({
+            "workspace": "ws", "query": "plc", "kinds": ["method", "enumMember"]
+        }))
+        .unwrap();
+        assert_eq!(
+            p.kinds,
+            Some(vec![SymbolKind::Method, SymbolKind::EnumMember])
+        );
+        assert_eq!(p.limit, None);
+        let r: ReferencesParams = serde_json::from_value(json!({
+            "workspace": "ws", "root": 1, "path": "a.ts",
+            "position": {"line": 2, "character": 4}, "limit": 10
+        }))
+        .unwrap();
+        assert_eq!(r.at.position, Position::new(2, 4));
+        assert_eq!(
+            serde_json::to_value(SymbolSource::Lsp).unwrap(),
+            json!("lsp")
+        );
+        assert_eq!(
+            serde_json::to_value(Confidence::SamePackage).unwrap(),
+            json!("samePackage")
+        );
+    }
+}

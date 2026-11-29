@@ -7,6 +7,10 @@
 (enum_declaration name: (name) @name) @definition.enum
 (enum_case name: (name) @name) @definition.enum_member
 (function_definition name: (name) @name) @definition.function
+
+((method_declaration name: (name) @name) @definition.constructor
+  (#eq? @name "__construct"))
 (method_declaration name: (name) @name) @definition.method
-(property_declaration (property_element (variable_name) @name)) @definition.field
+
+(property_declaration (property_element name: (variable_name (name) @name))) @definition.field
 (const_declaration (const_element (name) @name)) @definition.constant

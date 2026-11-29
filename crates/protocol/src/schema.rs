@@ -28,7 +28,7 @@ use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
     self, agents, ai_review, alerts, buffer, codehosts, commands, editor, fs, git, inbox,
     intellisense, lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, search, secrets, settings,
-    skeletons, syntax, terminal, threads, update, walkthroughs, workspace,
+    skeletons, symbols, syntax, terminal, threads, update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -836,6 +836,21 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             g,
             "client→server",
             "Replace a search's matches in chosen files: open buffers are edited, other files written.",
+        ),
+        request::<symbols::Search>(
+            g,
+            "client→server",
+            "Definitions across a workspace by fuzzy name (the tree-sitter symbol index), with kind and path filters.",
+        ),
+        request::<symbols::DefinitionAt>(
+            g,
+            "client→server",
+            "The approximate definition of the identifier at a position, with no language server.",
+        ),
+        request::<symbols::ReferencesAt>(
+            g,
+            "client→server",
+            "The approximate references of the identifier at a position, with no language server.",
         ),
         request::<codehosts::List>(
             g,
@@ -1660,6 +1675,9 @@ fn schema_covers_the_application_methods() {
         fs::Delete::NAME,
         fs::Restore::NAME,
         fs::Find::NAME,
+        symbols::Search::NAME,
+        symbols::DefinitionAt::NAME,
+        symbols::ReferencesAt::NAME,
         secrets::Status::NAME,
         secrets::Set::NAME,
         secrets::Delete::NAME,

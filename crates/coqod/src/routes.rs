@@ -32,6 +32,7 @@ use crate::search::{self, SearchService};
 use crate::settings::{self, SettingsService};
 use crate::skeleton_mode::{self, SkeletonModes};
 use crate::skeletons::{self, SkeletonService};
+use crate::symbols::{self, SymbolService};
 use crate::syntax::{self, SyntaxService};
 use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
@@ -229,6 +230,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(ctx.data.root().join("language-servers")),
         ctx.shutdown.clone(),
     );
+    let lsp_manager = Arc::clone(lsp_service.manager());
     // The ⚡ bolt (#48): which languages' servers run.
     let intellisense_service = intellisense::IntellisenseService::new(
         Arc::clone(&lsp_service),
@@ -241,8 +243,23 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = intellisense::register(router, intellisense_service);
     let router = lsp::register(router, lsp_service);
     path_moves::follow_outside_renames(&workspaces, Arc::clone(&moves));
+    let workspaces_for_symbols = Arc::clone(&workspaces);
     let router = file_ops::register(router, workspaces, Arc::clone(&buffers), moves);
     let router = syntax::register(router, SyntaxService::new(Arc::clone(&buffers)));
+    // The workspace symbol index (#301): follows every file index.
+    let symbol_service = SymbolService::new(
+        Arc::clone(&workspaces_for_symbols),
+        Arc::clone(&buffers),
+        Some(ctx.data.clone()),
+        ctx.shutdown.clone(),
+    );
+    // With a bolt on, its servers' `workspace/symbol` merge in (#47).
+    symbol_service.add_provider(Arc::new(symbols::LspSymbols::new(
+        lsp_manager,
+        Arc::clone(&workspaces_for_symbols),
+        Arc::clone(&buffers),
+    )));
+    let router = symbols::register(router, symbol_service);
     let router = buffers::register(router, buffers);
     // One set of terminals: the `terminal/*` routes and ACP agents' commands
     // (issue #185) share it, so agents' commands show in `terminal/list`.

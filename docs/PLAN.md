@@ -194,7 +194,7 @@ Rules:
 | `workbench` | Layout/docking, tab groups, command palette, keybindings, settings UI, themes |
 | `editor` | Code editor: multi-cursor, splits, folding, sticky scroll, minimap (optional), vim mode (optional) |
 | `files` | File tree, fuzzy finder, file operations |
-| `search` | Project search/replace ([ADR 0025](adr/0025-search-mod.md)), symbol search |
+| `search` | Project search/replace ([ADR 0025](adr/0025-search-mod.md)); symbol search is a daemon service for now ([ADR 0043](adr/0043-workspace-symbol-index.md)) |
 | `terminal` | Integrated terminal tabs (daemon-owned PTYs; in `coqod` and `coqo` until the mod API can host it, see [ADR 0009](adr/0009-daemon-terminals.md)) |
 | `lsp` | Generic LSP client (diagnostics, completion, hover, nav, rename, code actions, inlay hints, semantic tokens, formatting) + ⚡ bolt lifecycle (`coqo.intellisense@1`) |
 | `syntax` | tree-sitter highlighting, folding, outline, symbol tags, which are always on (§7.1.1) |
@@ -237,13 +237,14 @@ JDT LS and kotlin-lsp alone can use 1–3 GB, and often you only want to read co
 
 | Layer | Always on? | Provided by | Features |
 |---|---|---|---|
-| **Syntax** | ✅ always | tree-sitter via `coqo-syntax`, in the UI and the daemon (`syntax/*`), no server process ([ADR 0011](adr/0011-syntax-layer.md)) | Highlighting, folding, bracket matching, indentation, outline/breadcrumbs, tree-sitter symbol search, word completion, and anchors/walkthrough/trace structure |
+| **Syntax** | ✅ always | tree-sitter via `coqo-syntax`, in the UI and the daemon (`syntax/*`), no server process ([ADR 0011](adr/0011-syntax-layer.md)) | Highlighting, folding, bracket matching, indentation, outline/breadcrumbs, tree-sitter workspace symbol search and approximate definition/references ([ADR 0043](adr/0043-workspace-symbol-index.md)), word completion, and anchors/walkthrough/trace structure |
 | **Intellisense** | ⚡ opt-in per language | LSP servers in the daemon | Semantic completion, go to definition/references, rename, diagnostics, code actions, inlay hints, formatting |
 
 - **The bolt button** in the top bar shows how many languages have intellisense on ("1 of 3"). Its popover lists each language in the workspace with its server, its state (`sleeping · starting · indexing · ready`), live memory use, and a switch. The status bar shows the same state in short form, and a tab shows a small ⚡ badge when its language has intellisense on. Mixed Java and Kotlin are two languages, one per server ([ADR 0041](adr/0041-jvm-mixed-navigation.md)). The design is in [`docs/design/bolt.md`](design/bolt.md).
 - **Per-workspace memory:** bolt state is saved per workspace and language. There is a global default (off, `intellisense.<language>` in the user's settings) and a per-repo default in `.coqo/settings.toml`. The workspace's switch wins over both.
 - **Missing servers:** a language whose server is not installed shows "Not installed" and **Install**. Switching it on installs it first (#452, through the service's `ServerInstaller` seam).
 - **Agents and the bolt:** an agent's language tool asks the bolt first (`agent_access`). A language that is on is served. One that is off is started for the agent when the user allows it ("Let agents wake a sleeping server", on by default), and sleeps again after `intellisense.agent_idle_minutes` (10) without an agent call. Otherwise the tool says "intellisense is off for <language>".
+- **Workspace symbols:** the daemon keeps a tree-sitter index of the definitions in every code file of an open workspace, following the watcher and unsaved buffers and saved across restarts. It serves the palette's `@` mode and, with the bolt off, approximate go to definition and references (labelled as such). With the bolt on, a server's `workspace/symbol` results merge into the same search through a provider seam ([ADR 0043](adr/0043-workspace-symbol-index.md)).
 - **Sleep, not kill:** turning the bolt off shuts the server down cleanly. Where the server supports it, its index cache is kept on disk, so turning it back on later is fast.
 - Implemented as the daemon's `coqo.intellisense@1` service (`intellisense/*`, [ADR 0044](adr/0044-bolt-intellisense-service.md)) over the LSP manager ([ADR 0042](adr/0042-lsp-client.md)), so language servers only declare themselves in the registry and don't manage their lifecycle.
 
@@ -509,6 +510,7 @@ crates/mod-host-proc/    Coqo Mod Protocol host
 crates/ui/               coqo-ui facade over GPUI + gpui-component, declarative view renderer
 crates/anchors/          anchor model + re-anchoring
 crates/syntax/           coqo-syntax: languages, tree-sitter parsing, symbols, outline, folding (UI + daemon)
+crates/symbols/          coqo-symbols: the workspace symbol index, fuzzy matcher, approximate navigation (ADR 0043)
 crates/storage/          SQLite + migrations
 crates/secrets/          coqo-secrets: tokens and keys in the OS keychain (ADR 0037)
 crates/host-auth/        coqo-host-auth: code host sign-in (keychain, gh, device flow; ADR 0038)

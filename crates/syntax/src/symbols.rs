@@ -7,6 +7,12 @@
 //! definition is captured as `@definition.<kind>` and its name as `@name`,
 //! for example `(function_item name: (identifier) @name) @definition.function`.
 //! `<kind>` is a [`SymbolKind`] in snake case.
+//!
+//! A symbol's container normally comes from nesting: the definitions whose
+//! range encloses it. A pattern can also capture `@container`, the name of
+//! the type a definition belongs to when it is written outside that type (a
+//! Go method is declared at the top level, with its receiver type). When a
+//! symbol has no enclosing symbol, its container is that capture's text.
 
 use std::fmt;
 use std::ops::Range;
@@ -188,16 +194,26 @@ pub(crate) fn symbols(doc: &Document) -> Vec<Symbol> {
     let text = doc.text();
     // (definition, name, kind, pattern): when two patterns match the same
     // definition, the one earlier in the query wins.
-    let mut found: Vec<(Range<usize>, Range<usize>, SymbolKind, usize)> = Vec::new();
+    type Found = (
+        Range<usize>,
+        Range<usize>,
+        SymbolKind,
+        usize,
+        Option<Range<usize>>,
+    );
+    let mut found: Vec<Found> = Vec::new();
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(query, doc.tree().root_node(), text.as_bytes());
     while let Some(m) = matches.next() {
         let mut def = None;
         let mut name = None;
+        let mut container = None;
         for c in m.captures {
             let capture = names[c.index as usize];
             if capture == "name" {
                 name = Some(c.node.byte_range());
+            } else if capture == "container" {
+                container = Some(c.node.byte_range());
             } else if let Some(kind) = capture.strip_prefix("definition.") {
                 let kind = SymbolKind::from_name(kind)
                     .unwrap_or_else(|| panic!("unknown symbol kind @{capture}"));
@@ -206,11 +222,11 @@ pub(crate) fn symbols(doc: &Document) -> Vec<Symbol> {
         }
         if let (Some((node, kind)), Some(name)) = (def, name) {
             let range = trim_end(text, node.byte_range());
-            found.push((range, name, kind, m.pattern_index));
+            found.push((range, name, kind, m.pattern_index, container));
         }
     }
     // Outer definitions first, so containment is a stack walk.
-    found.sort_by_key(|(range, name, _, pattern)| {
+    found.sort_by_key(|(range, name, _, pattern, _)| {
         (
             range.start,
             std::cmp::Reverse(range.end),
@@ -224,7 +240,7 @@ pub(crate) fn symbols(doc: &Document) -> Vec<Symbol> {
     let mut out: Vec<Symbol> = Vec::with_capacity(found.len());
     // Indexes into `out` of the symbols containing the current one.
     let mut stack: Vec<usize> = Vec::new();
-    for (range, name_range, mut kind, _) in found {
+    for (range, name_range, mut kind, _, declared) in found {
         while let Some(&top) = stack.last() {
             if out[top].range.end >= range.end && out[top].range.start <= range.start {
                 break;
@@ -235,13 +251,15 @@ pub(crate) fn symbols(doc: &Document) -> Vec<Symbol> {
         if kind == SymbolKind::Function && parent.is_some_and(|p| p.kind.holds_methods()) {
             kind = SymbolKind::Method;
         }
-        let container = parent
-            .map(|p| {
+        let container = match (parent, declared) {
+            (Some(p), _) => {
                 let mut c = p.container.clone();
                 c.push(p.name.clone());
                 c
-            })
-            .unwrap_or_default();
+            }
+            (None, Some(declared)) => vec![clean_name(&text[declared])],
+            (None, None) => Vec::new(),
+        };
         let start_line = lines.line(range.start);
         let end_line = lines
             .line(range.end.max(range.start + 1) - 1)
@@ -260,22 +278,35 @@ pub(crate) fn symbols(doc: &Document) -> Vec<Symbol> {
     out
 }
 
-/// Nest `symbols` (in [`symbols`] order) by containment.
+/// Nest `symbols` (in [`symbols`] order) by range containment.
 pub(crate) fn outline(symbols: Vec<Symbol>) -> Vec<OutlineItem> {
-    type Symbols = std::iter::Peekable<std::vec::IntoIter<Symbol>>;
-    fn take(iter: &mut Symbols, depth: usize) -> Vec<OutlineItem> {
-        let mut items = Vec::new();
-        while let Some(next) = iter.peek() {
-            if next.container.len() < depth {
-                break;
-            }
-            let symbol = iter.next().expect("peeked");
-            let children = take(iter, depth + 1);
-            items.push(OutlineItem { symbol, children });
+    // Items under construction, innermost last; an item is finished (moved
+    // into its parent or the roots) when the next symbol is not inside it.
+    fn finish(open: &mut Vec<OutlineItem>, roots: &mut Vec<OutlineItem>) {
+        let item = open.pop().expect("an open item");
+        match open.last_mut() {
+            Some(parent) => parent.children.push(item),
+            None => roots.push(item),
         }
-        items
     }
-    take(&mut symbols.into_iter().peekable(), 0)
+    let mut roots = Vec::new();
+    let mut open: Vec<OutlineItem> = Vec::new();
+    for symbol in symbols {
+        while open.last().is_some_and(|top| {
+            !(top.symbol.range.start <= symbol.range.start
+                && symbol.range.end <= top.symbol.range.end)
+        }) {
+            finish(&mut open, &mut roots);
+        }
+        open.push(OutlineItem {
+            symbol,
+            children: Vec::new(),
+        });
+    }
+    while !open.is_empty() {
+        finish(&mut open, &mut roots);
+    }
+    roots
 }
 
 /// `range` without trailing whitespace. Some grammars end a node after the

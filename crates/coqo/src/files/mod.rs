@@ -32,6 +32,7 @@ pub mod glyph;
 pub mod history;
 pub mod navigation;
 pub mod ops;
+pub mod symbols;
 pub mod tree;
 
 use coqo_ui::keys;
@@ -131,6 +132,7 @@ pub fn init(cx: &mut App) {
     actions::init(cx);
     editor::init(cx);
     finder::init(cx);
+    symbols::init(cx);
     register_tab_kind(cx, editor::KIND, |state, window, cx| {
         editor::restore(state, window, cx)
     });
@@ -152,5 +154,7 @@ mod navigation_tests;
 mod palette_tests;
 #[cfg(test)]
 mod status_tests;
+#[cfg(test)]
+mod symbols_tests;
 #[cfg(test)]
 mod tests;
