@@ -14,6 +14,8 @@
 //! - [`Method`], [`NotificationMethod`], [`Topic`]: typed method
 //!   definitions, used by the [`Client`] and the server [`Router`].
 //! - [`methods`]: the application methods and topics (terminals, …).
+//! - [`secret`]: [`Secret`], a token or key whose `Debug` and `Display`
+//!   never show it.
 //! - [`subscription`]: sequenced event streams with resume-from-seq, and
 //!   [`SeqLog`], an in-memory source.
 //! - [`daemon`]: `daemon/status` and `daemon/shutdown`, the daemon's own
@@ -61,6 +63,7 @@ pub mod handshake;
 pub mod message;
 pub mod method;
 pub mod methods;
+pub mod secret;
 pub mod server;
 pub mod subscription;
 mod transport;
@@ -80,5 +83,6 @@ pub use frame::{FrameCodec, FrameError};
 pub use handshake::{Hello, PROTOCOL_VERSION, ProtocolVersion, SessionToken, Welcome};
 pub use message::{ErrorObject, Id, Message, Notification, Request, Response, codes};
 pub use method::{Method, NotificationMethod, Topic, builtin};
+pub use secret::Secret;
 pub use server::{Peer, RequestContext, RouteInfo, RouteKind, Router, Server, ServerConfig};
 pub use subscription::{EventFeed, EventStream, SeqLog, Sequenced, SubscriptionId};

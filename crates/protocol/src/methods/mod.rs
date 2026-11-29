@@ -40,6 +40,8 @@
 //! - [`update`]: `update/*`, the in-app updater (ADR 0031).
 //! - [`settings`]: `settings/*`, the user's and the workspaces'
 //!   `settings.toml`, and the schema mods contribute.
+//! - [`secrets`]: `secrets/*`, tokens and keys in the OS keychain (daemon
+//!   token only; values are never read back).
 
 pub mod agents;
 pub mod alerts;
@@ -51,6 +53,7 @@ pub mod git;
 pub mod mcp;
 pub mod questions;
 pub mod search;
+pub mod secrets;
 pub mod settings;
 pub mod skeletons;
 pub mod syntax;
@@ -229,4 +232,18 @@ pub mod codes {
     /// is still under review; `data` is
     /// [`SkeletonConflicts`](super::skeletons::SkeletonConflicts).
     pub const SKELETON_CONFLICT: i64 = 2305;
+
+    /// There is no keychain to keep secrets in: no Secret Service on Linux
+    /// (GNOME Keyring, KWallet, KeePassXC), or an unsupported platform.
+    /// Coqo never falls back to a file; the message says what to install
+    /// or start.
+    pub const SECRETS_UNAVAILABLE: i64 = 2401;
+    /// The keychain is locked, or the user refused Coqo access to it.
+    pub const SECRETS_LOCKED: i64 = 2402;
+    /// The key is not `<namespace>:<name>`, or the value is empty; the
+    /// message says why (never the value).
+    pub const INVALID_SECRET_KEY: i64 = 2403;
+    /// The keychain failed otherwise; the message says how (never the
+    /// value).
+    pub const SECRETS_FAILED: i64 = 2404;
 }

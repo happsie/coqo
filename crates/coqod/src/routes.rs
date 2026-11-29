@@ -36,7 +36,7 @@ use crate::syntax::{self, SyntaxService};
 use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
-use crate::{agents, alerts, commands, file_ops, methods, path_moves, terminal, updates};
+use crate::{agents, alerts, commands, file_ops, methods, path_moves, secrets, terminal, updates};
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
 /// an error stops the daemon before it accepts clients.
@@ -44,6 +44,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = Router::new();
     let router = methods::register(router, ctx);
     let router = updates::register(router, ctx);
+    let router = secrets::register(router, ctx.secrets.clone());
     let router = commands::register(router, ctx.mods.clone());
     let router = mcp_tools::register(
         router,

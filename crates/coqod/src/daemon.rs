@@ -98,6 +98,10 @@ pub struct DaemonContext {
     /// ([`settings::config_dir`](crate::settings::config_dir); tests pass a
     /// temporary one).
     pub config_dir: PathBuf,
+    /// Where secrets are kept: the OS keychain, or an in-memory store for
+    /// in-process daemons (tests), which must never touch the user's
+    /// keychain (ADR 0037).
+    pub secrets: coqo_secrets::Secrets,
 }
 
 /// Why the daemon could not start.
@@ -313,6 +317,7 @@ pub async fn serve(
         lock,
         listener,
         (Trash::System, crate::settings::config_dir()),
+        coqo_secrets::Secrets::keychain(),
         UpdatesConfig::detect(),
         AcceptFaults::default(),
     )
@@ -321,7 +326,8 @@ pub async fn serve(
 
 /// [`serve`], with `fs/delete` putting deleted entries in `trash` and the
 /// user's settings in `config_dir` (tests pass folders, so they never touch
-/// the user's trash or settings). It never checks for updates.
+/// the user's trash or settings). It never checks for updates, and keeps
+/// secrets in memory, never in the user's keychain.
 pub async fn serve_with(
     paths: DaemonPaths,
     data: DataDirs,
@@ -338,6 +344,7 @@ pub async fn serve_with(
         lock,
         listener,
         (trash, config_dir),
+        coqo_secrets::Secrets::memory(),
         UpdatesConfig::Off(coqo_protocol::methods::update::OffReason::DevBuild),
         AcceptFaults::default(),
     )
@@ -352,6 +359,7 @@ async fn serve_inner(
     lock: InstanceLock,
     listener: UnixListener,
     (trash, config_dir): (Trash, PathBuf),
+    secrets: coqo_secrets::Secrets,
     updates: UpdatesConfig,
     faults: AcceptFaults,
 ) -> Result<()> {
@@ -389,6 +397,7 @@ async fn serve_inner(
         trash,
         updates,
         config_dir,
+        secrets,
     };
     let router = routes::router(&ctx)?;
     tracing::debug!(?router, "routes registered");
@@ -543,6 +552,7 @@ mod tests {
                 Trash::Folder(tmp.path().join("trash")),
                 tmp.path().join("config"),
             ),
+            coqo_secrets::Secrets::memory(),
             UpdatesConfig::Off(coqo_protocol::methods::update::OffReason::DevBuild),
             faults.clone(),
         ));

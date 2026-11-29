@@ -50,6 +50,8 @@ coqo-mod-git = { path = "../../mods/git" }
 # `search/*` runs on its `coqo.search@1` service.
 coqo-mod-search = { path = "../../mods/search" }
 coqo-protocol = { path = "../protocol" }
+# Tokens and keys in the OS keychain (`secrets/*`, ADR 0037).
+coqo-secrets = { path = "../secrets" }
 coqo-storage = { path = "../storage" }
 # The always-on syntax layer: `syntax/*` and the built-in `coqo.syntax` mod.
 coqo-syntax = { path = "../syntax" }
@@ -85,6 +87,8 @@ nix = { version = "0.30", default-features = false, features = ["fs", "process",
 proptest = "1"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+# Captures a daemon's logs at trace (tests/secrets_logs.rs).
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [lints]
 workspace = true
