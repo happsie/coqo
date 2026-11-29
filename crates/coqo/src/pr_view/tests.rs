@@ -14,15 +14,20 @@ use std::{
 };
 
 use coqo_protocol::methods::{
+    git::DiffSide,
     inbox::{
         ChangeRef, ChangeState, ChecksState, HostCapabilities, LocalMatch, LocalProject,
         LocalWorktree, RepoRef,
     },
     pr_worktree::{CheckoutResult, LocalState, Phase, PrWorktree, ProgressEvent},
     prs::{
-        CheckOutcome, Mergeable, PrActor, PrCheck, PrChecks, PrConversation, PrDetails, PrDiffSide,
-        PrEvent, PrFile, PrFileContent, PrFileStatus, PrFiles, PrOverview, PrReviewState, PrSide,
-        PrThread, PrThreadComment, PrThreads, PrTimelineItem,
+        CheckOutcome, Mergeable, PrActor, PrCheck, PrChecks, PrConversation, PrDetails, PrEvent,
+        PrFile, PrFileContent, PrFileStatus, PrFiles, PrOverview, PrReviewState, PrSide, PrThreads,
+        PrTimelineItem,
+    },
+    threads::{
+        AnchorResolution, AnchorStatus, Author, Backend, Comment, CommentId, HostThread, Thread,
+        ThreadAnchor, ThreadId, ThreadLines, ThreadSide, ThreadStatus, change_scope,
     },
     workspace::{RootId, WorkspaceId},
 };
@@ -191,80 +196,111 @@ fn file(path: &str, status: PrFileStatus, additions: u64, deletions: u64) -> PrF
     }
 }
 
-fn comment(id: &str, login: &str, body: &str, hunk: Option<&str>) -> PrThreadComment {
-    PrThreadComment {
-        id: id.into(),
-        author: actor(login),
+// Board 5's threads, by their Coqo ids.
+const T_HEAD: ThreadId = ThreadId(1);
+const T_BASE: ThreadId = ThreadId(2);
+const T_OUTDATED: ThreadId = ThreadId(3);
+const T_RESOLVED: ThreadId = ThreadId(4);
+
+fn comment(id: u64, login: &str, body: &str) -> Comment {
+    Comment {
+        id: CommentId(id),
+        author: Author::Host {
+            provider: "github".into(),
+            login: login.into(),
+        },
         body: body.into(),
+        pending: false,
         created_at: now() - 3_600_000,
         edited_at: None,
-        url: format!("https://github.com/acme/checkout-service/pull/482#discussion_{id}"),
-        pending: false,
-        diff_hunk: hunk.map(str::to_owned),
     }
 }
 
-fn thread(id: &str, path: &str, side: PrDiffSide, line: Option<u32>, body: &str) -> PrThread {
-    PrThread {
-        id: id.into(),
-        path: path.into(),
-        on_file: false,
-        side,
-        line,
-        start_line: None,
-        start_side: None,
-        original_line: line,
-        original_start_line: None,
-        outdated: false,
-        resolved: false,
-        resolved_by: None,
-        can_reply: true,
-        can_resolve: true,
-        comments: vec![comment(&format!("{id}-1"), "priya-k", body, None)],
-        comments_truncated: false,
+/// A change request's thread, as `prs/threads` serves it.
+fn thread(
+    id: ThreadId,
+    path: &str,
+    side: ThreadSide,
+    lines: Option<(u32, u32)>,
+    body: &str,
+) -> Thread {
+    Thread {
+        id,
+        workspace: change_scope(&self::id()),
+        backend: Backend::Host,
+        diff: None,
+        anchor: ThreadAnchor {
+            root: RootId(0),
+            path: path.into(),
+            side,
+            version: DiffSide::Rev("head0000".into()),
+            code: None,
+            resolution: lines.map(|_| AnchorResolution {
+                status: AnchorStatus::Exact,
+                range: None,
+                buffer: None,
+                rev: None,
+            }),
+            lines: lines.map(|(start, end)| ThreadLines { start, end }),
+        },
+        status: ThreadStatus::Open,
+        comments: vec![comment(id.0 * 10 + 1, "priya-k", body)],
+        created_at: now() - 3_600_000,
+        updated_at: now() - 3_600_000,
+        resolved_at: None,
+        seq: id.0,
+        host: Some(HostThread {
+            change: self::id(),
+            id: format!("PRRT_{}", id.0),
+            outdated: false,
+            resolved_by: None,
+            can_reply: true,
+            can_resolve: true,
+            diff_hunk: None,
+            comments_truncated: false,
+        }),
     }
 }
 
 /// Board 5's threads: one on a head line, one on a base line (a removed
 /// line), one outdated, one resolved.
-fn board_threads() -> Vec<PrThread> {
-    let mut range = thread(
-        "t-head",
+fn board_threads() -> Vec<Thread> {
+    let range = thread(
+        T_HEAD,
         SERVICE,
-        PrDiffSide::Right,
-        Some(16),
+        ThreadSide::New,
+        Some((14, 16)),
         "Should the loyalty bonus apply before the cap or after it? Product said *after*.",
     );
-    range.start_line = Some(14);
-    range.start_side = Some(PrDiffSide::Right);
     let base = thread(
-        "t-base",
+        T_BASE,
         SERVICE,
-        PrDiffSide::Left,
-        Some(10),
+        ThreadSide::Old,
+        Some((10, 10)),
         "Good riddance to this TODO.",
     );
     let mut outdated = thread(
-        "t-outdated",
+        T_OUTDATED,
         SERVICE,
-        PrDiffSide::Right,
-        None,
+        ThreadSide::New,
+        Some((10, 10)),
         "Name this `units`, not `n`.",
     );
-    outdated.outdated = true;
-    outdated.original_line = Some(10);
-    outdated.comments[0].diff_hunk = Some(
+    let host = outdated.host.as_mut().unwrap();
+    host.outdated = true;
+    host.diff_hunk = Some(
         "@@ -8,3 +8,4 @@\n     fun volumeDiscount(order: Order): BigDecimal {\n+        val n = order.lines.sumOf { it.quantity }".into(),
     );
+    outdated.anchor.resolution.as_mut().unwrap().status = AnchorStatus::Orphaned;
     let mut resolved = thread(
-        "t-resolved",
+        T_RESOLVED,
         CONFIG,
-        PrDiffSide::Right,
-        Some(3),
+        ThreadSide::New,
+        Some((3, 3)),
         "Ten units is the threshold from the pricing doc.",
     );
-    resolved.resolved = true;
-    resolved.resolved_by = Some("jonas-b".into());
+    resolved.status = ThreadStatus::Resolved;
+    resolved.host.as_mut().unwrap().resolved_by = Some("jonas-b".into());
     vec![range, base, outdated, resolved]
 }
 
@@ -326,6 +362,7 @@ fn board_backend() -> StaticBackend {
         threads: Some(PrThreads {
             threads: board_threads(),
             truncated: false,
+            seq: 4,
         }),
         conversation: Some(conversation()),
         reads: RefCell::default(),
@@ -553,31 +590,31 @@ fn threads_sit_on_their_lines_in_the_shared_diff() {
     assert!(has(Side::New, 16));
     assert!(has(Side::Old, 10));
 
-    for t in ["t-head", "t-base", "t-outdated"] {
+    for t in [T_HEAD, T_BASE, T_OUTDATED] {
         assert!(h.shows(thread_element(t)), "{t}'s card shows");
     }
-    assert!(h.shows(name("pr-thread-outdated-t-outdated")));
-    assert!(!h.shows(name("pr-thread-outdated-t-head")));
+    assert!(h.shows(name("pr-thread-outdated-3")));
+    assert!(!h.shows(name("pr-thread-outdated-1")));
     assert!(h.shows(("pr-thread-marker", 0usize)), "a gutter marker");
     // The head thread sits below the base one: line 16 of the head comes
     // after line 10 of the base in the diff.
-    let top = |h: &mut Harness, id: &str| {
+    let top = |h: &mut Harness, id: ThreadId| {
         let id = thread_element(id);
         h.frame(|window, _| window.find(id).bounds().origin.y)
     };
-    assert!(top(&mut h, "t-head") > top(&mut h, "t-base"));
+    assert!(top(&mut h, T_HEAD) > top(&mut h, T_BASE));
     // Read-only: the reply field is drawn, disabled (#107).
-    assert!(h.shows(name("pr-thread-reply-t-head")));
+    assert!(h.shows(name("pr-thread-reply-1")));
 
     // The resolved one is folded until shown.
     h.select_file(CONFIG);
-    assert!(h.shows(thread_element("t-resolved")));
-    assert!(h.shows(name("pr-thread-show-t-resolved")));
-    assert!(!h.shows(name("pr-comment-t-resolved-1")));
-    h.click(name("pr-thread-show-t-resolved"));
-    assert!(h.shows(name("pr-comment-t-resolved-1")));
-    h.click(name("pr-thread-hide-t-resolved"));
-    assert!(!h.shows(name("pr-comment-t-resolved-1")));
+    assert!(h.shows(thread_element(T_RESOLVED)));
+    assert!(h.shows(name("pr-thread-show-4")));
+    assert!(!h.shows(name("pr-comment-41")));
+    h.click(name("pr-thread-show-4"));
+    assert!(h.shows(name("pr-comment-41")));
+    h.click(name("pr-thread-hide-4"));
+    assert!(!h.shows(name("pr-comment-41")));
 }
 
 #[test]
@@ -604,6 +641,7 @@ fn a_big_pull_request_reads_only_the_files_shown() {
     backend.threads = Some(PrThreads {
         threads: Vec::new(),
         truncated: false,
+        seq: 0,
     });
     let mut h = open(backend);
     assert!(h.shows(name("diff-body")));

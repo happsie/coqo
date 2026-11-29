@@ -209,6 +209,35 @@ Added with #106. The daemon reads one change request for the UI's PR view; the U
 - **The diff is computed in the UI**, from the two sides, like the skeleton's: every line of both is there, so a thread on any line of the head or the merge base finds its row and every fold can open. The patch GitHub sends per file is not used: it is missing for large files and has only three lines of context.
 - **Viewed marks** of a lazy source are keyed by a fingerprint of the file's path, counts and the head commit (`SourceFile::hash`), because the content hash is known only after the file is read.
 
+## Review threads on the host (#257)
+
+Added with #257: a change request's review threads use the unified thread model of ADR 0022 (`Thread`, `threads/*`, `threads/changes`), so the PR view and later features (#107's review, #110's AI drafts) work on one model. The backend is provider-neutral: it talks to the `GitHost` trait through `DaemonContext::git_hosts`. Only githost's GitHub implementation knows GitHub's mutations.
+
+- **Model decisions.**
+  - `Backend::Host` replaces the unused `Backend::Github`, and `Author::Host { provider, login }` replaces `Author::Github { login }`, so GitLab threads need no new variants. The provider is also in the thread's change request.
+  - The viewer's own comments are `Author::User`, so the rules of ADR 0022 (only the user's comments are pending, editable, deletable) hold unchanged.
+  - A host thread carries `Thread::host` (`HostThread`): the change request, the host's opaque thread id, `outdated`, `resolved_by`, `can_reply`, `can_resolve`, the first comment's diff hunk, and `comments_truncated`.
+  - **Scope, not workspace.** A change request may not be cloned, so its threads are not in a workspace. Their `workspace` is the change request's scope, `change:<provider>:<host>/<owner>/<name>#<n>` (`threads::change_scope`). No workspace has such an id, so `threads/changes { workspace: <scope> }` follows one change request. `threads/create`, `review/discard` and `review/send` refuse a scope.
+  - **The host anchors them.** `anchor.side` is `old` (`DiffSide::Left`, GitHub `LEFT`) or `new` (`Right`, `RIGHT`). `anchor.lines` is `start_line`–`line` (`startLine`/`line`), absent for a file thread (`ThreadSubject::File`, `subjectType: FILE`). There is no fingerprint (`code` is absent). `resolution` is `exact`, or `orphaned` for an outdated thread (`isOutdated`, or a line thread the host no longer places), whose lines are the original ones; the UI shows it on the file with its hunk. `version` is the commit the host placed it at (informational).
+- **Storage:** global migration 21 (append-only) adds `review_threads.remote_id` (the host's thread id), `review_threads.remote` (the `HostThread` JSON), `review_comments.remote_id` (the host's comment id) and an index on `(workspace, remote_id)`. The `workspace` column holds the scope: the change request a thread belongs to.
+- **The host is the record.** A write goes to the host first; the store then takes what the host answered, with its ids. A refused write changes nothing locally. `HostBackend::mirror` is a no-op, because there is nothing left to mirror.
+- **Import** (`prs/threads`, now the thread service's): every page of `threads` (up to `MAX_PAGES`) and the viewer's login. Each host thread is matched to its row by remote id and comment by comment, so Coqo's thread and comment ids are stable across imports and restarts. New ones are added, changed ones updated (body, edit time, pending, resolved, outdated, permissions), and ones gone from the host removed (unless the listing was truncated). A sync that changes nothing publishes nothing and takes no seq.
+- **Kept in step with the poller** (`threads::host::follow_inbox`): after each poll, the change requests whose threads were imported and whose inbox row's `updated_at` is newer than their last sync are imported again, at most 10 a poll. A change request never opened is never read.
+- **Writes, and nothing posts before submit.**
+
+  | Route | `GitHost` | GitHub |
+  |---|---|---|
+  | `prs/createThread { id, path, side, lines?, body }` | `pending_review`, else `start_review`; then `add_thread(review, …)` | `addPullRequestReview`, `addPullRequestReviewThread` |
+  | `threads/reply` | `reply(thread, Some(review), body)` | `addPullRequestReviewThreadReply` with the review |
+  | `threads/editComment`, `threads/deleteComment` | `edit_review_comment`, `delete_review_comment` | `updatePullRequestReviewComment`, `deletePullRequestReviewComment` |
+  | `threads/resolve`, `threads/reopen` | `set_thread_resolved` | `resolveReviewThread`, `unresolveReviewThread` |
+
+  - Every new comment goes into the user's pending review. A reply is pending even when `pending: false` is asked. Only comments still in the pending review can be edited or deleted from Coqo; a posted one is refused (`INVALID_PARAMS`) without a request. A host without pending reviews is refused (`UNSUPPORTED`) rather than posting at once.
+  - The pending review's id is remembered per scope in memory and found again with `pending_review` after a restart (the host keeps it). It is forgotten after a failed write, in case the review was submitted or discarded elsewhere.
+  - Resolving and reopening are the one exception: hosts apply them at once. They need `Capabilities::resolvable_threads` and the thread's `can_resolve`.
+  - The tests run against the scripted `MockHost` (`pr_view::testing`). It now acts on writes like a host: one pending review per change request, pending comments, submitting and discarding. It logs every call, and `Call::is_visible_write` tells reads and pending-review mutations from everything others can see.
+- **Not done here:** submitting the verdict, discarding the review and the PR view's write UI are #107.
+
 ## Alternatives considered
 
 - **One query per section, or per pull request.** Simpler, but N+1 requests and N times the points. Aliased batches cost the same points in one round trip.

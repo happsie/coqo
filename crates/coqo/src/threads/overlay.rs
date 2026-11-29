@@ -1175,7 +1175,7 @@ impl ThreadsOverlay {
         let avatar_color = match c.author {
             Author::User => p.sage,
             Author::Agent { .. } => p.lavender,
-            Author::Github { .. } => p.blue,
+            Author::Host { .. } => p.blue,
         };
         let editing = state
             .editing

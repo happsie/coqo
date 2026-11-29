@@ -787,7 +787,12 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         request::<prs::Threads>(
             g,
             "client→server",
-            "A change request's review threads, with their lines, outdated and resolved states.",
+            "A change request's review threads, imported into the thread store: unified threads with their host side.",
+        ),
+        request::<prs::CreateThread>(
+            g,
+            "client→server",
+            "Start a thread on a change request's line, range or file, in the user's pending review on the host (nothing is posted).",
         ),
         request::<prs::Conversation>(
             g,
@@ -1460,6 +1465,7 @@ fn schema_covers_the_application_methods() {
         prs::Files::NAME,
         prs::File::NAME,
         prs::Threads::NAME,
+        prs::CreateThread::NAME,
         prs::Conversation::NAME,
         pr_walkthrough::FindWalkthrough::NAME,
         pr_walkthrough::ImportWalkthrough::NAME,

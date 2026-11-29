@@ -57,7 +57,7 @@ fn who(c: &Comment, session: &SessionId) -> String {
         Author::User => "Me".into(),
         Author::Agent { session: s } if s == session => "You".into(),
         Author::Agent { .. } => "Another agent".into(),
-        Author::Github { login } => format!("@{login}"),
+        Author::Host { login, .. } => format!("@{login}"),
     }
 }
 
@@ -288,12 +288,7 @@ impl ThreadService {
                 let comment = store
                     .add_comment(
                         p.thread,
-                        &NewComment {
-                            author,
-                            body,
-                            pending: false,
-                            created_at: Timestamp::now().0,
-                        },
+                        &NewComment::local(author, body, false, Timestamp::now().0),
                     )
                     .map_err(|e| storage_error(&e))?;
                 let resolved = resolve && record.status != ThreadStatus::Resolved;
@@ -356,6 +351,7 @@ mod tests {
             updated_at: 0,
             resolved_at: None,
             seq: 1,
+            host: None,
         }
     }
 

@@ -18,22 +18,28 @@
 //!   (`current`); the original stays for the snippet an orphan shows. There
 //!   is no live tracking of unsaved edits: a diff shows what is saved, and
 //!   the UI lists again when `git/changes` says the files changed.
-//! - **Comments.** By the user, an agent session or (M8) a GitHub login.
+//! - **Comments.** By the user, an agent session or (on a change request)
+//!   someone on the code host.
 //!   The user's comments may be *pending*: the pending review, sent to the
 //!   agent in one prompt by `review/send` ([`review`], #95). An agent's
 //!   reply is a comment by [`Author::Agent`], added by `review/reply` (the
 //!   `reply_to_review` tool), which may also resolve the thread.
 //! - **Backends** ([`backend`]): every thread is in the store; its backend
-//!   mirrors changes elsewhere. Only [`LocalBackend`] exists now.
+//!   mirrors changes elsewhere: [`LocalBackend`] nowhere, the `host` backend
+//!   ([`host`], #257) a change request's threads on its code host, where
+//!   writes go first. `prs/threads` and `prs/createThread` are served here.
 //!
 //! **Access:** every route takes the daemon token, except `review/reply`:
 //! a session token may reply as its own session in its own workspace.
 
 pub(crate) mod backend;
+pub mod host;
 mod moves;
 pub(crate) mod review;
 pub(crate) mod store;
 
+#[cfg(test)]
+mod host_tests;
 #[cfg(test)]
 mod tests;
 
@@ -139,6 +145,8 @@ pub struct ThreadService {
     /// The agent sessions a review is sent to.
     sessions: Option<SessionManager>,
     backends: Vec<Arc<dyn ThreadBackend>>,
+    /// The code hosts change requests' threads are on ([`host`]).
+    host: host::HostSide,
 }
 
 impl ThreadService {
@@ -159,7 +167,8 @@ impl ThreadService {
             workspaces,
             git,
             sessions,
-            backends: vec![Arc::new(LocalBackend)],
+            backends: vec![Arc::new(LocalBackend), Arc::new(host::HostBackend)],
+            host: host::HostSide::default(),
         }))
     }
 
@@ -169,10 +178,7 @@ impl ThreadService {
             .find(|b| b.kind() == kind)
             .cloned()
             .ok_or_else(|| {
-                ErrorObject::new(
-                    codes::UNSUPPORTED,
-                    "GitHub threads come with the PR inbox (M8)",
-                )
+                ErrorObject::new(codes::UNSUPPORTED, format!("no {kind:?} thread backend"))
             })
     }
 
@@ -372,6 +378,11 @@ impl ThreadService {
     /// `threads/create`, by `author` (the user, from the route).
     pub async fn create(&self, p: CreateParams, author: Author) -> Result<Thread, ErrorObject> {
         let body = check_body(&p.body)?;
+        if tm::is_change_scope(&p.workspace) {
+            return Err(invalid(
+                "start a change request's thread with prs/createThread",
+            ));
+        }
         let path = p.path.trim_start_matches("./").to_owned();
         if path.is_empty() {
             return Err(invalid("the path is empty"));
@@ -438,15 +449,12 @@ impl ThreadService {
                 version: p.version,
                 anchor,
                 current: None,
+                lines: None,
             },
             created_at: now,
+            remote: None,
         };
-        let first = NewComment {
-            author,
-            body,
-            pending: p.pending,
-            created_at: now,
-        };
+        let first = NewComment::local(author, body, p.pending, now);
         let thread = {
             let mut inner = lock(&self.inner);
             let seq = inner.head + 1;
@@ -474,6 +482,15 @@ impl ThreadService {
     /// with [`Self::agent_reply`]).
     pub async fn reply(&self, p: ReplyParams, author: Author) -> Result<Thread, ErrorObject> {
         let body = check_body(&p.body)?;
+        let record = self.record(p.thread)?;
+        if record.backend == Backend::Host {
+            if author != Author::User {
+                return Err(invalid(
+                    "only the user replies to a change request's threads",
+                ));
+            }
+            return self.host_reply(record, body).await;
+        }
         // Only the user's comments wait in a review.
         let pending = p.pending && author == Author::User;
         let (thread, comment) = self
@@ -481,12 +498,7 @@ impl ThreadService {
                 store
                     .add_comment(
                         p.thread,
-                        &NewComment {
-                            author,
-                            body,
-                            pending,
-                            created_at: Timestamp::now().0,
-                        },
+                        &NewComment::local(author, body, pending, Timestamp::now().0),
                     )
                     .map_err(|e| storage_error(&e))
             })
@@ -511,6 +523,10 @@ impl ThreadService {
     pub async fn edit_comment(&self, p: EditCommentParams) -> Result<Thread, ErrorObject> {
         let body = check_body(&p.body)?;
         let id = self.own_comment(p.comment)?;
+        let record = self.record(id)?;
+        if record.backend == Backend::Host {
+            return self.host_edit(record, p.comment, body).await;
+        }
         let (thread, ()) = self
             .change(id, |store, record| {
                 let c = record
@@ -540,6 +556,10 @@ impl ThreadService {
         p: CommentParams,
     ) -> Result<DeleteCommentResult, ErrorObject> {
         let id = self.own_comment(p.comment)?;
+        let record = self.record(id)?;
+        if record.backend == Backend::Host {
+            return self.host_delete(record, p.comment).await;
+        }
         let (thread, backend) = self
             .change(id, |store, record| {
                 let c = record
@@ -567,8 +587,12 @@ impl ThreadService {
         p: ThreadParams,
         status: ThreadStatus,
     ) -> Result<Thread, ErrorObject> {
-        if self.record(p.id)?.status == status {
+        let record = self.record(p.id)?;
+        if record.status == status {
             return self.get(p).await;
+        }
+        if record.backend == Backend::Host {
+            return self.host_status(record, status).await;
         }
         let (thread, ()) = self
             .change(p.id, |_, record| {
@@ -652,6 +676,11 @@ impl ThreadService {
 
     /// `review/discard`.
     pub async fn discard(&self, p: ReviewParams) -> Result<DiscardResult, ErrorObject> {
+        if tm::is_change_scope(&p.workspace) {
+            return Err(invalid(
+                "a change request's pending review lives on its host: discard it with prs/discardReview",
+            ));
+        }
         let mut discarded = 0u32;
         for record in self.pending_records(&p)? {
             let ids: Vec<CommentId> = record
@@ -802,13 +831,33 @@ fn wire(record: &Record, resolution: Option<AnchorResolution>) -> Thread {
     let a = &record.anchor;
     let root = a.root;
     let code = a.anchor.as_ref().map(|x| anchoring::code_anchor(root, x));
-    let lines = a.anchor.as_ref().map(|original| {
-        let last: &Anchor = a.current.as_ref().unwrap_or(original);
-        let span = resolution
-            .and_then(|r| r.range)
-            .unwrap_or_else(|| anchoring::code_anchor(root, last).range);
-        lines_of(&span)
-    });
+    let (lines, resolution) = match &record.remote {
+        // The host anchors it: its lines as the host has them, orphaned
+        // once outdated (shown on the file).
+        Some(h) => (
+            a.lines,
+            a.lines.map(|_| AnchorResolution {
+                status: if h.outdated {
+                    AnchorStatus::Orphaned
+                } else {
+                    AnchorStatus::Exact
+                },
+                range: None,
+                buffer: None,
+                rev: None,
+            }),
+        ),
+        None => (
+            a.anchor.as_ref().map(|original| {
+                let last: &Anchor = a.current.as_ref().unwrap_or(original);
+                let span = resolution
+                    .and_then(|r| r.range)
+                    .unwrap_or_else(|| anchoring::code_anchor(root, last).range);
+                lines_of(&span)
+            }),
+            resolution,
+        ),
+    };
     Thread {
         id: record.id,
         workspace: record.workspace.clone(),
@@ -829,10 +878,12 @@ fn wire(record: &Record, resolution: Option<AnchorResolution>) -> Thread {
         updated_at: record.updated_at,
         resolved_at: record.resolved_at,
         seq: record.seq,
+        host: record.remote.clone(),
     }
 }
 
-/// Register `threads/*` and `review/*` on `router`.
+/// Register `threads/*`, `review/*` and the change requests' `prs/threads` and
+/// `prs/createThread` ([`host`]) on `router`.
 pub fn register(router: Router, svc: Arc<ThreadService>) -> Router {
     let list = Arc::clone(&svc);
     let get = Arc::clone(&svc);
@@ -846,6 +897,7 @@ pub fn register(router: Router, svc: Arc<ThreadService>) -> Router {
     let discard = Arc::clone(&svc);
     let send = Arc::clone(&svc);
     let agent_reply = Arc::clone(&svc);
+    let router = host::register(router, Arc::clone(&svc));
     let changes = svc;
     router
         .method_with::<tm::List, _, _>(Access::daemon(), move |_ctx, p| {

@@ -557,7 +557,7 @@ pub fn author_label(store: &WorkspaceThreads, author: &Author, cx: &App) -> (Str
             let name = store.agent_name(session, cx);
             (name.chars().next().unwrap_or('A').to_string(), name)
         }
-        Author::Github { login } => (
+        Author::Host { login, .. } => (
             login.chars().next().unwrap_or('?').to_uppercase().collect(),
             login.clone(),
         ),

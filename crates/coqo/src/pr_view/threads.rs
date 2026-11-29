@@ -3,24 +3,30 @@
 //! A change request's review threads in the shared diff (board 4's thread
 //! card, board 5's PR view): a read-only [`DiffOverlay`].
 //!
-//! - **Where a thread shows.** Under its last line, on its side: a `left`
-//!   thread on the base's line (numbered at the merge base), a `right` one
-//!   on the head's. The diff has every line of both sides, so a current
-//!   thread always finds its line. A thread on the whole file, or an
-//!   outdated one whose line is gone, shows under the file's header, with
-//!   the hunk it was written on.
+//! - **The model.** The threads are the unified thread model's
+//!   ([`Thread`], `threads/*`, ADR 0022) with [`Backend::Host`] and their
+//!   host side ([`HostThread`]), as `prs/threads` imports them (#257).
+//! - **Where a thread shows.** Under its last line, on its side: an `old`
+//!   thread (GitHub's `LEFT`) on the base's line (numbered at the merge
+//!   base), a `new` one (`RIGHT`) on the head's. The diff has every line of
+//!   both sides, so a current thread always finds its line. A thread on the
+//!   whole file, or an outdated one (an orphaned anchor), shows under the
+//!   file's header, with the hunk it was written on.
 //! - **Outdated** threads say so ("OUTDATED"); **resolved** ones fold to
 //!   one line, and "Show" opens them.
 //! - **Read-only for now.** The reply field and Resolve are drawn disabled;
 //!   writing them is #107.
 //! - The gutter has a marker on each placed thread's first line; the file
 //!   list shows each file's open threads.
+//!
+//! [`Backend::Host`]: coqo_protocol::methods::threads::Backend::Host
+//! [`HostThread`]: coqo_protocol::methods::threads::HostThread
 
 use std::collections::{HashMap, HashSet};
 
 use coqo_protocol::methods::{
     git::FileDiff,
-    prs::{PrDiffSide, PrThread, PrThreadComment},
+    threads::{Author, Comment, Thread, ThreadId, ThreadSide, ThreadStatus},
 };
 use coqo_ui::{
     ActiveTokens as _,
@@ -41,8 +47,8 @@ use crate::diff::DiffOverlay;
 /// The threads of one change request, and which resolved ones are open.
 #[derive(Debug, Default)]
 pub struct PrThreadsState {
-    threads: Vec<PrThread>,
-    expanded: HashSet<String>,
+    threads: Vec<Thread>,
+    expanded: HashSet<ThreadId>,
     /// `GitHub`, for "on GitHub · 1h".
     provider: String,
     /// The host can resolve threads.
@@ -58,7 +64,7 @@ impl PrThreadsState {
         }
     }
 
-    pub fn set_threads(&mut self, threads: Vec<PrThread>, cx: &mut Context<Self>) {
+    pub fn set_threads(&mut self, threads: Vec<Thread>, cx: &mut Context<Self>) {
         self.threads = threads;
         cx.notify();
     }
@@ -69,15 +75,15 @@ impl PrThreadsState {
     }
 
     /// Open a folded resolved thread, or fold it again.
-    pub fn toggle_expanded(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.expanded.remove(id) {
-            self.expanded.insert(id.to_owned());
+    pub fn toggle_expanded(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id);
         }
         cx.notify();
     }
 
-    pub fn is_expanded(&self, id: &str) -> bool {
-        self.expanded.contains(id)
+    pub fn is_expanded(&self, id: ThreadId) -> bool {
+        self.expanded.contains(&id)
     }
 
     /// Where each thread of `path` shows in `diff`.
@@ -85,7 +91,7 @@ impl PrThreadsState {
         self.threads
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.path == path)
+            .filter(|(_, t)| t.anchor.path == path)
             .map(|(ix, t)| place(ix, t, diff))
             .collect()
     }
@@ -100,11 +106,24 @@ pub struct Placed {
     pub at: Option<(Side, u32, u32)>,
 }
 
-fn diff_side(s: PrDiffSide) -> Side {
+fn diff_side(s: ThreadSide) -> Side {
     match s {
-        PrDiffSide::Left => Side::Old,
-        PrDiffSide::Right => Side::New,
+        ThreadSide::Old => Side::Old,
+        ThreadSide::New => Side::New,
     }
+}
+
+fn resolved(t: &Thread) -> bool {
+    t.status == ThreadStatus::Resolved
+}
+
+/// The code it was written on changed since: shown on the file.
+fn outdated(t: &Thread) -> bool {
+    t.host.as_ref().is_some_and(|h| h.outdated) || t.anchor.is_orphaned()
+}
+
+fn can_resolve(t: &Thread) -> bool {
+    t.host.as_ref().is_some_and(|h| h.can_resolve)
 }
 
 /// Whether `diff` has line `line` (1-based) of `side`.
@@ -118,24 +137,19 @@ fn has_line(diff: &FileDiff, side: Side, line: u32) -> bool {
 }
 
 /// Where thread `t` (index `ix`) goes in `diff`.
-pub fn place(ix: usize, t: &PrThread, diff: &FileDiff) -> Placed {
-    let side = diff_side(t.side);
-    let at = (!t.on_file)
-        .then_some(t.line)
-        .flatten()
-        .filter(|l| has_line(diff, side, *l))
-        .map(|end| {
-            let start = t
-                .start_line
-                .filter(|s| *s <= end && t.start_side.is_none_or(|ss| ss == t.side))
-                .unwrap_or(end);
-            (side, start, end)
-        });
+pub fn place(ix: usize, t: &Thread, diff: &FileDiff) -> Placed {
+    let side = diff_side(t.anchor.side);
+    let at = t
+        .anchor
+        .lines
+        .filter(|_| !outdated(t))
+        .filter(|l| has_line(diff, side, l.end))
+        .map(|l| (side, l.start.min(l.end), l.end));
     Placed { ix, at }
 }
 
 /// The element id of thread `id`'s card.
-pub fn thread_element(id: &str) -> ElementId {
+pub fn thread_element(id: ThreadId) -> ElementId {
     ElementId::Name(format!("pr-thread-{id}").into())
 }
 
@@ -156,11 +170,20 @@ impl PrThreadsOverlay {
 }
 
 /// "line 19", "lines 3–4", "file".
-fn lines_label(t: &PrThread) -> String {
-    match (t.on_file, t.start_line, t.line.or(t.original_line)) {
-        (true, ..) | (_, _, None) => "file".to_owned(),
-        (_, Some(s), Some(e)) if s < e => format!("lines {s}–{e}"),
-        (_, _, Some(e)) => format!("line {e}"),
+fn lines_label(t: &Thread) -> String {
+    match t.anchor.lines {
+        None => "file".to_owned(),
+        Some(l) if l.start < l.end => format!("lines {}–{}", l.start, l.end),
+        Some(l) => format!("line {}", l.end),
+    }
+}
+
+/// Who wrote `c`, as the card names them.
+fn author_name(c: &Comment) -> String {
+    match &c.author {
+        Author::User => "You".to_owned(),
+        Author::Host { login, .. } => login.clone(),
+        Author::Agent { .. } => "Agent".to_owned(),
     }
 }
 
@@ -185,16 +208,11 @@ fn hunk_tail(hunk: &str) -> String {
     lines[from..].join("\n")
 }
 
-fn render_comment(
-    c: &PrThreadComment,
-    first: bool,
-    t: &PrThread,
-    provider: &str,
-    cx: &App,
-) -> AnyElement {
+fn render_comment(c: &Comment, first: bool, t: &Thread, provider: &str, cx: &App) -> AnyElement {
     let tk = cx.tokens();
     let (p, m) = (&tk.palette, &tk.metrics);
-    let login = c.author.as_ref().map_or("ghost", |a| a.login.as_str());
+    let name = author_name(c);
+    let mine = c.author == Author::User;
     let meta = format!("on {provider} · {}", age(c.created_at, now_ms()));
     div()
         .id(ElementId::Name(format!("pr-comment-{}", c.id).into()))
@@ -218,19 +236,25 @@ fn render_comment(
                         .items_center()
                         .justify_center()
                         .rounded(px(8.))
-                        .bg(p.blue.alpha(0.18))
-                        .text_color(p.blue.hsla())
+                        .bg(if mine {
+                            p.sage.alpha(0.18)
+                        } else {
+                            p.blue.alpha(0.18)
+                        })
+                        .text_color(if mine { p.sage.hsla() } else { p.blue.hsla() })
                         .text_size(px(11.))
                         .font_weight(FontWeight::BOLD)
-                        .child(author_letter(login)),
+                        .child(author_letter(&name)),
                 )
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text.hsla())
-                        .child(login.to_owned()),
+                        .child(name),
                 )
-                .child(div().text_color(p.text_subtle.hsla()).child(meta))
+                .when(!c.pending, |d| {
+                    d.child(div().text_color(p.text_subtle.hsla()).child(meta))
+                })
                 .when(first, |d| {
                     d.child(
                         div()
@@ -271,22 +295,22 @@ fn render_comment(
 
 /// One thread's card (or its folded line).
 pub fn render_thread(
-    t: &PrThread,
+    t: &Thread,
     state: &PrThreadsState,
     weak: coqo_ui::gpui::WeakEntity<PrThreadsState>,
     cx: &App,
 ) -> AnyElement {
     let tk = cx.tokens();
     let (p, m) = (&tk.palette, &tk.metrics);
-    let id = t.id.clone();
-    if t.resolved && !state.is_expanded(&t.id) {
+    let id = t.id;
+    if resolved(t) && !state.is_expanded(t.id) {
         let first = t
             .comments
             .first()
             .map(|c| first_line(&c.body))
             .unwrap_or_default();
         return div()
-            .id(thread_element(&t.id))
+            .id(thread_element(t.id))
             .test_support()
             .mx(px(14.))
             .my(px(6.))
@@ -320,16 +344,16 @@ pub fn render_thread(
                     cx,
                 )
                 .on_click(move |_, _, cx| {
-                    weak.update(cx, |s, cx| s.toggle_expanded(&id, cx)).ok();
+                    weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
                 }),
             )
             .into_any_element();
     }
-    let outdated_line = t.outdated.then(|| {
+    let outdated_line = outdated(t).then(|| {
         let snippet = t
-            .comments
-            .first()
-            .and_then(|c| c.diff_hunk.as_deref())
+            .host
+            .as_ref()
+            .and_then(|h| h.diff_hunk.as_deref())
             .map(hunk_tail)
             .filter(|s| !s.is_empty());
         div()
@@ -395,19 +419,18 @@ pub fn render_thread(
                 .opacity(0.7)
                 .child("Reply"),
         )
-        .when(state.resolvable && t.can_resolve, |d| {
+        .when(state.resolvable && can_resolve(t), |d| {
             d.child(
                 flat(
                     ElementId::Name(format!("pr-thread-resolve-{}", t.id).into()),
-                    if t.resolved { "Unresolve" } else { "Resolve" },
+                    if resolved(t) { "Unresolve" } else { "Resolve" },
                     cx,
                 )
                 .opacity(0.5)
                 .cursor_default(),
             )
         })
-        .when(t.resolved, |d| {
-            let id = t.id.clone();
+        .when(resolved(t), |d| {
             d.child(
                 flat(
                     ElementId::Name(format!("pr-thread-hide-{id}").into()),
@@ -415,12 +438,12 @@ pub fn render_thread(
                     cx,
                 )
                 .on_click(move |_, _, cx| {
-                    weak.update(cx, |s, cx| s.toggle_expanded(&id, cx)).ok();
+                    weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
                 }),
             )
         });
     div()
-        .id(thread_element(&t.id))
+        .id(thread_element(t.id))
         .test_support()
         .mx(px(14.))
         .my(px(8.))
@@ -430,7 +453,7 @@ pub fn render_thread(
         .rounded(px(14.))
         .bg(p.surface.hsla())
         .border_1()
-        .border_color(if t.outdated {
+        .border_color(if outdated(t) {
             p.sand.alpha(0.35)
         } else {
             p.border.hsla()
@@ -439,7 +462,7 @@ pub fn render_thread(
         .overflow_hidden()
         .children(outdated_line)
         .children(comments)
-        .when(t.comments_truncated, |d| {
+        .when(t.host.as_ref().is_some_and(|h| h.comments_truncated), |d| {
             d.child(
                 div()
                     .px(px(14.))
@@ -505,14 +528,14 @@ impl DiffOverlay for PrThreadsOverlay {
             return div().into_any_element();
         };
         let p = cx.tokens().palette.clone();
-        let color = if t.resolved {
+        let color = if resolved(t) {
             p.sage
-        } else if t.outdated {
+        } else if t.pending().next().is_some() || outdated(t) {
             p.sand
         } else {
             p.blue
         };
-        let (resolved, id, weak) = (t.resolved, t.id.clone(), self.state.downgrade());
+        let (folded, id, weak) = (resolved(t), t.id, self.state.downgrade());
         div()
             .id(marker.id.clone())
             .test_support()
@@ -525,8 +548,8 @@ impl DiffOverlay for PrThreadsOverlay {
             .hover(|d| d.bg(p.surface_strong.hsla()))
             .child(icon(Icon::MessageCircle, px(12.), color.hsla()))
             .on_click(move |_, _, cx| {
-                if resolved {
-                    weak.update(cx, |s, cx| s.toggle_expanded(&id, cx)).ok();
+                if folded {
+                    weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
                 }
             })
             .into_any_element()
@@ -570,7 +593,7 @@ impl DiffOverlay for PrThreadsOverlay {
         if threads.is_empty() {
             return None;
         }
-        let open = threads.iter().filter(|t| !t.resolved).count();
+        let open = threads.iter().filter(|t| !resolved(t)).count();
         let n = threads.len();
         Some(
             format!(
@@ -587,7 +610,7 @@ impl DiffOverlay for PrThreadsOverlay {
             .read(cx)
             .threads
             .iter()
-            .filter(|t| t.path == path && !t.resolved)
+            .filter(|t| t.anchor.path == path && !resolved(t))
             .count();
         (open > 0).then(|| {
             let p = &cx.tokens().palette;

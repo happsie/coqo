@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Threads and their comments in the global database (`review_threads`,
-//! `review_comments`; global migration 12).
+//! `review_comments`; global migration 12; the remote ids of a change
+//! request's threads, migration 21).
 //!
 //! Synchronous and short: the service calls it under its lock, so changes
 //! get their `change_seq` in the order they are published. A deleted
@@ -13,7 +14,8 @@ use std::path::Path;
 use coqo_anchors::Anchor;
 use coqo_protocol::methods::git::DiffSide;
 use coqo_protocol::methods::threads::{
-    Author, Backend, Comment, CommentId, ThreadId, ThreadSide, ThreadStatus,
+    Author, Backend, Comment, CommentId, HostThread, ThreadId, ThreadLines, ThreadSide,
+    ThreadStatus,
 };
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
 use coqo_storage::{GlobalDb, StorageError};
@@ -53,6 +55,10 @@ pub(crate) struct StoredAnchor {
     /// since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<Anchor>,
+    /// A host thread's lines, as the host places them (it has no
+    /// `anchor`: the host anchors it); absent on the whole file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<ThreadLines>,
 }
 
 /// A thread row with its comments.
@@ -72,6 +78,8 @@ pub(crate) struct Record {
     pub deleted: bool,
     /// The change seq of this state.
     pub seq: u64,
+    /// A host thread's host side (with its remote id).
+    pub remote: Option<HostThread>,
 }
 
 /// What [`Store::create`] needs.
@@ -82,6 +90,7 @@ pub(crate) struct NewThread {
     pub diff: Option<String>,
     pub anchor: StoredAnchor,
     pub created_at: i64,
+    pub remote: Option<HostThread>,
 }
 
 /// A comment to add.
@@ -91,6 +100,21 @@ pub(crate) struct NewComment {
     pub body: String,
     pub pending: bool,
     pub created_at: i64,
+    /// The host's id of a host thread's comment.
+    pub remote_id: Option<String>,
+}
+
+impl NewComment {
+    /// A comment kept in Coqo only.
+    pub fn local(author: Author, body: String, pending: bool, created_at: i64) -> Self {
+        Self {
+            author,
+            body,
+            pending,
+            created_at,
+            remote_id: None,
+        }
+    }
 }
 
 fn i64_of(v: u64) -> i64 {
@@ -122,7 +146,7 @@ fn parse_json<T: DeserializeOwned>(col: usize, s: &str) -> rusqlite::Result<T> {
 }
 
 const SELECT: &str = "SELECT id, workspace, backend, diff, anchor, status, created_at, \
-                      updated_at, resolved_at, deleted, change_seq FROM review_threads";
+                      updated_at, resolved_at, deleted, change_seq, remote FROM review_threads";
 
 fn thread_row(row: &Row<'_>) -> rusqlite::Result<Record> {
     let backend: String = row.get(2)?;
@@ -141,6 +165,10 @@ fn thread_row(row: &Row<'_>) -> rusqlite::Result<Record> {
         resolved_at: row.get(8)?,
         deleted: row.get(9)?,
         seq: u64_of(row.get(10)?),
+        remote: row
+            .get::<_, Option<String>>(11)?
+            .map(|s| parse_json(11, &s))
+            .transpose()?,
     })
 }
 
@@ -193,7 +221,8 @@ impl Store {
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO review_threads (workspace, backend, diff, anchor, status, created_at, \
-             updated_at, change_seq) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+             updated_at, change_seq, remote_id, remote) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9)",
             params![
                 new.workspace.0,
                 name_of(&new.backend),
@@ -202,6 +231,8 @@ impl Store {
                 name_of(&ThreadStatus::Open),
                 new.created_at,
                 i64_of(seq),
+                new.remote.as_ref().map(|r| r.id.as_str()),
+                new.remote.as_ref().map(serde_json::to_string).transpose()?,
             ],
         )?;
         let id = ThreadId(u64_of(tx.last_insert_rowid()));
@@ -220,7 +251,69 @@ impl Store {
             resolved_at: None,
             deleted: false,
             seq,
+            remote: new.remote.clone(),
         })
+    }
+
+    /// The live thread of `scope` whose host id is `remote_id`.
+    pub fn by_remote(&self, scope: &WorkspaceId, remote_id: &str) -> Result<Option<ThreadId>> {
+        Ok(self
+            .db
+            .connection()
+            .prepare_cached(
+                "SELECT id FROM review_threads WHERE workspace = ?1 AND remote_id = ?2 \
+                 AND deleted = 0 ORDER BY id DESC LIMIT 1",
+            )?
+            .query_row(params![scope.0, remote_id], |r| r.get::<_, i64>(0))
+            .optional()?
+            .map(|t| ThreadId(u64_of(t))))
+    }
+
+    /// The host ids of a thread's comments.
+    pub fn remote_comments(
+        &self,
+        thread: ThreadId,
+    ) -> Result<std::collections::HashMap<CommentId, String>> {
+        Ok(self
+            .db
+            .connection()
+            .prepare_cached(
+                "SELECT id, remote_id FROM review_comments \
+                 WHERE thread = ?1 AND remote_id IS NOT NULL",
+            )?
+            .query_map([i64_of(thread.0)], |r| {
+                Ok((CommentId(u64_of(r.get(0)?)), r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Set a comment's text, edit time and pending flag as the host has
+    /// them.
+    pub fn sync_comment(
+        &self,
+        comment: CommentId,
+        body: &str,
+        edited_at: Option<i64>,
+        pending: bool,
+    ) -> Result<()> {
+        self.db.connection().execute(
+            "UPDATE review_comments SET body = ?2, edited_at = ?3, pending = ?4 WHERE id = ?1",
+            params![i64_of(comment.0), body, edited_at, pending],
+        )?;
+        Ok(())
+    }
+
+    /// The scopes (change requests) that have live host threads.
+    pub fn host_scopes(&self) -> Result<Vec<WorkspaceId>> {
+        Ok(self
+            .db
+            .connection()
+            .prepare_cached(
+                "SELECT DISTINCT workspace FROM review_threads \
+                 WHERE remote_id IS NOT NULL AND deleted = 0",
+            )?
+            .query_map([], |r| Ok(WorkspaceId(r.get(0)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     /// One thread with its comments (a deleted one too).
@@ -301,7 +394,7 @@ impl Store {
     pub fn bump(&self, record: &Record, seq: u64) -> Result<()> {
         self.db.connection().execute(
             "UPDATE review_threads SET status = ?2, updated_at = ?3, resolved_at = ?4, \
-             deleted = ?5, anchor = ?6, change_seq = ?7 WHERE id = ?1",
+             deleted = ?5, anchor = ?6, change_seq = ?7, remote = ?8 WHERE id = ?1",
             params![
                 i64_of(record.id.0),
                 name_of(&record.status),
@@ -310,6 +403,11 @@ impl Store {
                 record.deleted,
                 serde_json::to_string(&record.anchor)?,
                 i64_of(seq),
+                record
+                    .remote
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
             ],
         )?;
         Ok(())
@@ -382,14 +480,15 @@ fn insert_comment(
     new: &NewComment,
 ) -> Result<Comment> {
     conn.execute(
-        "INSERT INTO review_comments (thread, author, body, pending, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO review_comments (thread, author, body, pending, created_at, remote_id) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             i64_of(thread.0),
             serde_json::to_string(&new.author)?,
             new.body,
             new.pending,
             new.created_at,
+            new.remote_id,
         ],
     )?;
     Ok(Comment {
@@ -433,18 +532,15 @@ mod tests {
                 version: DiffSide::Worktree,
                 anchor: Some(Anchor::lines("src/main.rs", &snap, 1..=1).unwrap()),
                 current: None,
+                lines: None,
             },
             created_at: 10,
+            remote: None,
         }
     }
 
     fn comment(author: Author, body: &str, pending: bool) -> NewComment {
-        NewComment {
-            author,
-            body: body.into(),
-            pending,
-            created_at: 11,
-        }
+        NewComment::local(author, body.into(), pending, 11)
     }
 
     #[test]

@@ -433,6 +433,26 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ) WITHOUT ROWID;
         ",
     },
+    Migration {
+        version: 21,
+        name: "review thread remote ids",
+        // A change request's review threads on its code host (#257, the
+        // `host` thread backend, ADR 0022/0039). Their `workspace` is the
+        // change request's scope (`change:<provider>:<host>/<owner>/<name>#<n>`,
+        // the change request they belong to). `remote_id` is the host's
+        // opaque id of the thread (GitHub: its GraphQL node id) and
+        // `remote` the JSON `HostThread` (the change request, outdated,
+        // permissions, the diff hunk); a comment's `remote_id` is the
+        // host's id of the comment (GitHub: its node id). All NULL for
+        // local threads.
+        sql: "
+            ALTER TABLE review_threads ADD COLUMN remote_id TEXT;
+            ALTER TABLE review_threads ADD COLUMN remote TEXT;
+            ALTER TABLE review_comments ADD COLUMN remote_id TEXT;
+            CREATE INDEX review_threads_remote ON review_threads (workspace, remote_id)
+                WHERE remote_id IS NOT NULL;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

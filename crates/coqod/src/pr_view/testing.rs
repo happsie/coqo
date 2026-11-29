@@ -4,15 +4,23 @@
 //! the UI against an in-process daemon): change requests, files, file
 //! contents, threads, reviews, checks and a conversation set up front, and
 //! a log of every call. No network.
+//!
+//! The review writes act on the script like a host would (#257, #107): one
+//! pending review per change request, threads and replies added to it as
+//! pending comments, edits, deletions, resolving, submitting (the review's
+//! comments become submitted) and discarding (they go). Each is logged, so
+//! a test can assert that nothing others can see
+//! ([`Call::is_visible_write`]) was sent before the user submitted.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use coqo_githost::{
     Account, AccountKind, Capabilities, ChangeDetails, ChangeRef, ChangeRequest, ChangeSearch,
-    ChangeState, ChangedFile, Checks, CloneUrls, Comment, CommentId, Cursor, GitHost, GitHostError,
-    MergeState, Mergeable, NewThread, Page, Provider, ProviderKind, RateLimitState, RepoRef,
-    Review, ReviewId, ReviewThread, ThreadComment, ThreadId, TimelineItem, Verdict,
+    ChangeState, ChangedFile, Checks, CloneUrls, Comment, CommentId, CommentState, Cursor, GitHost,
+    GitHostError, MergeState, Mergeable, NewThread, Page, Provider, ProviderKind, RateLimitState,
+    RepoRef, Review, ReviewId, ReviewState, ReviewThread, ThreadComment, ThreadId, TimelineItem,
+    Verdict,
 };
 use futures_util::future::BoxFuture;
 
@@ -35,8 +43,66 @@ pub enum Call {
     Checks,
     /// `conversation`.
     Conversation,
-    /// Any write or search: the PR view must make none.
+    /// `pending_review` (a read).
+    PendingReview,
+    /// `start_review`: a pending review, seen by the user only.
+    StartReview,
+    /// `add_thread` into a pending review.
+    AddThread { review: String, thread: NewThread },
+    /// `reply`, into `review` when given (else posted at once).
+    Reply {
+        thread: String,
+        review: Option<String>,
+        body: String,
+    },
+    /// `edit_review_comment`; `pending`: the comment was in the pending
+    /// review when the call came.
+    EditReviewComment {
+        comment: String,
+        body: String,
+        pending: bool,
+    },
+    /// `delete_review_comment`; `pending` as for an edit.
+    DeleteReviewComment { comment: String, pending: bool },
+    /// `set_thread_resolved`: takes effect at once.
+    SetResolved { thread: String, resolved: bool },
+    /// `submit_review`: posts the review.
+    SubmitReview {
+        review: String,
+        verdict: Verdict,
+        body: Option<String>,
+    },
+    /// `discard_review`.
+    DiscardReview { review: String },
+    /// A conversation write: the PR view must make none.
     Other(&'static str),
+}
+
+impl Call {
+    /// Whether the call changes something others on the host can see: a
+    /// post, an edit of a posted comment, resolving, submitting. Reads,
+    /// and everything in the user's pending review, are not.
+    pub fn is_visible_write(&self) -> bool {
+        match self {
+            Call::Details(_)
+            | Call::MergeBase(..)
+            | Call::Files
+            | Call::FileAt(..)
+            | Call::Threads
+            | Call::Reviews
+            | Call::Checks
+            | Call::Conversation
+            | Call::PendingReview
+            | Call::StartReview
+            | Call::AddThread { .. }
+            | Call::DiscardReview { .. } => false,
+            Call::Reply { review, .. } => review.is_none(),
+            Call::EditReviewComment { pending, .. } | Call::DeleteReviewComment { pending, .. } => {
+                !pending
+            }
+            Call::SetResolved { .. } | Call::SubmitReview { .. } | Call::Other(_) => true,
+        }
+    }
 }
 
 /// What the mock answers with.
@@ -62,6 +128,80 @@ pub struct Script {
     pub conversation: HashMap<u64, Vec<TimelineItem>>,
     /// Every call fails with this, while set.
     pub fail: Option<GitHostError>,
+    /// The user's pending review per change request number.
+    pub pending: HashMap<u64, Review>,
+    /// The signed-in login (default `me`).
+    pub login: Option<String>,
+    /// Ids handed out so far.
+    pub ids: u64,
+}
+
+impl Script {
+    fn viewer(&self) -> String {
+        self.login.clone().unwrap_or_else(|| "me".into())
+    }
+
+    fn next_id(&mut self, prefix: &str) -> String {
+        self.ids += 1;
+        format!("{prefix}_{}", self.ids)
+    }
+
+    /// The change request number of a pending review.
+    fn review_change(&self, review: &ReviewId) -> coqo_githost::Result<u64> {
+        self.pending
+            .iter()
+            .find(|(_, r)| r.id == *review)
+            .map(|(n, _)| *n)
+            .ok_or_else(|| GitHostError::NotFound {
+                what: review.0.clone(),
+            })
+    }
+
+    /// A new comment by the user; pending in `review`.
+    fn new_comment(&mut self, review: Option<&ReviewId>, body: &str) -> ThreadComment {
+        let id = self.next_id("PRRC");
+        ThreadComment {
+            id: CommentId(id),
+            author: Some(user(&self.viewer())),
+            body: body.into(),
+            created_at: 1_795_945_000_000 + i64::try_from(self.ids).unwrap_or(0),
+            edited_at: None,
+            url: String::new(),
+            review: review.cloned(),
+            state: if review.is_some() {
+                CommentState::Pending
+            } else {
+                CommentState::Submitted
+            },
+            commit_sha: Some("head0000".into()),
+            original_commit_sha: Some("head0000".into()),
+            diff_hunk: None,
+            reply_to: None,
+            provider_data: serde_json::Value::Null,
+        }
+    }
+
+    fn thread_mut(&mut self, id: &ThreadId) -> coqo_githost::Result<&mut ReviewThread> {
+        self.threads
+            .values_mut()
+            .flatten()
+            .find(|t| t.id == *id)
+            .ok_or_else(|| GitHostError::NotFound { what: id.0.clone() })
+    }
+
+    fn comment_mut(&mut self, id: &CommentId) -> coqo_githost::Result<&mut ThreadComment> {
+        self.threads
+            .values_mut()
+            .flatten()
+            .flat_map(|t| t.comments.iter_mut())
+            .find(|c| c.id == *id)
+            .ok_or_else(|| GitHostError::NotFound { what: id.0.clone() })
+    }
+
+    fn comment_pending(&mut self, id: &CommentId) -> bool {
+        self.comment_mut(id)
+            .is_ok_and(|c| c.state == CommentState::Pending)
+    }
 }
 
 /// The scripted host. See the module docs.
@@ -235,7 +375,7 @@ impl GitHost for MockHost {
     }
 
     fn viewer(&self) -> BoxFuture<'_, coqo_githost::Result<Account>> {
-        Self::ready(Ok(user("me")))
+        Self::ready(Ok(user(&self.script().viewer())))
     }
 
     fn search_changes<'a>(
@@ -392,70 +532,239 @@ impl GitHost for MockHost {
 
     fn pending_review<'a>(
         &'a self,
-        _: &'a ChangeRef,
+        change: &'a ChangeRef,
     ) -> BoxFuture<'a, coqo_githost::Result<Option<Review>>> {
-        self.other("pending_review")
+        let r = self
+            .log(Call::PendingReview)
+            .map(|()| self.script().pending.get(&change.number).cloned());
+        Self::ready(r)
     }
 
     fn start_review<'a>(
         &'a self,
-        _: &'a ChangeRef,
+        change: &'a ChangeRef,
         _: Option<&'a str>,
     ) -> BoxFuture<'a, coqo_githost::Result<Review>> {
-        self.other("start_review")
+        let r = self.log(Call::StartReview).and_then(|()| {
+            let mut s = self.script();
+            if s.pending.contains_key(&change.number) {
+                return Err(GitHostError::Rejected {
+                    message: "you already have a pending review".into(),
+                });
+            }
+            let id = s.next_id("PRR");
+            let review = Review {
+                id: ReviewId(id),
+                author: Some(user(&s.viewer())),
+                state: ReviewState::Pending,
+                body: String::new(),
+                submitted_at: None,
+                commit_sha: None,
+                url: String::new(),
+            };
+            s.pending.insert(change.number, review.clone());
+            Ok(review)
+        });
+        Self::ready(r)
     }
 
     fn add_thread<'a>(
         &'a self,
-        _: &'a ReviewId,
-        _: &'a NewThread,
+        review: &'a ReviewId,
+        thread: &'a NewThread,
     ) -> BoxFuture<'a, coqo_githost::Result<ReviewThread>> {
-        self.other("add_thread")
+        let r = self
+            .log(Call::AddThread {
+                review: review.0.clone(),
+                thread: thread.clone(),
+            })
+            .and_then(|()| {
+                let mut s = self.script();
+                let number = s.review_change(review)?;
+                let id = s.next_id("PRRT");
+                let comment = s.new_comment(Some(review), &thread.body);
+                let t = ReviewThread {
+                    id: ThreadId(id),
+                    path: thread.path.clone(),
+                    subject: thread.subject,
+                    side: thread.side,
+                    line: thread.line,
+                    start_line: thread.start_line,
+                    start_side: thread.start_side,
+                    original_line: thread.line,
+                    original_start_line: thread.start_line,
+                    outdated: false,
+                    resolved: false,
+                    resolved_by: None,
+                    can_reply: true,
+                    can_resolve: true,
+                    can_unresolve: false,
+                    comments: vec![comment],
+                    comments_truncated: false,
+                    provider_data: serde_json::Value::Null,
+                };
+                s.threads.entry(number).or_default().push(t.clone());
+                Ok(t)
+            });
+        Self::ready(r)
     }
 
     fn reply<'a>(
         &'a self,
-        _: &'a ThreadId,
-        _: Option<&'a ReviewId>,
-        _: &'a str,
+        thread: &'a ThreadId,
+        review: Option<&'a ReviewId>,
+        body: &'a str,
     ) -> BoxFuture<'a, coqo_githost::Result<ThreadComment>> {
-        self.other("reply")
+        let r = self
+            .log(Call::Reply {
+                thread: thread.0.clone(),
+                review: review.map(|r| r.0.clone()),
+                body: body.into(),
+            })
+            .and_then(|()| {
+                let mut s = self.script();
+                if let Some(review) = review {
+                    s.review_change(review)?;
+                }
+                let comment = s.new_comment(review, body);
+                let t = s.thread_mut(thread)?;
+                t.comments.push(comment.clone());
+                Ok(comment)
+            });
+        Self::ready(r)
     }
 
     fn edit_review_comment<'a>(
         &'a self,
-        _: &'a CommentId,
-        _: &'a str,
+        comment: &'a CommentId,
+        body: &'a str,
     ) -> BoxFuture<'a, coqo_githost::Result<ThreadComment>> {
-        self.other("edit_review_comment")
+        let pending = self.script().comment_pending(comment);
+        let r = self
+            .log(Call::EditReviewComment {
+                comment: comment.0.clone(),
+                body: body.into(),
+                pending,
+            })
+            .and_then(|()| {
+                let mut s = self.script();
+                let c = s.comment_mut(comment)?;
+                c.body = body.into();
+                c.edited_at = Some(c.created_at + 1);
+                Ok(c.clone())
+            });
+        Self::ready(r)
     }
 
     fn delete_review_comment<'a>(
         &'a self,
-        _: &'a CommentId,
+        comment: &'a CommentId,
     ) -> BoxFuture<'a, coqo_githost::Result<()>> {
-        self.other("delete_review_comment")
+        let pending = self.script().comment_pending(comment);
+        let r = self
+            .log(Call::DeleteReviewComment {
+                comment: comment.0.clone(),
+                pending,
+            })
+            .and_then(|()| {
+                let mut s = self.script();
+                s.comment_mut(comment)?;
+                for threads in s.threads.values_mut() {
+                    for t in threads.iter_mut() {
+                        t.comments.retain(|c| c.id != *comment);
+                    }
+                    threads.retain(|t| !t.comments.is_empty());
+                }
+                Ok(())
+            });
+        Self::ready(r)
     }
 
     fn set_thread_resolved<'a>(
         &'a self,
-        _: &'a ThreadId,
-        _: bool,
+        thread: &'a ThreadId,
+        resolved: bool,
     ) -> BoxFuture<'a, coqo_githost::Result<()>> {
-        self.other("set_thread_resolved")
+        let r = self
+            .log(Call::SetResolved {
+                thread: thread.0.clone(),
+                resolved,
+            })
+            .and_then(|()| {
+                let mut s = self.script();
+                let viewer = s.viewer();
+                let t = s.thread_mut(thread)?;
+                t.resolved = resolved;
+                t.resolved_by = resolved.then(|| user(&viewer));
+                t.can_resolve = !resolved;
+                t.can_unresolve = resolved;
+                Ok(())
+            });
+        Self::ready(r)
     }
 
     fn submit_review<'a>(
         &'a self,
-        _: &'a ReviewId,
-        _: Verdict,
-        _: Option<&'a str>,
+        review: &'a ReviewId,
+        verdict: Verdict,
+        body: Option<&'a str>,
     ) -> BoxFuture<'a, coqo_githost::Result<Review>> {
-        self.other("submit_review")
+        let r = self
+            .log(Call::SubmitReview {
+                review: review.0.clone(),
+                verdict,
+                body: body.map(str::to_owned),
+            })
+            .and_then(|()| {
+                let mut s = self.script();
+                let number = s.review_change(review)?;
+                let mut done = s
+                    .pending
+                    .remove(&number)
+                    .ok_or_else(|| GitHostError::NotFound {
+                        what: review.0.clone(),
+                    })?;
+                for t in s.threads.values_mut().flatten() {
+                    for c in &mut t.comments {
+                        if c.review.as_ref() == Some(review) {
+                            c.state = CommentState::Submitted;
+                        }
+                    }
+                }
+                done.state = match verdict {
+                    Verdict::Comment => ReviewState::Commented,
+                    Verdict::Approve => ReviewState::Approved,
+                    Verdict::RequestChanges => ReviewState::ChangesRequested,
+                };
+                done.body = body.unwrap_or_default().to_owned();
+                done.submitted_at = Some(1_795_950_000_000);
+                s.reviews.entry(number).or_default().push(done.clone());
+                Ok(done)
+            });
+        Self::ready(r)
     }
 
-    fn discard_review<'a>(&'a self, _: &'a ReviewId) -> BoxFuture<'a, coqo_githost::Result<()>> {
-        self.other("discard_review")
+    fn discard_review<'a>(
+        &'a self,
+        review: &'a ReviewId,
+    ) -> BoxFuture<'a, coqo_githost::Result<()>> {
+        let r = self
+            .log(Call::DiscardReview {
+                review: review.0.clone(),
+            })
+            .and_then(|()| {
+                let mut s = self.script();
+                let number = s.review_change(review)?;
+                s.pending.remove(&number);
+                for threads in s.threads.values_mut() {
+                    for t in threads.iter_mut() {
+                        t.comments.retain(|c| c.review.as_ref() != Some(review));
+                    }
+                    threads.retain(|t| !t.comments.is_empty());
+                }
+                Ok(())
+            });
+        Self::ready(r)
     }
 
     fn post_comment<'a>(
