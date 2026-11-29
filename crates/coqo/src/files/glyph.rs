@@ -25,7 +25,7 @@ pub enum Accent {
 }
 
 impl Accent {
-    fn rgb(self, p: &Palette) -> Rgb {
+    pub fn rgb(self, p: &Palette) -> Rgb {
         match self {
             Accent::Lavender => p.lavender,
             Accent::Peach => p.peach,

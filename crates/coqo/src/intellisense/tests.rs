@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The bolt's chrome against board 1, with the daemon's answer set as it
+//! would arrive. The daemon's side (switching servers, the settings, the
+//! agent policy) is tested in `coqod/tests/intellisense.rs`.
+
+use std::rc::Rc;
+
+use coqo_protocol::methods::intellisense::{LanguageInfo, LanguageState, ListResult, OnSource};
+use coqo_protocol::methods::lsp::InstallInfo;
+use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceInfo, WorkspaceRoot};
+use coqo_ui::{
+    Appearance,
+    dock::store::MemoryLayoutStore,
+    gpui::{
+        AnyWindowHandle, AppContext as _, Bounds, ElementId, Entity, Point, WindowBounds,
+        WindowOptions, px, size,
+    },
+    test::{TestAppContext, TestWindowExt as _},
+};
+
+use super::{Bolt, button_label, bytes, detail, on_for_file, summary, total_memory};
+use crate::shell::{DEFAULT_WORKSPACE, Shell};
+use crate::workspace::{self, Workspaces};
+
+const GB: u64 = 1024 * 1024 * 1024;
+const MB: u64 = 1024 * 1024;
+
+fn lang(id: &str, name: &str, ext: &str, server: &str) -> LanguageInfo {
+    LanguageInfo {
+        id: id.into(),
+        name: name.into(),
+        extensions: vec![ext.into()],
+        server: server.into(),
+        server_label: server.into(),
+        on: false,
+        source: OnSource::Default,
+        woken_by_agent: false,
+        state: LanguageState::Sleeping,
+        rss_bytes: None,
+        estimate_bytes: None,
+        files: 3,
+        progress: None,
+        message: None,
+        install: None,
+    }
+}
+
+/// Board 1: Kotlin on and indexed, Java asleep, and a third language whose
+/// server is not installed.
+fn board() -> ListResult {
+    let kotlin = LanguageInfo {
+        on: true,
+        source: OnSource::Workspace,
+        state: LanguageState::Ready,
+        rss_bytes: Some(1400 * MB),
+        ..lang("kotlin", "Kotlin", "kt", "kotlin-lsp")
+    };
+    let java = LanguageInfo {
+        estimate_bytes: Some(1100 * MB),
+        ..lang("java", "Java", "java", "jdtls")
+    };
+    let go = LanguageInfo {
+        state: LanguageState::Missing,
+        install: Some(InstallInfo {
+            method: "goInstall".into(),
+            package: "golang.org/x/tools/gopls".into(),
+            version: "v0.20.0".into(),
+            runtime: Some("go".into()),
+        }),
+        ..lang("go", "Go", "go", "gopls")
+    };
+    ListResult {
+        languages: vec![kotlin, java, go],
+        agents_wake: true,
+        agent_idle_minutes: 10,
+        indexing: false,
+    }
+}
+
+#[test]
+fn the_text_says_what_board_one_says() {
+    let list = board();
+    assert_eq!(
+        button_label(Some(&list)).as_deref(),
+        Some("Intellisense · 1 of 3")
+    );
+    assert_eq!(button_label(None), None);
+    assert_eq!(detail(&list.languages[0]), "kotlin-lsp · indexed · 1.4 GB");
+    assert_eq!(
+        detail(&list.languages[1]),
+        "jdtls · sleeping · ~1.1 GB when on"
+    );
+    assert_eq!(detail(&list.languages[2]), "gopls · Not installed");
+    assert_eq!(
+        summary(&list),
+        (
+            Some("⚡ Kotlin on".into()),
+            Some("Java, Go · syntax only".into())
+        )
+    );
+    assert_eq!(total_memory(&list), Some(1400 * MB));
+    assert_eq!(bytes(150 * MB), "150 MB");
+    assert_eq!(bytes(2 * GB), "2.0 GB");
+
+    let mut woken = list.languages[1].clone();
+    woken.woken_by_agent = true;
+    woken.state = LanguageState::Indexing;
+    woken.rss_bytes = Some(300 * MB);
+    assert_eq!(
+        detail(&woken),
+        "jdtls · indexing… · 300 MB · woken by an agent"
+    );
+}
+
+struct Ui {
+    cx: TestAppContext,
+    window: AnyWindowHandle,
+    bolt: Entity<Bolt>,
+    ws: WorkspaceId,
+}
+
+fn name(id: &str) -> ElementId {
+    ElementId::Name(id.to_owned().into())
+}
+
+fn workspace_info() -> WorkspaceInfo {
+    WorkspaceInfo {
+        id: WorkspaceId("w1".into()),
+        name: "checkout-service".into(),
+        roots: vec![WorkspaceRoot {
+            id: RootId(0),
+            name: "checkout-service".into(),
+            path: "/tmp/checkout-service".into(),
+        }],
+        created_at: 0,
+        last_opened_at: 0,
+        open: true,
+        project: None,
+    }
+}
+
+impl Ui {
+    fn open(list: ListResult) -> Self {
+        let cx = TestAppContext::single();
+        let window = cx.update(|cx| {
+            coqo_ui::init(Appearance::Dark, cx);
+            workspace::init(None, cx);
+            crate::shell::init(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(1440.), px(900.)),
+                })),
+                ..Default::default()
+            };
+            coqo_ui::open_window(options, cx, |window, cx| {
+                let store = Rc::new(MemoryLayoutStore::default());
+                cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
+            })
+            .unwrap()
+            .0
+        });
+        let bolt = cx.read(|cx| Bolt::global(cx).unwrap());
+        let ws = workspace_info().id;
+        cx.update(|cx| {
+            let workspaces = cx
+                .update_window(window, |_, window, cx| Workspaces::for_window(window, cx))
+                .unwrap()
+                .unwrap();
+            workspaces.update(cx, |w, cx| w.set_current_for_tests(workspace_info(), cx));
+            bolt.update(cx, |b, cx| b.set_for_tests(ws.clone(), list, cx));
+        });
+        let mut ui = Self {
+            cx,
+            window,
+            bolt,
+            ws,
+        };
+        ui.frame();
+        ui
+    }
+
+    fn frame(&mut self) {
+        self.cx.run_until_parked();
+        self.cx
+            .update_window(self.window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+
+    fn shows(&mut self, id: &str) -> bool {
+        self.frame();
+        self.cx
+            .update_window(self.window, |_, window, _| {
+                window.try_find(name(id)).is_some()
+            })
+            .unwrap()
+    }
+
+    fn click(&mut self, id: &str) {
+        self.frame();
+        self.cx
+            .update_window(self.window, |_, window, cx| window.click(name(id), cx))
+            .unwrap();
+        self.frame();
+    }
+}
+
+#[test]
+fn the_popover_shows_one_switch_per_language_as_on_board_one() {
+    let mut ui = Ui::open(board());
+    // The button is lit ("Intellisense · 1 of 3"), the status bar sums up.
+    assert!(ui.shows("bolt-label"));
+    assert!(ui.shows("status-bolt-on"));
+    assert!(ui.shows("status-bolt-off"));
+    assert!(ui.shows("status-bolt-memory"));
+    assert!(!ui.shows("bolt-popover"));
+
+    ui.click("bolt");
+    assert!(ui.shows("bolt-popover"));
+    for id in ["kotlin", "java", "go"] {
+        assert!(ui.shows(&format!("bolt-row-{id}")), "{id}'s row");
+        assert!(ui.shows(&format!("bolt-detail-{id}")), "{id}'s detail");
+    }
+    assert!(ui.shows("bolt-switch-kotlin"));
+    assert!(ui.shows("bolt-switch-java"));
+    assert!(ui.shows("bolt-agents-wake"));
+    assert!(!ui.shows("bolt-empty"));
+    // A click outside closes it.
+    ui.click("status-bar");
+    assert!(!ui.shows("bolt-popover"));
+}
+
+#[test]
+fn a_missing_server_shows_not_installed_and_install() {
+    let mut ui = Ui::open(board());
+    ui.click("bolt");
+    assert!(ui.shows("bolt-install-go"), "Install instead of a switch");
+    assert!(!ui.shows("bolt-switch-go"));
+    // Without a daemon nothing is sent; the popover stays.
+    ui.click("bolt-install-go");
+    assert!(ui.shows("bolt-popover"));
+}
+
+#[test]
+fn nothing_on_reads_syntax_only_and_shows_no_memory() {
+    let mut list = board();
+    list.languages[0].on = false;
+    list.languages[0].state = LanguageState::Sleeping;
+    list.languages[0].rss_bytes = None;
+    assert_eq!(
+        button_label(Some(&list)).as_deref(),
+        Some("Intellisense · 0 of 3")
+    );
+    assert_eq!(summary(&list), (None, Some("Syntax only".into())));
+    let mut ui = Ui::open(list);
+    assert!(ui.shows("status-bolt-off"));
+    assert!(!ui.shows("status-bolt-on"));
+    assert!(!ui.shows("status-bolt-memory"));
+    let ws = ui.ws.clone();
+    assert!(!ui.cx.read(|cx| on_for_file(cx, &ws, "Discount.kt")));
+    let _ = &ui.bolt;
+}
+
+#[test]
+fn file_tabs_of_a_language_that_is_on_get_the_bolt() {
+    let ui = Ui::open(board());
+    let ws = ui.ws.clone();
+    ui.cx.read(|cx| {
+        assert!(on_for_file(cx, &ws, "DiscountService.kt"));
+        assert!(on_for_file(cx, &ws, "Money.KT"), "extensions in any case");
+        assert!(
+            !on_for_file(cx, &ws, "CheckoutService.java"),
+            "Java is asleep"
+        );
+        assert!(!on_for_file(cx, &ws, "main.go"), "not installed");
+        assert!(!on_for_file(cx, &ws, "README"));
+        assert!(!on_for_file(cx, &WorkspaceId("other".into()), "A.kt"));
+    });
+}
+
+/// Renders the shell with the bolt's popover open, offscreen, to PNGs for
+/// review against board 1. Needs a GPU:
+/// `cargo test -p coqo -- --ignored bolt_screenshots`. Writes to
+/// `$COQO_SHOT_DIR` (default: the system temp dir).
+#[test]
+#[ignore = "needs a GPU; run manually"]
+fn bolt_screenshots() {
+    use coqo_ui::test::render_offscreen;
+
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let image = render_offscreen(appearance, size(1440., 900.), move |window, cx| {
+            workspace::init(None, cx);
+            crate::shell::init(cx);
+            let bolt = Bolt::global(cx).unwrap();
+            let handle = window.window_handle();
+            let store = Rc::new(MemoryLayoutStore::default());
+            cx.new(|cx| {
+                let shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
+                shell
+                    .workspaces()
+                    .update(cx, |w, cx| w.set_current_for_tests(workspace_info(), cx));
+                bolt.update(cx, |b, cx| {
+                    b.set_for_tests(workspace_info().id, board(), cx);
+                    b.open_for_tests(handle, cx);
+                });
+                shell
+            })
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("coqo-bolt-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
+}

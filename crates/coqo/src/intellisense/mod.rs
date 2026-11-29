@@ -1,0 +1,495 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The ⚡ bolt (board 1, PLAN §7.1.1, #48): which languages' servers run in
+//! the window's workspace.
+//!
+//! - The top bar's button, "Intellisense · 1 of 3", opens a popover with one
+//!   switch per language found in the workspace, its server, state and
+//!   memory, and the agent policy ("Let agents wake a sleeping server").
+//!   A language whose server is missing shows "Not installed" and Install.
+//! - The status bar says which languages are on ("⚡ Kotlin on"), which are
+//!   syntax only, and how much memory the servers take.
+//! - A file tab whose language is on carries a ⚡ ([`on_for_file`]).
+//!
+//! The daemon decides (`intellisense/*`); [`Bolt`] holds its last answer per
+//! workspace, follows `intellisense/changes`, and asks again every few
+//! seconds while a server runs, for its memory.
+
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use coqo_protocol::methods::intellisense::{
+    self as ism, LanguageInfo, LanguageState, ListParams, ListResult,
+};
+use coqo_protocol::methods::workspace::WorkspaceId;
+use coqo_ui::{
+    gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Global, Task},
+    slots::{Slot, Slots},
+};
+use serde_json::json;
+
+use crate::daemon::{Daemon, DaemonEvent};
+
+/// `intellisense.agents_wake` (the daemon's setting).
+pub const AGENTS_WAKE: &str = "intellisense.agents_wake";
+/// How often the list is asked again while a server runs (its memory).
+const POLL: Duration = Duration::from_secs(4);
+/// A click on the button right after a click outside closed the popover is
+/// that same click.
+const REOPEN_GUARD: Duration = Duration::from_millis(250);
+
+/// One workspace's bolt.
+#[derive(Default)]
+struct Entry {
+    list: Option<ListResult>,
+    error: Option<String>,
+    /// A fetch is in flight; `again`: another one was asked for meanwhile.
+    fetching: bool,
+    again: bool,
+    _changes: Option<Task<()>>,
+    _poll: Option<Task<()>>,
+}
+
+/// The bolt's state for every workspace a window shows.
+#[derive(Default)]
+pub struct Bolt {
+    workspaces: HashMap<WorkspaceId, Entry>,
+    /// Languages whose switch was flipped and not answered yet.
+    pending: HashSet<(WorkspaceId, String)>,
+    open_in: Option<AnyWindowHandle>,
+    closed_at: Option<Instant>,
+    _daemon: Option<coqo_ui::gpui::Subscription>,
+}
+
+struct GlobalBolt(Entity<Bolt>);
+
+impl Global for GlobalBolt {}
+
+/// Register the bolt's chrome: the top bar's button, the status bar's
+/// summary and memory.
+pub fn init(cx: &mut App) {
+    let bolt = cx.new(|cx| {
+        let mut bolt = Bolt::default();
+        if let Some(daemon) = Daemon::global(cx) {
+            bolt._daemon = Some(cx.subscribe(
+                &daemon,
+                |this: &mut Bolt, _, event: &DaemonEvent, cx| {
+                    if matches!(event, DaemonEvent::Connected) {
+                        let ids: Vec<WorkspaceId> = this.workspaces.keys().cloned().collect();
+                        this.workspaces.clear();
+                        for id in ids {
+                            this.watch(id, cx);
+                        }
+                    }
+                },
+            ));
+        }
+        bolt
+    });
+    cx.set_global(GlobalBolt(bolt));
+    Slots::register(cx, Slot::TopBarEnd, "bolt", 0, view::top_bar_item);
+    Slots::register(
+        cx,
+        Slot::StatusBarStart,
+        "intellisense",
+        20,
+        view::status_item,
+    );
+    Slots::register(
+        cx,
+        Slot::StatusBarEnd,
+        "intellisense-memory",
+        20,
+        view::memory_item,
+    );
+}
+
+/// Whether `file_name`'s language has intellisense on in `workspace` (the
+/// tab's ⚡).
+pub fn on_for_file(cx: &App, workspace: &WorkspaceId, file_name: &str) -> bool {
+    let Some(bolt) = Bolt::global(cx) else {
+        return false;
+    };
+    let Some(ext) = file_name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+    else {
+        return false;
+    };
+    bolt.read(cx).list(workspace).is_some_and(|l| {
+        l.languages
+            .iter()
+            .any(|lang| is_running(lang) && lang.extensions.contains(&ext))
+    })
+}
+
+/// Whether the language is on (or awake for an agent) and its server can
+/// run.
+pub fn is_running(lang: &LanguageInfo) -> bool {
+    (lang.on || lang.woken_by_agent)
+        && !matches!(
+            lang.state,
+            LanguageState::Missing | LanguageState::Installing | LanguageState::Failed
+        )
+}
+
+impl Bolt {
+    /// The app's bolt, once [`init`] ran.
+    pub fn global(cx: &App) -> Option<Entity<Bolt>> {
+        cx.try_global::<GlobalBolt>().map(|g| g.0.clone())
+    }
+
+    /// The daemon's last answer for `workspace`.
+    pub fn list(&self, workspace: &WorkspaceId) -> Option<&ListResult> {
+        self.workspaces.get(workspace)?.list.as_ref()
+    }
+
+    /// The last failure for `workspace` (a switch that did not apply).
+    pub fn error(&self, workspace: &WorkspaceId) -> Option<&str> {
+        self.workspaces.get(workspace)?.error.as_deref()
+    }
+
+    pub fn is_pending(&self, workspace: &WorkspaceId, language: &str) -> bool {
+        self.pending
+            .contains(&(workspace.clone(), language.to_owned()))
+    }
+
+    /// Whether the popover is open in `window`.
+    pub fn is_open_in(&self, window: AnyWindowHandle) -> bool {
+        self.open_in == Some(window)
+    }
+
+    /// Open the popover in `window`, or close it.
+    pub fn toggle(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.open_in == Some(window) {
+            self.close(cx);
+            return;
+        }
+        if self.closed_at.is_some_and(|t| t.elapsed() < REOPEN_GUARD) {
+            return;
+        }
+        self.open_in = Some(window);
+        cx.notify();
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open_in.take().is_some() {
+            self.closed_at = Some(Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// Follow `workspace`'s languages (once): list them, and again on every
+    /// change.
+    pub fn watch(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+        if self.workspaces.contains_key(&workspace) {
+            return;
+        }
+        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+            return;
+        };
+        let changes = daemon.read(cx).subscribe::<ism::Changes>(ListParams {
+            workspace: workspace.clone(),
+        });
+        let ws = workspace.clone();
+        let follow = cx.spawn(async move |this, cx| {
+            let Ok(mut stream) = changes.await else {
+                return;
+            };
+            while let Some(Ok(_)) = stream.next().await {
+                if this.update(cx, |this, cx| this.fetch(&ws, cx)).is_err() {
+                    return;
+                }
+            }
+        });
+        let ws = workspace.clone();
+        let poll = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let running = this.update(cx, |this, cx| {
+                    let running = this.list(&ws).is_some_and(|l| {
+                        l.languages
+                            .iter()
+                            .any(|l| l.rss_bytes.is_some() || l.state != LanguageState::Sleeping)
+                    });
+                    if running {
+                        this.fetch(&ws, cx);
+                    }
+                });
+                if running.is_err() {
+                    return;
+                }
+            }
+        });
+        self.workspaces.insert(
+            workspace.clone(),
+            Entry {
+                _changes: Some(follow),
+                _poll: Some(poll),
+                ..Entry::default()
+            },
+        );
+        self.fetch(&workspace, cx);
+    }
+
+    /// Ask the daemon for `workspace`'s languages.
+    fn fetch(&mut self, workspace: &WorkspaceId, cx: &mut Context<Self>) {
+        let Some(entry) = self.workspaces.get_mut(workspace) else {
+            return;
+        };
+        if entry.fetching {
+            entry.again = true;
+            return;
+        }
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        entry.fetching = true;
+        let call = daemon.read(cx).request::<ism::List>(ListParams {
+            workspace: workspace.clone(),
+        });
+        let ws = workspace.clone();
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                let Some(entry) = this.workspaces.get_mut(&ws) else {
+                    return;
+                };
+                entry.fetching = false;
+                match result {
+                    Ok(list) => {
+                        entry.list = Some(list);
+                        entry.error = None;
+                    }
+                    Err(e) => entry.error = Some(e.to_string()),
+                }
+                if std::mem::take(&mut entry.again) {
+                    this.fetch(&ws, cx);
+                }
+                cx.notify();
+                // File tabs read the bolt for their ⚡.
+                cx.refresh_windows();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Switch `language` on or off in `workspace`.
+    pub fn set(
+        &mut self,
+        workspace: &WorkspaceId,
+        language: &str,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        // Shown at once; the daemon's answer replaces it.
+        if let Some(row) = self.row_mut(workspace, language) {
+            row.on = on;
+            row.woken_by_agent = false;
+        }
+        self.pending
+            .insert((workspace.clone(), language.to_owned()));
+        cx.notify();
+        let call = daemon.read(cx).request::<ism::Set>(ism::SetParams {
+            workspace: workspace.clone(),
+            language: language.to_owned(),
+            on,
+        });
+        self.answer(workspace, language, call, cx);
+    }
+
+    /// Install `language`'s missing server.
+    pub fn install(&mut self, workspace: &WorkspaceId, language: &str, cx: &mut Context<Self>) {
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        self.pending
+            .insert((workspace.clone(), language.to_owned()));
+        cx.notify();
+        let call = daemon.read(cx).request::<ism::Install>(ism::InstallParams {
+            workspace: workspace.clone(),
+            language: language.to_owned(),
+        });
+        self.answer(workspace, language, call, cx);
+    }
+
+    fn answer(
+        &mut self,
+        workspace: &WorkspaceId,
+        language: &str,
+        call: impl Future<Output = Result<LanguageInfo, crate::daemon::DaemonError>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (ws, lang) = (workspace.clone(), language.to_owned());
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                this.pending.remove(&(ws.clone(), lang.clone()));
+                match result {
+                    Ok(row) => {
+                        if let Some(old) = this.row_mut(&ws, &lang) {
+                            *old = row;
+                        }
+                        if let Some(e) = this.workspaces.get_mut(&ws) {
+                            e.error = None;
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(entry) = this.workspaces.get_mut(&ws) {
+                            entry.error = Some(e.to_string());
+                        }
+                    }
+                }
+                this.fetch(&ws, cx);
+                cx.notify();
+                cx.refresh_windows();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Let agents wake sleeping servers, or not (the user's setting).
+    pub fn set_agents_wake(&mut self, on: bool, cx: &mut Context<Self>) {
+        for entry in self.workspaces.values_mut() {
+            if let Some(list) = &mut entry.list {
+                list.agents_wake = on;
+            }
+        }
+        crate::settings::set(cx, AGENTS_WAKE, Some(json!(on)), None);
+        cx.notify();
+    }
+
+    fn row_mut(&mut self, workspace: &WorkspaceId, language: &str) -> Option<&mut LanguageInfo> {
+        self.workspaces
+            .get_mut(workspace)?
+            .list
+            .as_mut()?
+            .languages
+            .iter_mut()
+            .find(|l| l.id == language)
+    }
+
+    /// Show `list` for `workspace` without the daemon, for tests and
+    /// screenshots.
+    #[cfg(test)]
+    pub fn set_for_tests(
+        &mut self,
+        workspace: WorkspaceId,
+        list: ListResult,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspaces.insert(
+            workspace,
+            Entry {
+                list: Some(list),
+                ..Entry::default()
+            },
+        );
+        cx.notify();
+        cx.refresh_windows();
+    }
+
+    /// Open the popover in `window`, for tests and screenshots.
+    #[cfg(test)]
+    pub fn open_for_tests(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
+        self.open_in = Some(window);
+        cx.notify();
+    }
+}
+
+// ---- text -------------------------------------------------------------------------
+
+/// "1.4 GB", "350 MB".
+pub fn bytes(n: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    #[allow(clippy::cast_precision_loss)]
+    let mb = n as f64 / MB;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else {
+        format!("{} MB", mb.round().max(1.0))
+    }
+}
+
+/// The row's second line: "kotlin-lsp · indexed · 1.4 GB", "jdtls ·
+/// sleeping · ~1.1 GB when on", "jdtls · Not installed".
+pub fn detail(lang: &LanguageInfo) -> String {
+    let mut parts = vec![lang.server_label.clone()];
+    let state = match lang.state {
+        LanguageState::Sleeping => "sleeping".to_owned(),
+        LanguageState::Starting => "starting…".to_owned(),
+        LanguageState::Indexing => match lang.progress.as_ref().and_then(|p| p.percentage) {
+            Some(pc) => format!("indexing {pc}%"),
+            None => "indexing…".to_owned(),
+        },
+        LanguageState::Ready => "indexed".to_owned(),
+        LanguageState::Failed => "stopped after crashes".to_owned(),
+        LanguageState::Missing => "Not installed".to_owned(),
+        LanguageState::Installing => match lang.progress.as_ref().and_then(|p| p.percentage) {
+            Some(pc) => format!("installing {pc}%"),
+            None => "installing…".to_owned(),
+        },
+    };
+    parts.push(state);
+    match (lang.rss_bytes, lang.estimate_bytes, lang.state) {
+        (Some(rss), _, _) => parts.push(bytes(rss)),
+        (None, Some(est), LanguageState::Sleeping) => {
+            parts.push(format!("~{} when on", bytes(est)))
+        }
+        _ => {}
+    }
+    if lang.woken_by_agent {
+        parts.push("woken by an agent".into());
+    }
+    parts.join(" · ")
+}
+
+/// The button's label: "Intellisense · 1 of 3", or `None` when the
+/// workspace has no language with a server.
+pub fn button_label(list: Option<&ListResult>) -> Option<String> {
+    let list = list?;
+    if list.languages.is_empty() {
+        return None;
+    }
+    let on = list.languages.iter().filter(|l| is_running(l)).count();
+    Some(format!("Intellisense · {on} of {}", list.languages.len()))
+}
+
+/// The status bar's summary: ("⚡ Kotlin on", "Java, Go · syntax only").
+pub fn summary(list: &ListResult) -> (Option<String>, Option<String>) {
+    let (on, off): (Vec<&LanguageInfo>, Vec<&LanguageInfo>) =
+        list.languages.iter().partition(|l| is_running(l));
+    let names = |ls: &[&LanguageInfo]| {
+        ls.iter()
+            .map(|l| l.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let on = (!on.is_empty()).then(|| format!("⚡ {} on", names(&on)));
+    let off = (!off.is_empty()).then(|| {
+        if on.is_none() {
+            "Syntax only".to_owned()
+        } else {
+            format!("{} · syntax only", names(&off))
+        }
+    });
+    (on, off)
+}
+
+/// Memory of every running server, if any runs.
+pub fn total_memory(list: &ListResult) -> Option<u64> {
+    list.languages
+        .iter()
+        .filter_map(|l| l.rss_bytes)
+        .reduce(|a, b| a + b)
+}
