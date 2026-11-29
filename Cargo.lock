@@ -1571,9 +1571,11 @@ dependencies = [
 name = "coqo-ui"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "coqo-syntax",
  "gpui-kit",
  "image",
+ "lsp-types",
  "serde",
  "serde_json",
 ]

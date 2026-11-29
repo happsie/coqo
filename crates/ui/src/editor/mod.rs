@@ -44,9 +44,11 @@ use gpui_kit::{
 use crate::theme::ActiveTokens as _;
 
 mod markers;
+mod navigation;
 mod syntax;
 
 pub use markers::{AskClicked, CodeMarker, MarkerClicked, OverlayAnchor};
+pub use navigation::{NavigateRequested, word_at};
 pub use syntax::{FoldKind, OutlineItem, Symbol, SymbolKind};
 
 /// Code font size and line height, as on design board 2.
@@ -212,6 +214,7 @@ impl std::fmt::Debug for CodeEditor {
 impl EventEmitter<EditorEdits> for CodeEditor {}
 impl EventEmitter<MarkerClicked> for CodeEditor {}
 impl EventEmitter<AskClicked> for CodeEditor {}
+impl EventEmitter<NavigateRequested> for CodeEditor {}
 
 impl CodeEditor {
     /// An editor with line numbers, showing `text`.
@@ -488,6 +491,22 @@ impl CodeEditor {
         self.history = None;
     }
 
+    /// Ctrl/Cmd+click navigation (#451): with it on, holding the platform's
+    /// secondary modifier underlines the identifier under the pointer, and
+    /// a click on it emits [`NavigateRequested`]. The owner asks the
+    /// language servers where to go.
+    pub fn set_navigation(&mut self, on: bool, cx: &mut Context<Self>) {
+        let me = cx.entity().downgrade();
+        navigation::install(&self.state, me, on, cx);
+    }
+
+    /// The bounds of `range` (UTF-8 bytes) on screen in the last layout, to
+    /// point at text in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn bounds_of(&self, range: Range<usize>, cx: &App) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        self.state.read(cx).range_to_bounds(&range)
+    }
+
     /// Make the text read-only: it can still be selected, searched and
     /// copied (a file at an old revision, #437).
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -546,8 +565,8 @@ impl CodeEditor {
 type MenuEntry = Option<(SharedString, bool, Box<dyn gpui_kit::Action>)>;
 
 /// The right-click menu: the clipboard's items (as gpui-component's own
-/// menu has them; Coqo's editors have no language server behind "Go to
-/// Definition" yet), then the owner's.
+/// menu has them), then the owner's (Go to Definition and the other
+/// navigation items come from the file tab, #451).
 fn menu_entries(read_only: bool, selection: bool, extra: &[MenuItem]) -> Vec<MenuEntry> {
     use gpui_kit::component::input::{Copy, Cut, Paste, SelectAll};
     let mut entries: Vec<MenuEntry> = vec![

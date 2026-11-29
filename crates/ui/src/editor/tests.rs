@@ -739,3 +739,48 @@ fn the_menu_has_the_clipboard_then_the_owners_items() {
     let (_, _, action) = entries.last().unwrap().as_ref().unwrap();
     assert!(action.partial_eq(&OwnerAction));
 }
+
+/// Ctrl/Cmd+hover underlines a word (no request), and a click there asks
+/// the owner to navigate from the clicked offset (#451).
+#[test]
+fn a_secondary_click_on_a_word_requests_navigation_there() {
+    use gpui_kit::{Modifiers, VisualTestContext};
+    let mut h = open(TEXT);
+    let asked: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let sink = asked.clone();
+    let editor = h.editor.clone();
+    let _sub = h.cx.update(|cx| {
+        cx.subscribe(&editor, move |_, e: &NavigateRequested, _| {
+            sink.borrow_mut().push(e.offset)
+        })
+    });
+    let beta = span(TEXT, "beta");
+    let point = h
+        .cx
+        .read(|cx| h.editor.read(cx).bounds_of(beta.clone(), cx))
+        .expect("beta is on screen")
+        .center();
+
+    // Off: a secondary click only moves the cursor.
+    let secondary = h.cx.update(|cx| Modifiers::secondary_key(cx));
+    let mut vcx = VisualTestContext::from_window(h.window, &h.cx);
+    vcx.simulate_mouse_move(point, None, secondary);
+    vcx.simulate_click(point, secondary);
+    h.frame();
+    assert!(asked.borrow().is_empty());
+
+    h.with(|editor, _, cx| editor.set_navigation(true, cx));
+    // A plain click does not navigate.
+    vcx.simulate_mouse_move(point, None, Modifiers::none());
+    vcx.simulate_click(point, Modifiers::none());
+    h.frame();
+    assert!(asked.borrow().is_empty());
+
+    vcx.simulate_mouse_move(point, None, secondary);
+    h.frame();
+    vcx.simulate_click(point, secondary);
+    h.frame();
+    let asked = asked.borrow().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(beta.contains(&asked[0]), "{asked:?} in {beta:?}");
+}
