@@ -48,6 +48,7 @@ Coqo is an agent-first desktop editor written in Rust: a GPUI UI plus a backgrou
   - `project/AgentsAlerts.dc.html`: 6 · Agents & alerts
   - `project/TraceExplorer.dc.html`: 7 · Live trace
   - `project/ModsSettings.dc.html`: 8 · Settings
+  - `project/SkeletonReview.dc.html`: 9 · Skeleton review
 
   If you have no Artifact tool, ask the maintainer for screenshots. Never copy the canvas into the public repo; take only the tokens and layout you need, and record the visual language in `docs/design/` as PLAN §14 describes.
 - If the implementation has to differ from PLAN.md, write or update an ADR in `docs/adr/` and update PLAN.md in the same PR.

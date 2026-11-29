@@ -582,4 +582,4 @@ Screens:
 6. Agents overview + alert center + OS notification (including the "UI was closed" reattach state)
 7. Live trace explorer + trace walkthrough with inline values
 8. Mod manager + settings (providers/auth modes, review skill, daemon settings)
-9. Skeleton review: element outline · stub diff with flow steps as ghost lines · decisions · approve / send back (to be drawn)
+9. Skeleton review: element outline with seen marks · stub diff with flow steps as ghost lines · decisions · review comments · approve / send back · a revision against the last; plus the chat card and `skeleton.mode` (v1), and sketches of the stage line, drift banner and grouped walkthrough (later). See [docs/design/skeleton.md](design/skeleton.md).
