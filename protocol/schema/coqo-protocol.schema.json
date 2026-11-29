@@ -10858,6 +10858,12 @@
         "workspace": {
           "$ref": "#/$defs/WorkspaceId",
           "description": "The workspace."
+        },
+        "written": {
+          "description": "Approved: how many files its approval wrote into the worktree.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [

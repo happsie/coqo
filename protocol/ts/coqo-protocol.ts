@@ -3638,6 +3638,8 @@ export type SkeletonSummary = {
   verdict?: SkeletonVerdict | null;
   /** The workspace. */
   workspace: WorkspaceId;
+  /** Approved: how many files its approval wrote into the worktree. */
+  written?: number;
 };
 
 /** How a proposal ended. */
