@@ -65,7 +65,7 @@ use coqo_mod_api::{BoxFuture, Manifest, Mod, ModContext, ModError, Service, Serv
 pub use blame::{Blame, BlameCommit, BlameHunk, IGNORE_REVS_FILE};
 pub use cli::Commit;
 pub use diff::{ChangedFile, DiffLine, FileDiff, FileSide, Hunk, LineKind, Side};
-pub use history::HistoryOptions;
+pub use history::{HistoryOptions, SearchField, SearchOptions};
 pub use log::{CommitDetails, EdgeKind, GraphEdge, GraphRow, LogCommit, LogOptions, LogPage};
 pub use patch::LineSelection;
 pub use refs::{Branch, Stash};

@@ -27,6 +27,10 @@
 - Pages are cut in the mod, not with `--skip`: with `--follow`, git counts skipped commits before the path filter, so pages would miss commits.
 - A line range is about the file at the starting commit. The client maps a selection in an edited buffer onto `HEAD`'s lines first, with the blame column's mapping.
 
+**The log graph is `git/log` as ADR 0018 made it** (#439): a `gix` walk from `HEAD` in commit time order, with each row's lanes. A `git-log` tab draws them, paged as the list scrolls.
+- **Search is `git/log` with a `search`** (a field and a text). It runs the user's `git`: `git log --fixed-strings --regexp-ignore-case --grep=<text>` for messages, `--author=<text>` for authors (name or email), and the pathspec `:(icase)*<text>*` for paths (its own wildcards escaped). It is not with `path`, and its rows have no graph, since the matches aren't a connected history. Pages are cut in the mod, as for histories.
+- Paging stays `skip`-based. The lanes need the walk from the top, so a page far down costs more than one near the top (below). A resumable walk would make every page cost the same; it is a follow-up (#445), not needed for scrolling, which never waits on a page.
+
 **`git/commitDetails`** returns one commit in full: id, parents, author and committer with their times, the whole message and the refs that point at it. It is a `gix` read. The client caches it per commit id (an id never changes meaning).
 
 **The column follows the buffer.** The client blames the file at `HEAD` and caches the result per (workspace, root, path, `HEAD` id), up to 48 entries. After an edit, a background task maps the buffer's lines onto the blamed text with a Myers line diff (500 ms deadline, `similar`): an unchanged line keeps its commit, and any other line is "Not committed yet". The mapping runs at most once at a time, and an edit during a run schedules one more. A file not in `HEAD` (untracked, or a branch with no commits) is all "Not committed yet". When `HEAD` moves, the column blames the new `HEAD`.
@@ -47,9 +51,20 @@
 | A keystroke with the column on, median | 19 ms |
 | Mapping the buffer again after typing | 8.5 ms |
 
+The log (#439), on a linear 100,000-commit history:
+
+| What | Time |
+|---|---|
+| A 300-commit page of `git/log` at the top / 50,000 down / at the end (release, the mod alone) | 2.2 ms / 159 ms / 399 ms |
+| A search over all 100,000 commits: message / path (release, the mod alone) | 320 ms / 157 ms |
+| The tab's first page, request and render (debug, in-process daemon) | 144 ms |
+| Frames while scrolling a screen at a time, median / p95 / max (debug) | 12.6 ms / 13.2 ms / 13.4 ms |
+
+`log_pages_of_a_long_history` (the mod) and `a_long_log_scrolls_smoothly` (the tab) are `#[ignore]`d and print these numbers.
+
 ## Consequences
 
 - Blame matches `git blame` exactly, including the ignore list. It needs `git` on the `PATH`, as writes already do.
 - The protocol gained one method and optional fields. Older clients ignore them.
-- PLAN §4's "gix for reads" now says that blame and line and file history use the CLI.
+- PLAN §4's "gix for reads" now says that blame, line and file history and log search use the CLI.
 - The column is not a mod contribution yet. Like the rest of the git UI, it lives in `crates/coqo/src/git/` until the mod API carries UI contributions (#147).

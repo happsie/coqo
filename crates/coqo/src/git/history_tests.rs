@@ -1150,3 +1150,7 @@ fn blame_screenshots() {
 /// File and line history (#438).
 #[path = "history_tab_tests.rs"]
 mod tab_tests;
+
+/// The log graph (#439).
+#[path = "log_tab_tests.rs"]
+mod log_tests;

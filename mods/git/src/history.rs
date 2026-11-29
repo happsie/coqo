@@ -120,6 +120,107 @@ impl Repo {
         commits.truncate(limit);
         Ok(LogPage { commits, more })
     }
+
+    /// The commits from `HEAD` (or `rev`) whose message, author or changed
+    /// paths contain `text`, ignoring case, newest first (#439). Rows have
+    /// no graph: the matches aren't a connected history.
+    pub fn search_log(&self, options: &SearchOptions) -> Result<LogPage> {
+        let text = options.text.trim();
+        if text.is_empty() {
+            return Err(GitError::new(ErrorKind::Invalid, "nothing to search for"));
+        }
+        let repo = self.gix();
+        let rev = options.rev.as_deref().unwrap_or("HEAD");
+        let commit = match repo.rev_parse_single(rev) {
+            Ok(id) => id
+                .object()
+                .map_err(GitError::other)
+                .and_then(|o| o.peel_to_commit().map_err(GitError::other))
+                .map_err(|e| GitError::new(ErrorKind::NotFound, format!("{rev:?}: {e}")))?,
+            Err(_) if options.rev.is_none() && repo.head_id().is_err() => {
+                return Ok(LogPage {
+                    commits: Vec::new(),
+                    more: false,
+                });
+            }
+            Err(e) => {
+                return Err(GitError::new(
+                    ErrorKind::NotFound,
+                    format!("unknown revision {rev:?}: {e}"),
+                ));
+            }
+        };
+        let limit = options.limit.clamp(1, MAX_PAGE);
+        let mut args: Vec<String> = vec!["log".into(), FORMAT.into()];
+        args.push(format!("-n{}", options.skip + limit + 1));
+        let pathspec = match options.field {
+            SearchField::Message => {
+                args.extend(["--regexp-ignore-case".into(), "--fixed-strings".into()]);
+                args.push(format!("--grep={text}"));
+                None
+            }
+            SearchField::Author => {
+                args.extend(["--regexp-ignore-case".into(), "--fixed-strings".into()]);
+                args.push(format!("--author={text}"));
+                None
+            }
+            // Any path containing the text, whatever its case: a pathspec
+            // with `*` around it (which crosses `/`), its own wildcards
+            // escaped.
+            SearchField::Path => {
+                let mut escaped = String::new();
+                for ch in text.chars() {
+                    if matches!(ch, '*' | '?' | '[' | ']' | '\\') {
+                        escaped.push('\\');
+                    }
+                    escaped.push(ch);
+                }
+                Some(format!(":(icase)*{escaped}*"))
+            }
+        };
+        args.push(commit.id.to_string());
+        if let Some(spec) = pathspec {
+            args.extend(["--".to_owned(), spec]);
+        }
+        let out = self.git(&args, None)?;
+        let decorations = self.decorations()?;
+        let mut commits = parse(&out, "", false);
+        commits.drain(..options.skip.min(commits.len()));
+        for c in &mut commits {
+            c.path = None;
+            if let Ok(id) = gix::ObjectId::from_hex(c.oid.as_bytes()) {
+                c.refs = decorations.get(&id).cloned().unwrap_or_default();
+            }
+        }
+        let more = commits.len() > limit;
+        commits.truncate(limit);
+        Ok(LogPage { commits, more })
+    }
+}
+
+/// What [`Repo::search_log`] looks in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchField {
+    /// The whole message.
+    Message,
+    /// The author's name and email.
+    Author,
+    /// The paths the commit changed.
+    Path,
+}
+
+/// What [`Repo::search_log`] lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub field: SearchField,
+    /// Looked for as is (not a pattern), ignoring case.
+    pub text: String,
+    /// Where to start; `HEAD` when `None`.
+    pub rev: Option<String>,
+    /// Matches to skip, for paging.
+    pub skip: usize,
+    /// Matches to return (at most [`MAX_PAGE`]).
+    pub limit: usize,
 }
 
 /// The commits of `git log FORMAT` with `--name-status` (a file's history)

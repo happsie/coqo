@@ -185,6 +185,7 @@ impl HistoryTab {
             limit: Some(PAGE),
             path: Some(self.path.clone()),
             lines,
+            search: None,
         });
         self.loading = true;
         self.pages += 1;

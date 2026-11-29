@@ -6955,6 +6955,17 @@
           "$ref": "#/$defs/RootId",
           "description": "The root."
         },
+        "search": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogSearch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only the commits matching this, from the first of `revs` (or\n`HEAD`), through the user's `git`. Rows then have no graph. Not\nwith `path`."
+        },
         "skip": {
           "default": 0,
           "description": "Commits to skip (paging).",
@@ -6993,6 +7004,42 @@
         "more"
       ],
       "type": "object"
+    },
+    "LogSearch": {
+      "description": "A search of [`Log`]: `text` in one field, ignoring case, as is (not a\npattern).",
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/LogSearchField"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "text"
+      ],
+      "type": "object"
+    },
+    "LogSearchField": {
+      "description": "Where a [`LogSearch`] looks.",
+      "oneOf": [
+        {
+          "const": "message",
+          "description": "The whole message.",
+          "type": "string"
+        },
+        {
+          "const": "author",
+          "description": "The author's name or email.",
+          "type": "string"
+        },
+        {
+          "const": "path",
+          "description": "The paths the commit changed (any part of one).",
+          "type": "string"
+        }
+      ]
     },
     "MarkReadParams": {
       "description": "Params of [`MarkRead`].",

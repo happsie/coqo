@@ -561,6 +561,7 @@ async fn staged_prompt(request: &DraftRequest, cx: &mut AsyncApp) -> Result<Stri
             limit: Some(RECENT_COMMITS),
             path: None,
             lines: None,
+            search: None,
         },
         cx,
     )

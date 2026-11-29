@@ -2383,6 +2383,8 @@ export type LogParams = {
   revs?: Array<string>;
   /** The root. */
   root: RootId;
+  /** Only the commits matching this, from the first of `revs` (or `HEAD`), through the user's `git`. Rows then have no graph. Not with `path`. */
+  search?: LogSearch | null;
   /** Commits to skip (paging). */
   skip?: number;
   /** The workspace. */
@@ -2396,6 +2398,15 @@ export type LogResult = {
   /** More commits follow: ask again with `skip` past these. */
   more: boolean;
 };
+
+/** A search of [`Log`]: `text` in one field, ignoring case, as is (not a pattern). */
+export type LogSearch = {
+  field: LogSearchField;
+  text: string;
+};
+
+/** Where a [`LogSearch`] looks. */
+export type LogSearchField = "message" | "author" | "path";
 
 /** Params of [`MarkRead`]. */
 export type MarkReadParams = {

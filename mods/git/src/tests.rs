@@ -997,7 +997,154 @@ fn file_history_follows_a_rename_and_names_the_path_in_each_commit() {
     assert!(history(&f, "gone.txt", None).commits.is_empty());
 }
 
+#[test]
+fn log_search_finds_commits_by_message_author_and_path() {
+    use crate::{SearchField, SearchOptions};
+    let (_tmp, f) = fixture();
+    f.write("src/app.rs", "a\n");
+    let add = f.commit_all("Add the App\n\nWith a Body line about lanes.");
+    f.write("docs/readme.md", "b\n");
+    f.git(&["add", "-A"]);
+    f.git(&[
+        "commit",
+        "-q",
+        "--author",
+        "Bea Builder <bea@example.com>",
+        "-m",
+        "Write docs",
+    ]);
+    let docs = f.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    f.write("src/app.rs", "c\n");
+    let edit = f.commit_all("Tweak [it]*");
+    let search = |field, text: &str| -> Vec<String> {
+        open(&f)
+            .search_log(&SearchOptions {
+                field,
+                text: text.into(),
+                rev: None,
+                skip: 0,
+                limit: 10,
+            })
+            .unwrap()
+            .commits
+            .into_iter()
+            .map(|c| {
+                assert!(c.path.is_none() && c.graph.edges.is_empty());
+                c.oid
+            })
+            .collect()
+    };
+    // The whole message, any case; the text is not a pattern.
+    assert_eq!(search(SearchField::Message, "LANES"), [add.as_str()]);
+    assert_eq!(search(SearchField::Message, "[it]*"), [edit.as_str()]);
+    assert!(search(SearchField::Message, "t.e").is_empty());
+    // Name or email.
+    assert_eq!(search(SearchField::Author, "bea@"), [docs.as_str()]);
+    assert_eq!(search(SearchField::Author, "builder"), [docs.as_str()]);
+    // A part of a path.
+    assert_eq!(
+        search(SearchField::Path, "APP"),
+        [edit.clone(), add.clone()]
+    );
+    assert_eq!(search(SearchField::Path, "docs/"), [docs.as_str()]);
+    assert!(search(SearchField::Path, "*").is_empty());
+    // Paging.
+    let page = open(&f)
+        .search_log(&SearchOptions {
+            field: SearchField::Path,
+            text: "app".into(),
+            rev: None,
+            skip: 1,
+            limit: 1,
+        })
+        .unwrap();
+    assert_eq!(page.commits[0].oid, add);
+    assert!(!page.more);
+    assert_eq!(
+        open(&f)
+            .search_log(&SearchOptions {
+                field: SearchField::Message,
+                text: "  ".into(),
+                rev: None,
+                skip: 0,
+                limit: 1,
+            })
+            .unwrap_err()
+            .kind,
+        ErrorKind::Invalid
+    );
+}
+
 // ---- log --------------------------------------------------------------------
+
+/// What a page of a 100,000-commit log costs, near the top and far down,
+/// and a search through all of it. Slow to set up, so run by hand:
+/// `cargo test -p coqo-mod-git --release -- --ignored log_pages_of_a_long_history --nocapture`.
+#[test]
+#[ignore = "slow: 100,000 commits; run by hand for the numbers"]
+fn log_pages_of_a_long_history() {
+    use std::time::Instant;
+
+    use crate::{SearchField, SearchOptions};
+    const COMMITS: usize = 100_000;
+    let (_tmp, f) = fixture();
+    let mut stream = String::new();
+    for i in 0..COMMITS {
+        let message = format!("Change {i}\n");
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{}\ncommitter Ada <a@x> {} +0000\ndata {}\n{message}",
+            i + 1,
+            1_700_000_000 + i * 60,
+            message.len(),
+        ));
+        if i > 0 {
+            stream.push_str(&format!("from :{i}\n"));
+        }
+        let data = format!("{i}\n");
+        stream.push_str(&format!(
+            "M 100644 inline f{}.txt\ndata {}\n{data}\n",
+            i % 50,
+            data.len()
+        ));
+    }
+    f.try_git(&["fast-import", "--quiet"], Some(&stream))
+        .unwrap();
+    f.git(&["reset", "-q", "--hard", "main"]);
+    let repo = open(&f);
+    for skip in [0, 50_000, COMMITS - 300] {
+        let t = Instant::now();
+        let page = repo
+            .log(&LogOptions {
+                skip,
+                limit: 300,
+                ..Default::default()
+            })
+            .unwrap();
+        println!("log page at {skip}: {:?}", t.elapsed());
+        assert_eq!(page.commits.len(), 300);
+    }
+    for (field, text) in [
+        (SearchField::Message, "change 99999"),
+        (SearchField::Path, "f7.txt"),
+    ] {
+        let t = Instant::now();
+        let page = repo
+            .search_log(&SearchOptions {
+                field,
+                text: text.into(),
+                rev: None,
+                skip: 0,
+                limit: 300,
+            })
+            .unwrap();
+        println!(
+            "search {field:?} {text:?}: {} in {:?}",
+            page.commits.len(),
+            t.elapsed()
+        );
+        assert!(!page.commits.is_empty());
+    }
+}
 
 #[test]
 fn log_matches_git_log() {
