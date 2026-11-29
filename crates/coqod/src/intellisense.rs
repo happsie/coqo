@@ -10,6 +10,7 @@
 //!
 //! - **Languages.** One per server Coqo knows, keyed by its first language
 //!   id ([`languages`]); a language several servers serve (PHP) runs the
+//!   one the user picked (`intellisense.php.server`) if it is installed, else the
 //!   first one installed. Java and Kotlin are two (ADR 0041: JDT LS and
 //!   kotlin-lsp side by side), each with its own switch and memory. The
 //!   bolt lists those with files in the workspace (by extension, from the
@@ -72,6 +73,13 @@ pub fn language_setting(language: &str) -> String {
     format!("intellisense.{language}")
 }
 
+/// `intellisense.<language>.server`: which of a language's servers runs,
+/// for a language with several (PHP: `phpactor` or `intelephense`). User
+/// only: it picks a program to run. The default is the registry's first.
+pub fn server_setting(language: &str) -> String {
+    format!("intellisense.{language}.server")
+}
+
 /// The workspace-state key of the bolt's switches.
 const SWITCHES_KEY: &str = "intellisense.switches";
 /// The workspace-state key of the most memory each language took.
@@ -98,6 +106,22 @@ impl Language {
     fn serves(&self, server: &str) -> bool {
         self.servers.iter().any(|s| s.id == server)
     }
+}
+
+/// The server of `lang` that runs: `preferred` if it is among the
+/// `installed` ones, else the first installed, else none.
+fn pick_server(
+    lang: &Language,
+    installed: &[&str],
+    preferred: Option<&str>,
+) -> Option<Arc<ServerDef>> {
+    let is_installed = |s: &&Arc<ServerDef>| installed.contains(&s.id.as_str());
+    lang.servers
+        .iter()
+        .filter(|s| preferred == Some(s.id.as_str()))
+        .find(is_installed)
+        .or_else(|| lang.servers.iter().find(is_installed))
+        .cloned()
 }
 
 /// The bolt's languages for `registry`'s servers, in its order.
@@ -620,21 +644,22 @@ impl IntellisenseService {
         }
     }
 
-    /// The server `lang` runs: the first one installed, else the first.
+    /// The server `lang` runs: the one the user picked if it is installed, else
+    /// the first one installed, else the first.
     async fn pick(&self, workspace: &WorkspaceId, lang: &Language) -> Option<Arc<ServerDef>> {
         if lang.servers.len() == 1 {
             return lang.servers.first().cloned();
         }
         let infos = self.lsp.manager().servers(&workspace.0).await;
-        lang.servers
-            .iter()
-            .find(|s| {
-                infos
-                    .iter()
-                    .any(|i| i.id == s.id && i.command.source.is_some())
-            })
-            .or_else(|| lang.servers.first())
-            .cloned()
+        self.pick_from(lang, &infos)
+            .or_else(|| lang.servers.first().cloned())
+    }
+
+    /// The server the user picked for `lang` (`intellisense.<language>.server`).
+    fn preferred(&self, lang: &Language) -> Option<String> {
+        self.setting(None, &server_setting(&lang.id))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .filter(|id| lang.serves(id))
     }
 
     // ---- reading -------------------------------------------------------------------
@@ -805,14 +830,12 @@ impl IntellisenseService {
     }
 
     fn pick_from(&self, lang: &Language, infos: &[ServerInfo]) -> Option<Arc<ServerDef>> {
-        lang.servers
+        let installed: Vec<&str> = infos
             .iter()
-            .find(|s| {
-                infos
-                    .iter()
-                    .any(|i| i.id == s.id && i.command.source.is_some())
-            })
-            .cloned()
+            .filter(|i| i.command.source.is_some())
+            .map(|i| i.id.as_str())
+            .collect();
+        pick_server(lang, &installed, self.preferred(lang).as_deref())
     }
 
     async fn one(
@@ -1149,6 +1172,40 @@ mod tests {
         let kotlin = langs.iter().find(|l| l.id == "kotlin").unwrap();
         assert_eq!(kotlin.name, "Kotlin");
         assert_eq!(kotlin.extensions, ["kt", "kts"]);
+    }
+
+    #[test]
+    fn php_runs_phpactor_unless_the_user_picks_an_installed_intelephense() {
+        let langs = languages(&Registry::builtin());
+        let php = langs.iter().find(|l| l.id == "php").unwrap();
+        let id = |s: Option<Arc<ServerDef>>| s.map(|s| s.id.clone());
+        let both = ["phpactor", "intelephense"];
+        // The default: Phpactor, whichever is installed first in the list.
+        assert_eq!(
+            id(pick_server(php, &both, None)).as_deref(),
+            Some("phpactor")
+        );
+        // The user picks Intelephense, and has it.
+        assert_eq!(
+            id(pick_server(php, &both, Some("intelephense"))).as_deref(),
+            Some("intelephense")
+        );
+        // Picked, but not installed: the other.
+        assert_eq!(
+            id(pick_server(php, &["phpactor"], Some("intelephense"))).as_deref(),
+            Some("phpactor")
+        );
+        // Only Intelephense is installed.
+        assert_eq!(
+            id(pick_server(php, &["intelephense"], None)).as_deref(),
+            Some("intelephense")
+        );
+        // A pick that is not one of the language's servers is ignored.
+        assert_eq!(
+            id(pick_server(php, &both, Some("gopls"))).as_deref(),
+            Some("phpactor")
+        );
+        assert!(pick_server(php, &[], None).is_none());
     }
 
     #[tokio::test]

@@ -234,6 +234,24 @@ impl Mod for WorkbenchSettings {
                         servers.join(" or ")
                     )),
                 );
+                // A language with several servers lets the user pick one.
+                if lang.servers.len() > 1 {
+                    bolt.push(
+                        Setting::enumeration(
+                            crate::intellisense::server_setting(&lang.id).parse()?,
+                            format!("{} server", lang.name),
+                            lang.servers.iter().map(|s| s.id.clone()),
+                            lang.servers[0].id.clone(),
+                        )
+                        .with_description(format!(
+                            "Which of {}'s servers runs when both are installed: {}. If the \
+                             one picked is not installed, the other runs.",
+                            lang.name,
+                            servers.join(" or ")
+                        ))
+                        .user_only(),
+                    );
+                }
             }
             cx.register_settings(
                 SettingsSection::new("intellisense".parse()?, "Intellisense")

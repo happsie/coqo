@@ -887,49 +887,8 @@ fn builtin_defs() -> Vec<ServerDef> {
             },
             None,
         ),
-        ServerDef::new(
-            "phpactor",
-            "PHP (Phpactor)",
-            "phpactor",
-            vec![DocumentFilter::new("php", &["*.php", "*.phtml"])],
-        )
-        .args(&["language-server"])
-        .roots(RootMode::Outermost, &["composer.json"])
-        .version_args(&["--version"])
-        .install(
-            InstallRecipe::Archive {
-                url_template:
-                    "https://github.com/phpactor/phpactor/releases/download/{version}/{asset}"
-                        .into(),
-                version: "2026.11.22.0".into(),
-                assets: vec![ArchiveAsset::pinned(
-                    "any",
-                    "phpactor.phar",
-                    ArchiveFormat::Plain,
-                    "1ae84e18348754a94ad28b14d3ec341aded0d2c082be61e155bc33fc42690659",
-                    4_816_289,
-                )],
-                entry: "phpactor.phar".into(),
-            },
-            Some(Runtime::new("php", Some(8))),
-        ),
-        ServerDef::new(
-            "intelephense",
-            "PHP (Intelephense)",
-            "intelephense",
-            vec![DocumentFilter::new("php", &["*.php", "*.phtml"])],
-        )
-        .args(&["--stdio"])
-        .roots(RootMode::Outermost, &["composer.json"])
-        .version_args(&["--version"])
-        .install(
-            InstallRecipe::Npm {
-                package: "intelephense".into(),
-                version: "1.18.5".into(),
-                bin: "intelephense".into(),
-            },
-            Some(Runtime::new("node", Some(18))),
-        ),
+        crate::lang::php::phpactor(),
+        crate::lang::php::intelephense(),
         crate::lang::go::server(),
         crate::lang::rust::server(),
     ]

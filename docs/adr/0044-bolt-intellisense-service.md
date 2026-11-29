@@ -18,7 +18,7 @@ PLAN §7.1.1 had the service as part of an `lsp` mod. Mods are set aside for now
 - `install{workspace, language}`
 - the topic `changes{workspace}`, live only: list again.
 
-**A language is one switch.** It covers the servers of the registry that share a first language id (`kotlin`). A language with several servers (PHP: phpactor, intelephense) runs the first one installed.
+**A language is one switch.** It covers the servers of the registry that share a first language id (`kotlin`). A language with several servers (PHP: phpactor, intelephense) runs the one the user picked (`intellisense.php.server`) if it is installed, else the first one installed.
 - **Mixed Java and Kotlin are two rows,** Java (JDT LS) and Kotlin (kotlin-lsp). This matches ADR 0041's two servers, with their separate memory, and board 1.
 - The bolt lists the languages that have files in the workspace, counted by extension from the workspace's file index. It also lists any language that is on, awake or not installed.
 

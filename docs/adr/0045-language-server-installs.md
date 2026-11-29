@@ -37,7 +37,7 @@ The managed program is the one `current` names, else the pinned version, else th
 | Recipe | What runs | Integrity |
 |---|---|---|
 | **Archive** (JDT LS, kotlin-lsp, phpactor, rust-analyzer) | Coqo downloads it with the updater's HTTPS client: `https` only (plain `http` exists only behind the `loopback-http` test feature, and only for loopback hosts), redirects only to `https`, only a `User-Agent`, no cookies or tokens. The body is capped at the pinned size. | The SHA-256 pinned in the registry, copied from the upstream's own published checksum, is compared **before anything is unpacked**. A mismatch is refused ("does not match the checksum Coqo pins … refused, nothing was installed") and the staging folder is deleted. An asset without a pinned checksum is never fetched. |
-| **Npm** (vtsls, intelephense) | The user's own `npm install --prefix <staging> --ignore-scripts --no-audit --no-fund <package>@<version>`, with their npm configuration (registry, proxy). | npm's lockfile integrity (`sha512` from the registry). **No install scripts run**: none of the pinned servers has a `preinstall`, `install`, `postinstall` or `prepare` script (checked for vtsls 0.3.0 and intelephense 1.18.5), so there is no exception. |
+| **Npm** (vtsls) | The user's own `npm install --prefix <staging> --ignore-scripts --no-audit --no-fund <package>@<version>`, with their npm configuration (registry, proxy). | npm's lockfile integrity (`sha512` from the registry). **No install scripts run**: none of the pinned servers has a `preinstall`, `install`, `postinstall` or `prepare` script (checked for vtsls 0.3.0), so there is no exception. |
 | **GoInstall** (gopls) | The user's own `GOBIN=<staging> go install <module>@<version>`. | Go's checksum database (`sum.golang.org`). Go may fetch a newer toolchain itself (`GOTOOLCHAIN=auto`), verified the same way. Its module cache is the user's usual one. |
 
 Every install runs in `<id>/.staging-<version>-<random>/`. Only when the program is there and executable is `root/` renamed to `<version>/`; then `current` is written. Anything else (a failure, a cancel, a crash) leaves no version folder; a crash leaves only a staging folder, which nothing uses and the next install deletes. Installs of one server are serialised; a second request while one runs waits and then finds it installed.
@@ -67,14 +67,13 @@ Each archive was downloaded once on a developer machine (outside the repository)
 | rust-analyzer | 2026-11-23 | linux-x64 · `rust-analyzer-x86_64-unknown-linux-gnu.gz` · 15 737 791 | `99748126…7adf13` | GitHub's asset digest of release `2026-11-23` of rust-lang/rust-analyzer |
 | rust-analyzer | 2026-11-23 | darwin-arm64 · `rust-analyzer-aarch64-apple-darwin.gz` · 14 346 545 | `9d996784…1bc0a5` | the same (linux-arm64 and darwin-x64 are pinned too, by #453, from the same digests) |
 | vtsls | 0.3.0 (npm `@vtsls/language-server`, MIT) | | npm integrity | registry.npmjs.org |
-| intelephense | 1.18.5 (npm, proprietary freemium licence) | | npm integrity | registry.npmjs.org |
 | gopls | v0.24.0 (`golang.org/x/tools/gopls`, BSD-3-Clause) | | Go checksum database | proxy.golang.org |
 
 The full hashes are in `crates/lsp-client/src/registry.rs` and, for rust-analyzer, `crates/lsp-client/src/lang/rust.rs`. The language issues move the other definitions into `lang/*.rs` (#81, #82, #448, #449, #49) and keep the pins. Other platforms of kotlin-lsp (linux-arm64, darwin-x64) get pins when one of them verifies them.
 
 ### Licences
 
-Coqo redistributes none of these. It fetches the upstream's own release, from the upstream, on the user's machine and at the user's request, the way a package manager does; nothing is bundled into Coqo, so Coqo's Apache-2.0 licence and its no-GPL rule are untouched. JDT LS is EPL-2.0, rust-analyzer MIT/Apache-2.0, phpactor MIT, vtsls MIT, gopls BSD-3-Clause. kotlin-lsp is JetBrains' standalone server under JetBrains' terms (ADR 0041), and intelephense's premium features need the user's own licence key; the page names the file and its source so the user knows whose software it is.
+Coqo redistributes none of these. It fetches the upstream's own release, from the upstream, on the user's machine and at the user's request, the way a package manager does; nothing is bundled into Coqo, so Coqo's Apache-2.0 licence and its no-GPL rule are untouched. JDT LS is EPL-2.0, rust-analyzer MIT/Apache-2.0, phpactor MIT, vtsls MIT, gopls BSD-3-Clause. kotlin-lsp is JetBrains' standalone server under JetBrains' terms (ADR 0041), and the page names the file and its source so the user knows whose software it is. **Intelephense is never installed by Coqo**: it is proprietary freemium software, so it is used only when the user has it (`PATH` or `lsp.intelephense.command`), and Phpactor is PHP's default (#448).
 
 ## Consequences
 

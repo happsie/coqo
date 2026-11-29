@@ -3053,8 +3053,8 @@ impl ServerSink for Sink {
 /// and run a session on each process instance until it is stopped or the
 /// supervisor gives up.
 /// Run `formatter` (`bin`) on `text` of `path` and return what it prints.
-/// It runs in the folder holding the project's `node_modules`, so its
-/// config files are found.
+/// It runs in the folder holding the project's `node_modules` (or Composer's
+/// `vendor`), so its config files are found.
 async fn run_formatter(
     formatter: &crate::registry::ExternalFormatter,
     bin: &Path,
@@ -3066,7 +3066,10 @@ async fn run_formatter(
     let fail = |m: String| err(codes::LSP_SERVER_ERROR, format!("{}: {m}", formatter.name));
     let cwd = bin
         .ancestors()
-        .find(|d| d.file_name().is_some_and(|n| n == "node_modules"))
+        .find(|d| {
+            d.file_name()
+                .is_some_and(|n| n == "node_modules" || n == "vendor")
+        })
         .and_then(Path::parent)
         .or_else(|| path.parent())
         .unwrap_or_else(|| Path::new("/"))
