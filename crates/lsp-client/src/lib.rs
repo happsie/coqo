@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The daemon's Language Server Protocol client (PLAN §7.1, §7.1.1; ADR
-//! 0041, issue #47).
+//! 0042, issue #47).
 //!
 //! - [`registry`]: server definitions (vtsls, JDT LS, kotlin-lsp, phpactor,
 //!   intelephense, gopls, rust-analyzer), file routing, project roots and

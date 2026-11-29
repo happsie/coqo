@@ -482,6 +482,32 @@ export type AnswerParams = {
   text?: string | null;
 };
 
+/** What applying an edit did. */
+export type Applied = {
+  /** Open buffers edited (the change is unsaved, and undoable there). */
+  buffers: number;
+  /** Files left alone. */
+  failed?: Array<ApplyFailure>;
+  /** Files written on disk (none was open). */
+  files: number;
+};
+
+/** Params of [`ApplyCodeAction`]. */
+export type ApplyCodeActionParams = {
+  /** [`CodeAction::handle`]. */
+  handle: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** A file an edit could not be applied to. */
+export type ApplyFailure = {
+  /** Why. */
+  message: string;
+  /** The server's URI for the file. */
+  uri: string;
+};
+
 /** Params of [`Approve`]. */
 export type ApproveSkeletonParams = {
   /** The skeleton. */
@@ -502,6 +528,20 @@ export type AskParams = {
   body: string;
   /** The agent session to ask; it must not be running a turn. */
   session: SessionId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Params of the routes about a position in a document. */
+export type AtParams = {
+  /** The position. */
+  at: Pos;
+  /** `/`-separated path of the file, relative to the root. */
+  path: string;
+  /** The buffer revision `at` refers to, if the caller has one. */
+  rev?: number | null;
+  /** The root `path` is relative to. */
+  root: RootId;
   /** The workspace. */
   workspace: WorkspaceId;
 };
@@ -676,6 +716,12 @@ export type CallResult = {
   structured?: unknown;
   /** Text for the model: the result, or what went wrong. */
   text: string;
+};
+
+/** Result of [`IncomingCalls`] and [`OutgoingCalls`]. */
+export type CallsResult = {
+  /** The calls. */
+  calls: Array<HierarchyCall>;
 };
 
 /** What happened to a walkthrough. */
@@ -865,6 +911,48 @@ export type CloseParams = {
   replica: ReplicaId;
 };
 
+/** A fix or refactoring a server offers. */
+export type CodeAction = {
+  /** Why it can't be applied now, if it can't. */
+  disabled?: string | null;
+  /** Pass to [`ApplyCodeAction`]. */
+  handle: string;
+  /** Its kind (`quickfix`, `refactor.extract.method`, `source.organizeImports`). */
+  kind?: string | null;
+  /** The server's preferred fix. */
+  preferred?: boolean;
+  /** The server. */
+  server: string;
+  /** What it does. */
+  title: string;
+};
+
+/** Params of [`CodeActions`]. */
+export type CodeActionsParams = {
+  /** Only actions of these kinds (`quickfix`, `refactor.extract`, …). */
+  only?: Array<string>;
+  /** `/`-separated path of the file, relative to the root. */
+  path: string;
+  /** The selection (or the cursor, as an empty range). */
+  range: TextRange;
+  /** The buffer revision `range` refers to. */
+  rev?: number | null;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`CodeActions`]. */
+export type CodeActionsResult = {
+  /** The actions, merged across servers. */
+  actions: Array<CodeAction>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
+};
+
 /** Code a question is pinned to, as it was when the agent asked: where, and a fingerprint to find it again (ADR 0013). */
 export type CodeAnchor = {
   /** Up to 3 lines after. */
@@ -912,8 +1000,20 @@ export type Color = "default" | {
   rgb: [number, number, number];
 };
 
-/** A mod-contributed command. */
+/** How the daemon would run a server. */
 export type CommandInfo = {
+  /** The program, if found. */
+  path?: string | null;
+  /** Where it was found; `None`: missing. */
+  source?: CommandSource | null;
+  /** What was tried, in order, when it is missing. */
+  tried?: Array<string>;
+  /** Its version, when known (a managed install's, or what the program printed). */
+  version?: string | null;
+};
+
+/** A mod-contributed command. */
+export type CommandInfo2 = {
   /** The palette group, such as `Git`. */
   category?: string | null;
   /** The command id, such as `hello.greet`. Unique across mods. */
@@ -935,6 +1035,9 @@ export type CommandKeybinding = {
   /** The keys on macOS. */
   mac?: string | null;
 };
+
+/** Where a server's command was found. */
+export type CommandSource = "user" | "path" | "managed";
 
 /** One comment of a thread. */
 export type Comment = {
@@ -1027,6 +1130,71 @@ export type CommitResult = {
   oid: string;
   /** Its message's first line. */
   summary: string;
+};
+
+/** One completion. */
+export type CompletionItem = {
+  /** More edits elsewhere in the document (an import). */
+  additionalEdits?: Array<RangeEdit>;
+  /** Characters that accept it when typed. */
+  commitCharacters?: Array<string>;
+  /** Marked deprecated. */
+  deprecated?: boolean;
+  /** A signature or type. */
+  detail?: string | null;
+  /** Documentation. */
+  documentation?: Markup | null;
+  /** Filter by this (else the label). */
+  filterText?: string | null;
+  /** Plain or snippet. */
+  format?: InsertFormat;
+  /** Pass to [`ResolveCompletion`] for documentation and extra edits the server computes lazily; `None` when there is nothing to resolve. */
+  handle?: string | null;
+  /** What to insert. */
+  insert: string;
+  /** What it is. */
+  kind?: CompletionKind | null;
+  /** What the list shows. */
+  label: string;
+  /** Select it first. */
+  preselect?: boolean;
+  /** The range `insert` replaces; `None`: the word before the cursor. */
+  range?: TextRange | null;
+  /** The server. */
+  server: string;
+  /** Sort by this (else the label). */
+  sortText?: string | null;
+};
+
+/** What a completion inserts (LSP's completion item kinds). */
+export type CompletionKind = "text" | "method" | "function" | "constructor" | "field" | "variable" | "class" | "interface" | "module" | "property" | "unit" | "value" | "enum" | "keyword" | "snippet" | "color" | "file" | "reference" | "folder" | "enumMember" | "constant" | "struct" | "event" | "operator" | "typeParameter" | "other";
+
+/** Params of [`Completion`]. */
+export type CompletionParams = {
+  /** The cursor. */
+  at: Pos;
+  /** `/`-separated path of the file, relative to the root. */
+  path: string;
+  /** The buffer revision `at` refers to. */
+  rev?: number | null;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** The character typed that asked for completion (`.`), if any; otherwise completion was invoked. */
+  trigger?: string | null;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`Completion`]. */
+export type CompletionResult = {
+  /** Typing more should ask again rather than filter this list. */
+  incomplete: boolean;
+  /** The items, merged across servers. */
+  items: Array<CompletionItem>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
 };
 
 /** One entry of a select [`SessionConfigOption`]. */
@@ -1368,6 +1536,39 @@ export type DeleteResult2 = {
   deleted: boolean;
 };
 
+/** A problem a server found in a document. */
+export type Diagnostic = {
+  /** The server's code for it. */
+  code?: string | null;
+  /** The message. */
+  message: string;
+  /** Where. */
+  range: TextRange;
+  /** Related places. */
+  related?: Array<RelatedInfo>;
+  /** The server. */
+  server: string;
+  /** How bad (`None`: the server didn't say; show it as an error). */
+  severity?: Severity2 | null;
+  /** Who found it (`javac`, `ts`). */
+  source?: string | null;
+  /** Tags. */
+  tags?: Array<DiagnosticTag>;
+};
+
+/** A tag on a diagnostic. */
+export type DiagnosticTag = "unnecessary" | "deprecated";
+
+/** Result of [`Diagnostics`]. */
+export type DiagnosticsResult = {
+  /** The diagnostics of every server for the file: pulled from servers that support it, the last pushed set from the others. */
+  diagnostics: Array<Diagnostic>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
+};
+
 /** Params of [`DiffFiles`]. */
 export type DiffFilesParams = {
   /** The old side. */
@@ -1475,6 +1676,48 @@ export type DismissParams = {
   ids: Array<AlertId>;
 };
 
+/** Params of the routes about a whole document. */
+export type DocParams = {
+  /** `/`-separated path of the file, relative to the root. */
+  path: string;
+  /** The buffer revision the request is about, if the caller has one. */
+  rev?: number | null;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** A symbol of a document, with the symbols inside it. */
+export type DocumentSymbol = {
+  /** The symbols inside it. */
+  children?: Array<DocumentSymbol>;
+  /** Marked deprecated. */
+  deprecated?: boolean;
+  /** More about it (a signature). */
+  detail?: string | null;
+  /** What it is. */
+  kind: SymbolKind2;
+  /** The name. */
+  name: string;
+  /** Its whole extent. */
+  range: TextRange;
+  /** Its name. */
+  selection: TextRange;
+};
+
+/** Result of [`DocumentSymbols`]. */
+export type DocumentSymbolsResult = {
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
+  /** The server that answered (the first that can). */
+  server?: string | null;
+  /** The outline. */
+  symbols: Array<DocumentSymbol>;
+};
+
 /** The event of [`DraftChanges`]. */
 export type DraftChange = {
   /** The draft as it is now (as it was, when discarded). */
@@ -1570,6 +1813,16 @@ export type EditRejectedParams = {
   error: ErrorObject;
   /** The replica whose change was rejected. */
   replica: ReplicaId;
+};
+
+/** An edit across files: what [`Rename`] and [`ApplyCodeAction`] return. */
+export type EditResult = {
+  /** What applying them did; `None` if they were not applied. */
+  applied?: Applied | null;
+  /** The edits, file by file. */
+  files: Array<FileEdits>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
 };
 
 /** Params of [`Edit`]: the user's edit of one element, which replaces their earlier edit of it. `stub` for a shape, `steps` for a flow; neither drops the element's edit (back to the proposal). */
@@ -1679,6 +1932,12 @@ export type EventsParams = {
   workspace?: WorkspaceId | null;
 };
 
+/** Params of [`Events`]. */
+export type EventsParams2 = {
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
 /** Params of [`Fetch`]. */
 export type FetchParams = {
   /** Every remote (`--all`), not just the current branch's. */
@@ -1726,6 +1985,20 @@ export type FieldScope = "workspace" | "user";
 /** How a path changed on one side. */
 export type FileChange = "added" | "modified" | "deleted" | "typeChanged" | "untracked" | "renamed";
 
+/** Every diagnostic one server has for one file. */
+export type FileDiagnostics = {
+  /** The diagnostics; empty clears the file's. */
+  diagnostics: Array<Diagnostic>;
+  /** The buffer revision they are for, when the server said. */
+  rev?: number | null;
+  /** The server. */
+  server: string;
+  /** The file. */
+  target: Target;
+  /** The server's URI for it. */
+  uri: string;
+};
+
 /** Result of [`Diff`]. */
 export type FileDiff = {
   /** Added lines. */
@@ -1744,6 +2017,16 @@ export type FileDiff = {
   origPath?: string | null;
   /** The file, repository-relative (the new side's path). */
   path: string;
+};
+
+/** The edits to one file. */
+export type FileEdits = {
+  /** The edits, in the file's coordinates before any of them. */
+  edits: Array<RangeEdit>;
+  /** The file. */
+  target: Target;
+  /** The server's URI for it. */
+  uri: string;
 };
 
 /** A place in a file of the alert's workspace. */
@@ -1954,6 +2237,40 @@ export type FoldingResult = {
   rev: number;
 };
 
+/** Params of [`Format`]. */
+export type FormatParams = {
+  /** Apply the edits to the open buffer (a `format` change) or the file. */
+  apply?: boolean;
+  /** Indent with spaces. */
+  insertSpaces: boolean;
+  /** `/`-separated path of the file, relative to the root. */
+  path: string;
+  /** Only this range; the whole document otherwise. */
+  range?: TextRange | null;
+  /** The buffer revision `range` refers to. */
+  rev?: number | null;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** Indent width. */
+  tabSize: number;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`Format`]. */
+export type FormatResult = {
+  /** What applying them did, if asked. */
+  applied?: Applied | null;
+  /** The edits. */
+  edits: Array<RangeEdit>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision the edits are against. */
+  rev: number;
+  /** The server that formatted. */
+  server?: string | null;
+};
+
 /** What changed on screen since the previous frame. */
 export type Frame = {
   cursor?: Cursor | null;
@@ -2061,6 +2378,65 @@ export type Hello = {
   token?: SessionToken | null;
 };
 
+/** One call edge of a call hierarchy. */
+export type HierarchyCall = {
+  /** The caller ([`IncomingCalls`]) or the callee ([`OutgoingCalls`]). */
+  item: HierarchyItem;
+  /** The call sites: in the caller's file for incoming calls, in the expanded item's file for outgoing calls. */
+  ranges: Array<TextRange>;
+};
+
+/** An item of a type or call hierarchy. */
+export type HierarchyItem = {
+  /** More about it. */
+  detail?: string | null;
+  /** Pass it to the expanding routes ([`Supertypes`], [`IncomingCalls`], …). It names the item to the server that made it; it is gone when that server restarts ([`LSP_STALE_HANDLE`](super::codes::LSP_STALE_HANDLE)). */
+  handle: string;
+  /** What it is. */
+  kind: SymbolKind2;
+  /** The name. */
+  name: string;
+  /** Its whole extent. */
+  range: TextRange;
+  /** Its name. */
+  selection: TextRange;
+  /** The server that made it. */
+  server: string;
+  /** Where it is. */
+  target: Target;
+  /** The server's URI for it. */
+  uri: string;
+};
+
+/** Params of the hierarchy expansions. */
+export type HierarchyParams = {
+  /** [`HierarchyItem::handle`]. */
+  item: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** One occurrence of the symbol at a position, in the same document. */
+export type Highlight = {
+  /** Read, write or text. */
+  kind: HighlightKind;
+  /** Where. */
+  range: TextRange;
+};
+
+/** How a highlighted occurrence uses its symbol. */
+export type HighlightKind = "text" | "read" | "write";
+
+/** Result of [`Highlights`]. */
+export type HighlightsResult = {
+  /** The occurrences. */
+  highlights: Array<Highlight>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
+};
+
 /** What a code host can do, as `coqo-githost`'s `Capabilities` (the same JSON, snake_case). The UI hides what a host cannot do. */
 export type HostCapabilities = {
   /** Several searches go in one request. */
@@ -2151,6 +2527,26 @@ export type HostThread = {
   outdated?: boolean;
   /** Who resolved it. */
   resolvedBy?: string | null;
+};
+
+/** What a server says about the symbol at a position. */
+export type Hover = {
+  /** The text. */
+  contents: Markup;
+  /** The span it is about. */
+  range?: TextRange | null;
+  /** The server. */
+  server: string;
+};
+
+/** Result of [`HoverInfo`]. */
+export type HoverResult = {
+  /** One per server that had something to say. */
+  hovers: Array<Hover>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
 };
 
 /** A run of changes with context, as `git diff` groups them. */
@@ -2288,6 +2684,37 @@ export type IncompatibleProtocol = {
   protocol: ProtocolVersion;
 };
 
+/** Text shown inline that is not in the document. */
+export type InlayHint = {
+  /** Where. */
+  at: Pos;
+  /** What it shows. */
+  kind?: InlayHintKind | null;
+  /** The text. */
+  label: string;
+  /** Pad before. */
+  paddingLeft?: boolean;
+  /** Pad after. */
+  paddingRight?: boolean;
+  /** The server. */
+  server: string;
+  /** A tooltip. */
+  tooltip?: string | null;
+};
+
+/** What an inlay hint shows. */
+export type InlayHintKind = "type" | "parameter";
+
+/** Result of [`InlayHints`]. */
+export type InlayHintsResult = {
+  /** The hints, merged across servers. */
+  hints: Array<InlayHint>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
+};
+
 /** Params of [`Input`]. */
 export type InputParams = {
   /** Bytes for the PTY, as text: typed characters, escape sequences for keys, or pasted text (already wrapped for bracketed paste). */
@@ -2295,10 +2722,43 @@ export type InputParams = {
   id: TerminalId;
 };
 
+/** How [`CompletionItem::insert`] is written. */
+export type InsertFormat = "plain" | "snippet";
+
+/** How Coqo can install a missing server (#452). */
+export type InstallInfo = {
+  /** `npm`, `archive` or `goInstall`. */
+  method: string;
+  /** The package, archive or module. */
+  package: string;
+  /** What it needs to run (`node`, `java >= 21`, `go`), if anything. */
+  runtime?: string | null;
+  /** The pinned version. */
+  version: string;
+};
+
 /** Params of `update/install`. */
 export type InstallParams = {
   /** The install folder the UI runs from (`…/Coqo.app`, or the bin folder). The daemon refuses if it runs from another one, so a UI never swaps an install it does not relaunch from. */
   install: string;
+};
+
+/** One server process for one project root. */
+export type InstanceInfo = {
+  /** The last crash or error, if any. */
+  message?: string | null;
+  /** Its process id, while running. */
+  pid?: number | null;
+  /** Work in progress. */
+  progress?: Array<Progress>;
+  /** Restarts after crashes so far. */
+  restarts: number;
+  /** The project root it serves (absolute; the workspace root or a folder in it with the server's root marker). */
+  root: string;
+  /** Its resident memory (with its children), while running. */
+  rssBytes?: number | null;
+  /** Its state. */
+  state: ServerState;
 };
 
 /** Params of `secrets/delete`. */
@@ -2403,7 +2863,7 @@ export type ListResult = {
 /** Result of [`List`]. */
 export type ListResult2 = {
   /** The commands, by id. */
-  commands: Array<CommandInfo>;
+  commands: Array<CommandInfo2>;
 };
 
 /** Params of `sessions/list`. */
@@ -2461,6 +2921,22 @@ export type LocalWorktree = {
   state?: LocalState | null;
   /** The workspace open on it; absent for a worktree made outside Coqo that is not a workspace yet (open it with `workspace/open`). */
   workspace?: WorkspaceId | null;
+};
+
+/** A place a server pointed at. */
+export type Location = {
+  /** The span at the request's position the result is for (the word under the cursor), when the server gave one. */
+  origin?: TextRange | null;
+  /** The whole range (a definition's full extent, a reference's word). */
+  range: TextRange;
+  /** The part to select and reveal (a definition's name), when the server gave one. */
+  selection?: TextRange | null;
+  /** The id of the server that answered. */
+  server: string;
+  /** Where. */
+  target: Target;
+  /** The server's URI for it, verbatim (for [`VirtualDocument`] and for stitching results of several servers). */
+  uri: string;
 };
 
 /** One commit of [`LogResult`]. */
@@ -2522,6 +2998,41 @@ export type LogSearch = {
 /** Where a [`LogSearch`] looks. */
 export type LogSearchField = "message" | "author" | "path";
 
+/** One event of [`Events`]. */
+export type LspEvent = {
+  /** Why (the crash, the missing command), if anything. */
+  message?: string | null;
+  /** Restarts so far. */
+  restarts: number;
+  /** The project root. */
+  root: string;
+  /** The server. */
+  server: string;
+  /** The new state. */
+  state: ServerState;
+  type: "state";
+} | {
+  /** It ended. */
+  done: boolean;
+  /** The work. */
+  progress: Progress;
+  /** The project root. */
+  root: string;
+  /** The server. */
+  server: string;
+  type: "progress";
+} | {
+  /** How loud. */
+  level: MessageLevel;
+  /** The project root. */
+  root: string;
+  /** The server. */
+  server: string;
+  /** The text. */
+  text: string;
+  type: "message";
+} | FileDiagnostics;
+
 /** Params of [`MarkRead`]. */
 export type MarkReadParams = {
   /** These alerts. */
@@ -2546,6 +3057,17 @@ export type MarkSeenParams = {
   revision: number;
 };
 
+/** Documentation text. */
+export type Markup = {
+  /** The format. */
+  kind: MarkupKind;
+  /** The text. */
+  value: string;
+};
+
+/** How [`Markup::value`] is written. */
+export type MarkupKind = "plaintext" | "markdown";
+
 /** Where a match is: its line and character columns, as [`SearchMatch`] gives them. */
 export type MatchAt = {
   /** 0-based end character (exclusive). */
@@ -2567,6 +3089,9 @@ export type MemoryUsage = {
 /** Whether a change request merges cleanly. */
 export type Mergeable = "mergeable" | "conflicting" | "unknown";
 
+/** How loud a server's message is. */
+export type MessageLevel = "error" | "warning" | "info" | "log";
+
 /** Terminal modes that change how a client encodes input. */
 export type Modes = {
   /** The alternate screen is active (full-screen programs such as `top`); it has no scrollback, so a client turns wheel scrolling into arrow keys. */
@@ -2579,6 +3104,16 @@ export type Modes = {
   bracketedPaste?: boolean;
   /** The program asked for mouse reports. */
   mouse?: boolean;
+};
+
+/** Result of the go-to routes and [`References`]. */
+export type NavResult = {
+  /** Every location, merged across servers, without duplicates. */
+  locations: Array<Location>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The buffer revision the request's position was read at. */
+  rev: number;
 };
 
 /** A code location to pin a question to: whole lines of a file. */
@@ -2825,6 +3360,14 @@ export type PlanEntryStatus = "pending" | "in_progress" | "completed";
 
 /** Priority of a plan entry. */
 export type PlanPriority = "high" | "medium" | "low";
+
+/** A position: 0-based line, and column in UTF-8 bytes within the line. */
+export type Pos = {
+  /** UTF-8 byte offset within the line. */
+  col: number;
+  /** 0-based line. */
+  line: number;
+};
 
 /** A place in a text: 0-based line and character (Unicode scalar values). */
 export type Position = {
@@ -3159,6 +3702,42 @@ export type PrWorktree = {
   workspace: WorkspaceId;
 };
 
+/** Result of [`PrepareTypeHierarchy`] and [`PrepareCallHierarchy`]. */
+export type PrepareHierarchyResult = {
+  /** The items at the position (usually one per server). */
+  items: Array<HierarchyItem>;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
+};
+
+/** Result of [`PrepareRename`]. */
+export type PrepareRenameResult = {
+  /** The current name to start from. */
+  placeholder?: string | null;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The span that would be renamed; `None` if nothing can be renamed here. */
+  range?: TextRange | null;
+  /** The revision. */
+  rev: number;
+  /** The server that would rename. */
+  server?: string | null;
+};
+
+/** Work a server reports as in progress. */
+export type Progress = {
+  /** The current step. */
+  message?: string | null;
+  /** 0–100, when the server knows. */
+  percentage?: number | null;
+  /** What (`Importing Maven projects`). */
+  title: string;
+  /** The server's token for it. */
+  token: string;
+};
+
 /** The event of [`Progress`]. */
 export type ProgressEvent = {
   /** The change request. */
@@ -3476,6 +4055,28 @@ export type Range = {
   start: Position;
 };
 
+/** An edit of a document: replace `range` with `text`. */
+export type RangeEdit = {
+  /** What to replace. */
+  range: TextRange;
+  /** The replacement. */
+  text: string;
+};
+
+/** Params of the routes about a range of a document. */
+export type RangeParams = {
+  /** `/`-separated path of the file, relative to the root. */
+  path: string;
+  /** The range. */
+  range: TextRange;
+  /** The buffer revision `range` refers to, if the caller has one. */
+  rev?: number | null;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
 /** The `data` of a [`CODE_HOST_RATE_LIMITED`](super::codes::CODE_HOST_RATE_LIMITED) error. */
 export type RateLimited = {
   /** When the host takes requests again, Unix milliseconds. */
@@ -3506,6 +4107,22 @@ export type ReadResult = {
   text?: string | null;
 };
 
+/** Params of [`References`]. */
+export type ReferencesParams = {
+  /** The position. */
+  at: Pos;
+  /** Include the declaration itself. */
+  includeDeclaration?: boolean;
+  /** `/`-separated path of the file, relative to the root. */
+  path: string;
+  /** The buffer revision `at` refers to. */
+  rev?: number | null;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
 /** Params of [`Refresh`]: one account, or every one. */
 export type RefreshParams = {
   /** Only this host. */
@@ -3520,6 +4137,18 @@ export type RejectedDraft = {
   index: number;
   /** Why, for the agent to fix it: "src/a.rs line 90 is not in the diff …". */
   reason: string;
+};
+
+/** Another place a diagnostic refers to. */
+export type RelatedInfo = {
+  /** What about it. */
+  message: string;
+  /** The range. */
+  range: TextRange;
+  /** Where. */
+  target: Target;
+  /** The server's URI. */
+  uri: string;
 };
 
 /** A release, as the updater offers it. */
@@ -3594,6 +4223,24 @@ export type RenameParams3 = {
   session: SessionId;
   /** The new title: whitespace collapsed, cut at 120 characters; must not be empty. */
   title: string;
+};
+
+/** Params of [`Rename`]. */
+export type RenameParams4 = {
+  /** Apply the edit through the daemon's write path (open buffers are edited, other files written); otherwise only return it. */
+  apply?: boolean;
+  /** The symbol's position. */
+  at: Pos;
+  /** The new name. */
+  newName: string;
+  /** `/`-separated path of the file, relative to the root. */
+  path: string;
+  /** The buffer revision `at` refers to. */
+  rev?: number | null;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
 };
 
 /** A file to replace in. */
@@ -3684,6 +4331,14 @@ export type RepoRef = {
 export type ResizeParams = {
   id: TerminalId;
   size: TermSize;
+};
+
+/** Params of [`ResolveCompletion`]. */
+export type ResolveParams = {
+  /** [`CompletionItem::handle`]. */
+  handle: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
 };
 
 /** Params of `sessions/respondPermission`. */
@@ -4060,6 +4715,46 @@ export type Selection = {
   truncated?: boolean;
 };
 
+/** One classified span of a line. */
+export type SemanticToken = {
+  /** Column (UTF-8 bytes). */
+  col: number;
+  /** Token type (`class`, `parameter`, `function`, …, or the server's own). */
+  kind: string;
+  /** Length in UTF-8 bytes. */
+  len: number;
+  /** Line. */
+  line: number;
+  /** Modifiers (`declaration`, `static`, `deprecated`, …). */
+  modifiers?: Array<string>;
+};
+
+/** Params of [`SemanticTokens`]. */
+export type SemanticTokensParams = {
+  /** `/`-separated path of the file, relative to the root. */
+  path: string;
+  /** Only this range (the visible lines); the whole document otherwise. */
+  range?: TextRange | null;
+  /** The buffer revision `range` refers to. */
+  rev?: number | null;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`SemanticTokens`]. */
+export type SemanticTokensResult = {
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
+  /** The server that classified (the first that can). */
+  server?: string | null;
+  /** The tokens, in document order. */
+  tokens: Array<SemanticToken>;
+};
+
 /** Params of [`SendBack`]. */
 export type SendBackSkeletonParams = {
   /** The user's comments, each on its element, step or lines. */
@@ -4092,6 +4787,55 @@ export type SentReview = {
   threads: Array<ThreadId>;
   /** The turn it started. */
   turn: number;
+};
+
+/** A language server Coqo knows. */
+export type ServerInfo = {
+  /** How it would run. */
+  command: CommandInfo;
+  /** Started in this workspace ([`Start`]). */
+  enabled: boolean;
+  /** Its id (`vtsls`, `jdtls`, `kotlin-lsp`). */
+  id: string;
+  /** How Coqo can install it, if it can. */
+  install?: InstallInfo | null;
+  /** Its processes in this workspace. */
+  instances: Array<InstanceInfo>;
+  /** The language ids it serves. */
+  languages: Array<string>;
+  /** Its name. */
+  name: string;
+};
+
+/** Params of [`Start`] and [`Stop`]. */
+export type ServerParams = {
+  /** The server's id. */
+  server: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** A server that could not answer its part of a request. The others' answers are still in the result. */
+export type ServerProblem = {
+  /** What went wrong. */
+  message: string;
+  /** The server's id. */
+  server: string;
+};
+
+/** The state of one running (or wanted) server. */
+export type ServerState = "missing" | "starting" | "indexing" | "ready" | "restarting" | "failed" | "stopped";
+
+/** Params of [`Servers`]. */
+export type ServersParams = {
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`Servers`]. */
+export type ServersResult = {
+  /** Every known server, in registry order. */
+  servers: Array<ServerInfo>;
 };
 
 /** One session that changed some of the files asked about. */
@@ -4456,6 +5200,9 @@ export type SettingsProblem = {
 /** How important a note is. */
 export type Severity = "info" | "warning";
 
+/** How bad a diagnostic is. */
+export type Severity2 = "error" | "warning" | "information" | "hint";
+
 /** A shape element's file and stub, as stored. */
 export type Shape = {
   /** The `text_hash` (ADR 0013) of the existing file (`moved_from` for a move) as Coqo saw it when proposed (the open buffer, else the disk), so approving can tell that it changed since; absent for `add`. */
@@ -4501,6 +5248,50 @@ export type ShutdownResult = {
   busy: Array<string>;
   /** Whether the daemon is stopping. It closes every connection and exits shortly after answering. */
   stopping: boolean;
+};
+
+/** One signature of a callable. */
+export type Signature = {
+  /** The parameter being typed, if it differs from the help's. */
+  activeParameter?: number | null;
+  /** Its documentation. */
+  documentation?: Markup | null;
+  /** The signature's text. */
+  label: string;
+  /** Its parameters. */
+  parameters: Array<SignatureParameter>;
+};
+
+/** Help with the call being typed. */
+export type SignatureHelp = {
+  /** The parameter being typed. */
+  activeParameter?: number | null;
+  /** The one to show. */
+  activeSignature: number;
+  /** The server. */
+  server: string;
+  /** The overloads. */
+  signatures: Array<Signature>;
+};
+
+/** Result of [`SignatureHelpInfo`]. */
+export type SignatureHelpResult = {
+  /** The help, from the first server that had any. */
+  help?: SignatureHelp | null;
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The revision. */
+  rev: number;
+};
+
+/** One parameter of a [`Signature`]. */
+export type SignatureParameter = {
+  /** Its documentation. */
+  documentation?: Markup | null;
+  /** Its text. */
+  label: string;
+  /** Its UTF-8 byte span in the signature's label, when it is found there. */
+  span?: [number, number] | null;
 };
 
 /** One revision of a proposed skeleton. */
@@ -5031,6 +5822,9 @@ export type Symbol = {
 /** What a symbol is. */
 export type SymbolKind = "module" | "class" | "interface" | "trait" | "struct" | "enum" | "enumMember" | "typeAlias" | "impl" | "function" | "method" | "constructor" | "field" | "constant" | "variable" | "macro" | "heading" | "key" | "table" | "element" | "rule";
 
+/** What a symbol is (LSP's symbol kinds). */
+export type SymbolKind2 = "file" | "module" | "namespace" | "package" | "class" | "method" | "property" | "field" | "constructor" | "enum" | "interface" | "function" | "variable" | "constant" | "string" | "number" | "boolean" | "array" | "object" | "key" | "null" | "enumMember" | "struct" | "event" | "operator" | "typeParameter" | "other";
+
 /** Result of [`Symbols`]. */
 export type SymbolsResult = {
   /** The language id (`rust`, `tsx`, …), or `null` for plain text. */
@@ -5045,6 +5839,31 @@ export type SymbolsResult = {
 export type SyntaxParams = {
   /** An open buffer ([`buffer/open`](super::buffer::Open)). */
   buffer: BufferId;
+};
+
+/** Where a location is. */
+export type Target = {
+  kind: "workspace";
+  /** `/`-separated path relative to the root. */
+  path: string;
+  /** The root. */
+  root: RootId;
+} | {
+  kind: "external";
+  /** Absolute path. */
+  path: string;
+} | {
+  /** The archive it is in, when the URI says (an absolute jar path). */
+  archive?: string | null;
+  /** The fully qualified name of the class it shows, when the URI says (`java.lang.String`): the key to map it back to a source file in another language (#83). */
+  binaryName?: string | null;
+  /** Whether the daemon can fetch its text (the server, or Coqo, can read this scheme). */
+  fetchable: boolean;
+  kind: "virtual";
+  /** A short display name (`String.class`, `List.kt`). */
+  name: string;
+  /** The URI scheme (`jdt`, `jar`, …). */
+  scheme: string;
 };
 
 /** A terminal's size in cells. */
@@ -5123,6 +5942,14 @@ export type TextEdit = {
 
 /** The file's text encoding. Only UTF-8 is supported for now; other files fail to open with [`UNSUPPORTED_ENCODING`](super::codes::UNSUPPORTED_ENCODING). */
 export type TextEncoding = "utf8" | "utf8Bom";
+
+/** A range between two positions (`end` exclusive). */
+export type TextRange = {
+  /** One past the last position. */
+  end: Pos;
+  /** First position. */
+  start: Pos;
+};
 
 /** A comment thread. */
 export type Thread = {
@@ -5390,6 +6217,12 @@ export type TrivialHunkDraft = {
   start_line?: number | null;
 };
 
+/** Result of [`Supertypes`] and [`Subtypes`]. */
+export type TypeHierarchyResult = {
+  /** The super- or subtypes. */
+  items: Array<HierarchyItem>;
+};
+
 /** A changed hunk no step covers and no trivial hunk lists. */
 export type UncoveredHunk = {
   /** Lines added. */
@@ -5487,6 +6320,26 @@ export type Usage = {
   model?: string | null;
   /** Tokens of context in use. */
   usedTokens?: number | null;
+};
+
+/** Params of [`VirtualDocument`]. */
+export type VirtualDocumentParams = {
+  /** The server that produced it ([`Location::server`]). */
+  server: string;
+  /** [`Location::uri`] of a [`Target::Virtual`]. */
+  uri: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`VirtualDocument`]: read-only text. */
+export type VirtualDocumentResult = {
+  /** The language id, when known (`java`). */
+  language?: string | null;
+  /** The text. Positions of locations into it are in this text. */
+  text: string;
+  /** The URI. */
+  uri: string;
 };
 
 /** A published walkthrough. */
@@ -5839,6 +6692,42 @@ export type WorkspaceState = {
   seq: number;
 };
 
+/** A symbol somewhere in the workspace (or its dependencies). */
+export type WorkspaceSymbol = {
+  /** The symbol containing it (a class, a package). */
+  container?: string | null;
+  /** What it is. */
+  kind: SymbolKind2;
+  /** The name. */
+  name: string;
+  /** Its range, unless the server left it for later. */
+  range?: TextRange | null;
+  /** The server that found it. */
+  server: string;
+  /** Where it is. */
+  target: Target;
+  /** The server's URI for it. */
+  uri: string;
+};
+
+/** Params of [`WorkspaceSymbols`]. */
+export type WorkspaceSymbolsParams = {
+  /** At most this many symbols (default 200). */
+  limit?: number | null;
+  /** What to look for (servers match fuzzily). */
+  query: string;
+  /** The workspace: every running server of it is asked. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`WorkspaceSymbols`]. */
+export type WorkspaceSymbolsResult = {
+  /** Servers that failed. */
+  problems?: Array<ServerProblem>;
+  /** The symbols, merged across servers. */
+  symbols: Array<WorkspaceSymbol>;
+};
+
 /** One worktree of a root's repository ([`Worktrees`]). */
 export type Worktree = {
   /** The branch checked out (short name); absent when `HEAD` is detached. */
@@ -6001,6 +6890,66 @@ export interface Requests {
   "syntax/outline": { params: SyntaxParams; result: OutlineResult };
   /** The foldable line ranges of an open buffer. (client→server) */
   "syntax/folding": { params: SyntaxParams; result: FoldingResult };
+  /** Every language server Coqo knows, how it would run, and its instances in the workspace. (client→server) */
+  "lsp/servers": { params: ServersParams; result: ServersResult };
+  /** Run a language server in the workspace (the bolt switched on). (client→server) */
+  "lsp/start": { params: ServerParams; result: ServerInfo };
+  /** Shut a language server down in the workspace (the bolt switched off). (client→server) */
+  "lsp/stop": { params: ServerParams; result: ServerInfo };
+  /** Where the symbol at a position is defined. (client→server) */
+  "lsp/definition": { params: AtParams; result: NavResult };
+  /** Where the symbol at a position is declared. (client→server) */
+  "lsp/declaration": { params: AtParams; result: NavResult };
+  /** Where the type of the symbol at a position is defined. (client→server) */
+  "lsp/typeDefinition": { params: AtParams; result: NavResult };
+  /** Implementations and overrides of the symbol at a position. (client→server) */
+  "lsp/implementation": { params: AtParams; result: NavResult };
+  /** Every use of the symbol at a position. (client→server) */
+  "lsp/references": { params: ReferencesParams; result: NavResult };
+  /** The symbol's occurrences in its document. (client→server) */
+  "lsp/highlights": { params: AtParams; result: HighlightsResult };
+  /** A document's outline, from its language servers. (client→server) */
+  "lsp/documentSymbols": { params: DocParams; result: DocumentSymbolsResult };
+  /** Symbols matching a query, from every running server of the workspace. (client→server) */
+  "lsp/workspaceSymbols": { params: WorkspaceSymbolsParams; result: WorkspaceSymbolsResult };
+  /** The type at a position, to expand into a type hierarchy. (client→server) */
+  "lsp/prepareTypeHierarchy": { params: AtParams; result: PrepareHierarchyResult };
+  /** The types a hierarchy item extends or implements. (client→server) */
+  "lsp/supertypes": { params: HierarchyParams; result: TypeHierarchyResult };
+  /** The types extending or implementing a hierarchy item. (client→server) */
+  "lsp/subtypes": { params: HierarchyParams; result: TypeHierarchyResult };
+  /** The callable at a position, to expand into a call hierarchy. (client→server) */
+  "lsp/prepareCallHierarchy": { params: AtParams; result: PrepareHierarchyResult };
+  /** Who calls a hierarchy item. (client→server) */
+  "lsp/incomingCalls": { params: HierarchyParams; result: CallsResult };
+  /** What a hierarchy item calls. (client→server) */
+  "lsp/outgoingCalls": { params: HierarchyParams; result: CallsResult };
+  /** The read-only text of a virtual location (a class in a jar, decompiled sources). (client→server) */
+  "lsp/virtualDocument": { params: VirtualDocumentParams; result: VirtualDocumentResult };
+  /** What the servers say about the symbol at a position. (client→server) */
+  "lsp/hover": { params: AtParams; result: HoverResult };
+  /** The signature of the call being typed. (client→server) */
+  "lsp/signatureHelp": { params: AtParams; result: SignatureHelpResult };
+  /** Completions at the cursor. (client→server) */
+  "lsp/completion": { params: CompletionParams; result: CompletionResult };
+  /** A completion's lazily computed details. (client→server) */
+  "lsp/resolveCompletion": { params: ResolveParams; result: CompletionItem };
+  /** Whether, and what, can be renamed at a position. (client→server) */
+  "lsp/prepareRename": { params: AtParams; result: PrepareRenameResult };
+  /** Rename a symbol everywhere, optionally applying the edit through the buffers. (client→server) */
+  "lsp/rename": { params: RenameParams4; result: EditResult };
+  /** Fixes and refactorings for a range. (client→server) */
+  "lsp/codeActions": { params: CodeActionsParams; result: CodeActionsResult };
+  /** Apply a code action: its edit, then its command. (client→server) */
+  "lsp/applyCodeAction": { params: ApplyCodeActionParams; result: EditResult };
+  /** Inline hints for a range. (client→server) */
+  "lsp/inlayHints": { params: RangeParams; result: InlayHintsResult };
+  /** Semantic classification of a document or range. (client→server) */
+  "lsp/semanticTokens": { params: SemanticTokensParams; result: SemanticTokensResult };
+  /** Format a document or range, optionally applying it. (client→server) */
+  "lsp/format": { params: FormatParams; result: FormatResult };
+  /** A document's diagnostics now. (client→server) */
+  "lsp/diagnostics": { params: DocParams; result: DiagnosticsResult };
   /** Start a program (or the login shell) in a new daemon-owned PTY. (client→server) */
   "terminal/spawn": { params: SpawnParams; result: TerminalInfo };
   /** Every terminal, running or exited. (client→server) */
@@ -6255,6 +7204,8 @@ export interface Topics {
   "sessions/changes": { params: ChangesParams2; event: SessionInfo };
   /** Every committed change of a buffer; seq is the buffer rev (resumable with since). */
   "buffer/changes": { params: ChangesParams3; event: BufferChange };
+  /** Language servers' state, progress, messages and pushed diagnostics in a workspace. */
+  "lsp/events": { params: EventsParams2; event: LspEvent };
   /** A terminal's changed rows (batched at ~60 Hz), title, cwd and exit. */
   "terminal/output": { params: TerminalRef; event: TerminalEvent };
   /** Reveal requests for UIs to act on (live only). */

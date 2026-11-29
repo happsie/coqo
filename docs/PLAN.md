@@ -228,6 +228,8 @@ Rules:
 ### 7.1 Editor core (Zed-level editing)
 Multi-cursor and column selection, split panes, tab groups, fuzzy file and symbol finder, project search, outline and breadcrumbs, go to definition / references / implementation, rename, code actions, format on save, inlay hints, diagnostics panel, semantic highlighting, indent and bracket guides, folding, sticky scroll, optional vim mode, terminal, tasks/run configurations, and a large-file mode. The starting point is gpui-component's code editor, extended by Coqo where it falls short (anchored popovers, inline ghost values; see [ADR 0002](adr/0002-ui-editor-component.md)).
 
+**Language servers** ([ADR 0042](adr/0042-lsp-client.md)): the daemon's `coqo-lsp-client` runs one instance per (server, project root) and mirrors every open buffer into it with incremental sync. A request goes to every enabled server whose file pattern matches, and the answers are merged. So a mixed Java and Kotlin project has JDT LS and kotlin-lsp side by side. Navigation is complete (definition, declaration, type definition, implementation, references, document and workspace symbols, type and call hierarchies). Its results are `workspace`, read-only `external` (library sources, `rust-src`) or `virtual` targets (`jdt://`, `jar:` classes, fetched with `lsp/virtualDocument`, and carrying the class's binary name for cross-language stitching). Rename, code actions and formatting apply through the buffers. A crashed server restarts with backoff and gets the live text back.
+
 **Live agent edits:** agent edits arrive in open buffers live, as tracked changes, even in files with unsaved user edits. ACP agents that write through the client (`fs/write_text_file`, served by the daemon) go straight into the replicated buffer. Claude Code writes files itself, so for Claude the daemon takes the diff from the ACP tool call (it arrives before the write) and reconciles open buffers through a workspace file watcher ([ADR 0005](adr/0005-claude-integration.md)).
 
 ### 7.1.1 ⚡ Bolt: on-demand language intelligence
@@ -242,7 +244,7 @@ JDT LS and kotlin-lsp alone can use 1–3 GB, and often you only want to read co
 - **Per-workspace memory:** bolt state is saved per workspace and language. There is a global default (off) and a per-repo default in `.coqo/settings.toml`.
 - **Agents and the bolt:** Coqo gives agents no `lsp_*` MCP tools (#204, not planned; [ADR 0014](adr/0014-editor-tools-and-mod-tools.md)): code navigation is the harness's job (Claude Code's own LSP, Grep and Read). The bolt governs the editor's language servers.
 - **Sleep, not kill:** turning the bolt off shuts the server down cleanly. Where the server supports it, its index cache is kept on disk, so turning it back on later is fast.
-- Implemented by the `lsp` mod as a `coqo.intellisense@1` service, so language mods only declare their server and don't manage its lifecycle themselves.
+- Implemented in the daemon by `coqo-lsp-client` behind `lsp/*` ([ADR 0042](adr/0042-lsp-client.md)), not by an `lsp` mod for now: a language only adds a server definition (its command, file patterns, root markers and install recipe) and doesn't manage the server's lifecycle. A server whose command is not found is shown as missing; installing it on enable is #452.
 
 ### 7.2 Languages, JVM, and Maven
 - **TS/JS/React/HTML/CSS:** vtsls, ESLint LSP, Prettier, html/css/json servers, Emmet. Tree-sitter grammars handle highlighting.

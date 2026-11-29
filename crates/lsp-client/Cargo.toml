@@ -1,6 +1,6 @@
 [package]
 name = "coqo-lsp-client"
-description = "Language Server Protocol client of the daemon: server registry, supervision, buffer sync, provider-neutral results (ADR 0041)."
+description = "Language Server Protocol client of the daemon: server registry, supervision, buffer sync, provider-neutral results (ADR 0042)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

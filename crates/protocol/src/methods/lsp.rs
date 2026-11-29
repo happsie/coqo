@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `lsp/*`: language intelligence from the language servers the daemon runs
-//! (PLAN §7.1, §7.1.1; ADR 0041, issue #47).
+//! (PLAN §7.1, §7.1.1; ADR 0042, issue #47).
 //!
 //! The daemon spawns and supervises language servers per workspace project
 //! root and server (`vtsls`, JDT LS, kotlin-lsp, …), keeps them in sync with

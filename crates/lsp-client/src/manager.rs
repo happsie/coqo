@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The LSP manager: every language server of every workspace (ADR 0041).
+//! The LSP manager: every language server of every workspace (ADR 0042).
 //!
 //! - **Instances.** One server process per `(workspace, server, project
 //!   root)`, run by the kernel's process supervisor (its own process group,

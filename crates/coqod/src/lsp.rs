@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `lsp/*`: language servers (PLAN §7.1, ADR 0041, issue #47), run by
+//! `lsp/*`: language servers (PLAN §7.1, ADR 0042, issue #47), run by
 //! [`coqo_lsp_client::LspManager`].
 //!
 //! This module joins the manager to the daemon:

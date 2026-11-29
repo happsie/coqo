@@ -52,7 +52,7 @@ coqo-host-auth = { path = "../host-auth" }
 # `codehosts/*`; the PR Inbox polls them.
 coqo-githost = { path = "../githost" }
 coqo-kernel = { path = "../kernel" }
-# Language servers (#47, ADR 0041).
+# Language servers (#47, ADR 0042).
 coqo-lsp-client = { path = "../lsp-client" }
 # `coqod mcp`: the coqo-editor MCP server.
 coqo-mcp = { path = "../mcp" }

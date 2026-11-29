@@ -1,0 +1,214 @@
+# 42. The LSP client: one manager in the daemon, servers routed per file, provider-neutral `lsp/*` routes
+
+- **Status:** Accepted
+- **Date:** 2026-11-29
+- **Issue:** #47 (LSP client framework), the base for #48 (bolt), #451 (navigation), #452 (managed installs), #453 (Rust), #49/#81/#82/#448/#449 (languages) and #83 / spike #8 (mixed Java and Kotlin). PLAN §7.1, §7.1.1.
+
+## Context
+
+Language intelligence is opt-in per language (PLAN §7.1.1) and lives in the daemon, so servers stay indexed when the UI restarts. The maintainer's priorities: "Mixed Java and Kotlin project needs to work. And what I am really looking for in the LSP is code navigation. That's the killer." That gives these requirements:
+
+1. Navigation must be complete and fast. That covers definition, declaration, type definition, implementation, references, document and workspace symbols, and both hierarchies (type: supertypes and subtypes; call: incoming and outgoing).
+2. Several servers can serve one workspace, routed per file. Two servers can even serve the same file (a language server and a linter).
+3. Results can point outside the workspace: into a jar or decompiled class (`jdt://`, `jar:`, `jrt:`), into the cargo registry or `rust-src`, or into another server's files. They must carry enough for #83 to stitch Java and Kotlin together later.
+4. Coqo buffers are daemon-authoritative and use UTF-8 byte offsets (ADR 0006, 0010). Servers speak UTF-16 (sometimes UTF-8) `line`/`character`, and LSP breaks lines at `\n`, `\r\n` *and* a lone `\r`.
+5. A crashed server must come back with the user's unsaved text, not the disk's.
+6. Installing servers is #452's job, but the registry must already be shaped for it.
+
+## Decision
+
+### Crates and layers
+
+- **`coqo-lsp-client`** (`crates/lsp-client`) has no daemon dependencies beyond `coqo-kernel`'s supervisor and `coqo-protocol`'s types:
+  - `rpc`: JSON-RPC over stdio, with `$/cancelRequest` sent when a request future is dropped.
+  - `server`: one initialised connection, its capabilities, and the server→client requests.
+  - `text`: rope mirrors and position conversion.
+  - `convert`: LSP to provider-neutral types.
+  - `registry`: server definitions and command resolution.
+  - `manager`: `LspManager`, which owns every instance of every workspace.
+  - `mock`: a scripted stdio server for tests.
+- **`coqod::lsp`** joins the manager to the daemon:
+  - the buffers' lifecycle and changes feed the mirrors;
+  - `fs/changes` becomes `workspace/didChangeWatchedFiles`;
+  - edits go through the buffers' write path;
+  - `lsp.<server>.command` comes from settings.
+- It is a daemon module, not the `lsp` mod PLAN §7.1.1 had planned: the mod boundary is deferred for now. The manager's API is the seam a mod would wrap.
+- The manager talks to the daemon through one trait, `LspHost { command_override, apply_edits }`. Tests use `DiskHost`.
+
+### Instances, routing and multiple servers
+
+- **An instance is keyed by (workspace, server, project root).**
+  - The project root is the outermost folder (or, per definition, the nearest) with one of the server's root markers (`pom.xml`, `Cargo.toml`, `go.mod`, …) within the workspace root, so a multi-module Maven build gets one JDT LS; without a marker, the workspace root.
+  - Each instance is told about every workspace root as a workspace folder.
+- **Requests go to every enabled server whose document filter matches the file.**
+  - List answers (locations, symbols, hovers, completions, code actions, inlay hints, diagnostics) are merged and de-duplicated.
+  - Single answers (signature help, prepare rename, semantic tokens) come from the first server in registry order.
+  - A failing server does not fail the route: its error goes into the result's `problems`.
+  - So `.java` goes to JDT LS and `.kt` to kotlin-lsp in one Maven project, and a linter can sit beside a language server on the same file.
+- **Workspace symbols ask every running server of the workspace.**
+- **Requests never start servers.** With nothing running for a file, a route fails with `LSP_NOT_RUNNING`, whose data lists the servers that could serve it. The bolt (#48) decides; `lsp/start` and `lsp/stop` switch a server on or off per workspace.
+- **Stale requests are superseded.**
+  - A request of the same kind from the same caller (connection) cancels the older one. Kinds are completion, hover, signature help, the goto family, references, highlights, code actions and workspace symbols; inlay hints and semantic tokens are per caller and file.
+  - The superseded route fails with `LSP_CANCELLED`, and the server gets `$/cancelRequest`.
+
+### Text sync and positions
+
+- **Mirrors.** Each open buffer of a file some server handles is mirrored in a rope at the buffer's revision.
+  - A buffer change (sorted byte edits against the revision before) becomes one `didChange`.
+  - For incremental servers its edits are sent last to first, so each range is valid against the server's text at that point. This is computed once per position encoding in use.
+  - Full-sync servers get the whole text.
+  - A mirror that misses a change (a lag, an edit that does not apply) is reset from the buffer's head with a full-text change.
+- **A request may carry the buffer revision** its position refers to. It waits briefly (`sync_wait`, 250 ms) for the mirror to reach it, and results carry the revision they were computed against.
+- **Positions** on the routes are `Pos{line, col}`: Coqo lines (`\n`) and UTF-8 byte columns.
+  - The client offers `utf-8` then `utf-16`, and converts with the mirror's text (or the file's, or the virtual document's).
+  - Server positions count LSP lines (`\n`, `\r\n`, lone `\r`).
+  - A change that splits a `\r\n` is widened to cover the pair, so no position Coqo sends falls inside a line break.
+- **Watched files.** Servers register `didChangeWatchedFiles` watchers dynamically, and the workspace watcher's changes matching their globs are forwarded.
+
+### Results and non-file URIs
+
+Every location is a `Location { target, uri, range, selection?, origin?, server }`. `uri` is the server's own; `target` says what it is:
+
+- `Workspace { root, path }`: a file under a workspace root.
+- `External { path }`: a file on disk outside the workspace, such as the cargo registry, `rust-src`, a JDK `src.zip` that was unpacked, or `node_modules` elsewhere. **Read-only:** edits to it are refused.
+- `Virtual { scheme, name, binary_name, archive, fetchable }`: `jdt://contents/<jar>/<pkg>/<Class>.class`, `jar:file:…!/a/b/C.class` and `jrt:/module/…`.
+  - `binary_name` (`com.acme.Foo`) and `archive` (the jar) are parsed from the URI. That is the key #83 can stitch on: a Kotlin result in a class that JDT LS has as source, or the reverse.
+  - `fetchable` means the defining server can return its text. `lsp/virtualDocument` asks it with the definition's `content_request` (`java/classFileContents`), or LSP 3.18 `workspace/textDocumentContent`, and caches it.
+  - Reading jars directly (`jar:` from kotlin-lsp) is a follow-up; it needs a zip reader.
+
+Hierarchy items, completions and code actions are returned with opaque **handles**. The manager keeps the raw server item per handle, so expanding a hierarchy, resolving a completion or applying an action goes back to the same server instance. A handle from a restarted instance, or of the wrong kind, is `LSP_STALE_HANDLE`.
+
+### Edits
+
+- Rename, code actions (including the edits a server sends with `workspace/applyEdit` while its command runs) and formatting are applied through `LspHost::apply_edits`. In the daemon that is `BufferService::replace_in_file_as`:
+  - an open buffer gets one change with origin `replace` (`format` for formatting), refused with `STALE_EDIT` if the buffer moved past the revision the server computed against;
+  - a file that is not open is rewritten atomically, keeping its encoding and line endings.
+- Edits to `External` or `Virtual` targets are refused.
+- Results list every file's edits, and what was applied or failed, so the UI can preview before applying (`apply: false`).
+
+### Client capabilities
+
+Full capabilities are offered:
+
+- position encodings; work-done progress;
+- `workspace/configuration`, answered from the definition's settings;
+- `applyEdit` and `documentChanges`; dynamic watched files; workspace folders;
+- snippets with resolve, signature help with label offsets, link support for the goto family;
+- hierarchical document symbols, code-action literals and resolve, prepare rename;
+- push and pull diagnostics, both hierarchies, semantic tokens, inlay hints, and refresh requests.
+
+`$/progress` and `window/showMessage` become events.
+
+### Lifecycle, crashes and budgets
+
+- Instances run under the kernel supervisor in their own process group, with restart `Always`: backoff from 250 ms, doubling up to 30 s, at most 5 restarts, reset after 60 s of running.
+- On a crash:
+  - the instance goes `Restarting`, with the exit status in its message;
+  - its pushed diagnostics are cleared;
+  - after `initialize` the new process is sent every mirrored document of its root, **with the live buffer text, unsaved edits included**;
+  - requests in flight fail with a problem; requests arriving meanwhile wait up to `start_timeout` for it.
+- When the supervisor gives up, the state is `Failed` and the instance is removed. `lsp/start` tries again.
+- `lsp/stop` sends `shutdown` and then `exit`, and the process is stopped if it hangs (`shutdown_timeout`, 3 s).
+- **Idle:** an instance with no open buffer in its project root for 30 minutes is shut down. Its server stays enabled, and opening a file of that root starts it again.
+- State is `Missing`, `Starting`, `Indexing` (while work-done progress is open), `Ready`, `Restarting`, `Failed` or `Stopped`, with pid, tree RSS (`tree_usage`), restarts and progress, on `lsp/servers` and the `lsp/events` topic.
+- **Latency budget:** the client must add under 5 ms to a definition round trip. Measured over the mock (Linux, debug build):
+
+  | Path | p50 |
+  |---|---|
+  | Through the manager | 0.18–0.25 ms |
+  | Through the protocol routes (client → daemon → manager → server) | 0.45–0.48 ms |
+
+  The tests assert it.
+- Requests time out after 30 s per server.
+
+### Registry, command resolution and the install seam (#452)
+
+- A `ServerDef` has:
+  - id and name;
+  - command candidates, args and env;
+  - document filters (language id plus globs);
+  - root markers and root mode;
+  - initialization options and settings;
+  - virtual schemes and their content request;
+  - version args;
+  - an optional probe command;
+  - an optional **`install` recipe** and the **runtime** it needs.
+- Recipes are one of:
+  - `Npm { package, version, bin }`;
+  - `Archive { url_template, version, format: gz | tar.gz | zip | plain, assets: [{ platform, asset, sha256 }], entry }`;
+  - `GoInstall { module, version, bin }`.
+- Runtimes are `Runtime { name: node | java | go, min_major }`.
+- **The command resolves**, in order, from:
+  1. the user's `lsp.<id>.command` setting. It is user-only, because a repository's settings must not choose a program to run.
+  2. `PATH`;
+  3. the definition's probe (`rustup which rust-analyzer`);
+  4. the managed folder `<data>/language-servers/<id>/<version>/<entry>`, or the newest version present.
+- Which one won is reported as `CommandInfo { path, source: user | path | managed, version, tried }`, with the version from `version_args`. Settings and the bolt show it.
+- A server whose command is found nowhere is in state `Missing`, and `lsp/start` fails with `LSP_SERVER_MISSING`, whose data includes what was tried and the install recipe. **#452 adds installing into that layout, and fills in the `sha256` values; nothing else changes.**
+- **Built in:** vtsls, Eclipse JDT LS, kotlin-lsp, phpactor, intelephense, gopls and rust-analyzer.
+  - rust-analyzer: `*.rs`; root markers `Cargo.toml` and `rust-project.json` (outermost: the workspace manifest); an archive recipe from rust-lang/rust-analyzer GitHub releases (per-platform `.gz`, version pinned).
+  - Its std and dependency sources resolve to `External` targets.
+
+### Protocol
+
+- **Methods** (`lsp/*`):
+  - `servers`, `start`, `stop`;
+  - `definition`, `declaration`, `typeDefinition`, `implementation`, `references`, `highlights`;
+  - `documentSymbols`, `workspaceSymbols`;
+  - `prepareTypeHierarchy`, `supertypes`, `subtypes`, `prepareCallHierarchy`, `incomingCalls`, `outgoingCalls`;
+  - `virtualDocument`;
+  - `hover`, `signatureHelp`, `completion`, `resolveCompletion`;
+  - `prepareRename`, `rename`, `codeActions`, `applyCodeAction`;
+  - `inlayHints`, `semanticTokens`, `format`, `diagnostics`.
+- **Topic:** `lsp/events`, with server state, progress, messages and pushed diagnostics.
+- Documents are addressed as (workspace, root, root-relative path) plus an optional revision.
+- **Error codes:**
+
+  | Code | Name |
+  |---|---|
+  | 2601 | `LSP_NOT_RUNNING` |
+  | 2602 | `LSP_NO_SERVER` |
+  | 2603 | `LSP_SERVER_ERROR` |
+  | 2604 | `LSP_CANCELLED` |
+  | 2605 | `LSP_STALE_HANDLE` |
+  | 2606 | `LSP_SERVER_MISSING` |
+  | 2607 | `LSP_UNSUPPORTED` |
+  | 1206 | `STALE_EDIT` (buffers) |
+
+- All `lsp/*` routes take the **daemon token only**: agents get no language-server tools (ADR 0014).
+
+### What ADR 0041 (mixed Java and Kotlin) asks of this, and the seam #83 adds
+
+[ADR 0041](0041-jvm-mixed-navigation.md) (spike S1) lists what #47 must give jvm-mixed. This PR delivers:
+
+- several servers per root, routed by file;
+- pass-through of `jdt://`, `jar:` and `jrt:` URIs, with read-only content through the server's content request;
+- per-server `initializationOptions` and `workspace/configuration` answers from the definition;
+- `didChangeWatchedFiles` from the workspace watcher;
+- pull diagnostics with push fallback.
+
+Two seams are left to **#83**, which needs them first. They are designed here so that #83 adds them without reshaping the manager:
+
+- **Request middleware.** A `RequestHook` would be registered for a set of servers (`jdtls` plus `kotlin-lsp`), and wraps the manager's per-route fan-out.
+  - Its `after(cx, route, request, results)` sees the request and the merged results.
+  - Through `cx` it can send follow-up requests to another instance of the same root (`cx.request(server, method, params)`) and return the results it merged.
+  - It runs before results leave the manager, so it works in Coqo coordinates: `Location` and `HierarchyItem`, with `Target::Virtual { binary_name, archive }` as the join key. It also sees the raw server items behind hierarchy handles.
+  - It covers definition, references, implementation, both hierarchies (prepare and expand) and workspace symbols, as ADR 0041 requires. Mapping a class-file target to source is one such hook: a `Virtual` location whose `binary_name` the other server has as source is replaced by that `Workspace` location.
+  - Hooks are a list on `LspManager`, called in order. With none registered, routes behave as now.
+- **Readiness signals.** A `ServerDef` would gain an optional `ready: ReadySignal { method, pointer, value }`, for example:
+  - kotlin-lsp: `intellij/workspaceImportState` with `/state` equal to `"FINISHED"`;
+  - JDT LS: `language/status` with `/type` equal to `"ServiceReady"`.
+  - An instance with one stays `Indexing` after `initialize` until that notification arrives, rather than going `Ready` when work-done progress ends.
+  - Custom notifications already reach the manager's per-instance notification queue, so this is a match there plus one field.
+
+## Consequences
+
+- #48 builds the bolt on `lsp/servers`, `lsp/start`, `lsp/stop` and `lsp/events`. #451 builds navigation on the goto routes, the hierarchies and `virtualDocument`, and opens `External` targets read-only by path. Both get results that are already merged across servers and already in Coqo coordinates.
+- One process per (server, project root): a monorepo with many Cargo workspaces or Maven projects starts several. That matches what each server expects; a per-server "one instance per workspace" mode can be added if memory demands it.
+- Every buffer of a handled file is mirrored even while no server runs. This costs one rope per open file, and lets a server start with the live text.
+- **Follow-ups:**
+  - reading `jar:` entries directly (zip);
+  - per-workspace server settings overrides;
+  - `workspace/didRenameFiles` on moves (a move is sent as close plus open now);
+  - diagnostics for files no buffer has open, beyond what servers push;
+  - #83: the request middleware and the readiness signals above, then the stitching on `binary_name`.

@@ -20,7 +20,7 @@
 //!   (tree-sitter, always on).
 //! - [`lsp`]: `lsp/*`, language intelligence from the language servers the
 //!   daemon runs: navigation, hierarchies, completion, hover, rename, code
-//!   actions, formatting, diagnostics (ADR 0041).
+//!   actions, formatting, diagnostics (ADR 0042).
 //! - [`editor`]: `editor/*`, what the user's editor windows show (open tabs,
 //!   selections, visible lines) and reveal requests, for agents.
 //! - [`mcp`]: `mcp/*`, the MCP tools mods contribute, for `coqod mcp`.

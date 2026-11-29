@@ -162,7 +162,7 @@ impl Mod for WorkbenchSettings {
                     ),
                 ],
             )?;
-            // Read by the language servers before each start (#47, ADR 0041).
+            // Read by the language servers before each start (#47, ADR 0042).
             // User-only: a repository's settings must not choose a program
             // to run.
             let mut servers = Vec::new();
