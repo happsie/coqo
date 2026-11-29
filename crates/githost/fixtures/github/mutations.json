@@ -1,0 +1,190 @@
+{
+  "StartReview": {
+    "data": {
+      "addPullRequestReview": {
+        "pullRequestReview": {
+          "id": "PRR_kwFAKEpending02",
+          "author": { "__typename": "User", "login": "octo-viewer" },
+          "state": "PENDING",
+          "body": "",
+          "submittedAt": null,
+          "url": "https://github.com/acme-example/checkout-service/pull/482#pullrequestreview-3",
+          "commit": { "oid": "1111111111111111111111111111111111111111" }
+        }
+      }
+    }
+  },
+  "AddThread": {
+    "data": {
+      "addPullRequestReviewThread": {
+        "thread": {
+          "id": "PRRT_kwFAKEthread0010",
+          "path": "src/main/kotlin/acme/Discounts.kt",
+          "subjectType": "LINE",
+          "diffSide": "RIGHT",
+          "startDiffSide": "RIGHT",
+          "line": 15,
+          "startLine": 14,
+          "originalLine": 15,
+          "originalStartLine": 14,
+          "isOutdated": false,
+          "isResolved": false,
+          "resolvedBy": null,
+          "viewerCanReply": true,
+          "viewerCanResolve": true,
+          "viewerCanUnresolve": false,
+          "comments": {
+            "pageInfo": { "hasNextPage": false },
+            "nodes": [
+              {
+                "id": "PRRC_kwFAKEcomment10",
+                "author": { "__typename": "User", "login": "octo-viewer" },
+                "body": "Blocking call without a timeout.",
+                "createdAt": "2026-11-29T09:10:00Z",
+                "lastEditedAt": null,
+                "url": "https://github.com/acme-example/checkout-service/pull/482#discussion_r10",
+                "state": "PENDING",
+                "diffHunk": "@@ -12,2 +12,18 @@",
+                "pullRequestReview": { "id": "PRR_kwFAKEpending02" },
+                "commit": { "oid": "1111111111111111111111111111111111111111" },
+                "originalCommit": { "oid": "1111111111111111111111111111111111111111" },
+                "replyTo": null
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "Reply": {
+    "data": {
+      "addPullRequestReviewThreadReply": {
+        "comment": {
+          "id": "PRRC_kwFAKEcomment11",
+          "author": { "__typename": "User", "login": "octo-viewer" },
+          "body": "Agreed, logging it.",
+          "createdAt": "2026-11-29T09:11:00Z",
+          "lastEditedAt": null,
+          "url": "https://github.com/acme-example/checkout-service/pull/482#discussion_r11",
+          "state": "PENDING",
+          "diffHunk": "@@ -40,3 +40,5 @@",
+          "pullRequestReview": { "id": "PRR_kwFAKEpending02" },
+          "commit": { "oid": "1111111111111111111111111111111111111111" },
+          "originalCommit": { "oid": "1111111111111111111111111111111111111111" },
+          "replyTo": { "id": "PRRC_kwFAKEcomment01" }
+        }
+      }
+    }
+  },
+  "EditReviewComment": {
+    "data": {
+      "updatePullRequestReviewComment": {
+        "pullRequestReviewComment": {
+          "id": "PRRC_kwFAKEcomment11",
+          "author": { "__typename": "User", "login": "octo-viewer" },
+          "body": "Agreed, logging it at info.",
+          "createdAt": "2026-11-29T09:11:00Z",
+          "lastEditedAt": "2026-11-29T09:12:00Z",
+          "url": "https://github.com/acme-example/checkout-service/pull/482#discussion_r11",
+          "state": "PENDING",
+          "diffHunk": "@@ -40,3 +40,5 @@",
+          "pullRequestReview": { "id": "PRR_kwFAKEpending02" },
+          "commit": { "oid": "1111111111111111111111111111111111111111" },
+          "originalCommit": { "oid": "1111111111111111111111111111111111111111" },
+          "replyTo": { "id": "PRRC_kwFAKEcomment01" }
+        }
+      }
+    }
+  },
+  "DeleteReviewComment": {
+    "data": { "deletePullRequestReviewComment": { "clientMutationId": null } }
+  },
+  "ResolveThread": {
+    "data": { "resolveReviewThread": { "thread": { "id": "PRRT_kwFAKEthread0001", "isResolved": true } } }
+  },
+  "UnresolveThread": {
+    "data": { "unresolveReviewThread": { "thread": { "id": "PRRT_kwFAKEthread0001", "isResolved": false } } }
+  },
+  "SubmitReview": {
+    "data": {
+      "submitPullRequestReview": {
+        "pullRequestReview": {
+          "id": "PRR_kwFAKEpending02",
+          "author": { "__typename": "User", "login": "octo-viewer" },
+          "state": "CHANGES_REQUESTED",
+          "body": "Two small things.",
+          "submittedAt": "2026-11-29T09:15:00Z",
+          "url": "https://github.com/acme-example/checkout-service/pull/482#pullrequestreview-3",
+          "commit": { "oid": "1111111111111111111111111111111111111111" }
+        }
+      }
+    }
+  },
+  "DiscardReview": {
+    "data": { "deletePullRequestReview": { "clientMutationId": null } }
+  },
+  "PostComment": {
+    "data": {
+      "addComment": {
+        "commentEdge": {
+          "node": {
+            "id": "IC_kwFAKEcomment20",
+            "author": { "__typename": "User", "login": "octo-viewer" },
+            "body": "Walkthrough attached.",
+            "createdAt": "2026-11-29T09:20:00Z",
+            "lastEditedAt": null,
+            "url": "https://github.com/acme-example/checkout-service/pull/482#issuecomment-20"
+          }
+        }
+      }
+    }
+  },
+  "EditComment": {
+    "data": {
+      "updateIssueComment": {
+        "issueComment": {
+          "id": "IC_kwFAKEcomment20",
+          "author": { "__typename": "User", "login": "octo-viewer" },
+          "body": "Walkthrough attached (updated).",
+          "createdAt": "2026-11-29T09:20:00Z",
+          "lastEditedAt": "2026-11-29T09:21:00Z",
+          "url": "https://github.com/acme-example/checkout-service/pull/482#issuecomment-20"
+        }
+      }
+    }
+  },
+  "ChangeId": {
+    "data": {
+      "repository": { "pullRequest": { "id": "PR_kwFAKE0000000482" } },
+      "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4980, "resetAt": "2026-11-29T11:00:00Z" }
+    }
+  },
+  "PendingReview": {
+    "data": {
+      "repository": {
+        "pullRequest": {
+          "reviews": {
+            "nodes": [
+              {
+                "id": "PRR_kwFAKEpending01",
+                "author": { "__typename": "User", "login": "octo-viewer" },
+                "state": "PENDING",
+                "body": "",
+                "submittedAt": null,
+                "url": "https://github.com/acme-example/checkout-service/pull/482#pullrequestreview-2",
+                "commit": { "oid": "1111111111111111111111111111111111111111" }
+              }
+            ]
+          }
+        }
+      },
+      "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4979, "resetAt": "2026-11-29T11:00:00Z" }
+    }
+  },
+  "Viewer": {
+    "data": {
+      "viewer": { "__typename": "User", "login": "octo-viewer" },
+      "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4999, "resetAt": "2026-11-29T11:00:00Z" }
+    }
+  }
+}

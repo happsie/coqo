@@ -1,0 +1,11 @@
+{
+  "url": "https://api.github.com/repos/acme-example/checkout-service/compare/0000000000000000000000000000000000000aaa...1111111111111111111111111111111111111111",
+  "status": "diverged",
+  "ahead_by": 3,
+  "behind_by": 2,
+  "total_commits": 3,
+  "base_commit": { "sha": "0000000000000000000000000000000000000aaa" },
+  "merge_base_commit": { "sha": "0000000000000000000000000000000000000bbb" },
+  "commits": [],
+  "files": []
+}

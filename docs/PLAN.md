@@ -347,11 +347,11 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
 
 ### 7.8 PR Inbox (GitHub)
 - **Auth:** reuse `gh auth token` when the GitHub CLI is installed and logged in. Otherwise use the GitHub OAuth device flow with the Coqo OAuth app. The token is kept in the keychain. GitHub Enterprise hosts are supported.
-- **Inbox:** review requested (you or your team), assigned, authored, and mentioned. Shows CI status, unread/updated tracking, filters, and saved searches. Polling is done by the **daemon** (GraphQL with ETags), so "review requested" alerts arrive even with the UI closed.
+- **Inbox:** review requested (you or your team), assigned, authored, and mentioned, across **every signed-in account** (provider and host), including repositories that are not cloned. Matching a pull request to a local clone is a separate, optional step by normalised git remote. Shows CI status, unread/updated tracking, filters, and saved searches. Polling is done by the **daemon**, so "review requested" alerts arrive even with the UI closed. It uses batched GraphQL searches (all sections in one request, nothing per row), conditional REST requests (ETags) where REST is used, and rate-limit tracking with backoff ([ADR 0039](adr/0039-githost.md)).
 - **PR view:** description and conversation, files changed in the shared diff, existing threads mapped onto lines, a pending review, submitting **Approve / Request changes / Comment**, reply and resolve, and suggestion blocks.
 - **Local worktree per PR**, created automatically, so language servers and agents get the full code without touching your branch.
 - **AI assist:** a PR walkthrough (same player as §7.6), and a **user-chosen review skill** per repo (`.coqo/settings.toml` → `review.skill`) or globally. It produces **draft comments marked "AI draft"** that you accept, edit, or discard. **Nothing is posted to GitHub automatically.**
-- Sits behind a `coqo.githost@1` service, so GitLab or Bitbucket can be added later as mods.
+- Sits behind the provider-neutral `GitHost` trait (`coqo-githost`: concept names, opaque ids, `Capabilities`, provider extras in `provider_data`), so GitLab, Bitbucket or Gitea can be added later. It becomes the `coqo.githost@1` service once typed services exist (#32) ([ADR 0039](adr/0039-githost.md)).
 
 ### 7.9 Multiple workspaces and alerts
 - **Workspace rail:** a vertical strip at the far left with one icon per **project**: a repository, with every one of its worktrees, or a folder in no repository. Switch projects with `Cmd/Ctrl+1..9`. A project's icon sums the alerts and running agents of all its worktrees. All workspaces live in the daemon, and background workspaces keep their agents running ([ADR 0028](adr/0028-worktrees-and-projects.md)).

@@ -1,0 +1,110 @@
+{
+  "data": {
+    "s0": {
+      "issueCount": 3,
+      "pageInfo": { "hasNextPage": true, "endCursor": "Y3Vyc29yOjI=" },
+      "nodes": [
+        {
+          "__typename": "PullRequest",
+          "id": "PR_kwFAKE0000000482",
+          "number": 482,
+          "title": "Add volume discount to checkout",
+          "url": "https://github.com/acme-example/checkout-service/pull/482",
+          "state": "OPEN",
+          "isDraft": false,
+          "createdAt": "2026-11-28T08:00:00Z",
+          "updatedAt": "2026-11-29T08:00:00Z",
+          "additions": 96,
+          "deletions": 3,
+          "changedFiles": 5,
+          "reviewDecision": "REVIEW_REQUIRED",
+          "headRefOid": "1111111111111111111111111111111111111111",
+          "repository": {
+            "name": "checkout-service",
+            "owner": { "login": "acme-example" },
+            "url": "https://github.com/acme-example/checkout-service",
+            "sshUrl": "git@github.com:acme-example/checkout-service.git"
+          },
+          "author": { "__typename": "User", "login": "alice-example" },
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "SUCCESS" } } } ] },
+          "reviewRequests": {
+            "nodes": [
+              { "requestedReviewer": { "__typename": "User", "login": "octo-viewer" } }
+            ]
+          }
+        },
+        {
+          "__typename": "PullRequest",
+          "id": "PR_kwFAKE0000000077",
+          "number": 77,
+          "title": "Retry policy for 3DS callbacks",
+          "url": "https://github.com/acme-example/payments-gateway/pull/77",
+          "state": "OPEN",
+          "isDraft": true,
+          "createdAt": "2026-11-27T10:30:00Z",
+          "updatedAt": "2026-11-28T10:30:00.500Z",
+          "additions": 12,
+          "deletions": 40,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "headRefOid": "2222222222222222222222222222222222222222",
+          "repository": {
+            "name": "payments-gateway",
+            "owner": { "login": "acme-example" },
+            "url": "https://github.com/acme-example/payments-gateway",
+            "sshUrl": "git@github.com:acme-example/payments-gateway.git"
+          },
+          "author": null,
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "FAILURE" } } } ] },
+          "reviewRequests": {
+            "nodes": [
+              {
+                "requestedReviewer": {
+                  "__typename": "Team",
+                  "slug": "payments",
+                  "organization": { "login": "acme-example" }
+                }
+              },
+              null
+            ]
+          }
+        },
+        {
+          "__typename": "Issue"
+        }
+      ]
+    },
+    "s1": {
+      "issueCount": 1,
+      "pageInfo": { "hasNextPage": false, "endCursor": "Y3Vyc29yOjE=" },
+      "nodes": [
+        {
+          "__typename": "PullRequest",
+          "id": "PR_kwFAKE0000000479",
+          "number": 479,
+          "title": "Bump the web framework to 3.5",
+          "url": "https://github.com/acme-example/checkout-service/pull/479",
+          "state": "OPEN",
+          "isDraft": false,
+          "createdAt": "2026-11-20T09:00:00Z",
+          "updatedAt": "2026-11-26T09:00:00Z",
+          "additions": 4,
+          "deletions": 4,
+          "changedFiles": 1,
+          "reviewDecision": "APPROVED",
+          "headRefOid": "3333333333333333333333333333333333333333",
+          "repository": {
+            "name": "checkout-service",
+            "owner": { "login": "acme-example" },
+            "url": "https://github.com/acme-example/checkout-service",
+            "sshUrl": "git@github.com:acme-example/checkout-service.git"
+          },
+          "author": { "__typename": "Bot", "login": "build-bot" },
+          "commits": { "nodes": [ { "commit": { "statusCheckRollup": null } } ] },
+          "reviewRequests": { "nodes": [] }
+        }
+      ]
+    },
+    "rateLimit": { "cost": 3, "limit": 5000, "remaining": 4990, "resetAt": "2026-11-29T11:00:00Z" }
+  }
+}

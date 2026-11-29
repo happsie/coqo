@@ -1,0 +1,172 @@
+# 39. Git hosts: a provider-neutral `GitHost` trait, GitHub over GraphQL and REST, account-wide inboxes
+
+- **Status:** Accepted
+- **Date:** 2026-11-29
+- **Issue:** #103 (epic #101; PLAN §7.8). Serves #104 (poller and alerts), #105 (inbox UI), #106 (PR view), #107 (review actions), #108 (worktree on demand), #234 (walkthrough attached to the PR) and #257 (GitHub backend for review threads, ADR 0022). Tokens come from #102 (ADR 0038).
+
+## Context
+
+The PR Inbox needs a client for a code host. Three requirements shaped it:
+
+- **More providers later.** The maintainer asked for a design where GitLab, Bitbucket or Gitea can be added without touching the shared code. GitHub is the only one implemented now.
+- **Scale.** The maintainer has more than 100 open pull requests at work. Listing them must stay cheap, there must be no request per row, and rate limits must be respected and visible.
+- **The inbox is account-wide.** Every change request the user is involved in, on every signed-in account, shows up, including ones in repositories that are not cloned or not open in Coqo. Mapping a change request to local code is a separate, optional step.
+
+Mods are set aside for now (maintainer, 2026-11-29), so this is a plain Rust crate, not the `coqo.githost@1` service of PLAN §6. It can become that service once #32 lands.
+
+## Decision
+
+### A provider-neutral trait in `coqo-githost`
+
+`crates/githost` (package `coqo-githost`) holds the `GitHost` trait, the model, and the GitHub implementation (`github` module). One `GitHost` is **one signed-in account on one `(provider, host)`**. The trait is `dyn`-compatible (methods return `BoxFuture`), `Send + Sync`, and every method takes `&self`, so the daemon holds `Arc<dyn GitHost>`.
+
+**Names are concepts, not GitHub types.** `ChangeRequest` (a GitHub pull request, a GitLab merge request), `ChangeDetails`, `ReviewThread`, `ThreadComment`, `Review`, `Check`, `Comment` (in the conversation), `Account`, `TimelineItem`. GitHub's names (`PullRequestReviewThread`, `statusCheckRollup`, …) appear only inside `github/`.
+
+**Ids.**
+- Human ids are stable everywhere and never collide across accounts: `RepoRef { provider, host, owner, name }` and `ChangeRef { repo, number }`. The daemon can key its store on them. For GitLab, `owner` is the whole namespace path.
+- Remote ids are opaque strings owned by the provider: `ThreadId`, `CommentId` and `ReviewId` (GitHub's GraphQL node ids). They are only passed back to the same host.
+- Timestamps are Unix milliseconds, as in Coqo's protocol.
+
+**Capabilities.** `GitHost::capabilities()` returns a `Capabilities` struct: pending reviews, verdicts, request-changes, resolvable threads, multi-line threads, file threads, suggestions, editing and deleting comments, checks, drafts, and batched search. The UI hides what a provider cannot do. A call to something unsupported returns `GitHostError::Unsupported` and never half-works.
+
+**Provider extras.** Anything only one provider has goes in a `provider_data` JSON field (`ProviderData = serde_json::Value`) on `ChangeRequest`, `ChangeDetails`, `ReviewThread` and `ThreadComment`, never in the shared fields. Shared code must not read it. GitHub puts the pull request's `node_id` and `is_cross_repository` there.
+
+**The methods.**
+
+| Group | Method | What for |
+|---|---|---|
+| Meta | `provider()`, `capabilities()`, `rate_limit()`, `viewer()` | Which host; what it can do; the last known quota and backoff (no request); the `@me` login |
+| Inbox | `search_changes(&[ChangeSearch])` | One page of each search, in one round trip. `ChangeQuery { filter: ReviewRequested / Authored / Assigned / Mentioned / Involved / Any, repo, state, terms }` |
+| PR view | `change_details(&[ChangeRef])` | Many change requests' headers at once; a missing one is an `Err` in its slot |
+| | `merge_base(repo, base, head)` | The diff's old side (memoised; commits never change) |
+| | `files(change, after)` | Changed files with patches, paged |
+| | `file_at(repo, path, sha)` | Raw bytes for the shared diff; `None` when absent |
+| | `threads(change, after)` | Review threads with comments, path, line, side, start line and side, original lines, outdated, resolved, and the viewer's permissions |
+| | `reviews(change, after)`, `pending_review(change)` | Reviews; the user's own pending review |
+| | `checks(change, after)` | The head commit's check runs and statuses, plus the rollup |
+| | `conversation(change, after)` | Comments plus a few timeline events: reviews, commits, force pushes, review requests, ready or draft, merged, closed, reopened |
+| Writes | `start_review`, `add_thread`, `reply`, `edit_review_comment`, `delete_review_comment`, `set_thread_resolved`, `submit_review(Verdict)`, `discard_review`, `post_comment`, `edit_comment` | #107, #257 and #234. Suggestions are comment bodies: `suggestion(note, replacement)` builds the fenced block |
+| Conveniences | `list_changes(query, after)`, `change(ref)` | Single-item wrappers over the batch methods |
+
+Writes are never retried by the implementation, because a failed write may have gone through. Nothing posts on its own. Comments go into a pending review until `submit_review`. Only `reply` without a review, `post_comment`, and resolving or unresolving a thread take effect at once, and the docs say so.
+
+### Inbox scope = accounts; local mapping = remotes
+
+- **Which hosts:** the signed-in accounts that auth knows (`TokenSource::hosts()`, #102's Settings → Code hosts). `registry::HostRegistry::sync` opens a `GitHost` for each signed-in host and drops the ones signed out. Providers are never discovered from git remotes.
+- **Which change requests:** account-scoped searches across every repository the account can see (GitHub: `search(type: ISSUE, query: "is:pr is:open review-requested:@me …")`).
+- **Mapping to local code** is optional and separate. Every `ChangeRequest` carries `clone_urls { https, ssh }`. `remote::RemoteKey::parse` normalises a git remote URL into `host/owner/name`, and `RepoRef::remote_key()` gives the same key. It handles https or http, ssh, scp-like `git@host:owner/name`, userinfo, ports, `.git`, trailing slashes, case, Enterprise hosts, GitLab subgroups, and the SSH-over-443 hosts. #105 and #108 compare these keys against Coqo's projects and known clones.
+
+### Auth through a `TokenSource` seam
+
+`coqo-githost` never signs in and never stores a token. It asks a `TokenSource` for every request, keyed by `(provider id, host)`, and calls `rejected(provider, host)` on a 401. The seam in `src/auth.rs` mirrors `coqo-host-auth`'s trait (#102) exactly: `token(provider, host) -> Result<Secret, AuthError>`, `hosts()`, `rejected()`, plus a `StaticTokens` fake for tests. When #102 is on `main`, that module becomes a re-export of `coqo-host-auth` and no caller changes. A host's endpoints come from auth's `HostInfo.api_url` (`GitHubConfig::from_host_info`): GraphQL is next to the REST base.
+
+### GitHub: GraphQL first, REST where GraphQL has no answer
+
+- **GraphQL** (hand-written documents in `github/queries.rs`) for searches, details, threads, reviews, checks, the conversation and every write. One document can hold many aliased fields:
+  - all the inbox's sections are **one request** (`s0: search(…) s1: search(…)`, up to 10 per document);
+  - details of up to **20 change requests** go in one request (`c0: repository { pullRequest }`). Per-alias errors (`errors[].path[0]`) become per-slot results.
+- **REST** only for what GraphQL lacks:
+  - files with patches: `GET /repos/{o}/{r}/pulls/{n}/files`, 100 a page, with `Link` paging;
+  - raw files: `GET /repos/{o}/{r}/contents/{path}?ref={sha}` with `application/vnd.github.raw+json`;
+  - the merge base: `GET /repos/{o}/{r}/compare/{base}...{head}`, whose `merge_base_commit` is the diff's old side. `baseRefOid` is the base branch's tip, not the merge base.
+- **Endpoints:** github.com uses `https://api.github.com/graphql` and `https://api.github.com`. Enterprise Server uses `https://<host>/api/graphql` and `https://<host>/api/v3`.
+- **The list query is small.** For each row, it fetches the id, number, title, url, state, draft, author, times, line counts, head sha, review decision, the check rollup of the last commit, the first 10 review requests (users and teams), and the clone URLs. It asks for no bodies, labels or threads. The PR view asks for those per change request, and only when one is opened.
+- The documents are **checked against GitHub's public schema**. The ignored test `dump_graphql` writes them out (`GITHOST_GRAPHQL_DUMP=<dir> cargo test -p coqo-githost -- --ignored dump_graphql`), and they validate with graphql-js against `https://docs.github.com/public/fpt/schema.docs.graphql`. All 20 passed when this was written. Re-run the check when a query changes; CI does not fetch the schema.
+
+### Caching
+
+- **ETags on REST.** Every REST `GET` remembers its `ETag` and sends `If-None-Match` the next time. A `304` answers from the cache, and GitHub does not count it against the rate limit. So reopening a PR's files, or polling an unchanged one, is free.
+  - The cache holds 512 entries and 32 MiB, and entries over 4 MiB are not kept. The oldest entries go first.
+  - It is cleared when the token changes, so one account never sees another's responses.
+- **GraphQL has no ETags.** It is POST. PLAN §7.8's "GraphQL with ETags" was imprecise. GraphQL polling stays cheap through small, batched queries, and callers compare `updated_at` and `head_sha` to decide what to refetch.
+- **Memoised forever:** merge bases (keyed by repository and two shas), pull request node ids (learnt from searches and details, so writes need no lookup), and the viewer.
+
+### Rate limits and backoff
+
+- Every response's `X-RateLimit-Limit/Remaining/Reset` and every query's `rateLimit { cost limit remaining resetAt }` update `RateLimitState`. It has a `Quota` for each of the `graphql` and `rest` buckets, `last_graphql_cost`, and `backoff_until`. The log gets a `debug` line per response and a `warn` line under 10 % left.
+- **Primary limit:** a bucket at 0 remaining, a `403`/`429` with `x-ratelimit-remaining: 0`, or GraphQL's `RATE_LIMITED` blocks that bucket until its reset.
+- **Secondary limit:** a `429`, a `Retry-After`, or a "secondary rate limit" message blocks the bucket for `Retry-After`. Without one, the block is 60 s, doubling each time it happens again, up to 15 min. A success resets the doubling.
+- While a bucket is blocked, requests to it **fail fast** with `RateLimited { kind, reset_at }` without touching the network. The other bucket keeps working. The implementation never sleeps; the caller (the poller) decides when to try again.
+
+### Errors
+
+`GitHostError` is typed:
+- `Auth`: 401, or no token. Auth also hears `rejected()`.
+- `Forbidden`: 403 that is not a rate limit, such as SAML SSO or a missing scope.
+- `NotFound`: 404 or 410, GraphQL `NOT_FOUND`, or another host's `RepoRef`.
+- `RateLimited { kind, reset_at }`.
+- `Rejected`: 400, 409, 422, or a GraphQL validation error.
+- `Server`: 5xx.
+- `Network`: unreachable or timed out (30 s).
+- `Protocol`: an unexpected body.
+- `TooLarge`: over 32 MiB.
+- `Unsupported`.
+
+`is_transient()` is true for rate limits, server errors and network errors. Messages never contain a token. Redirects are followed only within the same origin, so a token never goes to another host, and only `https` is fetched outside tests.
+
+### Scaling to 100+ change requests
+
+Example: a refresh of four sections at 50 a page.
+
+- **One inbox refresh** is one GraphQL request for every section's first page.
+  - GitHub costs a search alias about 1 + 2 × page size nested requests (review requests and last commit), divided by 100. That is about 4 points for four sections at 50, or about 8 at 100.
+  - Each further 100 in a section is one more request.
+  - Nothing is fetched per row.
+- **Polling every 60 s** costs about 240 to 480 points an hour of the 5 000.
+- **After a refresh,** the poller compares each row's `updated_at` and `head_sha` with what it stored. It fetches details only for the changed ones, 20 per request.
+- **Opening one PR** costs:
+  - one request each for details, threads, conversation and checks;
+  - one REST request per 100 files, a free `304` on reopen;
+  - raw files lazily, per file shown, each with ETags;
+  - one merge-base request, memoised.
+
+### How another provider fits
+
+A GitLab implementation would be a `gitlab` module (or crate) implementing `GitHost`, with `Capabilities` set to what GitLab offers. Nothing in the shared model changes. A sketch of the mapping (GitLab REST v4 unless marked GraphQL):
+
+| `GitHost` | GitLab |
+|---|---|
+| `search_changes` | `GET /merge_requests?scope=all&reviewer_username=@me / author_username / assignee_id / my_reaction_emoji…` (one request per section; `batched_search: false`), or GraphQL `currentUser { reviewRequestedMergeRequests assignedMergeRequests authoredMergeRequests }` in one request |
+| `change_details` | `GET /projects/:id/merge_requests/:iid` (GraphQL `project { mergeRequest }` aliased for batches) |
+| `merge_base` | `diff_refs.base_sha` of the merge request, or `GET /projects/:id/repository/merge_base` |
+| `files` | `GET /projects/:id/merge_requests/:iid/diffs` (paged) |
+| `file_at` | `GET /projects/:id/repository/files/:path/raw?ref=:sha` |
+| `threads` | `GET /projects/:id/merge_requests/:iid/discussions` (diff notes carry `position { old_line, new_line, line_range }`, `resolvable`, `resolved`) |
+| `reviews` | `GET …/approvals` (approvals only; no per-review summaries) |
+| `checks` | `GET /projects/:id/pipelines/:pipeline_id/jobs` for the head pipeline, plus commit statuses |
+| `conversation` | `GET …/notes` (non-diff notes, system notes for events) |
+| `pending_review`, `start_review`, `submit_review`, `discard_review` | GitLab's draft notes: `POST …/draft_notes`, `POST …/draft_notes/bulk_publish`; a verdict is a separate approve (`POST …/approve`); older GitLab versions have no request-changes (`request_changes: false` there) |
+| `add_thread`, `reply` | `POST …/discussions` with a `position`; `POST …/discussions/:id/notes` (or draft notes while pending) |
+| `edit_review_comment`, `delete_review_comment` | `PUT` / `DELETE …/discussions/:id/notes/:note_id` |
+| `set_thread_resolved` | `PUT …/discussions/:id?resolved=true/false` |
+| `post_comment`, `edit_comment` | `POST` / `PUT …/notes` |
+| `viewer` | `GET /user` |
+| Rate limits | `RateLimit-*` headers into the same `RateLimitState` |
+
+## Consequences
+
+- #104 (poller) polls `HostRegistry::all()`, one `search_changes` call per host per tick, and reads `rate_limit()` for its log and pacing. On `RateLimited`, it waits until `reset_at`.
+- #105 (inbox UI) gets everything a row on board 5 shows from `ChangeRequest`:
+  - repo and number, title, the time since `updated_at`, author, checks, `+additions −deletions`;
+  - the team or user in `review_requests`, and the review decision;
+  - the section counts from `Page::total`.
+
+  The mention snippet ("can you confirm…") is not in the list. It needs the conversation, fetched when the row is opened, or the notifications API (see the note below).
+- #106 builds the shared diff from `files` (patches), `merge_base` and `file_at` (old side at the merge base, new side at `head_sha`). It maps `threads` onto lines with `side`, `line` and `start_line`, and shows outdated threads on the file.
+- #107 and #257 use the writes:
+  - `ThreadSubject::File` maps to `subjectType: FILE`;
+  - `DiffSide` maps to `LEFT`/`RIGHT`;
+  - a pending comment is `add_thread` or `reply` with the review id.
+
+  #257's remote ids are `ThreadId`, `CommentId` and `ReviewId`.
+- #234 posts and updates its single walkthrough comment with `post_comment` and `edit_comment`, and finds it again through `conversation`.
+- **A note for #104:** GitHub's REST notifications (`GET /notifications`, with `Last-Modified` and `X-Poll-Interval`, where a `304` is free) are a cheaper "did anything change" signal than a search. They are not in the trait yet. Add them if the poller wants them; GitLab has todos as the equivalent.
+- Not done here: no poller, no UI, no protocol routes (#104/#105), no checkout (#108), no GitLab.
+
+## Alternatives considered
+
+- **One query per section, or per pull request.** Simpler, but N+1 requests and N times the points. Aliased batches cost the same points in one round trip.
+- **REST only.** Thread positions, resolve and unresolve, and pending reviews are GraphQL-only or awkward in REST. Search over REST has its own 30-a-minute limit.
+- **GraphQL only.** GraphQL has no patches, no raw file contents (blobs are text only and capped) and no merge base.
+- **`async fn` in the trait.** Not `dyn`-compatible today, and the daemon needs `Arc<dyn GitHost>` per account. `BoxFuture` matches the rest of the workspace (`ThreadBackend`, `TokenSource`).
+- **Providers detected from git remotes.** Rejected by the maintainer: the inbox must show change requests in repositories that are not cloned.

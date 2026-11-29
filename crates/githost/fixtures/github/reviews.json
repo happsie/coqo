@@ -1,0 +1,33 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviews": {
+          "totalCount": 2,
+          "pageInfo": { "hasNextPage": false, "endCursor": "cmV2aWV3czoy" },
+          "nodes": [
+            {
+              "id": "PRR_kwFAKEreview001",
+              "author": { "__typename": "User", "login": "carol-example" },
+              "state": "CHANGES_REQUESTED",
+              "body": "A couple of things.",
+              "submittedAt": "2026-11-29T07:00:05Z",
+              "url": "https://github.com/acme-example/checkout-service/pull/482#pullrequestreview-1",
+              "commit": { "oid": "1111111111111111111111111111111111111111" }
+            },
+            {
+              "id": "PRR_kwFAKEpending01",
+              "author": { "__typename": "User", "login": "octo-viewer" },
+              "state": "PENDING",
+              "body": "",
+              "submittedAt": null,
+              "url": "https://github.com/acme-example/checkout-service/pull/482#pullrequestreview-2",
+              "commit": { "oid": "1111111111111111111111111111111111111111" }
+            }
+          ]
+        }
+      }
+    },
+    "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4987, "resetAt": "2026-11-29T11:00:00Z" }
+  }
+}
