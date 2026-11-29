@@ -26,6 +26,7 @@ use gpui_kit::{App, Context, Window};
 pub use coqo_syntax::{FoldKind, OutlineItem, Symbol, SymbolKind};
 
 use super::CodeEditor;
+use super::words::WordSet;
 
 /// The text revision the fold candidates are of, and the kind of each.
 type FoldIndex = ((u64, usize), Vec<(usize, FoldKind)>);
@@ -43,6 +44,8 @@ pub(super) struct SyntaxDoc {
     /// A language server's outline, the text revision it is of, and its
     /// symbols in document order.
     server: Option<ServerOutline>,
+    /// The words of the text at a revision, for word completion (#196).
+    words: Option<((u64, usize), Rc<WordSet>)>,
 }
 
 /// A language server's outline of one text revision.
@@ -59,6 +62,7 @@ impl SyntaxDoc {
         self.symbols = None;
         self.folds = None;
         self.server = None;
+        self.words = None;
     }
 }
 
@@ -173,6 +177,23 @@ impl CodeEditor {
         );
         syntax.symbols = Some(symbols.clone());
         symbols
+    }
+
+    /// The words of the text (identifiers, and the symbol names among them),
+    /// kept until the text changes.
+    pub(super) fn word_set(&self, cx: &App) -> Rc<WordSet> {
+        let key = self.text_key(cx);
+        if let Some((seen, set)) = &self.syntax.borrow().words
+            && *seen == key
+        {
+            return set.clone();
+        }
+        let set = Rc::new(
+            self.with_document(cx, WordSet::of_document)
+                .unwrap_or_else(|| WordSet::of_text(&self.state.read(cx).text().to_string())),
+        );
+        self.syntax.borrow_mut().words = Some((key, set.clone()));
+        set
     }
 
     /// The symbols that contain `offset`, outermost first.
@@ -313,7 +334,7 @@ impl CodeEditor {
 }
 
 /// Bring `doc` to `text` with one edit, the bytes that differ.
-fn catch_up(doc: &mut Document, text: &str) {
+pub(super) fn catch_up(doc: &mut Document, text: &str) {
     let old = doc.text();
     let mut start = old
         .bytes()
