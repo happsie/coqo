@@ -8,9 +8,12 @@ export const PROTOCOL_VERSION = { major: 0, minor: 1 } as const;
 export const ErrorCodes = {
   ALREADY_EXISTS: 1010,
   AUTH_REQUIRED: 1107,
+  CODE_HOST_UNREACHABLE: 2505,
   COMMAND_FAILED: 1902,
+  DEVICE_FLOW_UNAVAILABLE: 2504,
   FILE_TOO_LARGE: 1005,
   FORBIDDEN: -32007,
+  GH_UNAVAILABLE: 2506,
   GIT_AUTH_FAILED: 1605,
   GIT_DIVERGED: 1604,
   GIT_FAILED: 1603,
@@ -18,6 +21,7 @@ export const ErrorCodes = {
   GIT_PUSH_REJECTED: 1606,
   INCOMPATIBLE_PROTOCOL: -32001,
   INTERNAL_ERROR: -32603,
+  INVALID_CODE_HOST: 2502,
   INVALID_EDIT: 1204,
   INVALID_PARAMS: -32602,
   INVALID_QUERY: 2001,
@@ -57,9 +61,11 @@ export const ErrorCodes = {
   SPAWN_FAILED: 1302,
   STALE_SELECTION: 1602,
   STORAGE_ERROR: 1109,
+  TOKEN_REJECTED: 2503,
   TRASH_FAILED: 1012,
   UNAUTHORIZED: -32006,
   UNKNOWN_BUFFER: 1201,
+  UNKNOWN_CODE_HOST: 2501,
   UNKNOWN_COMMAND: 1901,
   UNKNOWN_COMMENT: 1802,
   UNKNOWN_PERMISSION_REQUEST: 1105,
@@ -101,6 +107,16 @@ export type AcceptanceCriterion = {
   text: string;
   /** When it last changed, Unix milliseconds. */
   updatedAt: number;
+};
+
+/** Params of `codehosts/add`. */
+export type AddParams = {
+  /** What the user typed: `ghe.example.com`, or a URL on it. */
+  address: string;
+  /** The client id of an OAuth app registered on that host, for the device flow. Public, not a secret. */
+  oauthClientId?: string | null;
+  /** `github`. */
+  provider: string;
 };
 
 /** Params of [`AddRoot`]. */
@@ -710,6 +726,20 @@ export type CodeAnchor = {
   text: string;
   /** FNV-1a 64 hash of `text`, in hex. */
   textHash: string;
+};
+
+/** One event of `codehosts/changes`. */
+export type CodeHostsChanged = {
+  /** Goes up with each change. */
+  generation: number;
+};
+
+/** Result of `codehosts/list`. */
+export type CodeHostsList = {
+  /** The hosts, github.com first. */
+  hosts: Array<HostStatus>;
+  /** The providers a host can be added for. */
+  providers: Array<ProviderInfo2>;
 };
 
 /** A cell colour. Indexed colours are resolved by the client's theme. */
@@ -1682,6 +1712,9 @@ export type GetResult = {
   workspaces?: Array<WorkspaceSettings>;
 };
 
+/** What the user's gh says about a host. */
+export type GhState = "missing" | "loggedOut" | "loggedIn" | "failed";
+
 /** What may have changed, in a [`GitChanges`] event. */
 export type GitChangeKind = "worktree" | "index" | "head" | "refs" | "stash" | "worktrees";
 
@@ -1737,6 +1770,50 @@ export type Hello = {
   protocol: ProtocolVersion;
   /** The session token that authenticates this client (since 0.1). A server that authenticates (`coqod` does) rejects a missing or wrong one with [`codes::UNAUTHORIZED`]. Never logged; servers drop it from the [`Hello`] they hand to request handlers. */
   token?: SessionToken | null;
+};
+
+/** Params naming a host. */
+export type HostParams = {
+  /** `github.com`. */
+  host: string;
+  /** `github`. */
+  provider: string;
+};
+
+/** A host and who is signed in to it. */
+export type HostStatus = {
+  /** The REST API base. */
+  apiUrl: string;
+  /** Whether the device flow can sign in here (an OAuth app's client id is configured for the host). */
+  deviceFlow: boolean;
+  /** What gh says about this host. */
+  gh: GhState;
+  /** `github.com`, `ghe.example.com`. */
+  host: string;
+  /** Scopes the PR Inbox needs that the token lacks. */
+  missingScopes?: Array<string>;
+  /** Where the token comes from now, if there is one. */
+  origin?: TokenOrigin | null;
+  /** What is wrong, for people: the host refused the token, could not be reached, the keychain is unavailable. */
+  problem?: string | null;
+  /** `github`. */
+  provider: string;
+  /** `GitHub`. */
+  providerName: string;
+  /** Whether it can be removed (github.com can't). */
+  removable: boolean;
+  /** The token's scopes, when the host tells (classic tokens and OAuth apps; not fine-grained tokens). */
+  scopes?: Array<string> | null;
+  /** A device flow waiting for the user's approval. */
+  signIn?: PendingSignIn | null;
+  /** Why the last device flow failed (expired, denied). */
+  signInError?: string | null;
+  /** Whether gh's login is used when Coqo has no token of its own. */
+  useGh: boolean;
+  /** The signed-in user's login, once the token was checked. */
+  user?: string | null;
+  /** `https://github.com`. */
+  webUrl: string;
 };
 
 /** A run of changes with context, as `git diff` groups them. */
@@ -1870,6 +1947,9 @@ export type ListParams4 = {
   /** The workspace. */
   workspace: WorkspaceId;
 };
+
+/** Params of `codehosts/list` and `codehosts/changes`. */
+export type ListParams5 = Record<string, unknown>;
 
 /** Result of [`List`]: a snapshot of every known workspace. */
 export type ListResult = {
@@ -2127,6 +2207,16 @@ export type PendingReview = {
   count: number;
 };
 
+/** A device flow waiting for the user. */
+export type PendingSignIn = {
+  /** When the code expires, in ms since the Unix epoch. */
+  expiresAtMs: number;
+  /** The code to enter, `ABCD-1234`. */
+  userCode: string;
+  /** Where to enter it: `https://github.com/login/device`. */
+  verificationUri: string;
+};
+
 /** One answer to a permission request. */
 export type PermissionOption = {
   /** Option id, passed back in the outcome. */
@@ -2308,6 +2398,16 @@ export type ProviderInfo = {
   name: string;
   /** Whether it is set up, and what the user can do about it; `null` when the provider has nothing to report (always ready). */
   status?: ProviderStatus | null;
+};
+
+/** A code host provider. */
+export type ProviderInfo2 = {
+  /** What "Add host" asks for: `GitHub Enterprise Server address`. */
+  addHostLabel: string;
+  /** `github`. */
+  id: string;
+  /** `GitHub`. */
+  name: string;
 };
 
 /** How an agent provider runs (mirrors the mod API's `AgentProviderKind`). */
@@ -3388,6 +3488,16 @@ export type SetStepStateParams = {
   step: string;
 };
 
+/** Params of `codehosts/setToken`. Its `Debug` never shows the token. */
+export type SetTokenParams = {
+  /** `github.com`. */
+  host: string;
+  /** `github`. */
+  provider: string;
+  /** The personal access token. */
+  token: Secret;
+};
+
 /** One event of [`Changes`]: something changed; [`Get`] again. */
 export type SettingsChanged = {
   /** The new generation. */
@@ -4162,6 +4272,9 @@ export type ThreadSide = "old" | "new";
 
 /** Whether a thread still needs attention. */
 export type ThreadStatus = "open" | "resolved";
+
+/** Where a host's token comes from. */
+export type TokenOrigin = "keychain" | "gh";
 
 /** A tool call, as first reported. */
 export type ToolCall = {
@@ -5049,6 +5162,22 @@ export interface Requests {
   "review/reply": { params: AgentReplyParams; result: Thread };
   /** Replace a search's matches in chosen files: open buffers are edited, other files written. (client→server) */
   "search/replace": { params: ReplaceParams; result: ReplaceResult };
+  /** The code host providers and every host: who is signed in, from where (Coqo's keychain or gh), scopes, problems. (client→server) */
+  "codehosts/list": { params: ListParams5; result: CodeHostsList };
+  /** Add a code host (a GitHub Enterprise Server) by its address. (client→server) */
+  "codehosts/add": { params: AddParams; result: HostStatus };
+  /** Remove a code host and Coqo's token for it. (client→server) */
+  "codehosts/remove": { params: HostParams; result: null };
+  /** Start the OAuth device flow for a host: the code to enter; the daemon waits for the approval. (client→server) */
+  "codehosts/signIn": { params: HostParams; result: PendingSignIn };
+  /** Stop a host's device flow. (client→server) */
+  "codehosts/cancelSignIn": { params: HostParams; result: HostStatus };
+  /** Check a pasted personal access token with its host and keep it in the keychain. (client→server) */
+  "codehosts/setToken": { params: SetTokenParams; result: HostStatus };
+  /** Use gh's login for a host, forgetting Coqo's own token for it. (client→server) */
+  "codehosts/useGh": { params: HostParams; result: HostStatus };
+  /** Forget Coqo's token for a host and stop using gh's; gh stays logged in. (client→server) */
+  "codehosts/signOut": { params: HostParams; result: HostStatus };
   /** Which keychain the daemon uses, whether it works, and which keys are set (never their values). (client→server) */
   "secrets/status": { params: StatusParams; result: SecretsStatus };
   /** Store a secret in the OS keychain under a namespaced key (daemon token only). (client→server) */
@@ -5125,6 +5254,8 @@ export interface Topics {
   "threads/changes": { params: ChangesParams8; event: ThreadEvent };
   /** Search a workspace: batches of files with matches as they are searched, then a summary; unsubscribe to cancel. */
   "search/run": { params: RunParams2; event: SearchEvent };
+  /** Code hosts or sign-ins changed; list again (live only). */
+  "codehosts/changes": { params: ListParams5; event: CodeHostsChanged };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */

@@ -79,8 +79,8 @@ const OPEN_KEY: &str = "cmd-,";
 #[cfg(not(target_os = "macos"))]
 const OPEN_KEY: &str = "ctrl-,";
 
-/// Register the tab kind, the command and its key, and the keyboard
-/// shortcuts page. Called by `shell::init`.
+/// Register the tab kind, the command and its key, the keyboard
+/// shortcuts page and the Code hosts page. Called by `shell::init`.
 pub fn init(cx: &mut App) {
     crate::commands::register(
         cx,
@@ -94,6 +94,7 @@ pub fn init(cx: &mut App) {
     );
     register_tab_kind(cx, KIND, |_, window, cx| Some(new(window, cx)));
     super::keybindings::register(cx);
+    super::code_hosts::register(cx);
     super::palette::init(cx);
 }
 

@@ -26,6 +26,9 @@
 //! - [`threads`]: comment threads on diff lines and the pending review
 //!   (`threads/*`, `review/*`), anchored to the file version a diff shows.
 //! - [`terminal`]: daemon-owned PTYs (`terminal/*`).
+//! - [`code_hosts`]: signing in to code hosts (`codehosts/*`: GitHub and
+//!   GitHub Enterprise through the keychain, gh or the device flow;
+//!   ADR 0038), and the token source the PR Inbox reads.
 //! - [`secrets`]: tokens and keys in the OS keychain (`secrets/*`, daemon
 //!   token only, never read back; ADR 0037).
 //! - [`updates`]: the in-app updater (`update/*`) and
@@ -57,6 +60,7 @@ pub mod alerts;
 pub mod auth;
 pub mod buffers;
 pub mod cli;
+pub mod code_hosts;
 pub mod commands;
 pub mod daemon;
 pub mod editor;

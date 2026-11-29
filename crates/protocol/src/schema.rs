@@ -26,8 +26,8 @@ use crate::handshake::{IncompatibleProtocol, PROTOCOL_VERSION};
 use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
-    self, agents, alerts, buffer, commands, editor, fs, git, mcp, questions, search, secrets,
-    settings, skeletons, syntax, terminal, threads, update, walkthroughs, workspace,
+    self, agents, alerts, buffer, codehosts, commands, editor, fs, git, mcp, questions, search,
+    secrets, settings, skeletons, syntax, terminal, threads, update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -680,6 +680,43 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Replace a search's matches in chosen files: open buffers are edited, other files written.",
         ),
+        request::<codehosts::List>(
+            g,
+            "client→server",
+            "The code host providers and every host: who is signed in, from where (Coqo's keychain or gh), scopes, problems.",
+        ),
+        request::<codehosts::Add>(
+            g,
+            "client→server",
+            "Add a code host (a GitHub Enterprise Server) by its address.",
+        ),
+        request::<codehosts::Remove>(
+            g,
+            "client→server",
+            "Remove a code host and Coqo's token for it.",
+        ),
+        request::<codehosts::SignIn>(
+            g,
+            "client→server",
+            "Start the OAuth device flow for a host: the code to enter; the daemon waits for the approval.",
+        ),
+        request::<codehosts::CancelSignIn>(g, "client→server", "Stop a host's device flow."),
+        request::<codehosts::SetToken>(
+            g,
+            "client→server",
+            "Check a pasted personal access token with its host and keep it in the keychain.",
+        ),
+        request::<codehosts::UseGh>(
+            g,
+            "client→server",
+            "Use gh's login for a host, forgetting Coqo's own token for it.",
+        ),
+        request::<codehosts::SignOut>(
+            g,
+            "client→server",
+            "Forget Coqo's token for a host and stop using gh's; gh stays logged in.",
+        ),
+        topic::<codehosts::Changes>(g, "Code hosts or sign-ins changed; list again (live only)."),
         request::<secrets::Status>(
             g,
             "client→server",
@@ -854,6 +891,18 @@ fn error_codes() -> Value {
         ("SECRETS_LOCKED", methods::codes::SECRETS_LOCKED),
         ("INVALID_SECRET_KEY", methods::codes::INVALID_SECRET_KEY),
         ("SECRETS_FAILED", methods::codes::SECRETS_FAILED),
+        ("UNKNOWN_CODE_HOST", methods::codes::UNKNOWN_CODE_HOST),
+        ("INVALID_CODE_HOST", methods::codes::INVALID_CODE_HOST),
+        ("TOKEN_REJECTED", methods::codes::TOKEN_REJECTED),
+        (
+            "DEVICE_FLOW_UNAVAILABLE",
+            methods::codes::DEVICE_FLOW_UNAVAILABLE,
+        ),
+        (
+            "CODE_HOST_UNREACHABLE",
+            methods::codes::CODE_HOST_UNREACHABLE,
+        ),
+        ("GH_UNAVAILABLE", methods::codes::GH_UNAVAILABLE),
     ];
     Value::Object(
         all.iter()
@@ -1290,6 +1339,14 @@ fn schema_covers_the_application_methods() {
         secrets::Status::NAME,
         secrets::Set::NAME,
         secrets::Delete::NAME,
+        codehosts::List::NAME,
+        codehosts::Add::NAME,
+        codehosts::Remove::NAME,
+        codehosts::SignIn::NAME,
+        codehosts::CancelSignIn::NAME,
+        codehosts::SetToken::NAME,
+        codehosts::UseGh::NAME,
+        codehosts::SignOut::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }

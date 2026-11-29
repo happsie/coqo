@@ -346,7 +346,7 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
 - **Comment threads → agent:** select lines and comment. Comments build up as a *pending review*, and "Send to agent" sends the batch as one structured message (comments plus anchors plus diff context) to the session that made the change (by default; the user can pick another chat or a new one, and a chat mid-turn is refused). Agent replies land in the threads through the `reply_to_review` tool, and threads can be resolved. The thread model is shared with GitHub (§7.8); only the backend differs. Threads are pinned to a file version by anchor and re-resolved as the files change ([ADR 0022](adr/0022-review-threads.md)).
 
 ### 7.8 PR Inbox (GitHub)
-- **Auth:** reuse `gh auth token` when the GitHub CLI is installed and logged in. Otherwise use the GitHub OAuth device flow with the Coqo OAuth app. The token is kept in the keychain. GitHub Enterprise hosts are supported.
+- **Auth** (`coqo-host-auth`, [ADR 0038](adr/0038-code-host-sign-in.md)): a `TokenSource` keyed by (provider, host). The token comes from Coqo's keychain (`githost:<provider>:<host>`), else from `gh auth token --hostname <host>` when the GitHub CLI is installed and logged in, else the host is signed out until the user signs in with the GitHub OAuth device flow (the Coqo OAuth app, #425) or pastes a personal access token, which is checked first. Minimum scopes are `repo` and `read:org`. Signing out forgets only Coqo's token, never gh's login. GitHub Enterprise hosts are supported. **Settings → Code hosts** lists every host with its login and where its token comes from.
 - **Inbox:** review requested (you or your team), assigned, authored, and mentioned, across **every signed-in account** (provider and host), including repositories that are not cloned. Matching a pull request to a local clone is a separate, optional step by normalised git remote. Shows CI status, unread/updated tracking, filters, and saved searches. Polling is done by the **daemon**, so "review requested" alerts arrive even with the UI closed. It uses batched GraphQL searches (all sections in one request, nothing per row), conditional REST requests (ETags) where REST is used, and rate-limit tracking with backoff ([ADR 0039](adr/0039-githost.md)).
 - **PR view:** description and conversation, files changed in the shared diff, existing threads mapped onto lines, a pending review, submitting **Approve / Request changes / Comment**, reply and resolve, and suggestion blocks.
 - **Local worktree per PR**, created automatically, so language servers and agents get the full code without touching your branch.
@@ -498,6 +498,7 @@ crates/anchors/          anchor model + re-anchoring
 crates/syntax/           coqo-syntax: languages, tree-sitter parsing, symbols, outline, folding (UI + daemon)
 crates/storage/          SQLite + migrations
 crates/secrets/          coqo-secrets: tokens and keys in the OS keychain (ADR 0037)
+crates/host-auth/        coqo-host-auth: code host sign-in (keychain, gh, device flow; ADR 0038)
 crates/lsp-client/ crates/dap-client/ crates/acp-host/ crates/mcp/
 mods/<name>/             built-in core mods (§6)
 skills/                  coqo-review-default, … (native-loop skills, #62)

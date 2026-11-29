@@ -23,8 +23,8 @@
 use std::ops::Range;
 
 use gpui_kit::component::input::{
-    Enter, Escape, IndentInline, InlineToken, InputContent, InputEvent, MoveDown, MoveUp, Textarea,
-    TextareaState,
+    Enter, Escape, IndentInline, InlineToken, Input, InputContent, InputEvent, InputState,
+    MoveDown, MoveUp, Textarea, TextareaState,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -375,6 +375,74 @@ impl Render for PromptInput {
                             .child(token.token().label().clone())
                     }),
             )
+    }
+}
+
+/// A one-line field showing its text as dots: a token or a password.
+///
+/// [`SecretInput::take`] hands the text over and empties the field, so a
+/// pasted token lives in the UI only until it is sent.
+pub struct SecretInput {
+    state: Entity<InputState>,
+}
+
+impl std::fmt::Debug for SecretInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretInput").finish_non_exhaustive()
+    }
+}
+
+impl SecretInput {
+    /// An empty field showing `placeholder`.
+    pub fn new(
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let placeholder = placeholder.into();
+        let state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .masked(true)
+        });
+        Self { state }
+    }
+
+    /// Whether the field is empty.
+    pub fn is_empty(&self, cx: &App) -> bool {
+        self.state.read(cx).value().is_empty()
+    }
+
+    /// The text, emptying the field.
+    pub fn take(&mut self, window: &mut Window, cx: &mut Context<Self>) -> String {
+        let text = self.state.read(cx).value().to_string();
+        self.clear(window, cx);
+        text
+    }
+
+    /// Empty the field.
+    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.set_value("", window, cx));
+    }
+
+    /// Replace the text (tests).
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = text.to_owned();
+        self.state
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+}
+
+impl Focusable for SecretInput {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.read(cx).focus_handle(cx)
+    }
+}
+
+impl Render for SecretInput {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().w_full().child(Input::new(&self.state))
     }
 }
 

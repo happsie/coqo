@@ -46,6 +46,8 @@ coqo-agents = { path = "../agents" }
 # The agent tools that read the editor context the UI publishes.
 coqo-mcp = { path = "../mcp" }
 coqo-mod-api = { path = "../mod-api" }
+# The Code hosts page signs in to its mock GitHub.
+coqo-host-auth = { path = "../host-auth" }
 coqo-storage = { path = "../storage" }
 # Git pane tests make fixture repositories with its helpers.
 coqo-mod-git = { path = "../../mods/git" }

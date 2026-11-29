@@ -136,6 +136,10 @@ pub(crate) fn context_with(dir: &Path, agent: ScriptedProvider) -> DaemonContext
         ),
         config_dir: dir.join("config"),
         secrets: coqo_secrets::Secrets::memory(),
+        code_hosts: coqo_host_auth::CodeHosts::open(
+            coqo_secrets::Secrets::memory(),
+            crate::code_hosts::in_process_config(&dir.join("config")),
+        ),
     }
 }
 
