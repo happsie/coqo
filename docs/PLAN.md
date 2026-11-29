@@ -249,7 +249,7 @@ JDT LS and kotlin-lsp alone can use 1–3 GB, and often you only want to read co
 - Implemented as the daemon's `coqo.intellisense@1` service (`intellisense/*`, [ADR 0044](adr/0044-bolt-intellisense-service.md)) over the LSP manager ([ADR 0042](adr/0042-lsp-client.md)), so language servers only declare themselves in the registry and don't manage their lifecycle.
 
 ### 7.2 Languages, JVM, and Maven
-- **TS/JS/React/HTML/CSS:** vtsls, ESLint LSP, Prettier, html/css/json servers, Emmet. Tree-sitter grammars handle highlighting.
+- **TS/JS/React/HTML/CSS:** vtsls, ESLint LSP, Prettier, html/css/json servers, Emmet. Tree-sitter grammars handle highlighting. vtsls uses the project's own TypeScript from `node_modules`, and formatting uses the project's own Prettier when it has one (#49).
 - **Rust:** rust-analyzer (#453): the user's own (on `PATH`, or the rustup component), else Coqo's managed copy of the official release. Roots follow Cargo workspaces and `rust-project.json`. Check on save runs `cargo check` or `clippy`, in a target dir of Coqo's own, so it never fights the user's `cargo build`. Each language's servers are a module of `coqo_lsp_client::lang` ([ADR 0042](adr/0042-lsp-client.md), "Language integrations").
 - **Java:** JDT LS with Maven import (m2e), plus the java-debug plugin bundle that is also used for trace (§7.10).
 - **Kotlin:** JetBrains `kotlin-lsp`. According to the Kotlin docs it supports JVM Gradle and **Maven** projects.

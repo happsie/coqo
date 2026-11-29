@@ -158,7 +158,13 @@ Each language's servers are built in a module of `coqo_lsp_client::lang` (`lang:
 - **Project roots** the way the build tool finds them. Root markers are enough for most servers. A `root_finder` (`fn(file, top) -> Option<root>`) covers the rest, and is tried first.
 - **Options** (`ServerOption`, key `lsp.<id>.<key>`): typed (boolean, string, enum, string list), with a default and a description. The workbench's settings mod registers them in the "Language servers" section. Options that pick a path or a program are user-only; the others may also be set in a repository's `.coqo/settings.toml`.
 - **Configure** (`fn(&ServerDef, &ConfigContext) -> Configured`). From the instance's project root, Coqo's data folder (`ManagerConfig::data_dir`) and the options as set (`LspHost::server_options`, read for the workspace before each start), it computes the instance's `initializationOptions` and settings. The settings answer `workspace/configuration` and are sent with `didChangeConfiguration`. A changed option applies when the server next starts. Without a configure function, the definition's static options and settings are used.
-- **Tests:** unit tests of the root rule and the configuration in the module; a real-server test against a fixture under `fixtures/` that skips when the server isn't installed (`crates/lsp-client/tests/<server>.rs`).
+- **Formatter** (`ExternalFormatter`, #49): a formatter the project brings, such as Prettier.
+  - `lsp/format` (whole document) runs it instead of the server's formatting, when all of these hold: the file's server is running (the bolt is on), the file matches the formatter's patterns, its switch option isn't `false`, and the project has the program. The program is the nearest `local_bin` (`node_modules/.bin/prettier`) at or above the file, within the workspace root.
+  - It runs in the folder that holds that `node_modules`, with the text on stdin; `{path}` in its arguments is the file's path. The result is one edit covering only the changed middle, and the result's `server` is the formatter's name.
+  - If it fails, the route fails with its first stderr line. Without a program, or for range formatting, the server formats.
+- **Tests:**
+  - unit tests of the root rule and the configuration in the module;
+  - a real-server test against a fixture under `fixtures/` (`crates/lsp-client/tests/<language>.rs`, sharing `tests/common`). It skips when the server isn't installed, and finds it like Coqo does or at `COQO_TEST_<SERVER>`.
 
 **Rust (rust-analyzer, #453):**
 
@@ -172,6 +178,14 @@ Each language's servers are built in a module of `coqo_lsp_client::lang` (`lang:
 - **Diagnostics.** rust-analyzer's native diagnostics and flycheck's (`cargo check`/`clippy` on save, pushed) are both LSP diagnostics. `lsp/diagnostics` now merges a server's pushed set with its pulled one, rather than taking only the pulled one, so flycheck's count too (#50 counts them).
 - **Navigation** into std (`rust-src`) and the cargo registry gives `External` targets. Std needs the `rust-src` component or `RUST_SRC_PATH`.
 - **Inlay hints** are not asked for until the editor has inline virtual text (#133).
+
+**TypeScript and JavaScript (vtsls, `lang::web`, #49):**
+
+- **Command:** `lsp.vtsls.command`, then `vtsls` on `PATH`, then the managed npm install of `@vtsls/language-server` (pinned, Node.js 18 or later).
+- **Roots:** the outermost `tsconfig.json`, `jsconfig.json` or `package.json`. One tsserver per repository serves all of its `tsconfig` projects.
+- **The project's TypeScript.** The nearest `node_modules/typescript/lib` with a `tsserver.js`, at or above the root, becomes `typescript.tsdk`, so diagnostics match the project's `tsc`. A TypeScript without `tsserver.js` (a native-only build) is skipped. `lsp.vtsls.workspace_typescript = false` uses vtsls's bundled TypeScript instead.
+- **Formatting** uses the project's Prettier (`lsp.vtsls.prettier`, on by default), else TypeScript's formatter.
+- **Navigation** into `node_modules` `.d.ts` files gives `Workspace` targets when they're inside the workspace root, and `External` ones otherwise.
 
 ### Protocol
 

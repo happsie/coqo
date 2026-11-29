@@ -20,13 +20,18 @@
 //!    and the project root into the server's `initializationOptions` and
 //!    `workspace/configuration` answers. Options that pick a path or a
 //!    program are user-only.
-//! 5. **Tests:** unit tests of the root rule and `configure` here; a test of
+//! 5. A **formatter** the project brings, if the language has one the
+//!    project pins (Prettier: `lang::web`), as an
+//!    [`ExternalFormatter`](crate::registry::ExternalFormatter).
+//! 6. **Tests:** unit tests of the root rule and `configure` here; a test of
 //!    the real server against a fixture under `fixtures/` that skips when the
-//!    server is not installed (`crates/lsp-client/tests/<server>.rs`).
+//!    server is not installed (`crates/lsp-client/tests/<language>.rs`, with
+//!    the shared `tests/common`).
 //!
 //! Nothing here starts a server: the ⚡ bolt (#48) does, per language.
 
 pub mod rust;
+pub mod web;
 
 use std::path::Path;
 
