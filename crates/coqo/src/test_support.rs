@@ -313,6 +313,15 @@ impl Fixture {
     }
 }
 
+/// The services of an [`AgentDaemon`] that [`AgentDaemon::with_routes`]
+/// adds routes over.
+pub struct AgentServices {
+    pub workspaces: Arc<coqod::workspace::WorkspaceService>,
+    pub walkthroughs: Arc<coqod::walkthroughs::WalkthroughService>,
+}
+
+type ExtraRoutes<'a> = Box<dyn FnOnce(Router, &AgentServices) -> Router + 'a>;
+
 /// The daemon's workspace, session, buffer, question, walkthrough and alert
 /// services on a socket, with a scripted agent as the provider "fake".
 pub struct AgentDaemon {
@@ -334,7 +343,26 @@ impl AgentDaemon {
         Self::serve(dir, provider, true)
     }
 
+    /// [`Self::with_review`], plus the routes `extra` adds over the
+    /// daemon's services (the PR walkthrough's, #109).
+    pub fn with_routes(
+        dir: &Path,
+        provider: &ScriptedProvider,
+        extra: impl FnOnce(Router, &AgentServices) -> Router,
+    ) -> Self {
+        Self::serve_with(dir, provider, true, Some(Box::new(extra)))
+    }
+
     fn serve(dir: &Path, provider: &ScriptedProvider, review: bool) -> Self {
+        Self::serve_with(dir, provider, review, None)
+    }
+
+    fn serve_with(
+        dir: &Path,
+        provider: &ScriptedProvider,
+        review: bool,
+        extra: Option<ExtraRoutes<'_>>,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -447,6 +475,16 @@ impl AgentDaemon {
                 coqod::threads::register(router, threads)
             }
             None => Router::new(),
+        };
+        let router = match extra {
+            Some(extra) => extra(
+                router,
+                &AgentServices {
+                    workspaces: Arc::clone(&workspaces),
+                    walkthroughs: Arc::clone(&walkthroughs),
+                },
+            ),
+            None => router,
         };
         let router = coqod::workspace::register(router, workspaces);
         let router = coqo_agents::rpc::register(router, manager);

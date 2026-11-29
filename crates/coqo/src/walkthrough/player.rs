@@ -221,8 +221,13 @@ impl WalkthroughPlayer {
 
     // ---- accessors (tests, other views) -------------------------------------
 
+    /// The workspace it plays in.
+    #[cfg(test)]
+    pub fn workspace(&self) -> &WorkspaceId {
+        &self.workspace
+    }
+
     /// The walkthrough, once loaded.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn walkthrough(&self) -> Option<&Walkthrough> {
         self.walkthrough.as_ref()
     }

@@ -62,6 +62,7 @@ use serde_json::Value;
 
 use super::agents::{CriterionStatus, SessionId};
 use super::editor::LineRange;
+use super::inbox::ChangeRef;
 use super::questions::{AnchorResolution, CodeAnchor};
 use super::workspace::{RootId, WorkspaceId};
 use crate::method::{Method, Topic};
@@ -582,6 +583,22 @@ pub struct Walkthrough {
     /// written to committed files.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub step_states: BTreeMap<String, StepState>,
+    /// The change request it walks through, when it was published in that
+    /// change request's local worktree or imported from it (#109).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<WalkthroughPr>,
+}
+
+/// The change request a walkthrough is of (a GitHub pull request), and the
+/// head commit it was made for: a newer head makes it outdated (#109).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WalkthroughPr {
+    /// The change request.
+    pub id: ChangeRef,
+    /// Its head commit when the walkthrough was made.
+    pub head_sha: String,
 }
 
 /// A file location, for opening a walkthrough where it starts.
@@ -1084,6 +1101,7 @@ mod tests {
                 error: None,
             },
             step_states: BTreeMap::from([("s1".into(), StepState::Understood)]),
+            pr: None,
         };
         let v = serde_json::to_value(&w).unwrap();
         assert_eq!(

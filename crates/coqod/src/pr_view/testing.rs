@@ -228,6 +228,12 @@ impl GitHost for MockHost {
         RateLimitState::default()
     }
 
+    /// GitHub's head ref, so `prs/checkout` can fetch from a local bare
+    /// repository standing in for the host (#109's tests).
+    fn head_refspec(&self, change: &ChangeRef) -> Option<String> {
+        Some(format!("refs/pull/{}/head", change.number))
+    }
+
     fn viewer(&self) -> BoxFuture<'_, coqo_githost::Result<Account>> {
         Self::ready(Ok(user("me")))
     }

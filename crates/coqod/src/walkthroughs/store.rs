@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use coqo_protocol::methods::agents::SessionId;
+use coqo_protocol::methods::inbox::ChangeRef;
 use coqo_protocol::methods::walkthroughs::{
     StepState, Walkthrough, WalkthroughCoverage, WalkthroughId,
 };
@@ -123,6 +124,33 @@ impl Store {
             params![
                 workspace.0,
                 session.map(|s| s.0.as_str()),
+                LIST_LIMIT as i64
+            ],
+            row,
+        )?;
+        rows.map(|r| decode(r?)).collect()
+    }
+
+    /// The walkthroughs linked to change request `id` (#109), newest first.
+    /// Hosts compare without case.
+    pub fn for_change(&self, id: &ChangeRef) -> Result<Vec<Walkthrough>> {
+        let conn = self.db.connection();
+        let mut stmt = conn.prepare_cached(
+            "SELECT document, step_states FROM walkthroughs
+             WHERE json_extract(document, '$.pr.id.number') = ?1
+               AND json_extract(document, '$.pr.id.repo.provider') = ?2
+               AND lower(json_extract(document, '$.pr.id.repo.host')) = ?3
+               AND json_extract(document, '$.pr.id.repo.owner') = ?4
+               AND json_extract(document, '$.pr.id.repo.name') = ?5
+             ORDER BY created_at DESC, id DESC LIMIT ?6",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                i64::try_from(id.number).unwrap_or(i64::MAX),
+                id.repo.provider,
+                id.repo.host.to_ascii_lowercase(),
+                id.repo.owner,
+                id.repo.name,
                 LIST_LIMIT as i64
             ],
             row,

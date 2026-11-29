@@ -43,7 +43,8 @@
 use serde::{Deserialize, Serialize};
 
 pub use super::inbox::{
-    ChangeRef, ChangeState, ChecksState, HostCapabilities, RepoRef, ReviewDecision, ReviewRequest,
+    ChangeRef, ChangeState, ChecksState, CloneUrls, HostCapabilities, RepoRef, ReviewDecision,
+    ReviewRequest,
 };
 use crate::method::Method;
 
@@ -145,6 +146,10 @@ pub struct PrDetails {
     /// Closed, Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_at: Option<i64>,
+    /// Where its repository clones from: "Clone owner/repo…" when it is
+    /// not cloned (#109).
+    #[serde(default)]
+    pub clone_urls: CloneUrls,
 }
 
 /// How one check stands.

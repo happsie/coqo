@@ -38,7 +38,7 @@ use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
     agents, alerts, code_hosts, commands, file_ops, inbox, methods, path_moves, pr_view,
-    pr_worktree, secrets, terminal, updates,
+    pr_walkthrough, pr_worktree, secrets, terminal, updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -151,9 +151,13 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
             buffers: Arc::clone(&buffers),
         }),
     );
-    let router = pr_worktree::register(inbox::register(router, inbox_service), pr_worktrees);
+    let router = pr_worktree::register(
+        inbox::register(router, inbox_service),
+        Arc::clone(&pr_worktrees),
+    );
     // The PR view (#106): one change request, read from its code host.
-    let router = pr_view::register(router, pr_view::PrService::new(Arc::clone(&ctx.git_hosts)));
+    let pr_service = pr_view::PrService::new(Arc::clone(&ctx.git_hosts));
+    let router = pr_view::register(router, Arc::clone(&pr_service));
     let thread_service = ThreadService::open(
         &ctx.data.global_db(),
         Arc::clone(&workspaces),
@@ -170,6 +174,17 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(git_service),
     )?;
     moves.follow(Arc::clone(&walkthrough_service) as Arc<dyn FollowsMoves>);
+    // PR walkthroughs (#109): published in a PR's worktree, linked to it.
+    walkthrough_service.link_prs(Arc::clone(&pr_worktrees) as Arc<dyn walkthroughs::PrIndex>);
+    let router = pr_walkthrough::register(
+        router,
+        pr_walkthrough::PrWalkthroughs::new(
+            pr_service,
+            Arc::clone(&walkthrough_service),
+            Arc::clone(&workspaces),
+            pr_worktrees,
+        ),
+    );
     let router = walkthroughs::register(router, walkthrough_service);
     let router = search::register(
         router,

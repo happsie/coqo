@@ -52,13 +52,15 @@ use coqo_protocol::methods::agents::{AcceptanceCriterion, SessionId};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::editor::LineRange;
 use coqo_protocol::methods::fs::{MAX_READ_LIMIT, ReadParams};
+use coqo_protocol::methods::inbox::ChangeRef;
+use coqo_protocol::methods::pr_worktree::PrWorktree;
 use coqo_protocol::methods::questions::AnchorSpan;
 use coqo_protocol::methods::walkthroughs::{
     self as wtm, COMMITTED_DIR, ChangeKind, ChangesParams, CreateParams, DeleteParams,
     STORAGE_STATE_KEY, SUMMARY_UNCOVERED, ScopeKind, SetStepStateParams, Step, StepAnchor,
     StepState, StorageMode, TrivialHunk, Walkthrough, WalkthroughAuthor, WalkthroughChange,
     WalkthroughCoverage, WalkthroughDraft, WalkthroughId, WalkthroughList, WalkthroughLocation,
-    WalkthroughParams, WalkthroughProblems, WalkthroughScope, WalkthroughStorage,
+    WalkthroughParams, WalkthroughPr, WalkthroughProblems, WalkthroughScope, WalkthroughStorage,
     WalkthroughSummary,
 };
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceInfo, WorkspaceParams};
@@ -450,6 +452,16 @@ pub(crate) async fn current_text(
     }
 }
 
+/// Which workspaces are change requests' local worktrees (#108), for
+/// linking a walkthrough published there to its change request (#109).
+pub trait PrIndex: Send + Sync + std::fmt::Debug {
+    /// The change request whose worktree `workspace` is open on, or whose
+    /// worktree folder holds `root`.
+    fn change_of(&self, workspace: &WorkspaceId, root: &Path) -> Option<ChangeRef>;
+    /// The local worktree of `change`, if it has one.
+    fn worktree_of(&self, change: &ChangeRef) -> Option<PrWorktree>;
+}
+
 /// The daemon's walkthroughs.
 #[derive(Debug)]
 pub struct WalkthroughService {
@@ -459,6 +471,8 @@ pub struct WalkthroughService {
     buffers: Arc<BufferService>,
     sessions: Option<SessionManager>,
     git: Option<Arc<GitService>>,
+    /// The change requests' worktrees, once the PR worktrees are up.
+    prs: std::sync::OnceLock<Arc<dyn PrIndex>>,
 }
 
 /// One anchor of a draft to check and make: `(step, anchor)` indexes and
@@ -484,7 +498,30 @@ impl WalkthroughService {
             buffers,
             sessions,
             git,
+            prs: std::sync::OnceLock::new(),
         }))
+    }
+
+    /// Link walkthroughs published in a change request's worktree to the
+    /// change request, from now on (#109). Set once.
+    pub fn link_prs(&self, index: Arc<dyn PrIndex>) {
+        if self.prs.set(index).is_err() {
+            tracing::warn!("the walkthroughs' PR index was set twice");
+        }
+    }
+
+    /// The change request `ws` (with its scope root `root`) is the local
+    /// worktree of, and the head commit the walkthrough is made for: the
+    /// scope's head, else the commit the work tree is on.
+    fn pr_link(&self, ws: &WorkspaceInfo, scope: &WalkthroughScope) -> Option<WalkthroughPr> {
+        let index = self.prs.get()?;
+        let dir = root_path(ws, scope.root)?;
+        let id = index.change_of(&ws.id, &dir)?;
+        let head_sha = match scope.kind {
+            ScopeKind::Worktree => scope.base_commit.clone(),
+            ScopeKind::Commits | ScopeKind::Pr => scope.head_commit.clone(),
+        }?;
+        Some(WalkthroughPr { id, head_sha })
     }
 
     /// How much of `scope`'s diff `anchors` and `trivial` cover.
@@ -941,7 +978,11 @@ impl WalkthroughService {
             revision,
             storage: WalkthroughStorage::default(),
             step_states,
+            pr: None,
         };
+        // Published in a change request's worktree: it is that change
+        // request's walkthrough (#109).
+        walkthrough.pr = self.pr_link(&ws, &walkthrough.scope);
         if self.storage_mode(&p.workspace).await == StorageMode::Committed {
             walkthrough.storage = self.commit_file(&ws, &walkthrough).await;
         }
@@ -1007,6 +1048,135 @@ impl WalkthroughService {
             tracing::warn!(walkthrough = %w.id, error = %e, "cannot write the committed walkthrough");
         }
         storage
+    }
+
+    /// The walkthroughs linked to change request `id`, newest first (#109).
+    pub fn for_change(&self, id: &ChangeRef) -> Result<Vec<Walkthrough>, ErrorObject> {
+        lock(&self.store)
+            .for_change(id)
+            .map_err(|e| storage_error(&e))
+    }
+
+    /// Store `doc`, a walkthrough committed at `path` in change request
+    /// `pr.id` and read at its head, in `workspace` (the change request's
+    /// local worktree), linked to it (#109).
+    ///
+    /// Its scope becomes the change request's diff, `merge_base` to the
+    /// head, in the worktree's first root (every anchor and trivial hunk
+    /// with it), and its coverage is checked again for that diff with the
+    /// anchors where they resolve now. Importing the same file for the same
+    /// change request again replaces it in place, keeping the reader's
+    /// progress on unchanged steps.
+    pub async fn import(
+        &self,
+        workspace: &WorkspaceId,
+        mut doc: Walkthrough,
+        path: &str,
+        pr: WalkthroughPr,
+        merge_base: &str,
+    ) -> Result<Walkthrough, ErrorObject> {
+        let ws = self
+            .workspaces
+            .get(WorkspaceParams {
+                id: workspace.clone(),
+            })
+            .await?;
+        let Some(root) = ws.roots.first().map(|r| r.id) else {
+            return Err(ErrorObject::invalid_params(
+                "the worktree's workspace has no folder roots",
+            ));
+        };
+        if doc.steps.is_empty() || doc.steps.len() > wtm::MAX_STEPS {
+            return Err(ErrorObject::new(
+                codes::INVALID_WALKTHROUGH,
+                format!(
+                    "{path} has {} steps; a walkthrough has 1 to {}",
+                    doc.steps.len(),
+                    wtm::MAX_STEPS
+                ),
+            ));
+        }
+        let previous = {
+            let store = lock(&self.store);
+            let linked = store
+                .for_change(&pr.id)
+                .map_err(|e| storage_error(&e))?
+                .into_iter()
+                .find(|w| w.workspace == ws.id && w.storage.path.as_deref() == Some(path));
+            let id = match &linked {
+                Some(old) => old.id.clone(),
+                None if store.get(&doc.id).map_err(|e| storage_error(&e))?.is_none()
+                    && !doc.id.0.is_empty() =>
+                {
+                    doc.id.clone()
+                }
+                // Taken (the author's own copy, say): a new id.
+                None => new_id(&doc.title),
+            };
+            doc.id = id;
+            linked
+        };
+        doc.workspace = ws.id.clone();
+        doc.scope = WalkthroughScope {
+            kind: ScopeKind::Pr,
+            root,
+            base: Some(merge_base.to_owned()),
+            head: Some(pr.head_sha.clone()),
+            base_commit: Some(merge_base.to_owned()),
+            head_commit: Some(pr.head_sha.clone()),
+        };
+        for a in doc.steps.iter_mut().flat_map(|s| s.anchors.iter_mut()) {
+            a.anchor.root = root;
+            a.resolution = None;
+        }
+        for h in &mut doc.trivial_hunks {
+            h.root = root;
+        }
+        doc.storage = WalkthroughStorage {
+            mode: StorageMode::Committed,
+            path: Some(path.to_owned()),
+            error: None,
+        };
+        doc.pr = Some(pr);
+        doc.coverage = None;
+        let (revision, states) = match &previous {
+            Some(old) => (old.revision + 1, carried_states(old, &doc.steps)),
+            None => (0, BTreeMap::new()),
+        };
+        doc.revision = revision;
+        doc.step_states = states;
+        let replaced = {
+            let store = lock(&self.store);
+            let replaced =
+                previous.is_some() && store.replace(&doc).map_err(|e| storage_error(&e))?;
+            if !replaced {
+                doc.revision = 0;
+                doc.step_states.clear();
+                store.insert(&doc).map_err(|e| storage_error(&e))?;
+            }
+            replaced
+        };
+        // Coverage of the change request's diff, with the anchors where
+        // they are at its head.
+        let mut w = self.get(WalkthroughParams { id: doc.id.clone() }).await?;
+        let anchors = resolved_anchor_lines(&w);
+        let coverage = self
+            .coverage(&ws, &w.scope, anchors, &w.trivial_hunks)
+            .await;
+        lock(&self.store)
+            .set_coverage(&w.id, Some(&coverage))
+            .map_err(|e| storage_error(&e))?;
+        w.coverage = Some(coverage);
+        self.publish(
+            if replaced {
+                ChangeKind::Updated
+            } else {
+                ChangeKind::Published
+            },
+            &w,
+        );
+        tracing::debug!(walkthrough = %w.id, %path, "committed walkthrough imported");
+        Ok(w)
     }
 
     /// `walkthroughs/list`.

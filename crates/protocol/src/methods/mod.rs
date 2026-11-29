@@ -61,6 +61,7 @@ pub mod fs;
 pub mod git;
 pub mod inbox;
 pub mod mcp;
+pub mod pr_walkthrough;
 pub mod pr_worktree;
 pub mod prs;
 pub mod questions;
