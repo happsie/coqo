@@ -503,7 +503,11 @@ impl CodeEditor {
     /// The bounds of `range` (UTF-8 bytes) on screen in the last layout, to
     /// point at text in tests.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn bounds_of(&self, range: Range<usize>, cx: &App) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    pub fn bounds_of(
+        &self,
+        range: Range<usize>,
+        cx: &App,
+    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
         self.state.read(cx).range_to_bounds(&range)
     }
 

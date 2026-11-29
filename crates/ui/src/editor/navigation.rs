@@ -87,10 +87,7 @@ impl DefinitionProvider for WordLinks {
 /// The offset a provider's link carries.
 fn offset_of(uri: &lsp_types::Uri) -> Option<usize> {
     let s = uri.as_str();
-    s.strip_prefix(SCHEME)?
-        .strip_prefix(":/")?
-        .parse()
-        .ok()
+    s.strip_prefix(SCHEME)?.strip_prefix(":/")?.parse().ok()
 }
 
 /// Install (or remove) the provider and the click hook on `state`.

@@ -755,11 +755,10 @@ fn a_secondary_click_on_a_word_requests_navigation_there() {
         })
     });
     let beta = span(TEXT, "beta");
-    let point = h
-        .cx
-        .read(|cx| h.editor.read(cx).bounds_of(beta.clone(), cx))
-        .expect("beta is on screen")
-        .center();
+    let point =
+        h.cx.read(|cx| h.editor.read(cx).bounds_of(beta.clone(), cx))
+            .expect("beta is on screen")
+            .center();
 
     // Off: a secondary click only moves the cursor.
     let secondary = h.cx.update(|cx| Modifiers::secondary_key(cx));

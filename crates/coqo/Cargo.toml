@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 # The replica a file tab's editor drives (ADR 0006, ADR 0010).
 coqo-buffers = { path = "../buffers" }
+coqo-syntax = { path = "../syntax" }
 coqo-client = { path = "../client" }
 coqo-protocol = { path = "../protocol" }
 coqo-ui = { path = "../ui" }
@@ -40,6 +41,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"
 coqo-ui = { path = "../ui", features = ["test-support"] }
 # UI tests run a real daemon in-process on a temporary socket.
 coqod = { path = "../coqod" }
+# Navigation tests run its scripted language server (re-executing the test
+# binary, codenav::tests).
+coqo-lsp-client = { path = "../lsp-client" }
 # Chat tests serve the real session manager with a scripted agent.
 coqo-agents = { path = "../agents" }
 # The agent tools that read the editor context the UI publishes.

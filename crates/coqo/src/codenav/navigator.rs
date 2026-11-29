@@ -1,0 +1,1060 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A window's navigator (#451): asks the daemon where to go, opens the
+//! answer, keeps the history, and draws the picker, the "Finding…" chip and
+//! the notices over the workbench.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use coqo_protocol::methods::{
+    codes,
+    lsp::{self as lspm, AtParams, Location, NavResult, ReferencesParams, Target},
+    workspace::WorkspaceId,
+};
+use coqo_ui::{
+    ActiveTokens as _,
+    dock::{AnyTab, Dock},
+    gpui::{
+        AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
+        FocusHandle, Focusable, FontWeight, Global, InteractiveElement as _, IntoElement,
+        KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+        deferred, div, px,
+    },
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, popover},
+};
+
+use super::{
+    NavKind, Origin, display_parts, fallback,
+    history::{Doc, NavHistory, Place},
+    language_of, readonly, results,
+};
+use crate::{
+    daemon::{Daemon, DaemonError},
+    files::editor::FileEditor,
+    workspace::Workspaces,
+};
+
+/// The picker's key context.
+pub const OVERLAY_CONTEXT: &str = "NavigationPicker";
+/// Nothing shows for a request answered within this long.
+pub const QUIET_FOR: Duration = Duration::from_millis(100);
+/// How long a notice stays.
+const NOTICE_FOR: Duration = Duration::from_secs(8);
+/// How many rows the picker shows before it scrolls.
+const PICKER_ROWS: f32 = 10.;
+const ROW_HEIGHT: f32 = 44.;
+const OVERLAY_WIDTH: f32 = 600.;
+
+pub(super) fn init(_: &mut App) {}
+
+/// The navigators, by window.
+#[derive(Default)]
+struct Navigators(Vec<(AnyWindowHandle, WeakEntity<Navigator>)>);
+
+impl Global for Navigators {}
+
+/// A short message over the workbench.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NavNotice {
+    pub text: SharedString,
+    /// Offer to turn intellisense on (the ⚡ bolt).
+    pub bolt: bool,
+}
+
+/// What the navigator shows over the workbench.
+enum Overlay {
+    Picker(Entity<Picker>, #[allow(dead_code)] Subscription),
+    Notice(NavNotice),
+}
+
+/// A window's navigation.
+pub struct Navigator {
+    dock: WeakEntity<Dock>,
+    history: NavHistory,
+    last_edit: Option<Place>,
+    /// Bumped per request; an answer to an older one is dropped.
+    generation: u64,
+    /// A request slower than [`QUIET_FOR`] is in flight.
+    busy: Option<NavKind>,
+    overlay: Option<Overlay>,
+    _request: Option<Task<()>>,
+    _busy_timer: Option<Task<()>>,
+    _notice_timer: Option<Task<()>>,
+}
+
+impl std::fmt::Debug for Navigator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Navigator")
+            .field("history", &self.history)
+            .field("busy", &self.busy)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A request's outcome, before it is shown.
+enum Answer {
+    Found(Vec<Location>),
+    /// No server runs for the file; the fallback's answer, if it has one.
+    NoServer {
+        language: Option<&'static str>,
+        approximate: Option<Vec<Location>>,
+    },
+    Failed(String),
+    Superseded,
+}
+
+impl Navigator {
+    /// Make `window`'s navigator, opening tabs in `dock`. The shell holds it.
+    pub fn attach(dock: &Entity<Dock>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let nav = cx.new(|_| Self {
+            dock: dock.downgrade(),
+            history: NavHistory::default(),
+            last_edit: None,
+            generation: 0,
+            busy: None,
+            overlay: None,
+            _request: None,
+            _busy_timer: None,
+            _notice_timer: None,
+        });
+        let all = cx.default_global::<Navigators>();
+        all.0.retain(|(_, n)| n.upgrade().is_some());
+        all.0.push((window.window_handle(), nav.downgrade()));
+        nav
+    }
+
+    /// `window`'s navigator.
+    pub fn for_window(window: &Window, cx: &App) -> Option<Entity<Self>> {
+        let handle = window.window_handle();
+        cx.try_global::<Navigators>()?
+            .0
+            .iter()
+            .find(|(w, _)| *w == handle)
+            .and_then(|(_, n)| n.upgrade())
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn history(&self) -> &NavHistory {
+        &self.history
+    }
+
+    /// The notice shown, if any.
+    pub fn notice(&self) -> Option<&NavNotice> {
+        match &self.overlay {
+            Some(Overlay::Notice(n)) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// The picker shown, if any.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn picker(&self) -> Option<&Entity<Picker>> {
+        match &self.overlay {
+            Some(Overlay::Picker(p, _)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// Whether the "Finding…" chip shows.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_busy(&self) -> bool {
+        self.busy.is_some()
+    }
+
+    /// Ask where `kind` of the symbol at `origin` is, and go there.
+    pub fn go(
+        &mut self,
+        kind: NavKind,
+        origin: Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.generation += 1;
+        let generation = self.generation;
+        self.overlay = None;
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        let request = request(&daemon, kind, &origin, cx);
+        // Quiet for the first 100 ms: a warm server answers before anything
+        // would flash.
+        self._busy_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(QUIET_FOR).await;
+            this.update(cx, |this, cx| {
+                if this.generation == generation && this._request.is_some() {
+                    this.busy = Some(kind);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        self._request = Some(cx.spawn_in(window, async move |this, cx| {
+            let answer = match request.await {
+                Ok(result) => Answer::Found(result.locations),
+                Err(e) => match e.code() {
+                    Some(codes::LSP_CANCELLED) => Answer::Superseded,
+                    Some(
+                        codes::LSP_NOT_RUNNING | codes::LSP_NO_SERVER | codes::LSP_SERVER_MISSING,
+                    ) => {
+                        let task = this
+                            .update(cx, |_, cx| fallback::fallback(cx).locate(kind, &origin, cx))
+                            .ok();
+                        let approximate = match task {
+                            Some(task) => task.await,
+                            None => None,
+                        };
+                        Answer::NoServer {
+                            language: coqo_syntax::Language::for_path(&origin.path)
+                                .map(coqo_syntax::Language::name),
+                            approximate,
+                        }
+                    }
+                    _ => Answer::Failed(e.to_string()),
+                },
+            };
+            this.update_in(cx, |this, window, cx| {
+                if this.generation != generation {
+                    return; // The user asked again meanwhile.
+                }
+                this._request = None;
+                this.busy = None;
+                this.answered(kind, origin, answer, window, cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn answered(
+        &mut self,
+        kind: NavKind,
+        origin: Origin,
+        answer: Answer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from = Place {
+            doc: Doc::File {
+                workspace: origin.workspace.clone(),
+                root: origin.root,
+                path: origin.path.clone(),
+            },
+            at: origin.at,
+        };
+        let (locations, approximate) = match answer {
+            Answer::Superseded => return,
+            Answer::Failed(message) => {
+                self.show_notice(
+                    NavNotice {
+                        text: format!("Could not find the {}: {message}", kind.noun()).into(),
+                        bolt: false,
+                    },
+                    window,
+                    cx,
+                );
+                return;
+            }
+            Answer::NoServer {
+                language,
+                approximate,
+            } => {
+                let what = language.unwrap_or("this file");
+                let found = approximate.as_ref().is_some_and(|l| !l.is_empty());
+                let text = if found {
+                    format!("Intellisense is off for {what}: these results are approximate")
+                } else {
+                    format!("Intellisense is off for {what}")
+                };
+                self.show_notice(
+                    NavNotice {
+                        text: text.into(),
+                        bolt: true,
+                    },
+                    window,
+                    cx,
+                );
+                match approximate {
+                    Some(l) if !l.is_empty() => (l, true),
+                    _ => return,
+                }
+            }
+            Answer::Found(locations) => (locations, false),
+        };
+        // The symbol's own definition is no answer to "go to definition".
+        let locations: Vec<Location> = if kind == NavKind::References {
+            locations
+        } else {
+            locations
+                .into_iter()
+                .filter(|l| !is_at(l, &origin))
+                .collect()
+        };
+        if kind == NavKind::References {
+            let notice = self.notice().cloned();
+            self.open_results(&origin, locations, approximate, window, cx);
+            if let Some(notice) = notice {
+                self.show_notice(notice, window, cx);
+            }
+            return;
+        }
+        match locations.len() {
+            0 => self.show_notice(
+                NavNotice {
+                    text: format!("No {} found", kind.noun()).into(),
+                    bolt: false,
+                },
+                window,
+                cx,
+            ),
+            1 if !approximate => {
+                let location = locations.into_iter().next().expect("one");
+                self.jump(&origin.workspace, &location, Some(from), window, cx);
+            }
+            _ => self.show_picker(kind, origin, locations, approximate, window, cx),
+        }
+    }
+
+    fn show_notice(&mut self, notice: NavNotice, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = Some(Overlay::Notice(notice));
+        self._notice_timer = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(NOTICE_FOR).await;
+            this.update(cx, |this, cx| {
+                if matches!(this.overlay, Some(Overlay::Notice(_))) {
+                    this.overlay = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn show_picker(
+        &mut self,
+        kind: NavKind,
+        origin: Origin,
+        locations: Vec<Location>,
+        approximate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let roots = roots(&origin.workspace, window, cx);
+        let picker = cx.new(|cx| Picker::new(kind, origin, locations, approximate, roots, cx));
+        let sub = cx.subscribe_in(&picker, window, |this, picker, event, window, cx| {
+            let (workspace, from) = {
+                let p = picker.read(cx);
+                (p.origin.workspace.clone(), p.origin_place())
+            };
+            match event {
+                PickerEvent::Chosen(location) => {
+                    this.overlay = None;
+                    this.jump(&workspace, location, Some(from), window, cx);
+                }
+                PickerEvent::Dismissed => this.dismiss(window, cx),
+            }
+        });
+        picker.update(cx, |p, cx| p.focus.focus(window, cx));
+        self.overlay = Some(Overlay::Picker(picker, sub));
+        cx.notify();
+    }
+
+    fn open_results(
+        &mut self,
+        origin: &Origin,
+        locations: Vec<Location>,
+        approximate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dock) = self.dock.upgrade() else {
+            return;
+        };
+        let roots = roots(&origin.workspace, window, cx);
+        let origin = origin.clone();
+        let tab = cx.new(|cx| results::ResultsTab::new(origin, locations, approximate, roots, cx));
+        dock.update(cx, |dock, cx| {
+            dock.open_tab(AnyTab::new(tab), window, cx);
+        });
+    }
+
+    /// Close the picker or the notice, back to where the focus was.
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_picker = matches!(self.overlay, Some(Overlay::Picker(..)));
+        self.overlay = None;
+        if had_picker && let Some(dock) = self.dock.upgrade() {
+            let focus = {
+                let dock = dock.read(cx);
+                dock.active_tab()
+                    .and_then(|id| dock.tab(id))
+                    .and_then(|t| t.focus_handle(cx))
+            };
+            if let Some(focus) = focus {
+                focus.focus(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Open `location`, remembering `from` for back.
+    pub fn jump(
+        &mut self,
+        workspace: &WorkspaceId,
+        location: &Location,
+        from: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let from = from.or_else(|| self.current_place(window, cx));
+        if let Some(from) = from {
+            self.history.jumped(from);
+        }
+        let place = Place {
+            doc: match &location.target {
+                Target::Workspace { root, path } => Doc::File {
+                    workspace: workspace.clone(),
+                    root: *root,
+                    path: path.clone(),
+                },
+                _ => Doc::ReadOnly {
+                    workspace: workspace.clone(),
+                    location: Box::new(location.clone()),
+                },
+            },
+            at: location.selection.unwrap_or(location.range).start,
+        };
+        let range = location.selection.unwrap_or(location.range);
+        self.show_place(&place, Some(range), window, cx);
+        cx.notify();
+    }
+
+    /// Show `place`, selecting `range` (else putting the cursor at it).
+    fn show_place(
+        &mut self,
+        place: &Place,
+        range: Option<lspm::TextRange>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dock) = self.dock.upgrade() else {
+            return;
+        };
+        let range = range.unwrap_or(lspm::TextRange::new(place.at, place.at));
+        match &place.doc {
+            Doc::File {
+                workspace,
+                root,
+                path,
+            } => {
+                if let Some(file) =
+                    crate::questions::navigate::open_file(&dock, workspace, *root, path, window, cx)
+                {
+                    file.update(cx, |file, cx| file.reveal_text_range(range, window, cx));
+                }
+            }
+            Doc::ReadOnly {
+                workspace,
+                location,
+            } => {
+                let key = readonly::key(location);
+                let open = dock.read(cx).find_tab(readonly::KIND, &key, cx);
+                let tab = match open {
+                    Some(id) => {
+                        dock.update(cx, |dock, cx| dock.activate_tab(id, window, cx));
+                        dock.read(cx)
+                            .tab(id)
+                            .and_then(AnyTab::downcast::<readonly::ReadOnlyDoc>)
+                    }
+                    None => {
+                        let (workspace, location) = (workspace.clone(), (**location).clone());
+                        let tab = cx
+                            .new(|cx| readonly::ReadOnlyDoc::new(workspace, location, window, cx));
+                        dock.update(cx, |dock, cx| {
+                            dock.open_tab(AnyTab::new(tab.clone()), window, cx)
+                        });
+                        Some(tab)
+                    }
+                };
+                if let Some(tab) = tab {
+                    tab.update(cx, |tab, cx| tab.reveal(range, window, cx));
+                }
+            }
+        }
+    }
+
+    /// Where the user is now: the active tab's cursor.
+    pub fn current_place(&self, _: &Window, cx: &App) -> Option<Place> {
+        let dock = self.dock.upgrade()?;
+        let dock = dock.read(cx);
+        let tab = dock.tab(dock.active_tab()?)?;
+        if let Some(file) = tab.downcast::<FileEditor>() {
+            let file = file.read(cx);
+            return Some(Place {
+                doc: Doc::File {
+                    workspace: file.workspace().clone(),
+                    root: file.root(),
+                    path: file.path().to_owned(),
+                },
+                at: file.cursor_pos(cx)?,
+            });
+        }
+        let doc = tab.downcast::<readonly::ReadOnlyDoc>()?;
+        doc.read(cx).place(cx)
+    }
+
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.current_place(window, cx);
+        if let Some(place) = self.history.back(current) {
+            self.show_place(&place, None, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.current_place(window, cx);
+        if let Some(place) = self.history.forward(current) {
+            self.show_place(&place, None, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The user typed at `place`.
+    pub fn note_edit(&mut self, place: Place) {
+        self.last_edit = Some(place);
+    }
+
+    pub fn last_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(place) = self.last_edit.clone() else {
+            return;
+        };
+        if let Some(from) = self.current_place(window, cx) {
+            self.history.jumped(from);
+        }
+        self.show_place(&place, None, window, cx);
+        cx.notify();
+    }
+}
+
+/// Whether `location` is where the request was made (a definition asked at
+/// the definition itself).
+fn is_at(location: &Location, origin: &Origin) -> bool {
+    let Target::Workspace { root, path } = &location.target else {
+        return false;
+    };
+    let r = location.selection.unwrap_or(location.range);
+    *root == origin.root
+        && *path == origin.path
+        && r.start.line == origin.at.line
+        && r.start.col <= origin.at.col
+        && origin.at.col <= r.end.col
+}
+
+/// The request for `kind` at `origin`.
+fn request(
+    daemon: &Entity<Daemon>,
+    kind: NavKind,
+    origin: &Origin,
+    cx: &App,
+) -> impl std::future::Future<Output = Result<NavResult, DaemonError>> + 'static {
+    let at = AtParams {
+        workspace: origin.workspace.clone(),
+        root: origin.root,
+        path: origin.path.clone(),
+        at: origin.at,
+        rev: origin.rev,
+    };
+    let d = daemon.read(cx);
+    let fut: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> = match kind {
+        NavKind::Definition => Box::pin(d.request::<lspm::Definition>(at)),
+        NavKind::Declaration => Box::pin(d.request::<lspm::Declaration>(at)),
+        NavKind::TypeDefinition => Box::pin(d.request::<lspm::TypeDefinition>(at)),
+        NavKind::Implementation => Box::pin(d.request::<lspm::Implementation>(at)),
+        NavKind::References => Box::pin(d.request::<lspm::References>(ReferencesParams {
+            workspace: at.workspace,
+            root: at.root,
+            path: at.path,
+            at: at.at,
+            rev: at.rev,
+            include_declaration: true,
+        })),
+    };
+    fut
+}
+
+/// The absolute paths of `workspace`'s roots, for previews from disk.
+pub(super) fn roots(
+    workspace: &WorkspaceId,
+    window: &Window,
+    cx: &App,
+) -> Rc<Vec<(coqo_protocol::methods::workspace::RootId, PathBuf)>> {
+    let roots = Workspaces::for_window(window, cx)
+        .and_then(|w| {
+            w.read(cx)
+                .current()
+                .filter(|c| c.id == *workspace)
+                .map(|c| {
+                    c.roots
+                        .iter()
+                        .map(|r| (r.id, PathBuf::from(&r.path)))
+                        .collect()
+                })
+        })
+        .unwrap_or_default();
+    Rc::new(roots)
+}
+
+/// The source line a location starts on, trimmed, from the open buffer or
+/// the disk; `None` for virtual documents and unreadable files.
+pub fn preview_line(
+    location: &Location,
+    roots: &[(coqo_protocol::methods::workspace::RootId, PathBuf)],
+) -> Option<String> {
+    let path = match &location.target {
+        Target::Workspace { root, path } => roots
+            .iter()
+            .find(|(id, _)| id == root)
+            .map(|(_, base)| base.join(path))?,
+        Target::External { path } => PathBuf::from(path),
+        Target::Virtual { .. } => return None,
+    };
+    let text = std::fs::read_to_string(path).ok()?;
+    let line = text.lines().nth(location.range.start.line as usize)?;
+    Some(trim_preview(line))
+}
+
+/// A line for a row: no indent, at most 160 characters.
+pub fn trim_preview(line: &str) -> String {
+    let line = line.trim();
+    if line.chars().count() > 160 {
+        let cut: String = line.chars().take(159).collect();
+        format!("{cut}…")
+    } else {
+        line.to_owned()
+    }
+}
+
+/// The previews of `locations`, read off the UI thread.
+pub(super) fn load_previews<T: 'static>(
+    locations: Vec<Location>,
+    roots: Rc<Vec<(coqo_protocol::methods::workspace::RootId, PathBuf)>>,
+    cx: &mut Context<T>,
+    done: impl FnOnce(&mut T, Vec<Option<String>>, &mut Context<T>) + 'static,
+) -> Task<()> {
+    let roots: Vec<_> = (*roots).clone();
+    let read = cx.background_spawn(async move {
+        locations
+            .iter()
+            .map(|l| preview_line(l, &roots))
+            .collect::<Vec<_>>()
+    });
+    cx.spawn(async move |this, cx| {
+        let previews = read.await;
+        this.update(cx, |this, cx| {
+            done(this, previews, cx);
+            cx.notify();
+        })
+        .ok();
+    })
+}
+
+/// A language's accent, for its chip: Kotlin lavender, Java peach.
+pub(super) fn language_color(language: &str, cx: &App) -> coqo_ui::gpui::Hsla {
+    let p = &cx.tokens().palette;
+    match language {
+        "Kotlin" => p.lavender.hsla(),
+        "Java" => p.peach.hsla(),
+        "TypeScript" | "TSX" | "JavaScript" => p.blue.hsla(),
+        "Rust" => p.sand.hsla(),
+        _ => p.text_subtle.hsla(),
+    }
+}
+
+/// A small language chip.
+pub(super) fn language_chip(language: &str, cx: &App) -> AnyElement {
+    let m = &cx.tokens().metrics;
+    let color = language_color(language, cx);
+    div()
+        .flex_none()
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(6.))
+        .bg(color.opacity(0.14))
+        .text_size(m.text_label)
+        .text_color(color)
+        .child(SharedString::from(language.to_owned()))
+        .into_any_element()
+}
+
+/// The ⚡ bolt, where intellisense is turned on.
+// TODO(#48): open the bolt's popover once it has an action; until then the
+// language servers' settings.
+fn open_bolt(window: &mut Window, cx: &mut App) {
+    window.dispatch_action(
+        Box::new(crate::settings::page::OpenSettingsAt {
+            section: "lsp".into(),
+        }),
+        cx,
+    );
+}
+
+impl Render for Navigator {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let content: Option<AnyElement> = match &self.overlay {
+            Some(Overlay::Picker(picker, _)) => Some(picker.clone().into_any_element()),
+            Some(Overlay::Notice(notice)) => Some(
+                popover(cx)
+                    .id("nav-notice")
+                    .test_support()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.))
+                    .px(px(14.))
+                    .py(px(10.))
+                    .child(icon(
+                        if notice.bolt { Icon::Zap } else { Icon::Search },
+                        px(14.),
+                        if notice.bolt { p.bolt } else { p.text_muted }.hsla(),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(m.text_sm)
+                            .text_color(p.text.hsla())
+                            .child(notice.text.clone()),
+                    )
+                    .when(notice.bolt, |row| {
+                        row.child(
+                            div()
+                                .id("nav-notice-bolt")
+                                .test_support()
+                                .flex_none()
+                                .text_size(m.text_sm)
+                                .text_color(p.bolt.hsla())
+                                .cursor_pointer()
+                                .hover(|d| d.underline())
+                                .child("Turn on intellisense")
+                                .on_click(|_, window, cx| open_bolt(window, cx)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("nav-notice-close")
+                            .test_support()
+                            .flex_none()
+                            .cursor_pointer()
+                            .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
+                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
+                    )
+                    .into_any_element(),
+            ),
+            None => self.busy.map(|kind| {
+                div()
+                    .id("nav-busy")
+                    .test_support()
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded(m.radius_field)
+                    .bg(p.surface.hsla())
+                    .border_1()
+                    .border_color(p.border.hsla())
+                    .text_size(m.text_xs)
+                    .text_color(p.text_muted.hsla())
+                    .child(SharedString::from(format!("Finding {}…", kind.noun())))
+                    .into_any_element()
+            }),
+        };
+        let Some(content) = content else {
+            return div().id("nav-overlay").into_any_element();
+        };
+        deferred(
+            div()
+                .id("nav-overlay")
+                .absolute()
+                .top(px(56.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .px(px(16.))
+                .child(
+                    div()
+                        .w(px(OVERLAY_WIDTH))
+                        .max_w_full()
+                        .flex()
+                        .justify_center()
+                        .child(content),
+                ),
+        )
+        .with_priority(2)
+        .into_any_element()
+    }
+}
+
+// ---- the picker -------------------------------------------------------------
+
+/// What the picker reports.
+#[derive(Clone, Debug)]
+pub enum PickerEvent {
+    Chosen(Location),
+    Dismissed,
+}
+
+/// Several targets to choose from: arrows move, Enter opens, Escape closes.
+pub struct Picker {
+    kind: NavKind,
+    origin: Origin,
+    locations: Vec<Location>,
+    previews: Vec<Option<String>>,
+    approximate: bool,
+    selected: usize,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    _previews: Task<()>,
+}
+
+impl std::fmt::Debug for Picker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Picker")
+            .field("kind", &self.kind)
+            .field("locations", &self.locations.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl EventEmitter<PickerEvent> for Picker {}
+
+impl Focusable for Picker {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Picker {
+    fn new(
+        kind: NavKind,
+        origin: Origin,
+        locations: Vec<Location>,
+        approximate: bool,
+        roots: Rc<Vec<(coqo_protocol::methods::workspace::RootId, PathBuf)>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let previews = load_previews(
+            locations.clone(),
+            roots,
+            cx,
+            |this: &mut Self, previews, _| {
+                this.previews = previews;
+            },
+        );
+        Self {
+            kind,
+            origin,
+            locations,
+            previews: Vec::new(),
+            approximate,
+            selected: 0,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            _previews: previews,
+        }
+    }
+
+    fn origin_place(&self) -> Place {
+        Place {
+            doc: Doc::File {
+                workspace: self.origin.workspace.clone(),
+                root: self.origin.root,
+                path: self.origin.path.clone(),
+            },
+            at: self.origin.at,
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn locations(&self) -> &[Location] {
+        &self.locations
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn previews(&self) -> &[Option<String>] {
+        &self.previews
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_approximate(&self) -> bool {
+        self.approximate
+    }
+
+    pub fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.locations.len() {
+            self.selected = ix;
+            self.scroll.scroll_to_item(ix);
+            cx.notify();
+        }
+    }
+
+    pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        if let Some(location) = self.locations.get(self.selected).cloned() {
+            cx.emit(PickerEvent::Chosen(location));
+        }
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let n = self.locations.len();
+        match e.keystroke.key.as_str() {
+            "down" if n > 0 => self.select((self.selected + 1) % n, cx),
+            "up" if n > 0 => self.select((self.selected + n - 1) % n, cx),
+            "enter" => self.confirm(cx),
+            "escape" => cx.emit(PickerEvent::Dismissed),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn render_row(&self, ix: usize, location: &Location, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let (name, folder) = display_parts(location);
+        let language = language_of(location);
+        let preview = self.previews.get(ix).cloned().flatten();
+        let read_only = !matches!(location.target, Target::Workspace { .. });
+        let selected = ix == self.selected;
+        div()
+            .id(("nav-pick", ix))
+            .test_support()
+            .h(px(ROW_HEIGHT))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(2.))
+            .px(px(10.))
+            .rounded(m.radius_control)
+            .cursor_pointer()
+            .when(selected, |row| row.bg(p.surface_selected.hsla()))
+            .when(!selected, |row| {
+                row.hover(|row| row.bg(p.surface_strong.hsla()))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.select(ix, cx);
+                this.confirm(cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(crate::files::glyph::render(&name, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(p.text.hsla())
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_subtle.hsla())
+                            .child(folder),
+                    )
+                    .when(read_only, |row| {
+                        row.child(icon(Icon::Lock, px(11.), p.text_subtle.hsla()))
+                    })
+                    .children(language.map(|l| language_chip(l, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_subtle.hsla())
+                            .child(super::line_label(&location.range)),
+                    ),
+            )
+            .children(preview.map(|line| {
+                div()
+                    .pl(px(22.))
+                    .truncate()
+                    .font_family(m.font_mono.clone())
+                    .text_size(m.text_xs)
+                    .text_color(p.text_muted.hsla())
+                    .child(line)
+            }))
+            .into_any_element()
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let title = match &self.origin.word {
+            Some(word) => format!("{} of {word}", self.kind.title()),
+            None => self.kind.title().to_owned(),
+        };
+        let rows: Vec<AnyElement> = self
+            .locations
+            .clone()
+            .iter()
+            .enumerate()
+            .map(|(ix, l)| self.render_row(ix, l, cx))
+            .collect();
+        popover(cx)
+            .id("nav-picker")
+            .test_support()
+            .key_context(OVERLAY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .w_full()
+            .p(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(10.))
+                    .pt(px(4.))
+                    .pb(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(m.text_sm)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text.hsla())
+                            .child(SharedString::from(title)),
+                    )
+                    .when(self.approximate, |row| {
+                        row.child(
+                            div()
+                                .id("nav-picker-approximate")
+                                .test_support()
+                                .text_size(m.text_xs)
+                                .text_color(p.sand.hsla())
+                                .child("approximate"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_subtle.hsla())
+                            .child(SharedString::from(format!("{}", self.locations.len()))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("nav-picker-rows")
+                    .max_h(px(ROW_HEIGHT * PICKER_ROWS))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(rows),
+            )
+    }
+}

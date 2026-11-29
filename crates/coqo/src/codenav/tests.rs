@@ -1,0 +1,561 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Code navigation (#451) against a real `coqod` with #47's scripted
+//! language server behind `lsp/*`, headless.
+//!
+//! The server is `coqo_lsp_client::mock` run by this very test binary:
+//! [`mock_lsp_server`] does nothing in a normal run, and serves stdio when
+//! the binary is started with its marker argument. A small script is the
+//! user's `lsp.kotlin-lsp.command`, so the daemon starts it as Kotlin's
+//! server (the command setting takes a program, no arguments). The script
+//! runs libtest `--quiet`, so the only thing it prints before the first
+//! frame is its "running 1 test" line, which the client's header reader
+//! skips (a non-quiet run prints the test's name on the frame's line).
+//!
+//! What the mock answers (around the word at the position): definition is
+//! the word's first occurrence in an open document; implementation is a
+//! `jar:` class plus the word's second occurrence; type definition is a
+//! `jdt://` class; references are every occurrence, open or on disk.
+
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use coqo_protocol::methods::{
+    lsp::{self as lspm, Location, Pos, ServerParams, Target, TextRange},
+    settings as setm,
+    workspace::{RootId, WorkspaceId},
+};
+use coqo_ui::{
+    Appearance,
+    dock::store::MemoryLayoutStore,
+    editor::CodeEditor,
+    gpui::{
+        AnyWindowHandle, App, AppContext as _, Bounds, Entity, Modifiers, Point, VisualTestContext,
+        Window, WindowBounds, WindowOptions, px, size,
+    },
+    serde_json::json,
+    test::{TestAppContext, TestWindowExt as _},
+};
+
+use super::{
+    NavKind, Navigator,
+    readonly::{Body, ReadOnlyDoc},
+    results::ResultsTab,
+};
+use crate::{
+    daemon::{self, DaemonConfig},
+    files::editor::FileEditor,
+    shell::{DEFAULT_WORKSPACE, Shell},
+    test_support::{Fixture, TIMEOUT, write},
+    workspace::{self, Workspaces},
+};
+
+/// The argument that makes this binary the mock server.
+const MARKER: &str = "coqo-mock-lsp-server";
+
+/// A normal run: nothing. Started with [`MARKER`]: the scripted language
+/// server on stdio, until the client hangs up.
+#[test]
+fn mock_lsp_server() {
+    if !std::env::args().any(|a| a == MARKER) {
+        return;
+    }
+    coqo_lsp_client::mock::run(&["--name".to_owned(), "kotlin-lsp".to_owned()]);
+    std::process::exit(0);
+}
+
+const CART: &str = "class Cart\nfn total\nval sum = total\n";
+const ORDER: &str = "class Order\n  double total here\n";
+
+/// The script the daemon runs as Kotlin's server.
+fn server_script(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let exe = std::env::current_exe().unwrap();
+    let script = dir.join("mock-kotlin-lsp");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nexec '{}' codenav::tests::mock_lsp_server --exact --nocapture --quiet --test-threads=1 {MARKER}\n",
+            exe.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+struct Ui {
+    fixture: Fixture,
+    cx: TestAppContext,
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+}
+
+fn open_ui() -> Ui {
+    let fixture = Fixture::new();
+    write(&fixture.project, "pom.xml", "<project/>\n");
+    write(&fixture.project, "src/main/kotlin/Cart.kt", CART);
+    write(&fixture.project, "src/main/java/Order.java", ORDER);
+    let script = server_script(fixture.tmp.path());
+    fixture.daemon.with_client(async |client| {
+        client
+            .request::<setm::Set>(setm::SetParams {
+                key: "lsp.kotlin-lsp.command".into(),
+                value: Some(json!(script.to_string_lossy())),
+                workspace: None,
+            })
+            .await
+            .unwrap();
+    });
+    let cx = TestAppContext::single();
+    cx.executor().allow_parking();
+    let paths = fixture.daemon.paths.clone();
+    let folder = fixture.project.clone();
+    let (window, shell) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        let mut config = DaemonConfig::at(paths);
+        config.spawn = false;
+        daemon::init(config, cx);
+        workspace::init(Some(folder), cx);
+        crate::shell::init(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1440.), px(900.)),
+            })),
+            ..Default::default()
+        };
+        coqo_ui::open_window(options, cx, |window, cx| {
+            let store = Rc::new(MemoryLayoutStore::default());
+            cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
+        })
+        .expect("open shell window")
+    });
+    let mut ui = Ui {
+        fixture,
+        cx,
+        window,
+        shell,
+    };
+    ui.wait_for("the workspace", |ui| ui.workspace().is_some());
+    ui
+}
+
+impl Ui {
+    fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                f(window, cx)
+            })
+            .unwrap()
+    }
+
+    fn wait_for(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.cx.run_until_parked();
+            self.frame(|_, _| ());
+            if done(self) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                let notice = self.notice();
+                panic!("timed out waiting for {what} (notice: {notice:?})");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn workspace(&mut self) -> Option<(WorkspaceId, RootId)> {
+        self.cx.read(|cx| {
+            let w = Workspaces::global(cx)?;
+            let current = w.read(cx).current()?;
+            Some((current.id.clone(), current.roots[0].id))
+        })
+    }
+
+    fn navigator(&mut self) -> Entity<Navigator> {
+        self.frame(|window, cx| Navigator::for_window(window, cx).expect("a navigator"))
+    }
+
+    /// Start Kotlin's server, as the bolt would.
+    fn start_server(&mut self) {
+        let (workspace, _) = self.workspace().unwrap();
+        self.fixture.daemon.with_client(async |client| {
+            client
+                .request::<lspm::Start>(ServerParams {
+                    workspace,
+                    server: "kotlin-lsp".into(),
+                })
+                .await
+                .unwrap();
+        });
+    }
+
+    /// Open `path` in a file tab and wait for its editor.
+    fn open(&mut self, path: &str) -> Entity<FileEditor> {
+        let (workspace, root) = self.workspace().unwrap();
+        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
+        let tab = self
+            .frame(|window, cx| {
+                crate::questions::navigate::open_file(&dock, &workspace, root, path, window, cx)
+            })
+            .expect("a file tab");
+        self.wait_for("the editor", |ui| ui.code(&tab).is_some());
+        tab
+    }
+
+    fn code(&mut self, tab: &Entity<FileEditor>) -> Option<Entity<CodeEditor>> {
+        self.cx.read(|cx| tab.read(cx).editor().cloned())
+    }
+
+    fn cursor(&mut self, tab: &Entity<FileEditor>) -> Option<Pos> {
+        self.cx.read(|cx| tab.read(cx).cursor_pos(cx))
+    }
+
+    fn put_cursor(&mut self, tab: &Entity<FileEditor>, offset: usize) {
+        let editor = self.code(tab).unwrap();
+        self.frame(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.focus(window, cx);
+                e.set_selections(&[offset..offset], cx)
+            })
+        });
+    }
+
+    fn navigate(&mut self, tab: &Entity<FileEditor>, kind: NavKind) {
+        let tab = tab.clone();
+        self.frame(|window, cx| tab.update(cx, |t, cx| t.navigate(kind, window, cx)));
+    }
+
+    fn active_tab<T: coqo_ui::dock::TabItem>(&mut self) -> Option<Entity<T>> {
+        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
+        self.cx.read(|cx| {
+            let dock = dock.read(cx);
+            dock.tab(dock.active_tab()?)?.downcast::<T>()
+        })
+    }
+
+    fn notice(&mut self) -> Option<String> {
+        let nav = self.navigator();
+        self.cx
+            .read(|cx| nav.read(cx).notice().map(|n| n.text.to_string()))
+    }
+}
+
+fn at(text: &str, needle: &str) -> usize {
+    text.find(needle).unwrap()
+}
+
+fn rat(text: &str, needle: &str) -> usize {
+    text.rfind(needle).unwrap()
+}
+
+#[test]
+fn ctrl_click_jumps_to_the_definition_and_back_and_forward_return() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let editor = ui.code(&cart).unwrap();
+    // `total` in `val sum = total`.
+    let use_at = rat(CART, "total");
+    ui.put_cursor(&cart, use_at + 2);
+    let point = ui
+        .cx
+        .read(|cx| editor.read(cx).bounds_of(use_at..use_at + 5, cx))
+        .expect("the word is on screen")
+        .center();
+    let secondary = ui.cx.update(|cx| Modifiers::secondary_key(cx));
+    let mut vcx = VisualTestContext::from_window(ui.window, &ui.cx);
+    vcx.simulate_mouse_move(point, None, secondary);
+    ui.frame(|_, _| ());
+    vcx.simulate_click(point, secondary);
+    // The first `total`: `fn total`.
+    ui.wait_for("the jump", |ui| ui.cursor(&cart) == Some(Pos::new(1, 3)));
+    let nav = ui.navigator();
+    assert!(ui.cx.read(|cx| nav.read(cx).history().can_back()));
+
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::NavigateBack), cx));
+    ui.wait_for("back", |ui| ui.cursor(&cart).is_some_and(|p| p.line == 2));
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::NavigateForward), cx));
+    ui.wait_for("forward", |ui| ui.cursor(&cart) == Some(Pos::new(1, 3)));
+}
+
+#[test]
+fn several_implementations_open_a_picker_across_languages() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Implementation);
+    let nav = ui.navigator();
+    ui.wait_for("the picker", |ui| {
+        ui.cx.read(|cx| nav.read(cx).picker().is_some())
+    });
+    let picker = ui.cx.read(|cx| nav.read(cx).picker().cloned().unwrap());
+    let (languages, targets) = ui.cx.read(|cx| {
+        let p = picker.read(cx);
+        (
+            p.locations()
+                .iter()
+                .map(|l| super::language_of(l).unwrap_or("?"))
+                .collect::<Vec<_>>(),
+            p.locations()
+                .iter()
+                .map(|l| l.target.clone())
+                .collect::<Vec<_>>(),
+        )
+    });
+    assert_eq!(languages, ["Java", "Kotlin"], "{targets:?}");
+    assert!(matches!(targets[0], Target::Virtual { .. }), "{targets:?}");
+    ui.wait_for("the previews", |ui| {
+        ui.cx
+            .read(|cx| picker.read(cx).previews().get(1).cloned().flatten())
+            .as_deref()
+            == Some("val sum = total")
+    });
+    // The jar's class opens read-only, with the server's text.
+    ui.frame(|window, cx| window.click(("nav-pick", 0usize), cx));
+    ui.wait_for("the read-only tab", |ui| {
+        ui.active_tab::<ReadOnlyDoc>()
+            .is_some_and(|t| ui.cx.read(|cx| *t.read(cx).body() == Body::Text))
+    });
+    let doc = ui.active_tab::<ReadOnlyDoc>().unwrap();
+    let (text, read_only, label) = ui.cx.read(|cx| {
+        let d = doc.read(cx);
+        let e = d.editor().read(cx);
+        (e.text(cx), e.is_read_only(), d.origin_label())
+    });
+    assert!(text.contains("generic content from kotlin-lsp"), "{text}");
+    assert!(read_only);
+    assert_eq!(label, "Read-only · from lib.jar");
+    assert!(ui.cx.read(|cx| nav.read(cx).picker().is_none()));
+    // Back returns to the Kotlin file.
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::NavigateBack), cx));
+    ui.wait_for("back in Cart.kt", |ui| {
+        ui.active_tab::<FileEditor>().is_some()
+    });
+}
+
+#[test]
+fn references_open_a_panel_grouped_by_file() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::References);
+    ui.wait_for("the references", |ui| {
+        ui.active_tab::<ResultsTab>().is_some()
+    });
+    let results = ui.active_tab::<ResultsTab>().unwrap();
+    let groups: Vec<(String, usize)> = ui.cx.read(|cx| {
+        results
+            .read(cx)
+            .groups()
+            .iter()
+            .map(|g| (g.name.clone(), g.items.len()))
+            .collect()
+    });
+    assert_eq!(
+        groups,
+        [("Cart.kt".to_owned(), 2), ("Order.java".to_owned(), 1)]
+    );
+    ui.wait_for("the preview lines", |ui| {
+        ui.cx.read(|cx| results.read(cx).previews().len() == 3)
+    });
+    let previews = ui.cx.read(|cx| results.read(cx).previews().to_vec());
+    assert_eq!(previews[2].as_deref(), Some("double total here"));
+    // A reference opens its file there.
+    let order_ix = ui.cx.read(|cx| results.read(cx).groups()[1].items[0]);
+    ui.frame(|window, cx| window.click(("nav-ref", order_ix), cx));
+    ui.wait_for("Order.java", |ui| {
+        ui.active_tab::<FileEditor>().is_some_and(|t| {
+            ui.cx
+                .read(|cx| t.read(cx).path() == "src/main/java/Order.java")
+                && ui.cursor(&t) == Some(Pos::new(1, 9))
+        })
+    });
+}
+
+#[test]
+fn an_external_target_opens_read_only() {
+    let mut ui = open_ui();
+    let outside = ui.fixture.tmp.path().join("jdk/String.java");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(
+        &outside,
+        "package java.lang;\npublic final class String {}\n",
+    )
+    .unwrap();
+    let (workspace, _) = ui.workspace().unwrap();
+    let location = Location {
+        target: Target::External {
+            path: outside.to_string_lossy().into_owned(),
+        },
+        uri: format!("file://{}", outside.display()),
+        range: TextRange::new(Pos::new(1, 19), Pos::new(1, 25)),
+        selection: None,
+        origin: None,
+        server: "jdtls".into(),
+    };
+    let nav = ui.navigator();
+    ui.frame(|window, cx| {
+        nav.update(cx, |nav, cx| {
+            nav.jump(&workspace, &location, None, window, cx)
+        })
+    });
+    ui.wait_for("the text", |ui| {
+        ui.active_tab::<ReadOnlyDoc>()
+            .is_some_and(|t| ui.cx.read(|cx| *t.read(cx).body() == Body::Text))
+    });
+    let doc = ui.active_tab::<ReadOnlyDoc>().unwrap();
+    let (text, read_only, selection, label) = ui.cx.read(|cx| {
+        let d = doc.read(cx);
+        let e = d.editor().read(cx);
+        (
+            e.text(cx),
+            e.is_read_only(),
+            e.selections(cx),
+            d.origin_label(),
+        )
+    });
+    assert!(text.contains("final class String"));
+    assert!(read_only);
+    let class_at = text.find("String {").unwrap();
+    assert_eq!(selection, vec![class_at..class_at + 6]);
+    assert!(
+        label.starts_with("Read-only · outside the workspace"),
+        "{label}"
+    );
+}
+
+#[test]
+fn a_type_in_a_server_only_document_opens_read_only_with_its_origin() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "Cart") + 1);
+    ui.navigate(&cart, NavKind::TypeDefinition);
+    ui.wait_for("the read-only tab", |ui| {
+        ui.active_tab::<ReadOnlyDoc>()
+            .is_some_and(|t| ui.cx.read(|cx| *t.read(cx).body() != Body::Loading))
+    });
+    let doc = ui.active_tab::<ReadOnlyDoc>().unwrap();
+    let (target, label) = ui.cx.read(|cx| {
+        let d = doc.read(cx);
+        (d.location().target.clone(), d.origin_label())
+    });
+    assert!(
+        matches!(target, Target::Virtual { ref scheme, .. } if scheme == "jdt"),
+        "{target:?}"
+    );
+    assert!(label.starts_with("Decompiled"), "{label}");
+}
+
+#[test]
+fn without_a_running_server_a_notice_says_intellisense_is_off() {
+    let mut ui = open_ui();
+    // No server started: the bolt is off.
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, rat(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Definition);
+    ui.wait_for("the notice", |ui| ui.notice().is_some());
+    assert_eq!(
+        ui.notice().as_deref(),
+        Some("Intellisense is off for Kotlin")
+    );
+    // The cursor stayed.
+    assert_eq!(ui.cursor(&cart).map(|p| p.line), Some(2));
+    // It links to turning intellisense on.
+    ui.frame(|window, _| {
+        assert!(window.try_find("nav-notice-bolt").is_some());
+    });
+}
+
+/// The fallback (the symbol index, #301) answers when no server runs, and
+/// its answers say they are approximate.
+#[test]
+fn the_fallback_answers_approximately_without_a_server() {
+    struct ByName;
+    impl super::fallback::ApproximateNav for ByName {
+        fn locate(
+            &self,
+            _: NavKind,
+            origin: &super::Origin,
+            _: &mut App,
+        ) -> coqo_ui::gpui::Task<Option<Vec<Location>>> {
+            let at = |line| Location {
+                target: Target::Workspace {
+                    root: origin.root,
+                    path: origin.path.clone(),
+                },
+                uri: String::new(),
+                range: TextRange::new(Pos::new(line, 3), Pos::new(line, 8)),
+                selection: None,
+                origin: None,
+                server: "index".into(),
+            };
+            coqo_ui::gpui::Task::ready(Some(vec![at(1), at(0)]))
+        }
+    }
+    let mut ui = open_ui();
+    ui.cx
+        .update(|cx| super::fallback::set_fallback(Rc::new(ByName), cx));
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, rat(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Definition);
+    let nav = ui.navigator();
+    ui.wait_for("the approximate picker", |ui| {
+        ui.cx.read(|cx| {
+            nav.read(cx)
+                .picker()
+                .is_some_and(|p| p.read(cx).is_approximate())
+        })
+    });
+    assert!(
+        ui.notice().is_none(),
+        "the picker replaces the notice while it shows"
+    );
+    ui.frame(|window, _| {
+        assert!(window.try_find("nav-picker-approximate").is_some());
+    });
+}
+
+/// A warm server's answer shows nothing in between: no "Finding…" chip
+/// for the first 100 ms.
+#[test]
+fn a_quick_answer_shows_no_busy_chip() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, rat(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Definition);
+    let nav = ui.navigator();
+    assert!(!ui.cx.read(|cx| nav.read(cx).is_busy()));
+    ui.wait_for("the jump", |ui| ui.cursor(&cart) == Some(Pos::new(1, 3)));
+    assert!(!ui.cx.read(|cx| nav.read(cx).is_busy()));
+}
+
+#[test]
+fn the_last_edit_location_is_remembered() {
+    let mut ui = open_ui();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let editor = ui.code(&cart).unwrap();
+    let end = CART.len();
+    ui.frame(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.set_selections(&[end..end], cx);
+            e.type_text("x", window, cx);
+        })
+    });
+    ui.put_cursor(&cart, 0);
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::GoToLastEdit), cx));
+    ui.wait_for("the last edit", |ui| {
+        ui.cursor(&cart).is_some_and(|p| p.line == 3)
+    });
+}

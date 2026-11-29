@@ -95,6 +95,7 @@ use crate::{
 use coqo_protocol::methods::questions::{Question, QuestionId, QuestionStatus};
 
 mod blame;
+pub mod nav;
 mod steps;
 pub mod threads;
 
@@ -146,7 +147,7 @@ const UNDO_GROUP_WINDOW: Duration = Duration::from_millis(800);
 /// How often held remote changes check whether a composition ended.
 const COMPOSITION_POLL: Duration = Duration::from_millis(30);
 
-pub(super) const KEY_CONTEXT: &str = "FileEditor";
+pub(crate) const KEY_CONTEXT: &str = "FileEditor";
 
 #[cfg(target_os = "macos")]
 const SAVE_KEY: &str = "cmd-s";
@@ -305,6 +306,8 @@ pub struct FileEditor {
     held_open: Option<Option<Opened>>,
     /// A reveal waiting for the file to open.
     pending_reveal: Option<Option<coqo_protocol::methods::editor::Range>>,
+    /// A navigation target to reveal once the file opens (#451).
+    pending_nav: Option<coqo_protocol::methods::lsp::TextRange>,
     /// The workspace's questions.
     questions: Option<Entity<WorkspaceQuestions>>,
     /// The open question popover.
@@ -476,6 +479,7 @@ impl FileEditor {
             #[cfg(test)]
             held_open: None,
             pending_reveal: None,
+            pending_nav: None,
             questions,
             popover: None,
             ask: None,
@@ -935,8 +939,19 @@ impl FileEditor {
                     editor
                 });
                 let weak = cx.entity().downgrade();
-                editor.update(cx, |editor, _| {
+                editor.update(cx, |editor, cx| {
+                    editor.set_navigation(true, cx);
                     editor.set_menu_items(vec![
+                        editor::MenuItem::new("Go to Definition", crate::codenav::GoToDefinition),
+                        editor::MenuItem::new(
+                            "Go to Type Definition",
+                            crate::codenav::GoToTypeDefinition,
+                        ),
+                        editor::MenuItem::new(
+                            "Go to Implementations",
+                            crate::codenav::GoToImplementation,
+                        ),
+                        editor::MenuItem::new("Find References", crate::codenav::FindReferences),
                         editor::MenuItem::new("Toggle blame", crate::git::history::ToggleBlame),
                         editor::MenuItem::new("File history", crate::git::history::FileHistory),
                         editor::MenuItem::new("Line history", crate::git::history::LineHistory),
@@ -954,6 +969,14 @@ impl FileEditor {
                 let edits = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
                     this.editor_edited(event, window, cx)
                 });
+                // Ctrl/Cmd+click (#451).
+                self._subscriptions.push(cx.subscribe_in(
+                    &editor,
+                    window,
+                    |this, _, e: &editor::NavigateRequested, window, cx| {
+                        this.navigate_at(e.offset, crate::codenav::NavKind::Definition, window, cx)
+                    },
+                ));
                 let markers = cx.subscribe_in(
                     &editor,
                     window,
@@ -1040,6 +1063,7 @@ impl FileEditor {
         if let Some(range) = self.pending_reveal.take() {
             self.reveal(range, window, cx);
         }
+        self.reveal_pending_nav(window, cx);
         // The ranges of a list taken before the buffer opened are of the
         // file on disk; list this file again for the open buffer's.
         self.sync_markers(cx);
@@ -1369,6 +1393,7 @@ impl FileEditor {
             }
             self.last_typed = Some((now, range.start + text.len()));
         }
+        self.note_local_edit(window, cx);
         self.sync_composer_blocked(cx);
         cx.notify();
         // A composition that just ended may have held changes back.
@@ -2426,6 +2451,31 @@ impl Render for FileEditor {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save(false, cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::codenav::GoToDefinition, window, cx| {
+                    this.navigate(crate::codenav::NavKind::Definition, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::codenav::GoToDeclaration, window, cx| {
+                    this.navigate(crate::codenav::NavKind::Declaration, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::codenav::GoToTypeDefinition, window, cx| {
+                    this.navigate(crate::codenav::NavKind::TypeDefinition, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::codenav::GoToImplementation, window, cx| {
+                    this.navigate(crate::codenav::NavKind::Implementation, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::codenav::FindReferences, window, cx| {
+                    this.navigate(crate::codenav::NavKind::References, window, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &ToggleOutline, window, cx| this.toggle_outline(window, cx)),
             )
