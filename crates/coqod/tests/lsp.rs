@@ -422,3 +422,88 @@ async fn the_routes_follow_the_buffers_and_write_through_them() {
         .unwrap();
     env.wait_for("textDocument/didClose", "src/a.ma").await;
 }
+
+impl Env {
+    /// Start `mock` and wait until it is ready.
+    async fn start_mock(&self) {
+        let ws = self.workspace.clone();
+        let mut events = self
+            .client
+            .subscribe::<lspm::Events>(
+                lspm::EventsParams {
+                    workspace: ws.clone(),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        self.client
+            .request::<lspm::Start>(ServerParams {
+                workspace: ws,
+                server: "mock".into(),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(TIMEOUT, async {
+            while let Some(ev) = events.next().await {
+                if let LspEvent::State {
+                    state: ServerState::Ready,
+                    ..
+                } = ev.unwrap().event
+                {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("ready");
+    }
+}
+
+/// #477: a hierarchy handle outlives neither the process nor the stop that
+/// ended it; the new server gets no dead items.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hierarchy_handle_is_stale_after_stop_and_start() {
+    let env = Env::new().await;
+    let ws = env.workspace.clone();
+    let a = env.open("src/a.ma").await;
+    let _watching = env
+        .client
+        .subscribe::<bufm::Changes>(bufm::ChangesParams { buffer: a.buffer }, None)
+        .await
+        .unwrap();
+    env.start_mock().await;
+    env.wait_for("textDocument/didOpen", "src/a.ma").await;
+
+    let prepared = env
+        .client
+        .request::<lspm::PrepareTypeHierarchy>(env.at("src/a.ma", 0, 4, None))
+        .await
+        .unwrap();
+    let handle = prepared.items[0].handle.clone();
+    let expand = |item: String| {
+        let client = env.client.clone();
+        let workspace = ws.clone();
+        async move {
+            client
+                .request::<lspm::Supertypes>(lspm::HierarchyParams { workspace, item })
+                .await
+        }
+    };
+    expand(handle.clone()).await.unwrap();
+
+    env.client
+        .request::<lspm::Stop>(ServerParams {
+            workspace: ws.clone(),
+            server: "mock".into(),
+        })
+        .await
+        .unwrap();
+    env.start_mock().await;
+
+    let e = expand(handle).await.unwrap_err();
+    assert_eq!(
+        e.rpc().unwrap().code,
+        coqo_protocol::methods::codes::LSP_STALE_HANDLE
+    );
+}

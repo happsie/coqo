@@ -900,6 +900,88 @@ async fn an_idle_server_shuts_down_and_starts_again_for_a_file() {
     assert_eq!(f.mock_text("mock-a", "a.ma").await["text"], "y\n");
 }
 
+/// #477: a handle made by one process is stale after any restart. The
+/// instance is dropped on stop and idle shutdown, so its own count of
+/// processes would start over and match the old handle again.
+async fn assert_stale(f: &Fixture, handle: &str) {
+    let e = f.mgr.supertypes(WS, handle).await.unwrap_err();
+    assert_eq!(e.code, codes::LSP_STALE_HANDLE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hierarchy_handle_is_stale_after_an_explicit_stop_and_start() {
+    let f = Fixture::new(vec![mock_def("mock-a", "ma", &[])], &[("a.ma", A)]);
+    f.open("a.ma", A);
+    f.start("mock-a").await;
+    let th = f
+        .mgr
+        .prepare_type_hierarchy(&f.doc("a.ma"), Pos::new(0, 8))
+        .await
+        .unwrap();
+    let handle = th.items[0].handle.clone();
+    f.mgr.supertypes(WS, &handle).await.unwrap();
+    f.mgr.stop(WS, "mock-a").await.unwrap();
+    f.start("mock-a").await;
+    assert_stale(&f, &handle).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hierarchy_handle_is_stale_after_a_crash_restart() {
+    let f = Fixture::new(vec![mock_def("mock-a", "ma", &[])], &[("a.ma", A)]);
+    f.open("a.ma", A);
+    f.start("mock-a").await;
+    let th = f
+        .mgr
+        .prepare_type_hierarchy(&f.doc("a.ma"), Pos::new(0, 8))
+        .await
+        .unwrap();
+    let handle = th.items[0].handle.clone();
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+    f.mgr
+        .change_doc(WS, &f.path("a.ma"), &[TextEdit::insert(0, "CRASH_NOW ")], 1)
+        .unwrap();
+    let mut restarting = false;
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .expect("a restart")
+            .unwrap()
+            .unwrap()
+            .event;
+        if let LspEvent::State { state, .. } = ev {
+            restarting |= state == ServerState::Restarting;
+            if restarting && state == ServerState::Ready {
+                break;
+            }
+        }
+    }
+    assert_stale(&f, &handle).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hierarchy_handle_is_stale_after_an_idle_shutdown_restart() {
+    let mut cfg = config(vec![mock_def("mock-a", "ma", &[])]);
+    cfg.idle_after = Some(Duration::from_millis(200));
+    let f = Fixture::with(cfg, &[("a.ma", A), ("mock.root", "")]);
+    f.open("a.ma", A);
+    f.start("mock-a").await;
+    let th = f
+        .mgr
+        .prepare_type_hierarchy(&f.doc("a.ma"), Pos::new(0, 8))
+        .await
+        .unwrap();
+    let handle = th.items[0].handle.clone();
+    f.mgr.close_doc(WS, &f.path("a.ma"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !f.mgr.mgr_info().await.instances.is_empty() {
+        assert!(Instant::now() < deadline, "never shut down");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    f.open("a.ma", A);
+    f.wait_state("mock-a", ServerState::Ready).await;
+    assert_stale(&f, &handle).await;
+}
+
 trait InfoExt {
     async fn mgr_info(&self) -> coqo_protocol::methods::lsp::ServerInfo;
 }

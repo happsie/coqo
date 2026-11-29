@@ -237,7 +237,6 @@ struct Instance {
     def: Arc<ServerDef>,
     status: Mutex<Status>,
     phase: watch::Sender<Phase>,
-    generation: AtomicU64,
     stop: CancellationToken,
     /// Edits a command applied (`workspace/applyEdit` while
     /// `workspace/executeCommand` runs).
@@ -308,6 +307,10 @@ pub struct LspManager {
     events: Mutex<HashMap<String, Arc<SeqLog<LspEvent>>>>,
     synced: Notify,
     seq: AtomicU64,
+    /// Numbers every server process this manager starts. Manager-wide, not
+    /// per instance: an instance is dropped on stop and idle shutdown, and a
+    /// per-instance count would restart at 1 and revive old handles (#477).
+    generations: AtomicU64,
     me: Weak<LspManager>,
 }
 
@@ -343,6 +346,7 @@ impl LspManager {
             events: Mutex::default(),
             synced: Notify::new(),
             seq: AtomicU64::new(1),
+            generations: AtomicU64::new(0),
             me: me.clone(),
         });
         if let Some(after) = idle {
@@ -648,7 +652,6 @@ impl LspManager {
             def: Arc::clone(def),
             status: Mutex::default(),
             phase,
-            generation: AtomicU64::new(0),
             stop: CancellationToken::new(),
             collected: Mutex::default(),
             idle_since: Mutex::default(),
@@ -3257,7 +3260,7 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             () = inst.stop.cancelled() => None,
         };
         let Some(io) = io else { break };
-        let generation = inst.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let generation = mgr.generations.fetch_add(1, Ordering::AcqRel) + 1;
         {
             let st = status.borrow().clone();
             let mut s = inst.status();
