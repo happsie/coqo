@@ -2478,6 +2478,24 @@ impl LspManager {
             .into_iter()
             .next()
             .ok_or_else(|| err(codes::LSP_UNSUPPORTED, "no server can format"))?;
+        // A formatter the project brings (Prettier) wins over the server's.
+        if range.is_none()
+            && let Some((formatter, bin)) = self.external_formatter(doc, s.def()).await
+        {
+            let before = text.to_string_lossless();
+            let after = run_formatter(
+                &formatter,
+                &bin,
+                &doc.path,
+                &before,
+                self.config.request_timeout,
+            )
+            .await?;
+            let edits = minimal_edit(&text, &before, &after).into_iter().collect();
+            return self
+                .finish_format(doc, rev, uri, edits, formatter.name, apply)
+                .await;
+        }
         let options = json!({"tabSize": tab_size, "insertSpaces": insert_spaces, "trimTrailingWhitespace": true});
         let (method, params) = match range {
             Some(r) => (
@@ -2501,10 +2519,49 @@ impl LspManager {
         let raw = v.as_array().cloned().unwrap_or_default();
         let mut conv = self.converter(&s, &doc.workspace);
         let edits = conv.edits(&raw, &uri);
+        self.finish_format(doc, rev, uri, edits, s.id().to_owned(), apply)
+            .await
+    }
+
+    /// The project's formatter for `doc` and its program, if `def` has one
+    /// that handles the file and the project has it installed.
+    async fn external_formatter(
+        &self,
+        doc: &DocRef,
+        def: &ServerDef,
+    ) -> Option<(crate::registry::ExternalFormatter, PathBuf)> {
+        let formatter = def.formatter.clone()?;
+        let options = self.host.server_options(&doc.workspace, def);
+        if !formatter.handles(&doc.path, &options) {
+            return None;
+        }
+        let top = self
+            .roots(&doc.workspace)
+            .into_iter()
+            .map(|(_, p)| p)
+            .find(|r| doc.path.starts_with(r))?;
+        let (f, path) = (formatter.clone(), doc.path.clone());
+        let bin = tokio::task::spawn_blocking(move || f.find(&path, &top))
+            .await
+            .ok()
+            .flatten()?;
+        Some((formatter, bin))
+    }
+
+    /// Report a formatting's `edits`, and apply them if asked.
+    async fn finish_format(
+        &self,
+        doc: &DocRef,
+        rev: u64,
+        uri: String,
+        edits: Vec<RangeEdit>,
+        server: String,
+        apply: bool,
+    ) -> Result<FormatResult, ErrorObject> {
         let mut out = FormatResult {
             rev,
             edits: edits.clone(),
-            server: Some(s.id().to_owned()),
+            server: Some(server),
             ..FormatResult::default()
         };
         if apply && !edits.is_empty() {
@@ -2979,6 +3036,91 @@ impl ServerSink for Sink {
 /// Run one instance: resolve its command, spawn it under the supervisor,
 /// and run a session on each process instance until it is stopped or the
 /// supervisor gives up.
+/// Run `formatter` (`bin`) on `text` of `path` and return what it prints.
+/// It runs in the folder holding the project's `node_modules`, so its
+/// config files are found.
+async fn run_formatter(
+    formatter: &crate::registry::ExternalFormatter,
+    bin: &Path,
+    path: &Path,
+    text: &str,
+    timeout: Duration,
+) -> Result<String, ErrorObject> {
+    use tokio::io::AsyncWriteExt as _;
+    let fail = |m: String| err(codes::LSP_SERVER_ERROR, format!("{}: {m}", formatter.name));
+    let cwd = bin
+        .ancestors()
+        .find(|d| d.file_name().is_some_and(|n| n == "node_modules"))
+        .and_then(Path::parent)
+        .or_else(|| path.parent())
+        .unwrap_or_else(|| Path::new("/"))
+        .to_path_buf();
+    let mut child = tokio::process::Command::new(bin)
+        .args(formatter.args_for(path))
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| fail(format!("cannot start {}: {e}", bin.display())))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| fail("no stdin".into()))?;
+    let input = text.to_owned();
+    let writer = tokio::spawn(async move {
+        let _ = stdin.write_all(input.as_bytes()).await;
+    });
+    let out = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| fail(format!("took longer than {timeout:?}")))?
+        .map_err(|e| fail(e.to_string()))?;
+    let _ = writer.await;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr);
+        let first = why
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("failed");
+        return Err(fail(first.trim().to_owned()));
+    }
+    String::from_utf8(out.stdout).map_err(|_| fail("printed text that is not UTF-8".into()))
+}
+
+/// One edit turning `before` (whose positions `text` knows) into `after`:
+/// the changed middle, so marks outside it stay put. `None` if equal.
+fn minimal_edit(text: &Text, before: &str, after: &str) -> Option<RangeEdit> {
+    if before == after {
+        return None;
+    }
+    let mut start = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !before.is_char_boundary(start) || !after.is_char_boundary(start) {
+        start -= 1;
+    }
+    let max = before.len().min(after.len()) - start;
+    let mut suffix = before
+        .bytes()
+        .rev()
+        .zip(after.bytes().rev())
+        .take(max)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !before.is_char_boundary(before.len() - suffix)
+        || !after.is_char_boundary(after.len() - suffix)
+    {
+        suffix -= 1;
+    }
+    Some(RangeEdit {
+        range: TextRange {
+            start: text.pos(start),
+            end: text.pos(before.len() - suffix),
+        },
+        text: after[start..after.len() - suffix].to_owned(),
+    })
+}
+
 async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
     let weak = Arc::downgrade(&mgr);
     mgr.set_state(&inst, ServerState::Starting, None);

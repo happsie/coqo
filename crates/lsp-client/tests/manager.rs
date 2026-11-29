@@ -968,3 +968,74 @@ async fn per_instance_configuration_reaches_the_server() {
     let state = f.raw("mock-a", "mock/state", Value::Null).await;
     assert_eq!(state["init_options"]["x"], "changed");
 }
+
+/// A formatter the project brings (Prettier, #49) wins over the server's
+/// own formatting, from the project's `node_modules/.bin`; without it, or
+/// switched off, the server formats. A failing formatter fails the route.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_projects_formatter_wins_over_the_servers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use coqo_lsp_client::registry::{ExternalFormatter, OptionKind, ServerOption};
+    let def = mock_def("mock-a", "ma", &[])
+        .options(vec![ServerOption::new(
+            "fmt",
+            "Fmt",
+            OptionKind::Boolean(true),
+            "",
+        )])
+        .formatter(
+            ExternalFormatter::new(
+                "fake-prettier",
+                "node_modules/.bin/prettier",
+                &["--stdin-filepath", "{path}"],
+                &["*.ma"],
+            )
+            .option("fmt"),
+        );
+    let host = DiskHost::new();
+    let f = Fixture::with_host(
+        config(vec![def]),
+        &[("a.ma", "x  \ny\n")],
+        Arc::clone(&host),
+    );
+    f.open("a.ma", "x  \ny\n");
+    f.start("mock-a").await;
+    let a = f.doc("a.ma");
+
+    // No Prettier in the project: the server formats.
+    let fmt = f.mgr.format(&a, None, 4, true, false).await.unwrap();
+    assert_eq!(fmt.server.as_deref(), Some("mock-a"));
+
+    // The project's: it upper-cases, and is told the file's path.
+    let bin = f.root.join("node_modules/.bin/prettier");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\n[ \"$1\" = --stdin-filepath ] && [ -n \"$2\" ] || exit 9\ntr a-z A-Z\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fmt = f.mgr.format(&a, None, 4, true, true).await.unwrap();
+    assert_eq!(fmt.server.as_deref(), Some("fake-prettier"));
+    // One edit, of the changed part only.
+    assert_eq!(fmt.edits.len(), 1, "{:?}", fmt.edits);
+    assert_eq!(
+        fmt.edits[0].range,
+        TextRange::new(Pos::new(0, 0), Pos::new(1, 1))
+    );
+    assert_eq!(fmt.applied.unwrap().files, 1);
+    assert_eq!(std::fs::read_to_string(f.path("a.ma")).unwrap(), "X  \nY\n");
+
+    // Switched off: the server again.
+    host.set_option("mock-a", "fmt", json!(false));
+    let fmt = f.mgr.format(&a, None, 4, true, false).await.unwrap();
+    assert_eq!(fmt.server.as_deref(), Some("mock-a"));
+    host.set_option("mock-a", "fmt", json!(true));
+
+    // A formatter that fails (a syntax error) says why.
+    std::fs::write(&bin, "#!/bin/sh\necho 'SyntaxError: nope' >&2\nexit 2\n").unwrap();
+    let e = f.mgr.format(&a, None, 4, true, false).await.unwrap_err();
+    assert_eq!(e.code, codes::LSP_SERVER_ERROR);
+    assert!(e.message.contains("SyntaxError: nope"), "{}", e.message);
+}

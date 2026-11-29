@@ -176,6 +176,93 @@ fn settings_section(settings: &Value, section: Option<&str>) -> Value {
     v.clone()
 }
 
+/// A formatter the project brings (Prettier), run instead of the server's
+/// own formatting for the files it handles: `<bin> <args>` with the text on
+/// stdin and the formatted text on stdout. It only runs for a file whose
+/// server is running (the ⚡ bolt is on), and only from the project's own
+/// install: the nearest `local_bin` at or above the file, within the
+/// workspace root. Without one, the server formats.
+#[derive(Clone, Debug)]
+pub struct ExternalFormatter {
+    /// Its name (`prettier`), reported as the result's `server`.
+    pub name: String,
+    /// The program, relative to a folder at or above the file
+    /// (`node_modules/.bin/prettier`).
+    pub local_bin: String,
+    /// Its arguments; `{path}` is the file's path.
+    pub args: Vec<String>,
+    /// File-name globs it formats.
+    pub patterns: Vec<String>,
+    /// A boolean option of the server ([`ServerOption`]) that switches it
+    /// off when `false`.
+    pub option: Option<String>,
+    globs: GlobSet,
+}
+
+impl ExternalFormatter {
+    /// `name`, run as `local_bin args`, for files matching `patterns`.
+    pub fn new(name: &str, local_bin: &str, args: &[&str], patterns: &[&str]) -> Self {
+        let mut b = GlobSetBuilder::new();
+        for p in patterns {
+            if let Ok(g) = Glob::new(p) {
+                b.add(g);
+            }
+        }
+        Self {
+            name: name.to_owned(),
+            local_bin: local_bin.to_owned(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            patterns: patterns.iter().map(|p| (*p).to_owned()).collect(),
+            option: None,
+            globs: b.build().unwrap_or_else(|_| GlobSet::empty()),
+        }
+    }
+
+    /// Switched off by the server's boolean option `key`.
+    pub fn option(mut self, key: &str) -> Self {
+        self.option = Some(key.to_owned());
+        self
+    }
+
+    /// Whether it formats `path`, with the server's options as set.
+    pub fn handles(&self, path: &Path, options: &BTreeMap<String, Value>) -> bool {
+        let on = self
+            .option
+            .as_ref()
+            .is_none_or(|k| options.get(k).and_then(Value::as_bool) != Some(false));
+        on && path.file_name().is_some_and(|n| self.globs.is_match(n))
+    }
+
+    /// The project's program for `file` in workspace root `top`: the nearest
+    /// `local_bin` from the file's folder up to `top`. Blocking.
+    pub fn find(&self, file: &Path, top: &Path) -> Option<PathBuf> {
+        let mut dir = file.parent();
+        while let Some(d) = dir {
+            if !d.starts_with(top) {
+                break;
+            }
+            let bin = d.join(&self.local_bin);
+            if is_executable(&bin) {
+                return Some(bin);
+            }
+            if d == top {
+                break;
+            }
+            dir = d.parent();
+        }
+        None
+    }
+
+    /// Its arguments for `file`.
+    pub fn args_for(&self, file: &Path) -> Vec<String> {
+        let path = file.display().to_string();
+        self.args
+            .iter()
+            .map(|a| a.replace("{path}", &path))
+            .collect()
+    }
+}
+
 /// Files a server serves, as one language id.
 #[derive(Clone, Debug)]
 pub struct DocumentFilter {
@@ -313,7 +400,8 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    fn new(name: &str, min_major: Option<u32>) -> Self {
+    /// `name`, at least major version `min_major`.
+    pub fn new(name: &str, min_major: Option<u32>) -> Self {
         Self {
             name: name.to_owned(),
             min_major,
@@ -382,6 +470,8 @@ pub struct ServerDef {
     /// without one, [`ServerDef::init_options`] and [`ServerDef::settings`]
     /// are used as they are.
     pub configure: Option<ConfigureFn>,
+    /// A formatter the project brings, preferred to the server's own.
+    pub formatter: Option<ExternalFormatter>,
     globs: Arc<Vec<(String, GlobSet)>>,
 }
 
@@ -410,6 +500,7 @@ impl ServerDef {
             root_finder: None,
             options: Vec::new(),
             configure: None,
+            formatter: None,
             globs: Arc::default(),
         };
         def.compile();
@@ -516,6 +607,12 @@ impl ServerDef {
     /// With options users set.
     pub fn options(mut self, options: Vec<ServerOption>) -> Self {
         self.options = options;
+        self
+    }
+
+    /// With a formatter the project brings.
+    pub fn formatter(mut self, formatter: ExternalFormatter) -> Self {
+        self.formatter = Some(formatter);
         self
     }
 
@@ -657,31 +754,7 @@ const JVM_ROOTS: &[&str] = &[
 
 fn builtin_defs() -> Vec<ServerDef> {
     vec![
-        ServerDef::new(
-            "vtsls",
-            "TypeScript (vtsls)",
-            "vtsls",
-            vec![
-                DocumentFilter::new("typescript", &["*.ts", "*.mts", "*.cts"]),
-                DocumentFilter::new("typescriptreact", &["*.tsx"]),
-                DocumentFilter::new("javascript", &["*.js", "*.mjs", "*.cjs"]),
-                DocumentFilter::new("javascriptreact", &["*.jsx"]),
-            ],
-        )
-        .args(&["--stdio"])
-        .roots(
-            RootMode::Outermost,
-            &["package.json", "tsconfig.json", "jsconfig.json"],
-        )
-        .version_args(&["--version"])
-        .install(
-            InstallRecipe::Npm {
-                package: "@vtsls/language-server".into(),
-                version: "0.2.9".into(),
-                bin: "vtsls".into(),
-            },
-            Some(Runtime::new("node", Some(18))),
-        ),
+        crate::lang::web::vtsls(),
         ServerDef::new(
             "jdtls",
             "Eclipse JDT Language Server",
