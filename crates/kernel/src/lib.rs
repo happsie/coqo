@@ -5,55 +5,67 @@
 //! - [`service`]: typed, versioned service registry (`provide` / `consume`
 //!   services such as `coqo.git@1`).
 //! - [`contribution`]: contribution registry keyed by contribution point
-//!   (`commands`, `views.sidebar`, …).
+//!   (`settings`, `agent_providers`, …).
 //! - [`supervisor`]: supervises child processes (language servers, agents):
 //!   process groups, restart with backoff, output capture and RSS per child.
 //! - [`logging`]: `tracing` subscriber setup for the binaries.
-//! - [`mods`]: the kernel's [`ModHost`], the table of built-in features and
-//!   their lifecycle (load, activate on activation events, disable, status).
 //!
 //! What built-in features register with:
 //!
-//! - [`Mod`]: a built-in feature's code, with [`activate`](Mod::activate)
-//!   and [`deactivate`](Mod::deactivate).
-//! - [`ModContext`]: what a feature talks to. It provides and consumes typed
-//!   [`Service`]s and contributes to typed [`points`].
-//! - [`manifest`]: the small TOML manifest each built-in carries: id,
-//!   version, activation events, provides / consumes and static
-//!   contributions.
+//! - [`Registries`]: the service and contribution registries the daemon
+//!   creates at startup and hands to each feature's `register` function.
+//! - [`Registrar`]: what a feature registers through, as its own provider
+//!   id. It provides and consumes typed [`Service`]s and contributes to
+//!   typed [`points`].
 //! - [`contrib`]: the value types of the contribution points.
-//! - [`id`]: validated ids for features, services and contributions.
+//! - [`id`]: validated ids for providers, services and contributions.
 //! - [`alerts`]: `coqo.alerts@1`, the service alert sources raise alerts
 //!   through.
 //! - [`workspace`]: conventions shared across crates, such as which folders
 //!   below a root [stand apart](workspace::stands_apart).
-//! - [`testing::TestHost`]: an in-memory [`ModHost`] for tests.
 //!
 //! # A built-in feature
 //!
 //! ```
-//! use coqo_kernel::contrib::{Command, StatusItem};
-//! use coqo_kernel::{BoxFuture, Mod, ModContext, ModError, points};
-//! use serde_json::Value;
+//! use std::sync::Arc;
+//! use coqo_kernel::contrib::{Setting, SettingsSection};
+//! use coqo_kernel::{KernelError, Registries, Service, ServiceVersion};
 //!
-//! struct Hello;
+//! /// `coqo.greeter@1`.
+//! pub trait Greeter: Send + Sync {
+//!     fn greet(&self, name: &str) -> String;
+//! }
 //!
-//! impl Mod for Hello {
-//!     fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
-//!         Box::pin(async move {
-//!             let greet = "hello.greet".parse()?;
-//!             cx.register_command(Command::new(greet, "Say hello"), |_args: Value| async {
-//!                 Ok(Value::from("Hello!"))
-//!             })?;
-//!             cx.contribute::<points::StatusItems>(StatusItem::new("hello.status".parse()?, "Hello"))
-//!         })
+//! impl Service for dyn Greeter {
+//!     const ID: &'static str = "coqo.greeter";
+//!     const VERSION: ServiceVersion = ServiceVersion::new(1, 0);
+//! }
+//!
+//! struct English;
+//! impl Greeter for English {
+//!     fn greet(&self, name: &str) -> String {
+//!         format!("Hello, {name}!")
 //!     }
 //! }
 //!
-//! # use coqo_kernel::testing::{TestHost, block_on};
-//! # let host = TestHost::new();
-//! # block_on(Hello.activate(host.context("hello".parse().unwrap()))).unwrap();
-//! # assert_eq!(host.run_command("hello.greet", Value::Null).unwrap(), "Hello!");
+//! /// Registers the greeter: called once, at daemon startup.
+//! pub fn register(registries: &Registries) -> Result<(), KernelError> {
+//!     let cx = registries.registrar("coqo.greeter".parse()?);
+//!     cx.register_settings(
+//!         SettingsSection::new("greeter".parse()?, "Greeter"),
+//!         [Setting::boolean("greeter.loud".parse()?, "Shout", false)],
+//!     )?;
+//!     cx.provide::<dyn Greeter>(Arc::new(English));
+//!     Ok(())
+//! }
+//!
+//! let registries = Registries::new();
+//! register(&registries).unwrap();
+//! let greeter = registries
+//!     .services
+//!     .consume::<dyn Greeter>(&<dyn Greeter>::service_ref())
+//!     .unwrap();
+//! assert_eq!(greeter.greet("Ada"), "Hello, Ada!");
 //! ```
 
 pub mod alerts;
@@ -63,29 +75,22 @@ mod erased;
 mod error;
 pub mod id;
 pub mod logging;
-pub mod manifest;
-pub mod mods;
-mod module;
 pub mod points;
+mod registries;
 pub mod service;
 pub mod supervisor;
-pub mod testing;
 mod typed_service;
 pub mod workspace;
 
 pub use contribution::{Contribution, ContributionError, ContributionRegistry};
 pub use erased::{AnyArc, BoxFuture};
-pub use error::ModError;
+pub use error::KernelError;
 pub use id::{
     ContributionId, ContributionPointId, IdError, ProviderId, ServiceId, ServiceRef, ServiceVersion,
 };
-pub use manifest::Manifest;
-pub use module::{
-    CommandHandler, McpToolCall, McpToolHandler, McpToolOutput, Mod, ModContext, ModHost,
-    ResolvedService,
-};
 pub use points::ContributionPoint;
-pub use service::{ProviderKind, ServiceDescriptor, ServiceError, ServiceRegistry};
+pub use registries::{Registrar, Registries};
+pub use service::{ServiceDescriptor, ServiceError, ServiceRegistry};
 pub use supervisor::{
     Backoff, ChildEvent, ChildExit, ChildHandle, ChildId, ChildIo, ChildSnapshot, ChildSpec,
     ChildState, ChildStatus, ChildStdio, OutputLine, OutputStream, ResourceUsage, RestartMode,
@@ -93,27 +98,5 @@ pub use supervisor::{
 };
 pub use typed_service::Service;
 
-/// Re-exported so built-ins use the same `semver` as [`Manifest`].
-pub use semver;
-/// Re-exported so built-ins use the same `serde_json` as command arguments
-/// and schemas.
+/// Re-exported so built-ins use the same `serde_json` as setting values.
 pub use serde_json;
-
-/// Version of the registration API, which a manifest's `engine` range is
-/// checked against. Built-in manifests declare `engine = "^0.0"`.
-pub const API_VERSION: &str = "0.0.0";
-
-/// [`API_VERSION`] parsed.
-pub fn api_version() -> semver::Version {
-    semver::Version::parse(API_VERSION).expect("API_VERSION is valid semver")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn api_version_parses() {
-        assert_eq!(api_version().to_string(), API_VERSION);
-    }
-}

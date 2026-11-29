@@ -17,7 +17,7 @@
 //!
 //! # Coverage
 //!
-//! Coqo computes the scope's diff itself (the git mod's, in the daemon) and
+//! Coqo computes the scope's diff itself (the git service's, in the daemon) and
 //! checks every changed hunk: covered by a step's anchor, listed in
 //! `trivial_hunks`, or uncovered. The result is the walkthrough's
 //! [`WalkthroughCoverage`], also in its summary, and the agent reads the

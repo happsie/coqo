@@ -4,11 +4,11 @@
 //!
 //! The daemon owns the settings: the user's `settings.toml` in Coqo's config
 //! directory, and a workspace's `.coqo/settings.toml` (in its first root)
-//! over it. The schema is what mods contribute to the `settings` and
+//! over it. The schema is what built-in features contribute to the `settings` and
 //! `settings_sections` points: [`Get`] returns it as [`SectionInfo`]s with
 //! each file's valid values and problems, [`Set`] writes one value (keeping
 //! the file's comments and order), and [`Changes`] says when anything
-//! changed: a file edited by hand, a write, or a mod that added settings.
+//! changed: a file edited by hand, or a write.
 //!
 //! A value in effect is the workspace file's, else the user file's, else the
 //! field's default ([`GetResult::effective`]). Invalid values are left out of
@@ -103,12 +103,12 @@ pub struct SectionInfo {
     /// A line under the title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Its position as the mod gave it (lowest first); the list is already
+    /// Its position as its provider gave it (lowest first); the list is already
     /// in order, this places the UI's own pages among the sections.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<i32>,
-    /// The mod that contributes the section (the first field's, for a
-    /// section no mod declared).
+    /// Who contributes the section (the first field's, for a section
+    /// nobody declared). The wire name `mod` is kept for compatibility.
     #[serde(rename = "mod")]
     pub provider: String,
     /// Its fields, in the order they were contributed.

@@ -27,28 +27,26 @@
 //!   servers run in a workspace, their state and memory (#48).
 //! - [`editor`]: `editor/*`, what the user's editor windows show (open tabs,
 //!   selections, visible lines) and reveal requests, for agents.
-//! - [`mcp`]: `mcp/*`, the MCP tools mods contribute, for `coqod mcp`.
+//! - [`mcp`]: `mcp/*`, the MCP tools the daemon runs, for `coqod mcp`.
 //! - [`questions`]: `questions/*`, questions and notes agents pin to code,
 //!   and the user's answers.
 //! - [`alerts`]: `alerts/*`, what needs the user across workspaces (the
 //!   alert center).
 //! - [`git`]: `git/*`, status, diffs, staging, commits, branches, stash,
-//!   blame and log of a root's repository (the `coqo.git` mod).
+//!   blame and log of a root's repository (the `coqo.git` service).
 //! - [`walkthroughs`]: `walkthroughs/*`, code walkthroughs agents publish
 //!   after a change, and the reader's progress.
 //! - [`skeletons`]: `skeletons/*`, the skeleton an agent proposes before it
 //!   writes a change (Coqo's plan mode), its revisions and review.
 //! - [`threads`]: `threads/*` and `review/*`, comment threads on diff lines
 //!   and the user's pending review.
-//! - [`commands`]: `commands/*`, the commands mods contribute, for the
-//!   command palette and keybindings.
 //! - [`search`]: `search/*`, project search and replace (the `coqo.search`
-//!   mod).
+//!   service).
 //! - [`symbols`]: `symbols/*`, the workspace symbol index: search by name,
 //!   and approximate definition and references with no language server.
 //! - [`update`]: `update/*`, the in-app updater (ADR 0031).
 //! - [`settings`]: `settings/*`, the user's and the workspaces'
-//!   `settings.toml`, and the schema mods contribute.
+//!   `settings.toml`, and the schema built-in features contribute.
 //! - [`codehosts`]: `codehosts/*`, signing in to code hosts (GitHub and
 //!   GitHub Enterprise): the keychain, gh's login, the device flow.
 //! - [`secrets`]: `secrets/*`, tokens and keys in the OS keychain (daemon
@@ -68,7 +66,6 @@ pub mod ai_review;
 pub mod alerts;
 pub mod buffer;
 pub mod codehosts;
-pub mod commands;
 pub mod editor;
 pub mod fs;
 pub mod git;
@@ -126,8 +123,7 @@ pub mod codes {
     pub const TRASH_FAILED: i64 = 1012;
     /// No agent session has the given id.
     pub const UNKNOWN_SESSION: i64 = 1101;
-    /// No agent provider has the given id, or it is not available (its mod
-    /// is not active).
+    /// No agent provider has the given id, or it is not available.
     pub const UNKNOWN_PROVIDER: i64 = 1102;
     /// The session is already running a turn. Wait for it to end, or
     /// `sessions/cancel` it.
@@ -174,8 +170,7 @@ pub mod codes {
     /// The PTY or the process could not be started.
     pub const SPAWN_FAILED: i64 = 1302;
 
-    /// No MCP tool has the given name (its mod was disabled, say): list the
-    /// tools again.
+    /// No MCP tool has the given name : list the tools again.
     pub const UNKNOWN_TOOL: i64 = 1401;
 
     /// No question has the given id, or it is not this agent session's.
@@ -183,7 +178,7 @@ pub mod codes {
     /// The question was already answered or dismissed.
     pub const QUESTION_CLOSED: i64 = 1502;
     /// The root is not in a git work tree (or the repository is bare), or
-    /// the git mod is not active.
+    /// the git service is not registered.
     pub const NOT_A_REPOSITORY: i64 = 1601;
     /// The chosen lines are not in the file's current diff: it changed since
     /// it was shown. Fetch the diff again.
@@ -242,23 +237,18 @@ pub mod codes {
     /// Discard it, or run the review again.
     pub const DRAFT_NOT_ACCEPTABLE: i64 = 1805;
 
-    /// No mod handles a command with the given id (its mod was disabled,
-    /// say): list the commands again.
-    pub const UNKNOWN_COMMAND: i64 = 1901;
-    /// The command's handler failed; the message says why.
-    pub const COMMAND_FAILED: i64 = 1902;
+    // 1901 and 1902 were `commands/*` (removed in #490); not reused.
 
     /// The search's pattern or a glob does not parse, or the pattern is
     /// empty; the message says what is wrong.
     pub const INVALID_QUERY: i64 = 2001;
-    /// Search is not available: the `coqo.search` mod is not active.
+    /// Search is not available: the `coqo.search` service is not registered.
     pub const SEARCH_UNAVAILABLE: i64 = 2002;
 
     /// The update could not be installed: none is ready, the install is not
     /// the caller's, or the swap failed. The message says why.
     pub const UPDATE_FAILED: i64 = 2101;
-    /// No settings section has a field with the given key (its mod was
-    /// disabled, say).
+    /// No settings section has a field with the given key.
     pub const UNKNOWN_SETTING: i64 = 2201;
     /// The value is not valid for the setting (wrong type, not one of the
     /// choices, out of bounds), or the setting is user-only and was written

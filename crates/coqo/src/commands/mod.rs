@@ -10,7 +10,6 @@
 //!   their `init`; the registry binds the keys.
 //! - [`palette`]: the palette view and its providers (modes).
 //! - [`keyfile`]: the user's `keybindings.toml`.
-//! - [`mods`]: the commands mods in the daemon contribute.
 //!
 //! `Ctrl/Cmd+Shift+P` opens the palette on the commands (`>`); `Ctrl/Cmd+K`
 //! and a click on the top bar's command search open its default mode.
@@ -20,12 +19,11 @@ use std::{path::PathBuf, rc::Rc};
 use coqo_ui::gpui::{self, App, SharedString, Task, Window};
 
 pub mod keyfile;
-pub mod mods;
 pub mod palette;
 pub mod registry;
 
 pub use palette::{PaletteItem, PaletteProvider, PaletteScope};
-pub use registry::{Command, CommandRegistry, Origin, register};
+pub use registry::{Command, CommandRegistry, register};
 
 use palette::register_provider;
 
@@ -135,7 +133,6 @@ pub fn init(cx: &mut App) {
             ),
         ],
     );
-    mods::init(cx);
 }
 
 /// Use `files`: read the user's keybindings and the recent list. Call once
@@ -146,10 +143,6 @@ pub fn use_files(files: CommandFiles, cx: &mut App) {
     }
     if let Some(keys) = files.keybindings {
         registry::load_user_keys(keys, cx);
-    }
-    // Without a daemon no more commands arrive: every id is known now.
-    if crate::daemon::Daemon::global(cx).is_none() {
-        registry::registry(cx).complete = true;
     }
     registry::report(cx);
 }
@@ -177,11 +170,11 @@ pub fn run(id: &str, scope: &PaletteScope, window: &mut Window, cx: &mut App) {
 
 /// Whether the palette lists `command` for `scope`: it's a palette command,
 /// its context matches where the focus was, and something there handles
-/// its action (a mod's command always is: the app runs it in the daemon).
+/// its action.
 pub fn is_available(command: &Command, scope: &PaletteScope) -> bool {
     command.in_palette
         && command.matches_context(&scope.context)
-        && (matches!(command.origin, Origin::Mod(_)) || scope.handles(command.action_type()))
+        && scope.handles(command.action_type())
 }
 
 /// Open the palette with `text` in the active window's workbench. The

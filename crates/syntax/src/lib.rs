@@ -18,13 +18,9 @@
 //! (`syntax/*` methods) and the UI uses its registry. Highlighting is drawn
 //! by gpui-component's highlighter on the same grammars (ADR 0011).
 //!
-//! The built-in mod `coqo.syntax` ([`builtin`]) contributes the bundled
-//! languages to the `languages` contribution point.
-//!
 //! Offsets are UTF-8 byte offsets and lines are 0-based, as in the buffer
 //! protocol.
 
-pub mod builtin;
 mod document;
 mod folding;
 mod language;

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `search/*`: project search and replace (PLAN §7.1, issue #45), served
-//! from the `coqo.search` mod's service.
+//! from the `coqo.search` service.
 //!
-//! Every call resolves `coqo.search@1` from the mod registry, so a disabled
-//! search mod turns these methods off (`SEARCH_UNAVAILABLE`) and a mod
-//! providing the service replaces the built-in one.
+//! Every call resolves `coqo.search@1` from the daemon's registries, so
+//! without the service these methods are off (`SEARCH_UNAVAILABLE`), and a
+//! later provider of the service replaces the built-in one.
 //!
 //! - **`search/run`** is a topic whose subscription *is* the search. The
 //!   walk runs on a blocking thread; files with matches are batched (the
@@ -43,8 +43,8 @@ use futures_util::StreamExt as _;
 use tokio::sync::mpsc;
 
 use crate::buffers::{BufferService, FileReplace};
-use crate::mods::Mods;
 use crate::workspace::WorkspaceService;
+use coqo_kernel::Registries;
 
 /// After the first file of a search, results are sent in batches this far
 /// apart (or of [`BATCH_FILES`] files), so a big search is a few hundred
@@ -58,7 +58,7 @@ pub const BATCH_FILES: usize = 256;
 pub struct SearchService {
     workspaces: Arc<WorkspaceService>,
     buffers: Arc<BufferService>,
-    mods: Mods,
+    registries: Registries,
     /// How each walk ended, for tests.
     #[cfg(test)]
     walks: Arc<std::sync::Mutex<Vec<ms::Summary>>>,
@@ -118,16 +118,16 @@ enum Found {
 
 impl SearchService {
     /// A service over `workspaces` and `buffers`, resolving `coqo.search@1`
-    /// from `mods`.
+    /// from `registries`.
     pub fn new(
         workspaces: Arc<WorkspaceService>,
         buffers: Arc<BufferService>,
-        mods: Mods,
+        registries: Registries,
     ) -> Arc<Self> {
         Arc::new(Self {
             workspaces,
             buffers,
-            mods,
+            registries,
             #[cfg(test)]
             walks: Arc::default(),
             #[cfg(test)]
@@ -137,13 +137,15 @@ impl SearchService {
 
     fn compile(&self, q: &SearchQuery) -> Result<Matcher, ErrorObject> {
         let search = self
-            .mods
+            .registries
             .services
             .consume::<Search>(&Search::service_ref())
             .map_err(|e| {
                 ErrorObject::new(
                     codes::SEARCH_UNAVAILABLE,
-                    format!("search is not available: the coqo.search mod is not active ({e})"),
+                    format!(
+                        "search is not available: the coqo.search service is not registered ({e})"
+                    ),
                 )
             })?;
         search.compile(&query(q)).map_err(error)

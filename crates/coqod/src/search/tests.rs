@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use coqo_kernel::mods::BuiltinMods;
 use coqo_protocol::methods::buffer::{self as bufm, EditParams, OpenResult, OriginKind, TextEdit};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::search::{
@@ -23,8 +22,8 @@ use tempfile::TempDir;
 
 use super::{SearchService, register};
 use crate::buffers::{self, BufferConfig, BufferService};
-use crate::mods::Mods;
 use crate::workspace::{self, WatchConfig, WorkspaceService};
+use coqo_kernel::Registries;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -65,12 +64,10 @@ impl Harness {
         };
         let workspaces = Arc::new(WorkspaceService::open_with(dirs.clone(), watch).unwrap());
         let buffers = BufferService::new(Arc::clone(&workspaces), dirs, BufferConfig::default());
-        let mut builtins = BuiltinMods::new();
+        let mods = Registries::new();
         if with_search {
-            builtins = builtins.with(coqo_search::MANIFEST, coqo_search::SearchMod::new());
+            coqo_search::register(&mods).unwrap();
         }
-        let mods = Mods::load(builtins);
-        mods.start().await;
         let search = SearchService::new(Arc::clone(&workspaces), Arc::clone(&buffers), mods);
         let router = workspace::register(Router::new(), workspaces);
         let router = buffers::register(router, Arc::clone(&buffers));

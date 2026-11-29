@@ -5,7 +5,7 @@
 //! The daemon owns the user's `settings.toml` (in Coqo's config directory,
 //! `$COQO_CONFIG_DIR` or `~/.config/coqo`) and each workspace's
 //! `.coqo/settings.toml` (in its first root), and checks both against the
-//! schema mods contribute ([`schema`]). It follows the files: an edit by
+//! schema built-in features contribute ([`schema`]). It follows the files: an edit by
 //! hand shows up within [`POLL`]. A file that stops being valid TOML is
 //! reported and keeps its last good values; a value that does not fit its
 //! setting is reported and left out, so the next layer's applies.
@@ -43,8 +43,8 @@ use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::mods::Mods;
 use crate::workspace::WorkspaceService;
+use coqo_kernel::Registries;
 use file::RawValues;
 use schema::Schema;
 
@@ -67,7 +67,7 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// The user's settings at `config_dir`, read once without a schema, for what
-/// is set up before the mods start (Claude's options). Problems are logged.
+/// is set up before the built-ins register (Claude's options). Problems are logged.
 pub fn startup_values(config_dir: &Path) -> BTreeMap<String, Value> {
     let path = config_dir.join(FILE_NAME);
     let text = match std::fs::read_to_string(&path) {
@@ -184,25 +184,25 @@ struct State {
 /// The daemon's settings service.
 #[derive(Debug)]
 pub struct SettingsService {
-    mods: Option<Mods>,
+    registries: Option<Registries>,
     workspaces: Option<Arc<WorkspaceService>>,
     state: Mutex<State>,
     changes: Arc<SeqLog<SettingsChanged>>,
 }
 
 impl SettingsService {
-    /// The service for `config_dir`, with the schema from `mods` and the
+    /// The service for `config_dir`, with the schema from `registries` and the
     /// workspaces' roots from `workspaces`. Follows the files every `poll`
-    /// and the schema as mods change, until `shutdown`. Needs a tokio
+    /// and the schema as the registries change, until `shutdown`. Needs a tokio
     /// runtime.
     pub fn open(
         config_dir: &Path,
-        mods: Option<Mods>,
+        registries: Option<Registries>,
         workspaces: Option<Arc<WorkspaceService>>,
         poll: Duration,
         shutdown: CancellationToken,
     ) -> Arc<Self> {
-        let schema = mods
+        let schema = registries
             .as_ref()
             .map(|m| Schema::from_registry(&m.contributions))
             .unwrap_or_default();
@@ -211,7 +211,7 @@ impl SettingsService {
             tracing::warn!(path = %user.path.display(), "{}", problem.message);
         }
         let svc = Arc::new(Self {
-            mods,
+            registries,
             workspaces,
             state: Mutex::new(State {
                 schema,
@@ -222,7 +222,7 @@ impl SettingsService {
             changes: Arc::new(SeqLog::new(CHANGE_LOG)),
         });
         let watcher = Arc::clone(&svc);
-        let mut schema_changes = svc.mods.as_ref().map(|m| m.contributions.subscribe());
+        let mut schema_changes = svc.registries.as_ref().map(|m| m.contributions.subscribe());
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(poll);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -273,10 +273,12 @@ impl SettingsService {
         }
     }
 
-    /// Take the schema from the mods again; publish if it changed.
+    /// Take the schema from the registries again; publish if it changed.
     pub fn reload_schema(&self) {
-        let Some(mods) = &self.mods else { return };
-        let schema = Schema::from_registry(&mods.contributions);
+        let Some(registries) = &self.registries else {
+            return;
+        };
+        let schema = Schema::from_registry(&registries.contributions);
         let mut state = self.lock();
         if state.schema != schema {
             state.schema = schema;

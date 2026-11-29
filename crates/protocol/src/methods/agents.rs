@@ -93,7 +93,7 @@ pub struct PermissionRuleId(pub u64);
 
 // ---- providers ---------------------------------------------------------------
 
-/// How an agent provider runs (mirrors the mod API's `AgentProviderKind`).
+/// How an agent provider runs (mirrors the kernel's `AgentProviderKind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -144,7 +144,7 @@ pub struct ProviderInfo {
     /// Short description for the picker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Whether sessions can be created now: the providing mod is active and
+    /// Whether sessions can be created now: the provider is registered and
     /// the provider is set up (`status.ready`, when it reports a status).
     pub available: bool,
     /// What it supports; `null` when not available.
@@ -1182,7 +1182,8 @@ pub enum ToolGroup {
     /// A core tool of Coqo's `coqo-editor` MCP server (`editor_context`,
     /// `ask_question`, ...; [`super::mcp::CORE_TOOLS`]).
     Coqo,
-    /// A tool a Coqo mod contributes through `coqo-editor`.
+    /// Another `coqo-editor` tool, one the daemon runs (`lsp_*`, ...). The
+    /// wire name `mod` is kept for compatibility.
     Mod,
     /// A tool of another MCP server (the user's own).
     Mcp,

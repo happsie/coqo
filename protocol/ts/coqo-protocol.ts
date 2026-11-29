@@ -15,7 +15,6 @@ export const ErrorCodes = {
   CODE_HOST_REJECTED: 2515,
   CODE_HOST_SIGNED_OUT: 2510,
   CODE_HOST_UNREACHABLE: 2505,
-  COMMAND_FAILED: 1902,
   DEVICE_FLOW_UNAVAILABLE: 2504,
   FILE_TOO_LARGE: 1005,
   FORBIDDEN: -32007,
@@ -72,7 +71,6 @@ export const ErrorCodes = {
   UNAUTHORIZED: -32006,
   UNKNOWN_BUFFER: 1201,
   UNKNOWN_CODE_HOST: 2501,
-  UNKNOWN_COMMAND: 1901,
   UNKNOWN_COMMENT: 1802,
   UNKNOWN_PERMISSION_REQUEST: 1105,
   UNKNOWN_PROVIDER: 1102,
@@ -300,7 +298,7 @@ export type Alert = {
   seq: number;
   /** The agent session it is about, if any. */
   session?: SessionId | null;
-  /** The source that raised it: a core source (`agents.permission`, `agents.skeleton`, `agents.question`, `agents.blocked`, `agents.error`, `agents.done`) or a mod's alert source id. */
+  /** The source that raised it: a core source (`agents.permission`, `agents.skeleton`, `agents.question`, `agents.blocked`, `agents.error`, `agents.done`) or a contributed alert source's id. */
   source: string;
   /** Where opening it goes. */
   target?: AlertTarget | null;
@@ -338,7 +336,7 @@ export type AlertSettings = {
 export type AlertSettingsInfo = {
   /** The settings. */
   settings: AlertSettings;
-  /** Every source: the core ones, then mods', by id. */
+  /** Every source: the core ones, then contributed ones, by id. */
   sources: Array<AlertSourceInfo>;
 };
 
@@ -710,7 +708,7 @@ export type CallParams = {
 
 /** Result of [`Call`]: what the agent gets back. */
 export type CallResult = {
-  /** Whether the tool failed (invalid arguments, or the mod's error). The model sees `text` and can correct itself. */
+  /** Whether the tool failed (invalid arguments, or the tool's error). The model sees `text` and can correct itself. */
   isError?: boolean;
   /** The result as JSON, if it has one. */
   structured?: unknown;
@@ -1010,30 +1008,6 @@ export type CommandInfo = {
   tried?: Array<string>;
   /** Its version, when known (a managed install's, or what the program printed). */
   version?: string | null;
-};
-
-/** A mod-contributed command. */
-export type CommandInfo2 = {
-  /** The palette group, such as `Git`. */
-  category?: string | null;
-  /** The command id, such as `hello.greet`. Unique across mods. */
-  id: string;
-  /** The keys the mod binds to it. */
-  keybindings?: Array<CommandKeybinding>;
-  /** The mod that contributes it. */
-  mod: string;
-  /** The title shown in the palette. */
-  title: string;
-  /** When the command is available, as the mod declared it. */
-  when?: string | null;
-};
-
-/** A key sequence a mod binds to its command (point `keybindings`), in the mod manifest's syntax: chords separated by spaces, each chord modifiers and a key joined by `+` (`mod+shift+h`, `mod+k mod+s`). */
-export type CommandKeybinding = {
-  /** The keys on every platform, unless `mac` overrides them. */
-  key: string;
-  /** The keys on macOS. */
-  mac?: string | null;
 };
 
 /** Where a server's command was found. */
@@ -1447,7 +1421,7 @@ export type DaemonStatus = {
   connections: number;
   /** The idle policy and where the daemon is in it. */
   idle: IdleStatus;
-  /** The memory the daemon and every process it started (language servers, agents, terminals, process mods) use. Absent when the platform can't tell. */
+  /** The memory the daemon and every process it started (language servers, agents, terminals) use. Absent when the platform can't tell. */
   memory?: MemoryUsage | null;
   /** The daemon's process id. */
   pid: number;
@@ -3025,12 +2999,6 @@ export type ListResult3 = {
   servers: Array<ManagedServer>;
 };
 
-/** Result of [`List`]. */
-export type ListResult4 = {
-  /** The commands, by id. */
-  commands: Array<CommandInfo2>;
-};
-
 /** Params of `sessions/list`. */
 export type ListSessionsParams = {
   /** Include closed sessions. */
@@ -4055,7 +4023,7 @@ export type ProviderCapabilities = {
 
 /** An agent provider, for the chat's provider picker. */
 export type ProviderInfo = {
-  /** Whether sessions can be created now: the providing mod is active and the provider is set up (`status.ready`, when it reports a status). */
+  /** Whether sessions can be created now: the provider is registered and the provider is set up (`status.ready`, when it reports a status). */
   available: boolean;
   /** What it supports; `null` when not available. */
   capabilities?: ProviderCapabilities | null;
@@ -4081,7 +4049,7 @@ export type ProviderInfo2 = {
   name: string;
 };
 
-/** How an agent provider runs (mirrors the mod API's `AgentProviderKind`). */
+/** How an agent provider runs (mirrors the kernel's `AgentProviderKind`). */
 export type ProviderKind = "acp" | "terminal" | "native";
 
 /** Whether a provider can start sessions on this machine, such as Claude Code being installed and the ACP adapter set up. */
@@ -4809,14 +4777,6 @@ export type RunActionParams = {
 
 /** Params of [`Run`]. */
 export type RunParams = {
-  /** Its arguments (`null` when none). */
-  args?: unknown;
-  /** The command id. */
-  id: string;
-};
-
-/** Params of [`Run`]. */
-export type RunParams2 = {
   /** Stop after this many matches (default [`DEFAULT_MAX_MATCHES`], at most [`MAX_MATCHES`]); [`SearchSummary::limit_hit`] then says there are more. */
   max_matches?: number | null;
   /** What to search for. */
@@ -4825,12 +4785,6 @@ export type RunParams2 = {
   roots?: Array<RootId> | null;
   /** The workspace to search. */
   workspace: WorkspaceId;
-};
-
-/** Result of [`Run`]: what the handler returned. */
-export type RunResult = {
-  /** The handler's result (`null` when it has none). */
-  value?: unknown;
 };
 
 /** Params of [`Save`]. */
@@ -4988,9 +4942,9 @@ export type SectionInfo = {
   fields: Array<FieldInfo>;
   /** Section id, the key prefix of its fields (`files`). */
   id: string;
-  /** The mod that contributes the section (the first field's, for a section no mod declared). */
+  /** Who contributes the section (the first field's, for a section nobody declared). The wire name `mod` is kept for compatibility. */
   mod: string;
-  /** Its position as the mod gave it (lowest first); the list is already in order, this places the UI's own pages among the sections. */
+  /** Its position as its provider gave it (lowest first); the list is already in order, this places the UI's own pages among the sections. */
   order?: number | null;
   /** Title in the section list. */
   title: string;
@@ -6494,13 +6448,13 @@ export type ToolCallUpdate = {
 /** Which kind of tool a call used, for tool-use stats. */
 export type ToolGroup = "coqo" | "mod" | "mcp" | "agent";
 
-/** A mod-contributed tool. */
+/** A tool the daemon runs. */
 export type ToolInfo = {
   /** What it does, for the agent. */
   description: string;
   /** JSON Schema of the arguments (an object schema). */
   inputSchema: Record<string, unknown>;
-  /** The mod that contributes it. */
+  /** Who provides it (the wire name `mod` is kept for compatibility). */
   mod: string;
   /** The name agents see: 1 to 64 of `A-Z a-z 0-9 _ -`. */
   name: string;
@@ -7354,13 +7308,9 @@ export interface Requests {
   "editor/getContext": { params: GetContextParams; result: EditorContext };
   /** Ask the UI to open a file and select a range. (client→server) */
   "editor/reveal": { params: RevealParams; result: RevealResult };
-  /** The commands mods contribute, for the command palette and keybindings. (client→server) */
-  "commands/list": { params: null; result: ListResult4 };
-  /** Run a mod-contributed command. (client→server) */
-  "commands/run": { params: RunParams; result: RunResult };
-  /** The MCP tools mods contribute, as the coqo-editor bridge offers them. (client→server) */
+  /** The MCP tools the daemon runs, as the coqo-editor bridge offers them. (client→server) */
   "mcp/tools": { params: ToolsParams; result: ToolsResult };
-  /** Call a mod-contributed MCP tool for an agent session. (client→server) */
+  /** Call one of the daemon's MCP tools for an agent session. (client→server) */
   "mcp/call": { params: CallParams; result: CallResult };
   /** A workspace's questions and notes, anchors resolved now, with the changes seq. (client→server) */
   "questions/list": { params: ListParams3; result: QuestionList };
@@ -7610,7 +7560,7 @@ export interface Topics {
   "terminal/output": { params: TerminalRef; event: TerminalEvent };
   /** Reveal requests for UIs to act on (live only). */
   "editor/reveals": { params: RevealsParams; event: RevealEvent };
-  /** The mod-contributed MCP tools changed; list them again (live only). */
+  /** The daemon's MCP tools changed; list them again (live only). */
   "mcp/toolsChanged": { params: ToolsParams; event: ToolsChangedEvent };
   /** Questions whose state changed, as their latest state (resumable). */
   "questions/changes": { params: ChangesParams4; event: Question };
@@ -7625,7 +7575,7 @@ export interface Topics {
   /** Threads whose state changed, as their latest state, and deleted ones (resumable). */
   "threads/changes": { params: ChangesParams8; event: ThreadEvent };
   /** Search a workspace: batches of files with matches as they are searched, then a summary; unsubscribe to cancel. */
-  "search/run": { params: RunParams2; event: SearchEvent };
+  "search/run": { params: RunParams; event: SearchEvent };
   /** Code hosts or sign-ins changed; list again (live only). */
   "codehosts/changes": { params: ListParams7; event: CodeHostsChanged };
   /** The whole inbox each time it changes (live, resumable). */

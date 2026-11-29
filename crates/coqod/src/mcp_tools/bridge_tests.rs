@@ -5,9 +5,8 @@
 //! calls the real router in-process. Results are right, the editor context
 //! a UI publishes reaches `editor_context`, `editor_reveal` reaches a UI
 //! following reveals, `set_status` and `set_acceptance_criteria` reach the
-//! session and the UI's `sessions/changes`, a bridge pointed at another workspace or session gets
-//! nothing, and a mod's tool appears with `tools/list_changed` and is
-//! callable.
+//! session and the UI's `sessions/changes`, and a bridge pointed at
+//! another workspace or session gets nothing.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,8 +16,6 @@ use coqo_agents::model::{
     SessionId, SessionInfo, SessionParams, StopReason,
 };
 use coqo_agents::testing::{Call, ScriptedProvider, Step};
-use coqo_kernel::Manifest;
-use coqo_kernel::ProviderKind;
 use coqo_mcp::{BridgeError, BridgeOptions, Exit, ToolRegistry};
 use coqo_protocol::methods::editor::{
     self as edm, EditorTab, LineRange, Position, PublishContextParams, Range, RevealsParams,
@@ -35,7 +32,6 @@ use tokio::io::{
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use super::tests::{ACME_MANIFEST, Acme, PROBE_TOOL};
 use crate::daemon::DaemonContext;
 use crate::routes;
 
@@ -52,7 +48,7 @@ impl Harness {
         Self::start_with(ScriptedProvider::new())
     }
 
-    /// With `agent` as the `fake` provider, once the mods start.
+    /// With `agent` as the `fake` provider.
     fn start_with(agent: ScriptedProvider) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let ctx = routes::tests::context_with(dir.path(), agent);
@@ -286,8 +282,8 @@ async fn core_tools_end_to_end() {
     let token = h.ctx.auth.mint_session(a.id.0.clone(), "s-1").unwrap();
     let mut agent = Agent::start(h.connect(token).await, &a).await;
 
-    // Exactly the editor-only tools, plus mod tools (ADR 0014) and the
-    // daemon's built-in lsp_* navigation tools (#451).
+    // Exactly the editor-only tools (ADR 0014), plus the daemon's
+    // built-in lsp_* navigation tools (#451).
     let mut names = agent.names().await;
     names.sort();
     assert_eq!(
@@ -307,7 +303,6 @@ async fn core_tools_end_to_end() {
             "lsp_references",
             "lsp_type_hierarchy",
             "lsp_workspace_symbols",
-            PROBE_TOOL,
             "propose_review_comments",
             "propose_skeleton",
             "publish_walkthrough",
@@ -483,73 +478,8 @@ async fn other_workspaces_are_forbidden() {
             "{name}: {error}"
         );
     }
-    // Listing B's mod tools was refused too, so there are none.
-    assert!(!agent.names().await.iter().any(|n| n == PROBE_TOOL));
-}
-
-#[tokio::test]
-async fn mod_tools_come_and_go() {
-    let h = Harness::start();
-    let ui = h.ui().await;
-    let (_a_dir, a) = project(&ui).await;
-    let token = h.ctx.auth.mint_session(a.id.0.clone(), "s-1").unwrap();
-    let mut agent = Agent::start(h.connect(token).await, &a).await;
-
-    // A built-in mod's tool, under its own name, activating its mod.
-    let r = agent.ok(PROBE_TOOL, json!({ "text": "hi" })).await;
-    assert_eq!(
-        r["structuredContent"],
-        json!({ "workspace": a.id, "session": "s-1", "text": "hi" })
-    );
-    assert!(
-        agent
-            .error(PROBE_TOOL, json!({}))
-            .await
-            .contains("`text` is required")
-    );
-
-    // An installed mod's tool appears, prefixed, with list_changed.
-    let manager = &h.ctx.mods.manager;
-    manager
-        .load(
-            Manifest::from_toml_str(ACME_MANIFEST).unwrap(),
-            Box::new(Acme),
-            ProviderKind::Mod,
-        )
-        .unwrap();
-    manager
-        .activate(&"acme.build".parse().unwrap())
-        .await
-        .unwrap();
-    agent.notification("notifications/tools/list_changed").await;
-    let list = agent.request("tools/list", json!({})).await;
-    let acme = list["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["name"] == "acme_build_run_tests")
-        .cloned()
-        .expect("acme's tool");
-    assert_eq!(acme["title"], "Run tests");
-    assert!(
-        agent
-            .error("acme_build_run_tests", json!({}))
-            .await
-            .contains("3 tests failed")
-    );
-
-    // Disabled: gone again.
-    manager
-        .disable(&"acme.build".parse().unwrap())
-        .await
-        .unwrap();
-    agent.notification("notifications/tools/list_changed").await;
-    let names = agent.names().await;
-    assert!(
-        !names.iter().any(|n| n == "acme_build_run_tests"),
-        "{names:?}"
-    );
-    assert!(names.iter().any(|n| n == PROBE_TOOL), "{names:?}");
+    // Listing B's daemon tools was refused too, so there are none.
+    assert!(!agent.names().await.iter().any(|n| n == "lsp_definition"));
 }
 
 /// The next `sessions/changes` event of `session`.
@@ -586,7 +516,6 @@ async fn a_review_goes_to_the_agent_and_its_replies_land_in_the_threads() {
         .turn([Step::Wait(Arc::clone(&go)), Step::Stop(StopReason::EndTurn)])
         .turn([Step::Stop(StopReason::EndTurn)]);
     let h = Harness::start_with(provider.clone());
-    h.ctx.mods.start().await;
     let ui = h.ui().await;
     let (a_dir, a) = project(&ui).await;
     let session = ui
@@ -834,7 +763,6 @@ async fn set_status_reaches_the_session_and_the_ui() {
     let provider = ScriptedProvider::new()
         .turn([Step::Wait(Arc::clone(&go)), Step::Stop(StopReason::EndTurn)]);
     let h = Harness::start_with(provider);
-    h.ctx.mods.start().await;
     let ui = h.ui().await;
     let (a_dir, a) = project(&ui).await;
     let create = || CreateSessionParams {
@@ -968,7 +896,6 @@ async fn set_status_reaches_the_session_and_the_ui() {
 #[tokio::test]
 async fn acceptance_criteria_reach_the_session_and_the_ui() {
     let h = Harness::start();
-    h.ctx.mods.start().await;
     let ui = h.ui().await;
     let (a_dir, a) = project(&ui).await;
     let create = || CreateSessionParams {
@@ -1113,7 +1040,6 @@ async fn publish_walkthrough_end_to_end() {
     use coqo_protocol::methods::walkthroughs as wtm;
 
     let h = Harness::start();
-    h.ctx.mods.start().await;
     let ui = h.ui().await;
     let (a_dir, a) = project(&ui).await;
     let create = || CreateSessionParams {
@@ -1243,7 +1169,6 @@ async fn publish_walkthrough_lists_uncovered_hunks() {
     use coqo_protocol::methods::walkthroughs as wtm;
 
     let h = Harness::start();
-    h.ctx.mods.start().await;
     let ui = h.ui().await;
     let (dir, a) = project(&ui).await;
     // The project as a repository, then a change: a function added at the
@@ -1397,7 +1322,6 @@ async fn propose_and_await_a_skeleton_end_to_end() {
     };
 
     let h = Harness::start();
-    h.ctx.mods.start().await;
     let ui = h.ui().await;
     let (a_dir, a) = project(&ui).await;
     let session = ui
@@ -1647,7 +1571,6 @@ async fn until_revision(
 async fn never_leaves_the_skeleton_tools_out_of_the_list() {
     use coqo_protocol::methods::skeletons::SkeletonMode;
     let h = Harness::start();
-    h.ctx.mods.start().await;
     let ui = h.ui().await;
     let (dir, ws) = project(&ui).await;
     let create = || CreateSessionParams {

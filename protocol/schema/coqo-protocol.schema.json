@@ -625,7 +625,7 @@
           "description": "The agent session it is about, if any."
         },
         "source": {
-          "description": "The source that raised it: a core source (`agents.permission`,\n`agents.skeleton`, `agents.question`, `agents.blocked`, `agents.error`, `agents.done`)\nor a mod's alert source id.",
+          "description": "The source that raised it: a core source (`agents.permission`,\n`agents.skeleton`, `agents.question`, `agents.blocked`, `agents.error`, `agents.done`)\nor a contributed alert source's id.",
           "type": "string"
         },
         "target": {
@@ -754,7 +754,7 @@
           "description": "The settings."
         },
         "sources": {
-          "description": "Every source: the core ones, then mods', by id.",
+          "description": "Every source: the core ones, then contributed ones, by id.",
           "items": {
             "$ref": "#/$defs/AlertSourceInfo"
           },
@@ -1891,7 +1891,7 @@
       "description": "Result of [`Call`]: what the agent gets back.",
       "properties": {
         "isError": {
-          "description": "Whether the tool failed (invalid arguments, or the mod's error). The\nmodel sees `text` and can correct itself.",
+          "description": "Whether the tool failed (invalid arguments, or the tool's error). The\nmodel sees `text` and can correct itself.",
           "type": "boolean"
         },
         "structured": {
@@ -2819,70 +2819,6 @@
           ]
         }
       },
-      "type": "object"
-    },
-    "CommandInfo2": {
-      "description": "A mod-contributed command.",
-      "properties": {
-        "category": {
-          "description": "The palette group, such as `Git`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "id": {
-          "description": "The command id, such as `hello.greet`. Unique across mods.",
-          "type": "string"
-        },
-        "keybindings": {
-          "description": "The keys the mod binds to it.",
-          "items": {
-            "$ref": "#/$defs/CommandKeybinding"
-          },
-          "type": "array"
-        },
-        "mod": {
-          "description": "The mod that contributes it.",
-          "type": "string"
-        },
-        "title": {
-          "description": "The title shown in the palette.",
-          "type": "string"
-        },
-        "when": {
-          "description": "When the command is available, as the mod declared it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "id",
-        "title",
-        "mod"
-      ],
-      "type": "object"
-    },
-    "CommandKeybinding": {
-      "description": "A key sequence a mod binds to its command (point `keybindings`), in the\nmod manifest's syntax: chords separated by spaces, each chord modifiers\nand a key joined by `+` (`mod+shift+h`, `mod+k mod+s`).",
-      "properties": {
-        "key": {
-          "description": "The keys on every platform, unless `mac` overrides them.",
-          "type": "string"
-        },
-        "mac": {
-          "description": "The keys on macOS.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "key"
-      ],
       "type": "object"
     },
     "CommandSource": {
@@ -4187,7 +4123,7 @@
               "type": "null"
             }
           ],
-          "description": "The memory the daemon and every process it started (language\nservers, agents, terminals, process mods) use. Absent when the\nplatform can't tell."
+          "description": "The memory the daemon and every process it started (language\nservers, agents, terminals) use. Absent when the\nplatform can't tell."
         },
         "pid": {
           "description": "The daemon's process id.",
@@ -8915,22 +8851,6 @@
       ],
       "type": "object"
     },
-    "ListResult4": {
-      "description": "Result of [`List`].",
-      "properties": {
-        "commands": {
-          "description": "The commands, by id.",
-          "items": {
-            "$ref": "#/$defs/CommandInfo2"
-          },
-          "type": "array"
-        }
-      },
-      "required": [
-        "commands"
-      ],
-      "type": "object"
-    },
     "ListSessionsParams": {
       "description": "Params of `sessions/list`.",
       "properties": {
@@ -12195,7 +12115,7 @@
       "description": "An agent provider, for the chat's provider picker.",
       "properties": {
         "available": {
-          "description": "Whether sessions can be created now: the providing mod is active and\nthe provider is set up (`status.ready`, when it reports a status).",
+          "description": "Whether sessions can be created now: the provider is registered and\nthe provider is set up (`status.ready`, when it reports a status).",
           "type": "boolean"
         },
         "capabilities": {
@@ -12272,7 +12192,7 @@
       "type": "object"
     },
     "ProviderKind": {
-      "description": "How an agent provider runs (mirrors the mod API's `AgentProviderKind`).",
+      "description": "How an agent provider runs (mirrors the kernel's `AgentProviderKind`).",
       "oneOf": [
         {
           "const": "acp",
@@ -14289,23 +14209,6 @@
     "RunParams": {
       "description": "Params of [`Run`].",
       "properties": {
-        "args": {
-          "default": null,
-          "description": "Its arguments (`null` when none)."
-        },
-        "id": {
-          "description": "The command id.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "type": "object"
-    },
-    "RunParams2": {
-      "description": "Params of [`Run`].",
-      "properties": {
         "max_matches": {
           "description": "Stop after this many matches (default [`DEFAULT_MAX_MATCHES`], at most\n[`MAX_MATCHES`]); [`SearchSummary::limit_hit`] then says there are\nmore.",
           "format": "uint32",
@@ -14338,16 +14241,6 @@
         "workspace",
         "query"
       ],
-      "type": "object"
-    },
-    "RunResult": {
-      "description": "Result of [`Run`]: what the handler returned.",
-      "properties": {
-        "value": {
-          "default": null,
-          "description": "The handler's result (`null` when it has none)."
-        }
-      },
       "type": "object"
     },
     "SaveParams": {
@@ -14840,11 +14733,11 @@
           "type": "string"
         },
         "mod": {
-          "description": "The mod that contributes the section (the first field's, for a\nsection no mod declared).",
+          "description": "Who contributes the section (the first field's, for a section\nnobody declared). The wire name `mod` is kept for compatibility.",
           "type": "string"
         },
         "order": {
-          "description": "Its position as the mod gave it (lowest first); the list is already\nin order, this places the UI's own pages among the sections.",
+          "description": "Its position as its provider gave it (lowest first); the list is already\nin order, this places the UI's own pages among the sections.",
           "format": "int32",
           "type": [
             "integer",
@@ -19921,7 +19814,7 @@
         },
         {
           "const": "mod",
-          "description": "A tool a Coqo mod contributes through `coqo-editor`.",
+          "description": "Another `coqo-editor` tool, one the daemon runs (`lsp_*`, ...). The\nwire name `mod` is kept for compatibility.",
           "type": "string"
         },
         {
@@ -19937,7 +19830,7 @@
       ]
     },
     "ToolInfo": {
-      "description": "A mod-contributed tool.",
+      "description": "A tool the daemon runs.",
       "properties": {
         "description": {
           "description": "What it does, for the agent.",
@@ -19949,7 +19842,7 @@
           "type": "object"
         },
         "mod": {
-          "description": "The mod that contributes it.",
+          "description": "Who provides it (the wire name `mod` is kept for compatibility).",
           "type": "string"
         },
         "name": {
@@ -21888,7 +21781,6 @@
     "CODE_HOST_REJECTED": 2515,
     "CODE_HOST_SIGNED_OUT": 2510,
     "CODE_HOST_UNREACHABLE": 2505,
-    "COMMAND_FAILED": 1902,
     "DEVICE_FLOW_UNAVAILABLE": 2504,
     "FILE_TOO_LARGE": 1005,
     "FORBIDDEN": -32007,
@@ -21945,7 +21837,6 @@
     "UNAUTHORIZED": -32006,
     "UNKNOWN_BUFFER": 1201,
     "UNKNOWN_CODE_HOST": 2501,
-    "UNKNOWN_COMMAND": 1901,
     "UNKNOWN_COMMENT": 1802,
     "UNKNOWN_PERMISSION_REQUEST": 1105,
     "UNKNOWN_PROVIDER": 1102,
@@ -22281,28 +22172,6 @@
       },
       "result": {
         "$ref": "#/$defs/HostStatus"
-      }
-    },
-    "commands/list": {
-      "description": "The commands mods contribute, for the command palette and keybindings.",
-      "direction": "client→server",
-      "kind": "request",
-      "params": {
-        "type": "null"
-      },
-      "result": {
-        "$ref": "#/$defs/ListResult4"
-      }
-    },
-    "commands/run": {
-      "description": "Run a mod-contributed command.",
-      "direction": "client→server",
-      "kind": "request",
-      "params": {
-        "$ref": "#/$defs/RunParams"
-      },
-      "result": {
-        "$ref": "#/$defs/RunResult"
       }
     },
     "coqo/event": {
@@ -23353,7 +23222,7 @@
       }
     },
     "mcp/call": {
-      "description": "Call a mod-contributed MCP tool for an agent session.",
+      "description": "Call one of the daemon's MCP tools for an agent session.",
       "direction": "client→server",
       "kind": "request",
       "params": {
@@ -23364,7 +23233,7 @@
       }
     },
     "mcp/tools": {
-      "description": "The MCP tools mods contribute, as the coqo-editor bridge offers them.",
+      "description": "The MCP tools the daemon runs, as the coqo-editor bridge offers them.",
       "direction": "client→server",
       "kind": "request",
       "params": {
@@ -23375,7 +23244,7 @@
       }
     },
     "mcp/toolsChanged": {
-      "description": "The mod-contributed MCP tools changed; list them again (live only).",
+      "description": "The daemon's MCP tools changed; list them again (live only).",
       "direction": "server→client",
       "event": {
         "$ref": "#/$defs/ToolsChangedEvent"
@@ -23767,7 +23636,7 @@
       },
       "kind": "topic",
       "params": {
-        "$ref": "#/$defs/RunParams2"
+        "$ref": "#/$defs/RunParams"
       }
     },
     "secrets/delete": {

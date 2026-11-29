@@ -16,14 +16,13 @@ use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::mods::tests::test_builtins;
+use crate::builtins::tests::test_registries;
 
 /// How often the tests' service reads the files.
 const TEST_POLL: Duration = Duration::from_millis(20);
 
 struct Fixture {
     tmp: TempDir,
-    mods: Mods,
     svc: Arc<SettingsService>,
     workspace: WorkspaceId,
     shutdown: CancellationToken,
@@ -39,8 +38,7 @@ impl Fixture {
         }
         let project = tmp.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
-        let mods = Mods::load(test_builtins(&tmp.path().join("mods")));
-        mods.start().await;
+        let mods = test_registries(&tmp.path().join("mods"));
         let workspaces =
             Arc::new(WorkspaceService::open(DataDirs::at(tmp.path().join("data"))).unwrap());
         let workspace = workspaces
@@ -62,7 +60,6 @@ impl Fixture {
         );
         Self {
             tmp,
-            mods,
             svc,
             workspace,
             shutdown,
@@ -103,7 +100,6 @@ impl Fixture {
 
     async fn stop(self) {
         self.shutdown.cancel();
-        self.mods.shutdown().await;
     }
 }
 
@@ -131,7 +127,7 @@ async fn loads_the_schema_and_the_users_file() {
     let got = fx.get().await;
     let ids: Vec<_> = got.sections.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(&ids[..2], ["appearance", "files"], "{ids:?}");
-    // Mods' manifests contribute too: Claude's settings get a section.
+    // Built-ins in other crates contribute too: Claude's settings get a section.
     assert!(ids.contains(&"claude"), "{ids:?}");
     assert_eq!(got.sections[0].provider, "coqo.workbench");
     assert!(got.user.exists);

@@ -2,7 +2,7 @@
 
 //! The alert engine on its own (dedupe, occurrences, resolving, read and
 //! dismissed, persistence, settings, the changes feed), the agent sources'
-//! rules, mods' alerts through `coqo.alerts@1`, and the whole path through
+//! rules, contributed sources' alerts through `coqo.alerts@1`, and the whole path through
 //! the real router: a scripted agent's permission request, question,
 //! finished turn and failure.
 
@@ -19,7 +19,7 @@ use coqo_agents::testing::{ScriptedProvider, Step};
 use coqo_kernel::ContributionRegistry;
 use coqo_kernel::alerts::{AlertLevel, AlertLink, Alerts as _, RaiseAlert};
 use coqo_kernel::contrib::AlertSource;
-use coqo_kernel::{ContributionPoint as _, ModError, points};
+use coqo_kernel::{ContributionPoint as _, KernelError, points};
 use coqo_protocol::methods::agents as agm;
 use coqo_protocol::methods::alerts::{
     self as am, Alert, AlertKind, AlertTarget, ChangesParams, DismissAllParams, DismissParams,
@@ -35,7 +35,7 @@ use futures_util::StreamExt as _;
 use tokio::sync::Notify;
 
 use super::agents::{self, session_alert};
-use super::{AlertService, ModAlerts, NewAlert};
+use super::{AlertService, NewAlert, SourceAlerts};
 use crate::daemon::DaemonContext;
 use crate::questions::OpenQuestion;
 use crate::routes;
@@ -510,10 +510,10 @@ fn each_state_maps_to_its_source_kind_and_target() {
     );
 }
 
-// ---- mods ---------------------------------------------------------------------
+// ---- contributed sources ------------------------------------------------------
 
 #[test]
-fn mods_raise_alerts_of_the_sources_they_contribute() {
+fn features_raise_alerts_of_the_sources_they_contribute() {
     let dir = tempfile::tempdir().unwrap();
     let registry = Arc::new(ContributionRegistry::new());
     registry.declare::<points::AlertSources>().unwrap();
@@ -530,7 +530,7 @@ fn mods_raise_alerts_of_the_sources_they_contribute() {
         )
         .unwrap();
     let svc = AlertService::open(&dir.path().join("coqo.db"), Some(Arc::clone(&registry))).unwrap();
-    let sink = ModAlerts::new(&svc);
+    let sink = SourceAlerts::new(&svc);
 
     let unknown = sink.raise(RaiseAlert::new(
         "ci.other".parse().unwrap(),
@@ -539,7 +539,7 @@ fn mods_raise_alerts_of_the_sources_they_contribute() {
         "CI failed",
     ));
     assert!(
-        matches!(unknown, Err(ModError::PermissionDenied(_))),
+        matches!(unknown, Err(KernelError::PermissionDenied(_))),
         "{unknown:?}"
     );
     let core = sink.raise(RaiseAlert::new(
@@ -548,7 +548,10 @@ fn mods_raise_alerts_of_the_sources_they_contribute() {
         AlertLevel::Done,
         "Spoofed",
     ));
-    assert!(core.is_err(), "a mod cannot raise a core source's alerts");
+    assert!(
+        core.is_err(),
+        "a feature cannot raise a core source's alerts"
+    );
 
     sink.raise(
         RaiseAlert::new(
@@ -595,7 +598,6 @@ struct Daemon {
 impl Daemon {
     async fn start(dir: &std::path::Path, agent: &ScriptedProvider) -> Self {
         let ctx = routes::tests::context_with(dir, agent.clone());
-        ctx.mods.start().await;
         let mut config = ServerConfig::new("coqod", "test");
         config.authenticator = Some(Arc::new(ctx.auth.clone()));
         let server = Server::new(routes::router(&ctx).unwrap(), config);
@@ -617,7 +619,6 @@ impl Daemon {
 
     async fn stop(self) {
         self.ctx.shutdown.cancel();
-        self.ctx.mods.shutdown().await;
     }
 }
 

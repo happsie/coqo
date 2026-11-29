@@ -19,20 +19,32 @@ fn open(f: &Fixture) -> Repo {
 }
 
 #[test]
-fn the_mod_provides_the_git_service() {
-    use coqo_kernel::manifest::{ActivationEvent, Tier};
-    use coqo_kernel::testing::{TestHost, block_on};
-    use coqo_kernel::{Mod as _, Service as _};
+fn register_provides_the_git_service_and_its_settings() {
+    use coqo_kernel::{Registries, Service as _, points};
 
-    let m = crate::manifest();
-    assert_eq!(m.id.as_str(), "coqo.git");
-    assert_eq!(m.tier, Tier::Core);
-    assert!(m.activates_on(&ActivationEvent::Startup));
-    let host = TestHost::new();
-    let cx = host.context(m.id.clone());
-    block_on(crate::GitMod::default().activate(cx.clone())).unwrap();
-    assert_eq!(host.services(), vec![(Git::service_ref(), m.id.clone())]);
-    assert!(cx.consume::<Git>().is_ok());
+    let registries = Registries::new();
+    crate::register(&registries, GitOptions::default()).unwrap();
+    let services: Vec<_> = registries
+        .services
+        .services()
+        .into_iter()
+        .map(|d| (d.service, d.provider.to_string()))
+        .collect();
+    assert_eq!(services, vec![(Git::service_ref(), "coqo.git".to_owned())]);
+    assert!(
+        registries
+            .services
+            .consume::<Git>(&Git::service_ref())
+            .is_ok()
+    );
+    let keys: Vec<_> = registries
+        .contributions
+        .contributions_of::<points::Settings>()
+        .unwrap()
+        .iter()
+        .map(|c| c.value.key.to_string())
+        .collect();
+    assert_eq!(keys, [crate::PULL_MODE, crate::AUTO_FETCH_MINUTES]);
 }
 
 // ---- status -----------------------------------------------------------------

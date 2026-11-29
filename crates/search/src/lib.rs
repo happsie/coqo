@@ -3,9 +3,9 @@
 //! `coqo.search`: project search and replace (PLAN §6 `search`, §7.1,
 //! issue #45).
 //!
-//! It provides the [`Search`] service (`coqo.search@1`); the daemon's
-//! `search/*` methods resolve it on every call, so disabling it turns
-//! them off.
+//! [`register`] provides the [`Search`] service (`coqo.search@1`) at
+//! daemon startup; the daemon's `search/*` methods resolve it on every
+//! call.
 //!
 //! - [`Search::compile`] checks a [`Query`] (pattern, regex or literal,
 //!   case, whole word, include and exclude globs) once and gives a
@@ -36,18 +36,13 @@ mod tests;
 use std::fmt;
 use std::sync::Arc;
 
-use coqo_kernel::{BoxFuture, Manifest, Mod, ModContext, ModError, Service, ServiceVersion};
+use coqo_kernel::{KernelError, Registries, Service, ServiceVersion};
 
 pub use matcher::{Match, MatchAt, Matcher, Replacement};
 pub use walk::{FileMatches, Overlay, Root, Summary};
 
-/// The mod's `coqo.mod.toml`.
-pub const MANIFEST: &str = include_str!("../coqo.mod.toml");
-
-/// The parsed, validated [`MANIFEST`].
-pub fn manifest() -> Manifest {
-    Manifest::from_toml_str(MANIFEST).expect("coqo.search's manifest is valid")
-}
+/// Who provides `coqo.search@1`.
+pub const PROVIDER: &str = "coqo.search";
 
 /// Longest preview of a matching line, in bytes. Longer lines show a window
 /// around the match, with `…` where they were cut.
@@ -136,19 +131,10 @@ impl Search {
     }
 }
 
-/// The mod: provides [`Search`] while active.
-#[derive(Debug, Default)]
-pub struct SearchMod;
-
-impl SearchMod {
-    /// The mod.
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Mod for SearchMod {
-    fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
-        Box::pin(async move { cx.provide::<Search>(Arc::new(Search)) })
-    }
+/// Provides [`Search`]. Called once, at daemon startup.
+pub fn register(registries: &Registries) -> Result<(), KernelError> {
+    registries
+        .registrar(PROVIDER.parse()?)
+        .provide::<Search>(Arc::new(Search));
+    Ok(())
 }

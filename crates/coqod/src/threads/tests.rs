@@ -11,7 +11,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coqo_git::testing::Fixture;
-use coqo_kernel::mods::BuiltinMods;
 use coqo_protocol::methods::agents::SessionId;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::git::DiffSide;
@@ -31,8 +30,8 @@ use tempfile::TempDir;
 
 use super::{ThreadService, register};
 use crate::git::GitService;
-use crate::mods::Mods;
 use crate::workspace::{self, WorkspaceService};
+use coqo_kernel::Registries;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -44,14 +43,13 @@ fn numbered() -> String {
 struct Harness {
     svc: Arc<ThreadService>,
     client: Client,
-    mods: Mods,
 }
 
 /// The services over data in `data`, served in-process.
 async fn harness(data: &Path) -> Harness {
     let workspaces = Arc::new(WorkspaceService::open(DataDirs::at(data)).unwrap());
-    let mods = Mods::load(BuiltinMods::new().with(coqo_git::MANIFEST, coqo_git::GitMod::default()));
-    mods.start().await;
+    let mods = Registries::new();
+    coqo_git::register(&mods, coqo_git::GitOptions::default()).unwrap();
     let git = GitService::new(Arc::clone(&workspaces), mods.clone());
     let svc = ThreadService::open(
         &DataDirs::at(data).global_db(),
@@ -68,7 +66,7 @@ async fn harness(data: &Path) -> Harness {
     let (client, _) = Client::connect(client_io, ClientConfig::new("test", "test"))
         .await
         .unwrap();
-    Harness { svc, client, mods }
+    Harness { svc, client }
 }
 
 impl Harness {
@@ -112,9 +110,7 @@ impl Harness {
         .await
     }
 
-    async fn stop(self) {
-        self.mods.shutdown().await;
-    }
+    async fn stop(self) {}
 }
 
 const DIFF: &str = "git:0:index..worktree";

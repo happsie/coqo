@@ -2,10 +2,10 @@
 
 //! How providers register, and how the session manager finds them.
 //!
-//! A provider mod contributes two things under the same id:
+//! A provider contributes two things under the same id:
 //!
-//! - its metadata to [`points::AgentProviders`] (`agent_providers`, also
-//!   declarable statically in `coqo.mod.toml`), for the provider picker;
+//! - its metadata to [`points::AgentProviders`] (`agent_providers`), for the
+//!   provider picker;
 //! - its runtime, an `Arc<dyn AgentProvider>`, to [`AgentProviderImpls`].
 //!
 //! [`register_provider`] does both. Each provider is a separate
@@ -13,16 +13,15 @@
 //! provider per service id, and Coqo runs several agent providers at once.
 //!
 //! The session manager reads providers through [`ProviderRegistry`], which
-//! the kernel's contribution registry implements in `coqod` (#147), and
-//! which [`StaticProviders`] and [`TestHost`] implement here.
+//! the kernel's [`ContributionRegistry`] (what `coqod` registers providers
+//! in, #147) and [`StaticProviders`] implement.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
-use coqo_kernel::testing::TestHost;
-use coqo_kernel::{ContributionPoint, ModContext, ModError, points};
+use coqo_kernel::{ContributionPoint, ContributionRegistry, KernelError, Registrar, points};
 use coqo_protocol::methods::agents::{ProviderInfo, ProviderKind};
 
 use crate::provider::AgentProvider;
@@ -38,13 +37,14 @@ impl ContributionPoint for AgentProviderImpls {
     type Value = Arc<dyn AgentProvider>;
 }
 
-/// Registers an in-process provider from a mod's `activate`: its metadata
-/// in `agent_providers` and its runtime in [`AgentProviderImpls`].
+/// Registers an in-process provider: its metadata in `agent_providers` and
+/// its runtime in [`AgentProviderImpls`] (declared here if it is not yet).
 pub fn register_provider(
-    cx: &ModContext,
+    cx: &Registrar,
     info: AgentProviderInfo,
     provider: Arc<dyn AgentProvider>,
-) -> Result<(), ModError> {
+) -> Result<(), KernelError> {
+    cx.declare::<AgentProviderImpls>()?;
     let id = info.id.clone();
     cx.contribute_as::<AgentProviderImpls>(id.clone(), provider)?;
     if let Err(e) = cx.contribute::<points::AgentProviders>(info) {
@@ -150,21 +150,21 @@ impl ProviderRegistry for StaticProviders {
     }
 }
 
-/// Reads what mods registered on a [`TestHost`] with [`register_provider`].
-impl ProviderRegistry for TestHost {
+/// The providers registered with [`register_provider`]: metadata in
+/// `agent_providers`, runtimes in [`AgentProviderImpls`]. Read on every
+/// lookup.
+impl ProviderRegistry for ContributionRegistry {
     fn providers(&self) -> Vec<ProviderInfo> {
-        self.contributions::<points::AgentProviders>()
+        self.contributions_of::<points::AgentProviders>()
+            .unwrap_or_default()
             .iter()
-            .map(|c| {
-                let runtime = self.contribution::<AgentProviderImpls>(c.id.as_str());
-                provider_info(&c.value, runtime.as_deref())
-            })
+            .map(|c| provider_info(&c.value, self.provider(c.id.as_str()).as_ref()))
             .collect()
     }
 
     fn provider(&self, id: &str) -> Option<Arc<dyn AgentProvider>> {
-        coqo_kernel::ContributionId::new(id).ok()?;
-        self.contribution::<AgentProviderImpls>(id)
-            .map(|p| Arc::clone(&*p))
+        let id = id.parse().ok()?;
+        let c = self.get_of::<AgentProviderImpls>(&id).ok()??;
+        Some(Arc::clone(&*c.value))
     }
 }

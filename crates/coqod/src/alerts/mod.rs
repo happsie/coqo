@@ -14,8 +14,9 @@
 //!   `sessions/changes`. Waiting on a permission request, a question or
 //!   blocked needs you; an error is an error; a finished turn is done.
 //!   Each resolves when the session moves on.
-//! - **Mods' sources** ([`ModAlerts`]): a mod contributes an alert source
-//!   to `alert_sources` and raises alerts through `coqo.alerts@1`.
+//! - **Contributed sources** ([`SourceAlerts`]): a built-in feature
+//!   contributes an alert source to `alert_sources` and raises alerts
+//!   through `coqo.alerts@1`.
 //! - **Settings:** do-not-disturb (for the UI and desktop notifications:
 //!   alerts are still recorded) and muted sources (which raise nothing).
 //!
@@ -33,8 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use coqo_agents::SessionManager;
 use coqo_kernel::alerts::{AlertLevel, AlertLink, Alerts, RaiseAlert};
-use coqo_kernel::{ContributionId, ModError, ProviderId, points};
-use coqo_kernel::{ContributionRegistry, ProviderKind};
+use coqo_kernel::{ContributionId, ContributionRegistry, KernelError, ProviderId, points};
 use coqo_protocol::methods::agents::SessionId;
 use coqo_protocol::methods::alerts::{
     self as am, Alert, AlertId, AlertKind, AlertList, AlertSettings, AlertSettingsInfo,
@@ -186,13 +186,13 @@ struct Inner {
 pub struct AlertService {
     inner: Mutex<Inner>,
     changes: broadcast::Sender<Sequenced<Alert>>,
-    /// Where mods' alert sources are listed.
+    /// Where contributed alert sources are listed.
     contributions: Option<Arc<ContributionRegistry>>,
 }
 
 impl AlertService {
-    /// The engine over the alerts in the global database at `db`. Mods'
-    /// alert sources are read from `contributions`.
+    /// The engine over the alerts in the global database at `db`.
+    /// Contributed alert sources are read from `contributions`.
     pub fn open(
         db: &Path,
         contributions: Option<Arc<ContributionRegistry>>,
@@ -430,7 +430,7 @@ impl AlertService {
         })
     }
 
-    /// The core sources and mods'.
+    /// The core sources and the contributed ones.
     fn sources(&self, muted: &[String]) -> Vec<AlertSourceInfo> {
         let mut out: Vec<AlertSourceInfo> = CORE_SOURCES
             .iter()
@@ -441,7 +441,7 @@ impl AlertService {
                 muted: muted.iter().any(|m| m == s.id),
             })
             .collect();
-        let mut mods: Vec<AlertSourceInfo> = self
+        let mut contributed: Vec<AlertSourceInfo> = self
             .contributions
             .as_ref()
             .and_then(|c| c.contributions_of::<points::AlertSources>().ok())
@@ -454,8 +454,8 @@ impl AlertService {
                 muted: muted.iter().any(|m| *m == c.value.id.as_str()),
             })
             .collect();
-        mods.sort_by(|a, b| a.id.cmp(&b.id));
-        out.extend(mods);
+        contributed.sort_by(|a, b| a.id.cmp(&b.id));
+        out.extend(contributed);
         out
     }
 
@@ -586,16 +586,15 @@ impl AlertService {
     }
 }
 
-// ---- mods ---------------------------------------------------------------------
+// ---- contributed sources ------------------------------------------------------
 
-/// `coqo.alerts@1` for mods: alerts of the sources mods contribute to
-/// `alert_sources`.
+/// `coqo.alerts@1`: alerts of the sources contributed to `alert_sources`.
 #[derive(Debug, Clone)]
-pub struct ModAlerts {
+pub struct SourceAlerts {
     svc: Weak<AlertService>,
 }
 
-impl ModAlerts {
+impl SourceAlerts {
     /// The service over `svc`.
     pub fn new(svc: &Arc<AlertService>) -> Self {
         Self {
@@ -603,14 +602,14 @@ impl ModAlerts {
         }
     }
 
-    fn engine(&self) -> Result<Arc<AlertService>, ModError> {
+    fn engine(&self) -> Result<Arc<AlertService>, KernelError> {
         self.svc
             .upgrade()
-            .ok_or_else(|| ModError::failed("the alert engine has stopped"))
+            .ok_or_else(|| KernelError::failed("the alert engine has stopped"))
     }
 
     /// Checks that `source` is a contributed alert source.
-    fn check_source(engine: &AlertService, source: &ContributionId) -> Result<(), ModError> {
+    fn check_source(engine: &AlertService, source: &ContributionId) -> Result<(), KernelError> {
         let known = engine
             .contributions
             .as_ref()
@@ -619,15 +618,15 @@ impl ModAlerts {
         if known && !CORE_SOURCES.iter().any(|s| s.id == source.as_str()) {
             Ok(())
         } else {
-            Err(ModError::PermissionDenied(format!(
+            Err(KernelError::PermissionDenied(format!(
                 "`{source}` is not an alert source: contribute it to `alert_sources` first"
             )))
         }
     }
 }
 
-impl Alerts for ModAlerts {
-    fn raise(&self, alert: RaiseAlert) -> Result<(), ModError> {
+impl Alerts for SourceAlerts {
+    fn raise(&self, alert: RaiseAlert) -> Result<(), KernelError> {
         let engine = self.engine()?;
         Self::check_source(&engine, &alert.source)?;
         let kind = match alert.level {
@@ -668,16 +667,16 @@ impl Alerts for ModAlerts {
                 target,
             })
             .map(drop)
-            .map_err(ModError::other)
+            .map_err(KernelError::other)
     }
 
-    fn resolve(&self, source: &ContributionId, key: &str) -> Result<(), ModError> {
+    fn resolve(&self, source: &ContributionId, key: &str) -> Result<(), KernelError> {
         let engine = self.engine()?;
         Self::check_source(&engine, source)?;
         engine
             .resolve(source.as_str(), key)
             .map(drop)
-            .map_err(ModError::other)
+            .map_err(KernelError::other)
     }
 }
 
@@ -687,7 +686,7 @@ pub const PROVIDER: &str = "coqo.alerts";
 /// The daemon's alert engine on its global database: follows `sessions`
 /// (with `questions` and `skeletons` for the question or skeleton a session
 /// waits on) and provides
-/// `coqo.alerts@1` to mods.
+/// `coqo.alerts@1` in the daemon's registries.
 pub fn open(
     ctx: &DaemonContext,
     sessions: SessionManager,
@@ -696,16 +695,15 @@ pub fn open(
 ) -> anyhow::Result<Arc<AlertService>> {
     let svc = AlertService::open(
         &ctx.data.global_db(),
-        Some(Arc::clone(&ctx.mods.contributions)),
+        Some(Arc::clone(&ctx.registries.contributions)),
     )?;
     agents::AgentSource::new(Arc::clone(&svc), sessions, Some(questions))
         .with_skeletons(skeletons)
         .spawn(ctx.shutdown.clone());
     let provider: ProviderId = PROVIDER.parse()?;
-    let sink: Arc<dyn Alerts> = Arc::new(ModAlerts::new(&svc));
-    ctx.mods.services.provide(
+    let sink: Arc<dyn Alerts> = Arc::new(SourceAlerts::new(&svc));
+    ctx.registries.services.provide(
         provider,
-        ProviderKind::Builtin,
         <dyn Alerts as coqo_kernel::Service>::service_ref(),
         sink,
     );

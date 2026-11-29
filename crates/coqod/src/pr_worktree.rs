@@ -69,8 +69,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::buffers::BufferService;
 use crate::inbox::{InboxService, Managed, change_key};
-use crate::mods::Mods;
 use crate::workspace::WorkspaceService;
+use coqo_kernel::Registries;
 
 #[cfg(test)]
 mod tests;
@@ -89,21 +89,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Where the `git` mod's service comes from.
+/// Where the `coqo.git` service comes from.
 pub type GitSource = Arc<dyn Fn() -> Result<Arc<Git>, ErrorObject> + Send + Sync>;
 /// Reads `inbox.worktree_grace_h`.
 pub type GraceSource = Arc<dyn Fn() -> u64 + Send + Sync>;
 
-/// The git service of the daemon's mods.
-pub fn git_from(mods: &Mods) -> GitSource {
-    let mods = mods.clone();
+/// The `coqo.git` service in the daemon's registries.
+pub fn git_from(registries: &Registries) -> GitSource {
+    let registries = registries.clone();
     Arc::new(move || {
-        mods.services
+        registries
+            .services
             .consume::<Git>(&Git::service_ref())
             .map_err(|e| {
                 ErrorObject::new(
                     codes::NOT_A_REPOSITORY,
-                    format!("git is not available: the coqo.git mod is not active ({e})"),
+                    format!("git is not available: the coqo.git service is not registered ({e})"),
                 )
             })
     })
@@ -1071,7 +1072,7 @@ pub fn open(
     let svc = PrWorktrees::new(PrWorktreeConfig {
         inbox,
         workspaces,
-        git: git_from(&ctx.mods),
+        git: git_from(&ctx.registries),
         guards,
         grace_h: Arc::new(move || {
             settings

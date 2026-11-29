@@ -33,7 +33,6 @@ struct Daemon {
 impl Daemon {
     async fn start(dir: &std::path::Path, agent: &ScriptedProvider) -> Self {
         let ctx = routes::tests::context_with(dir, agent.clone());
-        ctx.mods.start().await;
         let mut config = ServerConfig::new("coqod", "test");
         config.authenticator = Some(Arc::new(ctx.auth.clone()));
         let server = Server::new(routes::router(&ctx).unwrap(), config);
@@ -51,7 +50,6 @@ impl Daemon {
 
     async fn stop(self) {
         self.ctx.shutdown.cancel();
-        self.ctx.mods.shutdown().await;
     }
 }
 

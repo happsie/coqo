@@ -2,45 +2,31 @@
 
 //! Typed, versioned service registry (PLAN §5).
 //!
-//! Mods [`provide`](ServiceRegistry::provide) and
-//! [`consume`](ServiceRegistry::consume) services such as `coqo.git@1`. A
+//! Built-in features [`provide`](ServiceRegistry::provide) and the daemon
+//! [`consume`](ServiceRegistry::consume)s services such as `coqo.git@1`. A
 //! service value is any `Arc<T>`, usually `Arc<dyn SomeTrait>`, and consumers
 //! name the same `T` to get it back.
 //!
 //! # Resolution
 //!
 //! For each service id and **major** version there is at most one *active*
-//! provider:
-//!
-//! 1. a [`ProviderKind::Mod`] provider beats a [`ProviderKind::Builtin`], so any
-//!    mod can replace a built-in;
-//! 2. within the same kind, the most recent registration wins.
+//! provider: the most recent registration.
 //!
 //! A consumer asking for `coqo.git@1.2` gets the active `coqo.git` major-1
 //! provider if it is at version `1.2` or later, and a
 //! [`ServiceError::VersionMismatch`] otherwise. Withdrawing the active
-//! provider (for example when a mod is disabled) brings the next one back.
+//! provider brings the previous one back.
 
 use std::any::type_name;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use crate::{AnyArc, ModError};
+use crate::{AnyArc, KernelError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::id::{ProviderId, ServiceId, ServiceRef, ServiceVersion};
-
-/// Whether a provider ships with Coqo or comes from a mod.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderKind {
-    /// Built into Coqo. Any mod providing the same service replaces it.
-    Builtin,
-    /// Installed or user mod.
-    Mod,
-}
 
 /// Why a service could not be provided or consumed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -71,14 +57,14 @@ pub enum ServiceError {
     },
 }
 
-impl From<ServiceError> for ModError {
+impl From<ServiceError> for KernelError {
     fn from(e: ServiceError) -> Self {
         match e {
-            ServiceError::NotFound(service) => ModError::ServiceNotFound(service),
+            ServiceError::NotFound(service) => KernelError::ServiceNotFound(service),
             ServiceError::VersionMismatch {
                 requested,
                 available,
-            } => ModError::ServiceVersionMismatch {
+            } => KernelError::ServiceVersionMismatch {
                 requested,
                 available,
             },
@@ -87,7 +73,7 @@ impl From<ServiceError> for ModError {
                 provider,
                 expected,
                 actual,
-            } => ModError::ServiceTypeMismatch {
+            } => KernelError::ServiceTypeMismatch {
                 service,
                 provider,
                 expected,
@@ -115,25 +101,16 @@ pub struct ServiceDescriptor {
     pub service: ServiceRef,
     /// Who provides it.
     pub provider: ProviderId,
-    /// Built-in or mod.
-    pub kind: ProviderKind,
     /// Whether this provider currently serves its id and major version.
     pub active: bool,
 }
 
 struct Entry {
     provider: ProviderId,
-    kind: ProviderKind,
     version: ServiceVersion,
     seq: u64,
     /// An erased `Arc<T>`, so unsized `T` works too.
     value: AnyArc,
-}
-
-impl Entry {
-    fn rank(&self) -> (ProviderKind, u64) {
-        (self.kind, self.seq)
-    }
 }
 
 #[derive(Default)]
@@ -149,7 +126,7 @@ impl Inner {
             .get(id)?
             .iter()
             .filter(|e| e.version.major == major)
-            .max_by_key(|e| e.rank())
+            .max_by_key(|e| e.seq)
     }
 
     /// Versions of the active providers of `id`, one per major, ascending.
@@ -204,37 +181,24 @@ impl ServiceRegistry {
     /// If `provider` already provides the same id and major version, that
     /// registration is replaced (for hot reload); it then counts as the most
     /// recent one.
-    pub fn provide<T>(
-        &self,
-        provider: ProviderId,
-        kind: ProviderKind,
-        service: ServiceRef,
-        value: Arc<T>,
-    ) where
+    pub fn provide<T>(&self, provider: ProviderId, service: ServiceRef, value: Arc<T>)
+    where
         T: ?Sized + Send + Sync + 'static,
     {
-        self.provide_any(provider, kind, service, AnyArc::new(value));
+        self.provide_any(provider, service, AnyArc::new(value));
     }
 
-    /// [`provide`](Self::provide) with a type-erased value, as mods hand it
-    /// to the [`ModHost`](coqo_kernel::ModHost). Consumers name the erased
-    /// type to get it back.
-    pub fn provide_any(
-        &self,
-        provider: ProviderId,
-        kind: ProviderKind,
-        service: ServiceRef,
-        value: AnyArc,
-    ) {
+    /// [`provide`](Self::provide) with a type-erased value. Consumers name
+    /// the erased type to get it back.
+    pub fn provide_any(&self, provider: ProviderId, service: ServiceRef, value: AnyArc) {
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let seq = inner.next_seq;
         inner.next_seq += 1;
         let entries = inner.services.entry(service.id.clone()).or_default();
         entries.retain(|e| !(e.provider == provider && e.version.major == service.version.major));
-        tracing::debug!(%service, %provider, ?kind, "service provided");
+        tracing::debug!(%service, %provider, "service provided");
         entries.push(Entry {
             provider,
-            kind,
             version: service.version,
             seq,
             value,
@@ -271,7 +235,6 @@ impl ServiceRegistry {
             ServiceDescriptor {
                 service: ServiceRef::new(request.id.clone(), entry.version),
                 provider: entry.provider.clone(),
-                kind: entry.kind,
                 active: true,
             },
             entry.value.clone(),
@@ -285,7 +248,6 @@ impl ServiceRegistry {
         Ok(ServiceDescriptor {
             service: ServiceRef::new(request.id.clone(), entry.version),
             provider: entry.provider.clone(),
-            kind: entry.kind,
             active: true,
         })
     }
@@ -331,8 +293,7 @@ impl ServiceRegistry {
         removed
     }
 
-    /// Removes every service `provider` registered, e.g. when its mod is
-    /// disabled. Returns how many registrations were removed.
+    /// Removes every service `provider` registered. Returns how many registrations were removed.
     pub fn withdraw_provider(&self, provider: &ProviderId) -> usize {
         let mut inner = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let mut removed = 0;
@@ -365,7 +326,6 @@ impl ServiceRegistry {
                     ServiceDescriptor {
                         service: ServiceRef::new(id.clone(), e.version),
                         provider: e.provider.clone(),
-                        kind: e.kind,
                         active,
                     }
                 })
@@ -405,10 +365,10 @@ mod tests {
         }
     }
 
-    struct ModGit;
-    impl Git for ModGit {
+    struct OtherGit;
+    impl Git for OtherGit {
         fn name(&self) -> &'static str {
-            "mod"
+            "other"
         }
     }
 
@@ -430,12 +390,7 @@ mod tests {
     fn resolves_a_provided_service() {
         let registry = ServiceRegistry::new();
         let value: Arc<dyn Git> = Arc::new(BuiltinGit);
-        registry.provide(
-            pid("coqo.git"),
-            ProviderKind::Builtin,
-            sref("coqo.git@1.2"),
-            value,
-        );
+        registry.provide(pid("coqo.git"), sref("coqo.git@1.2"), value);
 
         assert_eq!(git(&registry, "coqo.git@1"), Ok("builtin"));
         assert_eq!(git(&registry, "coqo.git@1.2"), Ok("builtin"));
@@ -457,12 +412,7 @@ mod tests {
     fn version_mismatch() {
         let registry = ServiceRegistry::new();
         let value: Arc<dyn Git> = Arc::new(BuiltinGit);
-        registry.provide(
-            pid("coqo.git"),
-            ProviderKind::Builtin,
-            sref("coqo.git@1.1"),
-            value,
-        );
+        registry.provide(pid("coqo.git"), sref("coqo.git@1.1"), value);
 
         let expected = |requested: &str| ServiceError::VersionMismatch {
             requested: sref(requested),
@@ -486,37 +436,22 @@ mod tests {
     fn majors_coexist() {
         let registry = ServiceRegistry::new();
         let v1: Arc<dyn Git> = Arc::new(BuiltinGit);
-        let v2: Arc<dyn Git> = Arc::new(ModGit);
-        registry.provide(
-            pid("coqo.git"),
-            ProviderKind::Builtin,
-            sref("coqo.git@1"),
-            v1,
-        );
-        registry.provide(pid("acme.git"), ProviderKind::Mod, sref("coqo.git@2"), v2);
+        let v2: Arc<dyn Git> = Arc::new(OtherGit);
+        registry.provide(pid("coqo.git"), sref("coqo.git@1"), v1);
+        registry.provide(pid("acme.git"), sref("coqo.git@2"), v2);
 
         assert_eq!(git(&registry, "coqo.git@1"), Ok("builtin"));
-        assert_eq!(git(&registry, "coqo.git@2"), Ok("mod"));
+        assert_eq!(git(&registry, "coqo.git@2"), Ok("other"));
     }
 
     #[test]
-    fn mod_replaces_builtin_and_withdrawal_restores_it() {
+    fn a_later_provider_replaces_the_builtin_and_withdrawal_restores_it() {
         let registry = ServiceRegistry::new();
         let builtin: Arc<dyn Git> = Arc::new(BuiltinGit);
-        let replacement: Arc<dyn Git> = Arc::new(ModGit);
-        registry.provide(
-            pid("coqo.git"),
-            ProviderKind::Builtin,
-            sref("coqo.git@1"),
-            builtin,
-        );
-        registry.provide(
-            pid("acme.git"),
-            ProviderKind::Mod,
-            sref("coqo.git@1"),
-            replacement,
-        );
-        assert_eq!(git(&registry, "coqo.git@1"), Ok("mod"));
+        let replacement: Arc<dyn Git> = Arc::new(OtherGit);
+        registry.provide(pid("coqo.git"), sref("coqo.git@1"), builtin);
+        registry.provide(pid("acme.git"), sref("coqo.git@1"), replacement);
+        assert_eq!(git(&registry, "coqo.git@1"), Ok("other"));
 
         let listed = registry.services();
         assert_eq!(listed.len(), 2);
@@ -536,38 +471,13 @@ mod tests {
     }
 
     #[test]
-    fn builtin_registered_later_does_not_displace_a_mod() {
-        let registry = ServiceRegistry::new();
-        let replacement: Arc<dyn Git> = Arc::new(ModGit);
-        let builtin: Arc<dyn Git> = Arc::new(BuiltinGit);
-        registry.provide(
-            pid("acme.git"),
-            ProviderKind::Mod,
-            sref("coqo.git@1"),
-            replacement,
-        );
-        registry.provide(
-            pid("coqo.git"),
-            ProviderKind::Builtin,
-            sref("coqo.git@1"),
-            builtin,
-        );
-        assert_eq!(git(&registry, "coqo.git@1"), Ok("mod"));
-    }
-
-    #[test]
-    fn later_mod_replaces_earlier_mod() {
+    fn later_provider_replaces_earlier_one() {
         let registry = ServiceRegistry::new();
         let first: Arc<dyn Git> = Arc::new(BuiltinGit);
-        let second: Arc<dyn Git> = Arc::new(ModGit);
-        registry.provide(pid("one.git"), ProviderKind::Mod, sref("coqo.git@1"), first);
-        registry.provide(
-            pid("two.git"),
-            ProviderKind::Mod,
-            sref("coqo.git@1"),
-            second,
-        );
-        assert_eq!(git(&registry, "coqo.git@1"), Ok("mod"));
+        let second: Arc<dyn Git> = Arc::new(OtherGit);
+        registry.provide(pid("one.git"), sref("coqo.git@1"), first);
+        registry.provide(pid("two.git"), sref("coqo.git@1"), second);
+        assert_eq!(git(&registry, "coqo.git@1"), Ok("other"));
         assert_eq!(
             registry.withdraw(&pid("two.git"), &ServiceId::new("coqo.git").unwrap()),
             1
@@ -579,20 +489,10 @@ mod tests {
     fn replacement_with_too_old_minor_is_a_mismatch() {
         let registry = ServiceRegistry::new();
         let builtin: Arc<dyn Git> = Arc::new(BuiltinGit);
-        let replacement: Arc<dyn Git> = Arc::new(ModGit);
-        registry.provide(
-            pid("coqo.git"),
-            ProviderKind::Builtin,
-            sref("coqo.git@1.3"),
-            builtin,
-        );
-        registry.provide(
-            pid("acme.git"),
-            ProviderKind::Mod,
-            sref("coqo.git@1.1"),
-            replacement,
-        );
-        assert_eq!(git(&registry, "coqo.git@1.1"), Ok("mod"));
+        let replacement: Arc<dyn Git> = Arc::new(OtherGit);
+        registry.provide(pid("coqo.git"), sref("coqo.git@1.3"), builtin);
+        registry.provide(pid("acme.git"), sref("coqo.git@1.1"), replacement);
+        assert_eq!(git(&registry, "coqo.git@1.1"), Ok("other"));
         assert!(matches!(
             git(&registry, "coqo.git@1.3"),
             Err(ServiceError::VersionMismatch { .. })
@@ -603,32 +503,17 @@ mod tests {
     fn reproviding_replaces_own_registration() {
         let registry = ServiceRegistry::new();
         let first: Arc<dyn Git> = Arc::new(BuiltinGit);
-        let second: Arc<dyn Git> = Arc::new(ModGit);
-        registry.provide(
-            pid("acme.git"),
-            ProviderKind::Mod,
-            sref("coqo.git@1"),
-            first,
-        );
-        registry.provide(
-            pid("acme.git"),
-            ProviderKind::Mod,
-            sref("coqo.git@1.1"),
-            second,
-        );
+        let second: Arc<dyn Git> = Arc::new(OtherGit);
+        registry.provide(pid("acme.git"), sref("coqo.git@1"), first);
+        registry.provide(pid("acme.git"), sref("coqo.git@1.1"), second);
         assert_eq!(registry.services().len(), 1);
-        assert_eq!(git(&registry, "coqo.git@1.1"), Ok("mod"));
+        assert_eq!(git(&registry, "coqo.git@1.1"), Ok("other"));
     }
 
     #[test]
     fn type_mismatch() {
         let registry = ServiceRegistry::new();
-        registry.provide(
-            pid("coqo.git"),
-            ProviderKind::Builtin,
-            sref("coqo.git@1"),
-            Arc::new(42_u32),
-        );
+        registry.provide(pid("coqo.git"), sref("coqo.git@1"), Arc::new(42_u32));
         assert_eq!(*registry.consume::<u32>(&sref("coqo.git@1")).unwrap(), 42);
         assert!(matches!(
             git(&registry, "coqo.git@1"),
@@ -641,12 +526,7 @@ mod tests {
         let registry = ServiceRegistry::new();
         let mut rx = registry.subscribe();
         assert_eq!(registry.generation(), 0);
-        registry.provide(
-            pid("coqo.git"),
-            ProviderKind::Builtin,
-            sref("coqo.git@1"),
-            Arc::new(()),
-        );
+        registry.provide(pid("coqo.git"), sref("coqo.git@1"), Arc::new(()));
         assert_eq!(registry.generation(), 1);
         assert!(rx.has_changed().unwrap());
         rx.mark_unchanged();

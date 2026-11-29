@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `git/*`: everyday git on a workspace root's repository (PLAN §7.7), from
-//! the `coqo.git` mod.
+//! the `coqo.git` service.
 //!
 //! Every method names a workspace root; the daemon opens the git
 //! repository whose work tree contains it. **Paths are relative to the

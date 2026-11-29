@@ -56,3 +56,19 @@ To keep this change mechanical, the kernel still has the in-process registration
 - If an extension point is wanted later, it gets its own ADR, designed against real use.
 - ADRs 0014, 0018, 0023, 0025 and 0032 keep their text as a record. Where they speak of mods, read "built-in features".
 - PLAN §5 and §6 now describe the kernel and the built-in features. The M2 milestone, and the spikes S7 and S10, are dropped.
+
+## Amendment (#490): direct registration
+
+**Status:** Accepted, 2026-11-29.
+
+The in-process lifecycle kept under "What stays, on purpose" is gone. Each built-in feature now registers directly at daemon startup:
+
+- **A plain function per feature.** `coqo_git::register(&registries, GitOptions)`, `coqo_search::register(&registries)`, `coqo_agent_claude::register(&registries, ClaudeOptions)` and `coqod::settings::workbench::register(&registries)`. `coqod::builtins::register` calls them in order; a failure is logged and the daemon carries on without that feature, as an activation failure did before.
+- **`coqo_kernel::Registries`** holds the service registry and the contribution registry, with the kernel's points declared. `Registries::registrar(provider)` returns a `Registrar`, which records which feature (`coqo.git`, `coqo.claude`, …) provides a service or makes a contribution. It has `provide`, `consume`, `declare`, `contribute`, `register_settings` and the matching withdrawals.
+- **Removed:** the `Mod` trait, `ModContext`, `ModManager`, `BuiltinMods`, the guard and host, the manifest and every `coqo.mod.toml`, `API_VERSION` and the `semver` and `toml` kernel dependencies. `ModError` is now `KernelError`. Services have no provider kind: the latest registration wins and a withdrawal restores the one before.
+- **Points kept:** only the ones something still reads: `settings`, `settings_sections`, `agent_providers` and `alert_sources`. The commands, keybindings, menus, views, status items, languages, LSP servers, debug adapters, MCP tools, slash commands, context providers and themes points had no consumer and were removed with their types. No built-in contributes an alert source yet. The engine still lists and accepts contributed ones, through `coqo.alerts@1`.
+- **`commands/*` removed.** `commands/list` and `commands/run` served only the commands mods contributed. After #485 nothing contributed any, so the palette showed none. The routes, their protocol types, the codes 1901 and 1902 (not reused), and the UI's daemon-command provider are gone. The palette lists the UI's own commands as before.
+- **MCP tools.** `McpToolService` holds only the daemon's built-in tools (`add_builtin`), the `lsp_*` tools of #451. The mod-tool half, with its name mangling and contribution watcher, is gone. `mcp/tools` and `mcp/call` are unchanged on the wire.
+- **The `hello` fixture** (`coqo_kernel::testing::hello`) is deleted. Its tests covered the mod lifecycle and `commands/*`.
+
+Protocol method names, settings ids and alert source ids are unchanged, except for the removed `commands/*`.

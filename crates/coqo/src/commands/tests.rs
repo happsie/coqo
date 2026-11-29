@@ -2,14 +2,9 @@
 
 //! The command palette in a workbench window: fuzzy search, running a
 //! command where the focus was, commands of other contexts hidden, typing
-//! that never fires a shortcut, the user's keybindings, and the daemon's
-//! commands (`commands/*`) from a real daemon.
+//! that never fires a shortcut, and the user's keybindings.
 
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, rc::Rc};
 
 use coqo_ui::{
     Appearance,
@@ -22,63 +17,10 @@ use coqo_ui::{
     test::{TestAppContext, TestWindowExt as _},
 };
 
-use super::{
-    Command, CommandFiles, CommandRegistry, OPEN_COMMANDS_KEY, OPEN_SEARCH_KEY,
-    mods::{ModCommands, RunModCommand},
-    register,
-};
-use crate::{
-    daemon,
-    shell::{DEFAULT_WORKSPACE, Shell},
-    test_support::TIMEOUT,
-};
+use super::{Command, CommandFiles, CommandRegistry, OPEN_COMMANDS_KEY, OPEN_SEARCH_KEY, register};
+use crate::shell::{DEFAULT_WORKSPACE, Shell};
 
 gpui::actions!(palette_test, [Say, Probe, Plain]);
-
-/// The command of the kernel's `hello` test fixture, which [`CommandDaemon`]
-/// serves.
-const GREET: &str = coqo_kernel::testing::hello::GREET;
-
-/// The daemon's `commands/*` (and `workspace/*`) on a socket, over the
-/// kernel's `hello` test fixture: the daemon ships no command of its own.
-struct CommandDaemon {
-    _runtime: tokio::runtime::Runtime,
-    paths: coqo_client::DaemonPaths,
-}
-
-impl CommandDaemon {
-    fn start(dir: &std::path::Path) -> Self {
-        use coqo_kernel::testing::hello;
-        use coqo_protocol::{Router, Server, ServerConfig};
-
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let paths = coqo_client::DaemonPaths::at(dir.join("run"));
-        let data = coqo_storage::DataDirs::at(dir.join("data"));
-        std::fs::create_dir_all(data.root()).unwrap();
-        let entered = runtime.enter();
-        let mods = coqod::mods::Mods::load(
-            coqo_kernel::mods::BuiltinMods::new().with(hello::MANIFEST, hello::Hello::new()),
-        );
-        runtime.block_on(mods.start());
-        let workspaces =
-            std::sync::Arc::new(coqod::workspace::WorkspaceService::open(data).unwrap());
-        let router = coqod::workspace::register(Router::new(), workspaces);
-        let router = coqod::commands::register(router, mods);
-        let server = Server::new(router, ServerConfig::new("coqod", "test"));
-        coqo_client::RuntimeDir::create(paths.runtime_dir()).unwrap();
-        let listener = tokio::net::UnixListener::bind(paths.socket()).unwrap();
-        runtime.spawn(coqo_protocol::unix::serve_unix(server, listener));
-        drop(entered);
-        Self {
-            _runtime: runtime,
-            paths,
-        }
-    }
-}
 
 /// A tab with its own key context, `Probe`, that counts [`Probe`]s.
 struct ProbeTab {
@@ -137,17 +79,12 @@ fn test_commands() -> Vec<Command> {
     ]
 }
 
-fn open_ui(daemon: Option<&coqo_client::DaemonPaths>) -> Ui {
+fn open_ui() -> Ui {
     let cx = TestAppContext::single();
     cx.executor().allow_parking();
     let counts = Counts::default();
     let (window, shell) = cx.update(|cx| {
         coqo_ui::init(Appearance::Dark, cx);
-        if let Some(d) = daemon {
-            let mut config = daemon::DaemonConfig::at(d.clone());
-            config.spawn = false;
-            daemon::init(config, cx);
-        }
         crate::workspace::init(None, cx);
         crate::shell::init(cx);
         register(cx, test_commands());
@@ -213,18 +150,6 @@ impl Ui {
         self.settle();
     }
 
-    fn wait_for(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            self.settle();
-            if done(self) {
-                return;
-            }
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
     fn palette_open(&mut self) -> bool {
         self.cx.read(|cx| self.shell.read(cx).palette().is_some())
     }
@@ -267,7 +192,7 @@ impl Ui {
 
 #[test]
 fn the_palette_runs_a_fuzzy_match_where_the_focus_was() {
-    let mut ui = open_ui(None);
+    let mut ui = open_ui();
     ui.press(OPEN_COMMANDS_KEY);
     assert!(ui.palette_open());
     let text = ui.cx.read(|cx| {
@@ -331,7 +256,7 @@ fn the_palette_runs_a_fuzzy_match_where_the_focus_was() {
 
 #[test]
 fn the_header_search_opens_the_default_mode_and_arrows_move() {
-    let mut ui = open_ui(None);
+    let mut ui = open_ui();
     ui.frame(|window, cx| window.click("command-search", cx));
     ui.settle();
     assert!(ui.palette_open());
@@ -374,7 +299,7 @@ fn the_header_search_opens_the_default_mode_and_arrows_move() {
 
 #[test]
 fn typing_in_the_palette_fires_no_shortcut() {
-    let mut ui = open_ui(None);
+    let mut ui = open_ui();
     // Outside a text field the plain key runs its command.
     ui.press("g");
     assert_eq!(*ui.counts.plain.borrow(), 1);
@@ -404,7 +329,7 @@ fn user_keybindings_override_defaults_and_report_problems() {
 "#,
     )
     .unwrap();
-    let mut ui = open_ui(None);
+    let mut ui = open_ui();
     ui.cx.update(|cx| {
         super::use_files(
             CommandFiles {
@@ -454,63 +379,6 @@ fn user_keybindings_override_defaults_and_report_problems() {
         .cx
         .read(|cx| cx.global::<CommandRegistry>().last_problems().to_vec());
     assert!(problems.is_empty(), "{problems:?}");
-}
-
-#[test]
-fn commands_from_the_daemon_appear_and_can_be_bound() {
-    let tmp = tempfile::tempdir().unwrap();
-    let daemon = CommandDaemon::start(tmp.path());
-    let mut ui = open_ui(Some(&daemon.paths));
-    ui.wait_for("the daemon's commands", |ui| {
-        ui.cx
-            .read(|cx| cx.global::<CommandRegistry>().get(GREET).is_some())
-    });
-    // In the palette, under the command's category.
-    ui.press(OPEN_COMMANDS_KEY);
-    ui.type_text("h e l l o");
-    let item = ui.item(GREET).expect("hello.greet is listed");
-    assert_eq!(item.title, "Say hello");
-    assert_eq!(item.prefix.as_deref(), Some("Hello"));
-    ui.press("enter");
-    let last = |ui: &mut Ui| {
-        ui.cx.read(|cx| {
-            ModCommands::global(cx)
-                .and_then(|m| m.read(cx).last().cloned())
-                .map(|(id, outcome)| (id.to_string(), outcome))
-        })
-    };
-    ui.wait_for("the command to run", |ui| last(ui).is_some());
-    assert_eq!(
-        last(&mut ui),
-        Some((GREET.to_owned(), Ok(serde_json::json!("Hello, world!"))))
-    );
-
-    // Bound by the user, it runs from the keyboard.
-    let path = tmp.path().join(super::keyfile::FILE_NAME);
-    std::fs::write(&path, "\"hello.greet\" = \"ctrl+alt+h\"\n").unwrap();
-    ui.cx.update(|cx| {
-        super::use_files(
-            CommandFiles {
-                keybindings: Some(path),
-                recent: None,
-            },
-            cx,
-        )
-    });
-    ui.cx.update(|cx| {
-        ModCommands::global(cx)
-            .unwrap()
-            .update(cx, |m, _| m.clear_last_for_tests())
-    });
-    ui.press("ctrl-alt-h");
-    ui.wait_for("the bound command to run", |ui| last(ui).is_some());
-    assert_eq!(last(&mut ui).unwrap().0, GREET);
-    let action = ui.cx.read(|cx| {
-        cx.global::<CommandRegistry>()
-            .get(GREET)
-            .map(|c| c.runs(&RunModCommand { id: GREET.into() }))
-    });
-    assert_eq!(action, Some(true));
 }
 
 /// Renders the palette offscreen to PNGs for docs/design/palette.md. Needs

@@ -87,7 +87,7 @@ pub trait AgentTerminals: Send + Sync + 'static {
 }
 
 /// An [`AgentTerminals`] that can be set after the provider is built, like
-/// [`FsHandle`](crate::FsHandle): built-in provider mods activate before
+/// [`FsHandle`](crate::FsHandle): built-in providers register before
 /// the daemon's terminals exist. Cheap to clone; clones share the slot.
 /// Agents that connect while it is empty are not offered terminals.
 #[derive(Clone, Default)]

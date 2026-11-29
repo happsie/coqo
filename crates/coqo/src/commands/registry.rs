@@ -27,15 +27,6 @@ use super::keyfile::{self, UserKeys};
 /// How many recently used commands are remembered.
 const RECENT_MAX: usize = 30;
 
-/// Where a command comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Origin {
-    /// Coqo's own views.
-    Core,
-    /// A mod in the daemon (its id).
-    Mod(SharedString),
-}
-
 /// A command: what the palette lists and a key runs.
 pub struct Command {
     /// Unique id, such as `diff.next_hunk`: what `keybindings.toml` names.
@@ -54,7 +45,6 @@ pub struct Command {
     pub action: Box<dyn Action>,
     /// Whether the palette lists it (the palette's own openers don't).
     pub in_palette: bool,
-    pub origin: Origin,
 }
 
 impl Clone for Command {
@@ -67,7 +57,6 @@ impl Clone for Command {
             context: self.context.clone(),
             action: self.action.boxed_clone(),
             in_palette: self.in_palette,
-            origin: self.origin.clone(),
         }
     }
 }
@@ -110,7 +99,6 @@ impl Command {
             context: None,
             action,
             in_palette: true,
-            origin: Origin::Core,
         }
     }
 
@@ -164,9 +152,6 @@ pub struct CommandRegistry {
     recent: Vec<SharedString>,
     /// Where the recently used list is kept, once set.
     recent_path: Option<PathBuf>,
-    /// Whether the daemon's commands are in (or there is no daemon), so an
-    /// unknown id in the user's file is really unknown.
-    pub(crate) complete: bool,
     /// Problems already logged.
     reported: HashSet<String>,
     /// What [`report`] found last.
@@ -206,11 +191,6 @@ impl CommandRegistry {
             Some(existing) => *existing = command,
             None => self.commands.push(command),
         }
-    }
-
-    /// Remove the commands `f` picks.
-    pub fn remove_where(&mut self, f: impl Fn(&Command) -> bool) {
-        self.commands.retain(|c| !f(c));
     }
 
     /// Every command, in registration order.
@@ -281,15 +261,13 @@ impl CommandRegistry {
     }
 
     /// What's wrong with the keybindings: the file's problems, ids no
-    /// command has (once the daemon's commands are in), and keys bound to
-    /// more than one command in the same context.
+    /// command has, and keys bound to more than one command in the same
+    /// context.
     pub fn problems(&self) -> Vec<String> {
         let mut problems = self.user.problems.clone();
-        if self.complete {
-            for id in self.user.overrides.keys() {
-                if self.get(id).is_none() {
-                    problems.push(format!("`{id}`: no command has this id"));
-                }
+        for id in self.user.overrides.keys() {
+            if self.get(id).is_none() {
+                problems.push(format!("`{id}`: no command has this id"));
             }
         }
         let mut by_keys: BTreeMap<(String, String), Vec<SharedString>> = BTreeMap::new();
@@ -494,8 +472,6 @@ mod tests {
         assert_eq!(r.get("test.alpha").unwrap().title, "Alpha again");
         assert!(r.get("test.alpha").unwrap().keys.is_empty());
         assert_eq!(r.find_action(&Beta).unwrap().id, "test.beta");
-        r.remove_where(|c| c.id == "test.beta");
-        assert!(r.find_action(&Beta).is_none());
     }
 
     #[test]
@@ -542,14 +518,13 @@ mod tests {
         user.problems.push("`x`: bad".into());
         r.set_user_keys(user);
         let problems = r.problems();
-        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert_eq!(problems.len(), 3, "{problems:?}");
         assert!(
-            problems[1].contains("`test.alpha` and `test.gamma`"),
+            problems
+                .iter()
+                .any(|p| p.contains("`test.alpha` and `test.gamma`")),
             "{problems:?}"
         );
-        // Unknown ids wait until the daemon's commands are in.
-        r.complete = true;
-        let problems = r.problems();
         assert!(
             problems
                 .iter()

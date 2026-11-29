@@ -26,10 +26,9 @@ use crate::handshake::{IncompatibleProtocol, PROTOCOL_VERSION};
 use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
-    self, agents, ai_review, alerts, buffer, codehosts, commands, editor, fs, git, inbox,
-    intellisense, langservers, lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, search,
-    secrets, settings, skeletons, symbols, syntax, terminal, threads, update, walkthroughs,
-    workspace,
+    self, agents, ai_review, alerts, buffer, codehosts, editor, fs, git, inbox, intellisense,
+    langservers, lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, search, secrets, settings,
+    skeletons, symbols, syntax, terminal, threads, update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -603,25 +602,19 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "Ask the UI to open a file and select a range.",
         ),
         topic::<editor::Reveals>(g, "Reveal requests for UIs to act on (live only)."),
-        request::<commands::List>(
-            g,
-            "client→server",
-            "The commands mods contribute, for the command palette and keybindings.",
-        ),
-        request::<commands::Run>(g, "client→server", "Run a mod-contributed command."),
         request::<mcp::Tools>(
             g,
             "client→server",
-            "The MCP tools mods contribute, as the coqo-editor bridge offers them.",
+            "The MCP tools the daemon runs, as the coqo-editor bridge offers them.",
         ),
         request::<mcp::Call>(
             g,
             "client→server",
-            "Call a mod-contributed MCP tool for an agent session.",
+            "Call one of the daemon's MCP tools for an agent session.",
         ),
         topic::<mcp::ToolsChanged>(
             g,
-            "The mod-contributed MCP tools changed; list them again (live only).",
+            "The daemon's MCP tools changed; list them again (live only).",
         ),
         request::<questions::List>(
             g,
@@ -1192,8 +1185,6 @@ fn error_codes() -> Value {
         ("UNKNOWN_THREAD", methods::codes::UNKNOWN_THREAD),
         ("UNKNOWN_COMMENT", methods::codes::UNKNOWN_COMMENT),
         ("NOT_YOUR_COMMENT", methods::codes::NOT_YOUR_COMMENT),
-        ("UNKNOWN_COMMAND", methods::codes::UNKNOWN_COMMAND),
-        ("COMMAND_FAILED", methods::codes::COMMAND_FAILED),
         ("INVALID_QUERY", methods::codes::INVALID_QUERY),
         ("SEARCH_UNAVAILABLE", methods::codes::SEARCH_UNAVAILABLE),
         ("UNKNOWN_SETTING", methods::codes::UNKNOWN_SETTING),

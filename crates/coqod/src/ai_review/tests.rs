@@ -11,7 +11,6 @@ use std::sync::Arc;
 
 use coqo_githost::registry::HostRegistry;
 use coqo_githost::{Capabilities, ChangedFile, FileStatus, GitHost, ProviderKind, RepoRef};
-use coqo_kernel::mods::BuiltinMods;
 use coqo_protocol::methods::agents::SessionId;
 use coqo_protocol::methods::ai_review::{
     self as arm, AcceptDraftParams, DraftChangeKind, DraftEdit, DraftId, DraftInput, DraftParams,
@@ -31,12 +30,12 @@ use futures_util::StreamExt as _;
 
 use super::{AiReviewService, check, hunks, register};
 use crate::git::GitService;
-use crate::mods::Mods;
 use crate::pr_view::PrService;
 use crate::pr_view::testing::{Call, MockHost, details};
 use crate::threads::ThreadService;
 use crate::walkthroughs::PrIndex;
 use crate::workspace::WorkspaceService;
+use coqo_kernel::Registries;
 
 const HOST: &str = "github.com";
 /// Lines 10–16 of the head (12–13 added), and 40–42 of the base (41
@@ -135,7 +134,7 @@ struct Harness {
 
 async fn harness(data: &Path, host: &Arc<MockHost>) -> Harness {
     let workspaces = Arc::new(WorkspaceService::open(DataDirs::at(data)).unwrap());
-    let mods = Mods::load(BuiltinMods::new());
+    let mods = Registries::new();
     let git = GitService::new(Arc::clone(&workspaces), mods);
     let db = DataDirs::at(data).global_db();
     let threads = ThreadService::open(&db, workspaces, git, None).unwrap();
