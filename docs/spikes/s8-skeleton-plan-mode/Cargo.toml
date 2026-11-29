@@ -1,0 +1,18 @@
+[package]
+name = "spike-s8-skeleton-plan-mode"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Throwaway prototype for spike S8 (issue #272): the skeleton on Claude Code's plan mode over ACP."
+
+# Standalone: not a member of the Coqo workspace, so CI does not build it.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+coqo-acp-host = { path = "../../../crates/acp-host" }
+coqo-agents = { path = "../../../crates/agents" }
+coqo-mod-api = { path = "../../../crates/mod-api" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

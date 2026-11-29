@@ -1,0 +1,1 @@
+Add the skeleton data model to coqo-protocol: a new `skeletons` methods module with the Skeleton, Element and Decision types of PLAN §7.11 (with their serde shape), registered beside the walkthroughs module, and a JSON schema generated for the draft an agent writes, like the walkthrough's.

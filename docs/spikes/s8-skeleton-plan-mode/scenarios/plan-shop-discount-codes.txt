@@ -1,0 +1,1 @@
+Add discount codes to the shop. A code (like SPRING10) gives a percentage off the order's items, has an expiry date, and can be used once per order. The order should remember which code it used, and the total should reflect it. Put the codes themselves in their own module. Propose the skeleton first, then build it once it is approved.

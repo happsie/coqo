@@ -1,0 +1,9 @@
+{
+  "name": "coqo",
+  "version": "0.0.0-s8",
+  "description": "Spike S8: Coqo's plugin with a draft coqo-skeleton skill.",
+  "author": {
+    "name": "Coqo"
+  },
+  "license": "Apache-2.0"
+}
