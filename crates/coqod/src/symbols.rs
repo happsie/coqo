@@ -30,8 +30,10 @@
 //! framework's (#47) running servers, which run only while their language's
 //! ⚡ bolt is on, so with it off nothing is asked.
 //!
-//! **Access:** the daemon token only (the palette's `@` mode). Agents get
-//! them through #205's tools.
+//! **Access:** `symbols/search` and `symbols/referencesAt` also take a
+//! session token for its own workspace (the `find_symbol` and
+//! `find_references_approx` tools, #205); `symbols/definitionAt` is the
+//! daemon token's (the editor's navigation, #451).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -658,8 +660,12 @@ impl SymbolService {
     }
 
     /// The file at `p` as a parsed document (its buffer's text if open),
-    /// and its key.
-    async fn document(&self, p: &PositionParams) -> Result<(FileKey, Document), ErrorObject> {
+    /// and its key; `None` for a file in no bundled language (no
+    /// identifiers to find).
+    async fn document(
+        &self,
+        p: &PositionParams,
+    ) -> Result<Option<(FileKey, Document)>, ErrorObject> {
         let resolved = self
             .workspaces
             .resolve_file(p.workspace.clone(), p.root, p.path.clone())
@@ -681,10 +687,7 @@ impl SymbolService {
                     )
                 })?,
             };
-            let lang = Language::detect(&path, &text).ok_or_else(|| {
-                ErrorObject::invalid_params(format!("{path} is in no bundled language"))
-            })?;
-            Ok((key, Document::new(lang, text)))
+            Ok(Language::detect(&path, &text).map(|lang| (key, Document::new(lang, text))))
         })
         .await
         .map_err(|e| ErrorObject::internal(format!("symbols task failed: {e}")))?
@@ -696,7 +699,14 @@ impl SymbolService {
         p: PositionParams,
     ) -> Result<DefinitionResult, ErrorObject> {
         let ws = self.index_of(&p.workspace).await?;
-        let (key, doc) = self.document(&p).await?;
+        let Some((key, doc)) = self.document(&p).await? else {
+            return Ok(DefinitionResult {
+                identifier: None,
+                definitions: Vec::new(),
+                approximate: true,
+                indexing: !*ws.ready.borrow(),
+            });
+        };
         let overlay = self.overlay(&p.workspace, &ws).await;
         let snapshot = ws.lock().snapshot();
         let indexing = !*ws.ready.borrow();
@@ -742,7 +752,17 @@ impl SymbolService {
             )));
         }
         let ws = self.index_of(&p.at.workspace).await?;
-        let (key, doc) = self.document(&p.at).await?;
+        let Some((key, doc)) = self.document(&p.at).await? else {
+            return Ok(ReferencesResult {
+                identifier: None,
+                references: Vec::new(),
+                local: false,
+                files_searched: 0,
+                truncated: false,
+                approximate: true,
+                indexing: !*ws.ready.borrow(),
+            });
+        };
         let listing = ws.lock().listing();
         let indexing = !*ws.ready.borrow();
         // Open buffers are read in their current text.
@@ -1130,12 +1150,13 @@ impl WorkspaceSymbolProvider for LspSymbols {
     }
 }
 
-/// Register `symbols/*` on `router`: the daemon token only.
+/// Register `symbols/*` on `router`: search and references for a session
+/// in its own workspace, definitions for the daemon token only.
 pub fn register(router: Router, svc: Arc<SymbolService>) -> Router {
     let search = Arc::clone(&svc);
     let definition = Arc::clone(&svc);
     router
-        .method_with::<sm::Search, _, _>(Access::daemon(), move |_ctx, p| {
+        .method_with::<sm::Search, _, _>(Access::workspace(|p| &p.workspace.0), move |_ctx, p| {
             let s = Arc::clone(&search);
             async move { s.search(p).await }
         })
@@ -1143,10 +1164,13 @@ pub fn register(router: Router, svc: Arc<SymbolService>) -> Router {
             let s = Arc::clone(&definition);
             async move { s.definition_at(p).await }
         })
-        .method_with::<sm::ReferencesAt, _, _>(Access::daemon(), move |_ctx, p| {
-            let s = Arc::clone(&svc);
-            async move { s.references_at(p).await }
-        })
+        .method_with::<sm::ReferencesAt, _, _>(
+            Access::workspace(|p| &p.at.workspace.0),
+            move |_ctx, p| {
+                let s = Arc::clone(&svc);
+                async move { s.references_at(p).await }
+            },
+        )
 }
 
 #[cfg(test)]

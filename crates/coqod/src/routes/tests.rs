@@ -66,6 +66,8 @@ const SESSION_ROUTES: &[(&str, AccessKind)] = &[
     ("skeletons/mode", AccessKind::Check),
     ("skeletons/modeChanged", AccessKind::Check),
     ("skeletons/watch", AccessKind::Check),
+    ("symbols/referencesAt", AccessKind::Workspace),
+    ("symbols/search", AccessKind::Workspace),
     ("syntax/folding", AccessKind::Check),
     ("syntax/outline", AccessKind::Check),
     ("syntax/symbols", AccessKind::Check),
@@ -351,6 +353,16 @@ fn probes(
             json!({ "workspace": ws.id }),
         ),
         ("editor/reveal", RouteKind::Method, path(file)),
+        (
+            "symbols/search",
+            RouteKind::Method,
+            json!({ "workspace": ws.id, "query": "x" }),
+        ),
+        (
+            "symbols/referencesAt",
+            RouteKind::Method,
+            json!({ "workspace": ws.id, "root": ws.roots[0].id, "path": file, "position": { "line": 0, "character": 0 } }),
+        ),
         (
             "mcp/tools",
             RouteKind::Method,

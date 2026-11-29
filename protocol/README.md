@@ -334,7 +334,7 @@ The workspace symbol index ([ADR 0043](../docs/adr/0043-workspace-symbol-index.m
 | `symbols/definitionAt` | `{workspace, root, path, position}` → `{identifier?, definitions, approximate: true, indexing}`. The identifier under the position (`{name, range, qualifier?}`) and its likely definitions, best first, each `{name, kind?, container, root, path, language, range, confidence}`; `confidence` is `declaration`, `local`, `sameFile`, `imported`, `samePackage` or `nameMatch`. No types: see the ADR for what it gets wrong. |
 | `symbols/referencesAt` | `{workspace, root, path, position, limit?}` → `{identifier?, references, local, filesSearched, truncated, approximate: true, indexing}`. Each reference is `{root, path, range, preview, definition, confidence}`; `confidence` is `scoped` (a local, resolved in its scope) or `name` (an identifier with that name in a file of the same language family). Comments and strings never count. `limit` defaults to 500, at most 5000; a search stops after 5 s with `truncated`. |
 
-The daemon token only; agents reach them through the editor MCP tools (#205).
+`symbols/search` and `symbols/referencesAt` take a session token for its own workspace too (the `find_symbol` and `find_references_approx` tools, #205); `symbols/definitionAt` takes the daemon token only.
 
 ### Terminals (`terminal/*`)
 
