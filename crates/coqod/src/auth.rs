@@ -13,7 +13,8 @@
 //!    The daemon token (random, per daemon start, in `coqod.token`) grants
 //!    [`Scope::Daemon`]; tokens from [`Auth::mint_session`] grant one agent
 //!    session in one workspace, and one-time tokens from
-//!    [`Auth::issue_ticket`] grant the same once, for `coqod mcp` (ADR 0012).
+//!    [`Auth::issue_ticket`] grant the same to one connection at a time, for
+//!    `coqod mcp` (ADR 0012, ADR 0048).
 //!
 //! Closing an agent session ([`Auth::revoke_session`]) also closes the
 //! connections attached with its scope ([`Authenticator::revoked`]).
@@ -59,6 +60,14 @@ pub fn generate_token() -> io::Result<SessionToken> {
 /// bridge redeems its token 0.5-0.9 s after it is issued, ADR 0012).
 pub const TICKET_TTL: Duration = Duration::from_secs(60);
 
+/// How long a one-time token is valid again once the connection that
+/// redeemed it closed, while its session is open (ADR 0048): long enough
+/// for an agent to restart its MCP server (Claude Code's `/mcp reconnect`
+/// launches the bridge again at once; a bridge redeems its token within a
+/// second of its start), short enough that a copy read off a command line
+/// is worth little.
+pub const REARM_WINDOW: Duration = Duration::from_secs(15);
+
 /// An agent session: (workspace, session).
 pub type SessionKey = (String, String);
 
@@ -79,14 +88,31 @@ struct Tokens {
     daemon: SessionToken,
     sessions: Vec<(SessionToken, Scope)>,
     tickets: Vec<Ticket>,
+    next_ticket: u64,
 }
 
-/// A one-time token: valid for one `coqo/hello` until `expires`.
+/// A one-time token. It lets in one `coqo/hello` while it is armed; that
+/// connection then holds it, and while it does the token lets in nobody.
+/// When that connection closes, the token is armed again for
+/// [`REARM_WINDOW`], so the agent can restart the bridge (ADR 0048).
+/// Revoking the session drops it, armed or held.
 struct Ticket {
+    id: u64,
     token: SessionToken,
     scope: Scope,
     issued: Instant,
-    expires: Instant,
+    /// Valid until then; `None` while a connection holds it.
+    armed_until: Option<Instant>,
+}
+
+impl Ticket {
+    fn live(&self, now: Instant) -> bool {
+        self.armed_until.is_none_or(|until| until > now)
+    }
+
+    fn armed(&self, now: Instant) -> bool {
+        self.armed_until.is_some_and(|until| until > now)
+    }
 }
 
 impl std::fmt::Debug for Auth {
@@ -123,6 +149,7 @@ impl Auth {
                 daemon: token,
                 sessions: Vec::new(),
                 tickets: Vec::new(),
+                next_ticket: 0,
             })),
             revoked: Arc::new(watch::channel(HashSet::new()).0),
             attached: Arc::new(watch::channel(HashMap::new()).0),
@@ -167,13 +194,17 @@ impl Auth {
     /// Issue a **one-time** token for one agent session in one workspace:
     /// what the agents service hands `coqod mcp` (ADR 0012). It grants the
     /// same [`Scope::Session`] as [`Self::mint_session`], but only for the
-    /// first `coqo/hello` that presents it, and only within `ttl`. The
-    /// connection keeps the scope until it closes or the session is revoked.
+    /// first `coqo/hello` that presents it ([`Authenticator::admit`]), and
+    /// only within `ttl`. The connection keeps the scope until it closes or
+    /// the session is revoked. Once it closes, the token lets in one more
+    /// connection within [`REARM_WINDOW`], unless the session was revoked:
+    /// the agent restarted its MCP server (ADR 0048).
     ///
     /// Agent adapters may put an MCP server's environment on a command line
-    /// (ADR 0005), where other local users can read it. A token that is spent
-    /// within seconds, and that only same-user processes could present at
-    /// all (the socket's directory and peer checks), is worthless there.
+    /// (ADR 0005), where other local users can read it. A token that is held
+    /// within seconds, by one connection at a time, and that only same-user
+    /// processes could present at all (the socket's directory and peer
+    /// checks), is worth little there.
     pub fn issue_ticket(
         &self,
         workspace: impl Into<String>,
@@ -182,16 +213,17 @@ impl Auth {
     ) -> io::Result<SessionToken> {
         let token = generate_token()?;
         let issued = Instant::now();
-        let ticket = Ticket {
+        let mut tokens = self.lock();
+        let id = tokens.next_ticket;
+        tokens.next_ticket += 1;
+        tokens.tickets.retain(|t| t.live(issued));
+        tokens.tickets.push(Ticket {
+            id,
             token: token.clone(),
             scope: session_scope(workspace, session),
             issued,
-            expires: issued + ttl,
-        };
-        let mut tokens = self.lock();
-        let now = Instant::now();
-        tokens.tickets.retain(|t| t.expires > now);
-        tokens.tickets.push(ticket);
+            armed_until: Some(issued + ttl),
+        });
         Ok(token)
     }
 
@@ -206,9 +238,9 @@ impl Auth {
     }
 
     /// End `session` in `workspace` (when the agent session closes): its
-    /// tokens and unused one-time tokens stop working, and connections
-    /// attached with its scope are closed. Returns how many tokens there
-    /// were.
+    /// tokens and one-time tokens stop working for good (held ones are not
+    /// armed again), and connections attached with its scope are closed.
+    /// Returns how many tokens there were.
     pub fn revoke_session(&self, workspace: &str, session: &str) -> usize {
         let removed = {
             let mut tokens = self.lock();
@@ -232,16 +264,18 @@ impl Auth {
         token: Option<&SessionToken>,
         now: Instant,
     ) -> Result<Scope, Unauthorized> {
-        self.redeem_at(token, now).map(|(scope, _)| scope)
+        self.redeem_at(token, now, false).map(|(scope, _)| scope)
     }
 
-    /// The scope `token` grants at `now`, and whether it was a one-time
-    /// token.
+    /// The scope `token` grants at `now`, and the one-time token it is. With
+    /// `hold`, the caller holds that token until it calls [`Self::release`];
+    /// without, the token is used up.
     fn redeem_at(
         &self,
         token: Option<&SessionToken>,
         now: Instant,
-    ) -> Result<(Scope, bool), Unauthorized> {
+        hold: bool,
+    ) -> Result<(Scope, Option<u64>), Unauthorized> {
         let Some(token) = token else {
             return Err(Unauthorized(format!(
                 "coqod requires a session token: send the one in `{TOKEN_FILE}` in its runtime \
@@ -249,7 +283,7 @@ impl Auth {
             )));
         };
         let mut tokens = self.lock();
-        tokens.tickets.retain(|t| t.expires > now);
+        tokens.tickets.retain(|t| t.live(now));
         // `==` on tokens is constant-time; check every entry so the time
         // does not depend on which one matches either.
         let mut scope = (*token == tokens.daemon).then_some(Scope::Daemon);
@@ -260,28 +294,51 @@ impl Auth {
         }
         let mut ticket = None;
         for (i, t) in tokens.tickets.iter().enumerate() {
-            if t.token == *token && scope.is_none() && ticket.is_none() {
+            if t.token == *token && t.armed(now) && scope.is_none() && ticket.is_none() {
                 ticket = Some(i);
             }
         }
         if let Some(i) = ticket {
-            // One use only.
-            let ticket = tokens.tickets.swap_remove(i);
+            let ticket = &mut tokens.tickets[i];
             // How long agents take to start their MCP servers, to check
             // `TICKET_TTL` against (ADR 0012).
             tracing::debug!(
                 age = ?now.saturating_duration_since(ticket.issued),
                 "one-time token redeemed"
             );
-            return Ok((ticket.scope, true));
+            let redeemed = (ticket.scope.clone(), Some(ticket.id));
+            if hold {
+                // Held now: nobody else gets in with it.
+                ticket.armed_until = None;
+            } else {
+                // Nothing would release it: used up.
+                tokens.tickets.swap_remove(i);
+            }
+            return Ok(redeemed);
         }
-        scope.map(|s| (s, false)).ok_or_else(|| {
+        scope.map(|s| (s, None)).ok_or_else(|| {
             Unauthorized(
                 "invalid session token (if coqod restarted, reconnect to pick up its new token; \
-                 the one-time tokens coqod gives `coqod mcp` work once, shortly after it starts)"
+                 the one-time tokens coqod gives `coqod mcp` let in one connection, shortly \
+                 after it starts or after its last connection closed)"
                     .to_owned(),
             )
         })
+    }
+
+    /// The connection holding one-time token `id` closed at `now`: arm it
+    /// again for [`REARM_WINDOW`]. A token its session's revocation dropped
+    /// stays gone.
+    fn release(&self, id: u64, now: Instant) {
+        let mut tokens = self.lock();
+        if let Some(t) = tokens
+            .tickets
+            .iter_mut()
+            .find(|t| t.id == id && t.armed_until.is_none())
+        {
+            t.armed_until = Some(now + REARM_WINDOW);
+            tracing::debug!("one-time token armed again: its connection closed");
+        }
     }
 }
 
@@ -291,12 +348,14 @@ impl Authenticator for Auth {
     }
 
     fn admit(&self, token: Option<&SessionToken>) -> Result<Admission, Unauthorized> {
-        let (scope, ticket) = self.redeem_at(token, Instant::now())?;
+        let (scope, ticket) = self.redeem_at(token, Instant::now(), true)?;
         let revoked = self.revoked(&scope);
-        let revoked: Revoked = match &scope {
-            Scope::Session { workspace, session } if ticket => {
-                // A bridge: attached for as long as the server holds this.
-                let attached = Attached::new(&self.attached, (workspace.clone(), session.clone()));
+        let revoked: Revoked = match (&scope, ticket) {
+            (Scope::Session { workspace, session }, Some(ticket)) => {
+                // A bridge: attached, and holding its token, for as long as
+                // the server holds this.
+                let key = (workspace.clone(), session.clone());
+                let attached = Attached::new(self, key, ticket);
                 Box::pin(async move {
                     let _attached = attached;
                     revoked.await;
@@ -322,25 +381,32 @@ impl Authenticator for Auth {
     }
 }
 
-/// One attached bridge, counted in [`Auth::attachments`] until dropped.
+/// One attached bridge, counted in [`Auth::attachments`] and holding its
+/// one-time token until dropped.
 struct Attached {
-    table: Arc<watch::Sender<Attachments>>,
+    auth: Auth,
     key: SessionKey,
+    ticket: u64,
 }
 
 impl Attached {
-    fn new(table: &Arc<watch::Sender<Attachments>>, key: SessionKey) -> Self {
-        table.send_modify(|t| *t.entry(key.clone()).or_default() += 1);
+    fn new(auth: &Auth, key: SessionKey, ticket: u64) -> Self {
+        auth.attached
+            .send_modify(|t| *t.entry(key.clone()).or_default() += 1);
         Self {
-            table: Arc::clone(table),
+            auth: auth.clone(),
             key,
+            ticket,
         }
     }
 }
 
 impl Drop for Attached {
     fn drop(&mut self) {
-        self.table.send_modify(|t| {
+        // Armed again before the count drops, so whoever waits for the
+        // detach can use the token.
+        self.auth.release(self.ticket, Instant::now());
+        self.auth.attached.send_modify(|t| {
             if let Some(n) = t.get_mut(&self.key) {
                 *n = n.saturating_sub(1);
                 if *n == 0 {
@@ -485,6 +551,100 @@ mod tests {
         // An expired ticket is forgotten, not just refused.
         assert!(auth.authenticate(Some(&ticket)).is_err());
         assert!(format!("{auth:?}").contains("tickets: 0"), "{auth:?}");
+    }
+
+    /// A bridge's connection, as the server holds it: its admission.
+    fn connect(auth: &Auth, token: &SessionToken) -> Result<Admission, Unauthorized> {
+        auth.admit(Some(token))
+    }
+
+    fn rejected(auth: &Auth, token: &SessionToken, at: Instant) -> bool {
+        auth.redeem_at(Some(token), at, true).is_err()
+    }
+
+    #[test]
+    fn a_ticket_lets_in_one_connection_at_a_time_and_again_briefly_after_it_closes() {
+        let auth = Auth::generate().unwrap();
+        let ticket = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        let first = connect(&auth, &ticket).unwrap();
+        assert_eq!(first.scope, session_scope("ws-a", "s-1"));
+        // Never while a connection holds it, however soon.
+        assert!(rejected(&auth, &ticket, Instant::now()));
+        assert!(connect(&auth, &ticket).is_err());
+
+        // The agent restarted the server: the old bridge's connection
+        // closed, and the new one gets in with the same token.
+        let closed = Instant::now();
+        drop(first);
+        let second = connect(&auth, &ticket).unwrap();
+        assert_eq!(second.scope, session_scope("ws-a", "s-1"));
+        assert!(rejected(&auth, &ticket, Instant::now()));
+        drop(second);
+
+        // Past the window it is gone for good, not just refused.
+        let late = closed + REARM_WINDOW + REARM_WINDOW;
+        assert!(rejected(&auth, &ticket, late));
+        assert!(connect(&auth, &ticket).is_err());
+        assert!(format!("{auth:?}").contains("tickets: 0"), "{auth:?}");
+    }
+
+    #[test]
+    fn the_window_opens_only_when_the_connection_closes() {
+        let auth = Auth::generate().unwrap();
+        let ticket = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        let held = connect(&auth, &ticket).unwrap();
+        // Held long past the first TTL, it is still the connection's, and
+        // still refused to anyone else.
+        let much_later = Instant::now() + TICKET_TTL + REARM_WINDOW;
+        assert!(rejected(&auth, &ticket, much_later));
+        assert!(format!("{auth:?}").contains("tickets: 1"), "{auth:?}");
+        drop(held);
+        // Armed from the close: its old TTL does not matter.
+        assert!(connect(&auth, &ticket).is_ok());
+    }
+
+    #[test]
+    fn a_closed_sessions_ticket_never_comes_back() {
+        let auth = Auth::generate().unwrap();
+        // Revoked while a bridge holds it: the close does not re-arm it.
+        let held = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        let bridge = connect(&auth, &held).unwrap();
+        // Armed after a close, then revoked within the window.
+        let armed = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        drop(connect(&auth, &armed).unwrap());
+        // Another session's ticket is not affected.
+        let other = auth.issue_ticket("ws-a", "s-2", TICKET_TTL).unwrap();
+
+        assert_eq!(auth.revoke_session("ws-a", "s-1"), 2);
+        drop(bridge);
+        for token in [&held, &armed] {
+            assert!(connect(&auth, token).is_err());
+        }
+        assert!(connect(&auth, &other).is_ok());
+    }
+
+    #[test]
+    fn plain_authentication_uses_a_ticket_up() {
+        // Only `admit` holds a ticket (and the server releases it when the
+        // connection closes); `authenticate` has nobody to release it.
+        let auth = Auth::generate().unwrap();
+        let ticket = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        assert!(auth.authenticate(Some(&ticket)).is_ok());
+        assert!(connect(&auth, &ticket).is_err());
+        assert!(format!("{auth:?}").contains("tickets: 0"), "{auth:?}");
+    }
+
+    #[tokio::test]
+    async fn a_bridge_counts_as_attached_until_its_connection_closes() {
+        let auth = Auth::generate().unwrap();
+        let key = ("ws-a".to_owned(), "s-1".to_owned());
+        let ticket = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        let reusable = auth.mint_session("ws-a", "s-1").unwrap();
+        let bridge = connect(&auth, &ticket).unwrap();
+        let _not_a_bridge = connect(&auth, &reusable).unwrap();
+        assert_eq!(auth.attachments().borrow().get(&key), Some(&1));
+        drop(bridge);
+        assert!(auth.attachments().borrow().is_empty());
     }
 
     #[test]

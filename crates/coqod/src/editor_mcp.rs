@@ -9,8 +9,10 @@
 //! --workspace <id> --session <id>`, with the token in `COQO_SESSION_TOKEN`
 //! and the runtime directory in `COQO_RUNTIME_DIR`. Nothing on `argv` is
 //! secret. The Claude adapter still puts the environment on Claude Code's
-//! command line (ADR 0005), so the token is good for one connection, within
-//! [`TICKET_TTL`]: by the time anyone could read it there, it is spent.
+//! command line (ADR 0005), so the token is good for one connection at a
+//! time: first within [`TICKET_TTL`], and again for a short window after
+//! that connection closes, while the session is open, so the agent can
+//! restart the server (ADR 0048).
 //!
 //! [`revoke_on_close`] ends a session's scope when the session closes: its
 //! tokens stop working and the bridge's connection is cut, so the bridge
