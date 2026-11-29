@@ -162,6 +162,54 @@ impl Mod for WorkbenchSettings {
                     ),
                 ],
             )?;
+            // Read by the ⚡ bolt (#48): which languages' servers run, and
+            // whether agents may wake them. The per-language switches may be
+            // set per repository; the agent policy is the user's.
+            let mut bolt = vec![
+                Setting::boolean(
+                    crate::intellisense::AGENTS_WAKE.parse()?,
+                    "Let agents wake a sleeping server",
+                    true,
+                )
+                .with_description(
+                    "An agent's language tool may start a language that is off, for its call. \
+                     It sleeps again after the idle time below.",
+                )
+                .user_only(),
+                Setting::integer(
+                    crate::intellisense::AGENT_IDLE_MINUTES.parse()?,
+                    "Agent-woken servers sleep after (minutes)",
+                    i64::from(crate::intellisense::DEFAULT_AGENT_IDLE_MINUTES),
+                )
+                .with_bounds(Some(1.0), Some(240.0))
+                .with_description("Minutes without an agent's language tool call.")
+                .user_only(),
+            ];
+            for lang in crate::intellisense::languages(&coqo_lsp_client::Registry::builtin()) {
+                let servers: Vec<&str> = lang.servers.iter().map(|s| s.id.as_str()).collect();
+                bolt.push(
+                    Setting::boolean(
+                        crate::intellisense::language_setting(&lang.id).parse()?,
+                        lang.name.clone(),
+                        false,
+                    )
+                    .with_description(format!(
+                        "Run {}'s language server ({}) in workspaces. A workspace's ⚡ bolt \
+                         switch overrides this; a repository's .coqo/settings.toml can too.",
+                        lang.name,
+                        servers.join(" or ")
+                    )),
+                );
+            }
+            cx.register_settings(
+                SettingsSection::new("intellisense".parse()?, "Intellisense")
+                    .with_description(
+                        "Full language servers, per language: completion, navigation and \
+                         diagnostics. Syntax highlighting is always on.",
+                    )
+                    .with_order(37),
+                bolt,
+            )?;
             // Read by the language servers before each start (#47, ADR 0042).
             // User-only: a repository's settings must not choose a program
             // to run.

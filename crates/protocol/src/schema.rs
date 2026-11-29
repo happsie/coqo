@@ -26,9 +26,9 @@ use crate::handshake::{IncompatibleProtocol, PROTOCOL_VERSION};
 use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
-    self, agents, ai_review, alerts, buffer, codehosts, commands, editor, fs, git, inbox, lsp, mcp,
-    pr_walkthrough, pr_worktree, prs, questions, search, secrets, settings, skeletons, syntax,
-    terminal, threads, update, walkthroughs, workspace,
+    self, agents, ai_review, alerts, buffer, codehosts, commands, editor, fs, git, inbox,
+    intellisense, lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, search, secrets, settings,
+    skeletons, syntax, terminal, threads, update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -514,6 +514,25 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         topic::<lsp::Events>(
             g,
             "Language servers' state, progress, messages and pushed diagnostics in a workspace.",
+        ),
+        request::<intellisense::List>(
+            g,
+            "client→server",
+            "The ⚡ bolt's languages in a workspace: on or off and why, their server's state and memory (starts what should be on).",
+        ),
+        request::<intellisense::Set>(
+            g,
+            "client→server",
+            "Switch a language's server on or off in a workspace, and remember it.",
+        ),
+        request::<intellisense::Install>(
+            g,
+            "client→server",
+            "Install a language's missing server (UNSUPPORTED until Coqo can install servers).",
+        ),
+        topic::<intellisense::Changes>(
+            g,
+            "A workspace's bolt languages changed; list them again (live only).",
         ),
         request::<terminal::Spawn>(
             g,
@@ -1601,6 +1620,8 @@ fn schema_covers_every_builtin_method() {
         lsp::Format::NAME,
         lsp::Diagnostics::NAME,
         lsp::Events::NAME,
+        intellisense::List::NAME,
+        intellisense::Changes::NAME,
     ] {
         assert!(methods.contains_key(name), "{name} missing from the schema");
     }

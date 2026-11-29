@@ -1,0 +1,1165 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `intellisense/*`: the ⚡ bolt (PLAN §7.1.1, issue #48), the
+//! `coqo.intellisense@1` service.
+//!
+//! Language servers cost memory (JDT LS and kotlin-lsp take a gigabyte
+//! each), so they run only when wanted. This service decides, per workspace
+//! and language, and starts and stops servers through [`LspService`] (the
+//! manager of #47). Syntax highlighting does not depend on it.
+//!
+//! - **Languages.** One per server Coqo knows, keyed by its first language
+//!   id ([`languages`]); a language several servers serve (PHP) runs the
+//!   first one installed. Java and Kotlin are two (ADR 0041: JDT LS and
+//!   kotlin-lsp side by side), each with its own switch and memory. The
+//!   bolt lists those with files in the workspace (by extension, from the
+//!   file index), and any that is on or awake.
+//! - **On or off.** The bolt's switch for the workspace (kept in the
+//!   workspace's state, so it survives restarts), else
+//!   `intellisense.<language>` in the workspace's `.coqo/settings.toml`,
+//!   else in the user's settings, else off. The first `intellisense/list`
+//!   for a workspace starts what should be on; a settings change applies at
+//!   once.
+//! - **Off** stops the server cleanly (`shutdown`, `exit`), freeing its
+//!   memory. Servers keep their own index caches on disk (their cache
+//!   folders, never removed here), so turning a language on again is
+//!   faster.
+//! - **Agents** ([`IntellisenseService::agent_access`]): an agent's language
+//!   tool (#451) asks before it uses a server. A language that is on is
+//!   served. One that is off is started for the agent when the user lets
+//!   agents wake servers (`intellisense.agents_wake`, on by default), and
+//!   stops again after `intellisense.agent_idle_minutes` without an agent
+//!   call; otherwise the tool gets "intellisense is off for <language>".
+//! - **Installing** a missing server goes through [`ServerInstaller`].
+//!   Until #452 fills it in, [`NoInstaller`] refuses with `UNSUPPORTED`, and
+//!   the bolt shows "Not installed".
+//!
+//! **Access:** daemon token only.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use coqo_lsp_client::{BoxFuture, Registry, ServerDef};
+use coqo_protocol::methods::codes;
+use coqo_protocol::methods::intellisense::{
+    self as ism, LanguageInfo, LanguageState, LanguagesChanged, ListResult, OnSource,
+};
+use coqo_protocol::methods::lsp::{LspEvent, Progress, ServerInfo, ServerState};
+use coqo_protocol::methods::workspace::{SetStateParams, WorkspaceId, WorkspaceParams};
+use coqo_protocol::{Access, ErrorObject, Router, SeqLog};
+use futures_util::StreamExt as _;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::lsp::LspService;
+use crate::settings::SettingsService;
+use crate::workspace::WorkspaceService;
+
+/// `intellisense.agents_wake`: agents' language tools may start a sleeping
+/// server.
+pub const AGENTS_WAKE: &str = "intellisense.agents_wake";
+/// `intellisense.agent_idle_minutes`: how long an agent-woken server stays
+/// up after the agents' last call.
+pub const AGENT_IDLE_MINUTES: &str = "intellisense.agent_idle_minutes";
+/// The default of [`AGENT_IDLE_MINUTES`].
+pub const DEFAULT_AGENT_IDLE_MINUTES: u32 = 10;
+
+/// `intellisense.<language>`: the language is on (user or repository
+/// settings).
+pub fn language_setting(language: &str) -> String {
+    format!("intellisense.{language}")
+}
+
+/// The workspace-state key of the bolt's switches.
+const SWITCHES_KEY: &str = "intellisense.switches";
+/// The workspace-state key of the most memory each language took.
+const PEAKS_KEY: &str = "intellisense.peaks";
+/// How long the extension counts of a workspace are reused.
+const COUNTS_FOR: Duration = Duration::from_secs(10);
+/// Change events kept per workspace.
+const CHANGE_LOG: usize = 64;
+
+/// A language of the bolt: the servers that serve it.
+#[derive(Clone, Debug)]
+pub struct Language {
+    /// Its key: the first server's first language id (`kotlin`).
+    pub id: String,
+    /// Its name (`Kotlin`).
+    pub name: String,
+    /// Its file extensions, lowercase, without the dot.
+    pub extensions: Vec<String>,
+    /// Its servers, in the registry's order.
+    pub servers: Vec<Arc<ServerDef>>,
+}
+
+impl Language {
+    fn serves(&self, server: &str) -> bool {
+        self.servers.iter().any(|s| s.id == server)
+    }
+}
+
+/// The bolt's languages for `registry`'s servers, in its order.
+pub fn languages(registry: &Registry) -> Vec<Language> {
+    let mut out: Vec<Language> = Vec::new();
+    for def in registry.all() {
+        let Some(first) = def.languages().into_iter().next() else {
+            continue;
+        };
+        let extensions: Vec<String> = def
+            .documents
+            .iter()
+            .flat_map(|d| d.patterns.iter())
+            .filter_map(|p| p.strip_prefix("*."))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        match out.iter_mut().find(|l| l.id == first) {
+            Some(lang) => {
+                for e in extensions {
+                    if !lang.extensions.contains(&e) {
+                        lang.extensions.push(e);
+                    }
+                }
+                lang.servers.push(Arc::clone(def));
+            }
+            None => out.push(Language {
+                name: language_name(&first, &def.name),
+                id: first,
+                extensions,
+                servers: vec![Arc::clone(def)],
+            }),
+        }
+    }
+    out
+}
+
+fn language_name(id: &str, server_name: &str) -> String {
+    match id {
+        "typescript" => "TypeScript".into(),
+        "javascript" => "JavaScript".into(),
+        "java" => "Java".into(),
+        "kotlin" => "Kotlin".into(),
+        "php" => "PHP".into(),
+        "go" => "Go".into(),
+        "rust" => "Rust".into(),
+        _ => server_name.to_owned(),
+    }
+}
+
+/// About how much memory a server takes on a mid-sized project, for "~1.1
+/// GB when on" before it has run in the workspace.
+fn typical_bytes(server: &str) -> Option<u64> {
+    const MB: u64 = 1024 * 1024;
+    Some(match server {
+        "jdtls" => 1100 * MB,
+        "kotlin-lsp" => 1400 * MB,
+        "vtsls" => 400 * MB,
+        "rust-analyzer" => 1000 * MB,
+        "gopls" => 300 * MB,
+        "phpactor" => 150 * MB,
+        "intelephense" => 250 * MB,
+        _ => return None,
+    })
+}
+
+// ---- the install seam (#452) ---------------------------------------------------
+
+/// Reports an install's progress, shown in the bolt ("Installing… 40%").
+pub type InstallProgress = Arc<dyn Fn(Progress) + Send + Sync>;
+
+/// Installs missing language servers under the daemon's data directory
+/// (`<data>/language-servers/<id>/<version>/`, where the manager looks;
+/// #452). The bolt's "Install", and switching a missing language on, go
+/// through it.
+pub trait ServerInstaller: Send + Sync + std::fmt::Debug {
+    /// Whether it can install `def` here (a recipe, the runtime it needs).
+    fn can_install(&self, def: &ServerDef) -> bool;
+
+    /// Install `def`, reporting progress. When it resolves `Ok`, the
+    /// server's command must be found.
+    fn install(
+        &self,
+        def: Arc<ServerDef>,
+        progress: InstallProgress,
+    ) -> BoxFuture<Result<(), ErrorObject>>;
+}
+
+/// No installs (until #452): every install fails with `UNSUPPORTED`.
+#[derive(Debug, Default)]
+pub struct NoInstaller;
+
+impl ServerInstaller for NoInstaller {
+    fn can_install(&self, _def: &ServerDef) -> bool {
+        false
+    }
+
+    fn install(
+        &self,
+        def: Arc<ServerDef>,
+        _progress: InstallProgress,
+    ) -> BoxFuture<Result<(), ErrorObject>> {
+        Box::pin(async move { Err(cannot_install(&def)) })
+    }
+}
+
+fn cannot_install(def: &ServerDef) -> ErrorObject {
+    let command = def.commands.first().map_or(def.id.as_str(), String::as_str);
+    ErrorObject::new(
+        codes::UNSUPPORTED,
+        format!(
+            "Coqo can't install {} yet. Install `{command}` so it is on your PATH, or set its \
+             command in Settings, Language servers.",
+            def.name
+        ),
+    )
+}
+
+// ---- the agent policy ------------------------------------------------------------
+
+/// What an agent's language tool may use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentAccess {
+    /// The language is on: its server runs (or is starting).
+    On {
+        /// The language.
+        language: String,
+        /// Its server.
+        server: String,
+    },
+    /// It was asleep, and was started for the agent; it sleeps again after
+    /// the agents' idle time.
+    Woken {
+        /// The language.
+        language: String,
+        /// Its server.
+        server: String,
+    },
+}
+
+impl AgentAccess {
+    /// The server to ask.
+    pub fn server(&self) -> &str {
+        match self {
+            Self::On { server, .. } | Self::Woken { server, .. } => server,
+        }
+    }
+}
+
+/// Why an agent's language tool may not use a server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefusalReason {
+    /// The language is off, and agents may not wake servers.
+    Off,
+    /// Its server is not installed.
+    NotInstalled,
+    /// No language server serves the file.
+    NoLanguage,
+}
+
+/// A refused agent call: the tool returns [`message`](Self::message) as its
+/// result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentRefusal {
+    /// Why.
+    pub reason: RefusalReason,
+    /// The language, when there is one.
+    pub language: Option<String>,
+    /// What the agent reads: "intellisense is off for Kotlin …".
+    pub message: String,
+}
+
+// ---- the service -----------------------------------------------------------------
+
+/// Tuning, for tests.
+#[derive(Clone, Debug)]
+pub struct IntellisenseConfig {
+    /// How often agent-woken servers are checked for idleness.
+    pub sweep_every: Duration,
+    /// Overrides [`AGENT_IDLE_MINUTES`].
+    pub agent_idle: Option<Duration>,
+}
+
+impl Default for IntellisenseConfig {
+    fn default() -> Self {
+        Self {
+            sweep_every: Duration::from_secs(30),
+            agent_idle: None,
+        }
+    }
+}
+
+/// One workspace's bolt.
+#[derive(Debug)]
+struct Ws {
+    /// Its switches and peaks were loaded, and what should run was started.
+    applied: bool,
+    /// The bolt's switches (persisted).
+    switches: BTreeMap<String, bool>,
+    /// The most memory each language took (persisted).
+    peaks: BTreeMap<String, u64>,
+    /// Languages agents woke, with the agents' last call.
+    woken: HashMap<String, Instant>,
+    /// Languages being installed, with the install's progress.
+    installing: HashMap<String, Option<Progress>>,
+    /// The last install or start error of a language.
+    errors: HashMap<String, String>,
+    /// Extension counts, when they were taken, and whether complete.
+    counts: Option<(Instant, HashMap<String, u64>, bool)>,
+    changes: Arc<SeqLog<LanguagesChanged>>,
+}
+
+impl Default for Ws {
+    fn default() -> Self {
+        Self {
+            applied: false,
+            switches: BTreeMap::new(),
+            peaks: BTreeMap::new(),
+            woken: HashMap::new(),
+            installing: HashMap::new(),
+            errors: HashMap::new(),
+            counts: None,
+            changes: Arc::new(SeqLog::new(CHANGE_LOG)),
+        }
+    }
+}
+
+/// The daemon's ⚡ bolt.
+#[derive(Debug)]
+pub struct IntellisenseService {
+    lsp: Arc<LspService>,
+    workspaces: Arc<WorkspaceService>,
+    settings: Option<Arc<SettingsService>>,
+    installer: Arc<dyn ServerInstaller>,
+    languages: Vec<Language>,
+    config: IntellisenseConfig,
+    state: Mutex<HashMap<WorkspaceId, Ws>>,
+    /// Serializes the decisions to start and stop servers.
+    apply: tokio::sync::Mutex<()>,
+    shutdown: CancellationToken,
+}
+
+impl IntellisenseService {
+    /// The bolt over `lsp`'s servers. Follows settings changes and sweeps
+    /// agent-woken servers until `shutdown` (when the language servers stop
+    /// cleanly too). Must be called inside a Tokio runtime.
+    pub fn new(
+        lsp: Arc<LspService>,
+        workspaces: Arc<WorkspaceService>,
+        settings: Option<Arc<SettingsService>>,
+        installer: Arc<dyn ServerInstaller>,
+        config: IntellisenseConfig,
+        shutdown: CancellationToken,
+    ) -> Arc<Self> {
+        let languages = languages(lsp.manager().registry());
+        let svc = Arc::new(Self {
+            lsp,
+            workspaces,
+            settings,
+            installer,
+            languages,
+            config,
+            state: Mutex::default(),
+            apply: tokio::sync::Mutex::new(()),
+            shutdown,
+        });
+        svc.follow_settings();
+        svc.sweep();
+        svc
+    }
+
+    fn state(&self) -> MutexGuard<'_, HashMap<WorkspaceId, Ws>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn language(&self, id: &str) -> Result<&Language, ErrorObject> {
+        self.languages.iter().find(|l| l.id == id).ok_or_else(|| {
+            ErrorObject::new(
+                codes::LSP_NO_SERVER,
+                format!("no language server for `{id}`"),
+            )
+        })
+    }
+
+    fn changes(&self, workspace: &WorkspaceId) -> Arc<SeqLog<LanguagesChanged>> {
+        Arc::clone(&self.state().entry(workspace.clone()).or_default().changes)
+    }
+
+    fn changed(&self, workspace: &WorkspaceId, language: Option<&str>) {
+        self.changes(workspace).publish(LanguagesChanged {
+            language: language.map(str::to_owned),
+        });
+    }
+
+    // ---- settings ----------------------------------------------------------------
+
+    fn setting(&self, workspace: Option<&WorkspaceId>, key: &str) -> Option<Value> {
+        self.settings
+            .as_ref()?
+            .set_value(workspace.map(|w| w.0.as_str()), key)
+    }
+
+    /// Agents may wake sleeping servers.
+    pub fn agents_wake(&self) -> bool {
+        self.setting(None, AGENTS_WAKE)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    }
+
+    fn agent_idle_minutes(&self) -> u32 {
+        self.setting(None, AGENT_IDLE_MINUTES)
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(DEFAULT_AGENT_IDLE_MINUTES)
+    }
+
+    fn agent_idle(&self) -> Duration {
+        self.config
+            .agent_idle
+            .unwrap_or_else(|| Duration::from_secs(u64::from(self.agent_idle_minutes()) * 60))
+    }
+
+    /// Whether `language` is on in `workspace`, and why.
+    fn wanted(&self, workspace: &WorkspaceId, language: &str) -> (bool, OnSource) {
+        let switch = self
+            .state()
+            .get(workspace)
+            .and_then(|w| w.switches.get(language).copied());
+        if let Some(on) = switch {
+            return (on, OnSource::Workspace);
+        }
+        let key = language_setting(language);
+        let Some(settings) = &self.settings else {
+            return (false, OnSource::Default);
+        };
+        let Some(value) = settings.set_value(Some(&workspace.0), &key) else {
+            return (false, OnSource::Default);
+        };
+        let user = settings.set_value(None, &key);
+        let on = value.as_bool().unwrap_or(false);
+        // The workspace's file set it if its value differs from the user's
+        // file, or the user's sets nothing.
+        let source = if user.as_ref() == Some(&value) {
+            OnSource::User
+        } else {
+            OnSource::Repository
+        };
+        (on, source)
+    }
+
+    fn follow_settings(self: &Arc<Self>) {
+        let Some(settings) = &self.settings else {
+            return;
+        };
+        let Ok(feed) = settings.follow() else { return };
+        let me = Arc::downgrade(self);
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            let mut events = feed.events;
+            loop {
+                let item = tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    item = events.next() => item,
+                };
+                if item.is_none() {
+                    return;
+                }
+                let Some(svc) = me.upgrade() else { return };
+                let applied: Vec<WorkspaceId> = svc
+                    .state()
+                    .iter()
+                    .filter(|(_, w)| w.applied)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for ws in applied {
+                    svc.apply_all(&ws).await;
+                    svc.changed(&ws, None);
+                }
+            }
+        });
+    }
+
+    // ---- applying ----------------------------------------------------------------
+
+    /// Load `workspace`'s switches, follow its servers' events, and start
+    /// what should be on, once.
+    async fn ensure(self: &Arc<Self>, workspace: &WorkspaceId) -> Result<(), ErrorObject> {
+        if self.state().get(workspace).is_some_and(|w| w.applied) {
+            return Ok(());
+        }
+        self.lsp.ensure_workspace(workspace).await?;
+        let saved = self
+            .workspaces
+            .get_state(WorkspaceParams {
+                id: workspace.clone(),
+            })
+            .await?;
+        if let Some(settings) = &self.settings {
+            settings.follow_workspace(workspace).await;
+        }
+        let switches: BTreeMap<String, bool> = saved
+            .entries
+            .get(SWITCHES_KEY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let peaks: BTreeMap<String, u64> = saved
+            .entries
+            .get(PEAKS_KEY)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        {
+            let mut st = self.state();
+            let ws = st.entry(workspace.clone()).or_default();
+            if ws.applied {
+                return Ok(());
+            }
+            ws.applied = true;
+            ws.switches = switches;
+            ws.peaks = peaks;
+        }
+        self.follow_servers(workspace.clone());
+        self.apply_all(workspace).await;
+        Ok(())
+    }
+
+    /// Re-publish the servers' state and progress as changes of their
+    /// languages.
+    fn follow_servers(self: &Arc<Self>, workspace: WorkspaceId) {
+        let Ok(feed) = self.lsp.manager().events(&workspace.0).subscribe(None) else {
+            return;
+        };
+        let me = Arc::downgrade(self);
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            let mut events = feed.events;
+            loop {
+                let item = tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    item = events.next() => item,
+                };
+                let Some(item) = item else { return };
+                let Some(svc) = me.upgrade() else { return };
+                let server = match item {
+                    Ok(e) => match e.event {
+                        LspEvent::State { server, .. } | LspEvent::Progress { server, .. } => {
+                            Some(server)
+                        }
+                        _ => None,
+                    },
+                    // Lagged: something changed.
+                    Err(_) => {
+                        svc.changed(&workspace, None);
+                        None
+                    }
+                };
+                if let Some(server) = server
+                    && let Some(lang) = svc.languages.iter().find(|l| l.serves(&server))
+                {
+                    svc.changed(&workspace, Some(&lang.id));
+                }
+            }
+        });
+    }
+
+    /// Start or stop every language's server as it should be.
+    async fn apply_all(&self, workspace: &WorkspaceId) {
+        let ids: Vec<String> = self.languages.iter().map(|l| l.id.clone()).collect();
+        for id in ids {
+            self.apply(workspace, &id).await;
+        }
+    }
+
+    /// Start `language`'s server if it is on or awake, else stop its
+    /// servers.
+    async fn apply(&self, workspace: &WorkspaceId, language: &str) {
+        let Ok(lang) = self.language(language) else {
+            return;
+        };
+        let _guard = self.apply.lock().await;
+        let (on, _) = self.wanted(workspace, language);
+        let awake = self
+            .state()
+            .get(workspace)
+            .is_some_and(|w| w.woken.contains_key(language));
+        let manager = self.lsp.manager();
+        if on || awake {
+            let Some(server) = self.pick(workspace, lang).await else {
+                return;
+            };
+            // The other servers of the language stay off.
+            for s in &lang.servers {
+                if s.id != server.id && manager.is_enabled(&workspace.0, &s.id) {
+                    let _ = manager.stop(&workspace.0, &s.id).await;
+                }
+            }
+            if manager.is_enabled(&workspace.0, &server.id) {
+                return;
+            }
+            let result = manager.start(&workspace.0, &server.id).await;
+            let mut st = self.state();
+            let ws = st.entry(workspace.clone()).or_default();
+            match result {
+                Ok(_) => {
+                    ws.errors.remove(language);
+                }
+                // Shown as "Not installed".
+                Err(e) if e.code == codes::LSP_SERVER_MISSING => {}
+                Err(e) => {
+                    tracing::warn!(workspace = %workspace.0, language, error = %e.message, "a language server did not start");
+                    ws.errors.insert(language.to_owned(), e.message);
+                }
+            }
+        } else {
+            for s in &lang.servers {
+                if manager.is_enabled(&workspace.0, &s.id)
+                    && let Err(e) = manager.stop(&workspace.0, &s.id).await
+                {
+                    tracing::warn!(workspace = %workspace.0, server = %s.id, error = %e.message, "a language server did not stop");
+                }
+            }
+        }
+    }
+
+    /// The server `lang` runs: the first one installed, else the first.
+    async fn pick(&self, workspace: &WorkspaceId, lang: &Language) -> Option<Arc<ServerDef>> {
+        if lang.servers.len() == 1 {
+            return lang.servers.first().cloned();
+        }
+        let infos = self.lsp.manager().servers(&workspace.0).await;
+        lang.servers
+            .iter()
+            .find(|s| {
+                infos
+                    .iter()
+                    .any(|i| i.id == s.id && i.command.source.is_some())
+            })
+            .or_else(|| lang.servers.first())
+            .cloned()
+    }
+
+    // ---- reading -------------------------------------------------------------------
+
+    async fn counts(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> Result<(HashMap<String, u64>, bool), ErrorObject> {
+        let cached = self
+            .state()
+            .get(workspace)
+            .and_then(|w| w.counts.clone())
+            .filter(|(at, _, ready)| *ready && at.elapsed() < COUNTS_FOR);
+        if let Some((_, counts, ready)) = cached {
+            return Ok((counts, ready));
+        }
+        let (counts, ready) = self.workspaces.extension_counts(workspace.clone()).await?;
+        self.state().entry(workspace.clone()).or_default().counts =
+            Some((Instant::now(), counts.clone(), ready));
+        Ok((counts, ready))
+    }
+
+    /// `intellisense/list`.
+    pub async fn list(
+        self: &Arc<Self>,
+        workspace: &WorkspaceId,
+    ) -> Result<ListResult, ErrorObject> {
+        self.ensure(workspace).await?;
+        let (counts, ready) = self.counts(workspace).await?;
+        let infos = self.lsp.manager().servers(&workspace.0).await;
+        let mut languages = Vec::new();
+        for lang in &self.languages {
+            let files: u64 = lang.extensions.iter().filter_map(|e| counts.get(e)).sum();
+            let info = self.row(workspace, lang, &infos, files).await;
+            if files > 0 || info.on || info.woken_by_agent || info.state != LanguageState::Sleeping
+            {
+                languages.push(info);
+            }
+        }
+        self.keep_peaks(workspace, &languages).await;
+        Ok(ListResult {
+            languages,
+            agents_wake: self.agents_wake(),
+            agent_idle_minutes: self.agent_idle_minutes(),
+            indexing: !ready,
+        })
+    }
+
+    /// Remember the most memory each language took.
+    async fn keep_peaks(&self, workspace: &WorkspaceId, rows: &[LanguageInfo]) {
+        let peaks = {
+            let mut st = self.state();
+            let ws = st.entry(workspace.clone()).or_default();
+            let mut grew = false;
+            for row in rows {
+                let Some(rss) = row.rss_bytes else { continue };
+                let old = ws.peaks.get(&row.id).copied().unwrap_or(0);
+                // Only a real change is written.
+                if rss > old + old / 10 {
+                    ws.peaks.insert(row.id.clone(), rss);
+                    grew = true;
+                }
+            }
+            grew.then(|| ws.peaks.clone())
+        };
+        if let Some(peaks) = peaks {
+            let _ = self
+                .workspaces
+                .set_state(SetStateParams {
+                    id: workspace.clone(),
+                    key: PEAKS_KEY.into(),
+                    value: json!(peaks),
+                })
+                .await;
+        }
+    }
+
+    async fn row(
+        &self,
+        workspace: &WorkspaceId,
+        lang: &Language,
+        infos: &[ServerInfo],
+        files: u64,
+    ) -> LanguageInfo {
+        let (on, source) = self.wanted(workspace, &lang.id);
+        let (woken, installing, error, peak) = {
+            let st = self.state();
+            let ws = st.get(workspace);
+            (
+                ws.is_some_and(|w| w.woken.contains_key(&lang.id)),
+                ws.and_then(|w| w.installing.get(&lang.id).cloned()),
+                ws.and_then(|w| w.errors.get(&lang.id).cloned()),
+                ws.and_then(|w| w.peaks.get(&lang.id).copied()),
+            )
+        };
+        // The server that runs, else the one that would.
+        let running = lang
+            .servers
+            .iter()
+            .find(|s| infos.iter().any(|i| i.id == s.id && i.enabled));
+        let server = match running {
+            Some(s) => Arc::clone(s),
+            None => match self.pick_from(lang, infos) {
+                Some(s) => s,
+                None => Arc::clone(&lang.servers[0]),
+            },
+        };
+        let info = infos.iter().find(|i| i.id == server.id);
+        let missing = info.is_some_and(|i| i.command.source.is_none());
+        let instances = info.map(|i| i.instances.as_slice()).unwrap_or_default();
+        let enabled = info.is_some_and(|i| i.enabled);
+        let state = if installing.is_some() {
+            LanguageState::Installing
+        } else if missing {
+            LanguageState::Missing
+        } else if !enabled {
+            LanguageState::Sleeping
+        } else {
+            let has = |s: ServerState| instances.iter().any(|i| i.state == s);
+            if has(ServerState::Failed) {
+                LanguageState::Failed
+            } else if has(ServerState::Missing) {
+                LanguageState::Missing
+            } else if has(ServerState::Starting) || has(ServerState::Restarting) {
+                LanguageState::Starting
+            } else if has(ServerState::Indexing) {
+                LanguageState::Indexing
+            } else if has(ServerState::Ready) {
+                LanguageState::Ready
+            } else {
+                LanguageState::Sleeping
+            }
+        };
+        let rss: Option<u64> = instances
+            .iter()
+            .filter_map(|i| i.rss_bytes)
+            .reduce(|a, b| a + b);
+        let progress = installing
+            .flatten()
+            .or_else(|| instances.iter().find_map(|i| i.progress.first().cloned()));
+        let message = error.or_else(|| {
+            instances
+                .iter()
+                .find(|i| i.state == ServerState::Failed)
+                .and_then(|i| i.message.clone())
+        });
+        LanguageInfo {
+            id: lang.id.clone(),
+            name: lang.name.clone(),
+            extensions: lang.extensions.clone(),
+            server: server.id.clone(),
+            server_label: server.id.clone(),
+            on,
+            source,
+            woken_by_agent: woken,
+            state,
+            rss_bytes: rss,
+            estimate_bytes: peak.or_else(|| typical_bytes(&server.id)),
+            files,
+            progress,
+            message,
+            install: if missing {
+                info.and_then(|i| i.install.clone())
+            } else {
+                None
+            },
+        }
+    }
+
+    fn pick_from(&self, lang: &Language, infos: &[ServerInfo]) -> Option<Arc<ServerDef>> {
+        lang.servers
+            .iter()
+            .find(|s| {
+                infos
+                    .iter()
+                    .any(|i| i.id == s.id && i.command.source.is_some())
+            })
+            .cloned()
+    }
+
+    async fn one(
+        self: &Arc<Self>,
+        workspace: &WorkspaceId,
+        language: &str,
+    ) -> Result<LanguageInfo, ErrorObject> {
+        let lang = self.language(language)?.clone();
+        let (counts, _) = self.counts(workspace).await?;
+        let files = lang.extensions.iter().filter_map(|e| counts.get(e)).sum();
+        let infos = self.lsp.manager().servers(&workspace.0).await;
+        Ok(self.row(workspace, &lang, &infos, files).await)
+    }
+
+    // ---- writing -------------------------------------------------------------------
+
+    /// `intellisense/set`.
+    pub async fn set(
+        self: &Arc<Self>,
+        workspace: &WorkspaceId,
+        language: &str,
+        on: bool,
+    ) -> Result<LanguageInfo, ErrorObject> {
+        let lang = self.language(language)?.clone();
+        self.ensure(workspace).await?;
+        let switches = {
+            let mut st = self.state();
+            let ws = st.entry(workspace.clone()).or_default();
+            ws.switches.insert(lang.id.clone(), on);
+            // The user decided: an agent's wake is over either way.
+            ws.woken.remove(&lang.id);
+            ws.errors.remove(&lang.id);
+            ws.switches.clone()
+        };
+        self.workspaces
+            .set_state(SetStateParams {
+                id: workspace.clone(),
+                key: SWITCHES_KEY.into(),
+                value: json!(switches),
+            })
+            .await?;
+        self.apply(workspace, &lang.id).await;
+        // On, but not installed: install it if Coqo can (#452).
+        let row = self.one(workspace, &lang.id).await?;
+        if on && row.state == LanguageState::Missing {
+            let server = self
+                .language(&lang.id)?
+                .servers
+                .iter()
+                .find(|s| s.id == row.server)
+                .cloned();
+            if let Some(server) = server.filter(|s| self.installer.can_install(s)) {
+                self.spawn_install(workspace.clone(), lang.id.clone(), server);
+            }
+        }
+        self.changed(workspace, Some(&lang.id));
+        self.one(workspace, &lang.id).await
+    }
+
+    /// `intellisense/install`.
+    pub async fn install(
+        self: &Arc<Self>,
+        workspace: &WorkspaceId,
+        language: &str,
+    ) -> Result<LanguageInfo, ErrorObject> {
+        self.ensure(workspace).await?;
+        let row = self.one(workspace, language).await?;
+        let server = self
+            .language(language)?
+            .servers
+            .iter()
+            .find(|s| s.id == row.server)
+            .cloned()
+            .ok_or_else(|| ErrorObject::internal("the language has no server"))?;
+        if !self.installer.can_install(&server) {
+            return Err(cannot_install(&server));
+        }
+        self.spawn_install(workspace.clone(), language.to_owned(), server);
+        self.changed(workspace, Some(language));
+        self.one(workspace, language).await
+    }
+
+    /// Install `server` in the background, showing its progress; then start
+    /// the language if it is on.
+    fn spawn_install(
+        self: &Arc<Self>,
+        workspace: WorkspaceId,
+        language: String,
+        server: Arc<ServerDef>,
+    ) {
+        {
+            let mut st = self.state();
+            let ws = st.entry(workspace.clone()).or_default();
+            if ws.installing.contains_key(&language) {
+                return;
+            }
+            ws.installing.insert(language.clone(), None);
+            ws.errors.remove(&language);
+        }
+        let me = Arc::downgrade(self);
+        let (w, l) = (workspace.clone(), language.clone());
+        let progress: InstallProgress = Arc::new(move |p: Progress| {
+            let Some(svc) = me.upgrade() else { return };
+            if let Some(ws) = svc.state().get_mut(&w) {
+                ws.installing.insert(l.clone(), Some(p));
+            }
+            svc.changed(&w, Some(&l));
+        });
+        let svc = Arc::clone(self);
+        tokio::spawn(async move {
+            let result = svc.installer.install(server, progress).await;
+            {
+                let mut st = svc.state();
+                let ws = st.entry(workspace.clone()).or_default();
+                ws.installing.remove(&language);
+                if let Err(e) = &result {
+                    ws.errors.insert(language.clone(), e.message.clone());
+                }
+            }
+            if result.is_ok() {
+                svc.apply(&workspace, &language).await;
+            }
+            svc.changed(&workspace, Some(&language));
+        });
+    }
+
+    // ---- agents --------------------------------------------------------------------
+
+    /// The agent policy for a language tool's call on `path` (absolute) in
+    /// `workspace`. See the module docs. Every allowed call counts as the
+    /// agents' last use, for the idle time of a server they woke.
+    pub async fn agent_access(
+        self: &Arc<Self>,
+        workspace: &WorkspaceId,
+        path: &Path,
+    ) -> Result<AgentAccess, AgentRefusal> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let lang = ext.and_then(|e| {
+            self.languages
+                .iter()
+                .find(|l| l.extensions.contains(&e))
+                .map(|l| l.id.clone())
+        });
+        let Some(lang) = lang else {
+            return Err(AgentRefusal {
+                reason: RefusalReason::NoLanguage,
+                language: None,
+                message: format!("no language server serves {}", path.display()),
+            });
+        };
+        self.agent_access_language(workspace, &lang).await
+    }
+
+    /// The agent policy for a language tool's call about `language` (a
+    /// workspace-wide query, such as symbols of one language).
+    pub async fn agent_access_language(
+        self: &Arc<Self>,
+        workspace: &WorkspaceId,
+        language: &str,
+    ) -> Result<AgentAccess, AgentRefusal> {
+        let Ok(lang) = self.language(language).cloned() else {
+            return Err(AgentRefusal {
+                reason: RefusalReason::NoLanguage,
+                language: Some(language.to_owned()),
+                message: format!("no language server serves {language}"),
+            });
+        };
+        let failed = |message: String| AgentRefusal {
+            reason: RefusalReason::NoLanguage,
+            language: Some(lang.id.clone()),
+            message,
+        };
+        self.ensure(workspace)
+            .await
+            .map_err(|e| failed(e.message))?;
+        let (on, _) = self.wanted(workspace, &lang.id);
+        let awake = {
+            let mut st = self.state();
+            let ws = st.entry(workspace.clone()).or_default();
+            match ws.woken.get_mut(&lang.id) {
+                Some(last) => {
+                    *last = Instant::now();
+                    true
+                }
+                None => false,
+            }
+        };
+        if !on && !awake {
+            if !self.agents_wake() {
+                return Err(AgentRefusal {
+                    reason: RefusalReason::Off,
+                    language: Some(lang.id.clone()),
+                    message: format!(
+                        "intellisense is off for {} in this workspace. The user can switch it \
+                         on with the ⚡ bolt, or let agents wake language servers in Settings.",
+                        lang.name
+                    ),
+                });
+            }
+            self.state()
+                .entry(workspace.clone())
+                .or_default()
+                .woken
+                .insert(lang.id.clone(), Instant::now());
+        }
+        self.apply(workspace, &lang.id).await;
+        let row = self
+            .one(workspace, &lang.id)
+            .await
+            .map_err(|e| failed(e.message))?;
+        if row.state == LanguageState::Missing || row.state == LanguageState::Installing {
+            if !on {
+                self.state()
+                    .entry(workspace.clone())
+                    .or_default()
+                    .woken
+                    .remove(&lang.id);
+            }
+            return Err(AgentRefusal {
+                reason: RefusalReason::NotInstalled,
+                language: Some(lang.id.clone()),
+                message: format!(
+                    "the {} language server ({}) is not installed",
+                    lang.name, row.server_label
+                ),
+            });
+        }
+        if !on && !awake {
+            self.changed(workspace, Some(&lang.id));
+        }
+        Ok(if on {
+            AgentAccess::On {
+                language: lang.id,
+                server: row.server,
+            }
+        } else {
+            AgentAccess::Woken {
+                language: lang.id,
+                server: row.server,
+            }
+        })
+    }
+
+    /// Put to sleep, every [`IntellisenseConfig::sweep_every`], the servers
+    /// agents woke and stopped using.
+    fn sweep(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        let shutdown = self.shutdown.clone();
+        let every = self.config.sweep_every;
+        tokio::spawn(async move {
+            // The first sweep is one period in, not at once.
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    _ = tick.tick() => {}
+                }
+                let Some(svc) = me.upgrade() else { return };
+                svc.sweep_once().await;
+            }
+        });
+    }
+
+    /// One sweep; see [`Self::sweep`].
+    pub async fn sweep_once(&self) {
+        let idle = self.agent_idle();
+        let expired: Vec<(WorkspaceId, String)> = {
+            let mut st = self.state();
+            let mut out = Vec::new();
+            for (id, ws) in st.iter_mut() {
+                let gone: Vec<String> = ws
+                    .woken
+                    .iter()
+                    .filter(|(_, last)| last.elapsed() >= idle)
+                    .map(|(l, _)| l.clone())
+                    .collect();
+                for l in gone {
+                    ws.woken.remove(&l);
+                    out.push((id.clone(), l));
+                }
+            }
+            out
+        };
+        for (ws, lang) in expired {
+            tracing::debug!(workspace = %ws.0, language = %lang, "an agent-woken language server sleeps again");
+            self.apply(&ws, &lang).await;
+            self.changed(&ws, Some(&lang));
+        }
+    }
+}
+
+/// Register `intellisense/*` on `router`. All take the daemon token.
+pub fn register(router: Router, svc: Arc<IntellisenseService>) -> Router {
+    let s = Arc::clone(&svc);
+    let r = router.method_with::<ism::List, _, _>(Access::daemon(), move |_ctx, p| {
+        let s = Arc::clone(&s);
+        async move { s.list(&p.workspace).await }
+    });
+    let s = Arc::clone(&svc);
+    let r = r.method_with::<ism::Set, _, _>(Access::daemon(), move |_ctx, p| {
+        let s = Arc::clone(&s);
+        async move { s.set(&p.workspace, &p.language, p.on).await }
+    });
+    let s = Arc::clone(&svc);
+    let r = r.method_with::<ism::Install, _, _>(Access::daemon(), move |_ctx, p| {
+        let s = Arc::clone(&s);
+        async move { s.install(&p.workspace, &p.language).await }
+    });
+    let s = Arc::clone(&svc);
+    r.topic_with::<ism::Changes, _, _>(Access::daemon(), move |_ctx, p, since| {
+        let s = Arc::clone(&s);
+        async move { s.changes(&p.workspace).subscribe(since) }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_languages_one_switch_each() {
+        let langs = languages(&Registry::builtin());
+        let ids: Vec<&str> = langs.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["typescript", "java", "kotlin", "php", "go", "rust"]);
+        let php = langs.iter().find(|l| l.id == "php").unwrap();
+        assert_eq!(php.servers.len(), 2, "phpactor and intelephense");
+        let ts = langs.iter().find(|l| l.id == "typescript").unwrap();
+        assert!(ts.extensions.iter().any(|e| e == "tsx"));
+        assert!(ts.extensions.iter().any(|e| e == "js"));
+        let kotlin = langs.iter().find(|l| l.id == "kotlin").unwrap();
+        assert_eq!(kotlin.name, "Kotlin");
+        assert_eq!(kotlin.extensions, ["kt", "kts"]);
+    }
+
+    #[tokio::test]
+    async fn no_installer_refuses() {
+        let def = Arc::new(ServerDef::new("x", "X server", "x-ls", Vec::new()));
+        assert!(!NoInstaller.can_install(&def));
+        let e = NoInstaller
+            .install(def, Arc::new(|_| {}))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, codes::UNSUPPORTED);
+        assert!(e.message.contains("`x-ls`"), "{}", e.message);
+    }
+}

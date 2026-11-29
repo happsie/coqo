@@ -21,6 +21,8 @@
 //! - [`lsp`]: `lsp/*`, language intelligence from the language servers the
 //!   daemon runs: navigation, hierarchies, completion, hover, rename, code
 //!   actions, formatting, diagnostics (ADR 0042).
+//! - [`intellisense`]: `intellisense/*`, the ⚡ bolt: which languages'
+//!   servers run in a workspace, their state and memory (#48).
 //! - [`editor`]: `editor/*`, what the user's editor windows show (open tabs,
 //!   selections, visible lines) and reveal requests, for agents.
 //! - [`mcp`]: `mcp/*`, the MCP tools mods contribute, for `coqod mcp`.
@@ -67,6 +69,7 @@ pub mod editor;
 pub mod fs;
 pub mod git;
 pub mod inbox;
+pub mod intellisense;
 pub mod lsp;
 pub mod mcp;
 pub mod pr_walkthrough;

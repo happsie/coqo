@@ -193,7 +193,7 @@ impl LspService {
 
     /// Tell the manager about `workspace` (its roots) and follow its
     /// watcher, once.
-    async fn ensure_workspace(
+    pub(crate) async fn ensure_workspace(
         self: &Arc<Self>,
         workspace: &WorkspaceId,
     ) -> Result<(), ErrorObject> {

@@ -2305,6 +2305,16 @@ impl TabItem for FileEditor {
             .gap(px(6.))
             .child(super::glyph::render(self.file_name(), cx))
             .child(self.file_name().to_owned());
+        // Its language's server runs (the ⚡ bolt, #48).
+        if crate::intellisense::on_for_file(cx, &self.workspace, self.file_name()) {
+            label = label.child(
+                div()
+                    .id("file-tab-bolt")
+                    .test_support()
+                    .flex_none()
+                    .child(icon(Icon::Zap, px(11.), p.bolt.hsla())),
+            );
+        }
         if self.is_dirty() {
             label = label.child(
                 div()

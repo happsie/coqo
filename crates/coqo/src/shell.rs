@@ -40,8 +40,7 @@ use coqo_ui::{
     },
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
     widgets::{
-        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, panel, raised, status_dot,
-        tab_frame,
+        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, panel, status_dot, tab_frame,
     },
 };
 
@@ -94,6 +93,7 @@ pub fn init(cx: &mut App) {
     welcome::register(cx);
     register_builtin_slots(cx);
     daemon::register_status_slot(cx);
+    crate::intellisense::init(cx);
     files::init(cx);
     chat::init(cx);
     questions::init(cx);
@@ -1688,32 +1688,10 @@ fn status_bar(window: &mut Window, cx: &mut App) -> AnyElement {
     )
 }
 
-/// The chrome items that exist before any mod does. The bolt, problems and
-/// agent items are replaced by their mods as those land; the git module
-/// registers the status bar's `branch`.
+/// The chrome items that exist before any mod does. The problems and agent
+/// items are replaced by their mods as those land; the git module registers
+/// the status bar's `branch`, the intellisense module the ⚡ bolt.
 fn register_builtin_slots(cx: &mut App) {
-    Slots::register(cx, Slot::TopBarEnd, "bolt", 0, |_, cx| {
-        let t = cx.tokens();
-        let (p, m) = (&t.palette, &t.metrics);
-        // Nothing needs attention yet, so the bolt is calm (no sand glow).
-        raised(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px(px(12.))
-                .py(px(7.))
-                .rounded(m.radius_field)
-                .text_size(m.text_sm)
-                .text_color(p.text_muted.hsla()),
-            cx,
-        )
-        .id("bolt")
-        .test_support()
-        .tooltip(|_, cx| coqo_ui::widgets::tooltip("Language intelligence: off", cx))
-        .child(icon(Icon::Zap, px(15.), p.text_muted.hsla()))
-        .into_any_element()
-    });
     Slots::register(cx, Slot::StatusBarStart, "problems", 10, |_, cx| {
         let p = &cx.tokens().palette;
         div()
