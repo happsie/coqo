@@ -294,21 +294,27 @@ fn viewed_keys_are_short_and_per_identity() {
 pub(crate) mod view {
     use std::{cell::RefCell, rc::Rc, time::Instant};
 
-    use coqo_protocol::methods::git::FileDiff;
+    use coqo_protocol::methods::git::{FileChange, FileDiff};
     use coqo_ui::{
         Appearance,
         diff::{DiffMode, GutterMarker, LineRange, LineRef, LineTint, Side, Slot, SlotTarget},
         gpui::{
             AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Entity,
             InteractiveElement as _, IntoElement as _, ParentElement as _, Point, ScrollDelta,
-            Styled as _, Window, WindowBounds, WindowOptions, div, point, px, size,
+            SharedString, Styled as _, Window, WindowBounds, WindowOptions, div, point, px, size,
         },
         test::{TestAppContext, TestWindowExt as _},
         widgets::TestSupportExt as _,
     };
 
+    use futures::future::BoxFuture;
+
     use super::file_diff;
-    use crate::diff::{DiffOverlay, DiffView, Status, source::StaticSource};
+    use crate::diff::{
+        DiffOverlay, DiffSource, DiffView, Status,
+        large::{BIG_DIFF_FILES, PREFETCH},
+        source::{SourceError, SourceFile, StaticSource},
+    };
 
     struct Harness {
         cx: TestAppContext,
@@ -317,6 +323,17 @@ pub(crate) mod view {
     }
 
     fn open(files: Vec<FileDiff>, size_px: (f32, f32)) -> Harness {
+        let source = StaticSource {
+            identity: "test".into(),
+            base: "main".into(),
+            head: "topic".into(),
+            files,
+            versions: None,
+        };
+        open_source(Rc::new(source), size_px)
+    }
+
+    fn open_source(source: Rc<dyn DiffSource>, size_px: (f32, f32)) -> Harness {
         let cx = TestAppContext::single();
         let (window, view) = cx.update(|cx| {
             coqo_ui::init(Appearance::Dark, cx);
@@ -329,14 +346,7 @@ pub(crate) mod view {
                 ..Default::default()
             };
             coqo_ui::open_window(options, cx, |window, cx| {
-                let source = StaticSource {
-                    identity: "test".into(),
-                    base: "main".into(),
-                    head: "topic".into(),
-                    files,
-                    versions: None,
-                };
-                cx.new(|cx| DiffView::new(Rc::new(source), None, window, cx))
+                cx.new(|cx| DiffView::new(source, None, window, cx))
             })
             .expect("open window")
         });
@@ -570,6 +580,215 @@ pub(crate) mod view {
         }
         let last = LineRef::new("big.rs", Side::New, 5_100);
         assert!(h.cx.read(|cx| viewer.has_line(&last, cx)));
+    }
+
+    /// A synthetic huge diff: `n` files of 100 changed lines each, with a
+    /// lockfile and a minified bundle among them. Bodies are made when
+    /// asked for, and every request is recorded.
+    struct Huge {
+        files: Vec<SourceFile>,
+        asked: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Huge {
+        const LOCK: usize = 7;
+        const MIN: usize = 9;
+
+        fn new(n: usize) -> (Self, Rc<RefCell<Vec<String>>>) {
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let files = (0..n)
+                .map(|i| {
+                    let path = match i {
+                        Self::LOCK => "web/yarn.lock".to_owned(),
+                        Self::MIN => "web/dist/app.min.js".to_owned(),
+                        _ => format!("src/m{:02}/file_{i:04}.rs", i / 100),
+                    };
+                    SourceFile {
+                        path,
+                        change: FileChange::Modified,
+                        orig_path: None,
+                        additions: 50,
+                        deletions: 50,
+                        binary: false,
+                        hash: None,
+                    }
+                })
+                .collect();
+            (
+                Self {
+                    files,
+                    asked: asked.clone(),
+                },
+                asked,
+            )
+        }
+    }
+
+    impl DiffSource for Huge {
+        fn identity(&self) -> String {
+            "huge".into()
+        }
+
+        fn base_label(&self) -> SharedString {
+            "main".into()
+        }
+
+        fn head_label(&self) -> SharedString {
+            "topic".into()
+        }
+
+        fn files(&self, _: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>> {
+            let files = self.files.clone();
+            Box::pin(async move { Ok(files) })
+        }
+
+        fn file(
+            &self,
+            file: &SourceFile,
+            _: &mut App,
+        ) -> BoxFuture<'static, Result<FileDiff, SourceError>> {
+            self.asked.borrow_mut().push(file.path.clone());
+            let diff = file_diff(&file.path, 200, &[(50, &["changed"])], 10_000);
+            Box::pin(async move { Ok(diff) })
+        }
+    }
+
+    /// Which of the file list's rows `ids` are built.
+    fn built(h: &mut Harness, ids: &[usize]) -> Vec<bool> {
+        ids.iter()
+            .map(|i| h.frame(|window, _| window.try_find(("diff-file", *i)).is_some()))
+            .collect()
+    }
+
+    /// #244: 2,000 files and 200,000 changed lines open as a list, with
+    /// only the shown file and its neighbours read, and the list builds
+    /// only the rows in view.
+    #[test]
+    fn a_huge_diff_opens_with_only_the_files_in_view_loaded() {
+        let (source, asked) = Huge::new(2_000);
+        let lines: u32 = source.files.iter().map(|f| f.additions + f.deletions).sum();
+        assert!(lines >= 200_000);
+        let start = Instant::now();
+        let mut h = open_source(Rc::new(source), (1440., 900.));
+        let opened = start.elapsed();
+        println!("2,000-file diff open to the first file: {opened:?}");
+        assert_eq!(h.cx.read(|cx| h.view.read(cx).files().len()), 2_000);
+        assert!(h.cx.read(|cx| h.view.read(cx).is_big()));
+        assert_eq!(h.selected().as_deref(), Some("src/m00/file_0000.rs"));
+        // The first file and PREFETCH after it; nothing else.
+        let asked_now = asked.borrow().clone();
+        assert_eq!(asked_now.len(), 1 + PREFETCH, "{asked_now:?}");
+        assert_eq!(h.cx.read(|cx| h.view.read(cx).loaded_count()), 1 + PREFETCH);
+        assert!(h.cx.read(|cx| h.view.read(cx).file_diff("src/m00/file_0000.rs").is_some()));
+        assert!(h.frame(|window, _| window.try_find("diff-body").is_some()));
+        // Only the rows in view exist, not 2,000.
+        assert_eq!(
+            built(&mut h, &[0, 5, 1_000, 1_999]),
+            vec![true, true, false, false]
+        );
+        // The count covers every file, loaded or not.
+        assert_eq!(h.cx.read(|cx| h.view.read(cx).viewed_count()), (0, 2_000));
+        if cfg!(debug_assertions) {
+            assert!(opened.as_secs() <= 20, "open took {opened:?}");
+        } else {
+            assert!(opened.as_millis() <= 1_000, "open took {opened:?}");
+        }
+        // Scrolling the list stays within the frame budget.
+        let mut frames = Vec::new();
+        for _ in 0..120 {
+            let start = Instant::now();
+            h.frame(|window, cx| {
+                window.scroll(
+                    "diff-file-list",
+                    ScrollDelta::Pixels(point(px(0.), px(-400.))),
+                    cx,
+                )
+            });
+            frames.push(start.elapsed());
+        }
+        frames.sort();
+        let (p50, p99) = (frames[frames.len() / 2], frames[frames.len() * 99 / 100]);
+        println!("2,000-file list scroll: p50 {p50:?}, p99 {p99:?} per frame");
+        if cfg!(debug_assertions) {
+            assert!(p50.as_millis() <= 1_000, "p50 {p50:?} (p99 {p99:?})");
+        } else {
+            assert!(p99.as_millis() <= 16, "p99 {p99:?} (p50 {p50:?})");
+        }
+        // Scrolling the list read no file bodies, and moved the list.
+        assert_eq!(asked.borrow().len(), 1 + PREFETCH);
+        assert!(!built(&mut h, &[0])[0], "the list moved");
+    }
+
+    /// Stepping with the file keys loads the next files as they come near.
+    #[test]
+    fn stepping_through_a_big_diff_loads_ahead() {
+        let (source, asked) = Huge::new(200);
+        let mut h = open_source(Rc::new(source), (1440., 900.));
+        assert_eq!(asked.borrow().len(), 1 + PREFETCH);
+        h.focus_body();
+        h.press("shift-j");
+        assert_eq!(h.selected().as_deref(), Some("src/m00/file_0001.rs"));
+        assert_eq!(asked.borrow().len(), 2 + PREFETCH, "{:?}", asked.borrow());
+        for _ in 0..3 {
+            h.press("shift-j");
+        }
+        // The lockfile is next to the shown file, and is not read.
+        assert!(!asked.borrow().iter().any(|p| p.ends_with("yarn.lock")));
+        assert!(!asked.borrow().iter().any(|p| p.ends_with("app.min.js")));
+    }
+
+    #[test]
+    fn a_lockfile_waits_for_load_diff() {
+        let (source, asked) = Huge::new(100);
+        let mut h = open_source(Rc::new(source), (1440., 900.));
+        h.view
+            .update(&mut h.cx, |v, cx| v.select_file("web/yarn.lock", cx));
+        h.settle();
+        assert_eq!(h.selected().as_deref(), Some("web/yarn.lock"));
+        assert!(!asked.borrow().iter().any(|p| p.ends_with("yarn.lock")));
+        assert!(h.frame(|window, _| window.try_find("diff-deferred").is_some()));
+        assert!(h.frame(|window, _| window.try_find("diff-body").is_none()));
+        h.frame(|window, cx| window.click("diff-load", cx));
+        h.settle();
+        assert!(asked.borrow().iter().any(|p| p.ends_with("yarn.lock")));
+        assert!(h.frame(|window, _| window.try_find("diff-deferred").is_none()));
+        assert!(h.frame(|window, _| window.try_find("diff-body").is_some()));
+        assert!(h.cx.read(|cx| h.view.read(cx).file_diff("web/yarn.lock").is_some()));
+    }
+
+    /// A small diff still loads every file at once, but not a generated one.
+    #[test]
+    fn a_small_diff_skips_generated_files_only() {
+        let (source, asked) = Huge::new(BIG_DIFF_FILES);
+        let h = open_source(Rc::new(source), (1440., 900.));
+        assert!(!h.cx.read(|cx| h.view.read(cx).is_big()));
+        assert_eq!(asked.borrow().len(), BIG_DIFF_FILES - 2);
+        assert!(!asked.borrow().iter().any(|p| p.ends_with("yarn.lock")));
+        assert_eq!(
+            h.cx.read(|cx| h.view.read(cx).viewed_count()),
+            (0, BIG_DIFF_FILES)
+        );
+    }
+
+    /// Viewed marks hold for files not loaded yet, across a refresh.
+    #[test]
+    fn viewed_marks_of_unloaded_files_survive_a_refresh() {
+        let (source, asked) = Huge::new(200);
+        let mut h = open_source(Rc::new(source), (1440., 900.));
+        h.view.update(&mut h.cx, |v, cx| {
+            v.set_viewed("src/m00/file_0000.rs", true, cx)
+        });
+        // An unloaded file cannot be marked: its change is not known.
+        h.view.update(&mut h.cx, |v, cx| {
+            v.set_viewed("src/m01/file_0150.rs", true, cx)
+        });
+        assert_eq!(h.cx.read(|cx| h.view.read(cx).viewed_count()), (1, 200));
+        h.view.update(&mut h.cx, |v, cx| v.refresh(cx));
+        h.settle();
+        assert_eq!(h.cx.read(|cx| h.view.read(cx).viewed_count()), (1, 200));
+        assert!(h.cx.read(|cx| h.view.read(cx).is_viewed("src/m00/file_0000.rs")));
+        // The refresh read the shown file and its neighbours again, not more.
+        assert_eq!(asked.borrow().len(), 2 * (1 + PREFETCH));
     }
 
     /// A file diff with full context, from two texts.
