@@ -71,6 +71,9 @@ mod remote_edits;
 // Coqo patch: overlay geometry (PATCHES.md).
 #[path = "base/overlay_geometry.rs"]
 mod overlay_geometry;
+// Coqo patch: text revision for coqo-syntax (PATCHES.md).
+#[path = "base/syntax_state.rs"]
+mod syntax_state;
 mod scrollbar_presentation;
 #[path = "editor/search.rs"]
 mod search;

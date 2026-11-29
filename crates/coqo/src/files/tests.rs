@@ -2353,3 +2353,17 @@ fn files_screenshots() {
         println!("wrote {}", path.display());
     }
 }
+
+#[test]
+fn a_file_tab_has_breadcrumbs_and_an_outline_toggle() {
+    let fixture = Fixture::new();
+    let (mut ui, _tab) = open_main(&fixture);
+    ui.frame(|window, _| {
+        assert!(window.find("breadcrumbs").visible());
+        assert!(window.try_find("outline-panel").is_none());
+    });
+    ui.frame(|window, cx| window.click("outline-toggle", cx));
+    ui.frame(|window, _| assert!(window.find("outline-panel").visible()));
+    ui.frame(|window, cx| window.click("outline-toggle", cx));
+    ui.frame(|window, _| assert!(window.try_find("outline-panel").is_none()));
+}

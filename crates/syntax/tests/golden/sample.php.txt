@@ -1,0 +1,46 @@
+# language: php
+
+# outline (kind name [lines])
+module Shop\Checkout [3-3]
+class CheckoutService [11-29]
+  constant LIMIT [13-13]
+  field $cart [15-15]
+  method __construct [17-20]
+  method checkout [22-28]
+interface Payable [31-34]
+  method pay [33-33]
+trait Loggable [36-42]
+  method log [38-41]
+enum Status [44-48]
+  enum_member Open [46-46]
+  enum_member Closed [47-47]
+function helper [50-53]
+
+# symbols (kind qualified name)
+module Shop\Checkout
+class CheckoutService
+constant CheckoutService.LIMIT
+field CheckoutService.$cart
+method CheckoutService.__construct
+method CheckoutService.checkout
+interface Payable
+method Payable.pay
+trait Loggable
+method Loggable.log
+enum Status
+enum_member Status.Open
+enum_member Status.Closed
+function helper
+
+# folds (lines kind)
+5-6 imports
+8-10 comment
+12-29 region
+18-20 region
+23-28 region
+24-26 region
+32-34 region
+37-42 region
+39-41 region
+45-48 region
+51-53 region

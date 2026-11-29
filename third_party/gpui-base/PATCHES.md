@@ -20,8 +20,8 @@ The vendored crate is not a workspace member (`exclude = ["third_party"]`), so C
 
 ## The patch
 
-Four changes, all additive. No upstream line is modified, so the patch carries over to a new
-release by copying two files and two `mod` lines.
+Five changes, all additive. No upstream line is modified, so the patch carries over to a new
+release by copying three files and three `mod` lines.
 
 1. **New file `src/input/base/remote_edits.rs`.** An extra `impl<M: InputModeKind>
    InputBaseState<M>` block with three public methods:
@@ -64,6 +64,12 @@ release by copying two files and two `mod` lines.
 4. **`src/input/mod.rs`:** one `mod overlay_geometry;` declaration (with a `#[path]` attribute)
    after `mod remote_edits;`.
 
+5. **New file `src/input/base/syntax_state.rs`** (issue #194, outline and breadcrumbs from
+   `coqo-syntax`) and **`src/input/mod.rs`**: one `mod syntax_state;` declaration after
+   `mod overlay_geometry;`. One read-only method, `document_revision(&self) -> u64`: the counter
+   upstream already bumps on every text change, so `coqo_ui::editor::CodeEditor` re-parses its
+   `coqo-syntax` document only when the text changed (and not on a cursor blink).
+
 Coqo code reaches these only through `coqo_ui::editor::CodeEditor`.
 
 ## Upgrading gpui-kit
@@ -73,7 +79,7 @@ When `gpui-kit` moves past 0.11.0:
 1. Check whether upstream gained an equivalent API. If it did, delete this directory and the
    `[patch.crates-io]` entry, and port `coqo_ui::editor` to it.
 2. Otherwise replace this directory with the new `gpui-base` package (same version `gpui-kit`
-   pins), copy `remote_edits.rs` and `overlay_geometry.rs` back, re-add the two `mod` lines,
+   pins), copy `remote_edits.rs`, `overlay_geometry.rs` and `syntax_state.rs` back, re-add the three `mod` lines,
    update the commit, checksum and version above, and fix any renamed internals
    (`replace_text_in_ranges`, `selections`, `undo_manager`, `emit_events`, `last_selected_range`,
    `ime_marked_range`, `last_layout.line_number_width`, `display_map`, `deferred_scroll_y_f64`,

@@ -1,0 +1,32 @@
+# language: go
+
+# outline (kind name [lines])
+constant Limit [10-10]
+variable greeting [12-12]
+interface Shape [14-16]
+  method Area [15-15]
+struct Circle [18-21]
+  field Radius [19-19]
+  field name [20-20]
+type_alias Names [23-23]
+method Area [25-27]
+function Describe [29-31]
+
+# symbols (kind qualified name)
+constant Limit
+variable greeting
+interface Shape
+method Shape.Area
+struct Circle
+field Circle.Radius
+field Circle.name
+type_alias Names
+method Area
+function Describe
+
+# folds (lines kind)
+4-7 imports
+14-16 region
+18-21 region
+25-27 region
+29-31 region

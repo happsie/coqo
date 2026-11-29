@@ -19,6 +19,8 @@ const FIXTURES: &[(&str, &str)] = &[
     ("sample.js", "javascript"),
     ("Sample.java", "java"),
     ("Sample.kt", "kotlin"),
+    ("sample.go", "go"),
+    ("sample.php", "php"),
     ("sample.json", "json"),
     ("sample.toml", "toml"),
     ("sample.md", "markdown"),

@@ -76,9 +76,10 @@ use coqo_ui::{
         Window, div, px,
     },
     serde_json::{Value, json},
-    widgets::{Icon, TestSupportExt as _, icon, raised},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised},
 };
 
+use super::navigation::{Breadcrumbs, OutlinePanel, OutlineToggled, ToggleOutline};
 use super::ops::{self, FileEvent, FileEvents};
 use crate::{
     daemon::{Daemon, DaemonError, DaemonEvent, EventStream, ServerNotification},
@@ -143,7 +144,7 @@ const UNDO_GROUP_WINDOW: Duration = Duration::from_millis(800);
 /// How often held remote changes check whether a composition ended.
 const COMPOSITION_POLL: Duration = Duration::from_millis(30);
 
-const KEY_CONTEXT: &str = "FileEditor";
+pub(super) const KEY_CONTEXT: &str = "FileEditor";
 
 #[cfg(target_os = "macos")]
 const SAVE_KEY: &str = "cmd-s";
@@ -160,6 +161,7 @@ pub fn init(cx: &mut App) {
                 .context(KEY_CONTEXT),
         ],
     );
+    super::navigation::init(cx);
 }
 
 /// What the tab shows.
@@ -211,9 +213,13 @@ impl coqo_ui::gpui::Global for HoldOpens {}
 struct Session {
     replica: ClientReplica,
     editor: Entity<CodeEditor>,
+    /// The breadcrumb bar and the outline panel (#194).
+    crumbs: Entity<Breadcrumbs>,
+    outline: Entity<OutlinePanel>,
     _edits: Subscription,
     _markers: Subscription,
     _ask: Subscription,
+    _outline_toggle: Subscription,
 }
 
 /// Markers per question: one per anchor, `question * MARKERS_PER_QUESTION +
@@ -332,6 +338,8 @@ pub struct FileEditor {
     /// file opened.
     blame: Option<Entity<crate::git::blame_view::BlameGutter>>,
     blame_wanted: bool,
+    /// The outline panel is shown.
+    outline_open: bool,
     _opening: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _saving: Option<Task<()>>,
@@ -486,6 +494,7 @@ impl FileEditor {
             card_pending: None,
             blame: None,
             blame_wanted: false,
+            outline_open: false,
             _opening: None,
             _changes: None,
             _saving: None,
@@ -577,6 +586,22 @@ impl FileEditor {
         cx.notify();
     }
 
+    /// Show or hide the outline panel.
+    pub fn toggle_outline(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.outline_open = !self.outline_open;
+        self.sync_outline_toggle(cx);
+        cx.notify();
+    }
+
+    fn sync_outline_toggle(&mut self, cx: &mut Context<Self>) {
+        let open = self.outline_open;
+        if let Some(session) = &self.session {
+            session
+                .crumbs
+                .update(cx, |crumbs, cx| crumbs.set_outline_open(open, cx));
+        }
+    }
+
     fn file_name(&self) -> &str {
         self.path.rsplit('/').next().unwrap_or(&self.path)
     }
@@ -628,6 +653,10 @@ impl FileEditor {
         self.threads_changed(window, cx);
         self.blame_moved(cx);
         if let Some(session) = &self.session {
+            let path = self.path.clone();
+            session
+                .crumbs
+                .update(cx, |crumbs, cx| crumbs.set_path(path, cx));
             let language = editor::language_for(&self.path, &session.replica.text().to_string());
             session
                 .editor
@@ -941,6 +970,13 @@ impl FileEditor {
                         }
                     },
                 );
+                let crumbs = cx.new(|cx| Breadcrumbs::new(editor.clone(), self.path.clone(), cx));
+                let outline = cx.new(|cx| OutlinePanel::new(editor.clone(), window, cx));
+                let outline_toggle = cx.subscribe_in(
+                    &crumbs,
+                    window,
+                    |this, _, _: &OutlineToggled, window, cx| this.toggle_outline(window, cx),
+                );
                 if self.questions.is_some() {
                     let tip = Self::ASK_TIP;
                     editor.update(cx, |editor, cx| {
@@ -954,10 +990,14 @@ impl FileEditor {
                 self.session = Some(Session {
                     replica: ClientReplica::new(&open),
                     editor,
+                    crumbs,
+                    outline,
                     _edits: edits,
                     _markers: markers,
                     _ask: ask,
+                    _outline_toggle: outline_toggle,
                 });
+                self.sync_outline_toggle(cx);
                 self.content = Content::Text;
             }
             Some(session) => match session.replica.resync(&open) {
@@ -2305,15 +2345,24 @@ impl Render for FileEditor {
                 .test_support()
                 .flex_1()
                 .min_h_0()
-                .pt(px(6.))
                 .flex()
-                .children(self.blame.clone())
+                .flex_col()
+                .child(session.crumbs.clone())
                 .child(
                     div()
                         .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(session.editor.clone()),
+                        .min_h_0()
+                        .pt(px(6.))
+                        .flex()
+                        .children(self.blame.clone())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(session.editor.clone()),
+                        )
+                        .when(self.outline_open, |row| row.child(session.outline.clone())),
                 )
                 .into_any_element(),
             (Content::Text, None) | (Content::Loading, _) => {
@@ -2354,6 +2403,9 @@ impl Render for FileEditor {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save(false, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleOutline, window, cx| this.toggle_outline(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &AskAboutCode, window, cx| {
                 this.ask_about_selection(window, cx)
             }))
