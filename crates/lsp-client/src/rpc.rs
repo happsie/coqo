@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! JSON-RPC 2.0 over a language server's stdio, with LSP's
+//! `Content-Length` framing.
+//!
+//! [`Connection::start`] runs a reader and a writer task. Responses go to the
+//! request waiting for them; requests and notifications from the server come
+//! out of the [`Incoming`] channel. A request future dropped before its
+//! response arrives (superseded, or its caller gone) tells the server with
+//! `$/cancelRequest`, so it can stop working on it.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+/// The largest message accepted from a server (a workspace's symbols, a
+/// huge file's semantic tokens).
+const MAX_MESSAGE: usize = 256 << 20;
+
+/// LSP's `RequestCancelled`.
+pub const REQUEST_CANCELLED: i64 = -32800;
+/// LSP's `ContentModified`: the result would be stale.
+pub const CONTENT_MODIFIED: i64 = -32801;
+/// JSON-RPC's `MethodNotFound`.
+pub const METHOD_NOT_FOUND: i64 = -32601;
+
+/// A JSON-RPC error object.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("{message} ({code})")]
+pub struct RpcError {
+    /// The code.
+    pub code: i64,
+    /// The message.
+    pub message: String,
+    /// Extra data.
+    pub data: Option<Value>,
+}
+
+impl RpcError {
+    /// An error with `code` and `message`.
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+}
+
+/// Why a request got no result.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum CallError {
+    /// The server answered with an error.
+    #[error("the server failed: {0}")]
+    Rpc(RpcError),
+    /// The server cancelled it, or said its result would be stale.
+    #[error("the server cancelled the request")]
+    Cancelled,
+    /// The connection closed first (the server exited).
+    #[error("the server exited")]
+    Closed,
+    /// The result did not parse.
+    #[error("the server's answer did not parse: {0}")]
+    Malformed(String),
+}
+
+/// A message from the server that is not a response.
+#[derive(Debug)]
+pub enum Incoming {
+    /// A request: answer it with [`Connection::respond`].
+    Request {
+        /// Its id.
+        id: Value,
+        /// The method.
+        method: String,
+        /// The params (`null` when absent).
+        params: Value,
+    },
+    /// A notification.
+    Notification {
+        /// The method.
+        method: String,
+        /// The params (`null` when absent).
+        params: Value,
+    },
+}
+
+type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, CallError>>>>>;
+
+/// One side of a JSON-RPC connection.
+#[derive(Debug)]
+pub struct Connection {
+    out: mpsc::UnboundedSender<Vec<u8>>,
+    pending: Pending,
+    next_id: AtomicI64,
+    closed: CancellationToken,
+}
+
+fn frame(msg: &Value) -> Vec<u8> {
+    let body = serde_json::to_vec(msg).unwrap_or_default();
+    let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    out.extend_from_slice(&body);
+    out
+}
+
+/// Read one framed message; `None` at the end of the stream.
+pub async fn read_message<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+) -> std::io::Result<Option<Value>> {
+    let mut length = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).await? == 0 {
+            return Ok(None);
+        }
+        let header = line.trim_end();
+        if header.is_empty() {
+            if length.is_some() {
+                break;
+            }
+            continue;
+        }
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse::<usize>().ok();
+        }
+    }
+    let length = length.unwrap_or_default();
+    if length > MAX_MESSAGE {
+        return Err(std::io::Error::other(format!(
+            "a {length}-byte message is over the limit"
+        )));
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).await?;
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+/// Write one framed message.
+pub async fn write_message<W: AsyncWrite + Unpin>(w: &mut W, msg: &Value) -> std::io::Result<()> {
+    w.write_all(&frame(msg)).await?;
+    w.flush().await
+}
+
+impl Connection {
+    /// Run a connection over `reader` and `writer`: the server's stdout and
+    /// stdin.
+    pub fn start<R, W>(reader: R, writer: W) -> (Arc<Self>, mpsc::UnboundedReceiver<Incoming>)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let conn = Arc::new(Self {
+            out: out_tx,
+            pending: Pending::default(),
+            next_id: AtomicI64::new(1),
+            closed: CancellationToken::new(),
+        });
+        let closed = conn.closed.clone();
+        tokio::spawn(async move {
+            let mut writer = writer;
+            loop {
+                tokio::select! {
+                    msg = out_rx.recv() => {
+                        let Some(bytes) = msg else { break };
+                        if writer.write_all(&bytes).await.is_err() || writer.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                    () = closed.cancelled() => break,
+                }
+            }
+        });
+        let pending = Arc::clone(&conn.pending);
+        let closed = conn.closed.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(reader);
+            loop {
+                match read_message(&mut reader).await {
+                    Ok(Some(msg)) => dispatch(msg, &pending, &in_tx),
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::debug!(error = %e, "language server stream failed");
+                        break;
+                    }
+                }
+            }
+            closed.cancel();
+            let waiting: Vec<_> = pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .drain()
+                .collect();
+            for (_, tx) in waiting {
+                let _ = tx.send(Err(CallError::Closed));
+            }
+        });
+        (conn, in_rx)
+    }
+
+    /// Whether the connection closed.
+    pub fn is_closed(&self) -> bool {
+        self.closed.is_cancelled()
+    }
+
+    /// Wait until the connection closes.
+    pub async fn closed(&self) {
+        self.closed.cancelled().await;
+    }
+
+    fn send(&self, msg: &Value) {
+        let _ = self.out.send(frame(msg));
+    }
+
+    /// Send a notification.
+    pub fn notify(&self, method: &str, params: Value) {
+        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    /// Answer a server's request.
+    pub fn respond(&self, id: Value, result: Result<Value, RpcError>) {
+        let msg = match result {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err(e) => {
+                let mut error = json!({"code": e.code, "message": e.message});
+                if let Some(data) = e.data {
+                    error["data"] = data;
+                }
+                json!({"jsonrpc": "2.0", "id": id, "error": error})
+            }
+        };
+        self.send(&msg);
+    }
+
+    /// Send a request and wait for its result. Dropping the future first
+    /// sends `$/cancelRequest`.
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, CallError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        if self.is_closed() {
+            return Err(CallError::Closed);
+        }
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, tx);
+        let mut guard = CancelOnDrop {
+            conn: self,
+            id,
+            armed: true,
+        };
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let result = rx.await.unwrap_or(Err(CallError::Closed));
+        guard.armed = false;
+        result
+    }
+
+    /// [`request`](Self::request), parsing the result as `T`.
+    pub async fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<T, CallError> {
+        let v = self.request(method, params).await?;
+        serde_json::from_value(v).map_err(|e| CallError::Malformed(format!("{method}: {e}")))
+    }
+
+    /// Ids of requests still waiting. For tests.
+    pub fn pending(&self) -> usize {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+struct CancelOnDrop<'a> {
+    conn: &'a Connection,
+    id: i64,
+    armed: bool,
+}
+
+impl Drop for CancelOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.conn
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.id);
+            if !self.conn.is_closed() {
+                self.conn.notify("$/cancelRequest", json!({"id": self.id}));
+            }
+        }
+    }
+}
+
+fn dispatch(msg: Value, pending: &Pending, incoming: &mpsc::UnboundedSender<Incoming>) {
+    let Value::Object(mut map) = msg else {
+        return;
+    };
+    let method = map.get("method").and_then(Value::as_str).map(str::to_owned);
+    let params = map.remove("params").unwrap_or(Value::Null);
+    match (method, map.remove("id")) {
+        (Some(method), Some(id)) => {
+            let _ = incoming.send(Incoming::Request { id, method, params });
+        }
+        (Some(method), None) => {
+            let _ = incoming.send(Incoming::Notification { method, params });
+        }
+        (None, Some(id)) => {
+            let Some(id) = id.as_i64() else { return };
+            let Some(tx) = pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id)
+            else {
+                return;
+            };
+            let result = match map.remove("error") {
+                Some(error) => {
+                    let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+                    if code == REQUEST_CANCELLED || code == CONTENT_MODIFIED {
+                        Err(CallError::Cancelled)
+                    } else {
+                        Err(CallError::Rpc(RpcError {
+                            code,
+                            message: error
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            data: error.get("data").cloned(),
+                        }))
+                    }
+                }
+                None => Ok(map.remove("result").unwrap_or(Value::Null)),
+            };
+            let _ = tx.send(result);
+        }
+        (None, None) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn requests_responses_and_cancellation() {
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let (cr, cw) = tokio::io::split(client_io);
+        let (conn, _incoming) = Connection::start(cr, cw);
+        let (sr, mut sw) = tokio::io::split(server_io);
+        let mut sr = BufReader::new(sr);
+
+        let c = Arc::clone(&conn);
+        let call = tokio::spawn(async move { c.request("a/b", json!({"x": 1})).await });
+        let req = read_message(&mut sr).await.unwrap().unwrap();
+        assert_eq!(req["method"], "a/b");
+        write_message(
+            &mut sw,
+            &json!({"jsonrpc": "2.0", "id": req["id"], "result": 7}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(call.await.unwrap(), Ok(json!(7)));
+
+        // A dropped request is cancelled.
+        let c = Arc::clone(&conn);
+        let call = tokio::spawn(async move { c.request("slow", Value::Null).await });
+        let req = read_message(&mut sr).await.unwrap().unwrap();
+        call.abort();
+        let cancel = read_message(&mut sr).await.unwrap().unwrap();
+        assert_eq!(cancel["method"], "$/cancelRequest");
+        assert_eq!(cancel["params"]["id"], req["id"]);
+        assert_eq!(conn.pending(), 0);
+
+        // The stream closing fails what is pending.
+        let c = Arc::clone(&conn);
+        let call = tokio::spawn(async move { c.request("never", Value::Null).await });
+        let _ = read_message(&mut sr).await.unwrap().unwrap();
+        drop(sw);
+        drop(sr);
+        assert_eq!(call.await.unwrap(), Err(CallError::Closed));
+    }
+}
