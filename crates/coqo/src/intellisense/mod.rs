@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use coqo_protocol::methods::intellisense::{
     self as ism, LanguageInfo, LanguageState, ListParams, ListResult,
 };
+use coqo_protocol::methods::langservers::{self as lsm, ManagedServer};
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
     gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Global, Task},
@@ -61,6 +62,9 @@ pub struct Bolt {
     workspaces: HashMap<WorkspaceId, Entry>,
     /// Languages whose switch was flipped and not answered yet.
     pending: HashSet<(WorkspaceId, String)>,
+    /// What `langservers/list` says about the servers (id to server): the
+    /// confirm line and the runtime problem of a Not installed row.
+    servers: HashMap<String, ManagedServer>,
     open_in: Option<AnyWindowHandle>,
     closed_at: Option<Instant>,
     _daemon: Option<coqo_ui::gpui::Subscription>,
@@ -152,6 +156,11 @@ impl Bolt {
     /// The last failure for `workspace` (a switch that did not apply).
     pub fn error(&self, workspace: &WorkspaceId) -> Option<&str> {
         self.workspaces.get(workspace)?.error.as_deref()
+    }
+
+    /// The Language servers page's entry for `server`.
+    pub fn server(&self, server: &str) -> Option<&ManagedServer> {
+        self.servers.get(server)
     }
 
     pub fn is_pending(&self, workspace: &WorkspaceId, language: &str) -> bool {
@@ -263,11 +272,21 @@ impl Bolt {
                 entry.fetching = false;
                 match result {
                     Ok(list) => {
+                        let missing = list
+                            .languages
+                            .iter()
+                            .any(|l| l.state == LanguageState::Missing);
                         entry.list = Some(list);
                         entry.error = None;
+                        if missing {
+                            this.fetch_servers(cx);
+                        }
                     }
                     Err(e) => entry.error = Some(e.to_string()),
                 }
+                let Some(entry) = this.workspaces.get_mut(&ws) else {
+                    return;
+                };
                 if std::mem::take(&mut entry.again) {
                     this.fetch(&ws, cx);
                 }
@@ -276,6 +295,29 @@ impl Bolt {
                 cx.refresh_windows();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Ask the daemon what installing each server would fetch, and what
+    /// blocks it (a missing runtime).
+    fn fetch_servers(&mut self, cx: &mut Context<Self>) {
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        let call = daemon.read(cx).request::<lsm::List>(lsm::ListParams {});
+        cx.spawn(async move |this, cx| {
+            if let Ok(list) = call.await {
+                this.update(cx, |this, cx| {
+                    this.servers = list
+                        .servers
+                        .into_iter()
+                        .map(|s| (s.id.clone(), s))
+                        .collect();
+                    cx.notify();
+                })
+                .ok();
+            }
         })
         .detach();
     }
@@ -395,6 +437,14 @@ impl Bolt {
                 ..Entry::default()
             },
         );
+        cx.notify();
+        cx.refresh_windows();
+    }
+
+    /// Show the Language servers page's answer, without the daemon.
+    #[cfg(test)]
+    pub fn set_servers_for_tests(&mut self, servers: Vec<ManagedServer>, cx: &mut Context<Self>) {
+        self.servers = servers.into_iter().map(|s| (s.id.clone(), s)).collect();
         cx.notify();
         cx.refresh_windows();
     }

@@ -202,9 +202,12 @@ method!(
     LanguageInfo
 );
 method!(
-    /// `intellisense/install`: install a missing language server. Fails with
-    /// [`UNSUPPORTED`](super::codes::UNSUPPORTED) until Coqo can install
-    /// servers (#452).
+    /// `intellisense/install`: install a missing language server with
+    /// Coqo's pinned, verified install (#452; what it fetches is in
+    /// `langservers/list`). Fails when Coqo can't install it here (its
+    /// runtime is missing) or the install fails; with
+    /// [`UNSUPPORTED`](super::codes::UNSUPPORTED) when the daemon has no
+    /// installer.
     Install,
     "intellisense/install",
     InstallParams,
