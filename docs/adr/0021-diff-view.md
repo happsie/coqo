@@ -51,7 +51,9 @@ Walkthroughs and pull requests bring their own sources.
 
 **Full context, folded locally.** Sources fetch with full context, so every fold can open without another request: a file of up to about 20,000 lines is complete. The view turns each `FileDiff` into a unified patch, with git's path quoting and the no-newline markers. The body folds unchanged runs to three lines of context.
 
-**The view loads every file of the diff on refresh.** That way the file list knows each file's counts, content hash and "viewed" state up front, and switching files is instant. A 300-file pull request will need lazy loading (follow-up).
+**The view loads every file of the diff on refresh.** That way the file list knows each file's counts, content hash and "viewed" state up front, and switching files is instant. A 300-file pull request needs lazy loading, which a [lazy source](../../crates/coqo/src/diff/source.rs) (the PR view, #106) has had since #106.
+
+**Big diffs load as they are shown (#244).** A diff of more than 40 files (`large::BIG_DIFF_FILES`), from any source, is listed first: the view reads the shown file, plus two files either side of it for a local source, and no others. The file list is virtualised (`uniform_list`) and its labels are computed once per listing, so a 2,000-file list costs a bounded number of rows per frame. "Viewed" marks of files not loaded yet keep their mark; a file whose change moved on is found out when it loads. A file that is a lockfile, a minified bundle or a source map, or has more than 4,000 changed lines, is not read until the reader presses "Load diff", in small diffs too. A refresh marks the diffs of changed files stale, and the shown file stays on screen until its new diff arrives.
 
 **Hunks are git's.** For staging, the view groups changes the way `git diff -U3` groups hunks: runs of changes at most six unchanged lines apart form one hunk. Each hunk has a gutter button. A line selection is a drag over the line numbers.
 

@@ -10,7 +10,8 @@
 //!   reloads when the source's `watch` says so. A [lazy](DiffSource::lazy)
 //!   source (a pull request with hundreds of files) is loaded one file at a
 //!   time, when the file is shown; its files' [`SourceFile::hash`] keep the
-//!   "viewed" marks.
+//!   "viewed" marks. So is any diff of more than [`large::BIG_DIFF_FILES`]
+//!   files, and a huge or generated file waits for "Load diff" ([`large`]).
 //! - **Body:** [`coqo_ui::diff`]: syntax and word highlights, folds,
 //!   selection, gutter markers and slots.
 //! - **Viewed:** per workspace and source identity, keyed by the file's
@@ -30,11 +31,15 @@
 // The review API serves #94, #100 and the PR view; tests use all of it.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub mod large;
 pub mod patch;
 pub mod source;
 pub mod viewed;
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use coqo_protocol::methods::git::{FileChange, FileDiff, LineSelection};
 use coqo_ui::{
@@ -45,9 +50,9 @@ use coqo_ui::{
     },
     gpui::{
         AnyElement, App, AppContext as _, Context, ElementId, EventEmitter, FocusHandle,
-        FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
-        px,
+        FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+        Task, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
     },
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised, section_label},
 };
@@ -263,7 +268,16 @@ pub struct DiffView {
     viewer: DiffViewer,
     status: Status,
     files: Vec<SourceFile>,
+    /// What the file list shows for each file, in list order.
+    labels: Vec<SharedString>,
     loaded: HashMap<String, Loaded>,
+    /// A big diff (#244): files load as they are shown, not all up front.
+    big: bool,
+    /// Loaded diffs of a changed file the source has not re-read yet.
+    stale: HashSet<String>,
+    /// Deferred files (huge or generated) the reader asked to load.
+    forced: HashSet<String>,
+    file_scroll: UniformListScrollHandle,
     selected: Option<String>,
     /// The path and hash installed in the viewer.
     shown: Option<(String, String)>,
@@ -343,7 +357,12 @@ impl DiffView {
             viewer,
             status: Status::Loading,
             files: Vec::new(),
+            labels: Vec::new(),
             loaded: HashMap::new(),
+            big: false,
+            stale: HashSet::new(),
+            forced: HashSet::new(),
+            file_scroll: UniformListScrollHandle::new(),
             selected: select,
             shown: None,
             viewed,
@@ -439,23 +458,35 @@ impl DiffView {
                     return;
                 }
             };
+            let big = files.len() > large::BIG_DIFF_FILES;
             if this
-                .update(cx, |this, _| this.source.lazy())
+                .update(cx, |this, _| this.source.lazy() || big)
                 .unwrap_or(false)
             {
                 this.update(cx, |this, cx| this.listed(files, cx)).ok();
                 return;
             }
+            // A small diff loads every file at once, so counts and hashes
+            // are known up front; huge or generated files wait to be asked.
             let Ok(calls) = this.update(cx, |this, cx| {
                 files
                     .iter()
-                    .map(|f| this.source.file(f, cx))
+                    .map(|f| {
+                        (large::deferral(f).is_none() || this.forced.contains(&f.path))
+                            .then(|| this.source.file(f, cx))
+                    })
                     .collect::<Vec<_>>()
             }) else {
                 return;
             };
-            let diffs = futures::future::join_all(calls).await;
-            this.update(cx, |this, cx| this.loaded(files, diffs, cx))
+            let diffs = futures::future::join_all(calls.into_iter().map(|call| async move {
+                match call {
+                    Some(call) => Some(call.await),
+                    None => None,
+                }
+            }))
+            .await;
+            this.update(cx, |this, cx| this.loaded_some(files, diffs, cx))
                 .ok();
         }));
     }
@@ -466,27 +497,42 @@ impl DiffView {
         diffs: Vec<Result<FileDiff, String>>,
         cx: &mut Context<Self>,
     ) {
+        self.loaded_some(files, diffs.into_iter().map(Some).collect(), cx);
+    }
+
+    /// Every file but the deferred ones is loaded (`None`).
+    fn loaded_some(
+        &mut self,
+        files: Vec<SourceFile>,
+        diffs: Vec<Option<Result<FileDiff, String>>>,
+        cx: &mut Context<Self>,
+    ) {
         let previous: Vec<String> = self.files.iter().map(|f| f.path.clone()).collect();
+        self.big = false;
+        self.stale.clear();
+        self.fetching.clear();
         self.loaded = files
             .iter()
             .zip(diffs)
-            .map(|(f, d)| {
-                let loaded = match d {
+            .filter_map(|(f, d)| {
+                let loaded = match d? {
                     Ok(diff) => Loaded::new(diff),
                     Err(err) => Loaded::Failed(err),
                 };
-                (f.path.clone(), loaded)
+                Some((f.path.clone(), loaded))
             })
             .collect();
-        self.files = files;
+        self.set_files(files);
         self.after_listing(previous, cx);
     }
 
-    /// A lazy source's files are listed: keep the diffs whose change is the
-    /// same, and load the shown file.
+    /// A big diff's (or a lazy source's) files are listed: keep the diffs
+    /// whose change is the same, mark the others stale (the shown file
+    /// stays on screen until its new diff arrives), and load what is near
+    /// the shown file.
     pub(crate) fn listed(&mut self, files: Vec<SourceFile>, cx: &mut Context<Self>) {
         let previous: Vec<String> = self.files.iter().map(|f| f.path.clone()).collect();
-        let same: Vec<String> = files
+        let same: HashSet<String> = files
             .iter()
             .filter(|f| {
                 f.hash.is_some()
@@ -497,10 +543,45 @@ impl DiffView {
             })
             .map(|f| f.path.clone())
             .collect();
-        self.loaded.retain(|path, _| same.contains(path));
+        let present: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        self.loaded
+            .retain(|path, _| present.contains(path.as_str()));
+        self.stale = self
+            .loaded
+            .keys()
+            .filter(|path| !same.contains(*path))
+            .cloned()
+            .collect();
         self.fetching.retain(|path, _| same.contains(path));
-        self.files = files;
+        self.big = true;
+        self.set_files(files);
         self.after_listing(previous, cx);
+    }
+
+    fn set_files(&mut self, files: Vec<SourceFile>) {
+        self.forced
+            .retain(|path| files.iter().any(|f| &f.path == path));
+        // A name the list has twice gets its folder's name
+        // (`pricing/mod.rs`).
+        let mut names: HashMap<&str, usize> = HashMap::new();
+        for f in &files {
+            *names
+                .entry(f.path.rsplit('/').next().unwrap_or(&f.path))
+                .or_default() += 1;
+        }
+        self.labels = files
+            .iter()
+            .map(|f| {
+                let (folder, name) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
+                let parent = folder.rsplit('/').next().unwrap_or("");
+                if names.get(name).copied().unwrap_or(0) > 1 && !parent.is_empty() {
+                    format!("{parent}/{name}").into()
+                } else {
+                    name.to_owned().into()
+                }
+            })
+            .collect();
+        self.files = files;
     }
 
     /// A lazy source's file `path` was loaded (or failed).
@@ -511,26 +592,33 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) {
         self.fetching.remove(path);
+        self.stale.remove(path);
         let loaded = match diff {
             Ok(diff) => Loaded::new(diff),
             Err(err) => Loaded::Failed(err),
         };
         self.loaded.insert(path.to_owned(), loaded);
+        self.forget_moved_marks(cx);
         if self.selected.as_deref() == Some(path) {
             self.install(cx);
         }
         cx.notify();
     }
 
-    /// Load `path` from a lazy source, unless it is loaded or loading.
+    /// Load `path` unless it is current, loading, or waiting to be asked
+    /// for ([`large::deferral`]).
     fn ensure_loaded(&mut self, path: &str, cx: &mut Context<Self>) {
-        if !self.source.lazy() || self.loaded.contains_key(path) || self.fetching.contains_key(path)
+        if self.fetching.contains_key(path)
+            || (self.loaded.contains_key(path) && !self.stale.contains(path))
         {
             return;
         }
         let Some(file) = self.files.iter().find(|f| f.path == path).cloned() else {
             return;
         };
+        if large::deferral(&file).is_some() && !self.forced.contains(path) {
+            return;
+        }
         let call = self.source.file(&file, cx);
         let key = path.to_owned();
         let task = cx.spawn(async move |this, cx| {
@@ -541,26 +629,87 @@ impl DiffView {
         self.fetching.insert(path.to_owned(), task);
     }
 
+    /// Load the shown file, and in a big local diff the files next to it,
+    /// so stepping through the list is instant without reading every file.
+    fn load_around(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.ensure_loaded(path, cx);
+        if !self.big || self.source.lazy() {
+            return;
+        }
+        let Some(at) = self.files.iter().position(|f| f.path == path) else {
+            return;
+        };
+        let near: Vec<String> = (at.saturating_sub(large::PREFETCH)
+            ..=(at + large::PREFETCH).min(self.files.len().saturating_sub(1)))
+            .filter_map(|i| self.files.get(i))
+            .map(|f| f.path.clone())
+            .collect();
+        for path in near {
+            self.ensure_loaded(&path, cx);
+        }
+    }
+
     /// Whether `path` is loaded or being loaded (a lazy source's files are
     /// only once shown).
     pub fn is_requested(&self, path: &str) -> bool {
         self.loaded.contains_key(path) || self.fetching.contains_key(path)
     }
 
-    /// The files' list is in: keep the selection, forget stale marks.
-    fn after_listing(&mut self, previous: Vec<String>, cx: &mut Context<Self>) {
-        self.status = Status::Ready;
-        let hashes: Vec<(String, Option<String>)> = self
-            .files
+    /// Why the diff of `path` is not loaded until asked for, if it is so.
+    pub fn deferral(&self, path: &str) -> Option<large::Deferral> {
+        if self.forced.contains(path) || self.loaded.contains_key(path) {
+            return None;
+        }
+        self.files
             .iter()
-            .map(|f| (f.path.clone(), self.hash_of(&f.path)))
-            .collect();
-        let forgot = self
-            .viewed
-            .retain_current(hashes.iter().map(|(p, h)| (p.as_str(), h.as_deref())));
+            .find(|f| f.path == path)
+            .and_then(large::deferral)
+    }
+
+    /// Load the diff of a huge or generated file ("Load diff").
+    pub fn load_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.forced.insert(path.to_owned());
+        self.ensure_loaded(path, cx);
+        cx.notify();
+    }
+
+    /// Whether the big diff has only some files loaded.
+    pub fn is_big(&self) -> bool {
+        self.big
+    }
+
+    /// How many files' diffs are loaded.
+    pub fn loaded_count(&self) -> usize {
+        self.loaded.len()
+    }
+
+    /// The loaded entry of `path`, unless it is stale and not the file on
+    /// screen (the source re-reads it first).
+    fn current(&self, path: &str) -> Option<&Loaded> {
+        if self.stale.contains(path) && self.shown.as_ref().is_none_or(|(p, _)| p != path) {
+            return None;
+        }
+        self.loaded.get(path)
+    }
+
+    /// Forget "viewed" marks of files whose change moved on.
+    fn forget_moved_marks(&mut self, cx: &mut Context<Self>) {
+        let mut viewed = std::mem::take(&mut self.viewed);
+        let forgot = viewed.retain_current(
+            self.files
+                .iter()
+                .map(|f| (f.path.as_str(), self.hash_ref(f))),
+        );
+        self.viewed = viewed;
         if forgot {
             self.save_viewed(cx);
         }
+    }
+
+    /// The files' list is in: keep the selection, forget stale marks.
+    fn after_listing(&mut self, previous: Vec<String>, cx: &mut Context<Self>) {
+        self.status = Status::Ready;
+        self.forget_moved_marks(cx);
         // Keep the shown file; if it went away, show its neighbour.
         let keep = self
             .selected
@@ -581,11 +730,19 @@ impl DiffView {
             }
         }
         if let Some(path) = self.selected.clone() {
-            self.ensure_loaded(&path, cx);
+            self.load_around(&path, cx);
+            self.scroll_list_to(&path);
         }
         self.install(cx);
         cx.emit(DiffViewEvent::Loaded);
         cx.notify();
+    }
+
+    /// Keep `path` in view in the file list.
+    fn scroll_list_to(&self, path: &str) {
+        if let Some(ix) = self.files.iter().position(|f| f.path == path) {
+            self.file_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
     }
 
     /// The fingerprint "viewed" keeps for `path`: the source's, or the
@@ -594,24 +751,27 @@ impl DiffView {
         self.files
             .iter()
             .find(|f| f.path == path)
-            .and_then(|f| f.hash.clone())
-            .or_else(|| {
-                self.loaded
-                    .get(path)
-                    .and_then(Loaded::hash)
-                    .map(str::to_owned)
-            })
+            .and_then(|f| self.hash_ref(f))
+            .map(str::to_owned)
+    }
+
+    /// [`hash_of`](Self::hash_of) for a listed file, without a lookup. A
+    /// stale diff's hash is no longer the file's.
+    fn hash_ref<'a>(&'a self, file: &'a SourceFile) -> Option<&'a str> {
+        file.hash.as_deref().or_else(|| {
+            if self.stale.contains(&file.path) {
+                return None;
+            }
+            self.loaded.get(&file.path).and_then(Loaded::hash)
+        })
     }
 
     /// Put the shown file's diff in the body, if it changed.
     fn install(&mut self, cx: &mut Context<Self>) {
-        let current = self
-            .selected
-            .as_ref()
-            .and_then(|p| match self.loaded.get(p) {
-                Some(Loaded::Diff { diff, hash, .. }) => Some((p.clone(), hash.clone(), diff)),
-                _ => None,
-            });
+        let current = self.selected.as_ref().and_then(|p| match self.current(p) {
+            Some(Loaded::Diff { diff, hash, .. }) => Some((p.clone(), hash.clone(), diff)),
+            _ => None,
+        });
         let Some((path, hash, diff)) = current else {
             if self.shown.take().is_some() {
                 self.viewer.set_patches(&[], cx).ok();
@@ -649,7 +809,8 @@ impl DiffView {
         self.selected = Some(path.to_owned());
         self.reveal_hunk = None;
         self.pending_discard = None;
-        self.ensure_loaded(path, cx);
+        self.load_around(path, cx);
+        self.scroll_list_to(path);
         self.install(cx);
         cx.emit(DiffViewEvent::FileSelected(path.to_owned()));
         cx.notify();
@@ -725,7 +886,10 @@ impl DiffView {
         let viewed = self
             .files
             .iter()
-            .filter(|f| self.is_viewed(&f.path))
+            .filter(|f| {
+                self.hash_ref(f)
+                    .is_some_and(|h| self.viewed.is_viewed(&f.path, h))
+            })
             .count();
         (viewed, self.files.len())
     }
@@ -1095,154 +1259,143 @@ impl DiffView {
             .children(extra)
     }
 
+    /// One row of the file list.
+    fn render_file_row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let f = &self.files[i];
+        let selected = self.selected.as_deref() == Some(f.path.as_str());
+        let is_viewed = self
+            .hash_ref(f)
+            .is_some_and(|h| self.viewed.is_viewed(&f.path, h));
+        let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        let label = self.labels.get(i).cloned().unwrap_or_default();
+        let badges: Vec<AnyElement> = self
+            .overlays
+            .iter()
+            .filter_map(|o| o.file_badge(&f.path, cx))
+            .collect();
+        let path = f.path.clone();
+        let toggle_path = f.path.clone();
+        let letter = f.change.letter();
+        let letter_color = match f.change {
+            FileChange::Added => p.green,
+            FileChange::Deleted => p.rose,
+            FileChange::Untracked => p.text_subtle,
+            FileChange::TypeChanged => p.lavender,
+            _ => p.sand,
+        };
+        let checkbox = div()
+            .id(("diff-viewed", i))
+            .test_support()
+            .size(px(16.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .map(|d| {
+                if is_viewed {
+                    d.bg(p.sage.hsla())
+                        .child(icon(Icon::Check, px(12.), p.ground.hsla()))
+                } else {
+                    d.border_1().border_color(p.border_strong.hsla())
+                }
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_viewed(&toggle_path, cx);
+            }));
+        let stats = if f.binary {
+            div().text_color(p.text_subtle.hsla()).child("binary")
+        } else {
+            div()
+                .flex()
+                .gap(px(4.))
+                .when(f.additions > 0, |d| {
+                    d.child(
+                        div()
+                            .text_color(p.green.hsla())
+                            .child(format!("+{}", f.additions)),
+                    )
+                })
+                .when(f.deletions > 0, |d| {
+                    d.child(
+                        div()
+                            .text_color(p.rose.hsla())
+                            .child(format!("−{}", f.deletions)),
+                    )
+                })
+        };
+        div()
+            .id(("diff-file", i))
+            .test_support()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(11.))
+            .text_size(px(13.))
+            .cursor_pointer()
+            .map(|d| {
+                if selected {
+                    d.bg(p.surface_selected.hsla())
+                        .border_1()
+                        .border_color(p.sage.alpha(0.4))
+                } else {
+                    d.border_1()
+                        .border_color(coqo_ui::gpui::transparent_black())
+                        .hover(|d| d.bg(p.surface.hsla()))
+                }
+            })
+            .child(checkbox)
+            .child(glyph::render(name, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .text_color(if is_viewed {
+                        p.text_muted.hsla()
+                    } else {
+                        p.text.hsla()
+                    })
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(11.))
+                    .children(badges)
+                    .child(stats)
+                    .child(
+                        div()
+                            .w(px(10.))
+                            .font_family(m.font_mono.clone())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(letter_color.hsla())
+                            .child(letter.to_string()),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_file(&path, cx);
+                window.focus(&this.viewer.focus_handle(cx), cx);
+            }))
+            .into_any_element()
+    }
+
     fn render_files(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let (viewed, total) = self.viewed_count();
-        let rows: Vec<AnyElement> = self
-            .files
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let selected = self.selected.as_deref() == Some(f.path.as_str());
-                let is_viewed = self.is_viewed(&f.path);
-                let (folder, name) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
-                // Names only, as on the board; a name the list has twice
-                // gets its folder's name (`pricing/mod.rs`).
-                let twice = self
-                    .files
-                    .iter()
-                    .filter(|g| g.path.rsplit('/').next() == Some(name))
-                    .count()
-                    > 1;
-                let parent = folder.rsplit('/').next().unwrap_or("");
-                let label = if twice && !parent.is_empty() {
-                    format!("{parent}/{name}")
-                } else {
-                    name.to_owned()
-                };
-                let badges: Vec<AnyElement> = self
-                    .overlays
-                    .iter()
-                    .filter_map(|o| o.file_badge(&f.path, cx))
-                    .collect();
-                let path = f.path.clone();
-                let toggle_path = f.path.clone();
-                let letter = f.change.letter();
-                let letter_color = match f.change {
-                    FileChange::Added => p.green,
-                    FileChange::Deleted => p.rose,
-                    FileChange::Untracked => p.text_subtle,
-                    FileChange::TypeChanged => p.lavender,
-                    _ => p.sand,
-                };
-                let checkbox = div()
-                    .id(("diff-viewed", i))
-                    .test_support()
-                    .size(px(16.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .map(|d| {
-                        if is_viewed {
-                            d.bg(p.sage.hsla())
-                                .child(icon(Icon::Check, px(12.), p.ground.hsla()))
-                        } else {
-                            d.border_1().border_color(p.border_strong.hsla())
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_viewed(&toggle_path, cx);
-                    }));
-                let stats = if f.binary {
-                    div().text_color(p.text_subtle.hsla()).child("binary")
-                } else {
-                    div()
-                        .flex()
-                        .gap(px(4.))
-                        .when(f.additions > 0, |d| {
-                            d.child(
-                                div()
-                                    .text_color(p.green.hsla())
-                                    .child(format!("+{}", f.additions)),
-                            )
-                        })
-                        .when(f.deletions > 0, |d| {
-                            d.child(
-                                div()
-                                    .text_color(p.rose.hsla())
-                                    .child(format!("−{}", f.deletions)),
-                            )
-                        })
-                };
-                div()
-                    .id(("diff-file", i))
-                    .test_support()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(11.))
-                    .text_size(px(13.))
-                    .cursor_pointer()
-                    .map(|d| {
-                        if selected {
-                            d.bg(p.surface_selected.hsla())
-                                .border_1()
-                                .border_color(p.sage.alpha(0.4))
-                        } else {
-                            d.border_1()
-                                .border_color(coqo_ui::gpui::transparent_black())
-                                .hover(|d| d.bg(p.surface.hsla()))
-                        }
-                    })
-                    .child(checkbox)
-                    .child(glyph::render(name, cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_color(if is_viewed {
-                                p.text_muted.hsla()
-                            } else {
-                                p.text.hsla()
-                            })
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(px(6.))
-                            .text_size(px(11.))
-                            .children(badges)
-                            .child(stats)
-                            .child(
-                                div()
-                                    .w(px(10.))
-                                    .font_family(m.font_mono.clone())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(letter_color.hsla())
-                                    .child(letter.to_string()),
-                            ),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_file(&path, cx);
-                        window.focus(&this.viewer.focus_handle(cx), cx);
-                    }))
-                    .into_any_element()
-            })
-            .collect();
         let notes: Vec<AnyElement> = self
             .overlays
             .iter()
@@ -1279,13 +1432,24 @@ impl DiffView {
             .child(
                 div()
                     .id("diff-file-list")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .overflow_y_scroll()
-                    .children(rows),
+                    // Only the rows in view are built, so a list of thousands
+                    // of files costs the same per frame as a short one.
+                    .child(
+                        uniform_list(
+                            "diff-file-rows",
+                            self.files.len(),
+                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                range
+                                    .map(|i| this.render_file_row(i, cx))
+                                    .collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.file_scroll)
+                        .size_full(),
+                    ),
             )
             .children(notes)
     }
@@ -1312,8 +1476,15 @@ impl DiffView {
             Status::Ready if self.files.is_empty() => {
                 message("diff-empty", "No changes".into(), p.text_subtle)
             }
-            Status::Ready => match self.selected.as_ref().and_then(|s| self.loaded.get(s)) {
-                None => message("diff-loading", "Loading…".into(), p.text_subtle),
+            Status::Ready => match self.selected.as_ref().and_then(|s| self.current(s)) {
+                None => match self
+                    .selected
+                    .as_ref()
+                    .and_then(|s| Some((s, self.deferral(s)?)))
+                {
+                    Some((path, why)) => self.render_deferred(path, why, cx),
+                    None => message("diff-loading", "Loading…".into(), p.text_subtle),
+                },
                 Some(Loaded::Failed(err)) => message("diff-failed", err.clone(), p.rose),
                 Some(Loaded::Diff { diff, .. }) if diff.binary => {
                     message("diff-binary", "Binary file differs".into(), p.text_subtle)
@@ -1529,6 +1700,44 @@ impl DiffView {
                     .child(body),
             )
             .children(hint)
+            .into_any_element()
+    }
+
+    /// A huge or generated file: say so, and load it on request.
+    fn render_deferred(
+        &self,
+        path: &str,
+        why: large::Deferral,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let path = path.to_owned();
+        div()
+            .id("diff-deferred")
+            .test_support()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .text_size(m.text_sm)
+            .text_color(p.text_subtle.hsla())
+            .child(why.message())
+            .child(
+                raised(div(), cx)
+                    .id("diff-load")
+                    .test_support()
+                    .px_3()
+                    .py(px(6.))
+                    .rounded(px(9.))
+                    .text_size(px(12.))
+                    .text_color(p.text.hsla())
+                    .cursor_pointer()
+                    .child("Load diff")
+                    .on_click(cx.listener(move |this, _, _, cx| this.load_file(&path, cx))),
+            )
             .into_any_element()
     }
 
