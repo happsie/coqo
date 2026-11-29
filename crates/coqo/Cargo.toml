@@ -27,6 +27,8 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 similar = "2"
 # The recently used commands list.
 serde_json = "1"
+# The inbox's wire types, mirrored until #104's `inbox/*` protocol lands.
+serde = { version = "1", features = ["derive"] }
 # The user's keybindings file.
 toml = "1"
 # `keybindings.toml`: the shortcuts editor writes one entry keeping the
