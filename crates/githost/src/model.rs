@@ -469,6 +469,44 @@ pub enum CheckState {
     Expected,
 }
 
+/// How many of a commit's checks and statuses are in each state: what an
+/// inbox row's "2 of 14 failing" shows. Counted by the host, so it costs
+/// no list of checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CheckCounts {
+    /// Every check and status.
+    pub total: u64,
+    /// Passed, neutral or skipped.
+    pub passing: u64,
+    /// Failed, errored, cancelled, timed out or needing action.
+    pub failing: u64,
+    /// Queued, running or waiting.
+    pub pending: u64,
+}
+
+/// A submitted review, in brief: who and which verdict.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ReviewBrief {
+    /// Who reviewed (`None` for a deleted account).
+    pub author: Option<Account>,
+    /// The verdict.
+    pub state: ReviewState,
+}
+
+/// How much conversation a change request has, counted by the host: so a
+/// poller sees a new comment or review without listing them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ChangeActivity {
+    /// Conversation comments.
+    pub comments: u64,
+    /// Who wrote the newest conversation comment.
+    pub last_commenter: Option<Account>,
+    /// Reviews (GitHub counts a reply in a thread as a review too).
+    pub reviews: u64,
+    /// The newest review.
+    pub last_review: Option<ReviewBrief>,
+}
+
 /// A change request as the inbox list shows it: small, so a page of 100 is
 /// cheap. [`ChangeDetails`] has the rest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,6 +540,13 @@ pub struct ChangeRequest {
     pub review_decision: Option<ReviewDecision>,
     /// The head commit's checks combined, `None` without any.
     pub checks: Option<CheckState>,
+    /// How many of the head commit's checks are in each state, when the
+    /// host counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_counts: Option<CheckCounts>,
+    /// Comment and review counts, when the host counts them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ChangeActivity>,
     /// Reviews still requested (the first ten).
     pub review_requests: Vec<Reviewer>,
     /// Where the target repository clones from: to match it to a local

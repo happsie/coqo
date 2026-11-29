@@ -144,6 +144,79 @@ pub(crate) struct RawReviewRequest {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RawRollup {
     pub state: String,
+    pub contexts: Option<RawContextCounts>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RawStateCount {
+    pub state: String,
+    #[serde(default)]
+    pub count: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawContextCounts {
+    #[serde(default)]
+    pub check_run_count: u64,
+    #[serde(default)]
+    pub check_run_counts_by_state: Option<Vec<RawStateCount>>,
+    #[serde(default)]
+    pub status_context_count: u64,
+    #[serde(default)]
+    pub status_context_counts_by_state: Option<Vec<RawStateCount>>,
+}
+
+impl RawContextCounts {
+    pub fn into_model(self) -> CheckCounts {
+        let mut c = CheckCounts {
+            total: self.check_run_count + self.status_context_count,
+            ..CheckCounts::default()
+        };
+        for s in self.check_run_counts_by_state.unwrap_or_default() {
+            match s.state.as_str() {
+                "SUCCESS" | "NEUTRAL" | "SKIPPED" | "COMPLETED" | "STALE" => c.passing += s.count,
+                "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
+                    c.failing += s.count
+                }
+                _ => c.pending += s.count,
+            }
+        }
+        for s in self.status_context_counts_by_state.unwrap_or_default() {
+            match s.state.as_str() {
+                "SUCCESS" => c.passing += s.count,
+                "FAILURE" | "ERROR" => c.failing += s.count,
+                _ => c.pending += s.count,
+            }
+        }
+        c
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RawAuthored {
+    pub author: Option<RawActor>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RawReviewBrief {
+    pub state: String,
+    pub author: Option<RawActor>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawCounted<T> {
+    #[serde(default)]
+    pub total_count: u64,
+    #[serde(default = "Vec::new")]
+    pub nodes: Vec<Option<T>>,
+}
+
+impl<T> RawCounted<T> {
+    fn last(self) -> (u64, Option<T>) {
+        (self.total_count, self.nodes.into_iter().flatten().last())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -190,6 +263,8 @@ pub(crate) struct RawSummary {
     pub repository: RawRepo,
     pub author: Option<RawActor>,
     pub commits: Nodes<RawCommitNode>,
+    pub comments: Option<RawCounted<RawAuthored>>,
+    pub reviews: Option<RawCounted<RawReviewBrief>>,
     pub review_requests: Option<Nodes<RawReviewRequest>>,
 }
 
@@ -201,12 +276,31 @@ impl RawSummary {
             self.repository.owner.login,
             self.repository.name,
         );
-        let checks = self
+        let rollup = self
             .commits
             .into_vec()
             .pop()
-            .and_then(|c| c.commit.status_check_rollup)
-            .map(|r| check_state(&r.state));
+            .and_then(|c| c.commit.status_check_rollup);
+        let checks = rollup.as_ref().map(|r| check_state(&r.state));
+        let check_counts = rollup
+            .and_then(|r| r.contexts)
+            .map(RawContextCounts::into_model);
+        let activity = match (self.comments, self.reviews) {
+            (None, None) => None,
+            (comments, reviews) => {
+                let (comments, last_comment) = comments.map(RawCounted::last).unwrap_or_default();
+                let (reviews, last_review) = reviews.map(RawCounted::last).unwrap_or_default();
+                Some(ChangeActivity {
+                    comments,
+                    last_commenter: last_comment.and_then(|c| account(c.author)),
+                    reviews,
+                    last_review: last_review.map(|r| ReviewBrief {
+                        state: review_state(&r.state),
+                        author: account(r.author),
+                    }),
+                })
+            }
+        };
         ChangeRequest {
             id: ChangeRef::new(repo, self.number),
             title: self.title,
@@ -231,6 +325,8 @@ impl RawSummary {
                 _ => None,
             }),
             checks,
+            check_counts,
+            activity,
             review_requests: self
                 .review_requests
                 .map(Nodes::into_vec)

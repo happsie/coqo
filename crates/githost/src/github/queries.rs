@@ -15,7 +15,14 @@ fragment ChangeSummary on PullRequest {
   additions deletions changedFiles reviewDecision headRefOid
   repository { name owner { login } url sshUrl }
   author { __typename login }
-  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state
+    contexts {
+      checkRunCount checkRunCountsByState { state count }
+      statusContextCount statusContextCountsByState { state count }
+    }
+  } } } }
+  comments(last: 1) { totalCount nodes { author { __typename login } } }
+  reviews(last: 1) { totalCount nodes { state author { __typename login } } }
   reviewRequests(first: 10) {
     nodes { requestedReviewer { ...Reviewer } }
   }

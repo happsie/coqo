@@ -42,6 +42,74 @@
       ],
       "type": "object"
     },
+    "AccountState": {
+      "description": "How an account's polling stands.",
+      "oneOf": [
+        {
+          "description": "Polled; the rows are current as of `refreshedAt`.",
+          "properties": {
+            "kind": {
+              "const": "ok",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "No token for this host: it is not polled. Sign in from Settings →\nCode hosts.",
+          "properties": {
+            "kind": {
+              "const": "signed_out",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The host's rate limit ran out: the next poll is at `resetAt`. The\nrows are the last ones fetched.",
+          "properties": {
+            "kind": {
+              "const": "rate_limited",
+              "type": "string"
+            },
+            "resetAt": {
+              "description": "When polling resumes, Unix milliseconds.",
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "resetAt"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The last poll failed (the host is unreachable, the token lacks\naccess, the provider is not supported yet). It is tried again.",
+          "properties": {
+            "kind": {
+              "const": "error",
+              "type": "string"
+            },
+            "message": {
+              "description": "What went wrong, for the user (never a token).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AddParams": {
       "description": "Params of `codehosts/add`.",
       "properties": {
@@ -683,6 +751,24 @@
             "session",
             "skeleton",
             "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A change request in the PR Inbox (a pull request): its PR view, or\nits page on the host until there is one.",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/ChangeRef",
+              "description": "The change request."
+            },
+            "kind": {
+              "const": "change_request",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
           ],
           "type": "object"
         }
@@ -1556,6 +1642,46 @@
         }
       ]
     },
+    "ChangeRef": {
+      "description": "A change request: its repository and number. The same JSON as\n`coqo-githost`'s `ChangeRef`.",
+      "properties": {
+        "number": {
+          "description": "Its number there.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoRef",
+          "description": "The repository it targets."
+        }
+      },
+      "required": [
+        "repo",
+        "number"
+      ],
+      "type": "object"
+    },
+    "ChangeState": {
+      "description": "Open, closed or merged.",
+      "oneOf": [
+        {
+          "const": "open",
+          "description": "Open (a draft is open too).",
+          "type": "string"
+        },
+        {
+          "const": "closed",
+          "description": "Closed without merging.",
+          "type": "string"
+        },
+        {
+          "const": "merged",
+          "description": "Merged.",
+          "type": "string"
+        }
+      ]
+    },
     "ChangeStrength": {
       "description": "How sure the daemon is that a session made a file's change\n(`agents/changedBy`).",
       "oneOf": [
@@ -1827,6 +1953,78 @@
     },
     "ChangesParams9": {
       "description": "Params of [`Changes`].",
+      "type": "object"
+    },
+    "ChecksState": {
+      "description": "The head commit's checks, combined.",
+      "oneOf": [
+        {
+          "const": "passing",
+          "description": "All passed.",
+          "type": "string"
+        },
+        {
+          "const": "failing",
+          "description": "One failed or errored.",
+          "type": "string"
+        },
+        {
+          "const": "pending",
+          "description": "Some are still running, none failed.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No checks.",
+          "type": "string"
+        }
+      ]
+    },
+    "ChecksSummary": {
+      "description": "A row's checks: \"2 of 14 failing\".",
+      "properties": {
+        "failing": {
+          "description": "How many failed (0 when the host does not count them).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/ChecksState",
+          "description": "Combined."
+        },
+        "total": {
+          "description": "How many there are (0 when the host does not count them).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "state",
+        "failing",
+        "total"
+      ],
+      "type": "object"
+    },
+    "CloneUrls": {
+      "description": "Where a repository clones from.",
+      "properties": {
+        "https": {
+          "description": "`https://host/owner/name.git`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ssh": {
+          "description": "`git@host:owner/name.git`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "CloseParams": {
@@ -4695,6 +4893,19 @@
       ],
       "type": "object"
     },
+    "FocusParams": {
+      "description": "Params of [`Focus`].",
+      "properties": {
+        "focused": {
+          "description": "Whether the inbox is on screen.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "focused"
+      ],
+      "type": "object"
+    },
     "FoldKind": {
       "description": "What a fold holds (LSP's `FoldingRangeKind`).",
       "oneOf": [
@@ -5124,6 +5335,74 @@
       ],
       "type": "object"
     },
+    "HostCapabilities": {
+      "description": "What a code host can do, as `coqo-githost`'s `Capabilities` (the same\nJSON, snake_case). The UI hides what a host cannot do.",
+      "properties": {
+        "batched_search": {
+          "description": "Several searches go in one request.",
+          "type": "boolean"
+        },
+        "checks": {
+          "description": "Checks and statuses are reported.",
+          "type": "boolean"
+        },
+        "delete_comments": {
+          "description": "Review comments can be deleted.",
+          "type": "boolean"
+        },
+        "drafts": {
+          "description": "Change requests can be drafts.",
+          "type": "boolean"
+        },
+        "edit_comments": {
+          "description": "Comments can be edited.",
+          "type": "boolean"
+        },
+        "file_threads": {
+          "description": "Threads can be on a whole file.",
+          "type": "boolean"
+        },
+        "multi_line_threads": {
+          "description": "Threads can span lines.",
+          "type": "boolean"
+        },
+        "pending_reviews": {
+          "description": "Review comments wait in a pending review until submitted.",
+          "type": "boolean"
+        },
+        "request_changes": {
+          "description": "\"Request changes\" exists.",
+          "type": "boolean"
+        },
+        "resolvable_threads": {
+          "description": "Threads can be resolved.",
+          "type": "boolean"
+        },
+        "review_verdicts": {
+          "description": "A review can carry a verdict.",
+          "type": "boolean"
+        },
+        "suggestions": {
+          "description": "Suggested changes in comments.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pending_reviews",
+        "review_verdicts",
+        "request_changes",
+        "resolvable_threads",
+        "multi_line_threads",
+        "file_threads",
+        "suggestions",
+        "edit_comments",
+        "delete_comments",
+        "checks",
+        "drafts",
+        "batched_search"
+      ],
+      "type": "object"
+    },
     "HostParams": {
       "description": "Params naming a host.",
       "properties": {
@@ -5354,6 +5633,252 @@
       },
       "required": [
         "phase"
+      ],
+      "type": "object"
+    },
+    "InboxAccount": {
+      "description": "One code-host account the inbox covers.",
+      "properties": {
+        "capabilities": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostCapabilities"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the host can do; absent while it is not open (signed out)."
+        },
+        "host": {
+          "description": "The host.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "The provider id (`github`).",
+          "type": "string"
+        },
+        "refreshedAt": {
+          "description": "When it was last polled successfully, Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/AccountState",
+          "description": "How polling stands."
+        },
+        "user": {
+          "description": "The signed-in user's login, once known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provider",
+        "host",
+        "state"
+      ],
+      "type": "object"
+    },
+    "InboxChanged": {
+      "description": "The event of [`Changes`].",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/InboxSnapshot",
+          "description": "The inbox as it is now."
+        }
+      },
+      "required": [
+        "snapshot"
+      ],
+      "type": "object"
+    },
+    "InboxRow": {
+      "description": "One change request in the inbox.",
+      "properties": {
+        "additions": {
+          "description": "Lines added.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "author": {
+          "description": "The author's login (absent for a deleted account).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checks": {
+          "$ref": "#/$defs/ChecksSummary",
+          "description": "The head commit's checks."
+        },
+        "cloneUrls": {
+          "$ref": "#/$defs/CloneUrls",
+          "description": "Where its repository clones from."
+        },
+        "deletions": {
+          "description": "Lines removed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "draft": {
+          "description": "A draft.",
+          "type": "boolean"
+        },
+        "headRef": {
+          "description": "Its head branch, once the daemon has fetched its details.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "Its id."
+        },
+        "local": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalMatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where it is checked out; absent when it is not cloned."
+        },
+        "number": {
+          "description": "Its number (as in `id`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoRef",
+          "description": "Its repository (as in `id`)."
+        },
+        "reviewDecision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewDecision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The reviews' verdict, where the repository requires reviews."
+        },
+        "reviewRequests": {
+          "default": [],
+          "description": "Reviews still requested.",
+          "items": {
+            "$ref": "#/$defs/ReviewRequest"
+          },
+          "type": "array"
+        },
+        "sections": {
+          "description": "Every section it is in (a row is in each of them, the same row).",
+          "items": {
+            "$ref": "#/$defs/SectionKey"
+          },
+          "type": "array"
+        },
+        "state": {
+          "$ref": "#/$defs/ChangeState",
+          "description": "Open, closed or merged."
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "unread": {
+          "description": "Changed since the user last opened it in Coqo ([`MarkRead`]).",
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "description": "Last changed in any way, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "url": {
+          "description": "The web page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "repo",
+        "number",
+        "title",
+        "url",
+        "draft",
+        "state",
+        "updatedAt",
+        "additions",
+        "deletions",
+        "checks",
+        "sections",
+        "unread",
+        "cloneUrls"
+      ],
+      "type": "object"
+    },
+    "InboxSection": {
+      "description": "One section of the inbox, across every account.",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/SectionKey",
+          "description": "Which."
+        },
+        "rows": {
+          "description": "The rows, most recently updated first.",
+          "items": {
+            "$ref": "#/$defs/InboxRow"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "How many the hosts say there are (the rows may stop short of it\nfor a very long section).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "key",
+        "total",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "InboxSnapshot": {
+      "description": "Result of [`Get`] and [`Refresh`], and the event of [`Changes`].",
+      "properties": {
+        "accounts": {
+          "description": "Every code-host account, signed in or not.",
+          "items": {
+            "$ref": "#/$defs/InboxAccount"
+          },
+          "type": "array"
+        },
+        "sections": {
+          "description": "The sections, in [`SectionKey::ALL`] order.",
+          "items": {
+            "$ref": "#/$defs/InboxSection"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "accounts",
+        "sections"
       ],
       "type": "object"
     },
@@ -5721,6 +6246,80 @@
       },
       "type": "object"
     },
+    "LocalMatch": {
+      "description": "Where a row's repository is checked out.",
+      "properties": {
+        "projects": {
+          "description": "The workspaces with a clone (a remote of the repository), the main\nworktree's first.",
+          "items": {
+            "$ref": "#/$defs/LocalProject"
+          },
+          "type": "array"
+        },
+        "worktree": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalWorktree"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A worktree on the head branch, if one exists."
+        }
+      },
+      "required": [
+        "projects"
+      ],
+      "type": "object"
+    },
+    "LocalProject": {
+      "description": "A workspace root with a clone of the row's repository.",
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "Its root in the repository."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
+      ],
+      "type": "object"
+    },
+    "LocalWorktree": {
+      "description": "A worktree of a clone, on the row's head branch.",
+      "properties": {
+        "branch": {
+          "description": "Its branch: the change request's head branch.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its folder, absolute.",
+          "type": "string"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace open on it; absent for a worktree made outside Coqo\nthat is not a workspace yet (open it with `workspace/open`)."
+        }
+      },
+      "required": [
+        "path",
+        "branch"
+      ],
+      "type": "object"
+    },
     "LogCommit": {
       "description": "One commit of [`LogResult`].",
       "properties": {
@@ -5860,6 +6459,19 @@
           "description": "And every unread alert of this agent session (its chat is on\nscreen)."
         }
       },
+      "type": "object"
+    },
+    "MarkReadParams2": {
+      "description": "Params of [`MarkRead`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request the user opened."
+        }
+      },
+      "required": [
+        "id"
+      ],
       "type": "object"
     },
     "MarkSeenParams": {
@@ -7666,6 +8278,26 @@
       ],
       "type": "object"
     },
+    "RefreshParams": {
+      "description": "Params of [`Refresh`]: one account, or every one.",
+      "properties": {
+        "host": {
+          "description": "Only this host.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "Only this provider's accounts.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ReleaseInfo": {
       "description": "A release, as the updater offers it.",
       "properties": {
@@ -8046,6 +8678,34 @@
       ],
       "type": "object"
     },
+    "RepoRef": {
+      "description": "A repository on a code host: `owner/name` on `host` of `provider`.\nThe same JSON as `coqo-githost`'s `RepoRef`.",
+      "properties": {
+        "host": {
+          "description": "The host: `github.com`, or an Enterprise host.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The repository's name.",
+          "type": "string"
+        },
+        "owner": {
+          "description": "The owner (user or organisation), or a GitLab namespace path.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "The provider id: `github` (later `gitlab`, `bitbucket`, `gitea`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "host",
+        "owner",
+        "name"
+      ],
+      "type": "object"
+    },
     "ResizeParams": {
       "description": "Params of [`Resize`].",
       "properties": {
@@ -8332,6 +8992,26 @@
       ],
       "type": "object"
     },
+    "ReviewDecision": {
+      "description": "The reviews' verdict so far, where the repository requires reviews.",
+      "oneOf": [
+        {
+          "const": "approved",
+          "description": "Approved.",
+          "type": "string"
+        },
+        {
+          "const": "changes_requested",
+          "description": "Changes requested.",
+          "type": "string"
+        },
+        {
+          "const": "review_required",
+          "description": "A review is required and none approved yet.",
+          "type": "string"
+        }
+      ]
+    },
     "ReviewGaps": {
       "description": "What stands between a revision and its approval.",
       "properties": {
@@ -8371,6 +9051,52 @@
         "workspace"
       ],
       "type": "object"
+    },
+    "ReviewRequest": {
+      "description": "Who a review is requested from.",
+      "oneOf": [
+        {
+          "description": "A user.",
+          "properties": {
+            "kind": {
+              "const": "user",
+              "type": "string"
+            },
+            "login": {
+              "description": "Login.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "login"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A team, `org/slug`.",
+          "properties": {
+            "kind": {
+              "const": "team",
+              "type": "string"
+            },
+            "org": {
+              "description": "The organisation.",
+              "type": "string"
+            },
+            "slug": {
+              "description": "The team's slug.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "org",
+            "slug"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Risk": {
       "additionalProperties": false,
@@ -9011,6 +9737,31 @@
         "fields"
       ],
       "type": "object"
+    },
+    "SectionKey": {
+      "description": "An inbox section: how a change request relates to the user.",
+      "oneOf": [
+        {
+          "const": "review_requested",
+          "description": "A review is requested from the user or one of their teams.",
+          "type": "string"
+        },
+        {
+          "const": "assigned",
+          "description": "Assigned to the user.",
+          "type": "string"
+        },
+        {
+          "const": "authored",
+          "description": "Opened by the user.",
+          "type": "string"
+        },
+        {
+          "const": "mentioned",
+          "description": "The user is @-mentioned.",
+          "type": "string"
+        }
+      ]
     },
     "Selection": {
       "description": "A selection or cursor in a tab.",
@@ -15823,6 +16574,61 @@
       },
       "result": {
         "$ref": "#/$defs/WorktreesResult"
+      }
+    },
+    "inbox/changes": {
+      "description": "The whole inbox each time it changes (live, resumable).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/InboxChanged"
+      },
+      "kind": "topic",
+      "params": {
+        "type": "null"
+      }
+    },
+    "inbox/focus": {
+      "description": "The inbox is on screen (poll faster) or not.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FocusParams"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    "inbox/get": {
+      "description": "The PR Inbox as last polled: each code-host account's state and the sections' rows.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "type": "null"
+      },
+      "result": {
+        "$ref": "#/$defs/InboxSnapshot"
+      }
+    },
+    "inbox/markRead": {
+      "description": "The user opened a change request: its row is read until it changes again.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/MarkReadParams2"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    "inbox/refresh": {
+      "description": "Poll the code-host accounts now (one, or every one) and return the inbox.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RefreshParams"
+      },
+      "result": {
+        "$ref": "#/$defs/InboxSnapshot"
       }
     },
     "mcp/call": {

@@ -517,6 +517,8 @@ impl Shell {
                     self.open_file_at(workspace, root, path, range, window, cx);
                 }
             }
+            // The PR Inbox's alerts (#104); the inbox tab (#105) opens them.
+            Some(AlertTarget::ChangeRequest { .. }) => {}
             None => {
                 if let Some(session) = &alert.session {
                     chat_of(session, self, window, cx);

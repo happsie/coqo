@@ -214,6 +214,27 @@ async fn inbox_sections_are_one_request() {
     assert!(draft.draft);
     assert_eq!(draft.author, None, "a deleted account");
     assert_eq!(draft.checks, Some(CheckState::Failure));
+    assert_eq!(
+        draft.check_counts,
+        Some(CheckCounts {
+            total: 14,
+            passing: 10,
+            failing: 3,
+            pending: 1
+        })
+    );
+    let activity = draft.activity.as_ref().unwrap();
+    assert_eq!((activity.comments, activity.reviews), (4, 2));
+    assert_eq!(
+        activity.last_commenter.as_ref().map(|a| a.login.as_str()),
+        Some("bob-example")
+    );
+    assert_eq!(
+        activity.last_review.as_ref().map(|r| r.state),
+        Some(ReviewState::ChangesRequested)
+    );
+    assert_eq!(first.check_counts, None, "a host that does not count");
+    assert_eq!(first.activity, None);
     assert_eq!(draft.review_decision, None);
     assert_eq!(draft.updated_at % 1000, 500, "fractional seconds");
     assert_eq!(

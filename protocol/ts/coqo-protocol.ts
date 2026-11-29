@@ -109,6 +109,21 @@ export type AcceptanceCriterion = {
   updatedAt: number;
 };
 
+/** How an account's polling stands. */
+export type AccountState = {
+  kind: "ok";
+} | {
+  kind: "signed_out";
+} | {
+  kind: "rate_limited";
+  /** When polling resumes, Unix milliseconds. */
+  resetAt: number;
+} | {
+  kind: "error";
+  /** What went wrong, for the user (never a token). */
+  message: string;
+};
+
 /** Params of `codehosts/add`. */
 export type AddParams = {
   /** What the user typed: `ghe.example.com`, or a URL on it. */
@@ -306,6 +321,10 @@ export type AlertTarget = {
   session: SessionId;
   /** The skeleton. */
   skeleton: SkeletonId;
+} | {
+  /** The change request. */
+  id: ChangeRef;
+  kind: "change_request";
 };
 
 /** Result of [`MarkRead`], [`Dismiss`] and [`DismissAll`]. */
@@ -592,6 +611,17 @@ export type CallResult = {
 /** What happened to a walkthrough. */
 export type ChangeKind = "published" | "updated" | "deleted";
 
+/** A change request: its repository and number. The same JSON as `coqo-githost`'s `ChangeRef`. */
+export type ChangeRef = {
+  /** Its number there. */
+  number: number;
+  /** The repository it targets. */
+  repo: RepoRef;
+};
+
+/** Open, closed or merged. */
+export type ChangeState = "open" | "closed" | "merged";
+
 /** How sure the daemon is that a session made a file's change (`agents/changedBy`). */
 export type ChangeStrength = "turn" | "write";
 
@@ -693,6 +723,27 @@ export type ChangesParams8 = {
 
 /** Params of [`Changes`]. */
 export type ChangesParams9 = Record<string, unknown>;
+
+/** The head commit's checks, combined. */
+export type ChecksState = "passing" | "failing" | "pending" | "none";
+
+/** A row's checks: "2 of 14 failing". */
+export type ChecksSummary = {
+  /** How many failed (0 when the host does not count them). */
+  failing: number;
+  /** Combined. */
+  state: ChecksState;
+  /** How many there are (0 when the host does not count them). */
+  total: number;
+};
+
+/** Where a repository clones from. */
+export type CloneUrls = {
+  /** `https://host/owner/name.git`. */
+  https?: string | null;
+  /** `git@host:owner/name.git`. */
+  ssh?: string | null;
+};
 
 /** Params of [`Close`]. */
 export type CloseParams = {
@@ -1642,6 +1693,12 @@ export type FlowStepDraft = {
   text: string;
 };
 
+/** Params of [`Focus`]. */
+export type FocusParams = {
+  /** Whether the inbox is on screen. */
+  focused: boolean;
+};
+
 /** What a fold holds (LSP's `FoldingRangeKind`). */
 export type FoldKind = "region" | "comment" | "imports";
 
@@ -1772,6 +1829,34 @@ export type Hello = {
   token?: SessionToken | null;
 };
 
+/** What a code host can do, as `coqo-githost`'s `Capabilities` (the same JSON, snake_case). The UI hides what a host cannot do. */
+export type HostCapabilities = {
+  /** Several searches go in one request. */
+  batched_search: boolean;
+  /** Checks and statuses are reported. */
+  checks: boolean;
+  /** Review comments can be deleted. */
+  delete_comments: boolean;
+  /** Change requests can be drafts. */
+  drafts: boolean;
+  /** Comments can be edited. */
+  edit_comments: boolean;
+  /** Threads can be on a whole file. */
+  file_threads: boolean;
+  /** Threads can span lines. */
+  multi_line_threads: boolean;
+  /** Review comments wait in a pending review until submitted. */
+  pending_reviews: boolean;
+  /** "Request changes" exists. */
+  request_changes: boolean;
+  /** Threads can be resolved. */
+  resolvable_threads: boolean;
+  /** A review can carry a verdict. */
+  review_verdicts: boolean;
+  /** Suggested changes in comments. */
+  suggestions: boolean;
+};
+
 /** Params naming a host. */
 export type HostParams = {
   /** `github.com`. */
@@ -1843,6 +1928,88 @@ export type IdleStatus = {
   phase: IdlePhase;
   /** Seconds with no clients and nothing busy before idle services (such as language servers) stop. `null` means never. */
   stopServicesAfterSecs?: number | null;
+};
+
+/** One code-host account the inbox covers. */
+export type InboxAccount = {
+  /** What the host can do; absent while it is not open (signed out). */
+  capabilities?: HostCapabilities | null;
+  /** The host. */
+  host: string;
+  /** The provider id (`github`). */
+  provider: string;
+  /** When it was last polled successfully, Unix milliseconds. */
+  refreshedAt?: number | null;
+  /** How polling stands. */
+  state: AccountState;
+  /** The signed-in user's login, once known. */
+  user?: string | null;
+};
+
+/** The event of [`Changes`]. */
+export type InboxChanged = {
+  /** The inbox as it is now. */
+  snapshot: InboxSnapshot;
+};
+
+/** One change request in the inbox. */
+export type InboxRow = {
+  /** Lines added. */
+  additions: number;
+  /** The author's login (absent for a deleted account). */
+  author?: string | null;
+  /** The head commit's checks. */
+  checks: ChecksSummary;
+  /** Where its repository clones from. */
+  cloneUrls: CloneUrls;
+  /** Lines removed. */
+  deletions: number;
+  /** A draft. */
+  draft: boolean;
+  /** Its head branch, once the daemon has fetched its details. */
+  headRef?: string | null;
+  /** Its id. */
+  id: ChangeRef;
+  /** Where it is checked out; absent when it is not cloned. */
+  local?: LocalMatch | null;
+  /** Its number (as in `id`). */
+  number: number;
+  /** Its repository (as in `id`). */
+  repo: RepoRef;
+  /** The reviews' verdict, where the repository requires reviews. */
+  reviewDecision?: ReviewDecision | null;
+  /** Reviews still requested. */
+  reviewRequests?: Array<ReviewRequest>;
+  /** Every section it is in (a row is in each of them, the same row). */
+  sections: Array<SectionKey>;
+  /** Open, closed or merged. */
+  state: ChangeState;
+  /** Title. */
+  title: string;
+  /** Changed since the user last opened it in Coqo ([`MarkRead`]). */
+  unread: boolean;
+  /** Last changed in any way, Unix milliseconds. */
+  updatedAt: number;
+  /** The web page. */
+  url: string;
+};
+
+/** One section of the inbox, across every account. */
+export type InboxSection = {
+  /** Which. */
+  key: SectionKey;
+  /** The rows, most recently updated first. */
+  rows: Array<InboxRow>;
+  /** How many the hosts say there are (the rows may stop short of it for a very long section). */
+  total: number;
+};
+
+/** Result of [`Get`] and [`Refresh`], and the event of [`Changes`]. */
+export type InboxSnapshot = {
+  /** Every code-host account, signed in or not. */
+  accounts: Array<InboxAccount>;
+  /** The sections, in [`SectionKey::ALL`] order. */
+  sections: Array<InboxSection>;
 };
 
 /** `data` of the [`codes::INCOMPATIBLE_PROTOCOL`] error. */
@@ -1973,6 +2140,32 @@ export type ListSessionsParams = {
   workspace?: string | null;
 };
 
+/** Where a row's repository is checked out. */
+export type LocalMatch = {
+  /** The workspaces with a clone (a remote of the repository), the main worktree's first. */
+  projects: Array<LocalProject>;
+  /** A worktree on the head branch, if one exists. */
+  worktree?: LocalWorktree | null;
+};
+
+/** A workspace root with a clone of the row's repository. */
+export type LocalProject = {
+  /** Its root in the repository. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** A worktree of a clone, on the row's head branch. */
+export type LocalWorktree = {
+  /** Its branch: the change request's head branch. */
+  branch: string;
+  /** Its folder, absolute. */
+  path: string;
+  /** The workspace open on it; absent for a worktree made outside Coqo that is not a workspace yet (open it with `workspace/open`). */
+  workspace?: WorkspaceId | null;
+};
+
 /** One commit of [`LogResult`]. */
 export type LogCommit = {
   /** The author's name. */
@@ -2021,6 +2214,12 @@ export type MarkReadParams = {
   ids?: Array<AlertId>;
   /** And every unread alert of this agent session (its chat is on screen). */
   session?: SessionId | null;
+};
+
+/** Params of [`MarkRead`]. */
+export type MarkReadParams2 = {
+  /** The change request the user opened. */
+  id: ChangeRef;
 };
 
 /** Params of [`MarkSeen`]. */
@@ -2624,6 +2823,14 @@ export type ReadResult = {
   text?: string | null;
 };
 
+/** Params of [`Refresh`]: one account, or every one. */
+export type RefreshParams = {
+  /** Only this host. */
+  host?: string | null;
+  /** Only this provider's accounts. */
+  provider?: string | null;
+};
+
 /** A release, as the updater offers it. */
 export type ReleaseInfo = {
   /** The release notes (Markdown). */
@@ -2770,6 +2977,18 @@ export type RepoParams = {
   workspace: WorkspaceId;
 };
 
+/** A repository on a code host: `owner/name` on `host` of `provider`. The same JSON as `coqo-githost`'s `RepoRef`. */
+export type RepoRef = {
+  /** The host: `github.com`, or an Enterprise host. */
+  host: string;
+  /** The repository's name. */
+  name: string;
+  /** The owner (user or organisation), or a GitLab namespace path. */
+  owner: string;
+  /** The provider id: `github` (later `gitlab`, `bitbucket`, `gitea`). */
+  provider: string;
+};
+
 /** Params of [`Resize`]. */
 export type ResizeParams = {
   id: TerminalId;
@@ -2882,6 +3101,9 @@ export type RevertResult = {
   rev: number;
 };
 
+/** The reviews' verdict so far, where the repository requires reviews. */
+export type ReviewDecision = "approved" | "changes_requested" | "review_required";
+
 /** What stands between a revision and its approval. */
 export type ReviewGaps = {
   /** Decisions (ids) without an answer. */
@@ -2896,6 +3118,19 @@ export type ReviewParams = {
   diff?: string | null;
   /** The workspace. */
   workspace: WorkspaceId;
+};
+
+/** Who a review is requested from. */
+export type ReviewRequest = {
+  kind: "user";
+  /** Login. */
+  login: string;
+} | {
+  kind: "team";
+  /** The organisation. */
+  org: string;
+  /** The team's slug. */
+  slug: string;
 };
 
 /** Something that could go wrong with a step's code. */
@@ -3110,6 +3345,9 @@ export type SectionInfo = {
   /** Title in the section list. */
   title: string;
 };
+
+/** An inbox section: how a change request relates to the user. */
+export type SectionKey = "review_requested" | "assigned" | "authored" | "mentioned";
 
 /** A selection or cursor in a tab. */
 export type Selection = {
@@ -5178,6 +5416,14 @@ export interface Requests {
   "codehosts/useGh": { params: HostParams; result: HostStatus };
   /** Forget Coqo's token for a host and stop using gh's; gh stays logged in. (client→server) */
   "codehosts/signOut": { params: HostParams; result: HostStatus };
+  /** The PR Inbox as last polled: each code-host account's state and the sections' rows. (client→server) */
+  "inbox/get": { params: null; result: InboxSnapshot };
+  /** Poll the code-host accounts now (one, or every one) and return the inbox. (client→server) */
+  "inbox/refresh": { params: RefreshParams; result: InboxSnapshot };
+  /** The inbox is on screen (poll faster) or not. (client→server) */
+  "inbox/focus": { params: FocusParams; result: null };
+  /** The user opened a change request: its row is read until it changes again. (client→server) */
+  "inbox/markRead": { params: MarkReadParams2; result: null };
   /** Which keychain the daemon uses, whether it works, and which keys are set (never their values). (client→server) */
   "secrets/status": { params: StatusParams; result: SecretsStatus };
   /** Store a secret in the OS keychain under a namespaced key (daemon token only). (client→server) */
@@ -5256,6 +5502,8 @@ export interface Topics {
   "search/run": { params: RunParams2; event: SearchEvent };
   /** Code hosts or sign-ins changed; list again (live only). */
   "codehosts/changes": { params: ListParams5; event: CodeHostsChanged };
+  /** The whole inbox each time it changes (live, resumable). */
+  "inbox/changes": { params: null; event: InboxChanged };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */

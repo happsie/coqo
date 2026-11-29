@@ -44,6 +44,8 @@
 //!   GitHub Enterprise): the keychain, gh's login, the device flow.
 //! - [`secrets`]: `secrets/*`, tokens and keys in the OS keychain (daemon
 //!   token only; values are never read back).
+//! - [`inbox`]: `inbox/*`, the PR Inbox: every change request the user is
+//!   involved in on each signed-in code-host account.
 
 pub mod agents;
 pub mod alerts;
@@ -53,6 +55,7 @@ pub mod commands;
 pub mod editor;
 pub mod fs;
 pub mod git;
+pub mod inbox;
 pub mod mcp;
 pub mod questions;
 pub mod search;
