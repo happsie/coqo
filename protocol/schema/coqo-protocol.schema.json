@@ -6345,6 +6345,26 @@
       ],
       "type": "object"
     },
+    "LineRange2": {
+      "description": "1-based lines, `start` to `end` inclusive.",
+      "properties": {
+        "end": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
     "LineSelection": {
       "description": "Lines of one file's diff, by their numbers in it. Choosing a whole hunk\nis choosing all its removed and added lines.",
       "properties": {
@@ -6766,6 +6786,13 @@
           },
           "type": "array"
         },
+        "path": {
+          "description": "In a file's or lines' history ([`LogParams::path`]): the file's\npath in this commit, which differs before a rename.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "refs": {
           "description": "Branches and tags at it (short names), and `HEAD`.",
           "items": {
@@ -6804,6 +6831,24 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineRange2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "With `path`: only the commits that changed these lines of it (`git\nlog -L`), as the file is at the starting revision."
+        },
+        "path": {
+          "description": "Only the commits that changed this file, following renames (`git\nlog --follow`), from the first of `revs` (or `HEAD`). Each commit\nthen says the file's [`LogCommit::path`] in it, and rows have no\ngraph.",
+          "type": [
+            "string",
             "null"
           ]
         },

@@ -8,6 +8,9 @@
 //!   "Toggle blame", the editor's right-click menu, the Git pane).
 //! - [`OpenCommit`]: a commit's diff in a `git-commit` tab.
 //! - [`OpenBlameAt`]: a file's blame at a revision in a `git-blame` tab.
+//! - [`FileHistory`] and [`LineHistory`]: the focused file tab's history,
+//!   or its selected lines' (#438); [`OpenHistory`] opens a `git-history`
+//!   tab.
 
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
 use coqo_ui::{
@@ -21,6 +24,7 @@ use coqo_ui::{
 use super::{
     blame_tab::{self, BlameTab},
     commit::{self, CommitTab},
+    history_tab::{self, HistoryTab},
 };
 use crate::shell::Shell;
 
@@ -32,6 +36,10 @@ coqo_ui::gpui::actions!(
     [
         /// Show or hide the focused file tab's blame column.
         ToggleBlame,
+        /// The focused file's history, following renames.
+        FileHistory,
+        /// The history of the focused file's selected lines.
+        LineHistory,
     ]
 );
 
@@ -61,6 +69,31 @@ pub struct OpenBlameAt {
     pub line: Option<u32>,
 }
 
+/// What a history lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HistoryScope {
+    /// Every commit that changed the file.
+    File,
+    /// The commits that changed these 1-based lines (inclusive), as the
+    /// file is at the starting revision.
+    Lines { start: u32, end: u32 },
+    /// Lines that aren't committed: nothing to list.
+    NotCommitted,
+}
+
+/// Open a file's or some lines' history.
+#[derive(Clone, Debug, PartialEq, Eq, Action)]
+#[action(namespace = git, no_json)]
+pub struct OpenHistory {
+    pub workspace: WorkspaceId,
+    pub root: RootId,
+    /// Repository-relative, at `rev`.
+    pub path: String,
+    /// Where the history starts; `HEAD` when `None`.
+    pub rev: Option<String>,
+    pub scope: HistoryScope,
+}
+
 /// The file tab's key context, where [`ToggleBlame`] works.
 pub const FILE_CONTEXT: &str = "FileEditor";
 
@@ -72,10 +105,17 @@ pub fn init(cx: &mut App) {
     coqo_ui::dock::register_tab_kind(cx, blame_tab::KIND, |state, window, cx| {
         blame_tab::restore(state, window, cx)
     });
+    coqo_ui::dock::register_tab_kind(cx, history_tab::KIND, |state, window, cx| {
+        history_tab::restore(state, window, cx)
+    });
     crate::commands::register(
         cx,
         [
             crate::commands::Command::new("git.toggle_blame", "Toggle blame", "Git", ToggleBlame)
+                .context(FILE_CONTEXT),
+            crate::commands::Command::new("git.file_history", "File history", "Git", FileHistory)
+                .context(FILE_CONTEXT),
+            crate::commands::Command::new("git.line_history", "Line history", "Git", LineHistory)
                 .context(FILE_CONTEXT),
         ],
     );
@@ -89,6 +129,61 @@ pub fn on_actions(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
     .on_action(cx.listener(|shell, action: &OpenBlameAt, window, cx| {
         open_blame_at(shell.dock(), action, window, cx)
     }))
+    .on_action(cx.listener(|shell, action: &OpenHistory, window, cx| {
+        open_history(shell.dock(), action, window, cx)
+    }))
+}
+
+/// Show the history tab, opening it if needed.
+pub fn open_history(dock: &Entity<Dock>, action: &OpenHistory, window: &mut Window, cx: &mut App) {
+    let key = history_tab::key(
+        &action.workspace,
+        action.root,
+        action.rev.as_deref(),
+        &action.path,
+        &action.scope,
+    );
+    if let Some(open) = dock.read(cx).find_tab(history_tab::KIND, &key, cx) {
+        dock.update(cx, |dock, cx| dock.activate_tab(open, window, cx));
+        return;
+    }
+    let tab = cx.new(|cx| {
+        HistoryTab::new(
+            action.workspace.clone(),
+            action.root,
+            action.path.clone(),
+            action.rev.clone(),
+            action.scope.clone(),
+            window,
+            cx,
+        )
+    });
+    dock.update(cx, |dock, cx| dock.open_tab(AnyTab::new(tab), window, cx));
+}
+
+/// The 1-based first and last lines `ranges` (byte ranges of `text`)
+/// cover: a range ending at a line's start doesn't take that line.
+pub fn selected_lines(text: &str, ranges: &[std::ops::Range<usize>]) -> Option<(u32, u32)> {
+    let line_of = |offset: usize| {
+        let offset = offset.min(text.len());
+        text.as_bytes()[..offset]
+            .iter()
+            .filter(|b| **b == b'\n')
+            .count() as u32
+    };
+    let mut lines: Option<(u32, u32)> = None;
+    for r in ranges {
+        let first = line_of(r.start);
+        let mut last = line_of(r.end);
+        if r.end > r.start && last > first && text.as_bytes().get(r.end - 1) == Some(&b'\n') {
+            last -= 1;
+        }
+        lines = Some(match lines {
+            None => (first, last),
+            Some((a, b)) => (a.min(first), b.max(last)),
+        });
+    }
+    lines.map(|(a, b)| (a + 1, b + 1))
 }
 
 /// Show the commit's tab in `dock`, opening it if needed.

@@ -878,6 +878,125 @@ fn commit_details_have_the_whole_message() {
     );
 }
 
+// ---- history ----------------------------------------------------------------
+
+fn history(f: &crate::testing::Fixture, path: &str, lines: Option<(u32, u32)>) -> crate::LogPage {
+    open(f)
+        .history(&crate::HistoryOptions {
+            path: path.to_owned(),
+            rev: None,
+            lines,
+            skip: 0,
+            limit: 100,
+        })
+        .unwrap()
+}
+
+#[test]
+fn file_history_follows_a_rename_and_names_the_path_in_each_commit() {
+    let (_tmp, f) = fixture();
+    let body: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    f.write("old.txt", &body);
+    f.write("other.txt", "x\n");
+    let add = f.commit_all("Add");
+    f.write("other.txt", "y\n");
+    f.commit_all("Only the other file");
+    f.write("old.txt", &body.replace("line 3\n", "line three\n"));
+    let edit = f.commit_all("Edit line 3");
+    f.git(&["mv", "old.txt", "new.txt"]);
+    let rename = f.commit_all("Rename");
+    f.write(
+        "new.txt",
+        &body
+            .replace("line 3\n", "line three\n")
+            .replace("line 15\n", "fifteen\n"),
+    );
+    let late = f.commit_all("Edit line 15");
+
+    let page = history(&f, "new.txt", None);
+    let got: Vec<(&str, &str)> = page
+        .commits
+        .iter()
+        .map(|c| (c.oid.as_str(), c.path.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (late.as_str(), "new.txt"),
+            (rename.as_str(), "new.txt"),
+            (edit.as_str(), "old.txt"),
+            (add.as_str(), "old.txt"),
+        ]
+    );
+    // What `git log --follow` lists.
+    let expected: Vec<String> = f
+        .git(&["log", "--follow", "--format=%H", "--", "new.txt"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let ours: Vec<String> = page.commits.iter().map(|c| c.oid.clone()).collect();
+    assert_eq!(ours, expected);
+    assert!(!page.more);
+    assert_eq!(page.commits[0].summary, "Edit line 15");
+    assert!(page.commits[0].refs.contains(&"HEAD".to_owned()));
+
+    // Paging.
+    let first = open(&f)
+        .history(&crate::HistoryOptions {
+            path: "new.txt".into(),
+            rev: None,
+            lines: None,
+            skip: 0,
+            limit: 3,
+        })
+        .unwrap();
+    assert!(first.more);
+    assert_eq!(first.commits.len(), 3);
+    let rest = open(&f)
+        .history(&crate::HistoryOptions {
+            path: "new.txt".into(),
+            rev: None,
+            lines: None,
+            skip: 3,
+            limit: 3,
+        })
+        .unwrap();
+    assert!(!rest.more);
+    assert_eq!(rest.commits[0].oid, add);
+
+    // Line history: only the commits that changed lines 2 to 4.
+    let lines = history(&f, "new.txt", Some((2, 4)));
+    let got: Vec<(&str, &str)> = lines
+        .commits
+        .iter()
+        .map(|c| (c.oid.as_str(), c.path.as_deref().unwrap()))
+        .collect();
+    assert_eq!(got, [(edit.as_str(), "old.txt"), (add.as_str(), "old.txt")]);
+    let lines = history(&f, "new.txt", Some((15, 15)));
+    let oids: Vec<&str> = lines.commits.iter().map(|c| c.oid.as_str()).collect();
+    assert_eq!(oids, [late.as_str(), add.as_str()]);
+
+    // Bad input.
+    let err = |lines, path: &str| {
+        open(&f)
+            .history(&crate::HistoryOptions {
+                path: path.into(),
+                rev: None,
+                lines,
+                skip: 0,
+                limit: 10,
+            })
+            .unwrap_err()
+            .kind
+    };
+    assert_eq!(err(Some((3, 2)), "new.txt"), ErrorKind::Invalid);
+    assert_eq!(err(Some((1, 2)), "gone.txt"), ErrorKind::NotFound);
+    assert_eq!(err(Some((30, 40)), "new.txt"), ErrorKind::Invalid);
+    assert_eq!(err(None, "../x"), ErrorKind::Invalid);
+    // A file never committed has no history.
+    assert!(history(&f, "gone.txt", None).commits.is_empty());
+}
+
 // ---- log --------------------------------------------------------------------
 
 #[test]

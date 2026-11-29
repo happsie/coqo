@@ -17,6 +17,7 @@ pub mod decorations;
 pub mod diff;
 pub mod draft;
 pub mod history;
+pub mod history_tab;
 pub mod model;
 pub mod network;
 pub mod pane;

@@ -2,12 +2,18 @@
 
 //! A file tab's blame column (#437, [`crate::git::blame_view`]): toggled
 //! per tab ("Toggle blame" in the palette, the editor's right-click menu
-//! and the Git pane), beside the editor, following the buffer.
+//! and the Git pane), beside the editor, following the buffer. And the
+//! file's or its selected lines' history (#438).
 
 use coqo_ui::gpui::{AppContext as _, Context, Window};
 
 use super::FileEditor;
-use crate::git::blame_view::{BlameGutter, Target};
+use crate::git::{
+    blame::{BlameCache, BlameKey, BlameOutcome, map_lines},
+    blame_view::{BlameGutter, Target},
+    history::{HistoryScope, OpenHistory, selected_lines},
+    model::GitModel,
+};
 
 impl FileEditor {
     /// Show or hide the blame column.
@@ -46,6 +52,114 @@ impl FileEditor {
         }));
         self.blame_wanted = false;
         cx.notify();
+    }
+
+    /// The file's repository-relative path and `HEAD`'s id, once the Git
+    /// model knows the repository.
+    fn git_place(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, Option<String>)> {
+        let model = GitModel::for_window(window, cx);
+        let model = model.read(cx);
+        if model.workspace().map(|w| &w.id) != Some(&self.workspace) {
+            return None;
+        }
+        let status = model.root(self.root)?.status.as_ref()?;
+        let path = if status.repo.prefix.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}/{}", status.repo.prefix, self.path)
+        };
+        Some((path, status.head.oid.clone()))
+    }
+
+    /// Open the file's history (#438).
+    pub fn file_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.git_place(window, cx) else {
+            return;
+        };
+        let action = OpenHistory {
+            workspace: self.workspace.clone(),
+            root: self.root,
+            path,
+            rev: None,
+            scope: HistoryScope::File,
+        };
+        window.dispatch_action(Box::new(action), cx);
+    }
+
+    /// Open the history of the selected lines (the cursor's line without a
+    /// selection), as `HEAD` has them: the buffer's lines are mapped onto
+    /// `HEAD`'s first, as the blame column maps them.
+    pub fn line_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let Some((path, head)) = self.git_place(window, cx) else {
+            return;
+        };
+        let editor = session.editor.read(cx);
+        let text = editor.text(cx);
+        let Some((start, end)) = selected_lines(&text, &editor.selections(cx)) else {
+            return;
+        };
+        let (workspace, root) = (self.workspace.clone(), self.root);
+        let open = move |rev: Option<String>, scope: HistoryScope| OpenHistory {
+            workspace: workspace.clone(),
+            root,
+            path: path.clone(),
+            rev,
+            scope,
+        };
+        let Some(head) = head else {
+            // No commits yet.
+            let action = open(None, HistoryScope::NotCommitted);
+            window.dispatch_action(Box::new(action), cx);
+            return;
+        };
+        let key = BlameKey {
+            workspace: self.workspace.clone(),
+            root: self.root,
+            path: open(None, HistoryScope::File).path,
+            rev: head.clone(),
+        };
+        let pending = BlameCache::get(key, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let scope = match pending.await {
+                BlameOutcome::Ready(data) => {
+                    let lines = cx
+                        .background_spawn(async move { map_lines(&data.text, &text) })
+                        .await;
+                    let mapped: Vec<u32> = lines
+                        .get(start as usize - 1..(end as usize).min(lines.len()))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .copied()
+                        .collect();
+                    match (mapped.iter().min(), mapped.iter().max()) {
+                        (Some(a), Some(b)) => HistoryScope::Lines {
+                            start: a + 1,
+                            end: b + 1,
+                        },
+                        _ => HistoryScope::NotCommitted,
+                    }
+                }
+                BlameOutcome::NotInRev => HistoryScope::NotCommitted,
+                // Blame failed: the lines as they are.
+                BlameOutcome::NoRepository | BlameOutcome::Failed(_) => {
+                    HistoryScope::Lines { start, end }
+                }
+            };
+            let action = open(Some(head), scope);
+            this.update_in(cx, |_, window, cx| {
+                window.dispatch_action(Box::new(action), cx)
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The file moved: blame it there.

@@ -559,6 +559,8 @@ async fn staged_prompt(request: &DraftRequest, cx: &mut AsyncApp) -> Result<Stri
             revs: Vec::new(),
             skip: 0,
             limit: Some(RECENT_COMMITS),
+            path: None,
+            lines: None,
         },
         cx,
     )

@@ -2179,6 +2179,12 @@ export type LineRange = {
   start: number;
 };
 
+/** 1-based lines, `start` to `end` inclusive. */
+export type LineRange2 = {
+  end: number;
+  start: number;
+};
+
 /** Lines of one file's diff, by their numbers in it. Choosing a whole hunk is choosing all its removed and added lines. */
 export type LineSelection = {
   /** New-side numbers of added lines. */
@@ -2319,6 +2325,8 @@ export type LogCommit = {
   oid: string;
   /** Its parents, first parent first. */
   parents: Array<string>;
+  /** In a file's or lines' history ([`LogParams::path`]): the file's path in this commit, which differs before a rename. */
+  path?: string | null;
   /** Branches and tags at it (short names), and `HEAD`. */
   refs: Array<string>;
   /** The message's first line. */
@@ -2331,6 +2339,10 @@ export type LogCommit = {
 export type LogParams = {
   /** Commits to return (default 100, at most 1000). */
   limit?: number | null;
+  /** With `path`: only the commits that changed these lines of it (`git log -L`), as the file is at the starting revision. */
+  lines?: LineRange2 | null;
+  /** Only the commits that changed this file, following renames (`git log --follow`), from the first of `revs` (or `HEAD`). Each commit then says the file's [`LogCommit::path`] in it, and rows have no graph. */
+  path?: string | null;
   /** Start from these revisions (`git log a b`); empty for `HEAD`. */
   revs?: Array<string>;
   /** The root. */

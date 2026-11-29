@@ -85,6 +85,9 @@ pub struct LogCommit {
     pub refs: Vec<String>,
     /// Its row of the graph.
     pub graph: GraphRow,
+    /// The file's path in this commit, in a file's or lines' history
+    /// ([`Repo::history`]); `None` in a log.
+    pub path: Option<String>,
 }
 
 /// A page of [`Repo::log`].
@@ -277,6 +280,7 @@ impl Repo {
                 summary,
                 refs: decorations.get(&info.id).cloned().unwrap_or_default(),
                 graph,
+                path: None,
             });
         }
         Ok(LogPage { commits, more })
@@ -334,7 +338,7 @@ impl Repo {
 
     /// Short names of the branches and tags at each commit, with `HEAD`
     /// first where it is.
-    fn decorations(&self) -> Result<HashMap<gix::ObjectId, Vec<String>>> {
+    pub(crate) fn decorations(&self) -> Result<HashMap<gix::ObjectId, Vec<String>>> {
         let repo = self.gix();
         let mut out: HashMap<gix::ObjectId, Vec<String>> = HashMap::new();
         if let Ok(head) = repo.head_id() {
