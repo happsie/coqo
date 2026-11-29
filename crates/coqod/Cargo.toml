@@ -41,6 +41,9 @@ coqo-buffers = { path = "../buffers" }
 coqo-client = { path = "../client" }
 # Signing in to code hosts (`codehosts/*`, ADR 0038).
 coqo-host-auth = { path = "../host-auth" }
+# The signed-in accounts' git hosts (ADR 0039), kept in step with
+# `codehosts/*`.
+coqo-githost = { path = "../githost" }
 coqo-kernel = { path = "../kernel" }
 # `coqod mcp`: the coqo-editor MCP server.
 coqo-mcp = { path = "../mcp" }

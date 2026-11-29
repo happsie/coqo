@@ -22,7 +22,7 @@ pub struct HostInfo { provider, host, web_url, api_url, origin: Option<TokenOrig
 pub enum TokenOrigin { Keychain, Gh }
 ```
 
-`hosts()` lists every host with its endpoints, where its token comes from, and the login it belongs to. A host with a token has its login checked (`GET /user`) before it is listed, so the inbox can search "involves:@me" on each one straight after sign-in. `rejected()` is what a caller reports after a 401: auth drops its cached check, tells the UI, and checks again next time. `coqo-githost` mirrors this trait exactly in `src/auth.rs`; that module becomes a re-export of this crate (follow-up). `StaticTokens` (in `testing`) is the fake for tests.
+`hosts()` lists every host with its endpoints, where its token comes from, and the login it belongs to. A host with a token has its login checked (`GET /user`) before it is listed, so the inbox can search "involves:@me" on each one straight after sign-in. `rejected()` is what a caller reports after a 401: auth drops its cached check, tells the UI, and checks again next time. `coqo-githost` re-exports it in `src/auth.rs` (#429), and the daemon keeps `DaemonContext::git_hosts`, a `HostRegistry` synced from `CodeHosts` at start and on every `codehosts/changes`. `StaticTokens` (in `testing`) is the fake for tests.
 
 **Resolution order, per host:**
 1. **Coqo's keychain:** the key `githost:<provider>:<host>` in the OS keychain (`coqo-secrets`, ADR 0037).

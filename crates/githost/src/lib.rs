@@ -32,7 +32,7 @@
 //!
 //! - [`model`]: the data model.
 //! - [`error`]: what can go wrong ([`GitHostError`]).
-//! - [`auth`]: the token seam ([`TokenSource`]), shaped as #102's.
+//! - [`auth`]: the token seam ([`TokenSource`], from `coqo-host-auth`).
 //! - [`remote`]: git remote URLs normalised, to match change requests to
 //!   local clones.
 //! - [`registry`]: the signed-in accounts' hosts.

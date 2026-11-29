@@ -58,7 +58,7 @@ Writes are never retried by the implementation, because a failed write may have 
 
 ### Auth through a `TokenSource` seam
 
-`coqo-githost` never signs in and never stores a token. It asks a `TokenSource` for every request, keyed by `(provider id, host)`, and calls `rejected(provider, host)` on a 401. The seam in `src/auth.rs` mirrors `coqo-host-auth`'s trait (#102) exactly: `token(provider, host) -> Result<Secret, AuthError>`, `hosts()`, `rejected()`, plus a `StaticTokens` fake for tests. When #102 is on `main`, that module becomes a re-export of `coqo-host-auth` and no caller changes. A host's endpoints come from auth's `HostInfo.api_url` (`GitHubConfig::from_host_info`): GraphQL is next to the REST base.
+`coqo-githost` never signs in and never stores a token. It asks a `TokenSource` for every request, keyed by `(provider id, host)`, and calls `rejected(provider, host)` on a 401. The seam in `src/auth.rs` is a re-export of `coqo-host-auth`'s trait (#102, [ADR 0038](0038-code-host-sign-in.md); #429): `token(provider, host) -> Result<Secret, AuthError>`, `hosts()`, `rejected()`, plus its `StaticTokens` fake for tests. The daemon's `DaemonContext::git_hosts` is a `HostRegistry` it syncs from its code-host service at start and on every sign-in change. A host's endpoints come from auth's `HostInfo.api_url` (`GitHubConfig::from_host_info`): GraphQL is next to the REST base.
 
 ### GitHub: GraphQL first, REST where GraphQL has no answer
 

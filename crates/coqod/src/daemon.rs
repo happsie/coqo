@@ -105,6 +105,9 @@ pub struct DaemonContext {
     /// The code hosts and their sign-ins (`codehosts/*`, ADR 0038), and
     /// the token source the PR Inbox reads from.
     pub code_hosts: coqo_host_auth::CodeHosts,
+    /// A [`GitHost`](coqo_githost::GitHost) for every signed-in code host,
+    /// kept in step with [`Self::code_hosts`]: what the PR Inbox polls.
+    pub git_hosts: std::sync::Arc<coqo_githost::registry::HostRegistry>,
 }
 
 /// Why the daemon could not start.
@@ -406,6 +409,7 @@ async fn serve_inner(
         trash,
         updates,
         code_hosts: coqo_host_auth::CodeHosts::open(secrets.clone(), code_hosts(&config_dir)),
+        git_hosts: Default::default(),
         config_dir,
         secrets,
     };
