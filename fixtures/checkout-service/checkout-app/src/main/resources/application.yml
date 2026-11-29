@@ -1,0 +1,10 @@
+spring:
+  application:
+    name: checkout-service
+
+pricing:
+  volume-threshold: 10
+  volume-percent: 5
+  seasonal-percent: 0
+  loyalty-percent: 2
+  max-percent: 20
