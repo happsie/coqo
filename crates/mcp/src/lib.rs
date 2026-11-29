@@ -42,7 +42,7 @@ pub use registry::{
 
 /// The MCP server name agents see (`mcp__coqo-editor__<tool>` in Claude
 /// Code).
-pub const SERVER_NAME: &str = "coqo-editor";
+pub const SERVER_NAME: &str = coqo_protocol::methods::agents::EDITOR_TOOLS_SERVER;
 
 #[cfg(test)]
 mod tests;

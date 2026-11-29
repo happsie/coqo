@@ -34,11 +34,11 @@ use std::collections::{HashMap, HashSet};
 use coqo_protocol::{
     Sequenced, codes,
     methods::agents::{
-        AgentState, AuthKind, Cancel, ContentBlock, Get, PermissionOptionKind, PermissionOutcome,
-        PermissionRequest, PermissionRequestId, PlanEntryStatus, ProviderActionRun, ProviderInfo,
-        Providers, RespondPermission, RespondPermissionParams, SessionId, SessionInfo,
-        SessionParams, SessionSnapshot, SessionUpdate, ToolCallContent, ToolCallStatus, ToolGroup,
-        ToolKind, ToolUse, Updates,
+        AgentState, AuthKind, Cancel, ContentBlock, EditorTools, Get, PermissionOptionKind,
+        PermissionOutcome, PermissionRequest, PermissionRequestId, PlanEntryStatus,
+        ProviderActionRun, ProviderInfo, Providers, RespondPermission, RespondPermissionParams,
+        SessionId, SessionInfo, SessionParams, SessionSnapshot, SessionUpdate, ToolCallContent,
+        ToolCallStatus, ToolGroup, ToolKind, ToolUse, Updates,
     },
     methods::{questions::ThreadPrompt, threads::ReviewLink},
 };
@@ -446,6 +446,12 @@ impl ChatTab {
     pub fn tool_use_line(&self, cx: &App) -> Option<String> {
         self.latest_info(cx)
             .and_then(|i| tool_use_label(&i.tool_use))
+    }
+
+    /// The session panel's editor tools line ([`editor_tools_label`]).
+    #[cfg(test)]
+    pub fn editor_tools_line(&self, cx: &App) -> Option<String> {
+        self.latest_info(cx).and_then(editor_tools_label)
     }
 
     /// Why the session is in its state (`error`, `blocked`, `needs_input`).
@@ -1785,6 +1791,28 @@ impl ChatTab {
                     .child(label),
             );
         }
+        if let Some(info) = self.latest_info(cx)
+            && let Some(label) = editor_tools_label(info)
+        {
+            let dot = match info.editor_tools {
+                Some(EditorTools::Connected) => p.sage,
+                Some(EditorTools::Failed) => p.rose,
+                _ => p.text_subtle,
+            };
+            card = card.child(
+                div()
+                    .id("chat-editor-tools")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px_1()
+                    .text_size(m.text_label)
+                    .text_color(p.text_muted.hsla())
+                    .child(div().flex_none().size(px(6.)).rounded_full().bg(dot.hsla()))
+                    .child(label),
+            );
+        }
         card.into_any_element()
     }
 
@@ -1955,6 +1983,23 @@ pub(crate) fn tool_use_label(stats: &[ToolUse]) -> Option<String> {
         .map(|u| format!("{} {}", u.name, u.count))
         .collect();
     Some(format!("Coqo tools: {}", parts.join(" · ")))
+}
+
+/// Whether the session's `coqo-editor` tools are connected (#201): none
+/// before its agent started, or without a workspace.
+pub(crate) fn editor_tools_label(info: &SessionInfo) -> Option<String> {
+    let status = match info.editor_tools? {
+        EditorTools::Connected => "connected",
+        EditorTools::Disconnected => "not connected",
+        EditorTools::Off => "off",
+        EditorTools::Failed => {
+            return Some(match &info.editor_tools_reason {
+                Some(reason) => format!("Editor tools: failed · {reason}"),
+                None => "Editor tools: failed".into(),
+            });
+        }
+    };
+    Some(format!("Editor tools: {status}"))
 }
 
 /// Where usage is billed, from the provider's auth status.

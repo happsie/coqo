@@ -295,10 +295,41 @@ pub trait Authenticator: Send + Sync + fmt::Debug + 'static {
         let _ = scope;
         Box::pin(std::future::pending())
     }
+
+    /// Let a client in: what the server calls for each `coqo/hello`. The
+    /// default is [`authenticate`] and then [`revoked`]. An implementation
+    /// that needs to know how long a connection lasts can move a guard into
+    /// [`Admission::revoked`]: the server keeps that future until the
+    /// connection closes, then drops it.
+    ///
+    /// [`authenticate`]: Authenticator::authenticate
+    /// [`revoked`]: Authenticator::revoked
+    fn admit(&self, token: Option<&SessionToken>) -> Result<Admission, Unauthorized> {
+        let scope = self.authenticate(token)?;
+        let revoked = self.revoked(&scope);
+        Ok(Admission { scope, revoked })
+    }
 }
 
 /// What [`Authenticator::revoked`] returns.
 pub type Revoked = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
+
+/// A client let in by [`Authenticator::admit`].
+pub struct Admission {
+    /// What the connection may do.
+    pub scope: Scope,
+    /// Resolves when the connection must close. Held for as long as the
+    /// connection lasts and dropped when it closes (or once it resolved).
+    pub revoked: Revoked,
+}
+
+impl fmt::Debug for Admission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Admission")
+            .field("scope", &self.scope)
+            .finish_non_exhaustive()
+    }
+}
 
 #[cfg(test)]
 mod tests {

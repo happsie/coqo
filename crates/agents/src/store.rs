@@ -155,6 +155,8 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<(StoredSession, u64)> {
                 tool_use: parse_tool_use(row.get(16)?),
                 mode: row.get(7)?,
                 worktrees: Vec::new(),
+                editor_tools: None,
+                editor_tools_reason: None,
                 skeleton_mode: row
                     .get::<_, Option<String>>(18)?
                     .and_then(|m| SkeletonMode::parse(&m)),
@@ -503,6 +505,8 @@ mod tests {
                 tool_use: Vec::new(),
                 mode: None,
                 worktrees: Vec::new(),
+                editor_tools: None,
+                editor_tools_reason: None,
                 skeleton_mode: None,
                 closed: false,
                 created_at: 1,

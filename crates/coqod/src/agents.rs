@@ -151,6 +151,7 @@ pub fn open(
     };
     let manager = SessionManager::open(store, providers, options)?;
     editor_mcp::revoke_on_close(&manager, ctx.auth.clone(), ctx.shutdown.clone());
+    editor_mcp::track_attachments(&manager, &ctx.auth, ctx.shutdown.clone());
     let on_shutdown = manager.clone();
     let shutdown = ctx.shutdown.clone();
     tokio::spawn(async move {

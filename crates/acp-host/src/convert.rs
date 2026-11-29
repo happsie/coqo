@@ -327,6 +327,50 @@ fn usage(u: &acp::UsageUpdate) -> m::Usage {
     }
 }
 
+/// Why `coqo-editor` failed to start, when `u` is the Claude adapter's
+/// notice that it did (#201). The adapter (0.113) tells clients without
+/// `session.notices` (Coqo) in an agent message whose
+/// `_meta.claudeCode` is `{kind: "mcpServerStatus", server | servers,
+/// status}`, its text a quoted `**MCP server "…" failed to start:** …`.
+/// The message stays in the transcript too. `needs-auth` is not a failure.
+pub(crate) fn editor_tools_failed(u: &acp::SessionUpdate) -> Option<String> {
+    let acp::SessionUpdate::AgentMessageChunk(chunk) = u else {
+        return None;
+    };
+    let meta = meta_kind(chunk.meta.as_ref())?;
+    let field = |k: &str| meta.get(k).and_then(Value::as_str);
+    if field("kind") != Some("mcpServerStatus") || field("status") != Some("failed") {
+        return None;
+    }
+    let ours = |v: &Value| v.as_str() == Some(m::EDITOR_TOOLS_SERVER);
+    let named = meta.get("server").is_some_and(ours)
+        || meta
+            .get("servers")
+            .and_then(Value::as_array)
+            .is_some_and(|s| s.iter().any(ours));
+    if !named {
+        return None;
+    }
+    Some(match &chunk.content {
+        acp::ContentBlock::Text(t) => notice_text(&t.text),
+        _ => String::new(),
+    })
+}
+
+/// A notice's description: its quote markers and bold title taken off.
+fn notice_text(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| l.trim().trim_start_matches('>').trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let text = lines.join(" ");
+    match text.strip_prefix("**").and_then(|t| t.split_once(":**")) {
+        Some((_, rest)) => rest.trim().to_owned(),
+        None => text,
+    }
+}
+
 /// One ACP `session/update`, as a Coqo update. `None` for updates Coqo has
 /// no place for yet (notices, compaction, …).
 pub(crate) fn update(u: &acp::SessionUpdate) -> Option<AgentUpdate> {
@@ -547,6 +591,67 @@ pub(crate) fn legacy_auth_status(params: &Value) -> Option<m::AuthStatus> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An agent message chunk shaped like claude-agent-acp 0.113's notice
+    /// for a client without `session.notices`.
+    fn mcp_notice(meta: Value, text: &str) -> acp::SessionUpdate {
+        serde_json::from_value(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text},
+            "_meta": meta,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_adapters_failed_notice_for_coqo_editor_maps_to_failed() {
+        let text = "\n\n> **MCP server \"coqo-editor\" failed to start:** Its tools are \
+                    unavailable in this session. MCP error -32000: Connection closed\n\n";
+        let failed = mcp_notice(
+            json!({"claudeCode": {"kind": "mcpServerStatus", "server": "coqo-editor", "status": "failed"}}),
+            text,
+        );
+        assert_eq!(
+            editor_tools_failed(&failed).as_deref(),
+            Some("Its tools are unavailable in this session. MCP error -32000: Connection closed")
+        );
+        // The text stays in the transcript.
+        assert!(matches!(
+            update(&failed),
+            Some(AgentUpdate::AgentMessageChunk(_))
+        ));
+        // One notice for several servers that failed alike.
+        let several = mcp_notice(
+            json!({"claudeCode": {"kind": "mcpServerStatus",
+                   "servers": ["mine", "coqo-editor"], "status": "failed"}}),
+            "> **2 MCP servers failed to start:** The tools of \"mine\" and \"coqo-editor\" are unavailable in this session. spawn ENOENT",
+        );
+        assert_eq!(
+            editor_tools_failed(&several).as_deref(),
+            Some(
+                "The tools of \"mine\" and \"coqo-editor\" are unavailable in this session. spawn ENOENT"
+            )
+        );
+
+        // Not ours, not a failure, or not the notice at all.
+        for meta in [
+            json!({"claudeCode": {"kind": "mcpServerStatus", "server": "mine", "status": "failed"}}),
+            json!({"claudeCode": {"kind": "mcpServerStatus", "server": "coqo-editor", "status": "needs-auth"}}),
+            json!({"claudeCode": {"kind": "other", "server": "coqo-editor", "status": "failed"}}),
+        ] {
+            assert_eq!(
+                editor_tools_failed(&mcp_notice(meta.clone(), text)),
+                None,
+                "{meta}"
+            );
+        }
+        let plain: acp::SessionUpdate = serde_json::from_value(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": text},
+        }))
+        .unwrap();
+        assert_eq!(editor_tools_failed(&plain), None);
+    }
 
     #[test]
     fn config_options_as_the_claude_adapter_sends_them() {

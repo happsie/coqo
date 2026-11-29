@@ -5492,6 +5492,31 @@
       ],
       "type": "object"
     },
+    "EditorTools": {
+      "description": "Whether a session's `coqo-editor` tools reach the daemon\n([`SessionInfo::editor_tools`], #201).",
+      "oneOf": [
+        {
+          "const": "connected",
+          "description": "The agent's `coqod mcp` bridge is attached to the daemon.",
+          "type": "string"
+        },
+        {
+          "const": "disconnected",
+          "description": "The agent was given the server, but no bridge is attached: it has not\nconnected yet, or it exited (the session closed, the agent stopped or\nrestarted the server).",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "The agent reported that the server failed to start\n([`SessionInfo::editor_tools_reason`] says why).",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "The daemon gives agents no editor tools (`COQO_EDITOR_MCP=0`).",
+          "type": "string"
+        }
+      ]
+    },
     "Element": {
       "description": "One piece of a stored skeleton.",
       "properties": {
@@ -15462,6 +15487,24 @@
         "cwd": {
           "description": "The agent's working directory (the workspace root).",
           "type": "string"
+        },
+        "editorTools": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EditorTools"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether its `coqo-editor` tools are connected, once its agent was\nstarted. Absent before that, and for sessions without a workspace.\nNot stored: a restarted daemon starts with none."
+        },
+        "editorToolsReason": {
+          "description": "Why, for `failed`: what the agent said.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "$ref": "#/$defs/SessionId",

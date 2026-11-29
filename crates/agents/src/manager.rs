@@ -41,9 +41,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestionKind, AgentState, AgentStatus, ConfigValue, ContentBlock, CreateSessionParams,
-    CriterionAuthor, ListSessionsParams, PermissionOptionKind, PermissionOutcome,
-    PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId, PromptResult,
-    ProviderInfo, QuestionAnswer, SessionId, SessionInfo, SessionList, SessionOrigin,
+    CriterionAuthor, EDITOR_TOOLS_SERVER, EditorTools, ListSessionsParams, PermissionOptionKind,
+    PermissionOutcome, PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId,
+    PromptResult, ProviderInfo, QuestionAnswer, SessionId, SessionInfo, SessionList, SessionOrigin,
     SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams, StartFrom, StatusProgress,
     StopReason, ToolCallUpdate, ToolKind, WorktreeActivity,
 };
@@ -318,6 +318,50 @@ impl Inner {
         self.save_info(st)
     }
 
+    /// Sets the session's editor tools status ([`SessionInfo::editor_tools`]).
+    /// Not stored: a change goes out on `sessions/changes` only.
+    fn editor_tools(
+        &self,
+        st: &mut SessionState,
+        tools: EditorTools,
+        reason: Option<String>,
+    ) -> Result<()> {
+        let info = st.info();
+        if info.editor_tools == Some(tools) && info.editor_tools_reason == reason {
+            return Ok(());
+        }
+        st.stored.info.editor_tools = Some(tools);
+        st.stored.info.editor_tools_reason = reason;
+        self.save_info(st)
+    }
+
+    /// The MCP servers for a start or resume of `s`, which also says what
+    /// becomes of its editor tools: `off` without an MCP server source,
+    /// `disconnected` until the bridge attaches when `coqo-editor` is among
+    /// them ([`SessionManager::editor_tools_attached`]).
+    fn servers_for(&self, s: &Session, info: &SessionInfo) -> Vec<McpServer> {
+        let servers = self.mcp_servers(info);
+        let next = if info.workspace.is_none() {
+            None
+        } else if self.options.mcp_servers.is_none() {
+            Some(EditorTools::Off)
+        } else if servers.iter().any(|m| m.name == EDITOR_TOOLS_SERVER) {
+            Some(EditorTools::Disconnected)
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            let mut st = lock(&s.state);
+            // A bridge that is attached already stays the truth.
+            if st.info().editor_tools != Some(EditorTools::Connected)
+                && let Err(e) = self.editor_tools(&mut st, next, None)
+            {
+                tracing::error!(session = %s.id, error = %e, "cannot record the editor tools status");
+            }
+        }
+        servers
+    }
+
     /// Mirrors the folded current mode into the session info.
     fn sync_mode(&self, st: &mut SessionState) -> Result<()> {
         let mode = st.fold.mode().map(str::to_owned);
@@ -457,6 +501,19 @@ impl Inner {
         Ok(s)
     }
 
+    /// Fills in what the store does not keep (worktree activity, editor
+    /// tools) from the session in memory, if it is. Takes the session's lock.
+    fn unstored(&self, info: &mut SessionInfo) {
+        let live = lock(&self.sessions).get(&info.id).cloned();
+        if let Some(s) = live {
+            let st = lock(&s.state);
+            info.worktrees.clone_from(&st.info().worktrees);
+            info.editor_tools = st.info().editor_tools;
+            info.editor_tools_reason
+                .clone_from(&st.info().editor_tools_reason);
+        }
+    }
+
     fn mcp_servers(&self, info: &SessionInfo) -> Vec<McpServer> {
         self.options
             .mcp_servers
@@ -503,7 +560,7 @@ impl Inner {
             session: s.id.clone(),
             workspace: info.workspace.clone(),
             cwd: PathBuf::from(&info.cwd),
-            mcp_servers: self.mcp_servers(&info),
+            mcp_servers: self.servers_for(s, &info),
         };
         let events = SessionEvents::new(Arc::new(Sink {
             inner: Arc::downgrade(self),
@@ -738,6 +795,14 @@ impl EventSink for Sink {
             // The session's state, not history: kept during a replay too.
             if let Err(e) = inner.agent_title(&mut st, t) {
                 tracing::error!(session = %s.id, error = %e, "cannot record the agent's title");
+            }
+            return;
+        }
+        if let AgentUpdate::EditorToolsFailed(reason) = &update {
+            // State too: a resume's start-up notice arrives while it replays.
+            let reason = Some(reason.trim().to_owned()).filter(|r| !r.is_empty());
+            if let Err(e) = inner.editor_tools(&mut st, EditorTools::Failed, reason) {
+                tracing::error!(session = %s.id, error = %e, "cannot record the editor tools status");
             }
             return;
         }
@@ -1059,15 +1124,21 @@ impl SessionManager {
     /// Sessions, most recently updated first, and the `sessions/changes`
     /// seq they reflect.
     pub fn list(&self, params: &ListSessionsParams) -> Result<SessionList> {
-        let head = lock(&self.inner.changes);
-        let sessions = self
-            .inner
-            .store
-            .list(params.workspace.as_deref(), params.include_closed)?;
-        Ok(SessionList {
-            sessions,
-            seq: *head,
-        })
+        let (mut sessions, seq) = {
+            let head = lock(&self.inner.changes);
+            let sessions = self
+                .inner
+                .store
+                .list(params.workspace.as_deref(), params.include_closed)?;
+            (sessions, *head)
+        };
+        // Not under `changes`: a session's lock is taken before it
+        // (`save_info`). A value newer than `seq` also arrives as a change
+        // after it.
+        for info in &mut sessions {
+            self.inner.unstored(info);
+        }
+        Ok(SessionList { sessions, seq })
     }
 
     /// One session's folded state.
@@ -1137,6 +1208,8 @@ impl SessionManager {
                 tool_use: Vec::new(),
                 mode: None,
                 worktrees: Vec::new(),
+                editor_tools: None,
+                editor_tools_reason: None,
                 skeleton_mode: None,
                 closed: false,
                 created_at: ts,
@@ -1478,6 +1551,28 @@ impl SessionManager {
         Ok(st.info().clone())
     }
 
+    /// Reports whether the session's `coqo-editor` bridge is attached to the
+    /// daemon (`coqod` counts the bridges' connections, #201): `connected`
+    /// while one is, then `disconnected`, unless the agent said the server
+    /// `failed`. Sessions whose tools are `off`, or that were never given the
+    /// server, keep theirs. A closed session only ever goes `disconnected`.
+    pub fn editor_tools_attached(&self, id: &SessionId, attached: bool) -> Result<SessionInfo> {
+        let inner = &self.inner;
+        let s = inner.session(id)?;
+        let mut st = lock(&s.state);
+        let next = match (st.info().editor_tools, attached) {
+            (None | Some(EditorTools::Off), _) => None,
+            (_, true) if st.info().closed => None,
+            (_, true) => Some(EditorTools::Connected),
+            (Some(EditorTools::Failed | EditorTools::Disconnected), false) => None,
+            (Some(EditorTools::Connected), false) => Some(EditorTools::Disconnected),
+        };
+        if let Some(next) = next {
+            inner.editor_tools(&mut st, next, None)?;
+        }
+        Ok(st.info().clone())
+    }
+
     /// Gives the session the user's title (`sessions/rename`): whitespace
     /// collapsed and cut at 120 characters. The agent's own title no longer
     /// replaces it. Works on closed sessions too. Returns the session's new
@@ -1809,11 +1904,18 @@ impl SessionManager {
             (self.inner.changes_tx.subscribe(), *head)
         };
         let store = Arc::clone(&self.inner.store);
+        let inner = Arc::downgrade(&self.inner);
         let ws = workspace.clone();
         let page: Page<SessionInfo> = Box::new(move |after| {
-            store
+            let mut changes = store
                 .changes_since(after, ws.as_deref(), PAGE)
-                .map_err(|e| AgentError::from(e).to_error())
+                .map_err(|e| AgentError::from(e).to_error())?;
+            if let Some(inner) = inner.upgrade() {
+                for (_, info) in &mut changes {
+                    inner.unstored(info);
+                }
+            }
+            Ok(changes)
         });
         feed(head, since, rx, page, move |info: &SessionInfo| {
             workspace.is_none() || info.workspace == workspace

@@ -1061,6 +1061,29 @@ impl AgentState {
     }
 }
 
+/// The name of Coqo's editor MCP server, as agents see it
+/// (`mcp__coqo-editor__<tool>` in Claude Code; PLAN §7.4, ADR 0012).
+pub const EDITOR_TOOLS_SERVER: &str = "coqo-editor";
+
+/// Whether a session's `coqo-editor` tools reach the daemon
+/// ([`SessionInfo::editor_tools`], #201).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EditorTools {
+    /// The agent's `coqod mcp` bridge is attached to the daemon.
+    Connected,
+    /// The agent was given the server, but no bridge is attached: it has not
+    /// connected yet, or it exited (the session closed, the agent stopped or
+    /// restarted the server).
+    Disconnected,
+    /// The agent reported that the server failed to start
+    /// ([`SessionInfo::editor_tools_reason`] says why).
+    Failed,
+    /// The daemon gives agents no editor tools (`COQO_EDITOR_MCP=0`).
+    Off,
+}
+
 /// The state an agent claims with its status (`set_status`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -1450,6 +1473,14 @@ pub struct SessionInfo {
     /// spell there. Not stored: a restarted daemon starts with none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worktrees: Vec<WorktreeActivity>,
+    /// Whether its `coqo-editor` tools are connected, once its agent was
+    /// started. Absent before that, and for sessions without a workspace.
+    /// Not stored: a restarted daemon starts with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_tools: Option<EditorTools>,
+    /// Why, for `failed`: what the agent said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_tools_reason: Option<String>,
     /// Whether it was closed.
     pub closed: bool,
     /// Created, Unix milliseconds.

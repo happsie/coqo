@@ -46,7 +46,7 @@ use tokio::{runtime::Runtime, sync::Notify};
 use super::{
     KIND,
     list::ChatList,
-    tab::{ChatTab, config_label},
+    tab::{ChatTab, config_label, editor_tools_label},
     transcript::{Entry, NoticeKind},
 };
 use crate::{
@@ -382,6 +382,52 @@ fn streams_the_agent_reply_into_the_tab_and_the_sidebar() {
     ui.frame(|window, _| {
         assert!(window.try_find(("chat-thought-body", 2usize)).is_some());
     });
+}
+
+#[test]
+fn the_session_panel_says_whether_the_editor_tools_are_connected() {
+    // The test daemon gives agents no coqo-editor server, as with
+    // `COQO_EDITOR_MCP=0`: once the agent runs, the tools show as off.
+    let fixture = Fixture::new(ScriptedProvider::new().turn([Step::Stop(StopReason::EndTurn)]));
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Explain this");
+    ui.wait_for("the editor tools line", |ui| {
+        ui.cx
+            .read(|cx| chat.read(cx).editor_tools_line(cx))
+            .as_deref()
+            == Some("Editor tools: off")
+    });
+    ui.frame(|window, _| {
+        assert!(window.try_find("chat-editor-tools").is_some());
+    });
+
+    // What a daemon with the server reports.
+    use coqo_agents::model::EditorTools;
+    let mut info = fixture_info();
+    assert_eq!(editor_tools_label(&info), None, "not started yet");
+    for (tools, line) in [
+        (EditorTools::Connected, "Editor tools: connected"),
+        (EditorTools::Disconnected, "Editor tools: not connected"),
+        (EditorTools::Failed, "Editor tools: failed"),
+    ] {
+        info.editor_tools = Some(tools);
+        assert_eq!(editor_tools_label(&info).as_deref(), Some(line));
+    }
+    info.editor_tools_reason = Some("spawn ENOENT".into());
+    assert_eq!(
+        editor_tools_label(&info).as_deref(),
+        Some("Editor tools: failed · spawn ENOENT")
+    );
+}
+
+/// A session's info, with no editor tools status.
+fn fixture_info() -> SessionInfo {
+    serde_json::from_value(serde_json::json!({
+        "id": "s-1", "provider": "fake", "workspace": "ws-1", "cwd": "/w",
+        "state": "idle", "closed": false, "createdAt": 0, "updatedAt": 0,
+    }))
+    .unwrap()
 }
 
 #[test]
@@ -1588,6 +1634,8 @@ fn chat_screenshots() {
         criteria: Vec::new(),
         tool_use: Vec::new(),
         worktrees: Vec::new(),
+        editor_tools: Some(coqo_agents::model::EditorTools::Connected),
+        editor_tools_reason: None,
         skeleton_mode: None,
         mode: Some("default".into()),
         closed: false,

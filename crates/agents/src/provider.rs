@@ -251,6 +251,11 @@ pub enum AgentUpdate {
     /// title Coqo derived from the prompt, never one the user gave. Not part
     /// of the transcript: it arrives on `sessions/changes`.
     Title(String),
+    /// The agent says Coqo's `coqo-editor` MCP server failed to start in
+    /// this session, and why: the session's editor tools become `failed`
+    /// (the Claude adapter's `mcpServerStatus` notice, #201). Not part of
+    /// the transcript: it arrives on `sessions/changes`.
+    EditorToolsFailed(String),
 }
 
 impl AgentUpdate {
@@ -269,7 +274,7 @@ impl AgentUpdate {
             Self::ConfigOptions(config_options) => SessionUpdate::ConfigOptions { config_options },
             Self::Usage(u) => SessionUpdate::Usage(u),
             Self::AuthStatus(a) => SessionUpdate::AuthStatus(a),
-            Self::Title(_) => return None,
+            Self::Title(_) | Self::EditorToolsFailed(_) => return None,
         })
     }
 }

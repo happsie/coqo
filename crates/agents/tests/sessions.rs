@@ -1889,7 +1889,16 @@ async fn a_session_the_agent_cant_resume_is_ended_not_restarted() {
     let e = prompt(&client, &id, "second").await.unwrap_err();
     assert_eq!(app_error(e), app_codes::SESSION_ENDED);
     assert_eq!(lost.calls(), [Call::Resume("fake-1".into())]);
-    let info = next_change(&mut changes, &id).await;
+    // The resume first said the editor tools are not connected yet.
+    let mut info = next_change(&mut changes, &id).await;
+    if info.state != AgentState::Error {
+        assert_eq!(
+            info.editor_tools,
+            Some(EditorTools::Disconnected),
+            "{info:?}"
+        );
+        info = next_change(&mut changes, &id).await;
+    }
     assert_eq!(info.state, AgentState::Error);
     assert_eq!(
         info.state_reason.as_deref(),

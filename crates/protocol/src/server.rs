@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
-use crate::auth::{Access, AccessKind, Authenticator, Scope, Unauthorized};
+use crate::auth::{Access, AccessKind, Authenticator, Revoked, Scope, Unauthorized};
 use crate::encoding::Encoding;
 use crate::error::ProtocolError;
 use crate::frame::{DEFAULT_MAX_FRAME_LEN, HANDSHAKE_MAX_FRAME_LEN};
@@ -530,10 +530,10 @@ impl Server {
         // Take the token out of the hello so handlers never see it.
         let mut hello = hello;
         let token = hello.token.take();
-        let scope = match &config.authenticator {
-            None => Scope::Daemon,
-            Some(auth) => match auth.authenticate(token.as_ref()) {
-                Ok(scope) => scope,
+        let (scope, mut revoked): (Scope, Revoked) = match &config.authenticator {
+            None => (Scope::Daemon, Box::pin(std::future::pending())),
+            Some(auth) => match auth.admit(token.as_ref()) {
+                Ok(admission) => (admission.scope, admission.revoked),
                 Err(Unauthorized(message)) => {
                     let error = ErrorObject::new(codes::UNAUTHORIZED, message.clone());
                     let _ = transport::send(
@@ -547,10 +547,6 @@ impl Server {
             },
         };
         drop(token);
-        let mut revoked = match &config.authenticator {
-            None => Box::pin(std::future::pending()),
-            Some(auth) => auth.revoked(&scope),
-        };
         let encoding = negotiate_encoding(&hello.encodings, &config.encodings);
         let connection = self.next_connection.fetch_add(1, Ordering::Relaxed);
         let welcome = Welcome {
