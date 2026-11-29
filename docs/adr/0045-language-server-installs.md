@@ -1,0 +1,92 @@
+# 45. Language server installs: pinned upstream releases, verified, under the data folder, the user's own always first
+
+- **Status:** Accepted
+- **Date:** 2026-11-29
+- **Issue:** #452 (Epic #39). Builds on [ADR 0042](0042-lsp-client.md) (resolution and the managed layout) and [ADR 0044](0044-bolt-intellisense-service.md) (the `ServerInstaller` seam).
+
+## Context
+
+The maintainer wants a language to work as soon as it is turned on: "it would be nice if coqo handles installing servers required if you enable that lsp in settings." No terminal, no `PATH` setup. Installing means fetching and then running someone else's executable, so the trust model has to be explicit: what Coqo fetches, from whom, how it knows the bytes are the right ones, where they go, and what the user agreed to.
+
+## Decision
+
+### Consent
+
+Turning a language on (Settings → Intellisense, or the ⚡ bolt) is the consent to install its server when none is found, and so is **Install** on Settings → Language servers. Nothing is fetched before that. Before the first install, the Language servers page says what is fetched, from where and how big: "Install downloads kotlin-server-271.3588.0.tar.gz (358 MB) from https://download.jetbrains.com/…, checked against its pinned SHA-256." Updates are offered, never applied by themselves.
+
+### The user's own server always wins
+
+Resolution stays ADR 0042's: the user's `lsp.<id>.command`, then `PATH` (and a probe such as `rustup which`), then Coqo's managed copy. The page shows which one runs and labels it **Yours** (with its path) or **Managed**. Remove only ever deletes Coqo's copies.
+
+### Where
+
+Only under `<data>/language-servers/<id>/<version>/`: never system-wide, never on `PATH` or in `~/.local/bin`, never with sudo. `coqo_lsp_client::managed` owns the layout:
+
+```text
+<data>/language-servers/<id>/
+  <version>/     a finished install; at most two are kept (in use, and one to roll back to)
+  current        the version in use, one line, written through a rename
+  .staging-*     an install in progress; never a version, never used
+  .trash-*       a folder being deleted
+```
+
+The managed program is the one `current` names, else the pinned version, else the newest installed. Names starting with `.` are never versions, so a half-finished install can't be picked up.
+
+### How each recipe runs
+
+| Recipe | What runs | Integrity |
+|---|---|---|
+| **Archive** (JDT LS, kotlin-lsp, phpactor, rust-analyzer) | Coqo downloads it with the updater's HTTPS client: `https` only (plain `http` exists only behind the `loopback-http` test feature, and only for loopback hosts), redirects only to `https`, only a `User-Agent`, no cookies or tokens. The body is capped at the pinned size. | The SHA-256 pinned in the registry, copied from the upstream's own published checksum, is compared **before anything is unpacked**. A mismatch is refused ("does not match the checksum Coqo pins … refused, nothing was installed") and the staging folder is deleted. An asset without a pinned checksum is never fetched. |
+| **Npm** (vtsls, intelephense) | The user's own `npm install --prefix <staging> --ignore-scripts --no-audit --no-fund <package>@<version>`, with their npm configuration (registry, proxy). | npm's lockfile integrity (`sha512` from the registry). **No install scripts run**: none of the pinned servers has a `preinstall`, `install`, `postinstall` or `prepare` script (checked for vtsls 0.3.0 and intelephense 1.18.5), so there is no exception. |
+| **GoInstall** (gopls) | The user's own `GOBIN=<staging> go install <module>@<version>`. | Go's checksum database (`sum.golang.org`). Go may fetch a newer toolchain itself (`GOTOOLCHAIN=auto`), verified the same way. Its module cache is the user's usual one. |
+
+Every install runs in `<id>/.staging-<version>-<random>/`. Only when the program is there and executable is `root/` renamed to `<version>/`; then `current` is written. Anything else (a failure, a cancel, a crash) leaves no version folder; a crash leaves only a staging folder, which nothing uses and the next install deletes. Installs of one server are serialised; a second request while one runs waits and then finds it installed.
+
+### Safe unpacking
+
+The unpacker (`coqod::langservers::unpack`) allows folders, regular files and symbolic links, nothing else (no hard links, devices or FIFOs). Every path must be relative and stay inside the folder (no `..`, no root). A link must be relative and, resolved from its own folder without following anything, stay inside; links are created after every file, and a link whose folder is itself a link is refused, so nothing is ever written through a link and no chain of links can climb out. Files are 0755 or 0644, whatever the archive says (no set-id bits); nothing is written twice; entries (200 000) and unpacked bytes (6 GiB) are capped. The entry program is `chmod +x`'d. Zip is read by a small reader of our own (stored and deflated entries through `flate2`, no zip64, no encryption) rather than a new dependency in the daemon. Both kotlin-lsp archives need links: the bundled JetBrains Runtime has 221 relative links inside its `legal/` folders.
+
+### Runtimes
+
+Coqo detects, never installs: `node` and `npm` for npm servers (Node ≥ 18), `go` for gopls, a Java runtime (`$JAVA_HOME/bin/java`, else `java` on `PATH`, major version from `java -version`) for JDT LS, `php` for phpactor. A missing or old one fails the install with a sentence the bolt and the page show, such as "Eclipse JDT Language Server needs a Java runtime 25 or newer; found 21 at /usr/bin/java. Install one, or set JAVA_HOME to one, then try again." kotlin-lsp's standalone archive brings its own JetBrains Runtime 25, so it needs no JDK to run. JDT LS ≥ 1.63 needs Java 25 (ADR 0041); its `bin/jdtls` launcher also needs `python3`, which #81 removes by launching the equinox jar directly.
+
+### Updates and rollback
+
+Versions are pinned in the registry, so a newer Coqo brings newer pins. When Coqo's copy in use is not the pinned version, the page offers **Update** (the same install, to the new version). The version before is kept, and **Roll back** points `current` at it. A third install deletes the oldest. **Remove** renames `<id>/` to `.trash-*` and deletes it. Each change makes the LSP manager resolve the command again on the next start.
+
+### Pinned versions and checksum sources
+
+Each archive was downloaded once on a developer machine (outside the repository) and its SHA-256 compared with the upstream's published one before pinning; each also unpacked with the unpacker (`real_archives_unpack`, an ignored test, `COQO_LS_ARCHIVES=<folder> cargo test -p coqod --lib real_archives -- --ignored`).
+
+| Server | Version | Platform · asset · size | SHA-256 | Checksum source |
+|---|---|---|---|---|
+| JDT LS | 1.63.0 | any · `jdt-language-server-1.63.0-202610191322.tar.gz` · 51 143 565 | `b1f2abe0…18bdc4` | https://download.eclipse.org/jdtls/milestones/1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz.sha256 |
+| kotlin-lsp | 271.3588.0 | linux-x64 · `kotlin-server-271.3588.0.tar.gz` · 375 052 873 | `0232cf95…e73717` | https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-271.3588.0.tar.gz.sha256 (linked from the GitHub release `kotlin-lsp/v271.3588.0` of Kotlin/kotlin-lsp) |
+| kotlin-lsp | 271.3588.0 | darwin-arm64 · `kotlin-server-271.3588.0-aarch64.sit` (a zip) · 365 630 939 | `db72f02b…51b296` | https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-271.3588.0-aarch64.sit.sha256 |
+| phpactor | 2026.11.22.0 | any · `phpactor.phar` · 4 816 289 | `1ae84e18…690659` | GitHub's asset digest of release `2026.11.22.0` of phpactor/phpactor (`gh api repos/phpactor/phpactor/releases`) |
+| rust-analyzer | 2026-11-23 | linux-x64 · `rust-analyzer-x86_64-unknown-linux-gnu.gz` · 15 737 791 | `99748126…7adf13` | GitHub's asset digest of release `2026-11-23` of rust-lang/rust-analyzer |
+| rust-analyzer | 2026-11-23 | darwin-arm64 · `rust-analyzer-aarch64-apple-darwin.gz` · 14 346 545 | `9d996784…1bc0a5` | the same (linux-arm64 and darwin-x64 are pinned too, by #453, from the same digests) |
+| vtsls | 0.3.0 (npm `@vtsls/language-server`, MIT) | | npm integrity | registry.npmjs.org |
+| intelephense | 1.18.5 (npm, proprietary freemium licence) | | npm integrity | registry.npmjs.org |
+| gopls | v0.24.0 (`golang.org/x/tools/gopls`, BSD-3-Clause) | | Go checksum database | proxy.golang.org |
+
+The full hashes are in `crates/lsp-client/src/registry.rs` and, for rust-analyzer, `crates/lsp-client/src/lang/rust.rs`. The language issues move the other definitions into `lang/*.rs` (#81, #82, #448, #449, #49) and keep the pins. Other platforms of kotlin-lsp (linux-arm64, darwin-x64) get pins when one of them verifies them.
+
+### Licences
+
+Coqo redistributes none of these. It fetches the upstream's own release, from the upstream, on the user's machine and at the user's request, the way a package manager does; nothing is bundled into Coqo, so Coqo's Apache-2.0 licence and its no-GPL rule are untouched. JDT LS is EPL-2.0, rust-analyzer MIT/Apache-2.0, phpactor MIT, vtsls MIT, gopls BSD-3-Clause. kotlin-lsp is JetBrains' standalone server under JetBrains' terms (ADR 0041), and intelephense's premium features need the user's own licence key; the page names the file and its source so the user knows whose software it is.
+
+## Consequences
+
+- Turning on Kotlin, Java, TypeScript, PHP or Go with no server installs one, with progress in the bolt and the page, and starts it.
+- A wrong or tampered download can't run: it fails its checksum before it is unpacked, and nothing of it stays.
+- Pins age. Each Coqo release should refresh them (a follow-up can automate the check); an old pin keeps working because the user's copy is never touched without Update.
+- npm and Go installs depend on the user's toolchains and their configuration (registries, proxies, `GOPROXY`), which is what the user would get by typing the command; Coqo adds no credentials and reads none.
+- Tests never download: a local HTTP server serves fake archives, and fake `npm`, `go` and `java` scripts sit on a temporary `PATH`.
+
+## Alternatives considered
+
+- **Install into `~/.local/bin` or with the system package manager.** Rejected: system-wide changes, sudo, and a server Coqo can't roll back or remove cleanly.
+- **Trust HTTPS alone, or fetch the upstream's checksum file at install time.** Rejected: a compromised release host would serve a matching checksum. Pinning in the Coqo build moves the trust to Coqo's reviewed source.
+- **The `zip` crate.** Rejected for now: its optional codecs bring a large dependency tree into the daemon for one macOS archive; the reader needed here is small.
+- **A pinned standalone Node.js download** for users without Node. Deferred: a follow-up if users ask; for now the page says to install Node.js.

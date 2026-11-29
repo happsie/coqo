@@ -27,8 +27,9 @@ use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
     self, agents, ai_review, alerts, buffer, codehosts, commands, editor, fs, git, inbox,
-    intellisense, lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, search, secrets, settings,
-    skeletons, symbols, syntax, terminal, threads, update, walkthroughs, workspace,
+    intellisense, langservers, lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, search,
+    secrets, settings, skeletons, symbols, syntax, terminal, threads, update, walkthroughs,
+    workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -528,11 +529,32 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         request::<intellisense::Install>(
             g,
             "client→server",
-            "Install a language's missing server (UNSUPPORTED until Coqo can install servers).",
+            "Install a language's missing server, in the background (fails when Coqo can't install it here).",
         ),
         topic::<intellisense::Changes>(
             g,
             "A workspace's bolt languages changed; list them again (live only).",
+        ),
+        request::<langservers::List>(
+            g,
+            "client→server",
+            "Every language server: what runs it (the user's or Coqo's), Coqo's installs, updates and what an install fetches.",
+        ),
+        request::<langservers::Install>(
+            g,
+            "client→server",
+            "Install or update a server to its pinned version under Coqo's data folder, in the background.",
+        ),
+        request::<langservers::Cancel>(g, "client→server", "Stop a running server install."),
+        request::<langservers::Remove>(g, "client→server", "Delete Coqo's installs of a server."),
+        request::<langservers::Rollback>(
+            g,
+            "client→server",
+            "Use the previous version of a server Coqo kept.",
+        ),
+        topic::<langservers::Changes>(
+            g,
+            "A server's install changed (progress, finished, removed); list again (live only).",
         ),
         request::<terminal::Spawn>(
             g,
@@ -1637,6 +1659,8 @@ fn schema_covers_every_builtin_method() {
         lsp::Events::NAME,
         intellisense::List::NAME,
         intellisense::Changes::NAME,
+        langservers::List::NAME,
+        langservers::Changes::NAME,
     ] {
         assert!(methods.contains_key(name), "{name} missing from the schema");
     }

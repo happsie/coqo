@@ -21,6 +21,8 @@
 //! - [`lsp`]: `lsp/*`, language intelligence from the language servers the
 //!   daemon runs: navigation, hierarchies, completion, hover, rename, code
 //!   actions, formatting, diagnostics (ADR 0042).
+//! - [`langservers`]: `langservers/*`, the language servers Coqo installs
+//!   for the user: pinned, verified, updatable (#452, ADR 0045).
 //! - [`intellisense`]: `intellisense/*`, the ⚡ bolt: which languages'
 //!   servers run in a workspace, their state and memory (#48).
 //! - [`editor`]: `editor/*`, what the user's editor windows show (open tabs,
@@ -72,6 +74,7 @@ pub mod fs;
 pub mod git;
 pub mod inbox;
 pub mod intellisense;
+pub mod langservers;
 pub mod lsp;
 pub mod mcp;
 pub mod pr_walkthrough;
@@ -363,4 +366,15 @@ pub mod codes {
     /// The server can't do this (it has no such capability), or there is
     /// nothing to apply.
     pub const LSP_UNSUPPORTED: i64 = 2607;
+    /// Installing a language server failed and nothing was installed: the
+    /// download did not match its pinned checksum, was not safe to unpack,
+    /// the network or npm or Go failed, or it was cancelled. `data` is
+    /// `{"server": id, "reason": "checksum" | "unsafe" | "network" | "tool" |
+    /// "cancelled" | "io"}` (#452).
+    pub const LSP_INSTALL_FAILED: i64 = 2608;
+    /// A language server can't be installed or run here: the runtime it
+    /// needs (Node.js, Go, a Java runtime, PHP) is missing or too old, or
+    /// there is no pinned download for this platform. The message says
+    /// what to install (#452).
+    pub const LSP_INSTALL_BLOCKED: i64 = 2609;
 }

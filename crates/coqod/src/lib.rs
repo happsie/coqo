@@ -76,6 +76,7 @@ pub mod file_ops;
 pub mod git;
 pub mod inbox;
 pub mod intellisense;
+pub mod langservers;
 pub mod lifecycle;
 pub mod lsp;
 pub mod lsp_tools;

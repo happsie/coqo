@@ -26,6 +26,7 @@
 pub mod capabilities;
 pub mod convert;
 pub mod lang;
+pub mod managed;
 pub mod manager;
 pub mod mock;
 pub mod registry;

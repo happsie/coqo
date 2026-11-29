@@ -79,6 +79,15 @@ impl Http {
         Self::build(version, true).unwrap()
     }
 
+    /// A client that also fetches plain `http` from a loopback address
+    /// (`127.0.0.1`, `[::1]`, `localhost`): other crates' tests, serving
+    /// files locally. Built only with the `loopback-http` feature, which
+    /// only dev-dependencies turn on.
+    #[cfg(feature = "loopback-http")]
+    pub fn loopback_for_tests(version: &str) -> Self {
+        Self::build(version, true).unwrap()
+    }
+
     fn build(version: &str, allow_http: bool) -> Result<Self, UpdateError> {
         let tls = hyper_rustls::HttpsConnectorBuilder::new()
             .with_provider_and_native_roots(rustls::crypto::ring::default_provider())
@@ -109,7 +118,7 @@ impl Http {
             .map_err(|_| UpdateError::Format(format!("not a URL: {url}")))?;
         let scheme_ok = match uri.scheme_str() {
             Some("https") => true,
-            Some("http") => self.allow_http,
+            Some("http") => self.allow_http && uri.host().is_some_and(is_loopback),
             _ => false,
         };
         if !scheme_ok || uri.host().is_none() {
@@ -223,6 +232,20 @@ impl Http {
         size: u64,
         what: &str,
     ) -> Result<(String, u64), UpdateError> {
+        self.download_with_progress(url, dest, size, what, &mut |_, _| {})
+            .await
+    }
+
+    /// [`Http::download`], calling `progress(written, total)` as the body
+    /// arrives (`total` from `Content-Length`, when the server sends one).
+    pub async fn download_with_progress(
+        &self,
+        url: &str,
+        dest: &Path,
+        size: u64,
+        what: &str,
+        progress: &mut (dyn FnMut(u64, Option<u64>) + Send),
+    ) -> Result<(String, u64), UpdateError> {
         let partial = dest.with_extension("partial");
         let fetch = async {
             let response = self.send(url, None, what).await?;
@@ -238,6 +261,17 @@ impl Http {
                     "cannot write {}",
                     partial.display()
                 )))?;
+            let total = response
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .and_then(|l| l.to_str().ok())
+                .and_then(|l| l.parse::<u64>().ok());
+            if total.is_some_and(|t| t > size) {
+                return Err(UpdateError::Mismatch {
+                    what: what.to_owned(),
+                    detail: format!("larger than the expected {size} bytes"),
+                });
+            }
             let mut hasher = Sha256::new();
             let mut written = 0u64;
             let mut incoming = response.into_body();
@@ -255,6 +289,7 @@ impl Http {
                         });
                     }
                     hasher.update(&data);
+                    progress(written, total);
                     file.write_all(&data)
                         .await
                         .map_err(UpdateError::io(format!(
@@ -293,4 +328,13 @@ impl Http {
             }
         }
     }
+}
+
+/// Whether `host` (a URI's host) is a loopback address.
+fn is_loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }

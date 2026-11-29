@@ -2636,6 +2636,16 @@ export type ImportResult = {
   workspace: WorkspaceId;
 };
 
+/** The program that runs a server now. */
+export type InUse = {
+  /** Its path. */
+  path: string;
+  /** The user's (their setting, or on `PATH`) or Coqo's. */
+  source: CommandSource;
+  /** A managed install's version. */
+  version?: string | null;
+};
+
 /** One code-host account the inbox covers. */
 export type InboxAccount = {
   /** What the host can do; absent while it is not open (signed out). */
@@ -2779,6 +2789,24 @@ export type InstallInfo = {
   version: string;
 };
 
+/** What installing a server would fetch: the confirm line before the first install ("Downloads kotlin-server-271.3588.0.tar.gz (358 MB) from download.jetbrains.com"). */
+export type InstallOffer = {
+  /** `bytes` is an estimate. */
+  approximate?: boolean;
+  /** How big: exact for a download, about for npm and Go. */
+  bytes?: number | null;
+  /** Where it comes from: the download's URL, `registry.npmjs.org` (or the user's npm registry), or the Go module proxy. */
+  from: string;
+  /** `npm`, `archive` or `goInstall`. */
+  method: string;
+  /** What it needs to run or install (`node >= 18`, `java >= 25`). */
+  runtime?: string | null;
+  /** The version Coqo pins. */
+  version: string;
+  /** The npm package, the file, or the Go module. */
+  what: string;
+};
+
 /** Params of `update/install`. */
 export type InstallParams = {
   /** The install folder the UI runs from (`…/Coqo.app`, or the bin folder). The daemon refuses if it runs from another one, so a UI never swaps an install it does not relaunch from. */
@@ -2908,8 +2936,11 @@ export type ListParams = {
   workspace: WorkspaceId;
 };
 
+/** Params of [`List`] and [`Changes`]. */
+export type ListParams2 = Record<string, unknown>;
+
 /** Params of [`List`]. */
-export type ListParams2 = {
+export type ListParams3 = {
   /** Answered and dismissed ones too (most recent first, up to 200). */
   includeClosed?: boolean;
   /** …and this file (`/`-separated, relative to `root`; in any root if `root` is omitted). */
@@ -2923,13 +2954,13 @@ export type ListParams2 = {
 };
 
 /** Params of [`List`]. */
-export type ListParams3 = {
+export type ListParams4 = {
   /** Only this workspace's alerts. */
   workspace?: WorkspaceId | null;
 };
 
 /** Params of [`List`]. */
-export type ListParams4 = {
+export type ListParams5 = {
   /** Only this session's. */
   session?: SessionId | null;
   /** The workspace. */
@@ -2937,7 +2968,7 @@ export type ListParams4 = {
 };
 
 /** Params of [`List`]. */
-export type ListParams5 = {
+export type ListParams6 = {
   /** Only threads started in this diff. */
   diff?: string | null;
   /** …and this file (`/`-separated, relative to `root`; in any root if `root` is omitted). */
@@ -2949,7 +2980,7 @@ export type ListParams5 = {
 };
 
 /** Params of `codehosts/list` and `codehosts/changes`. */
-export type ListParams6 = Record<string, unknown>;
+export type ListParams7 = Record<string, unknown>;
 
 /** Result of [`List`]: a snapshot of every known workspace. */
 export type ListResult = {
@@ -2973,6 +3004,12 @@ export type ListResult2 = {
 
 /** Result of [`List`]. */
 export type ListResult3 = {
+  /** Every server Coqo knows, in registry order. */
+  servers: Array<ManagedServer>;
+};
+
+/** Result of [`List`]. */
+export type ListResult4 = {
   /** The commands, by id. */
   commands: Array<CommandInfo2>;
 };
@@ -3143,6 +3180,34 @@ export type LspEvent = {
   text: string;
   type: "message";
 } | FileDiagnostics;
+
+/** One server of the Language servers page. */
+export type ManagedServer = {
+  /** Why Coqo can't install it here (no Node, Java too old, no download for this platform). */
+  blocked?: string | null;
+  /** Why the last install failed. */
+  error?: string | null;
+  /** The server's id (`kotlin-lsp`). */
+  id: string;
+  /** What runs it now; `None`: not installed. */
+  inUse?: InUse | null;
+  /** Coqo's installs of it, oldest first. */
+  installed?: Array<string>;
+  /** An install running, with its progress. */
+  installing?: Progress | null;
+  /** The languages it serves. */
+  languages: Array<string>;
+  /** Its name. */
+  name: string;
+  /** What an install fetches. */
+  offer?: InstallOffer | null;
+  /** The version this Coqo pins, when it can install it at all. */
+  pinned?: string | null;
+  /** The other version kept, to roll back to. */
+  previous?: string | null;
+  /** The pinned version, when Coqo's install in use is another (a newer Coqo pins a newer one): offer Update. */
+  update?: string | null;
+};
 
 /** Params of [`MarkRead`]. */
 export type MarkReadParams = {
@@ -5019,6 +5084,12 @@ export type ServerParams = {
   workspace: WorkspaceId;
 };
 
+/** Params naming one server. */
+export type ServerParams2 = {
+  /** The server's id. */
+  server: string;
+};
+
 /** A server that could not answer its part of a request. The others' answers are still in the result. */
 export type ServerProblem = {
   /** What went wrong. */
@@ -5029,6 +5100,12 @@ export type ServerProblem = {
 
 /** The state of one running (or wanted) server. */
 export type ServerState = "missing" | "starting" | "indexing" | "ready" | "restarting" | "failed" | "stopped";
+
+/** An event of [`Changes`]. */
+export type ServersChanged = {
+  /** The server that changed. */
+  server?: string | null;
+};
 
 /** Params of [`Servers`]. */
 export type ServersParams = {
@@ -7198,8 +7275,18 @@ export interface Requests {
   "intellisense/list": { params: ListParams; result: ListResult2 };
   /** Switch a language's server on or off in a workspace, and remember it. (client→server) */
   "intellisense/set": { params: SetParams; result: LanguageInfo };
-  /** Install a language's missing server (UNSUPPORTED until Coqo can install servers). (client→server) */
+  /** Install a language's missing server, in the background (fails when Coqo can't install it here). (client→server) */
   "intellisense/install": { params: InstallParams2; result: LanguageInfo };
+  /** Every language server: what runs it (the user's or Coqo's), Coqo's installs, updates and what an install fetches. (client→server) */
+  "langservers/list": { params: ListParams2; result: ListResult3 };
+  /** Install or update a server to its pinned version under Coqo's data folder, in the background. (client→server) */
+  "langservers/install": { params: ServerParams2; result: ManagedServer };
+  /** Stop a running server install. (client→server) */
+  "langservers/cancel": { params: ServerParams2; result: ManagedServer };
+  /** Delete Coqo's installs of a server. (client→server) */
+  "langservers/remove": { params: ServerParams2; result: ManagedServer };
+  /** Use the previous version of a server Coqo kept. (client→server) */
+  "langservers/rollback": { params: ServerParams2; result: ManagedServer };
   /** Start a program (or the login shell) in a new daemon-owned PTY. (client→server) */
   "terminal/spawn": { params: SpawnParams; result: TerminalInfo };
   /** Every terminal, running or exited. (client→server) */
@@ -7219,7 +7306,7 @@ export interface Requests {
   /** Ask the UI to open a file and select a range. (client→server) */
   "editor/reveal": { params: RevealParams; result: RevealResult };
   /** The commands mods contribute, for the command palette and keybindings. (client→server) */
-  "commands/list": { params: null; result: ListResult3 };
+  "commands/list": { params: null; result: ListResult4 };
   /** Run a mod-contributed command. (client→server) */
   "commands/run": { params: RunParams; result: RunResult };
   /** The MCP tools mods contribute, as the coqo-editor bridge offers them. (client→server) */
@@ -7227,7 +7314,7 @@ export interface Requests {
   /** Call a mod-contributed MCP tool for an agent session. (client→server) */
   "mcp/call": { params: CallParams; result: CallResult };
   /** A workspace's questions and notes, anchors resolved now, with the changes seq. (client→server) */
-  "questions/list": { params: ListParams2; result: QuestionList };
+  "questions/list": { params: ListParams3; result: QuestionList };
   /** One question, anchors resolved now. (client→server) */
   "questions/get": { params: QuestionParams; result: Question };
   /** Answer an open question. (client→server) */
@@ -7291,7 +7378,7 @@ export interface Requests {
   /** Remove a worktree (never forced, never the main one) and forget its workspaces. (client→server) */
   "git/removeWorktree": { params: RemoveWorktreeParams; result: RemoveWorktreeResult };
   /** The alerts not dismissed, newest first, with the changes seq. (client→server) */
-  "alerts/list": { params: ListParams3; result: AlertList };
+  "alerts/list": { params: ListParams4; result: AlertList };
   /** Mark alerts (or an agent session's) read. (client→server) */
   "alerts/markRead": { params: MarkReadParams; result: AlertsChanged };
   /** Hide alerts. (client→server) */
@@ -7303,7 +7390,7 @@ export interface Requests {
   /** Change do-not-disturb or mute sources. (client→server) */
   "alerts/setSettings": { params: SetSettingsParams; result: AlertSettingsInfo };
   /** A workspace's walkthroughs, newest first. (client→server) */
-  "walkthroughs/list": { params: ListParams4; result: WalkthroughList };
+  "walkthroughs/list": { params: ListParams5; result: WalkthroughList };
   /** One walkthrough, anchors resolved against the files as they are now. (client→server) */
   "walkthroughs/get": { params: WalkthroughParams; result: Walkthrough };
   /** Forget a walkthrough (and optionally its committed file). (client→server) */
@@ -7313,7 +7400,7 @@ export interface Requests {
   /** An agent publishes a walkthrough; every problem of a bad draft is reported at once. (client→server) */
   "walkthroughs/create": { params: CreateParams3; result: Walkthrough };
   /** A workspace's comment threads, anchors resolved now, with the changes seq. (client→server) */
-  "threads/list": { params: ListParams5; result: ThreadList };
+  "threads/list": { params: ListParams6; result: ThreadList };
   /** One thread, anchors resolved now. (client→server) */
   "threads/get": { params: ThreadParams; result: Thread };
   /** Start a thread on lines of a file version (or the whole file). (client→server) */
@@ -7345,7 +7432,7 @@ export interface Requests {
   /** The approximate references of the identifier at a position, with no language server. (client→server) */
   "symbols/referencesAt": { params: ReferencesParams2; result: ReferencesResult };
   /** The code host providers and every host: who is signed in, from where (Coqo's keychain or gh), scopes, problems. (client→server) */
-  "codehosts/list": { params: ListParams6; result: CodeHostsList };
+  "codehosts/list": { params: ListParams7; result: CodeHostsList };
   /** Add a code host (a GitHub Enterprise Server) by its address. (client→server) */
   "codehosts/add": { params: AddParams; result: HostStatus };
   /** Remove a code host and Coqo's token for it. (client→server) */
@@ -7464,6 +7551,8 @@ export interface Topics {
   "lsp/events": { params: EventsParams2; event: LspEvent };
   /** A workspace's bolt languages changed; list them again (live only). */
   "intellisense/changes": { params: ListParams; event: LanguagesChanged };
+  /** A server's install changed (progress, finished, removed); list again (live only). */
+  "langservers/changes": { params: ListParams2; event: ServersChanged };
   /** A terminal's changed rows (batched at ~60 Hz), title, cwd and exit. */
   "terminal/output": { params: TerminalRef; event: TerminalEvent };
   /** Reveal requests for UIs to act on (live only). */
@@ -7485,7 +7574,7 @@ export interface Topics {
   /** Search a workspace: batches of files with matches as they are searched, then a summary; unsubscribe to cancel. */
   "search/run": { params: RunParams2; event: SearchEvent };
   /** Code hosts or sign-ins changed; list again (live only). */
-  "codehosts/changes": { params: ListParams6; event: CodeHostsChanged };
+  "codehosts/changes": { params: ListParams7; event: CodeHostsChanged };
   /** The whole inbox each time it changes (live, resumable). */
   "inbox/changes": { params: null; event: InboxChanged };
   /** What the daemon is doing to change requests' worktrees (live only). */

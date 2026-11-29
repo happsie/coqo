@@ -7731,6 +7731,31 @@
       ],
       "type": "object"
     },
+    "InUse": {
+      "description": "The program that runs a server now.",
+      "properties": {
+        "path": {
+          "description": "Its path.",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/CommandSource",
+          "description": "The user's (their setting, or on `PATH`) or Coqo's."
+        },
+        "version": {
+          "description": "A managed install's version.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "source"
+      ],
+      "type": "object"
+    },
     "InboxAccount": {
       "description": "One code-host account the inbox covers.",
       "properties": {
@@ -8151,6 +8176,55 @@
       ],
       "type": "object"
     },
+    "InstallOffer": {
+      "description": "What installing a server would fetch: the confirm line before the first\ninstall (\"Downloads kotlin-server-271.3588.0.tar.gz (358 MB) from\ndownload.jetbrains.com\").",
+      "properties": {
+        "approximate": {
+          "default": false,
+          "description": "`bytes` is an estimate.",
+          "type": "boolean"
+        },
+        "bytes": {
+          "description": "How big: exact for a download, about for npm and Go.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "Where it comes from: the download's URL, `registry.npmjs.org` (or\nthe user's npm registry), or the Go module proxy.",
+          "type": "string"
+        },
+        "method": {
+          "description": "`npm`, `archive` or `goInstall`.",
+          "type": "string"
+        },
+        "runtime": {
+          "description": "What it needs to run or install (`node >= 18`, `java >= 25`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "The version Coqo pins.",
+          "type": "string"
+        },
+        "what": {
+          "description": "The npm package, the file, or the Go module.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "what",
+        "version",
+        "from"
+      ],
+      "type": "object"
+    },
     "InstallParams": {
       "description": "Params of `update/install`.",
       "properties": {
@@ -8566,6 +8640,10 @@
       "type": "object"
     },
     "ListParams2": {
+      "description": "Params of [`List`] and [`Changes`].",
+      "type": "object"
+    },
+    "ListParams3": {
       "description": "Params of [`List`].",
       "properties": {
         "includeClosed": {
@@ -8611,7 +8689,7 @@
       ],
       "type": "object"
     },
-    "ListParams3": {
+    "ListParams4": {
       "description": "Params of [`List`].",
       "properties": {
         "workspace": {
@@ -8628,7 +8706,7 @@
       },
       "type": "object"
     },
-    "ListParams4": {
+    "ListParams5": {
       "description": "Params of [`List`].",
       "properties": {
         "session": {
@@ -8652,7 +8730,7 @@
       ],
       "type": "object"
     },
-    "ListParams5": {
+    "ListParams6": {
       "description": "Params of [`List`].",
       "properties": {
         "diff": {
@@ -8690,7 +8768,7 @@
       ],
       "type": "object"
     },
-    "ListParams6": {
+    "ListParams7": {
       "description": "Params of `codehosts/list` and `codehosts/changes`.",
       "type": "object"
     },
@@ -8751,6 +8829,22 @@
       "type": "object"
     },
     "ListResult3": {
+      "description": "Result of [`List`].",
+      "properties": {
+        "servers": {
+          "description": "Every server Coqo knows, in registry order.",
+          "items": {
+            "$ref": "#/$defs/ManagedServer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "type": "object"
+    },
+    "ListResult4": {
       "description": "Result of [`List`].",
       "properties": {
         "commands": {
@@ -9316,6 +9410,107 @@
           "type": "object"
         }
       ]
+    },
+    "ManagedServer": {
+      "description": "One server of the Language servers page.",
+      "properties": {
+        "blocked": {
+          "description": "Why Coqo can't install it here (no Node, Java too old, no download\nfor this platform).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why the last install failed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The server's id (`kotlin-lsp`).",
+          "type": "string"
+        },
+        "inUse": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InUse"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What runs it now; `None`: not installed."
+        },
+        "installed": {
+          "description": "Coqo's installs of it, oldest first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "installing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Progress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An install running, with its progress."
+        },
+        "languages": {
+          "description": "The languages it serves.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        },
+        "offer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstallOffer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What an install fetches."
+        },
+        "pinned": {
+          "description": "The version this Coqo pins, when it can install it at all.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous": {
+          "description": "The other version kept, to roll back to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "update": {
+          "description": "The pinned version, when Coqo's install in use is another (a newer\nCoqo pins a newer one): offer Update.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "languages"
+      ],
+      "type": "object"
     },
     "MarkReadParams": {
       "description": "Params of [`MarkRead`].",
@@ -14917,6 +15112,19 @@
       ],
       "type": "object"
     },
+    "ServerParams2": {
+      "description": "Params naming one server.",
+      "properties": {
+        "server": {
+          "description": "The server's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server"
+      ],
+      "type": "object"
+    },
     "ServerProblem": {
       "description": "A server that could not answer its part of a request. The others' answers\nare still in the result.",
       "properties": {
@@ -14974,6 +15182,19 @@
           "type": "string"
         }
       ]
+    },
+    "ServersChanged": {
+      "description": "An event of [`Changes`].",
+      "properties": {
+        "server": {
+          "description": "The server that changed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "ServersParams": {
       "description": "Params of [`Servers`].",
@@ -21695,7 +21916,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams3"
+        "$ref": "#/$defs/ListParams4"
       },
       "result": {
         "$ref": "#/$defs/AlertList"
@@ -21835,7 +22056,7 @@
       },
       "kind": "topic",
       "params": {
-        "$ref": "#/$defs/ListParams6"
+        "$ref": "#/$defs/ListParams7"
       }
     },
     "codehosts/list": {
@@ -21843,7 +22064,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams6"
+        "$ref": "#/$defs/ListParams7"
       },
       "result": {
         "$ref": "#/$defs/CodeHostsList"
@@ -21912,7 +22133,7 @@
         "type": "null"
       },
       "result": {
-        "$ref": "#/$defs/ListResult3"
+        "$ref": "#/$defs/ListResult4"
       }
     },
     "commands/run": {
@@ -22512,7 +22733,7 @@
       }
     },
     "intellisense/install": {
-      "description": "Install a language's missing server (UNSUPPORTED until Coqo can install servers).",
+      "description": "Install a language's missing server, in the background (fails when Coqo can't install it here).",
       "direction": "client→server",
       "kind": "request",
       "params": {
@@ -22542,6 +22763,72 @@
       },
       "result": {
         "$ref": "#/$defs/LanguageInfo"
+      }
+    },
+    "langservers/cancel": {
+      "description": "Stop a running server install.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ServerParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/ManagedServer"
+      }
+    },
+    "langservers/changes": {
+      "description": "A server's install changed (progress, finished, removed); list again (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/ServersChanged"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ListParams2"
+      }
+    },
+    "langservers/install": {
+      "description": "Install or update a server to its pinned version under Coqo's data folder, in the background.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ServerParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/ManagedServer"
+      }
+    },
+    "langservers/list": {
+      "description": "Every language server: what runs it (the user's or Coqo's), Coqo's installs, updates and what an install fetches.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ListParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/ListResult3"
+      }
+    },
+    "langservers/remove": {
+      "description": "Delete Coqo's installs of a server.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ServerParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/ManagedServer"
+      }
+    },
+    "langservers/rollback": {
+      "description": "Use the previous version of a server Coqo kept.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ServerParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/ManagedServer"
       }
     },
     "lsp/applyCodeAction": {
@@ -23209,7 +23496,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams2"
+        "$ref": "#/$defs/ListParams3"
       },
       "result": {
         "$ref": "#/$defs/QuestionList"
@@ -23905,7 +24192,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams5"
+        "$ref": "#/$defs/ListParams6"
       },
       "result": {
         "$ref": "#/$defs/ThreadList"
@@ -24026,7 +24313,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams4"
+        "$ref": "#/$defs/ListParams5"
       },
       "result": {
         "$ref": "#/$defs/WalkthroughList"

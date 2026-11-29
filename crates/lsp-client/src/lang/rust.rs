@@ -59,27 +59,32 @@ pub const TARGET_DIR: &str = "target_dir";
 /// The folder under Coqo's data folder holding rust-analyzer's target dirs.
 pub const TARGET_FOLDER: &str = "rust-analyzer-target";
 
-/// Release assets per platform with their SHA-256, as GitHub publishes them.
-const ASSETS: &[(&str, &str, &str)] = &[
+/// Release assets per platform with their SHA-256 and size, as GitHub
+/// publishes them (ADR 0045).
+const ASSETS: &[(&str, &str, &str, u64)] = &[
     (
         "linux-x64",
         "rust-analyzer-x86_64-unknown-linux-gnu.gz",
         "99748126069cc1360e2729e45ae7b563a2b885def41c0d600de8e5977a7adf13",
+        15_737_791,
     ),
     (
         "linux-arm64",
         "rust-analyzer-aarch64-unknown-linux-gnu.gz",
         "cf7e9c2cd34540da92473d47f0866c9515425da01116e7aaca988c9b19408285",
+        15_161_142,
     ),
     (
         "darwin-x64",
         "rust-analyzer-x86_64-apple-darwin.gz",
         "4673e51749f937567b77813ef12621b6e11e6ba9c1b591c58f8a98fbbc9f5bac",
+        15_030_141,
     ),
     (
         "darwin-arm64",
         "rust-analyzer-aarch64-apple-darwin.gz",
         "9d996784c9bc811642edd9d993c8c85e12c7111463a8e426d5e74c27da1bc0a5",
+        14_346_545,
     ),
 ];
 
@@ -104,13 +109,10 @@ pub fn server() -> ServerDef {
                 "https://github.com/rust-lang/rust-analyzer/releases/download/{version}/{asset}"
                     .into(),
             version: VERSION.into(),
-            format: ArchiveFormat::Gz,
             assets: ASSETS
                 .iter()
-                .map(|(platform, asset, sha256)| ArchiveAsset {
-                    platform: (*platform).into(),
-                    asset: (*asset).into(),
-                    sha256: Some((*sha256).into()),
+                .map(|(platform, asset, sha256, size)| {
+                    ArchiveAsset::pinned(platform, asset, ArchiveFormat::Gz, sha256, *size)
                 })
                 .collect(),
             entry: "rust-analyzer".into(),

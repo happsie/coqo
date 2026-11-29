@@ -309,13 +309,49 @@ pub enum ArchiveFormat {
 /// One platform's download of an [`InstallRecipe::Archive`].
 #[derive(Clone, Debug)]
 pub struct ArchiveAsset {
-    /// `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, or `any`.
+    /// `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, or `any`
+    /// ([`current_platform`]).
     pub platform: String,
     /// The file name, substituted for `{asset}` in the URL template.
     pub asset: String,
-    /// Its SHA-256, hex. `None` until #452 pins it; the installer refuses an
-    /// asset without one.
+    /// How it is packed.
+    pub format: ArchiveFormat,
+    /// Its SHA-256, hex, pinned from the upstream's published checksum
+    /// (ADR 0045). The installer refuses an asset without one.
     pub sha256: Option<String>,
+    /// Its size in bytes: shown before the install, and the most the
+    /// download may be.
+    pub size: Option<u64>,
+}
+
+impl ArchiveAsset {
+    /// A pinned asset.
+    pub fn pinned(
+        platform: &str,
+        asset: &str,
+        format: ArchiveFormat,
+        sha256: &str,
+        size: u64,
+    ) -> Self {
+        Self {
+            platform: platform.to_owned(),
+            asset: asset.to_owned(),
+            format,
+            sha256: Some(sha256.to_owned()),
+            size: Some(size),
+        }
+    }
+}
+
+/// This machine's platform, as [`ArchiveAsset::platform`] spells it.
+pub fn current_platform() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "linux-x64",
+        ("linux", "aarch64") => "linux-arm64",
+        ("macos", "x86_64") => "darwin-x64",
+        ("macos", "aarch64") => "darwin-arm64",
+        _ => "other",
+    }
 }
 
 /// How Coqo can install a server it doesn't find (#452). Installs go to
@@ -338,8 +374,6 @@ pub enum InstallRecipe {
         url_template: String,
         /// The pinned version.
         version: String,
-        /// How it is packed.
-        format: ArchiveFormat,
         /// Per platform.
         assets: Vec<ArchiveAsset>,
         /// The program inside the unpacked folder.
@@ -375,6 +409,28 @@ impl InstallRecipe {
         }
     }
 
+    /// The download of an [`InstallRecipe::Archive`] for `platform`: its
+    /// asset (the platform's own, else `any`) and URL.
+    pub fn archive_for(&self, platform: &str) -> Option<(&ArchiveAsset, String)> {
+        let Self::Archive {
+            url_template,
+            version,
+            assets,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let asset = assets
+            .iter()
+            .find(|a| a.platform == platform)
+            .or_else(|| assets.iter().find(|a| a.platform == "any"))?;
+        let url = url_template
+            .replace("{version}", version)
+            .replace("{asset}", &asset.asset);
+        Some((asset, url))
+    }
+
     fn summary(&self, runtime: Option<&Runtime>) -> InstallInfo {
         let (method, package) = match self {
             Self::Npm { package, .. } => ("npm", package.clone()),
@@ -408,7 +464,8 @@ impl Runtime {
         }
     }
 
-    fn describe(&self) -> String {
+    /// `java >= 25`.
+    pub fn describe(&self) -> String {
         match self.min_major {
             Some(m) => format!("{} >= {m}", self.name),
             None => self.name.clone(),
@@ -771,20 +828,23 @@ fn builtin_defs() -> Vec<ServerDef> {
         }))
         .settings(json!({"java": {}}))
         .virtual_docs(&["jdt"], Some("java/classFileContents"))
+        // ADR 0041: 1.63 or later, run on Java 25 (on 21 it never answers
+        // `initialize`). Pinned in ADR 0045.
         .install(
             InstallRecipe::Archive {
                 url_template: "https://download.eclipse.org/jdtls/milestones/{version}/{asset}"
                     .into(),
-                version: "1.50.0".into(),
-                format: ArchiveFormat::TarGz,
-                assets: vec![ArchiveAsset {
-                    platform: "any".into(),
-                    asset: "jdt-language-server-{version}.tar.gz".into(),
-                    sha256: None,
-                }],
+                version: "1.63.0".into(),
+                assets: vec![ArchiveAsset::pinned(
+                    "any",
+                    "jdt-language-server-1.63.0-202610191322.tar.gz",
+                    ArchiveFormat::TarGz,
+                    "b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4",
+                    51_143_565,
+                )],
                 entry: "bin/jdtls".into(),
             },
-            Some(Runtime::new("java", Some(21))),
+            Some(Runtime::new("java", Some(25))),
         ),
         ServerDef::new(
             "kotlin-lsp",
@@ -798,20 +858,34 @@ fn builtin_defs() -> Vec<ServerDef> {
         // Library classes and the JDK; fetched with LSP's generic request
         // until #82 knows better.
         .virtual_docs(&["jar", "jrt"], None)
+        // The standalone server with its own JetBrains Runtime 25: it needs
+        // no JDK to run (ADR 0041). Pinned in ADR 0045.
         .install(
             InstallRecipe::Archive {
-                url_template: "https://download-cdn.jetbrains.com/kotlin-lsp/{version}/{asset}"
-                    .into(),
-                version: "0.253.10629".into(),
-                format: ArchiveFormat::Zip,
-                assets: vec![ArchiveAsset {
-                    platform: "any".into(),
-                    asset: "kotlin-{version}.zip".into(),
-                    sha256: None,
-                }],
-                entry: "kotlin-lsp.sh".into(),
+                url_template:
+                    "https://download.jetbrains.com/language-server/kotlin-server/{version}/{asset}"
+                        .into(),
+                version: "271.3588.0".into(),
+                assets: vec![
+                    ArchiveAsset::pinned(
+                        "linux-x64",
+                        "kotlin-server-271.3588.0.tar.gz",
+                        ArchiveFormat::TarGz,
+                        "0232cf959ff59e138c7ce2e8665018ca4622cad1088d63aa727e5b4f6ce73717",
+                        375_052_873,
+                    ),
+                    // A zip, despite its name.
+                    ArchiveAsset::pinned(
+                        "darwin-arm64",
+                        "kotlin-server-271.3588.0-aarch64.sit",
+                        ArchiveFormat::Zip,
+                        "db72f02b4a70936133d66ffbe7540bbed1da3740ab4822dc6684edd04e51b296",
+                        365_630_939,
+                    ),
+                ],
+                entry: "kotlin-server-271.3588.0/bin/intellij-server".into(),
             },
-            Some(Runtime::new("java", Some(17))),
+            None,
         ),
         ServerDef::new(
             "phpactor",
@@ -827,13 +901,14 @@ fn builtin_defs() -> Vec<ServerDef> {
                 url_template:
                     "https://github.com/phpactor/phpactor/releases/download/{version}/{asset}"
                         .into(),
-                version: "2025.07.25.0".into(),
-                format: ArchiveFormat::Plain,
-                assets: vec![ArchiveAsset {
-                    platform: "any".into(),
-                    asset: "phpactor.phar".into(),
-                    sha256: None,
-                }],
+                version: "2026.11.22.0".into(),
+                assets: vec![ArchiveAsset::pinned(
+                    "any",
+                    "phpactor.phar",
+                    ArchiveFormat::Plain,
+                    "1ae84e18348754a94ad28b14d3ec341aded0d2c082be61e155bc33fc42690659",
+                    4_816_289,
+                )],
                 entry: "phpactor.phar".into(),
             },
             Some(Runtime::new("php", Some(8))),
@@ -850,7 +925,7 @@ fn builtin_defs() -> Vec<ServerDef> {
         .install(
             InstallRecipe::Npm {
                 package: "intelephense".into(),
-                version: "1.14.4".into(),
+                version: "1.18.5".into(),
                 bin: "intelephense".into(),
             },
             Some(Runtime::new("node", Some(18))),
@@ -866,7 +941,7 @@ fn builtin_defs() -> Vec<ServerDef> {
         .install(
             InstallRecipe::GoInstall {
                 module: "golang.org/x/tools/gopls".into(),
-                version: "v0.20.0".into(),
+                version: "v0.24.0".into(),
                 bin: "gopls".into(),
             },
             Some(Runtime::new("go", Some(1))),
@@ -994,24 +1069,14 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
         }
     }
     if let (Some(managed), Some(recipe)) = (&lookup.managed, &def.install) {
-        let dir = managed.join(&def.id);
-        let pinned = dir.join(recipe.version()).join(recipe.entry());
+        let pinned = managed
+            .join(&def.id)
+            .join(recipe.version())
+            .join(recipe.entry());
         r.tried.push(pinned.display().to_string());
-        let mut found = is_executable(&pinned).then(|| (recipe.version().to_owned(), pinned));
-        if found.is_none() {
-            // An older install that is still there.
-            let mut versions: Vec<String> = std::fs::read_dir(&dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|e| e.file_name().into_string().ok())
-                .collect();
-            versions.sort();
-            found = versions.into_iter().rev().find_map(|v| {
-                let p = dir.join(&v).join(recipe.entry());
-                is_executable(&p).then_some((v, p))
-            });
-        }
+        // The version in use (an update, or a rollback), else the pinned
+        // one, else the newest still there; never a staging folder.
+        let found = crate::managed::pick(managed, &def.id, recipe.version(), &recipe.entry());
         if let Some((version, p)) = found {
             r.program = Some(p);
             r.source = Some(CommandSource::Managed);
@@ -1116,10 +1181,10 @@ mod tests {
         assert!(r.is_missing());
         assert_eq!(r.tried.len(), 2, "{:?}", r.tried);
 
-        exe(&managed.join("gopls/v0.20.0/gopls"));
+        exe(&managed.join("gopls/v0.24.0/gopls"));
         let r = resolve(&def, &lookup);
         assert_eq!(r.source, Some(CommandSource::Managed));
-        assert_eq!(r.version.as_deref(), Some("v0.20.0"));
+        assert_eq!(r.version.as_deref(), Some("v0.24.0"));
 
         exe(&bin.join("gopls"));
         assert_eq!(resolve(&def, &lookup).source, Some(CommandSource::Path));

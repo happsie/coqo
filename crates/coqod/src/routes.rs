@@ -38,8 +38,9 @@ use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
-    agents, ai_review, alerts, code_hosts, commands, file_ops, inbox, intellisense, lsp, lsp_tools,
-    methods, path_moves, pr_view, pr_walkthrough, pr_worktree, secrets, terminal, updates,
+    agents, ai_review, alerts, code_hosts, commands, file_ops, inbox, intellisense, langservers,
+    lsp, lsp_tools, methods, path_moves, pr_view, pr_walkthrough, pr_worktree, secrets, terminal,
+    updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -233,12 +234,20 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         ctx.shutdown.clone(),
     );
     let lsp_manager = Arc::clone(lsp_service.manager());
+    // Installing missing servers under the data folder (#452, ADR 0045):
+    // the bolt's installer and Settings' Language servers page.
+    let langservers_service = langservers::LangServers::for_daemon(
+        ctx.data.root().join("language-servers"),
+        Some(Arc::clone(&settings_service)),
+    );
+    langservers_service.attach(Arc::clone(lsp_service.manager()));
+    let router = langservers::register(router, langservers_service.clone());
     // The ⚡ bolt (#48): which languages' servers run.
     let intellisense_service = intellisense::IntellisenseService::new(
         Arc::clone(&lsp_service),
         Arc::clone(&workspaces),
         Some(Arc::clone(&settings_service)),
-        Arc::new(intellisense::NoInstaller),
+        Arc::new(langservers_service),
         intellisense::IntellisenseConfig::default(),
         ctx.shutdown.clone(),
     );
