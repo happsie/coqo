@@ -1,0 +1,245 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Go: [gopls](https://pkg.go.dev/golang.org/x/tools/gopls) (BSD-3-Clause),
+//! issue #449.
+//!
+//! - **Command.** The user's `lsp.gopls.command`, then `gopls` on `PATH`
+//!   (most Go users have `$GOPATH/bin` there), then Coqo's managed
+//!   `go install` (#452, needs the user's own Go).
+//! - **Project roots** follow Go: a file's module is the nearest `go.mod`
+//!   above it, and a `go.work` at or above it (the outermost one inside the
+//!   workspace) is the root when there is one, as it makes its modules one
+//!   gopls workspace. With neither, the workspace root.
+//! - **Options** (`lsp.gopls.*`): `gofumpt` (stricter `gofmt` formatting),
+//!   `staticcheck` (extra analyzers), `build_flags` (`-tags=integration`)
+//!   and `build_env` (`KEY=VALUE` lines for the go command, such as
+//!   `GOFLAGS=-mod=vendor`, user-only). They are sent as gopls's
+//!   `gofumpt`, `staticcheck`, `buildFlags` and `env`.
+//! - **Formatting** is gopls's: `gofmt`, or gofumpt. Organising imports is
+//!   a code action the editor does not run on save yet.
+//! - **Navigation** into the standard library and the module cache gives
+//!   `External` targets, opened read-only (#451). Definition, references,
+//!   implementations (both directions), call and type hierarchy and
+//!   workspace symbols are gopls's own.
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+
+use crate::registry::{
+    ConfigContext, Configured, DocumentFilter, InstallRecipe, OptionKind, RootMode, Runtime,
+    ServerDef, ServerOption,
+};
+
+/// The server's id.
+pub const ID: &str = "gopls";
+/// The pinned `go install` version.
+pub const VERSION: &str = "v0.24.0";
+
+/// `lsp.gopls.gofumpt`: format with gofumpt's stricter rules.
+pub const GOFUMPT: &str = "gofumpt";
+/// `lsp.gopls.staticcheck`: run staticcheck's analyzers.
+pub const STATICCHECK: &str = "staticcheck";
+/// `lsp.gopls.build_flags`: flags for the go command (`-tags=integration`).
+pub const BUILD_FLAGS: &str = "build_flags";
+/// `lsp.gopls.build_env`: `KEY=VALUE` environment for the go command.
+pub const BUILD_ENV: &str = "build_env";
+
+/// gopls's definition.
+pub fn server() -> ServerDef {
+    ServerDef::new(
+        ID,
+        "Go (gopls)",
+        "gopls",
+        vec![DocumentFilter::new("go", &["*.go"])],
+    )
+    .roots(RootMode::Outermost, &["go.work", "go.mod"])
+    .root_finder(go_root)
+    .version_args(&["version"])
+    .options(options())
+    .configure(configure)
+    .install(
+        InstallRecipe::GoInstall {
+            module: "golang.org/x/tools/gopls".into(),
+            version: VERSION.into(),
+            bin: "gopls".into(),
+        },
+        Some(Runtime::new("go", Some(1))),
+    )
+}
+
+fn options() -> Vec<ServerOption> {
+    vec![
+        ServerOption::new(
+            GOFUMPT,
+            "Format with gofumpt",
+            OptionKind::Boolean(false),
+            "gopls formats with gofumpt's stricter rules instead of plain gofmt.",
+        ),
+        ServerOption::new(
+            STATICCHECK,
+            "Run staticcheck",
+            OptionKind::Boolean(false),
+            "Enable staticcheck's analyzers: more findings, more work on a large module.",
+        ),
+        ServerOption::new(
+            BUILD_FLAGS,
+            "Build flags",
+            OptionKind::StringList,
+            "Flags gopls passes to the go command, such as -tags=integration.",
+        ),
+        ServerOption::new(
+            BUILD_ENV,
+            "Build environment",
+            OptionKind::StringList,
+            "KEY=VALUE lines added to the environment of the go command, such as \
+             GOFLAGS=-mod=vendor.",
+        )
+        .user_only(),
+    ]
+}
+
+/// The project root of `file` within `top`: the outermost `go.work` at or
+/// above it, else its module's folder. `None` when there is neither.
+pub fn go_root(file: &Path, top: &Path) -> Option<PathBuf> {
+    let mut module: Option<PathBuf> = None;
+    let mut work: Option<PathBuf> = None;
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if !d.starts_with(top) {
+            break;
+        }
+        if module.is_none() && d.join("go.mod").is_file() {
+            module = Some(d.to_path_buf());
+        }
+        if d.join("go.work").is_file() {
+            work = Some(d.to_path_buf());
+        }
+        if d == top {
+            break;
+        }
+        dir = d.parent();
+    }
+    work.or(module)
+}
+
+/// gopls's configuration: `initializationOptions` and the `gopls` section.
+fn configure(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
+    let mut config = Map::new();
+    // Placeholders in completion snippets are noise for a plain editor.
+    config.insert("usePlaceholders".into(), json!(false));
+    config.insert("gofumpt".into(), json!(cx.bool(GOFUMPT) == Some(true)));
+    config.insert(
+        "staticcheck".into(),
+        json!(cx.bool(STATICCHECK) == Some(true)),
+    );
+    let flags = cx.strings(BUILD_FLAGS);
+    if !flags.is_empty() {
+        config.insert("buildFlags".into(), json!(flags));
+    }
+    let env: Map<String, Value> = cx
+        .strings(BUILD_ENV)
+        .iter()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| !k.trim().is_empty())
+        .map(|(k, v)| (k.trim().to_owned(), json!(v)))
+        .collect();
+    if !env.is_empty() {
+        config.insert("env".into(), Value::Object(env));
+    }
+    let config = Value::Object(config);
+    Configured {
+        init_options: Some(config.clone()),
+        settings: json!({ "gopls": config }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn write(p: &Path, text: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    #[test]
+    fn roots_follow_modules_and_workspaces() {
+        let def = server();
+        // A go.work over two modules: every file's root is the go.work folder.
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path();
+        write(
+            &top.join("go.work"),
+            "go 1.22\nuse (\n\t./api\n\t./lib\n)\n",
+        );
+        write(&top.join("api/go.mod"), "module a\n");
+        write(&top.join("api/cmd/main.go"), "");
+        write(&top.join("lib/go.mod"), "module l\n");
+        write(&top.join("lib/l.go"), "");
+        let root = |rel: &str| def.project_root(&top.join(rel), top);
+        assert_eq!(root("api/cmd/main.go"), top);
+        assert_eq!(root("lib/l.go"), top);
+
+        // Without a go.work: the nearest module.
+        let dir2 = tempfile::tempdir().unwrap();
+        let top2 = dir2.path();
+        write(&top2.join("svc/go.mod"), "module s\n");
+        write(&top2.join("svc/internal/x/x.go"), "");
+        write(&top2.join("svc/vendored/go.mod"), "module v\n");
+        write(&top2.join("svc/vendored/v.go"), "");
+        write(&top2.join("README.md"), "");
+        let root2 = |rel: &str| def.project_root(&top2.join(rel), top2);
+        assert_eq!(root2("svc/internal/x/x.go"), top2.join("svc"));
+        assert_eq!(root2("svc/vendored/v.go"), top2.join("svc/vendored"));
+        // In no module: the workspace root.
+        assert_eq!(root2("README.md"), top2);
+    }
+
+    #[test]
+    fn options_become_gopls_settings() {
+        let def = server();
+        let root = Path::new("/w");
+        let none = BTreeMap::new();
+        let c = def.configured(&ConfigContext {
+            root,
+            data_dir: None,
+            options: &none,
+        });
+        assert_eq!(c.section(Some("gopls.gofumpt")), json!(false));
+        assert_eq!(c.section(Some("gopls.staticcheck")), json!(false));
+        assert!(c.settings["gopls"].get("buildFlags").is_none());
+        assert_eq!(c.init_options.as_ref(), Some(&c.settings["gopls"]));
+
+        let set: BTreeMap<String, Value> = [
+            (GOFUMPT.to_owned(), json!(true)),
+            (STATICCHECK.to_owned(), json!(true)),
+            (BUILD_FLAGS.to_owned(), json!(["-tags=integration"])),
+            (
+                BUILD_ENV.to_owned(),
+                json!(["GOFLAGS=-mod=vendor", "bad", "=x"]),
+            ),
+        ]
+        .into();
+        let c = def.configured(&ConfigContext {
+            root,
+            data_dir: None,
+            options: &set,
+        });
+        let g = &c.settings["gopls"];
+        assert_eq!(g["gofumpt"], json!(true));
+        assert_eq!(g["staticcheck"], json!(true));
+        assert_eq!(g["buildFlags"], json!(["-tags=integration"]));
+        assert_eq!(g["env"], json!({"GOFLAGS": "-mod=vendor"}));
+    }
+
+    #[test]
+    fn build_env_is_user_only() {
+        let def = server();
+        let env = def.options.iter().find(|o| o.key == BUILD_ENV).unwrap();
+        assert!(env.user_only);
+        assert!(matches!(def.install, Some(InstallRecipe::GoInstall { .. })));
+    }
+}
