@@ -92,7 +92,7 @@ One pull request, read from its code host (#106). It opens whether or not the re
   - the title in 18 px semibold, with a *Draft*, *Merged* or *Closed* pill when it applies (draft only when the host has drafts);
   - "jonas-b wants to merge `head` into `base`", the branches as mono pills on `surface`, then `· all 6 checks passed` in `green` (failing in `rose`, running in `blue`), only when the host has checks;
   - on the right: the local chip, then **Open walkthrough** (raised).
-  - **Local chip**, from the inbox row's local match: "Local worktree ready" with a `sage` dot when a worktree is on the head branch; **Check out locally** (raised) when there is a clone but no worktree; "Not cloned" in `text_subtle` otherwise. Check out does nothing until #108's `prs/checkout`.
+  - **Local chip**, from the inbox row's local match, which the daemon keeps current (#108): "Local worktree ready" with a `sage` dot; "Local worktree has changes" (`sand` dot) when it has work of its own; "Local worktree behind" (`sand` dot) with **Update** (`prs/updateWorktree`) when the PR has new commits; **Check out locally** (raised, `prs/checkout`) when there is a clone but no worktree; "Not cloned" in `text_subtle` otherwise (the inbox row offers the clone). While a checkout or update runs, from this view or elsewhere (`prs/progress`), the chip shows the daemon's message with a `blue` dot ("Checking out #482 locally…"). A refusal shows its reason in `rose` beside the button ("Not updated: an agent is working in it").
   - **Tabs** under it, as board 5's pills: the selected one raised, the others plain. *Conversation n* (comments and submitted reviews), *Files n*, *Walkthrough*, *AI review*. It opens on Files.
 - **Body** on `panel`, radius 16.
 

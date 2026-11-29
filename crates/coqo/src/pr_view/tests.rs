@@ -18,6 +18,7 @@ use coqo_protocol::methods::{
         ChangeRef, ChangeState, ChecksState, HostCapabilities, LocalMatch, LocalProject,
         LocalWorktree, RepoRef,
     },
+    pr_worktree::{CheckoutResult, LocalState, Phase, PrWorktree, ProgressEvent},
     prs::{
         CheckOutcome, Mergeable, PrActor, PrCheck, PrChecks, PrConversation, PrDetails, PrDiffSide,
         PrEvent, PrFile, PrFileContent, PrFileStatus, PrFiles, PrOverview, PrReviewState, PrSide,
@@ -41,7 +42,7 @@ use super::{
     key,
     source::{build_diff, source_file},
     threads::{Placed, thread_element},
-    view::{LocalChip, PrTab, PrView, checks_summary, conversation_count},
+    view::{Checkout, LocalChip, PrTab, PrView, checks_summary, conversation_count},
 };
 use crate::settings::{code_hosts, page::OpenSettingsAt};
 
@@ -327,6 +328,10 @@ fn board_backend() -> StaticBackend {
         }),
         conversation: Some(conversation()),
         reads: RefCell::default(),
+        checkout: None,
+        checkouts: Default::default(),
+        update: None,
+        updates: Default::default(),
     }
 }
 
@@ -702,18 +707,113 @@ fn the_local_chip_follows_the_inbox_row() {
         projects: vec![project],
         worktree: None,
     };
-    let ready = LocalMatch {
+    let with = |state: Option<LocalState>| LocalMatch {
         worktree: Some(LocalWorktree {
             path: "/work/checkout-482".into(),
-            branch: "feature/volume-discount".into(),
+            branch: "pr/482-volume-discount".into(),
             workspace: None,
+            state,
         }),
         ..cloned.clone()
     };
+    let path = || "/work/checkout-482".to_owned();
     assert_eq!(LocalChip::of(None), LocalChip::Unknown);
     assert_eq!(LocalChip::of(Some(None)), LocalChip::NotCloned);
     assert_eq!(LocalChip::of(Some(Some(&cloned))), LocalChip::CheckOut);
+    // A worktree on the branch made outside Coqo: ready, state unknown.
+    assert_eq!(LocalChip::of(Some(Some(&with(None)))), LocalChip::Ready);
+    let ready = with(Some(LocalState::Ready { path: path() }));
     assert_eq!(LocalChip::of(Some(Some(&ready))), LocalChip::Ready);
+    let behind = with(Some(LocalState::Behind {
+        path: path(),
+        local_sha: "aaa".into(),
+        head_sha: "bbb".into(),
+    }));
+    assert_eq!(LocalChip::of(Some(Some(&behind))), LocalChip::Behind);
+    let dirty = with(Some(LocalState::Dirty { path: path() }));
+    assert_eq!(LocalChip::of(Some(Some(&dirty))), LocalChip::Dirty);
+    let gone = with(Some(LocalState::None));
+    assert_eq!(LocalChip::of(Some(Some(&gone))), LocalChip::CheckOut);
+}
+
+fn worktree() -> CheckoutResult {
+    CheckoutResult {
+        worktree: PrWorktree {
+            workspace: WorkspaceId("ws-482".into()),
+            path: "/data/pr-worktrees/acme-checkout-service-482".into(),
+            branch: "pr/482-volume-discount".into(),
+        },
+        created: true,
+    }
+}
+
+#[test]
+fn check_out_locally_makes_the_worktree() {
+    let mut backend = board_backend();
+    backend.checkout = Some(Ok(worktree()));
+    let mut h = open(backend);
+    // Nothing local before the user asks.
+    assert_eq!(h.backend.checkouts.get(), 0);
+    let view = h.view.clone();
+    view.update(&mut h.cx, |v, cx| v.set_local(LocalChip::CheckOut, cx));
+    h.settle();
+    h.click(name("pr-local"));
+    assert_eq!(h.backend.checkouts.get(), 1);
+    assert_eq!(
+        h.cx.read(|cx| view.read(cx).checkout().clone()),
+        Checkout::Done
+    );
+    // Ready, though the inbox row has not caught up yet.
+    assert!(!h.shows(name("pr-local-update")));
+    assert!(h.shows(name("pr-local")));
+}
+
+#[test]
+fn a_checkout_that_fails_says_why_and_can_be_tried_again() {
+    let mut backend = board_backend();
+    backend.checkout = Some(Err(PrError::Other(
+        "acme/checkout-service isn't cloned here".into(),
+    )));
+    let mut h = open(backend);
+    let view = h.view.clone();
+    view.update(&mut h.cx, |v, cx| v.set_local(LocalChip::CheckOut, cx));
+    h.settle();
+    h.click(name("pr-local"));
+    assert!(h.shows(name("pr-local-error")));
+    h.click(name("pr-local"));
+    assert_eq!(h.backend.checkouts.get(), 2);
+}
+
+#[test]
+fn a_worktree_behind_offers_an_update_and_progress_shows() {
+    let mut backend = board_backend();
+    backend.update = Some(Err(PrError::Other(
+        "Not updated: an agent is working in it".into(),
+    )));
+    let mut h = open(backend);
+    let view = h.view.clone();
+    view.update(&mut h.cx, |v, cx| v.set_local(LocalChip::Behind, cx));
+    h.settle();
+    h.click(name("pr-local-update"));
+    assert_eq!(h.backend.updates.get(), 1);
+    assert!(h.shows(name("pr-local-error")), "refused while busy");
+    // `prs/progress` from a checkout started elsewhere.
+    view.update(&mut h.cx, |v, cx| {
+        v.on_progress(
+            ProgressEvent {
+                id: id(),
+                phase: Phase::Started,
+                message: "Checking out #482 locally…".into(),
+            },
+            cx,
+        )
+    });
+    h.settle();
+    assert_eq!(
+        h.cx.read(|cx| view.read(cx).checkout().clone()),
+        Checkout::Running("Checking out #482 locally…".into())
+    );
+    assert!(!h.shows(name("pr-local-update")), "busy while it runs");
 }
 
 #[test]

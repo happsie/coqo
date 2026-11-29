@@ -8,6 +8,9 @@ use std::rc::Rc;
 
 use coqo_protocol::ErrorObject;
 use coqo_protocol::methods::codes;
+use coqo_protocol::methods::pr_worktree::{
+    self as pw, CheckoutParams, CheckoutReason, CheckoutResult, UpdateResult, WorktreeBusy,
+};
 use coqo_protocol::methods::prs::{
     self as pm, ChangeRef, PrConversation, PrFileContent, PrFileParams, PrFiles, PrOverview,
     PrParams, PrThreads, RateLimited,
@@ -69,6 +72,30 @@ impl PrError {
             },
             codes::CODE_HOST_FORBIDDEN => PrError::Forbidden(e.message.clone()),
             codes::CHANGE_REQUEST_NOT_FOUND => PrError::NotFound,
+            codes::PR_NOT_CLONED => PrError::Other(format!(
+                "{}/{} isn't cloned here",
+                id.repo.owner, id.repo.name
+            )),
+            codes::PR_WORKTREE_BUSY => {
+                let busy: WorktreeBusy = e
+                    .data
+                    .clone()
+                    .and_then(|d| serde_json::from_value(d).ok())
+                    .unwrap_or_default();
+                let why: Vec<&str> = [
+                    (busy.dirty, "it has changes of its own"),
+                    (busy.agent_running, "an agent is working in it"),
+                    (busy.unsaved_buffers, "a file in it has unsaved edits"),
+                ]
+                .into_iter()
+                .filter_map(|(on, why)| on.then_some(why))
+                .collect();
+                PrError::Other(if why.is_empty() {
+                    "The worktree is busy".to_owned()
+                } else {
+                    format!("Not updated: {}", why.join(", "))
+                })
+            }
             _ => PrError::Other(e.message.clone()),
         }
     }
@@ -96,6 +123,10 @@ pub trait PrBackend: 'static {
     fn file(&self, params: &PrFileParams, cx: &mut App) -> PrResult<PrFileContent>;
     fn threads(&self, id: &ChangeRef, cx: &mut App) -> PrResult<PrThreads>;
     fn conversation(&self, id: &ChangeRef, cx: &mut App) -> PrResult<PrConversation>;
+    /// Make (or find) the change request's local worktree (#108).
+    fn checkout(&self, id: &ChangeRef, cx: &mut App) -> PrResult<CheckoutResult>;
+    /// Fast-forward its worktree to the change's head (#108).
+    fn update_worktree(&self, id: &ChangeRef, cx: &mut App) -> PrResult<UpdateResult>;
 }
 
 /// The daemon's `prs/*` routes.
@@ -136,6 +167,21 @@ impl PrBackend for DaemonBackend {
     fn conversation(&self, id: &ChangeRef, cx: &mut App) -> PrResult<PrConversation> {
         call::<pm::Conversation>(PrParams { id: id.clone() }, id, cx)
     }
+
+    fn checkout(&self, id: &ChangeRef, cx: &mut App) -> PrResult<CheckoutResult> {
+        call::<pw::Checkout>(
+            CheckoutParams {
+                id: id.clone(),
+                reason: Some(CheckoutReason::User),
+            },
+            id,
+            cx,
+        )
+    }
+
+    fn update_worktree(&self, id: &ChangeRef, cx: &mut App) -> PrResult<UpdateResult> {
+        call::<pw::UpdateWorktree>(pw::PrParams { id: id.clone() }, id, cx)
+    }
 }
 
 /// Fixed answers, for tests and screenshots, with a log of the file reads.
@@ -148,6 +194,10 @@ pub struct StaticBackend {
     pub threads: Option<PrThreads>,
     pub conversation: Option<PrConversation>,
     pub reads: std::cell::RefCell<Vec<PrFileParams>>,
+    pub checkout: Option<Result<CheckoutResult, PrError>>,
+    pub checkouts: std::cell::Cell<usize>,
+    pub update: Option<Result<UpdateResult, PrError>>,
+    pub updates: std::cell::Cell<usize>,
 }
 
 #[cfg(test)]
@@ -182,6 +232,24 @@ impl PrBackend for StaticBackend {
 
     fn conversation(&self, _: &ChangeRef, _: &mut App) -> PrResult<PrConversation> {
         Self::ready(self.conversation.clone().ok_or(PrError::NotFound))
+    }
+
+    fn checkout(&self, _: &ChangeRef, _: &mut App) -> PrResult<CheckoutResult> {
+        self.checkouts.set(self.checkouts.get() + 1);
+        Self::ready(
+            self.checkout
+                .clone()
+                .unwrap_or(Err(PrError::Other("no checkout".into()))),
+        )
+    }
+
+    fn update_worktree(&self, _: &ChangeRef, _: &mut App) -> PrResult<UpdateResult> {
+        self.updates.set(self.updates.get() + 1);
+        Self::ready(
+            self.update
+                .clone()
+                .unwrap_or(Err(PrError::Other("no update".into()))),
+        )
     }
 }
 

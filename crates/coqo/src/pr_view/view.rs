@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use coqo_protocol::methods::{
     inbox::{ChangeState, ChecksState, LocalMatch, ReviewRequest},
+    pr_worktree::{self as pw, LocalState},
     prs::{
         ChangeRef, CheckOutcome, PrConversation, PrEvent, PrFiles, PrOverview, PrReviewState,
         PrTimelineItem,
@@ -36,6 +37,7 @@ use super::{
 };
 use crate::{
     alerts::{age, now_ms},
+    daemon::Daemon,
     diff::DiffView,
     inbox::Inbox,
     settings::{code_hosts, page::OpenSettingsAt},
@@ -105,6 +107,10 @@ impl<T> Load<T> {
 pub enum LocalChip {
     /// A worktree is on its head branch.
     Ready,
+    /// The worktree Coqo made is behind the change's head (#108).
+    Behind,
+    /// The worktree Coqo made has work of its own (#108).
+    Dirty,
     /// A clone, but no worktree on the branch: "Check out locally".
     CheckOut,
     /// Not cloned.
@@ -114,15 +120,18 @@ pub enum LocalChip {
 }
 
 impl LocalChip {
-    /// From the inbox row's local match.
-    // TODO(#108): read `prs/localState` and follow `prs/progress` instead,
-    // once #108's routes land.
+    /// From the inbox row's local match (the daemon updates it after every
+    /// poll, checkout and update, #108).
     pub fn of(local: Option<Option<&LocalMatch>>) -> Self {
         match local {
             None => LocalChip::Unknown,
             Some(None) => LocalChip::NotCloned,
-            Some(Some(m)) if m.worktree.is_some() => LocalChip::Ready,
-            Some(Some(_)) => LocalChip::CheckOut,
+            Some(Some(m)) => match m.worktree.as_ref().map(|w| &w.state) {
+                Some(Some(LocalState::Behind { .. })) => LocalChip::Behind,
+                Some(Some(LocalState::Dirty { .. })) => LocalChip::Dirty,
+                Some(Some(LocalState::None)) | None => LocalChip::CheckOut,
+                Some(_) => LocalChip::Ready,
+            },
         }
     }
 }
@@ -185,6 +194,18 @@ fn until(reset_at: i64) -> String {
 /// Draws a comment-like card: id, author, meta line, markdown body.
 type Card<'a> = dyn Fn(ElementId, &str, String, &str, &App) -> ObservedElement<Stateful<Div>> + 'a;
 
+/// A "Check out locally" or "Update" (`prs/checkout`,
+/// `prs/updateWorktree`, #108) as it stands, from this view's call or the
+/// daemon's `prs/progress`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Checkout {
+    Idle,
+    /// Checking out (or updating): the daemon's message.
+    Running(String),
+    Done,
+    Failed(String),
+}
+
 /// The PR view tab. See the module docs.
 pub struct PrView {
     id: ChangeRef,
@@ -201,6 +222,11 @@ pub struct PrView {
     focus: FocusHandle,
     _load: Option<Task<()>>,
     _retry: Option<Task<()>>,
+    checkout: Checkout,
+    _checkout: Option<Task<()>>,
+    _progress: Option<Task<()>>,
+    /// The chip, when the inbox does not know the change request (tests).
+    local_override: Option<LocalChip>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -251,9 +277,14 @@ impl PrView {
             focus: cx.focus_handle(),
             _load: None,
             _retry: None,
+            checkout: Checkout::Idle,
+            _checkout: None,
+            _progress: None,
+            local_override: None,
             _subscriptions: subscriptions,
         };
         this.load(cx);
+        this.follow_progress(cx);
         this
     }
 
@@ -372,10 +403,113 @@ impl PrView {
         cx.notify();
     }
 
+    /// The chip: the inbox row's local state (the daemon keeps it current),
+    /// or "ready" just after a checkout the row has not caught up with.
     fn local_chip(&self, cx: &App) -> LocalChip {
-        let inbox = Inbox::global(cx);
-        let row = inbox.as_ref().and_then(|i| i.read(cx).row(&self.id));
-        LocalChip::of(row.map(|r| r.local.as_ref()))
+        let chip = self.local_override.clone().unwrap_or_else(|| {
+            let inbox = Inbox::global(cx);
+            let row = inbox.as_ref().and_then(|i| i.read(cx).row(&self.id));
+            LocalChip::of(row.map(|r| r.local.as_ref()))
+        });
+        match chip {
+            LocalChip::CheckOut | LocalChip::Unknown if self.checkout == Checkout::Done => {
+                LocalChip::Ready
+            }
+            chip => chip,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_local(&mut self, chip: LocalChip, cx: &mut Context<Self>) {
+        self.local_override = Some(chip);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checkout(&self) -> &Checkout {
+        &self.checkout
+    }
+
+    /// Check the change request out locally: its one worktree, made by the
+    /// daemon (#108). Nothing else changes; the inbox row follows.
+    pub fn check_out(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.checkout, Checkout::Running(_)) {
+            return;
+        }
+        let message = format!("Checking out #{} locally…", self.id.number);
+        let call = self.backend.checkout(&self.id, cx);
+        self.run(message, async move { call.await.map(drop) }, cx);
+    }
+
+    /// Fast-forward the worktree to the change's head (#108). Refused
+    /// while it has work in it; the chip says why.
+    pub fn update_worktree(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.checkout, Checkout::Running(_)) {
+            return;
+        }
+        let message = format!("Updating #{} locally…", self.id.number);
+        let call = self.backend.update_worktree(&self.id, cx);
+        self.run(message, async move { call.await.map(drop) }, cx);
+    }
+
+    fn run(
+        &mut self,
+        message: String,
+        call: impl std::future::Future<Output = Result<(), PrError>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.checkout = Checkout::Running(message);
+        self._checkout = Some(cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                this.checkout = match result {
+                    Ok(()) => Checkout::Done,
+                    Err(e) => Checkout::Failed(e.message()),
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Follow `prs/progress` for this change request: a checkout started
+    /// elsewhere (a walkthrough, an agent) shows here too.
+    fn follow_progress(&mut self, cx: &mut Context<Self>) {
+        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+            return;
+        };
+        let events = daemon.read(cx).subscribe::<pw::Progress>(());
+        let id = self.id.clone();
+        self._progress = Some(cx.spawn(async move |this, cx| {
+            let Ok(mut events) = events.await else {
+                return;
+            };
+            while let Some(event) = events.next().await {
+                let Ok(event) = event else {
+                    return;
+                };
+                if event.id != id {
+                    continue;
+                }
+                let alive = this.update(cx, |this, cx| {
+                    this.on_progress(event, cx);
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    pub(crate) fn on_progress(&mut self, event: pw::ProgressEvent, cx: &mut Context<Self>) {
+        self.checkout = match event.phase {
+            pw::Phase::Started => Checkout::Running(event.message),
+            pw::Phase::Done | pw::Phase::Updated => Checkout::Done,
+            pw::Phase::Failed => Checkout::Failed(event.message),
+            pw::Phase::Removed => Checkout::Idle,
+        };
+        cx.notify();
     }
 
     fn open_code_hosts(window: &mut Window, cx: &mut App) {
@@ -526,33 +660,41 @@ impl PrView {
                 .child(branch(&d.base_ref, cx))
                 .children(checks.map(|c| div().flex().gap(px(5.)).child("·").child(c)))
         });
-        let chip = match self.local_chip(cx) {
-            LocalChip::Ready => Some(
-                div()
-                    .id("pr-local")
-                    .test_support()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(10.))
-                    .bg(p.surface.hsla())
-                    .text_size(px(12.))
-                    .text_color(p.text_muted.hsla())
-                    .child(div().size(px(7.)).rounded_full().bg(p.sage.hsla()))
-                    .child("Local worktree ready")
-                    .into_any_element(),
-            ),
-            LocalChip::CheckOut => Some(
-                // TODO(#108): `prs/checkout { id }`, with "Checking out
-                // #n locally…" from `prs/progress` while it runs.
-                raised_button("pr-local", "Check out locally", cx)
-                    .on_click(|_, _, _| {})
-                    .into_any_element(),
-            ),
-            LocalChip::NotCloned => Some(
+        let status = |dot: Rgb, label: String| {
+            div()
+                .id("pr-local")
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(10.))
+                .bg(p.surface.hsla())
+                .text_size(px(12.))
+                .text_color(p.text_muted.hsla())
+                .child(div().size(px(7.)).rounded_full().bg(dot.hsla()))
+                .child(label)
+                .into_any_element()
+        };
+        let failed = match &self.checkout {
+            Checkout::Failed(m) => Some(m.clone()),
+            _ => None,
+        };
+        let error = |m: String| {
+            div()
+                .id("pr-local-error")
+                .test_support()
+                .max_w(px(260.))
+                .truncate()
+                .text_size(px(12.))
+                .text_color(p.rose.hsla())
+                .child(m)
+        };
+        let chip = match (self.local_chip(cx), &self.checkout) {
+            (LocalChip::Unknown, _) => None,
+            (LocalChip::NotCloned, _) => Some(
                 div()
                     .id("pr-local")
                     .test_support()
@@ -566,7 +708,36 @@ impl PrView {
                     .child("Not cloned")
                     .into_any_element(),
             ),
-            LocalChip::Unknown => None,
+            (_, Checkout::Running(message)) => Some(status(p.blue, message.clone())),
+            (LocalChip::Ready, _) => Some(status(p.sage, "Local worktree ready".into())),
+            (LocalChip::Dirty, _) => Some(status(p.sand, "Local worktree has changes".into())),
+            (LocalChip::Behind, _) => Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(failed.clone().map(error))
+                    .child(status(p.sand, "Local worktree behind".into()))
+                    .child(
+                        raised_button("pr-local-update", "Update", cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.update_worktree(cx))),
+                    )
+                    .into_any_element(),
+            ),
+            (LocalChip::CheckOut, _) => Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .children(failed.map(error))
+                    .child(
+                        raised_button("pr-local", "Check out locally", cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.check_out(cx))),
+                    )
+                    .into_any_element(),
+            ),
         };
         let tabs = PrTab::ALL.map(|tab| self.render_tab(tab, cx));
         div()
