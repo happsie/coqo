@@ -1039,3 +1039,91 @@ async fn the_projects_formatter_wins_over_the_servers() {
     assert_eq!(e.code, codes::LSP_SERVER_ERROR);
     assert!(e.message.contains("SyntaxError: nope"), "{}", e.message);
 }
+
+/// A server with a ready signal (ADR 0042, #83) stays `Indexing` after its
+/// work-done progress ends, until the notification arrives; a restart waits
+/// for it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ready_signal_holds_indexing_until_it_arrives() {
+    let def = mock_def("mock-a", "ma", &[]).ready_when("mock/importState", "/state", "FINISHED");
+    let f = Fixture::new(vec![def], &[("a.ma", A), ("mock.root", "")]);
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+    f.open("a.ma", A);
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    // The mock's progress has ended once its "ready" message is in.
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .expect("events")
+            .unwrap()
+            .unwrap()
+            .event;
+        if matches!(&ev, LspEvent::Message { text, .. } if text == "mock-a ready") {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let state = |info: coqo_protocol::methods::lsp::ServerInfo| info.instances[0].state;
+    assert_eq!(state(f.mgr.mgr_info().await), ServerState::Indexing);
+    // Another value is not the signal.
+    let notify = |state: &str| json!({"method": "mock/importState", "params": {"state": state}});
+    f.raw("mock-a", "mock/notify", notify("IMPORTING")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(state(f.mgr.mgr_info().await), ServerState::Indexing);
+    f.raw("mock-a", "mock/notify", notify("FINISHED")).await;
+    f.wait_state("mock-a", ServerState::Ready).await;
+    // A restart waits for it again.
+    f.mgr.stop(WS, "mock-a").await.unwrap();
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    f.wait_state("mock-a", ServerState::Indexing).await;
+    f.raw("mock-a", "mock/notify", notify("FINISHED")).await;
+    f.wait_state("mock-a", ServerState::Ready).await;
+}
+
+/// A launch function (#465) gives each project root its own arguments, the
+/// same ones every time it starts: JDT LS's `-data` folder survives turning
+/// Java off and on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn per_instance_arguments_come_from_the_project_root() {
+    use coqo_lsp_client::registry::{ConfigContext, Launch};
+    fn launch(def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<Launch, String> {
+        let data = cx.data_dir.unwrap().join(cx.root.file_name().unwrap());
+        let mut args = def.args.clone();
+        args.extend(["--data".to_owned(), data.display().to_string()]);
+        Ok(Launch {
+            program: program.to_path_buf(),
+            args,
+            env: Vec::new(),
+        })
+    }
+    fn refuse(_: &ServerDef, _: &Path, _: &ConfigContext<'_>) -> Result<Launch, String> {
+        Err("needs Java 25".into())
+    }
+    let def = mock_def("mock-a", "ma", &[]).launch(launch);
+    let mut cfg = config(vec![def]);
+    cfg.data_dir = Some(PathBuf::from("/coqo-data"));
+    let f = Fixture::with(cfg, &[("a.ma", A)]);
+    f.open("a.ma", A);
+    f.start("mock-a").await;
+    let want = format!(
+        "/coqo-data/{}",
+        f.root.file_name().unwrap().to_string_lossy()
+    );
+    let first = f.raw("mock-a", "mock/state", Value::Null).await["args"].clone();
+    assert_eq!(first, json!(["--name", "mock-a", "--data", want]));
+    f.mgr.stop(WS, "mock-a").await.unwrap();
+    f.start("mock-a").await;
+    let again = f.raw("mock-a", "mock/state", Value::Null).await["args"].clone();
+    assert_eq!(again, first);
+
+    // A launch function that refuses: the instance fails, saying why.
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &[]).launch(refuse)],
+        &[("a.ma", A)],
+    );
+    f.open("a.ma", A);
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    f.wait_state("mock-a", ServerState::Failed).await;
+    let info = f.mgr.mgr_info().await;
+    assert_eq!(info.instances[0].message.as_deref(), Some("needs Java 25"));
+}

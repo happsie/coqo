@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use coqo_protocol::methods::lsp::{CommandSource, InstallInfo};
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// The settings key of a server's command override.
 pub fn setting_key(server: &str) -> String {
@@ -157,6 +157,56 @@ impl Configured {
 
 /// Computes a server's [`Configured`] for one instance.
 pub type ConfigureFn = fn(&ServerDef, &ConfigContext<'_>) -> Configured;
+
+/// How one instance of a server runs: its program, arguments and
+/// environment, which may depend on its project root (JDT LS's `-data`
+/// folder, #465) and on the program found (JDT LS runs as `java -jar` from
+/// its install folder).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// The program.
+    pub program: PathBuf,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// Extra environment.
+    pub env: Vec<(String, String)>,
+}
+
+/// Computes how one instance runs from the program [`resolve`] found and
+/// the instance's [`ConfigContext`]. Blocking (it may look at files). An
+/// error says why the server cannot run (no Java runtime it can run on),
+/// for people.
+pub type LaunchFn = fn(&ServerDef, &Path, &ConfigContext<'_>) -> Result<Launch, String>;
+
+/// A notification that says a server has finished loading its project:
+/// `method` with the JSON value at `pointer` (RFC 6901) equal to `value`.
+/// Until it arrives, an instance stays `Indexing` after `initialize`, rather
+/// than going `Ready` once its work-done progress ends (ADR 0042).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadySignal {
+    /// The notification (`language/status`).
+    pub method: String,
+    /// Where in its params to look (`/type`).
+    pub pointer: String,
+    /// What it must be there (`"ServiceReady"`).
+    pub value: Value,
+}
+
+impl ReadySignal {
+    /// `method` with `pointer` equal to `value`.
+    pub fn new(method: &str, pointer: &str, value: impl Into<Value>) -> Self {
+        Self {
+            method: method.to_owned(),
+            pointer: pointer.to_owned(),
+            value: value.into(),
+        }
+    }
+
+    /// Whether notification `method` with `params` is it.
+    pub fn matches(&self, method: &str, params: &Value) -> bool {
+        method == self.method && params.pointer(&self.pointer) == Some(&self.value)
+    }
+}
 
 /// Finds a file's project root within workspace root `top` when root
 /// markers are not enough (a Cargo workspace). `None`: use the markers.
@@ -529,6 +579,11 @@ pub struct ServerDef {
     pub configure: Option<ConfigureFn>,
     /// A formatter the project brings, preferred to the server's own.
     pub formatter: Option<ExternalFormatter>,
+    /// How an instance runs; without one, the program found with
+    /// [`ServerDef::args`] and [`ServerDef::env`].
+    pub launch: Option<LaunchFn>,
+    /// The notification that says it has loaded its project.
+    pub ready: Option<ReadySignal>,
     globs: Arc<Vec<(String, GlobSet)>>,
 }
 
@@ -558,6 +613,8 @@ impl ServerDef {
             options: Vec::new(),
             configure: None,
             formatter: None,
+            launch: None,
+            ready: None,
             globs: Arc::default(),
         };
         def.compile();
@@ -677,6 +734,35 @@ impl ServerDef {
     pub fn configure(mut self, configure: ConfigureFn) -> Self {
         self.configure = Some(configure);
         self
+    }
+
+    /// With a launch function.
+    pub fn launch(mut self, launch: LaunchFn) -> Self {
+        self.launch = Some(launch);
+        self
+    }
+
+    /// Ready once `method` arrives with `pointer` equal to `value`.
+    pub fn ready_when(mut self, method: &str, pointer: &str, value: impl Into<Value>) -> Self {
+        self.ready = Some(ReadySignal::new(method, pointer, value));
+        self
+    }
+
+    /// How an instance runs `program` ([`ServerDef::launch`]'s answer, else
+    /// the program with the static arguments). Blocking.
+    ///
+    /// # Errors
+    ///
+    /// Why the server cannot run, from its launch function.
+    pub fn launched(&self, program: &Path, cx: &ConfigContext<'_>) -> Result<Launch, String> {
+        match self.launch {
+            Some(f) => f(self, program, cx),
+            None => Ok(Launch {
+                program: program.to_path_buf(),
+                args: self.args.clone(),
+                env: self.env.clone(),
+            }),
+        }
     }
 
     /// Its configuration for one instance: [`ServerDef::configure`]'s, else
@@ -801,51 +887,12 @@ impl Registry {
     }
 }
 
-const JVM_ROOTS: &[&str] = &[
-    "pom.xml",
-    "build.gradle",
-    "build.gradle.kts",
-    "settings.gradle",
-    "settings.gradle.kts",
-];
+const JVM_ROOTS: &[&str] = crate::lang::java::ROOT_MARKERS;
 
 fn builtin_defs() -> Vec<ServerDef> {
     vec![
         crate::lang::web::vtsls(),
-        ServerDef::new(
-            "jdtls",
-            "Eclipse JDT Language Server",
-            "jdtls",
-            vec![DocumentFilter::new("java", &["*.java"])],
-        )
-        .roots(RootMode::Outermost, JVM_ROOTS)
-        // `jdt://` class files and decompiled sources (#81, #83).
-        .init_options(json!({
-            "extendedClientCapabilities": {
-                "classFileContentsSupport": true,
-                "progressReportProvider": false,
-            },
-        }))
-        .settings(json!({"java": {}}))
-        .virtual_docs(&["jdt"], Some("java/classFileContents"))
-        // ADR 0041: 1.63 or later, run on Java 25 (on 21 it never answers
-        // `initialize`). Pinned in ADR 0045.
-        .install(
-            InstallRecipe::Archive {
-                url_template: "https://download.eclipse.org/jdtls/milestones/{version}/{asset}"
-                    .into(),
-                version: "1.63.0".into(),
-                assets: vec![ArchiveAsset::pinned(
-                    "any",
-                    "jdt-language-server-1.63.0-202610191322.tar.gz",
-                    ArchiveFormat::TarGz,
-                    "b1f2abe0b3cccb462cf64fb4a5587c7d09df60cf8be7748b152cbd89d018bdc4",
-                    51_143_565,
-                )],
-                entry: "bin/jdtls".into(),
-            },
-            Some(Runtime::new("java", Some(25))),
-        ),
+        crate::lang::java::server(),
         ServerDef::new(
             "kotlin-lsp",
             "Kotlin (JetBrains kotlin-lsp)",
@@ -1066,6 +1113,8 @@ pub fn probe_version(def: &ServerDef, program: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

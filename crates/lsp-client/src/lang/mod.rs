@@ -19,7 +19,11 @@
 //!    the settings page shows, and a `configure` function that turns them
 //!    and the project root into the server's `initializationOptions` and
 //!    `workspace/configuration` answers. Options that pick a path or a
-//!    program are user-only.
+//!    program are user-only. A `launch` function
+//!    ([`LaunchFn`](crate::registry::LaunchFn)) computes per-instance
+//!    arguments (JDT LS's per-project `-data`) and may run the program
+//!    differently (`java -jar`); a `ready_when` signal keeps an instance
+//!    `Indexing` until the server says its project is loaded.
 //! 5. A **formatter** the project brings, if the language has one the
 //!    project pins (Prettier: `lang::web`), as an
 //!    [`ExternalFormatter`](crate::registry::ExternalFormatter).
@@ -31,6 +35,7 @@
 //! Nothing here starts a server: the ⚡ bolt (#48) does, per language.
 
 pub mod go;
+pub mod java;
 pub mod php;
 pub mod rust;
 pub mod web;
