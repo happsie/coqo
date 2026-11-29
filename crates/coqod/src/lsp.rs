@@ -439,7 +439,7 @@ impl LspService {
     // ---- requests ----------------------------------------------------------------
 
     /// A route's document: its workspace known, its file resolved.
-    async fn doc(
+    pub(crate) async fn doc(
         self: &Arc<Self>,
         workspace: &WorkspaceId,
         root: RootId,

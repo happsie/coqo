@@ -15,10 +15,19 @@
 //! shadow a built-in or another mod's tool. Names stay within MCP's 64
 //! characters: a longer one is cut and ends in a hash.
 //!
+//! **Built-in daemon tools.** The daemon can list and run tools of its own
+//! beside the mods' ([`DaemonTool`], [`McpToolService::add_builtin`]): the
+//! `lsp_*` navigation tools of `lsp_tools` (#451) are the first, as they
+//! need the language servers, which only the daemon token may call. A
+//! built-in wins over a mod tool of the same name. Their arguments are
+//! checked against their schema like any other tool's.
+//!
 //! **Access:** a session token lists tools for its own workspace and calls
 //! them for its own workspace and agent session; the handler is told both.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use coqo_kernel::ProviderKind;
@@ -48,10 +57,29 @@ struct Entry {
     id: ContributionId,
 }
 
+/// What a [`DaemonTool`] returns: text for the model and an optional JSON
+/// twin, or a failure message (shown to the model as a tool error).
+pub type ToolOutput = Result<(String, Option<Value>), String>;
+
+/// A boxed future of a [`DaemonTool`] call.
+pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = ToolOutput> + Send + 'a>>;
+
+/// A tool the daemon runs itself (see the module docs).
+pub trait DaemonTool: Send + Sync + std::fmt::Debug {
+    /// Its name, description and argument schema. `provider` is shown
+    /// as the contributor.
+    fn info(&self) -> ToolInfo;
+
+    /// Run it for `workspace` and agent `session`, with arguments already
+    /// checked against the schema.
+    fn call(&self, workspace: String, session: String, args: Map<String, Value>) -> ToolFuture<'_>;
+}
+
 /// The daemon's mod-tool service.
 #[derive(Debug)]
 pub struct McpToolService {
     mods: Mods,
+    builtins: Mutex<Vec<Arc<dyn DaemonTool>>>,
     changes: Arc<SeqLog<ToolsChangedEvent>>,
     /// The list the last change event described.
     last: Mutex<Vec<ToolInfo>>,
@@ -97,6 +125,7 @@ impl McpToolService {
     pub fn new(mods: Mods, shutdown: CancellationToken) -> Arc<Self> {
         let svc = Arc::new(Self {
             mods,
+            builtins: Mutex::default(),
             changes: Arc::new(SeqLog::new(CHANGE_LOG)),
             last: Mutex::default(),
         });
@@ -159,8 +188,36 @@ impl McpToolService {
         entries
     }
 
+    fn builtins(&self) -> Vec<Arc<dyn DaemonTool>> {
+        self.builtins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     fn infos(&self) -> Vec<ToolInfo> {
-        self.entries().into_values().map(|e| e.info).collect()
+        let mut all: BTreeMap<String, ToolInfo> = self
+            .entries()
+            .into_iter()
+            .map(|(name, e)| (name, e.info))
+            .collect();
+        for tool in self.builtins() {
+            let info = tool.info();
+            all.insert(info.name.clone(), info);
+        }
+        all.into_values().collect()
+    }
+
+    /// Offer `tool` to agents, replacing a mod tool or an earlier built-in
+    /// of its name. Bridges are told the list changed.
+    pub fn add_builtin(&self, tool: Arc<dyn DaemonTool>) {
+        let name = tool.info().name;
+        {
+            let mut all = self.builtins.lock().unwrap_or_else(PoisonError::into_inner);
+            all.retain(|t| t.info().name != name);
+            all.push(tool);
+        }
+        self.check_changed();
     }
 
     fn check_changed(&self) {
@@ -182,6 +239,36 @@ impl McpToolService {
 
     /// `mcp/call`.
     pub async fn call(&self, p: CallParams) -> Result<CallResult, ErrorObject> {
+        if let Some(tool) = self
+            .builtins()
+            .into_iter()
+            .find(|t| t.info().name == p.name)
+        {
+            if let Err(e) =
+                coqo_mcp::schema::validate_arguments(&tool.info().input_schema, &p.arguments)
+            {
+                return Ok(CallResult {
+                    text: format!("invalid arguments: {e}"),
+                    structured: None,
+                    is_error: true,
+                });
+            }
+            tracing::debug!(tool = %p.name, "mcp/call (built-in)");
+            return Ok(
+                match tool.call(p.workspace.0, p.session, p.arguments).await {
+                    Ok((text, structured)) => CallResult {
+                        text,
+                        structured,
+                        is_error: false,
+                    },
+                    Err(text) => CallResult {
+                        text,
+                        structured: None,
+                        is_error: true,
+                    },
+                },
+            );
+        }
         let Some(entry) = self.entries().remove(&p.name) else {
             return Err(ErrorObject::new(
                 UNKNOWN_TOOL,

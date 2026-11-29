@@ -1238,11 +1238,13 @@ dependencies = [
  "coqo-githost",
  "coqo-host-auth",
  "coqo-kernel",
+ "coqo-lsp-client",
  "coqo-mcp",
  "coqo-mod-api",
  "coqo-mod-git",
  "coqo-protocol",
  "coqo-storage",
+ "coqo-syntax",
  "coqo-ui",
  "coqo-updater",
  "coqod",
@@ -1580,9 +1582,11 @@ dependencies = [
 name = "coqo-ui"
 version = "0.2.0"
 dependencies = [
+ "anyhow",
  "coqo-syntax",
  "gpui-kit",
  "image",
+ "lsp-types",
  "serde",
  "serde_json",
 ]

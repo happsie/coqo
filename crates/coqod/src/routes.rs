@@ -38,8 +38,8 @@ use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
-    agents, ai_review, alerts, code_hosts, commands, file_ops, inbox, intellisense, lsp, methods,
-    path_moves, pr_view, pr_walkthrough, pr_worktree, secrets, terminal, updates,
+    agents, ai_review, alerts, code_hosts, commands, file_ops, inbox, intellisense, lsp, lsp_tools,
+    methods, path_moves, pr_view, pr_walkthrough, pr_worktree, secrets, terminal, updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -52,10 +52,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     code_hosts::keep_git_hosts(&ctx.code_hosts, ctx.git_hosts.clone(), ctx.shutdown.clone());
     let router = code_hosts::register(router, ctx.code_hosts.clone(), ctx.shutdown.clone());
     let router = commands::register(router, ctx.mods.clone());
-    let router = mcp_tools::register(
-        router,
-        McpToolService::new(ctx.mods.clone(), ctx.shutdown.clone()),
-    );
+    let mcp_tool_service = McpToolService::new(ctx.mods.clone(), ctx.shutdown.clone());
+    let router = mcp_tools::register(router, Arc::clone(&mcp_tool_service));
     // Services, one line each.
     let workspaces =
         Arc::new(WorkspaceService::open(ctx.data.clone())?.with_trash(ctx.trash.clone()));
@@ -240,7 +238,15 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         intellisense::IntellisenseConfig::default(),
         ctx.shutdown.clone(),
     );
-    let router = intellisense::register(router, intellisense_service);
+    let router = intellisense::register(router, Arc::clone(&intellisense_service));
+    // The agents' navigation tools (#451) run in the daemon: `lsp/*` takes
+    // the daemon token only.
+    lsp_tools::register(
+        &mcp_tool_service,
+        Arc::clone(&lsp_service),
+        Arc::clone(&workspaces),
+        Arc::new(lsp_tools::BoltPolicy(intellisense_service)),
+    );
     let router = lsp::register(router, lsp_service);
     path_moves::follow_outside_renames(&workspaces, Arc::clone(&moves));
     let workspaces_for_symbols = Arc::clone(&workspaces);

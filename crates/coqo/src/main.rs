@@ -11,6 +11,7 @@ mod activity;
 mod agents;
 mod alerts;
 mod chat;
+mod codenav;
 mod commands;
 mod daemon;
 mod diff;

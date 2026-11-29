@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Code navigation (PLAN §7.1, issue #451): go to definition, declaration,
+//! type definition and implementation, find references, and back/forward
+//! through where the user has been. The visual language is in
+//! `docs/design/navigation.md`.
+//!
+//! - **Asking:** Ctrl/Cmd+click on an identifier (the editor underlines it
+//!   while the modifier is held, without asking anyone), the editor's
+//!   right-click menu, the palette or a key. The file tab sends the
+//!   cursor's position to the daemon's `lsp/*` routes ([`Navigator::go`])
+//!   only then: request on click.
+//! - **Answers:** one target opens at once; several open a picker that
+//!   lists them across languages (a Kotlin call into Java shows both,
+//!   ADR 0041); references open a results tab grouped by file
+//!   ([`results`]). Workspace files open in their file tab; a file outside
+//!   the workspace (a JDK's sources) and a document only the server can
+//!   show (a class in a jar, `jdt://`) open read-only ([`readonly`]).
+//! - **Speed:** nothing shows for the first 100 ms of a request; a slower
+//!   one shows a quiet "Finding…" chip. A newer request supersedes an older
+//!   one in the daemon (`LSP_CANCELLED`), and its late answer is dropped.
+//! - **No server:** servers start only from the ⚡ bolt (#48). When the
+//!   file's server is not running (`LSP_NOT_RUNNING`), the [`fallback`]
+//!   answers approximately (a tree-sitter index, #301), labelled so, and a
+//!   notice says that intellisense is off, linking to the bolt.
+//! - **History:** every jump remembers where it came from. Back and forward
+//!   walk that history across files and tabs; "Go to last edit location"
+//!   returns to the last place the user typed ([`history`]).
+
+pub mod fallback;
+pub mod history;
+pub mod navigator;
+pub mod readonly;
+pub mod results;
+
+use coqo_protocol::methods::lsp::{Location, Pos, Target, TextRange};
+use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
+use coqo_ui::{
+    dock::register_tab_kind,
+    gpui::{App, Context, Div, InteractiveElement as _, Stateful, Window},
+};
+
+pub use navigator::Navigator;
+
+use crate::commands::Command;
+use crate::shell::Shell;
+
+#[allow(unused_imports)]
+use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
+
+coqo_ui::gpui::actions!(
+    navigate,
+    [
+        /// Go to the definition of the symbol at the cursor.
+        GoToDefinition,
+        /// Go to the declaration of the symbol at the cursor.
+        GoToDeclaration,
+        /// Go to the type of the symbol at the cursor.
+        GoToTypeDefinition,
+        /// Go to the implementations of the symbol at the cursor.
+        GoToImplementation,
+        /// List every reference to the symbol at the cursor.
+        FindReferences,
+        /// Go back to where you were before the last jump.
+        NavigateBack,
+        /// Go forward again.
+        NavigateForward,
+        /// Go to where you last typed.
+        GoToLastEdit,
+        /// Close the navigation picker or notice.
+        DismissNavigation,
+    ]
+);
+
+/// What to look for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NavKind {
+    Definition,
+    Declaration,
+    TypeDefinition,
+    Implementation,
+    References,
+}
+
+impl NavKind {
+    /// "definition", for "No definition found".
+    pub fn noun(self) -> &'static str {
+        match self {
+            NavKind::Definition => "definition",
+            NavKind::Declaration => "declaration",
+            NavKind::TypeDefinition => "type definition",
+            NavKind::Implementation => "implementation",
+            NavKind::References => "reference",
+        }
+    }
+
+    /// The picker's title.
+    pub fn title(self) -> &'static str {
+        match self {
+            NavKind::Definition => "Definitions",
+            NavKind::Declaration => "Declarations",
+            NavKind::TypeDefinition => "Type definitions",
+            NavKind::Implementation => "Implementations",
+            NavKind::References => "References",
+        }
+    }
+}
+
+/// Where a request starts: a position in a workspace file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub workspace: WorkspaceId,
+    pub root: RootId,
+    pub path: String,
+    /// Line and UTF-8 column.
+    pub at: Pos,
+    /// The buffer revision `at` refers to.
+    pub rev: Option<u64>,
+    /// The identifier at `at`, for titles ("References to total").
+    pub word: Option<String>,
+}
+
+/// The keys. VS Code's: F12 and its modifiers; back and forward on
+/// Ctrl+- / Ctrl+Shift+- (macOS) and Ctrl+Alt+- / Ctrl+Shift+- (elsewhere).
+#[cfg(target_os = "macos")]
+mod keys {
+    pub const IMPLEMENTATION: &str = "cmd-f12";
+    pub const BACK: &str = "ctrl--";
+    pub const FORWARD: &str = "ctrl-shift--";
+    pub const LAST_EDIT: &str = "cmd-shift-backspace";
+}
+#[cfg(not(target_os = "macos"))]
+mod keys {
+    pub const IMPLEMENTATION: &str = "ctrl-f12";
+    pub const BACK: &str = "ctrl-alt--";
+    pub const FORWARD: &str = "ctrl-shift--";
+    pub const LAST_EDIT: &str = "ctrl-shift-backspace";
+}
+
+/// Register the commands, their keys and the tab kinds.
+pub fn init(cx: &mut App) {
+    let file = crate::files::editor::KEY_CONTEXT;
+    crate::commands::register(
+        cx,
+        [
+            Command::new(
+                "navigate.definition",
+                "Go to definition",
+                "Navigate",
+                GoToDefinition,
+            )
+            .key("f12")
+            .context(file),
+            Command::new(
+                "navigate.declaration",
+                "Go to declaration",
+                "Navigate",
+                GoToDeclaration,
+            )
+            .context(file),
+            Command::new(
+                "navigate.type_definition",
+                "Go to type definition",
+                "Navigate",
+                GoToTypeDefinition,
+            )
+            .context(file),
+            Command::new(
+                "navigate.implementation",
+                "Go to implementations",
+                "Navigate",
+                GoToImplementation,
+            )
+            .key(keys::IMPLEMENTATION)
+            .context(file),
+            Command::new(
+                "navigate.references",
+                "Find references",
+                "Navigate",
+                FindReferences,
+            )
+            .key("shift-f12")
+            .context(file),
+            Command::new("navigate.back", "Navigate back", "Navigate", NavigateBack)
+                .key(keys::BACK),
+            Command::new(
+                "navigate.forward",
+                "Navigate forward",
+                "Navigate",
+                NavigateForward,
+            )
+            .key(keys::FORWARD),
+            Command::new(
+                "navigate.last_edit",
+                "Go to last edit location",
+                "Navigate",
+                GoToLastEdit,
+            )
+            .key(keys::LAST_EDIT),
+        ],
+    );
+    navigator::init(cx);
+    register_tab_kind(cx, readonly::KIND, |_, _, _| None);
+    register_tab_kind(cx, results::KIND, |_, _, _| None);
+}
+
+/// The window-level navigation actions, for the shell's root element.
+pub fn on_actions(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
+    el.on_action(cx.listener(|_, _: &NavigateBack, window, cx| {
+        if let Some(nav) = Navigator::for_window(window, cx) {
+            nav.update(cx, |nav, cx| nav.back(window, cx));
+        }
+    }))
+    .on_action(cx.listener(|_, _: &NavigateForward, window, cx| {
+        if let Some(nav) = Navigator::for_window(window, cx) {
+            nav.update(cx, |nav, cx| nav.forward(window, cx));
+        }
+    }))
+    .on_action(cx.listener(|_, _: &GoToLastEdit, window, cx| {
+        if let Some(nav) = Navigator::for_window(window, cx) {
+            nav.update(cx, |nav, cx| nav.last_edit(window, cx));
+        }
+    }))
+    .on_action(cx.listener(|_, _: &DismissNavigation, window, cx| {
+        if let Some(nav) = Navigator::for_window(window, cx) {
+            nav.update(cx, |nav, cx| nav.dismiss(window, cx));
+        }
+    }))
+}
+
+/// Navigate from `origin` in `window`.
+pub fn go(kind: NavKind, origin: Origin, window: &mut Window, cx: &mut App) {
+    if let Some(nav) = Navigator::for_window(window, cx) {
+        nav.update(cx, |nav, cx| nav.go(kind, origin, window, cx));
+    }
+}
+
+/// A location's file name and the folder it is in, for rows: `Cart.kt`
+/// and `src/main/kotlin/shop`; a virtual document's name and its archive.
+pub fn display_parts(location: &Location) -> (String, String) {
+    match &location.target {
+        Target::Workspace { path, .. } | Target::External { path } => {
+            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+            (name.to_owned(), dir.to_owned())
+        }
+        Target::Virtual {
+            name,
+            binary_name,
+            archive,
+            scheme,
+            ..
+        } => {
+            let from = archive
+                .as_deref()
+                .map(|a| a.rsplit('/').next().unwrap_or(a).to_owned())
+                .unwrap_or_else(|| scheme.clone());
+            let what = binary_name.clone().unwrap_or_default();
+            let detail = if what.is_empty() {
+                from
+            } else {
+                format!("{what} · {from}")
+            };
+            (name.clone(), detail)
+        }
+    }
+}
+
+/// The language a location is in, by its file name (`Kotlin`), for mixed
+/// result lists.
+pub fn language_of(location: &Location) -> Option<&'static str> {
+    let (name, _) = display_parts(location);
+    let name = name.split('?').next().unwrap_or(&name);
+    let name = name.strip_suffix(".class").map_or(name.to_owned(), |base| {
+        // A class file shows its source language: Java unless told.
+        format!("{base}.java")
+    });
+    coqo_syntax::Language::for_path(&name).map(coqo_syntax::Language::name)
+}
+
+/// Where a location's range starts, 1-based, for rows.
+pub fn line_label(range: &TextRange) -> String {
+    format!("{}", range.start.line + 1)
+}
+
+#[cfg(all(test, unix))]
+mod tests;

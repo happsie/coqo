@@ -101,6 +101,7 @@ pub fn init(cx: &mut App) {
     crate::git::init(cx);
     worktrees::init(cx);
     crate::search::init(cx);
+    crate::codenav::init(cx);
     alerts::init(cx);
     crate::inbox::init(cx);
     crate::pr_view::init(cx);
@@ -120,6 +121,8 @@ struct DraggedSidebarEdge;
 /// The root view of a workbench window.
 pub struct Shell {
     dock: Entity<Dock>,
+    /// Code navigation: history, picker and notices (#451).
+    navigator: Entity<crate::codenav::Navigator>,
     store: Rc<dyn LayoutStore>,
     workspaces: Entity<Workspaces>,
     rail: Entity<Rail>,
@@ -279,7 +282,9 @@ impl Shell {
             },
         ));
         ShellWindows::add(window.window_handle(), cx.entity().downgrade(), cx);
+        let navigator = crate::codenav::Navigator::attach(&dock, window, cx);
         let mut this = Self {
+            navigator,
             _dock_events: dock_events(&dock, cx),
             window: window.window_handle(),
             context: ContextPublisher::new(window),
@@ -1183,6 +1188,7 @@ impl Render for Shell {
             .map(|el| files::actions::on_active_file(el, cx))
             .map(git::network::on_actions)
             .map(|el| git::history::on_actions(el, cx))
+            .map(|el| crate::codenav::on_actions(el, cx))
             .on_action(cx.listener(|this, _: &chat::NewChat, window, cx| {
                 chat::new_chat(this.dock.downgrade(), window, cx)
             }))
@@ -1323,6 +1329,7 @@ impl Render for Shell {
             )
             .child(status)
             .children(toast)
+            .child(self.navigator.clone())
     }
 }
 
