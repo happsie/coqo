@@ -930,22 +930,7 @@ fn builtin_defs() -> Vec<ServerDef> {
             },
             Some(Runtime::new("node", Some(18))),
         ),
-        ServerDef::new(
-            "gopls",
-            "Go (gopls)",
-            "gopls",
-            vec![DocumentFilter::new("go", &["*.go"])],
-        )
-        .roots(RootMode::Outermost, &["go.work", "go.mod"])
-        .version_args(&["version"])
-        .install(
-            InstallRecipe::GoInstall {
-                module: "golang.org/x/tools/gopls".into(),
-                version: "v0.24.0".into(),
-                bin: "gopls".into(),
-            },
-            Some(Runtime::new("go", Some(1))),
-        ),
+        crate::lang::go::server(),
         crate::lang::rust::server(),
     ]
 }
