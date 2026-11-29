@@ -4994,6 +4994,29 @@
       ],
       "type": "object"
     },
+    "FindResult2": {
+      "description": "Result of [`FindWalkthrough`].",
+      "properties": {
+        "headSha": {
+          "description": "The change request's head commit now, from its host.",
+          "type": "string"
+        },
+        "mergeBase": {
+          "description": "The merge base of its diff, from its host.",
+          "type": "string"
+        },
+        "walkthrough": {
+          "$ref": "#/$defs/PrWalkthrough",
+          "description": "Its walkthrough."
+        }
+      },
+      "required": [
+        "headSha",
+        "mergeBase",
+        "walkthrough"
+      ],
+      "type": "object"
+    },
     "FindingLevel": {
       "description": "How strongly a finding written as text is worded (ADR 0030): the\nseverity words of its line or heading. It sets the note's colour.",
       "oneOf": [
@@ -5901,6 +5924,42 @@
       },
       "required": [
         "phase"
+      ],
+      "type": "object"
+    },
+    "ImportParams": {
+      "description": "Params of [`ImportWalkthrough`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        },
+        "path": {
+          "description": "The committed file, as [`PrWalkthrough::Committed`] named it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ImportResult": {
+      "description": "Result of [`ImportWalkthrough`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/WalkthroughId",
+          "description": "The stored walkthrough."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace it plays in: the change request's worktree."
+        }
+      },
+      "required": [
+        "id",
+        "workspace"
       ],
       "type": "object"
     },
@@ -7913,6 +7972,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "cloneUrls": {
+          "$ref": "#/$defs/CloneUrls",
+          "default": {},
+          "description": "Where its repository clones from: \"Clone owner/repo…\" when it is\nnot cloned (#109)."
+        },
         "closedAt": {
           "description": "Closed, Unix milliseconds.",
           "format": "int64",
@@ -8832,6 +8896,92 @@
         "event"
       ],
       "type": "object"
+    },
+    "PrWalkthrough": {
+      "description": "A change request's walkthrough, if it has one.",
+      "oneOf": [
+        {
+          "description": "None: offer to generate one.",
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Published in Coqo for this change request.",
+          "properties": {
+            "headSha": {
+              "description": "The head commit it was made for.",
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/$defs/WalkthroughId",
+              "description": "The walkthrough (`walkthroughs/get`)."
+            },
+            "kind": {
+              "const": "stored",
+              "type": "string"
+            },
+            "outdated": {
+              "default": false,
+              "description": "The change request has a newer head than that.",
+              "type": "boolean"
+            },
+            "workspace": {
+              "$ref": "#/$defs/WorkspaceId",
+              "description": "The workspace it plays in: the change request's worktree."
+            }
+          },
+          "required": [
+            "kind",
+            "id",
+            "workspace",
+            "headSha"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Committed in the change request, at its head.",
+          "properties": {
+            "headSha": {
+              "description": "The head commit it was read at.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "committed",
+              "type": "string"
+            },
+            "path": {
+              "description": "The file, `.coqo/walkthroughs/<id>.json`.",
+              "type": "string"
+            },
+            "steps": {
+              "description": "How many steps it has.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": {
+              "description": "Its title.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "headSha",
+            "title",
+            "steps"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "PrWorktree": {
       "description": "The worktree of a change request.",
@@ -16156,6 +16306,17 @@
           "$ref": "#/$defs/WalkthroughId",
           "description": "Id."
         },
+        "pr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WalkthroughPr"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The change request it walks through, when it was published in that\nchange request's local worktree or imported from it (#109)."
+        },
         "revision": {
           "description": "How many times it was published again, replacing itself in place:\n0 the first time.",
           "format": "uint32",
@@ -16463,6 +16624,24 @@
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "WalkthroughPr": {
+      "description": "The change request a walkthrough is of (a GitHub pull request), and the\nhead commit it was made for: a newer head makes it outdated (#109).",
+      "properties": {
+        "headSha": {
+          "description": "Its head commit when the walkthrough was made.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        }
+      },
+      "required": [
+        "id",
+        "headSha"
       ],
       "type": "object"
     },
@@ -18305,6 +18484,17 @@
         "$ref": "#/$defs/PrOverview"
       }
     },
+    "prs/importWalkthrough": {
+      "description": "Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ImportParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ImportResult"
+      }
+    },
     "prs/localState": {
       "description": "Where a change request's local worktree stands: none, ready, behind or dirty.",
       "direction": "client→server",
@@ -18347,6 +18537,17 @@
       },
       "result": {
         "$ref": "#/$defs/UpdateResult"
+      }
+    },
+    "prs/walkthrough": {
+      "description": "A change request's walkthrough: stored in Coqo for it (outdated when its head moved), committed in it at its head, or none.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/FindResult2"
       }
     },
     "questions/answer": {

@@ -1017,6 +1017,29 @@ fn not_cloned(repo: &RepoRef) -> ErrorObject {
     })
 }
 
+/// Walkthroughs published in a change request's worktree are linked to it
+/// (#109).
+impl crate::walkthroughs::PrIndex for PrWorktrees {
+    fn change_of(&self, workspace: &WorkspaceId, root: &Path) -> Option<im::ChangeRef> {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        lock(&self.records)
+            .iter()
+            .find(|r| &r.workspace == workspace || root.starts_with(&r.path))
+            .map(|r| r.id.clone())
+    }
+
+    fn worktree_of(&self, change: &im::ChangeRef) -> Option<PrWorktree> {
+        let key = change_key(&githost_id(change).ok()?);
+        self.record(&key)
+            .filter(|r| Path::new(&r.path).is_dir())
+            .map(|r| PrWorktree {
+                workspace: r.workspace,
+                path: r.path,
+                branch: r.branch,
+            })
+    }
+}
+
 /// The daemon's PR worktrees over `inbox`, with the upkeep running.
 pub fn open(
     ctx: &crate::DaemonContext,

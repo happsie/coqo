@@ -1732,6 +1732,16 @@ export type FindResult = {
   total: number;
 };
 
+/** Result of [`FindWalkthrough`]. */
+export type FindResult2 = {
+  /** The change request's head commit now, from its host. */
+  headSha: string;
+  /** The merge base of its diff, from its host. */
+  mergeBase: string;
+  /** Its walkthrough. */
+  walkthrough: PrWalkthrough;
+};
+
 /** How strongly a finding written as text is worded (ADR 0030): the severity words of its line or heading. It sets the note's colour. */
 export type FindingLevel = "critical" | "warning" | "note";
 
@@ -2020,6 +2030,22 @@ export type IdleStatus = {
   phase: IdlePhase;
   /** Seconds with no clients and nothing busy before idle services (such as language servers) stop. `null` means never. */
   stopServicesAfterSecs?: number | null;
+};
+
+/** Params of [`ImportWalkthrough`]. */
+export type ImportParams = {
+  /** The change request. */
+  id: ChangeRef;
+  /** The committed file, as [`PrWalkthrough::Committed`] named it. */
+  path: string;
+};
+
+/** Result of [`ImportWalkthrough`]. */
+export type ImportResult = {
+  /** The stored walkthrough. */
+  id: WalkthroughId;
+  /** The workspace it plays in: the change request's worktree. */
+  workspace: WorkspaceId;
 };
 
 /** One code-host account the inbox covers. */
@@ -2691,6 +2717,8 @@ export type PrDetails = {
   body: string;
   /** Files changed. */
   changedFiles: number;
+  /** Where its repository clones from: "Clone owner/repo…" when it is not cloned (#109). */
+  cloneUrls?: CloneUrls;
   /** Closed, Unix milliseconds. */
   closedAt?: number | null;
   /** Opened, Unix milliseconds. */
@@ -2955,6 +2983,31 @@ export type PrTimelineItem = {
   event: PrEvent;
   /** The host's id. */
   id: string;
+};
+
+/** A change request's walkthrough, if it has one. */
+export type PrWalkthrough = {
+  kind: "none";
+} | {
+  /** The head commit it was made for. */
+  headSha: string;
+  /** The walkthrough (`walkthroughs/get`). */
+  id: WalkthroughId;
+  kind: "stored";
+  /** The change request has a newer head than that. */
+  outdated?: boolean;
+  /** The workspace it plays in: the change request's worktree. */
+  workspace: WorkspaceId;
+} | {
+  /** The head commit it was read at. */
+  headSha: string;
+  kind: "committed";
+  /** The file, `.coqo/walkthroughs/<id>.json`. */
+  path: string;
+  /** How many steps it has. */
+  steps: number;
+  /** Its title. */
+  title: string;
 };
 
 /** The worktree of a change request. */
@@ -5257,6 +5310,8 @@ export type Walkthrough = {
   createdBy: WalkthroughAuthor;
   /** Id. */
   id: WalkthroughId;
+  /** The change request it walks through, when it was published in that change request's local worktree or imported from it (#109). */
+  pr?: WalkthroughPr | null;
   /** How many times it was published again, replacing itself in place: 0 the first time. */
   revision?: number;
   /** What it covers. */
@@ -5364,6 +5419,14 @@ export type WalkthroughLocation = {
 export type WalkthroughParams = {
   /** The walkthrough. */
   id: WalkthroughId;
+};
+
+/** The change request a walkthrough is of (a GitHub pull request), and the head commit it was made for: a newer head makes it outdated (#109). */
+export type WalkthroughPr = {
+  /** Its head commit when the walkthrough was made. */
+  headSha: string;
+  /** The change request. */
+  id: ChangeRef;
 };
 
 /** One thing wrong with a draft. */
@@ -5923,6 +5986,10 @@ export interface Requests {
   "prs/threads": { params: PrParams2; result: PrThreads };
   /** A change request's comments and timeline events, oldest first. (client→server) */
   "prs/conversation": { params: PrParams2; result: PrConversation };
+  /** A change request's walkthrough: stored in Coqo for it (outdated when its head moved), committed in it at its head, or none. (client→server) */
+  "prs/walkthrough": { params: PrParams2; result: FindResult2 };
+  /** Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout). (client→server) */
+  "prs/importWalkthrough": { params: ImportParams; result: ImportResult };
   /** Which keychain the daemon uses, whether it works, and which keys are set (never their values). (client→server) */
   "secrets/status": { params: StatusParams; result: SecretsStatus };
   /** Store a secret in the OS keychain under a namespaced key (daemon token only). (client→server) */

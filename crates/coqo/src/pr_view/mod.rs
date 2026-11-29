@@ -16,8 +16,11 @@
 //!   ([`threads::PrThreadsOverlay`]).
 //! - **Conversation**: the description, comments, reviews and a few
 //!   timeline events.
+//! - **Walkthrough** ([`walkthrough::PrWalkthroughPanel`], #109): the
+//!   change request's walkthrough in the player, or "Generate a
+//!   walkthrough" with an agent in its local worktree.
 //! - **Read-only for now**: replies, resolving, suggestions and the verdict
-//!   footer are #107; the walkthrough #109; the AI review #110.
+//!   footer are #107; the AI review #110.
 //! - **Data** comes from the daemon's `prs/*` routes ([`backend`]); a
 //!   signed-out or rate-limited account shows what to do instead.
 //!
@@ -28,9 +31,12 @@ pub mod backend;
 pub mod source;
 pub mod threads;
 pub mod view;
+pub mod walkthrough;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod walkthrough_tests;
 
 use coqo_protocol::methods::prs::ChangeRef;
 use coqo_ui::{

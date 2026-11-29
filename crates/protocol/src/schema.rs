@@ -26,9 +26,9 @@ use crate::handshake::{IncompatibleProtocol, PROTOCOL_VERSION};
 use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
-    self, agents, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, pr_worktree,
-    prs, questions, search, secrets, settings, skeletons, syntax, terminal, threads, update,
-    walkthroughs, workspace,
+    self, agents, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, pr_walkthrough,
+    pr_worktree, prs, questions, search, secrets, settings, skeletons, syntax, terminal, threads,
+    update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -794,6 +794,16 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "A change request's comments and timeline events, oldest first.",
         ),
+        request::<pr_walkthrough::FindWalkthrough>(
+            g,
+            "client→server",
+            "A change request's walkthrough: stored in Coqo for it (outdated when its head moved), committed in it at its head, or none.",
+        ),
+        request::<pr_walkthrough::ImportWalkthrough>(
+            g,
+            "client→server",
+            "Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout).",
+        ),
         request::<secrets::Status>(
             g,
             "client→server",
@@ -1451,6 +1461,8 @@ fn schema_covers_the_application_methods() {
         prs::File::NAME,
         prs::Threads::NAME,
         prs::Conversation::NAME,
+        pr_walkthrough::FindWalkthrough::NAME,
+        pr_walkthrough::ImportWalkthrough::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }

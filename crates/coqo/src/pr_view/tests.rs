@@ -110,6 +110,7 @@ fn overview(changed_files: u64) -> PrOverview {
             mergeable: Mergeable::Mergeable,
             merged_at: None,
             closed_at: None,
+            clone_urls: Default::default(),
         },
         checks: Some(PrChecks {
             state: ChecksState::Passing,
@@ -501,7 +502,7 @@ fn the_header_renders_and_the_tabs_switch() {
     assert!(h.shows(name("pr-item-r1")), "a review");
 
     h.click(name("pr-tab-walkthrough"));
-    assert!(h.shows(name("pr-walkthrough-soon")));
+    assert!(h.shows(name(super::walkthrough::ROOT)));
     h.click(name("pr-tab-ai-review"));
     assert!(h.shows(name("pr-ai-review-soon")));
     h.click(name("pr-tab-files"));

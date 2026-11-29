@@ -111,9 +111,21 @@ One pull request, read from its code host (#106). It opens whether or not the re
 - Then the timeline, oldest first: comments as cards; a review with a body as a card ("approved · 1h"); without one, a line with a coloured dot ("sam-r approved"). Pushes, force-pushes, review requests, ready for review, draft, merged, closed and reopened are one-line entries. "Older entries are on GitHub." when the host had more.
 - No comment box and no review footer yet (#107).
 
-### Walkthrough and AI review
+### Walkthrough
 
-Placeholders on `surface`, with a `lavender` sparkle: what each will do. *Open walkthrough* shows the Walkthrough tab until #109 opens the player. The AI review text mentions the pending review only when the host has pending reviews (#110).
+The tab plays the PR's walkthrough in board 3's player (ADR 0020, *PR walkthroughs*). It looks for one the first time it shows; *Open walkthrough* opens the tab and plays it, a committed one too.
+
+- **Found** (published in Coqo for this PR): the player fills the tab, in the PR's worktree. A bar above it on `panel` with a hairline under it: "12 of 14 hunks covered" (`sage` with a check when complete, `rose` with an alert otherwise) for the PR's diff, and, when the PR's head moved since, "Made for an older version of this PR · Regenerate" in `sand` with a history glyph (*Regenerate* is a `blue` link). It still plays; drifted anchors are flagged by the player.
+- **Committed in the PR** (`.coqo/walkthroughs/`): a card on `surface` (radius 14, at most 640 px), a `sage` list glyph, "<title> · n steps", why a checkout is needed, **Play walkthrough** (raised) and *Generate a new one* (outlined).
+- **None:** the card with a `lavender` glyph, "No walkthrough for this pull request yet", what a walkthrough is, and **Generate a walkthrough** (raised).
+- **Under way:** the card with a `blue` spinner glyph and the step: "Checking out #482 locally…", "Updating #482 locally…", "Starting the agent…", "Cloning owner/repo…", "Loading the walkthrough…".
+- **Writing:** "Claude is writing a walkthrough of #482", that it plays here when published, then the agent's dot, state and status line, and an **Open chat** link to its session. Ended without publishing: a `sand` alert glyph, "Claude finished without publishing a walkthrough", *Open chat* and **Try again**.
+- **Not cloned:** a `sand` branch glyph, "owner/repo isn't cloned here", and **Clone owner/repo…**, which asks for a folder, clones, and carries on.
+- **Failed:** a `rose` alert glyph, the reason, and *Try again*.
+
+### AI review
+
+A placeholder on `surface`, with a `lavender` sparkle: what it will do. The text mentions the pending review only when the host has pending reviews (#110).
 
 ### States
 
@@ -129,6 +141,6 @@ Placeholders on `surface`, with a `lavender` sparkle: what each will do. *Open w
 ### Differences from board 5
 
 - **No review footer, reply box or AI drafts.** Board 5 shows replying, resolving, an AI draft and "Submit to GitHub". Those write to the host: #107 (review) and #110 (AI review). The reply field and Resolve are drawn disabled so the card keeps its shape.
-- **Walkthrough and AI review are placeholders** (#109, #110), and "AI review" has no draft count.
+- **AI review is a placeholder** (#110), and has no draft count.
 - **The diff's own header stays** ("Review changes", the counts and the side-by-side switch): it is the shared diff's, and the PR header above it is the PR's.
 - **The view is a tab, beside the inbox,** rather than a fixed pane; see Layout.

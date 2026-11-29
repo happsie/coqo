@@ -34,6 +34,7 @@ use super::{
     key, provider_name,
     source::ChangeRequestDiffSource,
     threads::{PrThreadsOverlay, PrThreadsState},
+    walkthrough::PrWalkthroughPanel,
 };
 use crate::{
     alerts::{age, now_ms},
@@ -227,6 +228,8 @@ pub struct PrView {
     _progress: Option<Task<()>>,
     /// The chip, when the inbox does not know the change request (tests).
     local_override: Option<LocalChip>,
+    /// The Walkthrough tab (#109).
+    walkthrough: Entity<PrWalkthroughPanel>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -259,6 +262,8 @@ impl PrView {
             }
             cx.notify();
         })];
+        let walkthrough = cx.new(|_| PrWalkthroughPanel::new(id.clone()));
+        subscriptions.push(cx.observe(&walkthrough, |_, _, cx| cx.notify()));
         if let Some(inbox) = Inbox::global(cx) {
             subscriptions.push(cx.observe(&inbox, |_, _, cx| cx.notify()));
             let read = id.clone();
@@ -281,6 +286,7 @@ impl PrView {
             _checkout: None,
             _progress: None,
             local_override: None,
+            walkthrough,
             _subscriptions: subscriptions,
         };
         this.load(cx);
@@ -339,6 +345,9 @@ impl PrView {
                 if let Load::Ready(o) = &this.overview {
                     let resolvable = o.capabilities.resolvable_threads;
                     this.threads.update(cx, |s, _| s.set_resolvable(resolvable));
+                    let (title, urls) = (&o.details.title, &o.details.clone_urls);
+                    this.walkthrough
+                        .update(cx, |w, _| w.set_change(title, urls));
                 }
                 this.diff = None;
                 this.retry_after_rate_limit(cx);
@@ -396,11 +405,27 @@ impl PrView {
 
     /// Show tab `tab`.
     pub fn select_tab(&mut self, tab: PrTab, cx: &mut Context<Self>) {
+        if tab == PrTab::Walkthrough {
+            // Looked for the first time it shows, not before.
+            self.walkthrough.update(cx, |w, cx| w.shown(cx));
+        }
         if self.tab == tab {
             return;
         }
         self.tab = tab;
         cx.notify();
+    }
+
+    /// "Open walkthrough": the Walkthrough tab, playing the walkthrough (a
+    /// committed one too), or offering to generate one (#109).
+    pub fn open_walkthrough(&mut self, cx: &mut Context<Self>) {
+        self.select_tab(PrTab::Walkthrough, cx);
+        self.walkthrough.update(cx, |w, cx| w.open(cx));
+    }
+
+    #[cfg(test)]
+    pub fn walkthrough(&self) -> &Entity<PrWalkthroughPanel> {
+        &self.walkthrough
     }
 
     /// The chip: the inbox row's local state (the daemon keeps it current),
@@ -790,11 +815,8 @@ impl PrView {
                     )
                     .children(chip)
                     .child(
-                        // TODO(#109): open the PR's walkthrough in the
-                        // player; until then it shows the Walkthrough tab.
-                        raised_button("pr-open-walkthrough", "Open walkthrough", cx).on_click(
-                            cx.listener(|this, _, _, cx| this.select_tab(PrTab::Walkthrough, cx)),
-                        ),
+                        raised_button("pr-open-walkthrough", "Open walkthrough", cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_walkthrough(cx))),
                     ),
             )
             .child(div().flex().flex_wrap().gap(px(4.)).children(tabs))
@@ -983,31 +1005,25 @@ impl PrView {
             .into_any_element()
     }
 
-    fn render_placeholder(&self, tab: PrTab, cx: &App) -> AnyElement {
+    /// The AI review's tab, until #110.
+    fn render_placeholder(&self, _tab: PrTab, cx: &App) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let caps = self.overview.ready().map(|o| o.capabilities);
         let provider = provider_name(&self.id.repo.provider);
-        let (id, title, text) = match tab {
-            PrTab::Walkthrough => (
-                "pr-walkthrough-soon",
-                "Walkthrough: coming soon",
-                "An agent will walk you through this pull request step by step, in the same player as a local walkthrough, with its steps on the diff's lines.".to_owned(),
-            ),
-            _ => (
-                "pr-ai-review-soon",
-                "AI review: coming soon",
-                if caps.is_some_and(|c| c.pending_reviews) {
-                    format!(
-                        "A review skill you choose will draft comments, marked AI draft, that you accept, edit or discard. Accepted drafts join your pending review; nothing is posted to {provider} until you submit it."
-                    )
-                } else {
-                    format!(
-                        "A review skill you choose will draft comments, marked AI draft, that you accept, edit or discard. Nothing is posted to {provider} until you do."
-                    )
-                },
-            ),
-        };
+        let (id, title, text) = (
+            "pr-ai-review-soon",
+            "AI review: coming soon",
+            if caps.is_some_and(|c| c.pending_reviews) {
+                format!(
+                    "A review skill you choose will draft comments, marked AI draft, that you accept, edit or discard. Accepted drafts join your pending review; nothing is posted to {provider} until you submit it."
+                )
+            } else {
+                format!(
+                    "A review skill you choose will draft comments, marked AI draft, that you accept, edit or discard. Nothing is posted to {provider} until you do."
+                )
+            },
+        );
         div()
             .flex_1()
             .p(px(14.))
@@ -1305,6 +1321,7 @@ impl Render for PrView {
             }
             (_, PrTab::Files) => self.render_files(cx),
             (_, PrTab::Conversation) => self.render_conversation(cx),
+            (_, PrTab::Walkthrough) => self.walkthrough.clone().into_any_element(),
             (_, tab) => self.render_placeholder(tab, cx),
         };
         div()

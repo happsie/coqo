@@ -355,6 +355,15 @@ impl PrService {
         Ok((d, merge_base))
     }
 
+    /// The change request's head commit and merge base now, from its host
+    /// (one details request; the merge base is memoised), remembered for
+    /// `prs/file` (#109).
+    pub async fn revisions(&self, id: &im::ChangeRef) -> Result<(String, String), ErrorObject> {
+        let (change, host) = self.host(id)?;
+        let (d, merge_base) = self.details(&change, host.as_ref()).await?;
+        Ok((d.summary.head_sha, merge_base))
+    }
+
     /// `prs/get`.
     pub async fn get(&self, p: &PrParams) -> Result<PrOverview, ErrorObject> {
         let (change, host) = self.host(&p.id)?;
@@ -426,6 +435,10 @@ impl PrService {
             },
             merged_at: d.merged_at,
             closed_at: d.closed_at,
+            clone_urls: im::CloneUrls {
+                https: s.clone_urls.https.clone(),
+                ssh: s.clone_urls.ssh.clone(),
+            },
         };
         Ok(PrOverview {
             details,
