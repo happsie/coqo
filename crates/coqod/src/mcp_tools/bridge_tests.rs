@@ -286,7 +286,8 @@ async fn core_tools_end_to_end() {
     let token = h.ctx.auth.mint_session(a.id.0.clone(), "s-1").unwrap();
     let mut agent = Agent::start(h.connect(token).await, &a).await;
 
-    // Exactly the editor-only tools, plus mod tools (ADR 0014).
+    // Exactly the editor-only tools, plus mod tools (ADR 0014) and the
+    // daemon's built-in lsp_* navigation tools (#451).
     let mut names = agent.names().await;
     names.sort();
     assert_eq!(
@@ -298,6 +299,12 @@ async fn core_tools_end_to_end() {
             "await_skeleton",
             "editor_context",
             "editor_reveal",
+            "lsp_call_hierarchy",
+            "lsp_definition",
+            "lsp_implementations",
+            "lsp_references",
+            "lsp_type_hierarchy",
+            "lsp_workspace_symbols",
             PROBE_TOOL,
             "propose_review_comments",
             "propose_skeleton",

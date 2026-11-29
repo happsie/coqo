@@ -75,6 +75,7 @@ pub mod git;
 pub mod inbox;
 pub mod lifecycle;
 pub mod lsp;
+pub mod lsp_tools;
 pub mod mcp_tools;
 pub mod methods;
 pub mod mods;

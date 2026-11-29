@@ -1,6 +1,6 @@
 # 14. Editor MCP tools: core tools, editor context, and tools from mods
 
-- **Status:** Accepted (amended by #215: editor-only tools)
+- **Status:** Accepted (amended by #215: editor-only tools; by #451: lsp_* navigation tools)
 - **Date:** 2026-11-27
 - **Issue:** #70, #215 (builds on ADR 0012)
 
@@ -67,3 +67,11 @@ The daemon serves them as `mcp/tools` (session-callable for its own workspace), 
 - WASM mods (#33) can contribute tools once their host forwards `mcp_tool_handlers`; nothing else changes.
 - Mod tool calls get no MCP progress or cancellation yet; a long mod tool should be a bridge tool or wait for a follow-up that streams progress over `mcp/call`.
 - `editor_context` reports visible rows, which equal buffer lines while file tabs do not soft-wrap.
+
+## Amendment (#451): `lsp_*` navigation tools
+
+The maintainer wants Claude to navigate code the way the user does, through the language servers the editor runs (cross-language navigation, such as Java to Kotlin, is something Claude's own tools cannot do). So the "no `lsp_*` tools" decision above is reversed for six read-only tools: `lsp_definition`, `lsp_references`, `lsp_implementations`, `lsp_type_hierarchy`, `lsp_call_hierarchy` and `lsp_workspace_symbols`. Each result is `file:line` and the line, with a JSON twin.
+
+They are **daemon built-in tools**, not bridge core tools or mod tools: the `lsp/*` routes take the daemon token only, so `mcp/tools` and `mcp/call` (session scoped) also list and run tools implemented in the daemon (`DaemonTool`, `McpToolService::add_builtin`, `crates/coqod/src/lsp_tools.rs`). A built-in wins over a mod tool of the same name, and its arguments are checked against its schema like any tool's.
+
+They are **gated by intellisense being on**. They never start a server (only the ⚡ bolt does, #48). With no running server they answer, as a normal result, that intellisense is off and the user turns it on with the bolt, so the agent falls back to its own search. An `AgentPolicy` seam, asked before every request, is where #48's agent policy plugs in. The operating guide names the tools in one bullet (v8).
