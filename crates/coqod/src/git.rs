@@ -244,11 +244,10 @@ impl GitService {
             }
             text.push_str(&line);
             text.push('\n');
-            std::fs::write(&file, text)
-                .map_err(|e| GitError {
-                    kind: mg::ErrorKind::Other,
-                    message: format!("cannot write .gitignore: {e}"),
-                })
+            std::fs::write(&file, text).map_err(|e| GitError {
+                kind: mg::ErrorKind::Other,
+                message: format!("cannot write .gitignore: {e}"),
+            })
         })
         .await?;
         self.changed(&p.workspace, p.root, &[GitChangeKind::Worktree]);

@@ -136,7 +136,8 @@ impl GitPane {
     }
 
     /// Add the folder to `.gitignore`.
-    pub fn ignore_folder(&mut self, root: RootId, path: String, cx: &mut Context<Self>) {        let (Some(workspace), Some(daemon)) = (
+    pub fn ignore_folder(&mut self, root: RootId, path: String, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(daemon)) = (
             self.model().read(cx).workspace().map(|w| w.id.clone()),
             Daemon::global(cx),
         ) else {
@@ -180,7 +181,8 @@ impl GitPane {
         };
         cx.notify();
         let model = self.model().read(cx);
-        let (Some(workspace), Some(daemon)) = (model.workspace().map(|w| w.id.clone()), Daemon::global(cx))
+        let (Some(workspace), Some(daemon)) =
+            (model.workspace().map(|w| w.id.clone()), Daemon::global(cx))
         else {
             return;
         };
@@ -302,12 +304,12 @@ impl GitPane {
                             ))),
                     ),
             )
-            .child(
-                small("git-folder-ignore", "Ignore").on_click(cx.listener(move |this, _, _, cx| {
+            .child(small("git-folder-ignore", "Ignore").on_click(cx.listener(
+                move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.ignore_folder(root, ignore_path.clone(), cx);
-                })),
-            )
+                },
+            )))
             .child(
                 small("git-folder-trash", "")
                     .child(icon(Icon::Trash, px(13.), p.text_muted.hsla()))
@@ -334,23 +336,24 @@ impl GitPane {
             && *r == root
             && *pending == path
         {
-            let button = |id: &'static str, label: &'static str, danger: bool, cx: &coqo_ui::gpui::App| {
-                let el = div()
-                    .px(px(12.))
-                    .py(px(5.))
-                    .rounded(m.radius_control)
-                    .text_size(m.text_sm)
-                    .font_weight(FontWeight::SEMIBOLD);
-                let el = if danger {
-                    el.bg(p.rose.alpha(0.18))
-                        .border_1()
-                        .border_color(p.rose.alpha(0.45))
-                        .text_color(p.rose.hsla())
-                } else {
-                    raised(el, cx).text_color(p.text.hsla())
+            let button =
+                |id: &'static str, label: &'static str, danger: bool, cx: &coqo_ui::gpui::App| {
+                    let el = div()
+                        .px(px(12.))
+                        .py(px(5.))
+                        .rounded(m.radius_control)
+                        .text_size(m.text_sm)
+                        .font_weight(FontWeight::SEMIBOLD);
+                    let el = if danger {
+                        el.bg(p.rose.alpha(0.18))
+                            .border_1()
+                            .border_color(p.rose.alpha(0.45))
+                            .text_color(p.rose.hsla())
+                    } else {
+                        raised(el, cx).text_color(p.text.hsla())
+                    };
+                    el.id(id).test_support().cursor_pointer().child(label)
                 };
-                el.id(id).test_support().cursor_pointer().child(label)
-            };
             out.push(
                 div()
                     .id(("git-folder-confirm", ix))
@@ -388,16 +391,16 @@ impl GitPane {
                             .items_center()
                             .justify_end()
                             .gap(px(6.))
-                            .child(
-                                button("git-folder-cancel", "Cancel", false, cx).on_click(
-                                    cx.listener(|this, _, _, cx| this.cancel_delete_folder(cx)),
-                                ),
-                            )
+                            .child(button("git-folder-cancel", "Cancel", false, cx).on_click(
+                                cx.listener(|this, _, _, cx| this.cancel_delete_folder(cx)),
+                            ))
                             .child(
                                 button("git-folder-confirm-ok", "Move to Trash", true, cx)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.confirm_delete_folder(cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.confirm_delete_folder(cx)
+                                        }),
+                                    ),
                             ),
                     )
                     .into_any_element(),

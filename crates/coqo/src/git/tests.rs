@@ -1270,11 +1270,7 @@ fn expanding_a_folder_lists_its_files_and_the_ignore_button_works() {
     });
     ui.frame(|window, _| {
         for j in 0..3usize {
-            assert!(
-                window
-                    .try_find(("git-unstaged-row", 100_000 + j))
-                    .is_some()
-            );
+            assert!(window.try_find(("git-unstaged-row", 100_000 + j)).is_some());
         }
     });
     ui.click(("git-folder-ignore", 0usize));

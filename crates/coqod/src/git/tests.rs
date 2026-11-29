@@ -195,7 +195,12 @@ async fn status_stage_and_commit_over_the_protocol() {
         })
         .await;
     assert_eq!(commit.oid, f.git(&["rev-parse", "HEAD"]).trim());
-    assert!(h.call::<gm::Status>(status_of(&ws)).await.entries.is_empty());
+    assert!(
+        h.call::<gm::Status>(status_of(&ws))
+            .await
+            .entries
+            .is_empty()
+    );
     let log = h
         .call::<gm::Log>(gm::LogParams {
             workspace: ws.id.clone(),
