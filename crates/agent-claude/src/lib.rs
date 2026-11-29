@@ -182,7 +182,7 @@ mod tests {
         // instructions say when to call them.
         let pending = ["propose_skeleton", "await_skeleton"];
         for tool in coqo_protocol::methods::mcp::CORE_TOOLS {
-            if pending.contains(&tool) {
+            if pending.contains(tool) {
                 continue;
             }
             assert!(text.contains(tool), "the guide does not mention {tool}");
