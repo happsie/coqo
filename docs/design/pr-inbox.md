@@ -102,14 +102,41 @@ One pull request, read from its code host (#106). It opens whether or not the re
 - **Threads** sit under their last line on their side: a `left` thread under the base's line, a `right` one under the head's. The card is board 4's: `surface`, radius 14, at most 760 px wide; an avatar letter on `blue` at 18 %, the author, "on GitHub · 1h", "line 10" or "lines 14–16", then the body as markdown. A gutter marker (`blue`; `sand` when outdated, `sage` when resolved) marks the first line.
 - **Outdated** threads, and threads on the whole file, sit under the file's header. An outdated one has a `sand` hairline, "OUTDATED · the code it was on changed since" in `sand`, and the last lines of the hunk it was written on in mono on `panel`.
 - **Resolved** threads fold to one line: a `sage` ✓, `Resolved · "first line…"` and **Show**; open, they have **Hide**.
-- **Read-only:** the reply field and Resolve are drawn at reduced opacity and do nothing (#107).
 - The file list shows a file's open threads (a `blue` speech bubble and count); the summary says "4 threads · 3 open".
+
+### Your review (#107)
+
+Everything the user writes goes into their **pending review** on the host. Nothing is posted until they press Submit.
+
+- **Reply:** the card's "Reply" field opens a text field with **Add to my review** (primary) and *Cancel*. The reply shows at once with the `sand` **PENDING** pill and no "on GitHub" time.
+- **New threads:** the diff's `+` beside a line, or a selection, opens the composer under the last line. It is a card with a `sand` hairline at 45 % and a `sand` tint on the lines. It shows "New comment · lines 14–15", the field, **Add to my review**, *Suggest a change* (raised) and *Cancel*. **Comment on file** in the diff's header opens it on the whole file. A selection across both sides comments on the last line.
+- **Suggest a change** appears only on lines of the head, and only on hosts with suggestions. It adds a mono field titled "SUGGESTED CHANGE", pre-filled with those lines as they are at the head. The daemon turns it into the host's suggestion block (`coqo_githost::suggestion`).
+- **Your pending comments** have *Edit* (in place, with **Save** and *Cancel*) and *Delete*. Others' comments, and your posted ones, have neither.
+- **Resolve / Unresolve** are enabled. The tooltip says they take effect on GitHub right away, not when you submit, because hosts apply them at once.
+- **The footer** is a card on `panel_raised` (radius 16) under the diff, laid out as on the board:
+  - "Your review" and "2 comments · nothing is posted until you submit";
+  - the verdict control: an inset track on `ground` with Comment (raised when chosen), Approve (`sage` tint) and Request changes (`sand` tint, `sand` text);
+  - *Discard review* while something is pending;
+  - **Submit to GitHub**, primary, named by the provider, and dimmed while there is nothing to submit;
+  - under them, a full-width "Leave a summary (optional)" field.
+- **Hidden verdicts:** on your own pull request the footer shows only Comment, since the host refuses the other two. A host without verdicts shows only Comment too.
+- **Discard** first asks in the page, on a `rose` tinted row: "Discard your pending review? Its 2 comments will be deleted from GitHub." with **Discard** (`rose`) and *Keep it*.
+- **After Submit:**
+  - "Submitted to GitHub · Changes requested" in `sage`;
+  - the verdict goes back to Comment and the summary empties;
+  - the threads, the header and the conversation are read again;
+  - the daemon polls the account again, which updates the inbox row.
+- **Errors** (a refusal, a rate limit) show in `rose` under the card, composer or footer they came from.
+
+![Your review, dark](screenshots/pr-review-dark.png)
+
+![Your review, light](screenshots/pr-review-light.png)
 
 ### Conversation
 
 - The description first, as a card (author, "opened on GitHub · 3h", the body as markdown, or "No description.").
 - Then the timeline, oldest first: comments as cards; a review with a body as a card ("approved · 1h"); without one, a line with a coloured dot ("sam-r approved"). Pushes, force-pushes, review requests, ready for review, draft, merged, closed and reopened are one-line entries. "Older entries are on GitHub." when the host had more.
-- No comment box and no review footer yet (#107).
+- No comment box: conversation comments are not part of a review. The review footer is on Files.
 
 ### Walkthrough
 
@@ -140,7 +167,9 @@ A placeholder on `surface`, with a `lavender` sparkle: what it will do. The text
 
 ### Differences from board 5
 
-- **No review footer, reply box or AI drafts.** Board 5 shows replying, resolving, an AI draft and "Submit to GitHub". Those write to the host: #107 (review) and #110 (AI review). The reply field and Resolve are drawn disabled so the card keeps its shape.
+- **No AI drafts yet** (#110). The footer counts only your comments, not "1 accepted AI draft".
+- **The footer has a summary field** under its row. The board has none, but GitHub's review takes one.
+- **The suggestion editor is a plain field:** Shift+Return adds a line in it, as in every prompt field.
 - **AI review is a placeholder** (#110), and has no draft count.
 - **The diff's own header stays** ("Review changes", the counts and the side-by-side switch): it is the shared diff's, and the PR header above it is the PR's.
 - **The view is a tab, beside the inbox,** rather than a fixed pane; see Layout.

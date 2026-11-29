@@ -21,6 +21,10 @@
 //!    thread model's [`Thread`]s (#257). Reply, edit, delete, resolve and
 //!    reopen them with `threads/*`; start one with [`CreateThread`]. Every
 //!    comment goes into the user's pending review on the host.
+//! 6. [`SubmitReview`] (`prs/submitReview`) posts that review with a
+//!    verdict and a summary (#107); [`DiscardReview`] throws it away.
+//!    Nothing else posts review comments; resolving and reopening threads
+//!    take effect at once.
 //! 5. [`Conversation`] (`prs/conversation`): comments and a few timeline
 //!    events.
 //!
@@ -393,8 +397,54 @@ pub struct CreateThreadParams {
     /// `capabilities.multiLineThreads`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<ThreadLines>,
-    /// The comment, in markdown.
+    /// The comment, in markdown. With `suggestion`, the note above the
+    /// suggested change (may be empty).
     pub body: String,
+    /// A suggested change: the text to put in place of `lines` of the
+    /// head (`side: new`, `capabilities.suggestions`). The daemon writes
+    /// it as the host's suggestion block after `body`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
+}
+
+/// A review's verdict, for [`SubmitReview`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PrVerdict {
+    /// Comment without a verdict.
+    #[default]
+    Comment,
+    /// Approve (`capabilities.reviewVerdicts`). Not on your own change
+    /// request.
+    Approve,
+    /// Request changes (`capabilities.requestChanges`). Not on your own
+    /// change request.
+    RequestChanges,
+}
+
+/// Params of [`SubmitReview`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SubmitReviewParams {
+    /// The change request.
+    pub id: ChangeRef,
+    /// The verdict.
+    pub verdict: PrVerdict,
+    /// The review's summary, in markdown. Needed for `comment` and
+    /// `request_changes` when nothing is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+/// Result of [`SubmitReview`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PrSubmitted {
+    /// The review as submitted.
+    pub review: PrReview,
+    /// The threads read again: the comments are posted now.
+    pub threads: PrThreads,
 }
 
 /// What happened in a [`PrTimelineItem`].
@@ -553,6 +603,28 @@ impl Method for CreateThread {
     type Result = Thread;
 }
 
+/// `prs/submitReview`: submit the user's pending review (starting an empty
+/// one first, to approve without comments) with a verdict and a summary.
+/// **The only route that posts the user's review comments.** Returns the
+/// review and the threads read again.
+#[derive(Debug)]
+pub enum SubmitReview {}
+impl Method for SubmitReview {
+    const NAME: &'static str = "prs/submitReview";
+    type Params = SubmitReviewParams;
+    type Result = PrSubmitted;
+}
+
+/// `prs/discardReview`: throw away the user's pending review and every
+/// comment in it, on the host. Returns the threads read again.
+#[derive(Debug)]
+pub enum DiscardReview {}
+impl Method for DiscardReview {
+    const NAME: &'static str = "prs/discardReview";
+    type Params = PrParams;
+    type Result = PrThreads;
+}
+
 /// `prs/conversation`: a change request's comments and timeline events.
 #[derive(Debug)]
 pub enum Conversation {}
@@ -595,6 +667,15 @@ mod tests {
         .unwrap();
         assert_eq!(create.side, ThreadSide::Old);
         assert_eq!(create.lines, Some(ThreadLines { start: 3, end: 4 }));
+        assert_eq!(create.suggestion, None);
+        let submit: SubmitReviewParams = serde_json::from_value(json!({
+            "id": {"repo": {"provider": "github", "host": "github.com", "owner": "a", "name": "b"}, "number": 3},
+            "verdict": "request_changes",
+            "body": "See the threads.",
+        }))
+        .unwrap();
+        assert_eq!(submit.verdict, PrVerdict::RequestChanges);
+        assert_eq!(submit.body.as_deref(), Some("See the threads."));
         assert_eq!(
             serde_json::to_value(PrEvent::Reviewed {
                 state: PrReviewState::ChangesRequested,

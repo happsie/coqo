@@ -3239,7 +3239,7 @@
       "description": "Params of [`CreateThread`]: a new thread in the user's pending review.",
       "properties": {
         "body": {
-          "description": "The comment, in markdown.",
+          "description": "The comment, in markdown. With `suggestion`, the note above the\nsuggested change (may be empty).",
           "type": "string"
         },
         "id": {
@@ -3264,6 +3264,13 @@
         "side": {
           "$ref": "#/$defs/ThreadSide",
           "description": "`old`: lines of the base (at the merge base); `new`: of the head."
+        },
+        "suggestion": {
+          "description": "A suggested change: the text to put in place of `lines` of the\nhead (`side: new`, `capabilities.suggestions`). The daemon writes\nit as the host's suggestion block after `body`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -8796,6 +8803,24 @@
         }
       ]
     },
+    "PrSubmitted": {
+      "description": "Result of [`SubmitReview`].",
+      "properties": {
+        "review": {
+          "$ref": "#/$defs/PrReview",
+          "description": "The review as submitted."
+        },
+        "threads": {
+          "$ref": "#/$defs/PrThreads",
+          "description": "The threads read again: the comments are posted now."
+        }
+      },
+      "required": [
+        "review",
+        "threads"
+      ],
+      "type": "object"
+    },
     "PrThreads": {
       "description": "Result of [`Threads`]: the change request's review threads, as the\nunified thread model has them (`threads/*`, ADR 0022): each a\n[`Thread`] with [`Backend::Host`](super::threads::Backend::Host) and its\n[`HostThread`](super::threads::HostThread), kept in the change\nrequest's scope ([`change_scope`](super::threads::change_scope)).",
       "properties": {
@@ -8857,6 +8882,26 @@
         "event"
       ],
       "type": "object"
+    },
+    "PrVerdict": {
+      "description": "A review's verdict, for [`SubmitReview`].",
+      "oneOf": [
+        {
+          "const": "comment",
+          "description": "Comment without a verdict.",
+          "type": "string"
+        },
+        {
+          "const": "approve",
+          "description": "Approve (`capabilities.reviewVerdicts`). Not on your own change\nrequest.",
+          "type": "string"
+        },
+        {
+          "const": "request_changes",
+          "description": "Request changes (`capabilities.requestChanges`). Not on your own\nchange request.",
+          "type": "string"
+        }
+      ]
     },
     "PrWalkthrough": {
       "description": "A change request's walkthrough, if it has one.",
@@ -14417,6 +14462,31 @@
       },
       "type": "object"
     },
+    "SubmitReviewParams": {
+      "description": "Params of [`SubmitReview`].",
+      "properties": {
+        "body": {
+          "description": "The review's summary, in markdown. Needed for `comment` and\n`request_changes` when nothing is pending.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        },
+        "verdict": {
+          "$ref": "#/$defs/PrVerdict",
+          "description": "The verdict."
+        }
+      },
+      "required": [
+        "id",
+        "verdict"
+      ],
+      "type": "object"
+    },
     "SubscribeParams": {
       "description": "Params of `coqo/subscribe`.",
       "properties": {
@@ -18434,6 +18504,17 @@
         "$ref": "#/$defs/Thread"
       }
     },
+    "prs/discardReview": {
+      "description": "Throw away the user's pending review and its comments on the host.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/PrThreads"
+      }
+    },
     "prs/file": {
       "description": "One file of a change request at the merge base or the head, as of the last prs/get.",
       "direction": "client→server",
@@ -18498,6 +18579,17 @@
       "kind": "topic",
       "params": {
         "type": "null"
+      }
+    },
+    "prs/submitReview": {
+      "description": "Submit the user's pending review with a verdict and summary: the only route that posts their review comments.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SubmitReviewParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PrSubmitted"
       }
     },
     "prs/threads": {

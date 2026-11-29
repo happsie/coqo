@@ -21,9 +21,9 @@ use coqo_protocol::methods::{
     },
     pr_worktree::{CheckoutResult, LocalState, Phase, PrWorktree, ProgressEvent},
     prs::{
-        CheckOutcome, Mergeable, PrActor, PrCheck, PrChecks, PrConversation, PrDetails, PrEvent,
-        PrFile, PrFileContent, PrFileStatus, PrFiles, PrOverview, PrReviewState, PrSide, PrThreads,
-        PrTimelineItem,
+        CheckOutcome, CreateThreadParams, Mergeable, PrActor, PrCheck, PrChecks, PrConversation,
+        PrDetails, PrEvent, PrFile, PrFileContent, PrFileStatus, PrFiles, PrOverview,
+        PrReviewState, PrSide, PrThreads, PrTimelineItem, PrVerdict, SubmitReviewParams,
     },
     threads::{
         AnchorResolution, AnchorStatus, Author, Backend, Comment, CommentId, HostThread, Thread,
@@ -39,11 +39,12 @@ use coqo_ui::{
         InteractiveElement as _, IntoElement, ParentElement as _, Point, Render, Styled as _,
         Window, WindowBounds, WindowOptions, div, px, size,
     },
+    input::PromptInput,
     test::{TestAppContext, TestWindowExt as _},
 };
 
 use super::{
-    backend::{PrError, StaticBackend},
+    backend::{PrError, PrWrite, StaticBackend},
     key,
     source::{build_diff, source_file},
     threads::{Placed, thread_element},
@@ -131,6 +132,8 @@ fn overview(changed_files: u64) -> PrOverview {
             multi_line_threads: true,
             file_threads: true,
             suggestions: true,
+            edit_comments: true,
+            delete_comments: true,
             checks: true,
             drafts: true,
             ..HostCapabilities::default()
@@ -370,6 +373,7 @@ fn board_backend() -> StaticBackend {
         checkouts: Default::default(),
         update: None,
         updates: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -547,7 +551,7 @@ fn the_header_renders_and_the_tabs_switch() {
     assert!(h.shows(name("diff-body")));
     h.click(name("pr-open-walkthrough"));
     assert_eq!(h.tab(), PrTab::Walkthrough, "#109 opens the player here");
-    // Read-only: the review footer is #107's.
+    // The review footer is the Files tab's.
     assert!(!h.shows(name("pr-submit-review")));
 }
 
@@ -603,7 +607,7 @@ fn threads_sit_on_their_lines_in_the_shared_diff() {
         h.frame(|window, _| window.find(id).bounds().origin.y)
     };
     assert!(top(&mut h, T_HEAD) > top(&mut h, T_BASE));
-    // Read-only: the reply field is drawn, disabled (#107).
+    // The reply field, a click from a pending reply (#107).
     assert!(h.shows(name("pr-thread-reply-1")));
 
     // The resolved one is folded until shown.
@@ -881,6 +885,8 @@ fn pr_view_text_has_no_key_hints() {
         include_str!("mod.rs"),
         include_str!("view.rs"),
         include_str!("threads.rs"),
+        include_str!("review.rs"),
+        include_str!("backend.rs"),
         include_str!("source.rs"),
     ]
     .concat();
@@ -931,6 +937,392 @@ fn pr_view_screenshots() {
         })
         .expect("offscreen render");
         let path = dir.join(format!("pr-view-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
+}
+
+// ---- the review (#107) --------------------------------------------------------------
+
+impl Harness {
+    fn threads_state(&self) -> Entity<super::threads::PrThreadsState> {
+        self.cx.read(|cx| self.view.read(cx).threads().clone())
+    }
+
+    fn writes(&self) -> Vec<PrWrite> {
+        self.backend.writes.borrow().clone()
+    }
+
+    /// Type `text` into the field `pick` finds in the threads' state.
+    fn type_in(
+        &mut self,
+        text: &str,
+        pick: impl Fn(&super::threads::PrThreadsState) -> Option<Entity<PromptInput>>,
+    ) {
+        let state = self.threads_state();
+        let input = self
+            .cx
+            .read(|cx| pick(state.read(cx)))
+            .expect("the field is open");
+        let text = text.to_owned();
+        self.frame(|window, cx| input.update(cx, |i, cx| i.set_text(text, window, cx)));
+        self.settle();
+    }
+
+    fn text_of(
+        &self,
+        pick: impl Fn(&super::threads::PrThreadsState) -> Option<Entity<PromptInput>>,
+    ) -> String {
+        let state = self.threads_state();
+        self.cx.read(|cx| {
+            pick(state.read(cx))
+                .map(|i| i.read(cx).text(cx))
+                .unwrap_or_default()
+        })
+    }
+
+    fn open_composer(&mut self, side: Side, start: u32, end: u32) {
+        let state = self.threads_state();
+        let range = coqo_ui::diff::LineRange::lines(SERVICE, side, start, end);
+        self.frame(|window, cx| state.update(cx, |s, cx| s.open_composer(&range, window, cx)));
+        self.settle();
+    }
+
+    fn pending(&self) -> usize {
+        let state = self.threads_state();
+        self.cx.read(|cx| state.read(cx).pending_count())
+    }
+}
+
+fn reply_field(s: &super::threads::PrThreadsState) -> Option<Entity<PromptInput>> {
+    s.reply_input().cloned()
+}
+
+fn edit_field(s: &super::threads::PrThreadsState) -> Option<Entity<PromptInput>> {
+    s.edit_input().cloned()
+}
+
+fn composer_field(s: &super::threads::PrThreadsState) -> Option<Entity<PromptInput>> {
+    s.composer_inputs().map(|(i, _)| i.clone())
+}
+
+fn suggestion_field(s: &super::threads::PrThreadsState) -> Option<Entity<PromptInput>> {
+    s.composer_inputs().and_then(|(_, s)| s.cloned())
+}
+
+fn summary_field(s: &super::threads::PrThreadsState) -> Option<Entity<PromptInput>> {
+    Some(s.summary().clone())
+}
+
+#[test]
+fn nothing_but_the_pending_review_is_written_until_submit() {
+    let mut h = open_at(board_backend(), 2400.);
+    assert!(h.shows(name("pr-review")), "Your review, under the diff");
+    assert!(h.shows(name("pr-submit-review")));
+
+    // A reply, into the pending review.
+    h.click(name("pr-thread-reply-1"));
+    h.type_in("Agreed: after the cap.", reply_field);
+    h.click(name("pr-thread-send-1"));
+    assert_eq!(
+        h.writes(),
+        vec![PrWrite::Reply {
+            thread: T_HEAD,
+            body: "Agreed: after the cap.".into()
+        }]
+    );
+    assert_eq!(h.text_of(reply_field), "", "the reply field closed");
+    assert!(h.shows(name("pr-comment-1001")), "the reply, pending");
+    assert_eq!(h.pending(), 1);
+
+    // A new thread on a range of the head, from the composer.
+    h.open_composer(Side::New, 14, 15);
+    assert!(h.shows(name("pr-composer")));
+    h.type_in("Log the bonus.", composer_field);
+    h.click(name("pr-composer-add"));
+    assert!(!h.shows(name("pr-composer")), "the composer closes");
+    assert_eq!(
+        h.writes().last(),
+        Some(&PrWrite::CreateThread(CreateThreadParams {
+            id: id(),
+            path: SERVICE.into(),
+            side: ThreadSide::New,
+            lines: Some(ThreadLines { start: 14, end: 15 }),
+            body: "Log the bonus.".into(),
+            suggestion: None,
+        }))
+    );
+    assert_eq!(h.pending(), 2);
+
+    // Edit and delete the user's pending comments.
+    h.click(name("pr-comment-edit-1001"));
+    assert_eq!(h.text_of(edit_field), "Agreed: after the cap.");
+    h.type_in("Agreed: after the cap, rounded.", edit_field);
+    assert!(h.shows(name("pr-comment-save-1001")), "Save shows");
+    h.click(name("pr-comment-save-1001"));
+    assert_eq!(
+        h.writes().last(),
+        Some(&PrWrite::Edit {
+            comment: CommentId(1001),
+            body: "Agreed: after the cap, rounded.".into()
+        })
+    );
+    h.click(name("pr-comment-delete-1002"));
+    assert_eq!(
+        h.writes().last(),
+        Some(&PrWrite::Delete {
+            comment: CommentId(1002)
+        })
+    );
+    assert_eq!(h.pending(), 1);
+    // Others' comments, and posted ones, have no Edit.
+    assert!(!h.shows(name("pr-comment-edit-11")));
+
+    // Resolving takes effect at once, and is not part of the review.
+    h.click(name("pr-thread-resolve-2"));
+    assert_eq!(
+        h.writes().last(),
+        Some(&PrWrite::Resolve {
+            thread: T_BASE,
+            resolved: true
+        })
+    );
+    assert!(
+        h.writes().iter().all(|w| !w.posts()),
+        "nothing posted before Submit: {:#?}",
+        h.writes()
+    );
+
+    // Submit with a verdict and a summary: the one write that posts.
+    h.click(name("pr-verdict-request-changes"));
+    h.type_in("Please round the totals.", summary_field);
+    h.click(name("pr-submit-review"));
+    let writes = h.writes();
+    assert_eq!(writes.iter().filter(|w| w.posts()).count(), 1);
+    assert_eq!(
+        writes.last(),
+        Some(&PrWrite::Submit(SubmitReviewParams {
+            id: id(),
+            verdict: PrVerdict::RequestChanges,
+            body: Some("Please round the totals.".into()),
+        }))
+    );
+    assert!(h.shows(name("pr-review-submitted")));
+    assert_eq!(h.pending(), 0, "the threads were read again");
+    let state = h.threads_state();
+    h.cx.read(|cx| {
+        let s = state.read(cx);
+        assert_eq!(s.verdict(), PrVerdict::Comment);
+        assert_eq!(s.summary().read(cx).text(cx), "");
+        assert_eq!(
+            s.submitted(),
+            Some("Submitted to GitHub · Changes requested")
+        );
+    });
+}
+
+#[test]
+fn submitting_needs_a_click_and_something_to_submit() {
+    let mut h = open(board_backend());
+    // Nothing pending, no summary, Comment: Submit does nothing.
+    h.click(name("pr-submit-review"));
+    assert!(h.writes().is_empty());
+    // Approving needs no comment.
+    h.click(name("pr-verdict-approve"));
+    h.click(name("pr-submit-review"));
+    assert_eq!(
+        h.writes(),
+        vec![PrWrite::Submit(SubmitReviewParams {
+            id: id(),
+            verdict: PrVerdict::Approve,
+            body: None,
+        })]
+    );
+    // The provider names the button.
+    assert_eq!(
+        super::review::submit_label(super::provider_name("github")),
+        "Submit to GitHub"
+    );
+    assert_eq!(
+        super::review::submit_label(super::provider_name("gitlab")),
+        "Submit to GitLab"
+    );
+}
+
+#[test]
+fn a_suggested_change_starts_from_the_head_lines() {
+    let mut h = open_at(board_backend(), 1600.);
+    h.open_composer(Side::New, 14, 15);
+    assert!(h.shows(name("pr-composer-suggest")));
+    h.click(name("pr-composer-suggest"));
+    assert!(h.shows(name("pr-composer-suggestion")));
+    let head: Vec<&str> = SERVICE_NEW.lines().collect();
+    assert_eq!(h.text_of(suggestion_field), head[13..15].join("\n"));
+    let better = "        if (loyalty.isMember(order.customerId)) rate += config.loyaltyBonus";
+    h.type_in(better, suggestion_field);
+    h.type_in("One line reads better.", composer_field);
+    h.click(name("pr-composer-add"));
+    match h.writes().last() {
+        Some(PrWrite::CreateThread(p)) => {
+            assert_eq!(p.suggestion.as_deref(), Some(better));
+            assert_eq!(p.body, "One line reads better.");
+            assert_eq!(p.lines, Some(ThreadLines { start: 14, end: 15 }));
+        }
+        other => panic!("expected a new thread, got {other:?}"),
+    }
+    // Not on the base's lines: only the head can be changed.
+    h.open_composer(Side::Old, 10, 10);
+    assert!(h.shows(name("pr-composer")));
+    assert!(!h.shows(name("pr-composer-suggest")));
+}
+
+#[test]
+fn approve_is_hidden_on_your_own_change_request() {
+    let mut backend = board_backend();
+    if let Some(Ok(o)) = &mut backend.overview {
+        o.viewer = Some("JONAS-B".into());
+    }
+    let mut h = open(backend);
+    assert!(h.shows(name("pr-submit-review")));
+    assert!(!h.shows(name("pr-verdict-approve")));
+    assert!(!h.shows(name("pr-verdict-request-changes")));
+    let state = h.threads_state();
+    assert_eq!(
+        h.cx.read(|cx| state.read(cx).verdicts()),
+        vec![PrVerdict::Comment]
+    );
+
+    let mut h = open(board_backend());
+    for v in [
+        "pr-verdict-comment",
+        "pr-verdict-approve",
+        "pr-verdict-request-changes",
+    ] {
+        assert!(
+            h.shows(name(v)),
+            "{v} shows on someone else's change request"
+        );
+    }
+}
+
+#[test]
+fn discarding_the_review_asks_in_the_page_first() {
+    let mut h = open_at(board_backend(), 1600.);
+    h.click(name("pr-thread-reply-1"));
+    h.type_in("Agreed.", reply_field);
+    h.click(name("pr-thread-send-1"));
+    assert_eq!(h.pending(), 1);
+
+    h.click(name("pr-discard-review"));
+    assert!(h.shows(name("pr-discard-confirm-row")));
+    assert!(!h.writes().contains(&PrWrite::Discard), "only asked");
+    h.click(name("pr-discard-cancel"));
+    assert!(!h.shows(name("pr-discard-confirm-row")));
+    assert!(!h.writes().contains(&PrWrite::Discard));
+
+    h.click(name("pr-discard-review"));
+    h.click(name("pr-discard-confirm"));
+    assert_eq!(h.writes().last(), Some(&PrWrite::Discard));
+    assert_eq!(h.pending(), 0);
+    assert!(
+        !h.shows(name("pr-discard-review")),
+        "nothing left to discard"
+    );
+    assert!(h.writes().iter().all(|w| !w.posts()));
+}
+
+#[test]
+fn the_pending_review_is_shown_again_after_a_restart() {
+    // The host keeps the pending review: `prs/threads` lists the user's
+    // pending comments again after a restart, and the footer counts them.
+    let mut backend = board_backend();
+    if let Some(t) = &mut backend.threads {
+        t.threads[0].comments.push(Comment {
+            id: CommentId(99),
+            author: Author::User,
+            body: "Mine, from before.".into(),
+            pending: true,
+            created_at: now(),
+            edited_at: None,
+        });
+    }
+    let mut h = open_at(backend, 1600.);
+    assert_eq!(h.pending(), 1);
+    assert!(h.shows(name("pr-comment-edit-99")));
+    assert!(h.shows(name("pr-discard-review")));
+    assert_eq!(
+        super::review::review_summary(1),
+        "1 comment · nothing is posted until you submit"
+    );
+}
+
+#[test]
+fn resolve_says_it_is_not_part_of_the_review() {
+    let tip = super::threads::resolve_tip("GitHub", false);
+    assert!(
+        tip.contains("GitHub") && tip.contains("right away"),
+        "{tip}"
+    );
+    assert!(super::threads::resolve_tip("GitHub", true).starts_with("Reopens"));
+    let backend = board_backend();
+    backend
+        .write_error
+        .replace(Some(PrError::Forbidden("Resource not accessible".into())));
+    let mut h = open_at(backend, 1600.);
+    h.click(name("pr-thread-resolve-1"));
+    assert!(
+        h.shows(name("pr-thread-error-1")),
+        "a refused write says why"
+    );
+}
+
+/// The review footer offscreen, for visual review against board 5. Needs a
+/// GPU: `COQO_SHOT_DIR=<dir> cargo test -p coqo -- --ignored pr_review_screenshots`.
+#[test]
+#[ignore = "needs a GPU; run manually"]
+fn pr_review_screenshots() {
+    use coqo_ui::test::render_offscreen;
+
+    struct Shot(Entity<PrView>);
+    impl Render for Shot {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let threads = self.0.read(cx).threads().clone();
+            div()
+                .size_full()
+                .pt(px(10.))
+                .bg(cx.tokens().palette.ground.hsla())
+                .font_family(cx.tokens().metrics.font_ui.clone())
+                .children(super::review::render_review(&threads, cx))
+        }
+    }
+
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let image = render_offscreen(appearance, size(1100., 160.), |window, cx| {
+            let mut backend = board_backend();
+            if let Some(t) = &mut backend.threads {
+                t.threads[0].comments.push(Comment {
+                    id: CommentId(99),
+                    author: Author::User,
+                    body: "Mine.".into(),
+                    pending: true,
+                    created_at: now(),
+                    edited_at: None,
+                });
+            }
+            let view = cx.new(|cx| {
+                let mut v = PrView::with_backend(id(), Rc::new(board_backend()), window, cx);
+                v.inject(&backend, cx);
+                v
+            });
+            let threads = view.read(cx).threads().clone();
+            threads.update(cx, |s, cx| s.set_verdict(PrVerdict::RequestChanges, cx));
+            cx.new(|_| Shot(view))
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("pr-review-{name}.png"));
         image.save(&path).expect("save png");
         println!("wrote {}", path.display());
     }
