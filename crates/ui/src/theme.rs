@@ -602,6 +602,16 @@ mod tests {
             &[("interface", "lavender"), ("\"hi\"", "green")],
         ),
         (
+            "sample.go",
+            "go",
+            &[("func", "lavender"), ("\"hello\"", "green")],
+        ),
+        (
+            "sample.php",
+            "php",
+            &[("class", "lavender"), ("/**", "text_subtle")],
+        ),
+        (
             "sample.json",
             "json",
             &[("\"coqo\"", "green"), ("true", "peach")],
