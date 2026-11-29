@@ -71,6 +71,7 @@ fn config(defs: Vec<ServerDef>) -> ManagerConfig {
         sync_wait: Duration::from_millis(500),
         shutdown_timeout: Duration::from_secs(2),
         managed_dir: None,
+        data_dir: None,
         path_env: Some(Path::new(MOCK).parent().unwrap().as_os_str().to_owned()),
         probe: false,
         idle_after: None,
@@ -83,12 +84,16 @@ impl Fixture {
     }
 
     fn with(config: ManagerConfig, files: &[(&str, &str)]) -> Self {
+        Self::with_host(config, files, DiskHost::new())
+    }
+
+    fn with_host(config: ManagerConfig, files: &[(&str, &str)], host: Arc<DiskHost>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         for (name, text) in files {
             std::fs::write(root.join(name), text).unwrap();
         }
-        let mgr = LspManager::new(config, DiskHost::new());
+        let mgr = LspManager::new(config, host);
         mgr.set_workspace(WS, vec![(RootId(0), root.clone())]);
         Self {
             _dir: dir,
@@ -903,4 +908,63 @@ impl InfoExt for Arc<LspManager> {
     async fn mgr_info(&self) -> coqo_protocol::methods::lsp::ServerInfo {
         self.servers(WS).await.remove(0)
     }
+}
+
+/// A definition's options and configure function (#453): the options as
+/// the host has them, the project root and the data folder reach the
+/// server as `initializationOptions` and `workspace/configuration`
+/// answers, and a restart picks up a changed option.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn per_instance_configuration_reaches_the_server() {
+    use coqo_lsp_client::registry::{ConfigContext, Configured, OptionKind, ServerOption};
+    fn configure(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
+        let x = cx.str("x").unwrap_or("default").to_owned();
+        let state = cx.data_dir.unwrap().join(cx.root.file_name().unwrap());
+        let cfg = json!({"x": x, "nested": {"y": state.display().to_string()}});
+        Configured {
+            init_options: Some(cfg.clone()),
+            settings: json!({"mock": cfg}),
+        }
+    }
+    let def = mock_def("mock-a", "ma", &[])
+        .options(vec![ServerOption::new(
+            "x",
+            "X",
+            OptionKind::String(String::new()),
+            "",
+        )])
+        .configure(configure);
+    let mut cfg = config(vec![def]);
+    cfg.data_dir = Some(PathBuf::from("/coqo-data"));
+    let host = DiskHost::new();
+    host.set_option("mock-a", "x", json!("from settings"));
+    let f = Fixture::with_host(cfg, &[("a.ma", A)], Arc::clone(&host));
+    f.open("a.ma", A);
+    f.start("mock-a").await;
+    let y = format!(
+        "/coqo-data/{}",
+        f.root.file_name().unwrap().to_string_lossy()
+    );
+    let want = json!({"x": "from settings", "nested": {"y": y}});
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let state = loop {
+        let state = f.raw("mock-a", "mock/state", Value::Null).await;
+        if !state["config"].is_null() {
+            break state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no workspace/configuration: {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(state["init_options"], want);
+    assert_eq!(state["config"], json!([want, {"y": y}]));
+
+    // A changed option applies when the server starts again.
+    host.set_option("mock-a", "x", json!("changed"));
+    f.mgr.stop(WS, "mock-a").await.unwrap();
+    f.start("mock-a").await;
+    let state = f.raw("mock-a", "mock/state", Value::Null).await;
+    assert_eq!(state["init_options"]["x"], "changed");
 }

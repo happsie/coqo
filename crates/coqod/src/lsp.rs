@@ -20,12 +20,14 @@
 //!   Files outside the workspace are never written.
 //! - **Settings.** `lsp.<server>.command` (user-only: a repository's
 //!   settings must not choose a program to run) overrides how a server is
-//!   started.
+//!   started. A server's own options (`lsp.<server>.<key>`, declared by its
+//!   language integration in `coqo_lsp_client::lang`) are read for its
+//!   workspace before each start.
 //!
 //! **Access:** daemon token only. Agents have no language-server tools
 //! (ADR 0014); their harness brings its own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -64,6 +66,23 @@ impl LspHost for Host {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
+    }
+
+    fn server_options(
+        &self,
+        workspace: &str,
+        def: &coqo_lsp_client::ServerDef,
+    ) -> BTreeMap<String, serde_json::Value> {
+        let Some(settings) = &self.settings else {
+            return BTreeMap::new();
+        };
+        def.options
+            .iter()
+            .filter_map(|o| {
+                let key = registry::option_key(&def.id, &o.key);
+                Some((o.key.clone(), settings.set_value(Some(workspace), &key)?))
+            })
+            .collect()
     }
 
     fn apply_edits(&self, workspace: &str, edits: Vec<HostEdit>) -> BoxFuture<Applied> {

@@ -27,7 +27,8 @@
 //! Scripted behaviour: hovering the word `slow` takes five seconds unless
 //! cancelled; a change inserting `CRASH_NOW` makes it exit with code 3.
 //! Test-only requests: `mock/documentText {uri}` → `{text, version}`,
-//! `mock/state` → `{config, cancelled, log}` (every method received).
+//! `mock/state` → `{config, init_options, cancelled, log}` (every method
+//! received).
 //!
 //! Flags: `--name <id>`, `--encoding utf-8|utf-16` (it picks it if the
 //! client offers it), `--sync incremental|full`.
@@ -70,6 +71,7 @@ struct Mock {
     out: Mutex<std::io::Stdout>,
     log: Mutex<Vec<Value>>,
     config: Mutex<Value>,
+    init_options: Mutex<Value>,
     cancelled: Mutex<Vec<Value>>,
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
     waiting: Mutex<HashMap<String, mpsc::Sender<Value>>>,
@@ -357,6 +359,10 @@ impl Mock {
         let enc = self.enc();
         Some(match method {
             "initialize" => {
+                *self.init_options.lock().unwrap_or_else(|e| e.into_inner()) = params
+                    .get("initializationOptions")
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 *self.root.lock().unwrap_or_else(|e| e.into_inner()) = params
                     .get("rootUri")
                     .and_then(Value::as_str)
@@ -409,6 +415,7 @@ impl Mock {
             }
             "mock/state" => json!({
                 "config": *self.config.lock().unwrap_or_else(|e| e.into_inner()),
+                "init_options": *self.init_options.lock().unwrap_or_else(|e| e.into_inner()),
                 "cancelled": *self.cancelled.lock().unwrap_or_else(|e| e.into_inner()),
                 "log": *self.log.lock().unwrap_or_else(|e| e.into_inner()),
                 "pid": std::process::id(),
@@ -937,6 +944,7 @@ pub fn run(args: &[String]) {
         out: Mutex::new(std::io::stdout()),
         log: Mutex::default(),
         config: Mutex::new(Value::Null),
+        init_options: Mutex::new(Value::Null),
         cancelled: Mutex::default(),
         running: Mutex::default(),
         waiting: Mutex::default(),

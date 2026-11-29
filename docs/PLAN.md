@@ -250,6 +250,7 @@ JDT LS and kotlin-lsp alone can use 1–3 GB, and often you only want to read co
 
 ### 7.2 Languages, JVM, and Maven
 - **TS/JS/React/HTML/CSS:** vtsls, ESLint LSP, Prettier, html/css/json servers, Emmet. Tree-sitter grammars handle highlighting.
+- **Rust:** rust-analyzer (#453): the user's own (on `PATH`, or the rustup component), else Coqo's managed copy of the official release. Roots follow Cargo workspaces and `rust-project.json`. Check on save runs `cargo check` or `clippy`, in a target dir of Coqo's own, so it never fights the user's `cargo build`. Each language's servers are a module of `coqo_lsp_client::lang` ([ADR 0042](adr/0042-lsp-client.md), "Language integrations").
 - **Java:** JDT LS with Maven import (m2e), plus the java-debug plugin bundle that is also used for trace (§7.10).
 - **Kotlin:** JetBrains `kotlin-lsp`. According to the Kotlin docs it supports JVM Gradle and **Maven** projects.
 - **Mixed Java+Kotlin.** Both languages live in the same Maven project, each gets full editing support, and the project compiles and runs. **Code navigation crosses the boundary** (changed 2026-11-29, [ADR 0041](adr/0041-jvm-mixed-navigation.md)): go to definition, references, implementations, and type and call hierarchy work from Java into Kotlin and from Kotlin into Java, as one experience (#451).

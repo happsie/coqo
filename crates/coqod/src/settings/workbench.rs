@@ -53,6 +53,40 @@ pub const UPDATES_CHECK: &str = "updates.check";
 /// `updates.channel`: `stable`, or `pre` for pre-releases too.
 pub const UPDATES_CHANNEL: &str = "updates.channel";
 
+/// A server definition's option as a setting.
+fn server_option(
+    server: &str,
+    option: &coqo_lsp_client::registry::ServerOption,
+) -> Result<Setting, ModError> {
+    use coqo_lsp_client::registry::{OptionKind, option_key};
+    let key = option_key(server, &option.key).parse()?;
+    let title = option.title.clone();
+    let setting = match &option.kind {
+        OptionKind::Boolean(default) => Setting::boolean(key, title, *default),
+        OptionKind::String(default) => Setting::string(key, title, default.clone()),
+        OptionKind::Enum { values, default } => {
+            Setting::enumeration(key, title, values.iter().cloned(), default.clone())
+        }
+        OptionKind::StringList => Setting {
+            key,
+            title: Some(title),
+            description: String::new(),
+            ty: coqo_mod_api::contrib::SettingType::StringList,
+            default: Some(serde_json::json!([])),
+            values: Vec::new(),
+            minimum: None,
+            maximum: None,
+            scope: coqo_mod_api::contrib::SettingScope::default(),
+        },
+    }
+    .with_description(option.description.clone());
+    Ok(if option.user_only {
+        setting.user_only()
+    } else {
+        setting
+    })
+}
+
 /// The workbench's settings sections.
 #[derive(Debug, Default)]
 pub struct WorkbenchSettings;
@@ -228,6 +262,11 @@ impl Mod for WorkbenchSettings {
                     ))
                     .user_only(),
                 );
+                // The server's own options (`lsp.<id>.<key>`), read by its
+                // language integration before each start (#453).
+                for option in &def.options {
+                    servers.push(server_option(&def.id, option)?);
+                }
             }
             cx.register_settings(
                 SettingsSection::new("lsp".parse()?, "Language servers")

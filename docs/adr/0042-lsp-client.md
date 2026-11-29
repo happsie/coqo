@@ -132,7 +132,9 @@ Full capabilities are offered:
   - virtual schemes and their content request;
   - version args;
   - an optional probe command;
-  - an optional **`install` recipe** and the **runtime** it needs.
+  - an optional **`install` recipe** and the **runtime** it needs;
+  - **launchers** that are not the server (added with #453; see below);
+  - an optional **root finder**, **options** and **configure** function (added with #453; see "Language integrations" below).
 - Recipes are one of:
   - `Npm { package, version, bin }`;
   - `Archive { url_template, version, format: gz | tar.gz | zip | plain, assets: [{ platform, asset, sha256 }], entry }`;
@@ -140,14 +142,36 @@ Full capabilities are offered:
 - Runtimes are `Runtime { name: node | java | go, min_major }`.
 - **The command resolves**, in order, from:
   1. the user's `lsp.<id>.command` setting. It is user-only, because a repository's settings must not choose a program to run.
-  2. `PATH`;
+  2. `PATH`, skipping a hit that is one of the definition's launchers (followed through symlinks). rustup's `~/.cargo/bin/rust-analyzer` is a link to `rustup` and fails with "unknown binary" when the component isn't installed, so it is not taken for rust-analyzer;
   3. the definition's probe (`rustup which rust-analyzer`);
   4. the managed folder `<data>/language-servers/<id>/<version>/<entry>`, or the newest version present.
 - Which one won is reported as `CommandInfo { path, source: user | path | managed, version, tried }`, with the version from `version_args`. Settings and the bolt show it.
 - A server whose command is found nowhere is in state `Missing`, and `lsp/start` fails with `LSP_SERVER_MISSING`, whose data includes what was tried and the install recipe. **#452 adds installing into that layout, and fills in the `sha256` values; nothing else changes.**
 - **Built in:** vtsls, Eclipse JDT LS, kotlin-lsp, phpactor, intelephense, gopls and rust-analyzer.
-  - rust-analyzer: `*.rs`; root markers `Cargo.toml` and `rust-project.json` (outermost: the workspace manifest); an archive recipe from rust-lang/rust-analyzer GitHub releases (per-platform `.gz`, version pinned).
-  - Its std and dependency sources resolve to `External` targets.
+  - rust-analyzer: see "Language integrations" below.
+
+### Language integrations (#453, then #49, #81, #82, #448, #449)
+
+Each language's servers are built in a module of `coqo_lsp_client::lang` (`lang::rust`), which `Registry::builtin` calls in priority order. A module owns what is specific to its language; the manager stays generic.
+
+- **Install recipe**, version pinned with each asset's SHA-256, for #452. The user's own copy is preferred: `PATH`, then the probe, then the managed copy.
+- **Project roots** the way the build tool finds them. Root markers are enough for most servers. A `root_finder` (`fn(file, top) -> Option<root>`) covers the rest, and is tried first.
+- **Options** (`ServerOption`, key `lsp.<id>.<key>`): typed (boolean, string, enum, string list), with a default and a description. The workbench's settings mod registers them in the "Language servers" section. Options that pick a path or a program are user-only; the others may also be set in a repository's `.coqo/settings.toml`.
+- **Configure** (`fn(&ServerDef, &ConfigContext) -> Configured`). From the instance's project root, Coqo's data folder (`ManagerConfig::data_dir`) and the options as set (`LspHost::server_options`, read for the workspace before each start), it computes the instance's `initializationOptions` and settings. The settings answer `workspace/configuration` and are sent with `didChangeConfiguration`. A changed option applies when the server next starts. Without a configure function, the definition's static options and settings are used.
+- **Tests:** unit tests of the root rule and the configuration in the module; a real-server test against a fixture under `fixtures/` that skips when the server isn't installed (`crates/lsp-client/tests/<server>.rs`).
+
+**Rust (rust-analyzer, #453):**
+
+- **Command:** `lsp.rust-analyzer.command`, then `PATH` (rustup's proxy skipped), then `rustup which rust-analyzer`, then the managed copy of the official GitHub release (per-platform `.gz`, pinned to a weekly tag, SHA-256 from the release).
+- **Roots follow Cargo.** The file's package is the nearest `Cargo.toml` above it. Its workspace is the nearest manifest at or above that with a `[workspace]` table, else the package itself. A nearer `rust-project.json` is a root of its own. The nearest workspace is used, not the outermost `Cargo.toml`, so a Cargo workspace nested in a repository (a fixture) gets its own instance, as Cargo sees it.
+- **Options:**
+  - `check_command`: `check` or `clippy`. Only these two values are accepted; no override command is passed through.
+  - `features` and `all_features`.
+  - `target_dir` (user-only).
+- **Target dir.** By default it is `<data>/rust-analyzer-target/<project>-<hash of root>`. rust-analyzer's build scripts, proc macros and flycheck then never take the `target/` lock the user's `cargo build` holds, and never invalidate its artifacts. `shared` uses the project's own target dir, and any other value is a path. Without a data folder (tools, tests) it uses rust-analyzer's own `target/rust-analyzer`.
+- **Diagnostics.** rust-analyzer's native diagnostics and flycheck's (`cargo check`/`clippy` on save, pushed) are both LSP diagnostics. `lsp/diagnostics` now merges a server's pushed set with its pulled one, rather than taking only the pulled one, so flycheck's count too (#50 counts them).
+- **Navigation** into std (`rust-src`) and the cargo registry gives `External` targets. Std needs the `rust-src` component or `RUST_SRC_PATH`.
+- **Inlay hints** are not asked for until the editor has inline virtual text (#133).
 
 ### Protocol
 
