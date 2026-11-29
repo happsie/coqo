@@ -1895,6 +1895,9 @@ export type EditorTab = {
   visible?: LineRange | null;
 };
 
+/** Whether a session's `coqo-editor` tools reach the daemon ([`SessionInfo::editor_tools`], #201). */
+export type EditorTools = "connected" | "disconnected" | "failed" | "off";
+
 /** One piece of a stored skeleton. */
 export type Element = {
   /** For `flow`. */
@@ -5202,6 +5205,10 @@ export type SessionInfo = {
   criteria?: Array<AcceptanceCriterion>;
   /** The agent's working directory (the workspace root). */
   cwd: string;
+  /** Whether its `coqo-editor` tools are connected, once its agent was started. Absent before that, and for sessions without a workspace. Not stored: a restarted daemon starts with none. */
+  editorTools?: EditorTools | null;
+  /** Why, for `failed`: what the agent said. */
+  editorToolsReason?: string | null;
   /** Id. */
   id: SessionId;
   /** Current mode id, if the provider has modes. */
