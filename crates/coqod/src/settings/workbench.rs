@@ -48,6 +48,9 @@ pub const INBOX_WORKTREE_GRACE: &str = crate::pr_worktree::GRACE_SETTING;
 /// Claude Code skill's name, or the path of a `SKILL.md`; empty offers
 /// Coqo's default review.
 pub const REVIEW_SKILL: &str = "review.skill";
+/// `editor.format_on_save`: saving a file formats it first with its
+/// language server (#50).
+pub const FORMAT_ON_SAVE: &str = "editor.format_on_save";
 /// `updates.check`: the daemon checks GitHub Releases (ADR 0031).
 pub const UPDATES_CHECK: &str = "updates.check";
 /// `updates.channel`: `stable`, or `pre` for pre-releases too.
@@ -194,6 +197,19 @@ impl Mod for WorkbenchSettings {
                          skills folder), or the path of a SKILL.md. Empty: the AI review tab \
                          offers Coqo's default review.",
                     ),
+                ],
+            )?;
+            // Read by the file tab before it saves (#50). Per workspace too: a
+            // repository can turn it on for its own formatter.
+            cx.register_settings(
+                SettingsSection::new("editor".parse()?, "Editor").with_order(34),
+                [
+                    Setting::boolean(FORMAT_ON_SAVE.parse()?, "Format on save", false)
+                        .with_description(
+                            "Saving a file formats it first with its language server, when the \
+                     language's intellisense is on. A repository's .coqo/settings.toml can \
+                     set it too.",
+                        ),
                 ],
             )?;
             // Read by the ⚡ bolt (#48): which languages' servers run, and

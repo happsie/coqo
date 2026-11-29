@@ -39,9 +39,7 @@ use coqo_ui::{
         deferred, div, hsla, point, px,
     },
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
-    widgets::{
-        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, panel, status_dot, tab_frame,
-    },
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, panel, tab_frame},
 };
 
 use crate::{
@@ -94,6 +92,7 @@ pub fn init(cx: &mut App) {
     register_builtin_slots(cx);
     daemon::register_status_slot(cx);
     crate::intellisense::init(cx);
+    crate::problems::init(cx);
     files::init(cx);
     chat::init(cx);
     questions::init(cx);
@@ -1695,21 +1694,9 @@ fn status_bar(window: &mut Window, cx: &mut App) -> AnyElement {
     )
 }
 
-/// The chrome items that exist before any mod does. The problems and agent
-/// items are replaced by their mods as those land; the git module registers
+/// The chrome items that exist before any mod does. The agent item is replaced by its mod as it lands; the problems count is `problems`; the git module registers
 /// the status bar's `branch`, the intellisense module the ⚡ bolt.
 fn register_builtin_slots(cx: &mut App) {
-    Slots::register(cx, Slot::StatusBarStart, "problems", 10, |_, cx| {
-        let p = &cx.tokens().palette;
-        div()
-            .id("status-problems")
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(status_dot(p.sage, false))
-            .child("0 problems")
-            .into_any_element()
-    });
     Slots::register(cx, Slot::StatusBarEnd, "agents", 0, status_agents::render);
 }
 
