@@ -1,6 +1,6 @@
 # Code navigation
 
-This page covers code navigation (PLAN §7.1, #451): go to definition, declaration, type definition and implementation, find references, the read-only documents a jump can land in, and back/forward.
+This page covers code navigation (PLAN §7.1, #451): go to definition, declaration, type definition and implementation, peek, find references, the type and call hierarchies, the outline from a language server, the read-only documents a jump can land in, and back/forward.
 
 - **Code:** `crates/coqo/src/codenav/` (navigator, picker, references tab, read-only tab, history, fallback seam), `crates/coqo/src/files/editor/nav.rs` (the file tab's part) and `crates/ui/src/editor/navigation.rs` (Ctrl/Cmd+click).
 - **Data:** the daemon's `lsp/*` routes (#47, ADR 0042). Positions are a line plus a UTF-8 byte column, and every request carries the buffer revision it was made at.
@@ -11,9 +11,9 @@ This page covers code navigation (PLAN §7.1, #451): go to definition, declarati
 ## Asking
 
 - **Ctrl+click** (Cmd+click on macOS) on an identifier goes to its definition. While the modifier is held, the identifier under the pointer is underlined in `blue` (the `link_text` highlight). The underline comes from the text alone, so moving the pointer never asks a server: the request goes out on the click.
-- **The right-click menu** has Go to Definition, Go to Type Definition, Go to Implementations and Find References, after the clipboard's items.
-- **The palette** has every command under "Navigate": the four go-tos, Find references, Navigate back, Navigate forward and Go to last edit location.
-- **Keys** (rebindable in the keyboard shortcuts page): F12 definition, Ctrl+F12 (Cmd+F12) implementations, Shift+F12 references; back Ctrl+Alt+- (Ctrl+- on macOS), forward Ctrl+Shift+-, last edit Ctrl+Shift+Backspace (Cmd+Shift+Backspace). No hint text names them in the UI.
+- **The right-click menu** has Go to Definition, Go to Type Definition, Go to Implementations, Peek Definition, Find References, Show Type Hierarchy and Show Call Hierarchy, after the clipboard's items.
+- **The palette** has every command under "Navigate": the four go-tos, Peek definition, Find references, the two hierarchies, Navigate back, Navigate forward and Go to last edit location. Its `@` mode (#301) finds symbols across the workspace, with the running language servers' workspace symbols merged in.
+- **Keys** (rebindable in the keyboard shortcuts page): F12 definition, Alt+F12 peek, Ctrl+F12 (Cmd+F12) implementations, Shift+F12 references; back Ctrl+Alt+- (Ctrl+- on macOS), forward Ctrl+Shift+-, last edit Ctrl+Shift+Backspace (Cmd+Shift+Backspace). No hint text names them in the UI.
 
 ## Answers
 
@@ -25,6 +25,32 @@ This page covers code navigation (PLAN §7.1, #451): go to definition, declarati
   - The selected row is `surface_selected`; hover is `surface_strong`. Up/Down move, Enter opens, Escape closes and returns the focus to the editor.
 - **References** open a tab, "References to total", built like the Search pane's results: a section label "3 REFERENCES IN 2 FILES", file rows (chevron, glyph, name, folder, language chip, count pill) that fold, and reference rows indented 26 px with the line in mono and the symbol on `sand` 28%, the line number on the right. Workspace files come first, then documents outside it. A click opens the reference.
 - **Nothing found:** a notice, "No definition found".
+
+## Peek
+
+![Peek, under the line it was asked from](screenshots/navigation-peek-light.png)
+
+Peek shows a definition without leaving the file: a `popover` card, 720 px wide, 4 px under the cursor's line (kept 16 px inside the window).
+
+- Header: the file glyph, name (`text` semibold), folder in `text_subtle`, a lock for read-only targets, the language chip, "Open" in `blue`, and a close button; a `border` hairline under it.
+- The code: 12 lines from 3 above the target, mono `text_xs` in `text_muted`, line numbers in `text_subtle` right-aligned in 32 px; the target line on `sand` 18% in `text`.
+- Several targets add a 200 px list on the right (`file:line`), the selected one on `surface_selected`.
+- Up/Down switch targets, Enter opens (a jump, so back returns), Escape closes and returns the focus to the editor.
+
+## Hierarchies
+
+![The type hierarchy](screenshots/navigation-hierarchy-dark.png)
+
+"Show Type Hierarchy" and "Show Call Hierarchy" open a tab, "Type hierarchy of PriceRules" or "Calls of total":
+
+- A two-way switch on the right of the title: Subtypes / Supertypes, or Callers / Callees. The selected side is `surface_selected` and semibold; switching starts again from the symbol.
+- A tree of 26 px rows indented 16 px per level: a chevron, the name (the symbol itself semibold), its detail in `text_subtle`, "2 calls" in a pill for a call, the language chip, and `File.kt:12` in `text_subtle`. A click opens the symbol.
+- It expands lazily: a node's children are asked for only when it opens, with "…" in the chevron's place meanwhile. The symbol opens one level by itself.
+- If the server restarted since (its handles are gone): "The language server restarted since this was asked." with Refresh in `blue`. Without a running server: "Intellisense is off for Kotlin" and the bolt link.
+
+## Outline
+
+With the file's language on, the language server's document symbols replace the parsed outline and breadcrumbs (#194) for the text they were made of. They are asked for when the file opens, when the language comes on, and 300 ms after typing pauses; until the answer, the parsed ones show.
 
 ## Read-only documents
 
@@ -45,7 +71,7 @@ The text can be selected, searched and copied, not changed.
 
 Language servers start only from the ⚡ bolt (#48). When the file's server is not running (`LSP_NOT_RUNNING`), or there is none:
 
-- The fallback answers if it can: the tree-sitter symbol index (#301) finds definitions and references by name in the workspace. Its picker and references tab say "approximate" in `sand`.
+- The fallback answers if it can: the symbol index (#301, `symbols/definitionAt` and `symbols/referencesAt`) finds definitions and references by name, scope and imports in the workspace. One definition opens at once; several open the picker, and its picker and references tab say "approximate" in `sand`. It knows no types: type definitions, implementations and the hierarchies only say intellisense is off.
 - A notice says "Intellisense is off for Kotlin" (": these results are approximate" when the fallback answered), with a ⚡ in `bolt`, a "Turn on intellisense" link in `bolt` that opens the bolt's popover, and a close button. It goes away after 8 seconds.
 
 ## History

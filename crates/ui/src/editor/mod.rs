@@ -500,9 +500,8 @@ impl CodeEditor {
         navigation::install(&self.state, me, on, cx);
     }
 
-    /// The bounds of `range` (UTF-8 bytes) on screen in the last layout, to
-    /// point at text in tests.
-    #[cfg(any(test, feature = "test-support"))]
+    /// The bounds of `range` (UTF-8 bytes) on screen in the last layout: to
+    /// anchor a popover under text (a peek, #451), or point at it in tests.
     pub fn bounds_of(
         &self,
         range: Range<usize>,

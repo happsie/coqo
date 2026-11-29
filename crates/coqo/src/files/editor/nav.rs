@@ -113,6 +113,24 @@ impl FileEditor {
         }
     }
 
+    /// Peek at the definition of the symbol at the cursor, under its line.
+    pub fn peek_definition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, editor)) = self.text_and_editor() else {
+            return;
+        };
+        let editor = editor.read(cx);
+        let Some(offset) = editor.selections(cx).first().map(|r| r.start) else {
+            return;
+        };
+        let anchor = editor
+            .bounds_of(offset..offset, cx)
+            .map(|b| b.bottom_left())
+            .unwrap_or_default();
+        if let Some(origin) = self.origin_at(offset) {
+            codenav::peek(origin, anchor, window, cx);
+        }
+    }
+
     /// Open `kind`'s hierarchy of the symbol at the cursor.
     pub fn show_hierarchy(
         &mut self,
@@ -145,6 +163,7 @@ impl FileEditor {
             at,
             rev: Some(session.replica.rev()),
             word,
+            line: line.trim_end_matches(['\n', '\r']).to_owned(),
         })
     }
 

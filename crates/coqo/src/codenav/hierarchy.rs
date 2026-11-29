@@ -133,6 +133,52 @@ impl HierarchyTab {
         tab
     }
 
+    /// A tree already expanded: `(depth, item, call sites)` in display
+    /// order (screenshots).
+    #[cfg(test)]
+    pub fn prepared(
+        kind: HierarchyKind,
+        origin: Origin,
+        rows: Vec<(usize, HierarchyItem, Vec<TextRange>)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut parents: Vec<usize> = Vec::new();
+        let mut roots = 0;
+        for (depth, item, calls) in rows {
+            parents.truncate(depth);
+            let ix = nodes.len();
+            match parents.last() {
+                Some(&parent) => {
+                    let p: &mut Node = &mut nodes[parent];
+                    p.children.get_or_insert_with(Vec::new).push(ix);
+                    p.open = true;
+                }
+                None => roots += 1,
+            }
+            nodes.push(Node {
+                item,
+                calls,
+                depth,
+                children: None,
+                open: false,
+                loading: false,
+            });
+            parents.push(ix);
+        }
+        Self {
+            kind,
+            origin,
+            direction: Direction::Dependents,
+            state: State::Ready,
+            roots,
+            nodes,
+            focus: cx.focus_handle(),
+            _prepare: Task::ready(()),
+            _expanding: Vec::new(),
+        }
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn state(&self) -> &State {
         &self.state

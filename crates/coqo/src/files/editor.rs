@@ -960,6 +960,7 @@ impl FileEditor {
                             "Go to Implementations",
                             crate::codenav::GoToImplementation,
                         ),
+                        editor::MenuItem::new("Peek Definition", crate::codenav::PeekDefinition),
                         editor::MenuItem::new("Find References", crate::codenav::FindReferences),
                         editor::MenuItem::new(
                             "Show Type Hierarchy",
@@ -2498,6 +2499,11 @@ impl Render for FileEditor {
             .on_action(
                 cx.listener(|this, _: &crate::codenav::FindReferences, window, cx| {
                     this.navigate(crate::codenav::NavKind::References, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::codenav::PeekDefinition, window, cx| {
+                    this.peek_definition(window, cx)
                 }),
             )
             .on_action(

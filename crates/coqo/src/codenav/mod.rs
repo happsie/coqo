@@ -23,6 +23,8 @@
 //!   file's server is not running (`LSP_NOT_RUNNING`), the [`fallback`]
 //!   answers approximately (a tree-sitter index, #301), labelled so, and a
 //!   notice says that intellisense is off, linking to the bolt.
+//! - **Peek:** a definition's lines inline, under the line it was asked
+//!   from ([`peek`]).
 //! - **Hierarchies:** the type hierarchy (subtypes, supertypes) and the
 //!   call hierarchy (callers, callees) open a tab that expands lazily
 //!   ([`hierarchy`]).
@@ -37,6 +39,7 @@ pub mod fallback;
 pub mod hierarchy;
 pub mod history;
 pub mod navigator;
+pub mod peek;
 pub mod readonly;
 pub mod results;
 
@@ -68,6 +71,8 @@ coqo_ui::gpui::actions!(
         GoToImplementation,
         /// List every reference to the symbol at the cursor.
         FindReferences,
+        /// Show the definition of the symbol at the cursor inline.
+        PeekDefinition,
         /// Show the subtypes and supertypes of the type at the cursor.
         ShowTypeHierarchy,
         /// Show the callers and callees of the function at the cursor.
@@ -129,6 +134,8 @@ pub struct Origin {
     pub rev: Option<u64>,
     /// The identifier at `at`, for titles ("References to total").
     pub word: Option<String>,
+    /// The text of `at`'s line, for sources that count characters.
+    pub line: String,
 }
 
 /// The keys. VS Code's: F12 and its modifiers; back and forward on
@@ -191,6 +198,14 @@ pub fn init(cx: &mut App) {
                 FindReferences,
             )
             .key("shift-f12")
+            .context(file),
+            Command::new(
+                "navigate.peek_definition",
+                "Peek definition",
+                "Navigate",
+                PeekDefinition,
+            )
+            .key("alt-f12")
             .context(file),
             Command::new(
                 "navigate.type_hierarchy",
@@ -258,6 +273,19 @@ pub fn on_actions(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
 pub fn go(kind: NavKind, origin: Origin, window: &mut Window, cx: &mut App) {
     if let Some(nav) = Navigator::for_window(window, cx) {
         nav.update(cx, |nav, cx| nav.go(kind, origin, window, cx));
+    }
+}
+
+/// Peek at the definition of the symbol at `origin`, under `anchor` (a
+/// point in the window).
+pub fn peek(
+    origin: Origin,
+    anchor: coqo_ui::gpui::Point<coqo_ui::gpui::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(nav) = Navigator::for_window(window, cx) {
+        nav.update(cx, |nav, cx| nav.peek(origin, anchor, window, cx));
     }
 }
 
