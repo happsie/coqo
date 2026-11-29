@@ -92,6 +92,10 @@ pub struct FileProblems {
     pub target: Target,
     pub uri: String,
     pub server: String,
+    /// The buffer revision they are for, when the server said.
+    pub rev: Option<u64>,
+    /// Bumped on every push, so a view applies each set once.
+    pub generation: u64,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -118,6 +122,8 @@ struct Entry {
 #[derive(Default)]
 pub struct Problems {
     workspaces: HashMap<WorkspaceId, Entry>,
+    /// The last [`FileProblems::generation`] given out.
+    generation: u64,
     _daemon: Option<Subscription>,
 }
 
@@ -198,6 +204,7 @@ impl Problems {
         let Some(entry) = self.workspaces.get_mut(workspace) else {
             return;
         };
+        self.generation += 1;
         let key = (fd.server.clone(), fd.target.clone());
         if fd.diagnostics.is_empty() {
             entry.files.remove(&key);
@@ -208,6 +215,8 @@ impl Problems {
                     target: fd.target,
                     uri: fd.uri,
                     server: fd.server,
+                    rev: fd.rev,
+                    generation: self.generation,
                     diagnostics: fd.diagnostics,
                 },
             );

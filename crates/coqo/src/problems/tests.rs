@@ -292,7 +292,17 @@ fn filters_hide_a_severity() {
 
 /// Save the tab and wait for the file on disk to be `done`.
 fn save_and_read(ui: &mut Ui, tab: &Entity<FileEditor>, done: impl Fn(&str) -> bool) -> String {
-    let path = ui.fixture.project.join("src/main/kotlin/Cart.kt");
+    save_file_and_read(ui, tab, "src/main/kotlin/Cart.kt", done)
+}
+
+/// Save the tab of `file` and wait for it on disk to be `done`.
+fn save_file_and_read(
+    ui: &mut Ui,
+    tab: &Entity<FileEditor>,
+    file: &str,
+    done: impl Fn(&str) -> bool,
+) -> String {
+    let path = ui.fixture.project.join(file);
     // An edit, so the save has something to write.
     let editor = ui.cx.read(|cx| tab.read(cx).editor().cloned()).unwrap();
     ui.frame(|window, cx| {
@@ -323,4 +333,285 @@ fn format_on_save_trims_when_on_and_leaves_the_file_when_off() {
     });
     let on = save_and_read(&mut ui, &cart, |t| !t.contains("   \n"));
     assert!(on.contains("fn total() {}\n"), "{on:?}");
+}
+
+// ---- #498: squiggles, hover, next problem, the file's indentation ---------
+
+fn editor_of(ui: &mut Ui, tab: &Entity<FileEditor>) -> Entity<coqo_ui::editor::CodeEditor> {
+    ui.cx.read(|cx| tab.read(cx).editor().cloned()).unwrap()
+}
+
+/// The text under each squiggle.
+fn squiggled(ui: &mut Ui, editor: &Entity<coqo_ui::editor::CodeEditor>) -> Vec<String> {
+    ui.cx.read(|cx| {
+        let e = editor.read(cx);
+        let text = e.text(cx);
+        e.squiggles(cx)
+            .into_iter()
+            .map(|r| text[r].to_owned())
+            .collect()
+    })
+}
+
+/// The line of each diagnostic.
+fn diagnostic_lines(ui: &mut Ui, editor: &Entity<coqo_ui::editor::CodeEditor>) -> Vec<usize> {
+    ui.cx.read(|cx| {
+        let e = editor.read(cx);
+        let text = e.text(cx);
+        e.diagnostics()
+            .iter()
+            .map(|d| text[..d.range.start].matches('\n').count())
+            .collect()
+    })
+}
+
+#[test]
+fn diagnostics_are_squiggles_with_gutter_marks_that_follow_edits() {
+    let mut ui = open_ui();
+    ui.kotlin_on();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let editor = editor_of(&mut ui, &cart);
+    ui.wait_for("the squiggles", |ui| {
+        squiggled(ui, &editor) == ["TODO", "TODO"]
+    });
+    let marks = ui.cx.read(|cx| editor.read(cx).diagnostic_gutter_marks(cx));
+    assert_eq!(marks.len(), 2, "one mark per line");
+    assert_eq!(diagnostic_lines(&mut ui, &editor), [2, 3]);
+    // An edit above: they move with the text at once, and stay on it.
+    ui.frame(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.set_selections(&[0..0], cx);
+            e.type_text("// new first line\n", window, cx);
+        })
+    });
+    assert_eq!(squiggled(&mut ui, &editor), ["TODO", "TODO"]);
+    assert_eq!(diagnostic_lines(&mut ui, &editor), [3, 4]);
+    // The server's next push agrees.
+    ui.wait_for("the server's diagnostics", |ui| {
+        ui.cx.read(|cx| cart.read(cx).is_synced()) && squiggled(ui, &editor) == ["TODO", "TODO"]
+    });
+    assert_eq!(diagnostic_lines(&mut ui, &editor), [3, 4]);
+}
+
+#[test]
+fn hover_shows_the_message_the_docs_and_a_quick_fix_that_applies() {
+    let mut ui = open_ui();
+    ui.kotlin_on();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let editor = editor_of(&mut ui, &cart);
+    ui.wait_for("the squiggles", |ui| squiggled(ui, &editor).len() == 2);
+    let todo = CART.find("TODO").unwrap();
+    ui.frame(|_, cx| editor.update(cx, |e, cx| e.show_hover(todo, cx)));
+    ui.wait_for("the quick fix", |ui| {
+        ui.cx.read(|cx| {
+            editor
+                .read(cx)
+                .hover_card()
+                .is_some_and(|c| !c.fixes.is_empty() && c.docs.is_some())
+        })
+    });
+    let card = ui
+        .cx
+        .read(|cx| editor.read(cx).hover_card().cloned())
+        .unwrap();
+    assert_eq!(card.diagnostics[0].message.as_ref(), "found TODO");
+    assert_eq!(card.diagnostics[0].source.as_deref(), Some("mock"));
+    assert_eq!(card.diagnostics[0].code.as_deref(), Some("todo"));
+    assert_eq!(card.fixes[0].title.as_ref(), "Fix TODO");
+    assert!(
+        card.docs.as_deref().unwrap().contains("**TODO**"),
+        "{:?}",
+        card.docs
+    );
+    ui.frame(|window, cx| {
+        assert!(window.try_find(("hover-diagnostic", 0usize)).is_some());
+        window.click(
+            coqo_ui::gpui::ElementId::NamedInteger("hover-fix".into(), 0),
+            cx,
+        )
+    });
+    ui.wait_for("the fix", |ui| {
+        ui.cx
+            .read(|cx| editor.read(cx).text(cx).contains("// DONE one"))
+    });
+}
+
+#[test]
+fn hover_on_a_symbol_shows_the_servers_docs_only_while_the_language_is_on() {
+    let mut ui = open_ui();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let editor = editor_of(&mut ui, &cart);
+    let total = CART.find("total").unwrap();
+    // Off: nothing to show.
+    ui.frame(|_, cx| editor.update(cx, |e, cx| e.show_hover(total, cx)));
+    ui.wait_for("the closed card", |ui| {
+        ui.cx.read(|cx| editor.read(cx).hover_card().is_none())
+    });
+    ui.kotlin_on();
+    ui.frame(|_, cx| editor.update(cx, |e, cx| e.show_hover(total, cx)));
+    ui.wait_for("the docs", |ui| {
+        ui.cx.read(|cx| {
+            editor
+                .read(cx)
+                .hover_card()
+                .and_then(|c| c.docs.clone())
+                .is_some_and(|d| d.contains("**total**"))
+        })
+    });
+    ui.frame(|window, _| assert!(window.try_find("hover-docs").is_some()));
+}
+
+#[test]
+fn next_and_previous_problem_move_the_cursor_and_wrap() {
+    use crate::files::editor::problems::{NextProblem, PreviousProblem};
+    let mut ui = open_ui();
+    ui.kotlin_on();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let editor = editor_of(&mut ui, &cart);
+    ui.wait_for("the squiggles", |ui| squiggled(ui, &editor).len() == 2);
+    ui.frame(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.set_selections(&[0..0], cx);
+        })
+    });
+    let go = |ui: &mut Ui, next: bool| {
+        ui.frame(|window, cx| {
+            if next {
+                window.dispatch_action(Box::new(NextProblem), cx)
+            } else {
+                window.dispatch_action(Box::new(PreviousProblem), cx)
+            }
+        });
+        ui.frame(|_, _| ());
+        ui.cx.read(|cx| cart.read(cx).cursor_pos(cx).unwrap().line)
+    };
+    assert_eq!(go(&mut ui, true), 2);
+    // Its card is open, for its quick fixes.
+    assert!(ui.cx.read(|cx| editor.read(cx).hover_card().is_some()));
+    assert_eq!(go(&mut ui, true), 3);
+    assert_eq!(go(&mut ui, true), 2, "wraps around");
+    assert_eq!(go(&mut ui, false), 3, "wraps back");
+    assert_eq!(go(&mut ui, false), 2);
+}
+
+#[test]
+fn format_on_save_keeps_the_files_own_indentation() {
+    let mut ui = open_ui();
+    let two = "class Two {\n  fun a() {\n    b()   \n  }\n}\n";
+    let tabs = "class Tabs {\n\tfun a() {\n\t\tb()   \n\t}\n}\n";
+    let three = "class Three {\n  fun a() {\n    b()\n  }\n}\n";
+    write(&ui.fixture.project, "src/main/kotlin/Two.kt", two);
+    write(&ui.fixture.project, "src/main/kotlin/Tabs.kt", tabs);
+    // .editorconfig wins over what the text uses.
+    write(&ui.fixture.project, "src/main/kotlin/cfg/Three.kt", three);
+    write(
+        &ui.fixture.project,
+        "src/main/kotlin/cfg/.editorconfig",
+        "[*.kt]\nindent_style = space\nindent_size = 3\n",
+    );
+    ui.cx.update(|cx| {
+        crate::settings::set(cx, crate::settings::FORMAT_ON_SAVE, Some(true.into()), None)
+    });
+    ui.kotlin_on();
+    let file = "src/main/kotlin/Two.kt";
+    let tab = ui.open(file);
+    let got = save_file_and_read(&mut ui, &tab, file, |t| !t.contains("   \n"));
+    assert_eq!(got, two.replace("   \n", "\n"), "two spaces stay two");
+    let file = "src/main/kotlin/Tabs.kt";
+    let tab = ui.open(file);
+    let got = save_file_and_read(&mut ui, &tab, file, |t| !t.contains("   \n"));
+    assert_eq!(got, tabs.replace("   \n", "\n"), "tabs stay tabs");
+    let file = "src/main/kotlin/cfg/Three.kt";
+    let tab = ui.open(file);
+    let got = save_file_and_read(&mut ui, &tab, file, |t| t.contains("   fun"));
+    assert_eq!(got, "class Three {\n   fun a() {\n      b()\n   }\n}\n");
+}
+
+/// A code editor on a panel, for the screenshots.
+struct Shot {
+    editor: Entity<coqo_ui::editor::CodeEditor>,
+}
+
+impl coqo_ui::gpui::Render for Shot {
+    fn render(
+        &mut self,
+        _: &mut Window,
+        cx: &mut coqo_ui::gpui::Context<Self>,
+    ) -> impl coqo_ui::gpui::IntoElement {
+        use coqo_ui::{
+            ActiveTokens as _,
+            gpui::{ParentElement as _, Styled as _, div},
+        };
+        div()
+            .size_full()
+            .p(px(16.))
+            .bg(cx.tokens().palette.panel.hsla())
+            .child(self.editor.clone())
+    }
+}
+
+/// Renders squiggles and the hover card offscreen to PNGs for
+/// docs/design/problems.md. Needs a GPU:
+/// `cargo test -p coqo -- --ignored problems_screenshots`. Writes to
+/// `$COQO_SHOT_DIR` (default: the system temp dir).
+#[test]
+#[ignore = "needs a GPU; run manually"]
+fn problems_screenshots() {
+    use coqo_ui::editor::{CodeEditor, Diagnostic, QuickFix, Severity};
+    use coqo_ui::test::render_offscreen;
+
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let text = "package shop\n\nclass Checkout(private val rules: PriceRules) {\n    fun total(cart: Cart): Money {\n        val lines = cart.lines\n        return rules.totl(lines)\n    }\n\n    fun count(cart: Cart) = cart.lines.size\n}\n";
+    let at = |needle: &str| {
+        let start = text.find(needle).unwrap();
+        start..start + needle.len()
+    };
+    let diagnostics = vec![
+        Diagnostic {
+            range: at("totl"),
+            severity: Severity::Error,
+            message: "Unresolved reference 'totl'.".into(),
+            source: Some("kotlin".into()),
+            code: Some("UNRESOLVED_REFERENCE".into()),
+        },
+        Diagnostic {
+            range: at("count"),
+            severity: Severity::Warning,
+            message: "Function 'count' is never used.".into(),
+            source: Some("kotlin".into()),
+            code: Some("UNUSED".into()),
+        },
+    ];
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let diagnostics = diagnostics.clone();
+        let image = render_offscreen(appearance, size(900., 420.), |window, cx| {
+            let editor = cx.new(|cx| {
+                let mut editor = CodeEditor::new(text, window, cx);
+                editor.set_language(Some("kotlin"), cx);
+                editor.set_diagnostics("kotlin-lsp", diagnostics, cx);
+                editor.show_hover(at("totl").start, cx);
+                let id = editor.hover_card().map(|c| c.id).unwrap();
+                editor.set_hover_content(
+                    id,
+                    Some("```kotlin\nfun total(lines: List<Line>): Money\n```\nThe sum of the lines' prices, after the rules' discounts.".into()),
+                    vec![QuickFix {
+                        title: "Rename reference to 'total'".into(),
+                        handle: "fix".into(),
+                        preferred: true,
+                    }],
+                    cx,
+                );
+                editor
+            });
+            cx.new(|_| Shot { editor })
+        })
+        .expect("render");
+        let path = dir.join(format!("problems-{name}.png"));
+        image.save(&path).expect("save png");
+        eprintln!("wrote {}", path.display());
+    }
 }

@@ -292,7 +292,7 @@ async fn gopls_on_the_go_service() {
     s.open("billing/ugly.go");
     let fmt = s
         .mgr
-        .format(&s.doc("billing/ugly.go"), None, 4, false, true)
+        .format(&s.doc("billing/ugly.go"), None, (4, false), true)
         .await
         .unwrap();
     assert_eq!(fmt.server.as_deref(), Some(go::ID), "{fmt:?}");

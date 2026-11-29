@@ -32,7 +32,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use coqo_lsp_client::{
-    BoxFuture, Caller, DocRef, EditOrigin, HostEdit, LspHost, LspManager, ManagerConfig, registry,
+    BoxFuture, Caller, DocRef, EditOrigin, HostEdit, Indent, LspHost, LspManager, ManagerConfig,
+    registry,
 };
 use coqo_protocol::methods::buffer::{BufferId, OriginKind};
 use coqo_protocol::methods::fs::ChangesParams;
@@ -671,9 +672,19 @@ pub fn register(router: Router, svc: Arc<LspService>) -> Router {
         let s = Arc::clone(&s);
         async move {
             let doc = s.doc(&p.workspace, p.root, &p.path, p.rev).await?;
-            s.manager
-                .format(&doc, p.range, p.tab_size, p.insert_spaces, p.apply)
-                .await
+            let (tab_size, insert_spaces) = (p.tab_size, p.insert_spaces);
+            let indent = if p.file_indent {
+                Indent::FileOr {
+                    tab_size,
+                    insert_spaces,
+                }
+            } else {
+                Indent::Given {
+                    tab_size,
+                    insert_spaces,
+                }
+            };
+            s.manager.format(&doc, p.range, indent, p.apply).await
         }
     });
     let s = Arc::clone(&svc);

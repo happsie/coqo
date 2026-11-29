@@ -964,6 +964,10 @@ pub struct FormatParams {
     pub tab_size: u32,
     /// Indent with spaces.
     pub insert_spaces: bool,
+    /// Use the file's own indentation: its `.editorconfig`, else what its
+    /// text uses. `tab_size` and `insert_spaces` fill in what neither says.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub file_indent: bool,
     /// Apply the edits to the open buffer (a `format` change) or the file.
     #[serde(default)]
     pub apply: bool,

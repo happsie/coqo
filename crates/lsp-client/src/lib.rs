@@ -25,6 +25,7 @@
 
 pub mod capabilities;
 pub mod convert;
+pub mod indent;
 pub mod lang;
 pub mod managed;
 pub mod manager;
@@ -39,7 +40,9 @@ use std::sync::{Arc, Mutex};
 
 use coqo_protocol::methods::lsp::{Applied, ApplyFailure};
 
-pub use manager::{Caller, DocRef, EditOrigin, HostEdit, LspHost, LspManager, ManagerConfig};
+pub use manager::{
+    Caller, DocRef, EditOrigin, HostEdit, Indent, LspHost, LspManager, ManagerConfig,
+};
 pub use registry::{Registry, ServerDef};
 pub use server::BoxFuture;
 

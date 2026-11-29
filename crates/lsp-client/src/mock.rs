@@ -19,7 +19,8 @@
 //!   lazily), rename of every occurrence, code actions (one resolved
 //!   lazily, one running a command that sends `workspace/applyEdit`, a
 //!   quick fix for `TODO` diagnostics), inlay hints after `let`, semantic
-//!   tokens, formatting (trailing whitespace), pushed and pulled
+//!   tokens, formatting (trailing whitespace, and indentation by brace depth
+//!   in the options' `tabSize` and `insertSpaces`), pushed and pulled
 //!   diagnostics (`TODO`), virtual documents;
 //! - on `initialized`: progress (begin, report, end), a message, a watcher
 //!   registration for `**/*.conf`, and a `workspace/configuration` request.
@@ -785,10 +786,43 @@ impl Mock {
                     }
                     None => 0..d.text.lines() as u32,
                 };
+                let tab = params
+                    .pointer("/options/tabSize")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(4)
+                    .max(1) as usize;
+                let spaces = params
+                    .pointer("/options/insertSpaces")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                // Brace depth before each line, for re-indenting.
+                let mut depth = Vec::new();
+                let mut level = 0usize;
+                for l in 0..d.text.lines() as u32 {
+                    let line = d.text.line(l);
+                    let closes = line.trim_start().starts_with('}');
+                    depth.push(level.saturating_sub(usize::from(closes)));
+                    let opened = line.matches('{').count();
+                    level = (level + opened).saturating_sub(line.matches('}').count());
+                }
                 let mut out = Vec::new();
                 for l in lines {
                     let line = d.text.line(l);
                     let trimmed = line.trim_end();
+                    // Re-indent by brace depth, to the options' unit.
+                    let body = trimmed.trim_start_matches([' ', '\t']);
+                    if !body.is_empty() {
+                        let lead = &trimmed[..trimmed.len() - body.len()];
+                        let n = depth.get(l as usize).copied().unwrap_or(0);
+                        let want = if spaces {
+                            " ".repeat(n * tab)
+                        } else {
+                            "\t".repeat(n)
+                        };
+                        if want != lead {
+                            out.push(json!({"range": self.range(&d.text, l, 0, lead.len() as u32), "newText": want}));
+                        }
+                    }
                     if trimmed.len() < line.len() {
                         out.push(json!({"range": self.range(&d.text, l, trimmed.len() as u32, line.len() as u32), "newText": ""}));
                     }

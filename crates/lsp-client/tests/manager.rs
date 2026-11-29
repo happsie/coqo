@@ -375,7 +375,7 @@ async fn every_capability_through_the_manager() {
     assert_eq!(diags.diagnostics[0].range, r(4, 6, 4, 10));
 
     // Formatting (not applied).
-    let fmt = f.mgr.format(&a, None, 4, true, false).await.unwrap();
+    let fmt = f.mgr.format(&a, None, (4, true), false).await.unwrap();
     assert_eq!(fmt.edits.len(), 1);
     assert_eq!(fmt.edits[0].range, r(4, 10, 4, 13));
     assert!(fmt.applied.is_none());
@@ -1093,7 +1093,7 @@ async fn the_projects_formatter_wins_over_the_servers() {
     let a = f.doc("a.ma");
 
     // No Prettier in the project: the server formats.
-    let fmt = f.mgr.format(&a, None, 4, true, false).await.unwrap();
+    let fmt = f.mgr.format(&a, None, (4, true), false).await.unwrap();
     assert_eq!(fmt.server.as_deref(), Some("mock-a"));
 
     // The project's: it upper-cases, and is told the file's path.
@@ -1105,7 +1105,7 @@ async fn the_projects_formatter_wins_over_the_servers() {
     )
     .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let fmt = f.mgr.format(&a, None, 4, true, true).await.unwrap();
+    let fmt = f.mgr.format(&a, None, (4, true), true).await.unwrap();
     assert_eq!(fmt.server.as_deref(), Some("fake-prettier"));
     // One edit, of the changed part only.
     assert_eq!(fmt.edits.len(), 1, "{:?}", fmt.edits);
@@ -1118,13 +1118,13 @@ async fn the_projects_formatter_wins_over_the_servers() {
 
     // Switched off: the server again.
     host.set_option("mock-a", "fmt", json!(false));
-    let fmt = f.mgr.format(&a, None, 4, true, false).await.unwrap();
+    let fmt = f.mgr.format(&a, None, (4, true), false).await.unwrap();
     assert_eq!(fmt.server.as_deref(), Some("mock-a"));
     host.set_option("mock-a", "fmt", json!(true));
 
     // A formatter that fails (a syntax error) says why.
     std::fs::write(&bin, "#!/bin/sh\necho 'SyntaxError: nope' >&2\nexit 2\n").unwrap();
-    let e = f.mgr.format(&a, None, 4, true, false).await.unwrap_err();
+    let e = f.mgr.format(&a, None, (4, true), false).await.unwrap_err();
     assert_eq!(e.code, codes::LSP_SERVER_ERROR);
     assert!(e.message.contains("SyntaxError: nope"), "{}", e.message);
 }
