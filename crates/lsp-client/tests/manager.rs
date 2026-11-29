@@ -877,22 +877,29 @@ async fn a_missing_command_is_a_state_not_a_crash() {
     assert!(info.enabled);
 }
 
+/// Idle time the tests move by hand: the background timer is set so far
+/// out that it never fires, and the tests sweep with their own clock.
+const IDLE: Duration = Duration::from_secs(3600);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_idle_server_shuts_down_and_starts_again_for_a_file() {
     let mut cfg = config(vec![mock_def("mock-a", "ma", &[])]);
-    cfg.idle_after = Some(Duration::from_millis(200));
+    cfg.idle_after = Some(IDLE);
     let f = Fixture::with(cfg, &[("a.ma", "x\n"), ("mock.root", "")]);
     f.open("a.ma", "x\n");
     f.start("mock-a").await;
-    // Busy while the buffer is open.
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // Busy while the buffer is open, however long it has been.
+    let t0 = Instant::now();
+    f.mgr.reap_idle_at(t0 + IDLE * 2).await;
     assert!(f.mgr.pid_of(WS, "mock-a", &f.root).is_some());
     f.mgr.close_doc(WS, &f.path("a.ma"));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !f.mgr.mgr_info().await.instances.is_empty() {
-        assert!(Instant::now() < deadline, "never shut down");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // The first sweep starts the idle clock; the server is not yet old enough.
+    f.mgr.reap_idle_at(t0 + IDLE * 3).await;
+    assert!(!f.mgr.mgr_info().await.instances.is_empty());
+    f.mgr
+        .reap_idle_at(t0 + IDLE * 4 + Duration::from_secs(1))
+        .await;
+    assert!(f.mgr.mgr_info().await.instances.is_empty());
     let info = f.mgr.mgr_info().await;
     assert!(info.enabled, "idle is not off");
     f.open("a.ma", "y\n");
@@ -961,7 +968,7 @@ async fn a_hierarchy_handle_is_stale_after_a_crash_restart() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hierarchy_handle_is_stale_after_an_idle_shutdown_restart() {
     let mut cfg = config(vec![mock_def("mock-a", "ma", &[])]);
-    cfg.idle_after = Some(Duration::from_millis(200));
+    cfg.idle_after = Some(IDLE);
     let f = Fixture::with(cfg, &[("a.ma", A), ("mock.root", "")]);
     f.open("a.ma", A);
     f.start("mock-a").await;
@@ -972,11 +979,10 @@ async fn a_hierarchy_handle_is_stale_after_an_idle_shutdown_restart() {
         .unwrap();
     let handle = th.items[0].handle.clone();
     f.mgr.close_doc(WS, &f.path("a.ma"));
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !f.mgr.mgr_info().await.instances.is_empty() {
-        assert!(Instant::now() < deadline, "never shut down");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    let t0 = Instant::now();
+    f.mgr.reap_idle_at(t0).await;
+    f.mgr.reap_idle_at(t0 + IDLE + Duration::from_secs(1)).await;
+    assert!(f.mgr.mgr_info().await.instances.is_empty());
     f.open("a.ma", A);
     f.wait_state("mock-a", ServerState::Ready).await;
     assert_stale(&f, &handle).await;
