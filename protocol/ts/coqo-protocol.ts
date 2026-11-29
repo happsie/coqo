@@ -22,6 +22,7 @@ export const ErrorCodes = {
   INVALID_PARAMS: -32602,
   INVALID_QUERY: 2001,
   INVALID_REQUEST: -32600,
+  INVALID_SECRET_KEY: 2403,
   INVALID_SETTING: 2202,
   INVALID_SKELETON: 2302,
   INVALID_WALKTHROUGH: 1702,
@@ -43,6 +44,9 @@ export const ErrorCodes = {
   REVISION_GONE: 1203,
   SAVE_CONFLICT: 1205,
   SEARCH_UNAVAILABLE: 2002,
+  SECRETS_FAILED: 2404,
+  SECRETS_LOCKED: 2402,
+  SECRETS_UNAVAILABLE: 2401,
   SESSION_BUSY: 1103,
   SESSION_CLOSED: 1104,
   SESSION_ENDED: 1110,
@@ -447,6 +451,16 @@ export type AvailableCommand = {
 
 /** Where a thread lives besides Coqo. */
 export type Backend = "local" | "github";
+
+/** The keychain the daemon uses, and whether it works. */
+export type BackendStatus = {
+  /** Whether it answered. */
+  available: boolean;
+  /** Why not, and what to do about it, when it is not available. */
+  message?: string | null;
+  /** For people: "macOS Keychain", "Secret Service", "memory" (tests). */
+  name: string;
+};
 
 /** Consecutive lines last changed by one commit. */
 export type BlameHunk = {
@@ -1103,6 +1117,12 @@ export type DeleteResult = {
   restore?: string | null;
   /** Whether it went to the OS trash (`false`: deleted for good). */
   trashed: boolean;
+};
+
+/** Result of `secrets/delete`. */
+export type DeleteResult2 = {
+  /** Whether there was a value to delete. */
+  deleted: boolean;
 };
 
 /** Params of [`DiffFiles`]. */
@@ -1767,6 +1787,20 @@ export type InputParams = {
 export type InstallParams = {
   /** The install folder the UI runs from (`…/Coqo.app`, or the bin folder). The daemon refuses if it runs from another one, so a UI never swaps an install it does not relaunch from. */
   install: string;
+};
+
+/** Params of `secrets/delete`. */
+export type KeyParams = {
+  /** The key, `<namespace>:<name>`. */
+  key: string;
+};
+
+/** Whether a key is set. */
+export type KeyStatus = {
+  /** The key. */
+  key: string;
+  /** Whether it has a value. */
+  set: boolean;
 };
 
 /** The file's line-ending convention, detected from its first line break.  The buffer text keeps line breaks exactly as they are on disk (mixed files round-trip unchanged); this tells the editor which break to insert. */
@@ -2950,6 +2984,17 @@ export type SearchSummary = {
   searched: number;
 };
 
+/** A secret value (a token, an API key). The daemon keeps it in the OS keychain and never logs or returns it. */
+export type Secret = string;
+
+/** Result of `secrets/status`. */
+export type SecretsStatus = {
+  /** The keychain the daemon uses. */
+  backend: BackendStatus;
+  /** The keys asked about, in the order asked. Empty when the keychain is not available. */
+  keys: Array<KeyStatus>;
+};
+
 /** A section of the settings page, with its fields. */
 export type SectionInfo = {
   /** A line under the title. */
@@ -3269,8 +3314,16 @@ export type SetModeParams = {
   session: SessionId;
 };
 
-/** Params of [`Set`]. */
+/** Params of `secrets/set`. Its `Debug` never shows the value. */
 export type SetParams = {
+  /** The key, `<namespace>:<name>`. */
+  key: string;
+  /** The value. Must not be empty. */
+  value: Secret;
+};
+
+/** Params of [`Set`]. */
+export type SetParams2 = {
   /** The full key, such as `files.auto_reveal`. */
   key: string;
   /** The new value; `null` (or absent) removes the key from the file, so the next layer's value applies. */
@@ -3748,6 +3801,12 @@ export type StatusEntry = {
   staged?: FileChange | null;
   /** Index → work tree. */
   unstaged?: FileChange | null;
+};
+
+/** Params of `secrets/status`. */
+export type StatusParams = {
+  /** The keys to check. Empty asks only about the keychain. */
+  keys?: Array<string>;
 };
 
 /** Countable progress: `current` of `total` steps done. */
@@ -4990,10 +5049,16 @@ export interface Requests {
   "review/reply": { params: AgentReplyParams; result: Thread };
   /** Replace a search's matches in chosen files: open buffers are edited, other files written. (client→server) */
   "search/replace": { params: ReplaceParams; result: ReplaceResult };
+  /** Which keychain the daemon uses, whether it works, and which keys are set (never their values). (client→server) */
+  "secrets/status": { params: StatusParams; result: SecretsStatus };
+  /** Store a secret in the OS keychain under a namespaced key (daemon token only). (client→server) */
+  "secrets/set": { params: SetParams; result: null };
+  /** Delete a secret from the OS keychain (daemon token only). (client→server) */
+  "secrets/delete": { params: KeyParams; result: DeleteResult2 };
   /** The settings schema (sections and fields), the user's file and workspaces' files. (client→server) */
   "settings/get": { params: GetParams; result: GetResult };
   /** Write one setting to the user's or a workspace's settings.toml, keeping comments. (client→server) */
-  "settings/set": { params: SetParams; result: SetResult };
+  "settings/set": { params: SetParams2; result: SetResult };
   /** A workspace's skeletons, newest first: each one's latest revision, or every revision. (client→server) */
   "skeletons/list": { params: SkeletonListParams; result: SkeletonList };
   /** One skeleton revision, flow anchors resolved against the files as they are now, the user's draft edits applied. (client→server) */

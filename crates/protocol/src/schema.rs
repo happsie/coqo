@@ -26,8 +26,8 @@ use crate::handshake::{IncompatibleProtocol, PROTOCOL_VERSION};
 use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
-    self, agents, alerts, buffer, commands, editor, fs, git, mcp, questions, search, settings,
-    skeletons, syntax, terminal, threads, update, walkthroughs, workspace,
+    self, agents, alerts, buffer, commands, editor, fs, git, mcp, questions, search, secrets,
+    settings, skeletons, syntax, terminal, threads, update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -680,6 +680,21 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Replace a search's matches in chosen files: open buffers are edited, other files written.",
         ),
+        request::<secrets::Status>(
+            g,
+            "client→server",
+            "Which keychain the daemon uses, whether it works, and which keys are set (never their values).",
+        ),
+        request::<secrets::Set>(
+            g,
+            "client→server",
+            "Store a secret in the OS keychain under a namespaced key (daemon token only).",
+        ),
+        request::<secrets::Delete>(
+            g,
+            "client→server",
+            "Delete a secret from the OS keychain (daemon token only).",
+        ),
         request::<settings::Get>(
             g,
             "client→server",
@@ -835,6 +850,10 @@ fn error_codes() -> Value {
             methods::codes::SKELETON_NOT_REVIEWED,
         ),
         ("SKELETON_CONFLICT", methods::codes::SKELETON_CONFLICT),
+        ("SECRETS_UNAVAILABLE", methods::codes::SECRETS_UNAVAILABLE),
+        ("SECRETS_LOCKED", methods::codes::SECRETS_LOCKED),
+        ("INVALID_SECRET_KEY", methods::codes::INVALID_SECRET_KEY),
+        ("SECRETS_FAILED", methods::codes::SECRETS_FAILED),
     ];
     Value::Object(
         all.iter()
@@ -1268,6 +1287,9 @@ fn schema_covers_the_application_methods() {
         fs::Delete::NAME,
         fs::Restore::NAME,
         fs::Find::NAME,
+        secrets::Status::NAME,
+        secrets::Set::NAME,
+        secrets::Delete::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }

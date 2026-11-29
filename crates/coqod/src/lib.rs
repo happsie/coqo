@@ -26,6 +26,8 @@
 //! - [`threads`]: comment threads on diff lines and the pending review
 //!   (`threads/*`, `review/*`), anchored to the file version a diff shows.
 //! - [`terminal`]: daemon-owned PTYs (`terminal/*`).
+//! - [`secrets`]: tokens and keys in the OS keychain (`secrets/*`, daemon
+//!   token only, never read back; ADR 0037).
 //! - [`updates`]: the in-app updater (`update/*`) and
 //!   `daemon/restartWhenIdle` (ADR 0031).
 //! - [`cli`]: command-line arguments.
@@ -70,6 +72,7 @@ pub mod provenance;
 pub mod questions;
 pub mod routes;
 pub mod search;
+pub mod secrets;
 pub mod settings;
 pub mod skeleton_mode;
 pub mod skeletons;

@@ -1196,6 +1196,31 @@
         }
       ]
     },
+    "BackendStatus": {
+      "description": "The keychain the daemon uses, and whether it works.",
+      "properties": {
+        "available": {
+          "description": "Whether it answered.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "Why not, and what to do about it, when it is not available.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "For people: \"macOS Keychain\", \"Secret Service\", \"memory\" (tests).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "available"
+      ],
+      "type": "object"
+    },
     "BlameHunk": {
       "description": "Consecutive lines last changed by one commit.",
       "properties": {
@@ -3111,6 +3136,19 @@
       },
       "required": [
         "trashed"
+      ],
+      "type": "object"
+    },
+    "DeleteResult2": {
+      "description": "Result of `secrets/delete`.",
+      "properties": {
+        "deleted": {
+          "description": "Whether there was a value to delete.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
       ],
       "type": "object"
     },
@@ -5144,6 +5182,37 @@
       },
       "required": [
         "install"
+      ],
+      "type": "object"
+    },
+    "KeyParams": {
+      "description": "Params of `secrets/delete`.",
+      "properties": {
+        "key": {
+          "description": "The key, `<namespace>:<name>`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "KeyStatus": {
+      "description": "Whether a key is set.",
+      "properties": {
+        "key": {
+          "description": "The key.",
+          "type": "string"
+        },
+        "set": {
+          "description": "Whether it has a value.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "key",
+        "set"
       ],
       "type": "object"
     },
@@ -8600,6 +8669,31 @@
       ],
       "type": "object"
     },
+    "Secret": {
+      "description": "A secret value (a token, an API key). The daemon keeps it in the OS keychain and never logs or returns it.",
+      "type": "string"
+    },
+    "SecretsStatus": {
+      "description": "Result of `secrets/status`.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/BackendStatus",
+          "description": "The keychain the daemon uses."
+        },
+        "keys": {
+          "description": "The keys asked about, in the order asked. Empty when the keychain\nis not available.",
+          "items": {
+            "$ref": "#/$defs/KeyStatus"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "backend",
+        "keys"
+      ],
+      "type": "object"
+    },
     "SectionInfo": {
       "description": "A section of the settings page, with its fields.",
       "properties": {
@@ -9782,6 +9876,24 @@
       "type": "object"
     },
     "SetParams": {
+      "description": "Params of `secrets/set`. Its `Debug` never shows the value.",
+      "properties": {
+        "key": {
+          "description": "The key, `<namespace>:<name>`.",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/Secret",
+          "description": "The value. Must not be empty."
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "type": "object"
+    },
+    "SetParams2": {
       "description": "Params of [`Set`].",
       "properties": {
         "key": {
@@ -11204,6 +11316,20 @@
       "required": [
         "path"
       ],
+      "type": "object"
+    },
+    "StatusParams": {
+      "description": "Params of `secrets/status`.",
+      "properties": {
+        "keys": {
+          "default": [],
+          "description": "The keys to check. Empty asks only about the keychain.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "StatusProgress": {
@@ -14488,6 +14614,7 @@
     "INVALID_PARAMS": -32602,
     "INVALID_QUERY": 2001,
     "INVALID_REQUEST": -32600,
+    "INVALID_SECRET_KEY": 2403,
     "INVALID_SETTING": 2202,
     "INVALID_SKELETON": 2302,
     "INVALID_WALKTHROUGH": 1702,
@@ -14509,6 +14636,9 @@
     "REVISION_GONE": 1203,
     "SAVE_CONFLICT": 1205,
     "SEARCH_UNAVAILABLE": 2002,
+    "SECRETS_FAILED": 2404,
+    "SECRETS_LOCKED": 2402,
+    "SECRETS_UNAVAILABLE": 2401,
     "SESSION_BUSY": 1103,
     "SESSION_CLOSED": 1104,
     "SESSION_ENDED": 1110,
@@ -15478,6 +15608,39 @@
         "$ref": "#/$defs/RunParams2"
       }
     },
+    "secrets/delete": {
+      "description": "Delete a secret from the OS keychain (daemon token only).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/KeyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DeleteResult2"
+      }
+    },
+    "secrets/set": {
+      "description": "Store a secret in the OS keychain under a namespaced key (daemon token only).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SetParams"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    "secrets/status": {
+      "description": "Which keychain the daemon uses, whether it works, and which keys are set (never their values).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/StatusParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SecretsStatus"
+      }
+    },
     "sessions/cancel": {
       "description": "Cancel the running turn. Result is true if one was running.",
       "direction": "client→server",
@@ -15692,7 +15855,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/SetParams"
+        "$ref": "#/$defs/SetParams2"
       },
       "result": {
         "$ref": "#/$defs/SetResult"

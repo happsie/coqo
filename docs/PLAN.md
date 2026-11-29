@@ -474,7 +474,7 @@ The agent writes everything but the fields Coqo fills in (`id`, `revision`, `sta
 
 ## 9. Security and privacy
 - No telemetry by default. Crash reports are opt-in.
-- Secrets live only in the keychain and never in files or logs.
+- Secrets live only in the keychain and never in files or logs: the macOS Keychain, or the Secret Service on Linux (pure Rust over D-Bus). With no keychain, Coqo reports it and never falls back to a file. `secrets/*` takes the daemon token only and never returns a value ([ADR 0037](adr/0037-secrets-in-the-os-keychain.md)).
 - **Daemon socket:** a user-only directory (verified, never adopted: no symlinks, no other owner, no group or other access), 0600 permissions, a peer credential check (`SO_PEERCRED` / `LOCAL_PEERCRED`), a per-start daemon token in `coqod.token` (0600) that every `coqo/hello` must present, and per-session MCP tokens scoped to a workspace (one-time, since agent adapters may put an MCP server's environment on a command line; [ADR 0012](adr/0012-editor-mcp-bridge.md)). The daemon token is an ephemeral capability in a user-only runtime file, not a long-lived secret, so it does not go in the keychain. See [ADR 0007](adr/0007-daemon-lifecycle.md).
 - WASM mods are sandboxed through WASI capabilities. Process mods and core mods are trusted and declare their permissions.
 - Every mod install shows its permission list and one of three trust levels: content only, sandboxed code, or runs programs as you ([ADR 0033](adr/0033-mods-from-github.md)).
@@ -497,6 +497,7 @@ crates/ui/               coqo-ui facade over GPUI + gpui-component, declarative 
 crates/anchors/          anchor model + re-anchoring
 crates/syntax/           coqo-syntax: languages, tree-sitter parsing, symbols, outline, folding (UI + daemon)
 crates/storage/          SQLite + migrations
+crates/secrets/          coqo-secrets: tokens and keys in the OS keychain (ADR 0037)
 crates/lsp-client/ crates/dap-client/ crates/acp-host/ crates/mcp/
 mods/<name>/             built-in core mods (§6)
 skills/                  coqo-review-default, … (native-loop skills, #62)
