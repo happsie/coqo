@@ -2249,6 +2249,16 @@ export type FocusParams = {
 /** What a fold holds (LSP's `FoldingRangeKind`). */
 export type FoldKind = "region" | "comment" | "imports";
 
+/** Params of [`Untracked`] and [`Ignore`]. */
+export type FolderParams = {
+  /** Repository-relative path of the untracked folder (a trailing `/` is fine). */
+  path: string;
+  /** The root. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
 /** Lines that can be folded: `start_line` stays visible, the lines after it through `end_line` are hidden. */
 export type FoldingRange = {
   /** Last line folded (0-based, inclusive). */
@@ -5924,6 +5934,8 @@ export type StashPushResult = {
 export type StatusEntry = {
   /** Set for an unmerged path (then `staged` and `unstaged` are absent). */
   conflict?: Conflict | null;
+  /** For an untracked folder ([`StatusParams::collapse_untracked`]): how many files are in it, counted on disk (capped at [`UNTRACKED_COUNT_CAP`]). Absent for a nested repository. */
+  files?: number | null;
   /** Where a `renamed` path came from: its path in `HEAD` (staged) or in the index (unstaged). The old path has no entry of its own. */
   origPath?: string | null;
   /** Repository-relative. An untracked folder git does not look into (a nested repository) ends in `/`. */
@@ -5934,8 +5946,18 @@ export type StatusEntry = {
   unstaged?: FileChange | null;
 };
 
-/** Params of `secrets/status`. */
+/** Params of [`Status`]. */
 export type StatusParams = {
+  /** List an untracked folder as one entry ending in `/` with its file count, as `git status` does by default, instead of every file in it (#457). Expand one with [`Untracked`]. */
+  collapseUntracked?: boolean;
+  /** The root; its repository is the one whose work tree contains it. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Params of `secrets/status`. */
+export type StatusParams2 = {
   /** The keys to check. Empty asks only about the keychain. */
   keys?: Array<string>;
 };
@@ -6570,6 +6592,14 @@ export type UncoveredHunk = {
 export type UnsubscribeParams = {
   /** The subscription to stop. */
   subscription: SubscriptionId;
+};
+
+/** Result of [`Untracked`]. */
+export type UntrackedFiles = {
+  /** The files in the folder, repository-relative, sorted. */
+  files: Array<string>;
+  /** There were more than [`UNTRACKED_LIST_CAP`]. */
+  truncated?: boolean;
 };
 
 /** Result of [`UpdateWorktree`]. */
@@ -7328,7 +7358,11 @@ export interface Requests {
   /** An agent asks a question or adds a note pinned to code. (client→server) */
   "questions/create": { params: CreateParams2; result: Question };
   /** A root's repository: branch and changed paths. (client→server) */
-  "git/status": { params: RepoParams; result: StatusResult };
+  "git/status": { params: StatusParams; result: StatusResult };
+  /** The files of one untracked folder, listed on demand. (client→server) */
+  "git/untracked": { params: FolderParams; result: UntrackedFiles };
+  /** Add an untracked folder to the repository's .gitignore. (client→server) */
+  "git/ignore": { params: FolderParams; result: null };
   /** One file's hunks between two sides (work tree, index, a revision). (client→server) */
   "git/diff": { params: DiffParams; result: FileDiff };
   /** The files that differ between two sides, with line counts. (client→server) */
@@ -7492,7 +7526,7 @@ export interface Requests {
   /** Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout). (client→server) */
   "prs/importWalkthrough": { params: ImportParams; result: ImportResult };
   /** Which keychain the daemon uses, whether it works, and which keys are set (never their values). (client→server) */
-  "secrets/status": { params: StatusParams; result: SecretsStatus };
+  "secrets/status": { params: StatusParams2; result: SecretsStatus };
   /** Store a secret in the OS keychain under a namespaced key (daemon token only). (client→server) */
   "secrets/set": { params: SetParams2; result: null };
   /** Delete a secret from the OS keychain (daemon token only). (client→server) */
