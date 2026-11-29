@@ -79,7 +79,7 @@ pub struct GitService {
     network: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-fn error(e: GitError) -> ErrorObject {
+pub(crate) fn error(e: GitError) -> ErrorObject {
     use mg::ErrorKind as K;
     match e.kind {
         K::NotARepository => ErrorObject::new(codes::NOT_A_REPOSITORY, e.message),

@@ -724,6 +724,25 @@ export type ChangesParams8 = {
 /** Params of [`Changes`]. */
 export type ChangesParams9 = Record<string, unknown>;
 
+/** Params of [`Checkout`]. */
+export type CheckoutParams = {
+  /** The change request. */
+  id: ChangeRef;
+  /** Why (default `user`). */
+  reason?: CheckoutReason | null;
+};
+
+/** Why a worktree is wanted. Only for the daemon's log and the progress message; it changes nothing about what is made. */
+export type CheckoutReason = "user" | "walkthrough" | "review" | "tests" | "agent";
+
+/** Result of [`Checkout`]. */
+export type CheckoutResult = {
+  /** Made by this call (`false`: it already existed). */
+  created: boolean;
+  /** The change request's worktree. */
+  worktree: PrWorktree;
+};
+
 /** The head commit's checks, combined. */
 export type ChecksState = "passing" | "failing" | "pending" | "none";
 
@@ -2176,12 +2195,35 @@ export type LocalProject = {
   workspace: WorkspaceId;
 };
 
+/** Where a change request's worktree stands. */
+export type LocalState = {
+  kind: "none";
+} | {
+  kind: "ready";
+  /** Its folder. */
+  path: string;
+} | {
+  /** The change's head as the inbox last polled it. */
+  headSha: string;
+  kind: "behind";
+  /** The commit the worktree is at. */
+  localSha: string;
+  /** Its folder. */
+  path: string;
+} | {
+  kind: "dirty";
+  /** Its folder. */
+  path: string;
+};
+
 /** A worktree of a clone, on the row's head branch. */
 export type LocalWorktree = {
-  /** Its branch: the change request's head branch. */
+  /** Its branch: the change request's head branch (`pr/<number>-<slug>` for the one Coqo made for it). */
   branch: string;
   /** Its folder, absolute. */
   path: string;
+  /** Where the worktree Coqo made for this change request stands (`prs/checkout`); absent for one made outside Coqo. */
+  state?: LocalState | null;
   /** The workspace open on it; absent for a worktree made outside Coqo that is not a workspace yet (open it with `workspace/open`). */
   workspace?: WorkspaceId | null;
 };
@@ -2510,6 +2552,9 @@ export type PermissionRuleSpec = {
   tool: ToolKind;
 };
 
+/** How far a [`Progress`] event is. */
+export type Phase = "started" | "done" | "failed" | "updated" | "removed";
+
 /** One entry of the agent's plan (todo list). */
 export type PlanEntry = {
   /** What the step is. */
@@ -2532,6 +2577,32 @@ export type Position = {
   character: number;
   /** 0-based line. */
   line: number;
+};
+
+/** Params naming one change request. */
+export type PrParams = {
+  /** The change request. */
+  id: ChangeRef;
+};
+
+/** The worktree of a change request. */
+export type PrWorktree = {
+  /** Its local branch, `pr/<number>-<slug>`. */
+  branch: string;
+  /** Its folder, absolute: under the daemon's data folder, never inside the user's repository. */
+  path: string;
+  /** The workspace open on it, labelled `#<number> <title>`. */
+  workspace: WorkspaceId;
+};
+
+/** The event of [`Progress`]. */
+export type ProgressEvent = {
+  /** The change request. */
+  id: ChangeRef;
+  /** For the user, e.g. "Checking out #123 locally…". */
+  message: string;
+  /** How far. */
+  phase: Phase;
 };
 
 /** The repository a workspace's first root is in, shared by all of its worktrees (ADR 0028). */
@@ -4725,6 +4796,16 @@ export type UnsubscribeParams = {
   subscription: SubscriptionId;
 };
 
+/** Result of [`UpdateWorktree`]. */
+export type UpdateResult = {
+  /** The commit it is at now. */
+  headSha: string;
+  /** The commit it was at. */
+  previousSha: string;
+  /** The worktree. */
+  worktree: PrWorktree;
+};
+
 /** Where the updater is. */
 export type UpdateState = {
   kind: "off";
@@ -5446,6 +5527,12 @@ export interface Requests {
   "inbox/focus": { params: FocusParams; result: null };
   /** The user opened a change request: its row is read until it changes again. (client→server) */
   "inbox/markRead": { params: MarkReadParams2; result: null };
+  /** Check a change request out locally: fetch its head and make its one worktree (idempotent). Fails with 1608 when the repository is not cloned. (client→server) */
+  "prs/checkout": { params: CheckoutParams; result: CheckoutResult };
+  /** Where a change request's local worktree stands: none, ready, behind or dirty. (client→server) */
+  "prs/localState": { params: PrParams; result: LocalState };
+  /** Fast-forward a change request's worktree to its new head; refused (1609) while it has work in it. (client→server) */
+  "prs/updateWorktree": { params: PrParams; result: UpdateResult };
   /** Which keychain the daemon uses, whether it works, and which keys are set (never their values). (client→server) */
   "secrets/status": { params: StatusParams; result: SecretsStatus };
   /** Store a secret in the OS keychain under a namespaced key (daemon token only). (client→server) */
@@ -5526,6 +5613,8 @@ export interface Topics {
   "codehosts/changes": { params: ListParams5; event: CodeHostsChanged };
   /** The whole inbox each time it changes (live, resumable). */
   "inbox/changes": { params: null; event: InboxChanged };
+  /** What the daemon is doing to change requests' worktrees (live only). */
+  "prs/progress": { params: null; event: ProgressEvent };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */

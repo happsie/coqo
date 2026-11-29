@@ -1955,6 +1955,78 @@
       "description": "Params of [`Changes`].",
       "type": "object"
     },
+    "CheckoutParams": {
+      "description": "Params of [`Checkout`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckoutReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why (default `user`)."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "CheckoutReason": {
+      "description": "Why a worktree is wanted. Only for the daemon's log and the progress\nmessage; it changes nothing about what is made.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "The user pressed \"Check out locally\".",
+          "type": "string"
+        },
+        {
+          "const": "walkthrough",
+          "description": "A walkthrough of the change.",
+          "type": "string"
+        },
+        {
+          "const": "review",
+          "description": "A review draft.",
+          "type": "string"
+        },
+        {
+          "const": "tests",
+          "description": "Running the change's tests.",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "An agent working on the change.",
+          "type": "string"
+        }
+      ]
+    },
+    "CheckoutResult": {
+      "description": "Result of [`Checkout`].",
+      "properties": {
+        "created": {
+          "description": "Made by this call (`false`: it already existed).",
+          "type": "boolean"
+        },
+        "worktree": {
+          "$ref": "#/$defs/PrWorktree",
+          "description": "The change request's worktree."
+        }
+      },
+      "required": [
+        "worktree",
+        "created"
+      ],
+      "type": "object"
+    },
     "ChecksState": {
       "description": "The head commit's checks, combined.",
       "oneOf": [
@@ -6341,16 +6413,109 @@
       ],
       "type": "object"
     },
+    "LocalState": {
+      "description": "Where a change request's worktree stands.",
+      "oneOf": [
+        {
+          "description": "No worktree.",
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A worktree at the change's head.",
+          "properties": {
+            "kind": {
+              "const": "ready",
+              "type": "string"
+            },
+            "path": {
+              "description": "Its folder.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A worktree, and the change has new commits: update it\n([`UpdateWorktree`]).",
+          "properties": {
+            "headSha": {
+              "description": "The change's head as the inbox last polled it.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "behind",
+              "type": "string"
+            },
+            "localSha": {
+              "description": "The commit the worktree is at.",
+              "type": "string"
+            },
+            "path": {
+              "description": "Its folder.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path",
+            "localSha",
+            "headSha"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A worktree with uncommitted changes or commits of its own: Coqo\nleaves it alone (no update, no cleanup).",
+          "properties": {
+            "kind": {
+              "const": "dirty",
+              "type": "string"
+            },
+            "path": {
+              "description": "Its folder.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "LocalWorktree": {
       "description": "A worktree of a clone, on the row's head branch.",
       "properties": {
         "branch": {
-          "description": "Its branch: the change request's head branch.",
+          "description": "Its branch: the change request's head branch (`pr/<number>-<slug>`\nfor the one Coqo made for it).",
           "type": "string"
         },
         "path": {
           "description": "Its folder, absolute.",
           "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the worktree Coqo made for this change request stands\n(`prs/checkout`); absent for one made outside Coqo."
         },
         "workspace": {
           "anyOf": [
@@ -7323,6 +7488,36 @@
       ],
       "type": "object"
     },
+    "Phase": {
+      "description": "How far a [`Progress`] event is.",
+      "oneOf": [
+        {
+          "const": "started",
+          "description": "Started: \"Checking out #123 locally…\".",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Done: the worktree is ready.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "Failed; the message says why.",
+          "type": "string"
+        },
+        {
+          "const": "updated",
+          "description": "The worktree was updated to the new head.",
+          "type": "string"
+        },
+        {
+          "const": "removed",
+          "description": "The worktree was removed (cleanup after a merge or close).",
+          "type": "string"
+        }
+      ]
+    },
     "PlanEntry": {
       "description": "One entry of the agent's plan (todo list).",
       "properties": {
@@ -7405,6 +7600,65 @@
       "required": [
         "line",
         "character"
+      ],
+      "type": "object"
+    },
+    "PrParams": {
+      "description": "Params naming one change request.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "PrWorktree": {
+      "description": "The worktree of a change request.",
+      "properties": {
+        "branch": {
+          "description": "Its local branch, `pr/<number>-<slug>`.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Its folder, absolute: under the daemon's data folder, never inside\nthe user's repository.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace open on it, labelled `#<number> <title>`."
+        }
+      },
+      "required": [
+        "workspace",
+        "path",
+        "branch"
+      ],
+      "type": "object"
+    },
+    "ProgressEvent": {
+      "description": "The event of [`Progress`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        },
+        "message": {
+          "description": "For the user, e.g. \"Checking out #123 locally…\".",
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase",
+          "description": "How far."
+        }
+      },
+      "required": [
+        "id",
+        "phase",
+        "message"
       ],
       "type": "object"
     },
@@ -14380,6 +14634,29 @@
       ],
       "type": "object"
     },
+    "UpdateResult": {
+      "description": "Result of [`UpdateWorktree`].",
+      "properties": {
+        "headSha": {
+          "description": "The commit it is at now.",
+          "type": "string"
+        },
+        "previousSha": {
+          "description": "The commit it was at.",
+          "type": "string"
+        },
+        "worktree": {
+          "$ref": "#/$defs/PrWorktree",
+          "description": "The worktree."
+        }
+      },
+      "required": [
+        "worktree",
+        "previousSha",
+        "headSha"
+      ],
+      "type": "object"
+    },
     "UpdateState": {
       "description": "Where the updater is.",
       "oneOf": [
@@ -16723,6 +17000,50 @@
       "kind": "topic",
       "params": {
         "$ref": "#/$defs/ToolsParams"
+      }
+    },
+    "prs/checkout": {
+      "description": "Check a change request out locally: fetch its head and make its one worktree (idempotent). Fails with 1608 when the repository is not cloned.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CheckoutParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CheckoutResult"
+      }
+    },
+    "prs/localState": {
+      "description": "Where a change request's local worktree stands: none, ready, behind or dirty.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrParams"
+      },
+      "result": {
+        "$ref": "#/$defs/LocalState"
+      }
+    },
+    "prs/progress": {
+      "description": "What the daemon is doing to change requests' worktrees (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/ProgressEvent"
+      },
+      "kind": "topic",
+      "params": {
+        "type": "null"
+      }
+    },
+    "prs/updateWorktree": {
+      "description": "Fast-forward a change request's worktree to its new head; refused (1609) while it has work in it.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrParams"
+      },
+      "result": {
+        "$ref": "#/$defs/UpdateResult"
       }
     },
     "questions/answer": {

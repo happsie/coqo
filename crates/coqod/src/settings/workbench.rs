@@ -41,6 +41,9 @@ pub const SKELETON_MODE: &str = "skeleton.mode";
 /// `inbox.poll_interval_s`: seconds between the PR Inbox's polls of each
 /// code-host account (#104).
 pub const INBOX_POLL_INTERVAL: &str = crate::inbox::POLL_INTERVAL;
+/// `inbox.worktree_grace_h`: hours a merged or closed pull request's local
+/// worktree is kept before cleanup (#108).
+pub const INBOX_WORKTREE_GRACE: &str = crate::pr_worktree::GRACE_SETTING;
 /// `updates.check`: the daemon checks GitHub Releases (ADR 0031).
 pub const UPDATES_CHECK: &str = "updates.check";
 /// `updates.channel`: `stable`, or `pre` for pre-releases too.
@@ -123,6 +126,18 @@ impl Mod for WorkbenchSettings {
                      Faster while the inbox is on screen; slower when Coqo is idle.",
                         )
                         .user_only(),
+                    Setting::integer(
+                        INBOX_WORKTREE_GRACE.parse()?,
+                        "Keep merged pull requests' worktrees (hours)",
+                        24,
+                    )
+                    .with_bounds(Some(0.0), Some(8760.0))
+                    .with_description(
+                        "A pull request you checked out locally keeps its worktree this long \
+                             after it is merged or closed. Then it is removed, unless it has \
+                             changes of your own.",
+                    )
+                    .user_only(),
                 ],
             )?;
             // Read by the updater itself before every check (ADR 0031);

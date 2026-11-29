@@ -776,6 +776,7 @@ fn the_local_action_follows_where_the_code_is() {
             workspace: None,
             path: wt_folder.to_str().unwrap().to_owned(),
             branch: "feature/volume-discount".into(),
+            state: None,
         }),
     });
     let mut cloned = rows[3].clone();
@@ -1035,6 +1036,7 @@ fn inbox_screenshots() {
             workspace: None,
             path: "/home/you/code/checkout-service-worktrees/volume-discount".into(),
             branch: "feature/volume-discount".into(),
+            state: None,
         }),
     });
     let reset = crate::alerts::now_ms() + 12 * 60_000 + 30_000;

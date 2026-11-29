@@ -85,6 +85,20 @@ pub trait GitHost: Send + Sync + fmt::Debug {
     /// makes a request.
     fn rate_limit(&self) -> RateLimitState;
 
+    /// The ref a clone fetches to get the head of `change` as the host
+    /// keeps it, even when its branch lives in a fork or was deleted:
+    /// GitHub's `refs/pull/<n>/head`, GitLab's
+    /// `refs/merge-requests/<n>/head`. `None` when this provider has none
+    /// (or `change` is of another provider or host): then the change
+    /// cannot be checked out locally from here. Never makes a request.
+    ///
+    /// The local worktree per change request (#108) is built on it, so the
+    /// daemon never hard-codes a provider's ref layout.
+    fn head_refspec(&self, change: &ChangeRef) -> Option<String> {
+        let _ = change;
+        None
+    }
+
     /// The signed-in user.
     fn viewer(&self) -> BoxFuture<'_, Result<Account>>;
 
