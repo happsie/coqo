@@ -21,7 +21,9 @@ use coqo_protocol::methods::workspace::RootId;
 
 pub const WS: &str = "ws";
 
-/// The server's program: `$<env>`, else found like Coqo finds it.
+/// The server's program: `$<env>`, else found like Coqo finds it. A
+/// program found on its own that does not answer its version flag (a
+/// proxy for a component that is not installed) is not the server.
 pub fn find(def: &ServerDef, env: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(env) {
         return Some(PathBuf::from(p));
@@ -30,7 +32,19 @@ pub fn find(def: &ServerDef, env: &str) -> Option<PathBuf> {
         probe: true,
         ..Lookup::default()
     };
-    resolve(def, &lookup).program
+    let program = resolve(def, &lookup).program?;
+    if let Some(args) = &def.version_args {
+        let ok = std::process::Command::new(&program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !ok {
+            eprintln!("{} does not run: not used", program.display());
+            return None;
+        }
+    }
+    Some(program)
 }
 
 pub struct Session {

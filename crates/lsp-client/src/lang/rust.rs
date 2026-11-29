@@ -96,7 +96,8 @@ pub fn server() -> ServerDef {
         "rust-analyzer",
         vec![DocumentFilter::new("rust", &["*.rs"])],
     )
-    .launchers(&["rustup"])
+    // rustup's proxies link to `rustup`, or to `rustup-init` (Homebrew).
+    .launchers(&["rustup", "rustup-init"])
     .probe(&["rustup", "which", "rust-analyzer"])
     .roots(RootMode::Outermost, &["Cargo.toml", "rust-project.json"])
     .root_finder(cargo_root)
@@ -394,6 +395,20 @@ mod tests {
         };
         exe(&bin.join("rustup"));
         std::os::unix::fs::symlink("rustup", bin.join("rust-analyzer")).unwrap();
+        // Homebrew's rustup links its proxies to `rustup-init`.
+        let brew = dir.path().join("brew");
+        exe(&brew.join("rustup-init"));
+        std::os::unix::fs::symlink("rustup-init", brew.join("rust-analyzer")).unwrap();
+        let r = resolve(
+            &server(),
+            &Lookup {
+                user: None,
+                path: Some(brew.into_os_string()),
+                managed: None,
+                probe: false,
+            },
+        );
+        assert!(r.is_missing(), "{r:?}");
         let managed = dir.path().join("language-servers");
         let lookup = Lookup {
             user: None,
