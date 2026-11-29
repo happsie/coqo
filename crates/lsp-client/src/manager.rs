@@ -356,16 +356,25 @@ impl LspManager {
                 loop {
                     tokio::time::sleep(tick).await;
                     let Some(mgr) = me.upgrade() else { return };
-                    mgr.reap_idle(after).await;
+                    mgr.reap_idle(after, Instant::now()).await;
                 }
             });
         }
         mgr
     }
 
+    /// One idle sweep as of `now`, with the configured `idle_after`. The
+    /// background timer calls it with the real clock; tests call it with a
+    /// clock they move themselves, so they never wait. Does nothing when
+    /// idle shutdown is off.
+    pub async fn reap_idle_at(&self, now: Instant) {
+        if let Some(after) = self.config.idle_after {
+            self.reap_idle(after, now).await;
+        }
+    }
+
     /// Shut down the instances that have had no open buffer for `after`.
-    async fn reap_idle(&self, after: Duration) {
-        let now = Instant::now();
+    async fn reap_idle(&self, after: Duration, now: Instant) {
         let idle: Vec<Arc<Instance>> = {
             let mut st = self.state();
             let mut idle = Vec::new();
