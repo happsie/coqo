@@ -16,6 +16,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::lsp::{CommandSource, Progress};
+use super::workspace::WorkspaceId;
 use crate::method::{Method, Topic};
 
 /// What installing a server would fetch: the confirm line before the first
@@ -104,7 +105,13 @@ pub struct ManagedServer {
 /// Params of [`List`] and [`Changes`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct ListParams {}
+pub struct ListParams {
+    /// The workspace whose projects are looked in: a server a project
+    /// brings (`node_modules/.bin/vtsls`) is in use there (#487). `None`:
+    /// none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+}
 
 /// Result of [`List`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

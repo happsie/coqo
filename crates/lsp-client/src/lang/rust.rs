@@ -407,6 +407,7 @@ mod tests {
                 managed: None,
                 probe: false,
                 home: None,
+                project: Vec::new(),
             },
         );
         assert!(r.is_missing(), "{r:?}");
@@ -417,6 +418,7 @@ mod tests {
             managed: Some(managed.clone()),
             probe: false,
             home: None,
+            project: Vec::new(),
         };
         let def = server();
         let r = resolve(&def, &lookup);

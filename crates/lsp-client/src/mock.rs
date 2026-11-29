@@ -18,7 +18,8 @@
 //! - hover `**word**`, a fixed signature, three completions (one resolved
 //!   lazily), rename of every occurrence, code actions (one resolved
 //!   lazily, one running a command that sends `workspace/applyEdit`, a
-//!   quick fix for `TODO` diagnostics), inlay hints after `let`, semantic
+//!   quick fix for `TODO` diagnostics, and when asked for
+//!   `source.organizeImports`, sorting the `import` lines), inlay hints after `let`, semantic
 //!   tokens, formatting (trailing whitespace, and indentation by brace depth
 //!   in the options' `tabSize` and `insertSpaces`), pushed and pulled
 //!   diagnostics (`TODO`), virtual documents;
@@ -176,6 +177,33 @@ impl Mock {
             "start": text.to_lsp(coqo_protocol::methods::lsp::Pos::new(line, a), enc),
             "end": text.to_lsp(coqo_protocol::methods::lsp::Pos::new(line, b), enc),
         })
+    }
+
+    /// The edit that sorts and dedups the `import` lines from the first to
+    /// the last, if the file has any.
+    fn organize_imports(&self, uri: &str) -> Option<Value> {
+        let docs = self.docs();
+        let text = &docs.get(uri)?.text;
+        let lines: Vec<String> = (0..text.lines() as u32)
+            .map(|l| text.line(l).into_owned())
+            .collect();
+        let imports: Vec<usize> = (0..lines.len())
+            .filter(|&l| lines[l].starts_with("import "))
+            .collect();
+        let (&first, &last) = (imports.first()?, imports.last()?);
+        let mut sorted: Vec<&str> = lines[first..=last]
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.starts_with("import "))
+            .collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let new_text = sorted.join("\n");
+        let end = lines[last].len() as u32;
+        Some(json!({"range": {
+            "start": text.to_lsp(coqo_protocol::methods::lsp::Pos::new(first as u32, 0), self.enc()),
+            "end": text.to_lsp(coqo_protocol::methods::lsp::Pos::new(last as u32, end), self.enc()),
+        }, "newText": new_text}))
     }
 
     /// The word at a request's position, with its line and columns.
@@ -676,6 +704,21 @@ impl Mock {
                 if let Some(d) = diags.first() {
                     out.push(json!({"title": "Fix TODO", "kind": "quickfix", "isPreferred": true, "diagnostics": [d],
                         "edit": {"changes": {uri.clone(): [{"range": d["range"], "newText": "DONE"}]}}}));
+                }
+                // Asked for: sort and dedup the `import` lines, when the
+                // file has some.
+                let only: Vec<&str> = params
+                    .pointer("/context/only")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                if only.iter().any(|k| "source.organizeImports".starts_with(k))
+                    && let Some(edit) = self.organize_imports(&uri)
+                {
+                    out.push(
+                        json!({"title": "Organize imports", "kind": "source.organizeImports",
+                        "edit": {"changes": {uri.clone(): [edit]}}}),
+                    );
                 }
                 json!(out)
             }

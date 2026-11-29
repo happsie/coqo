@@ -2843,6 +2843,11 @@
           "const": "known",
           "description": "The user's own install in a known place: a VS Code extension's\nfolder, a JetBrains Toolbox app (#460).",
           "type": "string"
+        },
+        {
+          "const": "project",
+          "description": "The project's own copy: `node_modules/.bin/vtsls`,\n`vendor/bin/phpactor` (#487).",
+          "type": "string"
         }
       ]
     },
@@ -8652,6 +8657,19 @@
     },
     "ListParams2": {
       "description": "Params of [`List`] and [`Changes`].",
+      "properties": {
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace whose projects are looked in: a server a project\nbrings (`node_modules/.bin/vtsls`) is in use there (#487). `None`:\nnone is."
+        }
+      },
       "type": "object"
     },
     "ListParams3": {

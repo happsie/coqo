@@ -75,6 +75,7 @@ pub fn phpactor() -> ServerDef {
         vec![DocumentFilter::new("php", FILES)],
     )
     .args(&["language-server"])
+    .project_bins(&["vendor/bin/phpactor"])
     .roots(RootMode::Outermost, &["composer.json"])
     .version_args(&["--version"])
     .options(options())
@@ -107,6 +108,7 @@ pub fn intelephense() -> ServerDef {
         vec![DocumentFilter::new("php", FILES)],
     )
     .args(&["--stdio"])
+    .project_bins(&["node_modules/.bin/intelephense"])
     .roots(RootMode::Outermost, &["composer.json"])
     .version_args(&["--version"])
     .options(options())

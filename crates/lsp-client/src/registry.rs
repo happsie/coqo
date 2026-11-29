@@ -574,6 +574,10 @@ pub struct ServerDef {
     pub name: String,
     /// Program names to look for on `PATH`, in order.
     pub commands: Vec<String>,
+    /// The project's own copies, relative to a project folder
+    /// (`node_modules/.bin/vtsls`, `vendor/bin/phpactor`), tried after the
+    /// user's setting and before `PATH` (#487).
+    pub project_bins: Vec<String>,
     /// A command that prints the program's path (`rustup which
     /// rust-analyzer`), tried after `PATH`.
     pub probe: Option<Vec<String>>,
@@ -658,6 +662,7 @@ impl ServerDef {
             id: id.to_owned(),
             name: name.to_owned(),
             commands: vec![command.to_owned()],
+            project_bins: Vec::new(),
             probe: None,
             args: Vec::new(),
             env: Vec::new(),
@@ -774,6 +779,12 @@ impl ServerDef {
     pub fn install(mut self, recipe: InstallRecipe, runtime: Option<Runtime>) -> Self {
         self.install = Some(recipe);
         self.runtime = runtime;
+        self
+    }
+
+    /// The project's own copies of it, relative to a project folder.
+    pub fn project_bins(mut self, bins: &[&str]) -> Self {
+        self.project_bins = bins.iter().map(|b| (*b).to_owned()).collect();
         self
     }
 
@@ -1106,6 +1117,18 @@ pub struct Lookup {
     /// The user's home folder, for [`ServerDef::locate`]; `None`: known
     /// places are not looked in (tests and tools).
     pub home: Option<PathBuf>,
+    /// Project folders for [`ServerDef::project_bins`], nearest first: a
+    /// server's root and the folders above it, up to the workspace root.
+    pub project: Vec<PathBuf>,
+}
+
+/// The first of `def`'s project bins in `folders` (nearest first) that is
+/// an executable file.
+pub fn project_bin(def: &ServerDef, folders: &[PathBuf]) -> Option<PathBuf> {
+    folders
+        .iter()
+        .flat_map(|f| def.project_bins.iter().map(move |b| f.join(b)))
+        .find(|p| is_executable(p))
 }
 
 fn on_path(name: &str, path: Option<&OsString>) -> Option<PathBuf> {
@@ -1156,8 +1179,8 @@ fn accepted(def: &ServerDef, program: &Path, r: &mut Resolution) -> bool {
     }
 }
 
-/// Resolve `def`'s command: the user's override, then `PATH` (and its
-/// probe), then the user's installs in known places, then the managed
+/// Resolve `def`'s command: the user's override, then the project's own
+/// copy ([`ServerDef::project_bins`]), then `PATH` (and its probe), then the user's installs in known places, then the managed
 /// install folder; a program [`ServerDef::accept`] rejects is skipped.
 /// Blocking (it may stat files and run the probe): call it off the async
 /// workers.
@@ -1181,6 +1204,20 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
             r.program = Some(p);
             r.source = Some(CommandSource::User);
             return r;
+        }
+    }
+    if !def.project_bins.is_empty() && !lookup.project.is_empty() {
+        r.tried
+            .push(format!("{} in the project", def.project_bins.join(", ")));
+        for folder in &lookup.project {
+            for bin in &def.project_bins {
+                let p = folder.join(bin);
+                if is_executable(&p) && accepted(def, &p, &mut r) {
+                    r.program = Some(p);
+                    r.source = Some(CommandSource::Project);
+                    return r;
+                }
+            }
         }
     }
     for name in &def.commands {
@@ -1355,6 +1392,7 @@ mod tests {
             managed: Some(managed.clone()),
             probe: false,
             home: None,
+            project: Vec::new(),
         };
         let r = resolve(&def, &lookup);
         assert!(r.is_missing());
@@ -1389,5 +1427,43 @@ mod tests {
         assert_eq!(def.setting(Some("java.format")), json!({"on": true}));
         assert_eq!(def.setting(Some("java.nope")), Value::Null);
         assert_eq!(def.setting(None), def.settings);
+    }
+
+    #[test]
+    fn a_project_bin_wins_over_path_and_loses_to_the_setting() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let bin = dir.path().join("bin");
+        let repo = dir.path().join("repo");
+        let app = repo.join("packages/app");
+        for (id, name, local) in [
+            ("vtsls", "vtsls", "node_modules/.bin/vtsls"),
+            ("phpactor", "phpactor", "vendor/bin/phpactor"),
+        ] {
+            let def = Registry::builtin().get(id).unwrap().as_ref().clone();
+            exe(&bin.join(name));
+            let mut lookup = Lookup {
+                path: Some(bin.clone().into_os_string()),
+                project: vec![app.clone(), repo.join("packages"), repo.clone()],
+                ..Lookup::default()
+            };
+            assert_eq!(resolve(&def, &lookup).source, Some(CommandSource::Path));
+            // The repository's copy, found from a package below it.
+            exe(&repo.join(local));
+            let r = resolve(&def, &lookup);
+            assert_eq!(r.source, Some(CommandSource::Project), "{id}");
+            assert_eq!(r.program, Some(repo.join(local)));
+            // The nearest one wins.
+            exe(&app.join(local));
+            assert_eq!(resolve(&def, &lookup).program, Some(app.join(local)));
+            // The user's setting still comes first.
+            lookup.user = Some(bin.join(name).display().to_string());
+            assert_eq!(resolve(&def, &lookup).source, Some(CommandSource::User));
+        }
     }
 }

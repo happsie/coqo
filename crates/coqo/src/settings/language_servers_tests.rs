@@ -106,6 +106,19 @@ fn row_texts_say_what_where_and_how_big() {
     assert_eq!(confirm(yours), None);
     assert!(actions(yours).is_empty(), "nothing to do to yours");
 
+    // The project's own copy (#487).
+    let mut project = yours.clone();
+    project.in_use.as_mut().unwrap().source = CommandSource::Project;
+    project.in_use.as_mut().unwrap().path = "/repo/node_modules/.bin/vtsls".into();
+    assert_eq!(
+        status(&project),
+        "In the project · /repo/node_modules/.bin/vtsls"
+    );
+    assert!(
+        actions(&project).is_empty(),
+        "nothing to do to the project's"
+    );
+
     assert!(
         actions(blocked).is_empty(),
         "no Install without its runtime"

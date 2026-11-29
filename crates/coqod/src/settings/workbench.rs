@@ -42,6 +42,9 @@ pub const REVIEW_SKILL: &str = "review.skill";
 /// `editor.format_on_save`: saving a file formats it first with its
 /// language server (#50).
 pub const FORMAT_ON_SAVE: &str = "editor.format_on_save";
+/// `editor.organize_imports_on_save`: saving organizes the file's imports
+/// with its language server first (#487).
+pub const ORGANIZE_IMPORTS_ON_SAVE: &str = "editor.organize_imports_on_save";
 /// `editor.tab_size`: columns per indent level when formatting a file
 /// whose `.editorconfig` and text don't say (#498).
 pub const TAB_SIZE: &str = "editor.tab_size";
@@ -202,6 +205,17 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
                 "Saving a file formats it first with its language server, when the \
              language's intellisense is on. A repository's .coqo/settings.toml can \
              set it too.",
+            ),
+            Setting::boolean(
+                ORGANIZE_IMPORTS_ON_SAVE.parse()?,
+                "Organize imports on save",
+                false,
+            )
+            .with_description(
+                "Saving a file sorts its imports and removes unused ones first, with its \
+                 language server (goimports through gopls, TypeScript's), when the \
+                 language's intellisense is on and its server can. Before format on save. \
+                 A repository's .coqo/settings.toml can set it too.",
             ),
             Setting::integer(TAB_SIZE.parse()?, "Tab size", 4)
                 .with_bounds(Some(1.0), Some(16.0))

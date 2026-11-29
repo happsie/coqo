@@ -29,3 +29,5 @@ To regenerate the screenshots, run `COQO_SHOT_DIR=<dir> cargo test -p coqo -- --
 ## Format on save
 
 Format on save (`editor.format_on_save`) formats with the file's own indentation: its `.editorconfig` (`indent_style`, `indent_size`, `tab_width`), else what its text already uses (tabs, or the most common step of its space indents), else `editor.tab_size` and `editor.insert_spaces`.
+
+Organize imports on save (`editor.organize_imports_on_save`, off by default, #487) runs first: the server's `source.organizeImports` (goimports through gopls, TypeScript's), when it has one. Either can be on alone.

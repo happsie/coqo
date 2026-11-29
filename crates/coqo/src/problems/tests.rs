@@ -615,3 +615,45 @@ fn problems_screenshots() {
         eprintln!("wrote {}", path.display());
     }
 }
+
+// ---- #487: organize imports on save ------------------------------------------
+
+#[test]
+fn organize_imports_on_save_runs_before_format_and_is_skipped_without_one() {
+    let mut ui = open_ui();
+    let imports = "import b.B\nimport a.A\nimport b.B\n\nclass Imp {   \n}\n";
+    let plain = "class Plain {   \n}\n";
+    write(&ui.fixture.project, "src/main/kotlin/Imp.kt", imports);
+    write(&ui.fixture.project, "src/main/kotlin/Kept.kt", imports);
+    write(&ui.fixture.project, "src/main/kotlin/Plain.kt", plain);
+    let set = |ui: &mut Ui, key: &str, on: bool| {
+        ui.cx
+            .update(|cx| crate::settings::set(cx, key, Some(on.into()), None))
+    };
+    set(&mut ui, crate::settings::FORMAT_ON_SAVE, true);
+    ui.kotlin_on();
+    // Off (the default): the imports are left as they are.
+    let file = "src/main/kotlin/Kept.kt";
+    let tab = ui.open(file);
+    let got = save_file_and_read(&mut ui, &tab, file, |t| !t.contains("   \n"));
+    assert_eq!(got, imports.replace("   \n", "\n"));
+    // On: sorted and deduplicated, then formatted.
+    set(&mut ui, crate::settings::ORGANIZE_IMPORTS_ON_SAVE, true);
+    let file = "src/main/kotlin/Imp.kt";
+    let tab = ui.open(file);
+    let got = save_file_and_read(&mut ui, &tab, file, |t| !t.contains("   \n"));
+    assert_eq!(got, "import a.A\nimport b.B\n\nclass Imp {\n}\n");
+    // A file the server has no organize imports for still formats and
+    // saves.
+    let file = "src/main/kotlin/Plain.kt";
+    let tab = ui.open(file);
+    let got = save_file_and_read(&mut ui, &tab, file, |t| !t.contains("   \n"));
+    assert_eq!(got, "class Plain {\n}\n");
+    // Without format on save, organize imports runs alone.
+    set(&mut ui, crate::settings::FORMAT_ON_SAVE, false);
+    write(&ui.fixture.project, "src/main/kotlin/Alone.kt", imports);
+    let file = "src/main/kotlin/Alone.kt";
+    let tab = ui.open(file);
+    let got = save_file_and_read(&mut ui, &tab, file, |t| t.starts_with("import a.A"));
+    assert_eq!(got, "import a.A\nimport b.B\n\nclass Imp {   \n}\n");
+}

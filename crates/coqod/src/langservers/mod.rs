@@ -61,6 +61,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::intellisense::{InstallProgress, ServerInstaller};
 use crate::settings::SettingsService;
+use crate::workspace::WorkspaceService;
 
 /// Versions of a server kept: the one in use and one to roll back to.
 const KEEP: usize = 2;
@@ -134,6 +135,8 @@ struct Inner {
     http: Result<Http, String>,
     settings: Option<Arc<SettingsService>>,
     lsp: Mutex<Option<Arc<LspManager>>>,
+    /// For a workspace's roots, where its projects' own servers are.
+    workspaces: Mutex<Option<Arc<WorkspaceService>>>,
     state: Mutex<State>,
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     changes: Arc<SeqLog<ServersChanged>>,
@@ -191,6 +194,7 @@ impl LangServers {
                 http,
                 settings,
                 lsp: Mutex::new(None),
+                workspaces: Mutex::new(None),
                 state: Mutex::default(),
                 locks: Mutex::default(),
                 changes: Arc::new(SeqLog::new(CHANGE_LOG)),
@@ -214,6 +218,16 @@ impl LangServers {
     /// resolves the command again.
     pub fn attach(&self, manager: Arc<LspManager>) {
         *self.inner.lsp.lock().unwrap_or_else(|e| e.into_inner()) = Some(manager);
+    }
+
+    /// Look up workspaces' roots in `workspaces`, so a list for a workspace
+    /// shows the servers its projects bring (#487).
+    pub fn attach_workspaces(&self, workspaces: Arc<WorkspaceService>) {
+        *self
+            .inner
+            .workspaces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(workspaces);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -261,13 +275,32 @@ impl LangServers {
             .map(str::to_owned)
     }
 
-    fn lookup(&self, id: &str) -> Lookup {
+    fn lookup(&self, id: &str, project: Vec<PathBuf>) -> Lookup {
         Lookup {
             user: self.user_command(id),
             path: self.inner.config.env.path.clone(),
             managed: Some(self.root().to_path_buf()),
             probe: self.inner.config.probe,
             home: self.inner.config.home.clone(),
+            project,
+        }
+    }
+
+    /// `workspace`'s roots, for the project's own servers (#487).
+    async fn project_folders(&self, workspace: Option<&str>) -> Vec<PathBuf> {
+        let workspaces = self
+            .inner
+            .workspaces
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match (workspaces, workspace) {
+            (Some(s), Some(w)) => s
+                .roots(w.into())
+                .await
+                .map(|roots| roots.into_iter().map(|(_, p)| p).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
         }
     }
 
@@ -381,9 +414,10 @@ impl LangServers {
 
     // ---- reading -----------------------------------------------------------------
 
-    /// One server's row. Blocking.
-    fn row_blocking(&self, def: &ServerDef) -> ManagedServer {
-        let resolution: Resolution = registry::resolve(def, &self.lookup(&def.id));
+    /// One server's row, as it runs in `project` folders. Blocking.
+    fn row_blocking(&self, def: &ServerDef, project: &[PathBuf]) -> ManagedServer {
+        let resolution: Resolution =
+            registry::resolve(def, &self.lookup(&def.id, project.to_vec()));
         let installed = managed::installed_versions(self.root(), &def.id);
         let pinned = def.install.as_ref().map(|r| r.version().to_owned());
         let in_use = resolution.program.as_ref().map(|p| InUse {
@@ -439,21 +473,22 @@ impl LangServers {
 
     async fn row(&self, def: Arc<ServerDef>) -> ManagedServer {
         let me = self.clone();
-        tokio::task::spawn_blocking(move || me.row_blocking(&def))
+        tokio::task::spawn_blocking(move || me.row_blocking(&def, &[]))
             .await
             .unwrap_or_else(|e| panic!("langservers row: {e}"))
     }
 
-    /// `langservers/list`.
-    pub async fn list(&self) -> ListResult {
+    /// `langservers/list`: as the servers run in `workspace`'s projects.
+    pub async fn list(&self, workspace: Option<&str>) -> ListResult {
         let me = self.clone();
+        let project = self.project_folders(workspace).await;
         let servers = tokio::task::spawn_blocking(move || {
             me.inner
                 .config
                 .registry
                 .all()
                 .iter()
-                .map(|d| me.row_blocking(d))
+                .map(|d| me.row_blocking(d, &project))
                 .collect()
         })
         .await
@@ -974,9 +1009,9 @@ impl ServerInstaller for LangServers {
 /// Register `langservers/*`.
 pub fn register(router: Router, svc: LangServers) -> Router {
     let s = svc.clone();
-    let r = router.method_with::<lsm::List, _, _>(Access::daemon(), move |_ctx, _p| {
+    let r = router.method_with::<lsm::List, _, _>(Access::daemon(), move |_ctx, p| {
         let s = s.clone();
-        async move { Ok(s.list().await) }
+        async move { Ok(s.list(p.workspace.as_ref().map(|w| w.0.as_str())).await) }
     });
     let s = svc.clone();
     let r = r.method_with::<lsm::Install, _, _>(Access::daemon(), move |_ctx, p| {
