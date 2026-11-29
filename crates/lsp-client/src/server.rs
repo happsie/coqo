@@ -457,10 +457,13 @@ async fn serve_incoming(
                     | "workspace/diagnostic/refresh"
                     | "workspace/codeLens/refresh"
                     | "workspace/inlineValue/refresh" => Ok(Value::Null),
-                    _ => Err(RpcError::new(
-                        METHOD_NOT_FOUND,
-                        format!("Coqo does not handle {method}"),
-                    )),
+                    _ => match s.def.replies.iter().find(|(m, _)| *m == method) {
+                        Some((_, result)) => Ok(result.clone()),
+                        None => Err(RpcError::new(
+                            METHOD_NOT_FOUND,
+                            format!("Coqo does not handle {method}"),
+                        )),
+                    },
                 };
                 s.conn.respond(id, result);
             }

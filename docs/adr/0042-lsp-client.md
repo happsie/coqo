@@ -186,6 +186,11 @@ Each language's servers are built in a module of `coqo_lsp_client::lang` (`lang:
 - **The project's TypeScript.** The nearest `node_modules/typescript/lib` with a `tsserver.js`, at or above the root, becomes `typescript.tsdk`, so diagnostics match the project's `tsc`. A TypeScript without `tsserver.js` (a native-only build) is skipped. `lsp.vtsls.workspace_typescript = false` uses vtsls's bundled TypeScript instead.
 - **Formatting** uses the project's Prettier (`lsp.vtsls.prettier`, on by default), else TypeScript's formatter.
 - **Navigation** into `node_modules` `.d.ts` files gives `Workspace` targets when they're inside the workspace root, and `External` ones otherwise.
+- **Companions of TypeScript** (`companion_of: ["typescript"]`; ADR 0044). They run while the bolt is on for TypeScript, and have no switch of their own:
+  - **ESLint** (`vscode-eslint-language-server`) uses the project's own `eslint` and config (flat or legacy). Its settings are VS Code's, with `workspaceFolder` set per root. Its custom requests (`eslint/confirmESLintExecution` and the like) get fixed answers through `ServerDef::replies`.
+  - **HTML, CSS (with SCSS and Less) and JSON** come from `vscode-langservers-extracted`. The JSON server handles only `file:` schemas, so it never downloads one. `tsconfig*.json` files are `jsonc`.
+  - **Emmet** (`emmet-language-server`) gives abbreviation completions in HTML, CSS and JSX/TSX.
+  - The HTML, CSS and JSON servers also format with the project's Prettier when it has one.
 
 **Per-instance launch** (#465, `ServerDef::launch`, `fn(&ServerDef, program, &ConfigContext) -> Result<Launch, String>`): how one instance runs, from the program found and its project root: `Launch { program, args, env }`. It runs before the process starts (blocking, on a worker), so it may create folders and look at the install. An error says why the server cannot run; the instance is `Failed` with that message. Without one, the program runs with the definition's static arguments.
 

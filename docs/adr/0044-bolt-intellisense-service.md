@@ -19,6 +19,10 @@ PLAN §7.1.1 had the service as part of an `lsp` mod. Mods are set aside for now
 - the topic `changes{workspace}`, live only: list again.
 
 **A language is one switch.** It covers the servers of the registry that share a first language id (`kotlin`). A language with several servers (PHP: phpactor, intelephense) runs the one the user picked (`intellisense.php.server`) if it is installed, else the first one installed.
+
+**Companions** (added with #49). A server with `companion_of: [<language>]` has no switch of its own, and the bolt doesn't list it. Examples are ESLint, Emmet and the HTML/CSS/JSON servers, which are companions of TypeScript.
+- It starts with its language when it is installed. A missing companion is skipped, and the language runs without it.
+- It stops when none of its languages is on or woken by an agent.
 - **Mixed Java and Kotlin are two rows,** Java (JDT LS) and Kotlin (kotlin-lsp). This matches ADR 0041's two servers, with their separate memory, and board 1.
 - The bolt lists the languages that have files in the workspace, counted by extension from the workspace's file index. It also lists any language that is on, awake or not installed.
 

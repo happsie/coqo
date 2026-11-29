@@ -15,6 +15,10 @@
 //!   kotlin-lsp side by side), each with its own switch and memory. The
 //!   bolt lists those with files in the workspace (by extension, from the
 //!   file index), and any that is on or awake.
+//! - **Companions.** A server that is a companion of languages
+//!   ([`ServerDef::companion_of`]: ESLint, Emmet and the HTML/CSS/JSON
+//!   servers of TypeScript) has no switch: it starts when one of them is on
+//!   (if it is installed) and stops when none is.
 //! - **On or off.** The bolt's switch for the workspace (kept in the
 //!   workspace's state, so it survives restarts), else
 //!   `intellisense.<language>` in the workspace's `.coqo/settings.toml`,
@@ -100,6 +104,8 @@ pub struct Language {
     pub extensions: Vec<String>,
     /// Its servers, in the registry's order.
     pub servers: Vec<Arc<ServerDef>>,
+    /// Servers that run alongside whichever of `servers` runs.
+    pub companions: Vec<Arc<ServerDef>>,
 }
 
 impl Language {
@@ -127,7 +133,7 @@ fn pick_server(
 /// The bolt's languages for `registry`'s servers, in its order.
 pub fn languages(registry: &Registry) -> Vec<Language> {
     let mut out: Vec<Language> = Vec::new();
-    for def in registry.all() {
+    for def in registry.all().iter().filter(|d| d.companion_of.is_empty()) {
         let Some(first) = def.languages().into_iter().next() else {
             continue;
         };
@@ -152,7 +158,13 @@ pub fn languages(registry: &Registry) -> Vec<Language> {
                 id: first,
                 extensions,
                 servers: vec![Arc::clone(def)],
+                companions: Vec::new(),
             }),
+        }
+    }
+    for def in registry.all().iter().filter(|d| !d.companion_of.is_empty()) {
+        for lang in out.iter_mut().filter(|l| def.companion_of.contains(&l.id)) {
+            lang.companions.push(Arc::clone(def));
         }
     }
     out
@@ -606,6 +618,7 @@ impl IntellisenseService {
             .get(workspace)
             .is_some_and(|w| w.woken.contains_key(language));
         let manager = self.lsp.manager();
+        self.apply_companions(workspace, lang, on || awake).await;
         if on || awake {
             let Some(server) = self.pick(workspace, lang).await else {
                 return;
@@ -639,6 +652,39 @@ impl IntellisenseService {
                     && let Err(e) = manager.stop(&workspace.0, &s.id).await
                 {
                     tracing::warn!(workspace = %workspace.0, server = %s.id, error = %e.message, "a language server did not stop");
+                }
+            }
+        }
+    }
+
+    /// Start `lang`'s companions that are installed (`on`), or stop those no
+    /// other language that is on or awake needs.
+    async fn apply_companions(&self, workspace: &WorkspaceId, lang: &Language, on: bool) {
+        let manager = self.lsp.manager();
+        for c in &lang.companions {
+            let enabled = manager.is_enabled(&workspace.0, &c.id);
+            if on && !enabled {
+                match manager.start(&workspace.0, &c.id).await {
+                    // Not installed: the language runs without it.
+                    Ok(_) => {}
+                    Err(e) if e.code == codes::LSP_SERVER_MISSING => {}
+                    Err(e) => {
+                        tracing::warn!(workspace = %workspace.0, server = %c.id, error = %e.message, "a companion server did not start");
+                    }
+                }
+            } else if !on && enabled {
+                let needed = c.companion_of.iter().any(|other| {
+                    other != &lang.id && {
+                        let (wanted, _) = self.wanted(workspace, other);
+                        wanted
+                            || self
+                                .state()
+                                .get(workspace)
+                                .is_some_and(|w| w.woken.contains_key(other.as_str()))
+                    }
+                });
+                if !needed && let Err(e) = manager.stop(&workspace.0, &c.id).await {
+                    tracing::warn!(workspace = %workspace.0, server = %c.id, error = %e.message, "a companion server did not stop");
                 }
             }
         }

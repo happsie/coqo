@@ -584,6 +584,14 @@ pub struct ServerDef {
     pub launch: Option<LaunchFn>,
     /// The notification that says it has loaded its project.
     pub ready: Option<ReadySignal>,
+    /// The ⚡ bolt languages (`typescript`) it runs alongside, as a
+    /// companion: it has no switch of its own, and starts and stops with
+    /// those languages' servers (ESLint, Emmet, the HTML/CSS/JSON servers).
+    /// Empty: a language's own server.
+    pub companion_of: Vec<String>,
+    /// Fixed answers to the server's own requests (`eslint/openDoc`), by
+    /// method.
+    pub replies: Vec<(String, Value)>,
     globs: Arc<Vec<(String, GlobSet)>>,
 }
 
@@ -615,6 +623,8 @@ impl ServerDef {
             formatter: None,
             launch: None,
             ready: None,
+            companion_of: Vec::new(),
+            replies: Vec::new(),
             globs: Arc::default(),
         };
         def.compile();
@@ -721,6 +731,18 @@ impl ServerDef {
     /// With options users set.
     pub fn options(mut self, options: Vec<ServerOption>) -> Self {
         self.options = options;
+        self
+    }
+
+    /// A companion of the bolt languages `languages`.
+    pub fn companion_of(mut self, languages: &[&str]) -> Self {
+        self.companion_of = languages.iter().map(|l| (*l).to_owned()).collect();
+        self
+    }
+
+    /// Answer the server's request `method` with `result`.
+    pub fn reply(mut self, method: &str, result: Value) -> Self {
+        self.replies.push((method.to_owned(), result));
         self
     }
 
@@ -892,6 +914,11 @@ const JVM_ROOTS: &[&str] = crate::lang::java::ROOT_MARKERS;
 fn builtin_defs() -> Vec<ServerDef> {
     vec![
         crate::lang::web::vtsls(),
+        crate::lang::web::eslint(),
+        crate::lang::web::html(),
+        crate::lang::web::css(),
+        crate::lang::web::json(),
+        crate::lang::web::emmet(),
         crate::lang::java::server(),
         ServerDef::new(
             "kotlin-lsp",
@@ -1126,7 +1153,14 @@ mod tests {
                 .map(|(d, lang)| format!("{}:{lang}", d.id))
                 .collect()
         };
-        assert_eq!(ids("/w/src/App.tsx"), ["vtsls:typescriptreact"]);
+        assert_eq!(
+            ids("/w/src/App.tsx"),
+            [
+                "vtsls:typescriptreact",
+                "eslint:typescriptreact",
+                "emmet:typescriptreact"
+            ]
+        );
         assert_eq!(ids("/w/src/Main.java"), ["jdtls:java"]);
         assert_eq!(ids("/w/src/Main.kt"), ["kotlin-lsp:kotlin"]);
         assert_eq!(ids("/w/a.php"), ["phpactor:php", "intelephense:php"]);

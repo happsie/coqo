@@ -24,10 +24,13 @@
 //!    arguments (JDT LS's per-project `-data`) and may run the program
 //!    differently (`java -jar`); a `ready_when` signal keeps an instance
 //!    `Indexing` until the server says its project is loaded.
-//! 5. A **formatter** the project brings, if the language has one the
+//! 5. **Companions** (`companion_of`): servers that run alongside a bolt
+//!    language's own server, without a switch (ESLint for TypeScript).
+//!    `replies` answers their custom requests.
+//! 6. A **formatter** the project brings, if the language has one the
 //!    project pins (Prettier: `lang::web`), as an
 //!    [`ExternalFormatter`](crate::registry::ExternalFormatter).
-//! 6. **Tests:** unit tests of the root rule and `configure` here; a test of
+//! 7. **Tests:** unit tests of the root rule and `configure` here; a test of
 //!    the real server against a fixture under `fixtures/` that skips when the
 //!    server is not installed (`crates/lsp-client/tests/<language>.rs`, with
 //!    the shared `tests/common`).
