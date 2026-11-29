@@ -37,7 +37,7 @@ use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
-    agents, alerts, code_hosts, commands, file_ops, inbox, methods, path_moves, pr_view,
+    agents, ai_review, alerts, code_hosts, commands, file_ops, inbox, methods, path_moves, pr_view,
     pr_walkthrough, pr_worktree, secrets, terminal, updates,
 };
 
@@ -174,7 +174,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         polled_inbox,
         ctx.shutdown.clone(),
     );
-    let router = threads::register(router, thread_service);
+    let router = threads::register(router, Arc::clone(&thread_service));
     let walkthrough_service = WalkthroughService::open(
         &ctx.data.global_db(),
         Arc::clone(&workspaces),
@@ -189,6 +189,17 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     walkthrough_service.link_attach(
         crate::pr_attach::PrAttachments::new(Arc::clone(&pr_service))
             as Arc<dyn walkthroughs::PrAttach>,
+    );
+    // AI review drafts (#110): kept here until the user accepts them into
+    // their pending review.
+    let router = ai_review::register(
+        router,
+        ai_review::AiReviewService::open(
+            &ctx.data.global_db(),
+            Arc::clone(&pr_service),
+            thread_service,
+            Arc::clone(&pr_worktrees) as Arc<dyn walkthroughs::PrIndex>,
+        )?,
     );
     let router = pr_walkthrough::register(
         router,

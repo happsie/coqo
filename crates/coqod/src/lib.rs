@@ -58,6 +58,7 @@
 //! Clients reach the daemon through `coqo-client`, never this crate.
 
 pub mod agents;
+pub mod ai_review;
 pub mod alerts;
 pub mod auth;
 pub mod buffers;

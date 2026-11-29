@@ -1,6 +1,48 @@
 {
   "$comment": "Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit.",
   "$defs": {
+    "AcceptDraftParams": {
+      "description": "Params of [`AcceptDraft`].",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The draft."
+        },
+        "edit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DraftEdit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The user's edit; absent adds it as drafted."
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "type": "object"
+    },
+    "AcceptDraftResult": {
+      "description": "Result of [`AcceptDraft`].",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/AiDraft",
+          "description": "The draft, accepted."
+        },
+        "thread": {
+          "$ref": "#/$defs/Thread",
+          "description": "The pending thread it became."
+        }
+      },
+      "required": [
+        "thread",
+        "draft"
+      ],
+      "type": "object"
+    },
     "AcceptanceCriterion": {
       "description": "One acceptance criterion of a session's task.",
       "properties": {
@@ -415,6 +457,110 @@
       "required": [
         "text",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "AiDraft": {
+      "description": "A comment an AI review drafted. Only the user can make it a comment.",
+      "properties": {
+        "body": {
+          "description": "What and why, in markdown.",
+          "type": "string"
+        },
+        "change": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request it is for."
+        },
+        "createdAt": {
+          "description": "Made, Unix milliseconds.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "headSha": {
+          "description": "The head commit it was made for.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The draft."
+        },
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadLines"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The lines, 1-based; absent for a comment on the whole file."
+        },
+        "outdated": {
+          "description": "The change request's head moved since it was made: its lines may no\nlonger be the ones it is about. It can be read and discarded, not\naccepted.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The file, at the head (its old path for a line of a renamed file's\nbase).",
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The agent session that made it."
+        },
+        "severity": {
+          "$ref": "#/$defs/DraftSeverity",
+          "description": "How much it matters."
+        },
+        "side": {
+          "$ref": "#/$defs/ThreadSide",
+          "description": "`old`: lines of the base (at the merge base); `new`: of the head."
+        },
+        "skill": {
+          "description": "The review skill that made it (a Claude Code skill's name or a\n`SKILL.md` path); absent for Coqo's default review.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/DraftState",
+          "description": "Open or accepted."
+        },
+        "suggestion": {
+          "description": "A suggested change: the text to put in place of `lines` of the\nhead.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thread": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Accepted: the pending thread it became."
+        },
+        "title": {
+          "description": "The finding in a few words: \"Blocking call without a timeout.\"",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "change",
+        "headSha",
+        "path",
+        "side",
+        "title",
+        "body",
+        "severity",
+        "session",
+        "createdAt",
+        "state"
       ],
       "type": "object"
     },
@@ -4033,6 +4179,195 @@
       },
       "required": [
         "ids"
+      ],
+      "type": "object"
+    },
+    "DraftChange": {
+      "description": "The event of [`DraftChanges`].",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/AiDraft",
+          "description": "The draft as it is now (as it was, when discarded)."
+        },
+        "kind": {
+          "$ref": "#/$defs/DraftChangeKind",
+          "description": "What happened."
+        }
+      },
+      "required": [
+        "kind",
+        "draft"
+      ],
+      "type": "object"
+    },
+    "DraftChangeKind": {
+      "description": "What happened to a draft, in [`DraftChange`].",
+      "oneOf": [
+        {
+          "const": "added",
+          "description": "The agent proposed it.",
+          "type": "string"
+        },
+        {
+          "const": "accepted",
+          "description": "The user added it to their pending review.",
+          "type": "string"
+        },
+        {
+          "const": "discarded",
+          "description": "The user discarded it.",
+          "type": "string"
+        }
+      ]
+    },
+    "DraftEdit": {
+      "description": "The user's edit of a draft before it is added (Edit, then Add).",
+      "properties": {
+        "body": {
+          "description": "The comment as the user left it (in place of the title and body).",
+          "type": "string"
+        },
+        "suggestion": {
+          "description": "The suggested change as the user left it; absent removes it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "DraftId": {
+      "description": "Identifies a draft. Assigned by the daemon, never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "DraftInput": {
+      "description": "One finding, as the agent proposes it.",
+      "properties": {
+        "body": {
+          "description": "What and why, in markdown.",
+          "type": "string"
+        },
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadLines"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The lines, 1-based; omit for a comment on the whole file."
+        },
+        "path": {
+          "description": "The file, relative to the repository's root, at the head.",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/DraftSeverity",
+          "default": "suggestion",
+          "description": "How much it matters (default `suggestion`)."
+        },
+        "side": {
+          "$ref": "#/$defs/ThreadSide",
+          "default": "new",
+          "description": "`new` (default): lines of the head; `old`: removed lines of the\nbase."
+        },
+        "suggestion": {
+          "description": "The replacement for `lines` of the head, if there is a concrete fix.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "The finding in a few words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "title",
+        "body"
+      ],
+      "type": "object"
+    },
+    "DraftParams": {
+      "description": "Params of [`DiscardDraft`].",
+      "properties": {
+        "draft": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The draft."
+        }
+      },
+      "required": [
+        "draft"
+      ],
+      "type": "object"
+    },
+    "DraftSeverity": {
+      "description": "How much a finding matters, as the review skill judged it. Shown to\nthe user; never posted.",
+      "oneOf": [
+        {
+          "const": "blocking",
+          "description": "It must change before merging: a bug, a security hole, data loss.",
+          "type": "string"
+        },
+        {
+          "const": "important",
+          "description": "It should change: a real problem, not a blocker.",
+          "type": "string"
+        },
+        {
+          "const": "suggestion",
+          "description": "Worth considering.",
+          "type": "string"
+        },
+        {
+          "const": "nit",
+          "description": "A nit: style, naming, wording.",
+          "type": "string"
+        }
+      ]
+    },
+    "DraftState": {
+      "description": "Where a draft stands.",
+      "oneOf": [
+        {
+          "const": "open",
+          "description": "Waiting for the user: accept, edit or discard.",
+          "type": "string"
+        },
+        {
+          "const": "accepted",
+          "description": "The user added it to their pending review: `thread` is its thread.",
+          "type": "string"
+        }
+      ]
+    },
+    "DraftsResult": {
+      "description": "Result of [`Drafts`].",
+      "properties": {
+        "drafts": {
+          "description": "Every draft, open and accepted, oldest first.",
+          "items": {
+            "$ref": "#/$defs/AiDraft"
+          },
+          "type": "array"
+        },
+        "headSha": {
+          "description": "The change request's head commit now, which `outdated` compares\nwith.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "drafts",
+        "headSha"
       ],
       "type": "object"
     },
@@ -9190,6 +9525,66 @@
       ],
       "type": "object"
     },
+    "ProposeParams": {
+      "description": "Params of [`Propose`].",
+      "properties": {
+        "drafts": {
+          "description": "The findings, at most [`MAX_DRAFTS_PER_CALL`].",
+          "items": {
+            "$ref": "#/$defs/DraftInput"
+          },
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The agent session proposing."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The session's workspace: a change request's local worktree."
+        }
+      },
+      "required": [
+        "workspace",
+        "session",
+        "drafts"
+      ],
+      "type": "object"
+    },
+    "ProposeResult": {
+      "description": "Result of [`Propose`].",
+      "properties": {
+        "added": {
+          "description": "The drafts kept, in order.",
+          "items": {
+            "$ref": "#/$defs/AiDraft"
+          },
+          "type": "array"
+        },
+        "change": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request the drafts are for."
+        },
+        "headSha": {
+          "description": "The head commit they were checked against.",
+          "type": "string"
+        },
+        "rejected": {
+          "description": "The ones not kept, with why.",
+          "items": {
+            "$ref": "#/$defs/RejectedDraft"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "change",
+        "headSha",
+        "added",
+        "rejected"
+      ],
+      "type": "object"
+    },
     "ProtocolVersion": {
       "description": "A protocol version: `major.minor`.",
       "properties": {
@@ -10076,6 +10471,26 @@
       },
       "type": "object"
     },
+    "RejectedDraft": {
+      "description": "A finding [`Propose`] did not keep, and why.",
+      "properties": {
+        "index": {
+          "description": "Its index in `drafts`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reason": {
+          "description": "Why, for the agent to fix it: \"src/a.rs line 90 is not in the\ndiff …\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "reason"
+      ],
+      "type": "object"
+    },
     "ReleaseInfo": {
       "description": "A release, as the updater offers it.",
       "properties": {
@@ -10875,6 +11290,31 @@
           "type": "object"
         }
       ]
+    },
+    "ReviewSessionParams": {
+      "description": "Params of [`ReviewSession`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request under review."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The agent session reviewing it (in its local worktree)."
+        },
+        "skill": {
+          "description": "The review skill it runs; absent for Coqo's default review.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "session"
+      ],
+      "type": "object"
     },
     "Risk": {
       "additionalProperties": false,
@@ -18574,6 +19014,17 @@
         "$ref": "#/$defs/ToolsParams"
       }
     },
+    "prs/acceptDraft": {
+      "description": "Add an AI review draft (as drafted or edited) to the user's pending review on the host; nothing is posted.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AcceptDraftParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AcceptDraftResult"
+      }
+    },
     "prs/checkout": {
       "description": "Check a change request out locally: fetch its head and make its one worktree (idempotent). Fails with 1608 when the repository is not cloned.",
       "direction": "client→server",
@@ -18607,6 +19058,17 @@
         "$ref": "#/$defs/Thread"
       }
     },
+    "prs/discardDraft": {
+      "description": "Throw an AI review draft away; the host never saw it.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/DraftParams"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
     "prs/discardReview": {
       "description": "Throw away the user's pending review and its comments on the host.",
       "direction": "client→server",
@@ -18616,6 +19078,28 @@
       },
       "result": {
         "$ref": "#/$defs/PrThreads"
+      }
+    },
+    "prs/draftChanges": {
+      "description": "AI review drafts added, accepted and discarded (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/DraftChange"
+      },
+      "kind": "topic",
+      "params": {
+        "type": "null"
+      }
+    },
+    "prs/drafts": {
+      "description": "A change request's AI review drafts, open and accepted, each outdated when its head moved since.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/DraftsResult"
       }
     },
     "prs/file": {
@@ -18681,6 +19165,28 @@
       },
       "kind": "topic",
       "params": {
+        "type": "null"
+      }
+    },
+    "prs/proposeDrafts": {
+      "description": "An agent's review findings, stored as drafts for the user (coqo-editor propose_review_comments): anchors are checked against the change request's diff, nothing reaches the host.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ProposeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProposeResult"
+      }
+    },
+    "prs/reviewSession": {
+      "description": "Say which agent session reviews which change request with which review skill.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ReviewSessionParams"
+      },
+      "result": {
         "type": "null"
       }
     },

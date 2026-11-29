@@ -40,6 +40,7 @@ pub const CORE_TOOLS: &[&str] = &[
     "await_skeleton",
     "publish_walkthrough",
     "reply_to_review",
+    "propose_review_comments",
 ];
 
 /// Params of [`Tools`] and the [`ToolsChanged`] topic.

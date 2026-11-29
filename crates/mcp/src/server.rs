@@ -41,7 +41,9 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      note to lines; set_acceptance_criteria again as you verify each criterion; \
      publish_walkthrough when you finish a change, before \
      saying it is done; reply_to_review once per thread when the user sends you a code review \
-     from Coqo. Paths are absolute or relative to a workspace root; \
+     from Coqo; propose_review_comments for every finding when Coqo asks you to review a pull \
+     request (they are drafts for the user, never posted). Paths are absolute or relative to a \
+     workspace root; \
      lines and columns are 1-based. Other tools here come from Coqo mods and say when to use \
      them.";
 

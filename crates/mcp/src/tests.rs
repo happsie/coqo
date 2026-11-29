@@ -207,13 +207,14 @@ fn propose_annotations(tools: &[Value]) -> &Value {
 }
 
 /// The core tools, in the order `tools/list` gives them.
-const CORE_TOOLS: [&str; 11] = [
+const CORE_TOOLS: [&str; 12] = [
     "annotate",
     "ask_question",
     "await_answer",
     "await_skeleton",
     "editor_context",
     "editor_reveal",
+    "propose_review_comments",
     "propose_skeleton",
     "publish_walkthrough",
     "reply_to_review",

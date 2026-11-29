@@ -26,7 +26,7 @@ use crate::handshake::{IncompatibleProtocol, PROTOCOL_VERSION};
 use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
-    self, agents, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, pr_walkthrough,
+    self, agents, ai_review, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, pr_walkthrough,
     pr_worktree, prs, questions, search, secrets, settings, skeletons, syntax, terminal, threads,
     update, walkthroughs, workspace,
 };
@@ -809,6 +809,35 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "A change request's comments and timeline events, oldest first.",
         ),
+        request::<ai_review::Propose>(
+            g,
+            "client→server",
+            "An agent's review findings, stored as drafts for the user (coqo-editor propose_review_comments): anchors are checked against the change request's diff, nothing reaches the host.",
+        ),
+        request::<ai_review::Drafts>(
+            g,
+            "client→server",
+            "A change request's AI review drafts, open and accepted, each outdated when its head moved since.",
+        ),
+        request::<ai_review::AcceptDraft>(
+            g,
+            "client→server",
+            "Add an AI review draft (as drafted or edited) to the user's pending review on the host; nothing is posted.",
+        ),
+        request::<ai_review::DiscardDraft>(
+            g,
+            "client→server",
+            "Throw an AI review draft away; the host never saw it.",
+        ),
+        request::<ai_review::ReviewSession>(
+            g,
+            "client→server",
+            "Say which agent session reviews which change request with which review skill.",
+        ),
+        topic::<ai_review::DraftChanges>(
+            g,
+            "AI review drafts added, accepted and discarded (live only).",
+        ),
         request::<pr_walkthrough::FindWalkthrough>(
             g,
             "client→server",
@@ -1481,6 +1510,11 @@ fn schema_covers_the_application_methods() {
         prs::Conversation::NAME,
         pr_walkthrough::FindWalkthrough::NAME,
         pr_walkthrough::ImportWalkthrough::NAME,
+        ai_review::Propose::NAME,
+        ai_review::Drafts::NAME,
+        ai_review::AcceptDraft::NAME,
+        ai_review::DiscardDraft::NAME,
+        ai_review::ReviewSession::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }
@@ -1489,6 +1523,7 @@ fn schema_covers_the_application_methods() {
         fs::Changes::NAME,
         inbox::Changes::NAME,
         pr_worktree::Progress::NAME,
+        ai_review::DraftChanges::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");

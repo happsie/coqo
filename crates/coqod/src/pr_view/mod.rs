@@ -455,11 +455,14 @@ impl PrService {
         })
     }
 
-    /// `prs/files`.
-    pub async fn files(&self, p: &PrParams) -> Result<PrFiles, ErrorObject> {
-        let (change, host) = self.host(&p.id)?;
-        // GitHub lists at most 3000 files, 100 a page: up to 30 requests,
-        // free on reopen (ETags).
+    /// Every file the change request changes, as the host lists them (with
+    /// their patches). GitHub lists at most 3000 files, 100 a page: up to
+    /// 30 requests, free on reopen (ETags).
+    pub(crate) async fn changed_files(
+        &self,
+        id: &im::ChangeRef,
+    ) -> Result<Vec<coqo_githost::ChangedFile>, ErrorObject> {
+        let (change, host) = self.host(id)?;
         let mut files = Vec::new();
         let mut after: Option<Cursor> = None;
         loop {
@@ -467,19 +470,30 @@ impl PrService {
                 .files(&change, after.as_ref())
                 .await
                 .map_err(host_error)?;
-            files.extend(page.items.into_iter().map(|f| PrFile {
+            files.extend(page.items);
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        Ok(files)
+    }
+
+    /// `prs/files`.
+    pub async fn files(&self, p: &PrParams) -> Result<PrFiles, ErrorObject> {
+        let files: Vec<PrFile> = self
+            .changed_files(&p.id)
+            .await?
+            .into_iter()
+            .map(|f| PrFile {
                 binary: f.patch.is_none() && f.additions == 0 && f.deletions == 0,
                 path: f.path,
                 previous_path: f.previous_path,
                 status: file_status(f.status),
                 additions: f.additions,
                 deletions: f.deletions,
-            }));
-            match page.next {
-                Some(next) => after = Some(next),
-                None => break,
-            }
-        }
+            })
+            .collect();
         let truncated = files.len() >= 3000;
         Ok(PrFiles { files, truncated })
     }

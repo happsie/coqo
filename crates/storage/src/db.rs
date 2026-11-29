@@ -453,6 +453,40 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
                 WHERE remote_id IS NOT NULL;
         ",
     },
+    Migration {
+        version: 22,
+        name: "ai review drafts",
+        // Comments an AI review drafted for the user (#110, ADR 0039): kept
+        // here only, never on the code host, until the user accepts one
+        // into their pending review (`state` `accepted`, `thread` its
+        // thread). `change` is the change request's key
+        // (`provider:host/owner/name#number`) and `change_ref` its JSON
+        // `ChangeRef`; `head_sha` the head commit it was made for, so a
+        // push since makes it outdated. `start_line`/`end_line` are NULL
+        // for a comment on the whole file.
+        sql: "
+            CREATE TABLE ai_review_drafts (
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                change     TEXT    NOT NULL,
+                change_ref TEXT    NOT NULL,
+                head_sha   TEXT    NOT NULL,
+                path       TEXT    NOT NULL,
+                side       TEXT    NOT NULL,
+                start_line INTEGER,
+                end_line   INTEGER,
+                title      TEXT    NOT NULL,
+                body       TEXT    NOT NULL,
+                suggestion TEXT,
+                severity   TEXT    NOT NULL,
+                skill      TEXT,
+                session    TEXT    NOT NULL,
+                created_at INTEGER NOT NULL,
+                state      TEXT    NOT NULL,
+                thread     INTEGER
+            );
+            CREATE INDEX ai_review_drafts_change ON ai_review_drafts (change, id);
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.
