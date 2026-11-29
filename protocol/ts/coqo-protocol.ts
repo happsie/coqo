@@ -48,6 +48,7 @@ export const ErrorCodes = {
   SESSION_ENDED: 1110,
   SETTINGS_FILE_INVALID: 2203,
   SKELETON_CLOSED: 2303,
+  SKELETON_CONFLICT: 2305,
   SKELETON_NOT_REVIEWED: 2304,
   SPAWN_FAILED: 1302,
   STALE_SELECTION: 1602,
@@ -382,6 +383,18 @@ export type AnswerParams = {
   option?: string | null;
   /** A free-text reply (markdown). Required for a clarification. */
   text?: string | null;
+};
+
+/** Params of [`Approve`]. */
+export type ApproveSkeletonParams = {
+  /** The skeleton. */
+  id: SkeletonId;
+  /** The mode the session goes on in (an ACP mode id it offers). Default: the mode it was proposed in, or [`APPROVED_MODE`] if that was [`PLAN_MODE`] or unknown. */
+  mode?: string | null;
+  /** What the user says with the approval (markdown). */
+  note?: string | null;
+  /** The revision under review. */
+  revision: number;
 };
 
 /** Params of [`Ask`]. */
@@ -1234,6 +1247,20 @@ export type EditRejectedParams = {
   error: ErrorObject;
   /** The replica whose change was rejected. */
   replica: ReplicaId;
+};
+
+/** Params of [`Edit`]: the user's edit of one element, which replaces their earlier edit of it. `stub` for a shape, `steps` for a flow; neither drops the element's edit (back to the proposal). */
+export type EditSkeletonParams = {
+  /** The element (id). */
+  element: string;
+  /** The skeleton. */
+  id: SkeletonId;
+  /** The revision under review. */
+  revision: number;
+  /** A flow's steps, all of them, in the order the code runs: reworded, reordered, added or deleted. */
+  steps?: Array<StepEdit> | null;
+  /** A shape's new stub: the whole file as it will be. */
+  stub?: string | null;
 };
 
 /** Result of [`GetContext`]. */
@@ -2949,6 +2976,18 @@ export type Selection = {
   truncated?: boolean;
 };
 
+/** Params of [`SendBack`]. */
+export type SendBackSkeletonParams = {
+  /** The user's comments, each on its element, step or lines. */
+  comments?: Array<SkeletonComment>;
+  /** The skeleton. */
+  id: SkeletonId;
+  /** What to change, about the skeleton as a whole (markdown). */
+  note?: string | null;
+  /** The revision under review. */
+  revision: number;
+};
+
 /** Params of [`SendReview`]. */
 export type SendReviewParams = {
   /** Only comments on threads started in this diff. */
@@ -3439,6 +3478,22 @@ export type SkeletonComment = {
   text: string;
 };
 
+/** A file an approval could not write as approved. */
+export type SkeletonConflict = {
+  /** `/`-separated path relative to the root. */
+  path: string;
+  /** What is in the way: it changed since the proposal, it is there now (or gone), or it has unsaved changes in an editor. */
+  reason: string;
+  /** The root. */
+  root: RootId;
+};
+
+/** The `data` of [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT). */
+export type SkeletonConflicts = {
+  /** Every file in the way. */
+  files: Array<SkeletonConflict>;
+};
+
 /** A skeleton as an agent proposes it with `propose_skeleton`: the change's structure before it is written. Shape elements are the public surface as stubs (declarations, a one-line doc comment each, bodies left unimplemented: `todo!()`, `throw new UnsupportedOperationException()`, plus empty tests named after the acceptance criteria); flow elements are the logic added inside existing code as one-line intent steps, each a branch, an ordering constraint, a side effect, an error path or a boundary the user could disagree with. Nothing is written to the files before the user approves it. Coqo fills in the id, revision, author and time. Lines are 1-based. */
 export type SkeletonDraft = {
   /** The acceptance criteria (ids, from `set_acceptance_criteria`) the skeleton is meant to meet. */
@@ -3506,6 +3561,8 @@ export type SkeletonOutcome = {
   comments?: Array<SkeletonComment>;
   /** What the user changed, per element (approved: these are part of the contract; sent back: what the next revision should take on). */
   edits?: Array<SkeletonEdit>;
+  /** Approved: the mode the session goes on in (its ACP mode id), set with `session/set_mode` before the agent heard of the approval; absent when the mode was left as it was. */
+  mode?: string | null;
   /** What the user said about the skeleton as a whole (sending it back: what to change). */
   note?: string | null;
   /** Superseded: the revision that replaced it. */
@@ -3542,6 +3599,8 @@ export type SkeletonProblems = {
 export type SkeletonReview = {
   /** The elements (ids) that are new or changed since the previous revision ([`Element::unchanged_from`]), in element order; empty for revision 1. A changed element is to be seen again and the decisions on it answered again; an unchanged one keeps both. */
   changed?: Array<string>;
+  /** The elements (ids) the user edited in this revision's review ([`Edit`]), in element order. [`Get`] returns them with the edits applied; the stored proposal stays as the agent sent it. */
+  edited?: Array<string>;
   /** The elements (ids) the user has seen, in element order. The UI decides when an element counts as seen (once every changed line of it has been on screen in the review, ADR 0035; opening it from the outline only navigates) and reports it with `skeletons/markSeen`; the daemon records it. Approving waits for every element. */
   seen?: Array<string>;
 };
@@ -3760,6 +3819,16 @@ export type StepDraft = {
   what: string;
   /** Why it is done this way: the reasoning, the alternatives turned down. */
   why: string;
+};
+
+/** One flow step as the user edited it. */
+export type StepEdit = {
+  /** The 1-based line of the file as it is now that the step's code goes after, inside the flow's anchored code. Default: where the step goes now (an existing step), else where the step before it goes (for the first, where the proposal's first step goes). */
+  afterLine?: number | null;
+  /** The step it is (id); absent for a step the user added, which gets one. */
+  id?: string | null;
+  /** Its text, one line. */
+  text: string;
 };
 
 /** What a step is about, so the reader knows where they are. */
@@ -4925,8 +4994,14 @@ export interface Requests {
   "settings/set": { params: SetParams; result: SetResult };
   /** A workspace's skeletons, newest first: each one's latest revision, or every revision. (client→server) */
   "skeletons/list": { params: SkeletonListParams; result: SkeletonList };
-  /** One skeleton revision, flow anchors resolved against the files as they are now. (client→server) */
+  /** One skeleton revision, flow anchors resolved against the files as they are now, the user's draft edits applied. (client→server) */
   "skeletons/get": { params: SkeletonParams; result: Skeleton };
+  /** The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval. (client→server) */
+  "skeletons/edit": { params: EditSkeletonParams; result: Skeleton };
+  /** The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it. (client→server) */
+  "skeletons/approve": { params: ApproveSkeletonParams; result: Skeleton };
+  /** The user sends a skeleton back with a note, comments and their edits; nothing is written. (client→server) */
+  "skeletons/sendBack": { params: SendBackSkeletonParams; result: Skeleton };
   /** The user opened elements of a skeleton under review. (client→server) */
   "skeletons/markSeen": { params: MarkSeenParams; result: SkeletonSummary };
   /** The user answered a decision of a skeleton under review. (client→server) */

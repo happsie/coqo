@@ -118,7 +118,12 @@ struct Script {
     /// The sink of each `start_session` and `resume_session`.
     events: Mutex<Vec<SessionEvents>>,
     next_session: AtomicU64,
+    /// Called with the mode of each `set_mode`, before it is reported.
+    on_set_mode: Option<SetModeProbe>,
 }
+
+/// What [`ScriptedProvider::on_set_mode`] calls.
+type SetModeProbe = Arc<dyn Fn(&str) + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -243,6 +248,12 @@ impl ScriptedProvider {
     /// Sets the capabilities.
     pub fn capabilities(self, capabilities: ProviderCapabilities) -> Self {
         self.edit(|s| s.capabilities = capabilities)
+    }
+
+    /// Call `probe` with the mode of each `set_mode`, as the agent gets it
+    /// (before it is reported): what else has happened by then.
+    pub fn on_set_mode(self, probe: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.edit(|s| s.on_set_mode = Some(Arc::new(probe)))
     }
 
     /// Updates reported while a session starts (replaces the default modes).
@@ -480,6 +491,9 @@ impl ProviderSession for ScriptedSession {
 
     fn set_mode(&self, mode_id: String) -> BoxFuture<'_, Result<(), ProviderError>> {
         self.provider.call(Call::SetMode(mode_id.clone()));
+        if let Some(probe) = &self.provider.script.on_set_mode {
+            probe(&mode_id);
+        }
         self.events.update(AgentUpdate::CurrentMode(mode_id));
         Box::pin(std::future::ready(Ok(())))
     }

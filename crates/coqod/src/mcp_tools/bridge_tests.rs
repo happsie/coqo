@@ -1375,18 +1375,14 @@ async fn publish_walkthrough_lists_uncovered_hunks() {
 
 /// `propose_skeleton` and `await_skeleton` end to end: a refused draft
 /// with every problem, `wait: false` then `await_skeleton` for an
-/// approval, a blocking proposal sent back, and a wait that runs out. The
-/// user's side is the daemon token and the test resolve hook (#275 builds
-/// approving and sending back).
+/// approval that writes the stubs, a blocking proposal sent back, and a
+/// wait that runs out. The user's side is the daemon token.
 #[tokio::test]
 async fn propose_and_await_a_skeleton_end_to_end() {
     use coqo_protocol::methods::skeletons::{
-        self as skm, AnswerDecisionParams, MarkSeenParams, ShapeChange, SkeletonComment,
-        SkeletonId, SkeletonListParams, SkeletonOutcome, SkeletonState, SkeletonVerdict,
-        WrittenFile,
+        self as skm, AnswerDecisionParams, MarkSeenParams, SkeletonComment, SkeletonId,
+        SkeletonListParams, SkeletonState, SkeletonVerdict,
     };
-
-    use crate::skeletons::test_hook::{TestResolve, TestResolveParams};
 
     let h = Harness::start();
     h.ctx.mods.start().await;
@@ -1498,25 +1494,19 @@ async fn propose_and_await_a_skeleton_end_to_end() {
     })
     .await
     .unwrap();
-    let mut approved = SkeletonOutcome::new(SkeletonVerdict::Approved, 1);
-    approved.comments.push(SkeletonComment {
-        element: Some("square".into()),
-        step: None,
-        lines: Some(LineRange { start: 1, end: 1 }),
-        text: "Derive Debug".into(),
-    });
-    approved.written.push(WrittenFile {
-        root: a.roots[0].id,
-        path: "src/square.rs".into(),
-        change: ShapeChange::Add,
-    });
-    ui.request::<TestResolve>(TestResolveParams {
+    ui.request::<skm::Approve>(skm::ApproveSkeletonParams {
         id: id.clone(),
         revision: 1,
-        outcome: approved,
+        mode: None,
+        note: Some("Derive Debug".into()),
     })
     .await
     .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(a_dir.path().join("src/square.rs")).unwrap(),
+        "/// A square.\npub struct Square;\n",
+        "the stub is written before the agent hears of the approval"
+    );
     let r = agent.result_of(call).await;
     assert_eq!(r["isError"], false, "{r}");
     let t = text(&r);
@@ -1532,7 +1522,7 @@ async fn propose_and_await_a_skeleton_end_to_end() {
     );
     for part in [
         "Decisions:\n- d1 (f32 or f64?): f64 (as today)",
-        "Comments:\n- on element square, lines 2-2: Derive Debug",
+        "The user's note:\nDerive Debug",
         written.as_str(),
     ] {
         assert!(t.contains(part), "{part:?} in {t}");
@@ -1540,16 +1530,30 @@ async fn propose_and_await_a_skeleton_end_to_end() {
     assert_eq!(r["structuredContent"]["state"], "approved");
     assert_eq!(r["structuredContent"]["outcome"]["verdict"], "approved");
 
-    // Blocking: proposing again waits until the user sends it back.
+    // Blocking: proposing again waits until the user sends it back. The
+    // square is there now, so the next revisions change it.
+    let mut draft = draft;
+    draft["elements"][1]["shape"]["change"] = json!("modify");
     let call = agent.start_call("propose_skeleton", draft.clone()).await;
     let summary = until_revision(&ui, list(false), 2).await;
     assert_eq!(summary.state, SkeletonState::Proposed);
-    let mut back = SkeletonOutcome::new(SkeletonVerdict::ChangesRequested, 2);
-    back.note = Some("Use a trait for shapes".into());
-    ui.request::<TestResolve>(TestResolveParams {
+    ui.request::<skm::MarkSeen>(MarkSeenParams {
         id: id.clone(),
         revision: 2,
-        outcome: back,
+        elements: vec!["square".into()],
+    })
+    .await
+    .unwrap();
+    ui.request::<skm::SendBack>(skm::SendBackSkeletonParams {
+        id: id.clone(),
+        revision: 2,
+        note: Some("Use a trait for shapes".into()),
+        comments: vec![SkeletonComment {
+            element: Some("square".into()),
+            step: None,
+            lines: Some(LineRange { start: 1, end: 1 }),
+            text: "Derive Debug".into(),
+        }],
     })
     .await
     .unwrap();
@@ -1562,6 +1566,10 @@ async fn propose_and_await_a_skeleton_end_to_end() {
     assert!(t.contains("(it becomes revision 3)"), "{t}");
     assert!(
         t.contains("The user's note:\nUse a trait for shapes"),
+        "{t}"
+    );
+    assert!(
+        t.contains("Comments:\n- on element square, lines 2-2: Derive Debug"),
         "{t}"
     );
     // The approved revision 1 was superseded by revision 2, its approval

@@ -975,6 +975,40 @@
       ],
       "type": "object"
     },
+    "ApproveSkeletonParams": {
+      "description": "Params of [`Approve`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/SkeletonId",
+          "description": "The skeleton."
+        },
+        "mode": {
+          "description": "The mode the session goes on in (an ACP mode id it offers).\nDefault: the mode it was proposed in, or [`APPROVED_MODE`] if that\nwas [`PLAN_MODE`] or unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "note": {
+          "description": "What the user says with the approval (markdown).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "The revision under review.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "revision"
+      ],
+      "type": "object"
+    },
     "AskParams": {
       "description": "Params of [`Ask`].",
       "properties": {
@@ -3488,6 +3522,48 @@
         "replica",
         "clientSeq",
         "error"
+      ],
+      "type": "object"
+    },
+    "EditSkeletonParams": {
+      "description": "Params of [`Edit`]: the user's edit of one element, which replaces\ntheir earlier edit of it. `stub` for a shape, `steps` for a flow;\nneither drops the element's edit (back to the proposal).",
+      "properties": {
+        "element": {
+          "description": "The element (id).",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/SkeletonId",
+          "description": "The skeleton."
+        },
+        "revision": {
+          "description": "The revision under review.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "steps": {
+          "description": "A flow's steps, all of them, in the order the code runs: reworded,\nreordered, added or deleted.",
+          "items": {
+            "$ref": "#/$defs/StepEdit"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "stub": {
+          "description": "A shape's new stub: the whole file as it will be.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "element"
       ],
       "type": "object"
     },
@@ -8594,6 +8670,40 @@
       ],
       "type": "object"
     },
+    "SendBackSkeletonParams": {
+      "description": "Params of [`SendBack`].",
+      "properties": {
+        "comments": {
+          "description": "The user's comments, each on its element, step or lines.",
+          "items": {
+            "$ref": "#/$defs/SkeletonComment"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/SkeletonId",
+          "description": "The skeleton."
+        },
+        "note": {
+          "description": "What to change, about the skeleton as a whole (markdown).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "revision": {
+          "description": "The revision under review.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "revision"
+      ],
+      "type": "object"
+    },
     "SendReviewParams": {
       "description": "Params of [`SendReview`].",
       "properties": {
@@ -10284,6 +10394,45 @@
       ],
       "type": "object"
     },
+    "SkeletonConflict": {
+      "description": "A file an approval could not write as approved.",
+      "properties": {
+        "path": {
+          "description": "`/`-separated path relative to the root.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "What is in the way: it changed since the proposal, it is there now\n(or gone), or it has unsaved changes in an editor.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        }
+      },
+      "required": [
+        "root",
+        "path",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "SkeletonConflicts": {
+      "description": "The `data` of [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT).",
+      "properties": {
+        "files": {
+          "description": "Every file in the way.",
+          "items": {
+            "$ref": "#/$defs/SkeletonConflict"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
     "SkeletonDraft": {
       "additionalProperties": false,
       "description": "A skeleton as an agent proposes it with `propose_skeleton`: the change's\nstructure before it is written. Shape elements are the public surface as\nstubs (declarations, a one-line doc comment each, bodies left\nunimplemented: `todo!()`, `throw new UnsupportedOperationException()`,\nplus empty tests named after the acceptance criteria); flow elements are\nthe logic added inside existing code as one-line intent steps, each a\nbranch, an ordering constraint, a side effect, an error path or a\nboundary the user could disagree with. Nothing is written to the files\nbefore the user approves it. Coqo fills in the id, revision, author and\ntime. Lines are 1-based.",
@@ -10470,6 +10619,13 @@
           },
           "type": "array"
         },
+        "mode": {
+          "description": "Approved: the mode the session goes on in (its ACP mode id), set\nwith `session/set_mode` before the agent heard of the approval;\nabsent when the mode was left as it was.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "note": {
           "description": "What the user said about the skeleton as a whole (sending it back:\nwhat to change).",
           "type": [
@@ -10565,6 +10721,13 @@
       "properties": {
         "changed": {
           "description": "The elements (ids) that are new or changed since the previous\nrevision ([`Element::unchanged_from`]), in element order; empty for\nrevision 1. A changed element is to be seen again and the decisions\non it answered again; an unchanged one keeps both.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "edited": {
+          "description": "The elements (ids) the user edited in this revision's review\n([`Edit`]), in element order. [`Get`] returns them with the edits\napplied; the stored proposal stays as the agent sent it.",
           "items": {
             "type": "string"
           },
@@ -11259,6 +11422,35 @@
         "anchors",
         "what",
         "why"
+      ],
+      "type": "object"
+    },
+    "StepEdit": {
+      "description": "One flow step as the user edited it.",
+      "properties": {
+        "afterLine": {
+          "description": "The 1-based line of the file as it is now that the step's code goes\nafter, inside the flow's anchored code. Default: where the step\ngoes now (an existing step), else where the step before it goes\n(for the first, where the proposal's first step goes).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The step it is (id); absent for a step the user added, which gets\none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "Its text, one line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
       ],
       "type": "object"
     },
@@ -14316,6 +14508,7 @@
     "SESSION_ENDED": 1110,
     "SETTINGS_FILE_INVALID": 2203,
     "SKELETON_CLOSED": 2303,
+    "SKELETON_CONFLICT": 2305,
     "SKELETON_NOT_REVIEWED": 2304,
     "SPAWN_FAILED": 1302,
     "STALE_SELECTION": 1602,
@@ -15510,6 +15703,17 @@
         "$ref": "#/$defs/SkeletonSummary"
       }
     },
+    "skeletons/approve": {
+      "description": "The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ApproveSkeletonParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Skeleton"
+      }
+    },
     "skeletons/changes": {
       "description": "Skeleton revisions proposed, reviewed or resolved (live only).",
       "direction": "server→client",
@@ -15532,8 +15736,19 @@
         "$ref": "#/$defs/Skeleton"
       }
     },
+    "skeletons/edit": {
+      "description": "The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/EditSkeletonParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Skeleton"
+      }
+    },
     "skeletons/get": {
-      "description": "One skeleton revision, flow anchors resolved against the files as they are now.",
+      "description": "One skeleton revision, flow anchors resolved against the files as they are now, the user's draft edits applied.",
       "direction": "client→server",
       "kind": "request",
       "params": {
@@ -15585,6 +15800,17 @@
       "kind": "topic",
       "params": {
         "$ref": "#/$defs/SkeletonModeParams"
+      }
+    },
+    "skeletons/sendBack": {
+      "description": "The user sends a skeleton back with a note, comments and their edits; nothing is written.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SendBackSkeletonParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Skeleton"
       }
     },
     "skeletons/watch": {

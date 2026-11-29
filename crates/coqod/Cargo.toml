@@ -66,6 +66,9 @@ rusqlite = "0.43"
 semver = "1"
 serde = "1"
 serde_json = "1"
+# Unified diffs of the user's skeleton edits (Apache-2.0; already used by
+# coqo-anchors).
+similar = { version = "2.7", default-features = false, features = ["text"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7"
