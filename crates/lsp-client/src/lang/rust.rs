@@ -406,6 +406,7 @@ mod tests {
                 path: Some(brew.into_os_string()),
                 managed: None,
                 probe: false,
+                home: None,
             },
         );
         assert!(r.is_missing(), "{r:?}");
@@ -415,6 +416,7 @@ mod tests {
             path: Some(bin.clone().into_os_string()),
             managed: Some(managed.clone()),
             probe: false,
+            home: None,
         };
         let def = server();
         let r = resolve(&def, &lookup);

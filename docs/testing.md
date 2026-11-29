@@ -109,6 +109,49 @@ tests) unless the test is about half-written files.
 - Tests run in parallel (`--test-threads` defaults to the CPU count) and in
   any order. A test must pass alone, and alongside every other test.
 
+## Real language servers
+
+`crates/lsp-client/tests/<language>.rs` run a real server against a fixture.
+They **skip** (pass, printing why) when the server is missing, so CI, which
+has none, runs them as no-ops. Run them on a machine that has the server,
+with `--nocapture` for their timings, and `nice` the build.
+
+### JetBrains' IntelliJ server (Java and Kotlin, #460)
+
+The server is licensed to the user, and Coqo never accepts its EULA or
+activates it ([ADR 0047](adr/0047-intellij-server-for-jvm.md)). Set it up
+first in JetBrains' own flow, on the machine that runs the suite:
+
+1. Install "Java and Kotlin by IntelliJ IDEA" (`JetBrains.intellij-server`)
+   in VS Code, open any Maven project, accept the EULA and activate a license
+   (IntelliJ IDEA Ultimate, All Products Pack, or the trial). Or use the
+   server's own command: `<server>/bin/intellij-server license status`, then
+   `license login`.
+2. Find its launcher:
+   `ls -d ~/.vscode/extensions/jetbrains.intellij-server-*/server/bin/intellij-server`.
+3. Run the suite, one test at a time (each imports a project):
+
+   ```sh
+   COQO_TEST_INTELLIJ_SERVER=<that path> \
+   COQO_TEST_JAVA_HOME=<a JDK 21 or later, optional> \
+     nice -n 19 cargo test -p coqo-lsp-client --test intellij -- --nocapture --test-threads=1
+   ```
+
+- `s1_mixed_cases` runs spike S1's 36 cases on `fixtures/checkout-service`
+  and prints a `PASS`/`FAIL` line per case and a total. It fails naming every
+  case that didn't pass.
+- `java_only_project` and `kotlin_only_project` check definition (into the
+  JDK or the standard library too), references, completion and an error in
+  the buffer on a small project of one language.
+- Each checks that the running server got none of the licensing flags.
+- If the server isn't activated, each test prints `skipped: the server is not
+  activated. It says: …`, with the server's own words. Activate it and run
+  again.
+- The first import downloads the fixture's Maven dependencies, so it needs
+  network access, and it can take a few minutes.
+
+Paste the scoreboard into #460 (or the PR), and ADR 0047 records it.
+
 ## A flake is a bug
 
 A test that fails and then passes on rerun is flaky, and a flaky test is a

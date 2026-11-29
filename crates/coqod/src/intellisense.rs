@@ -3,18 +3,24 @@
 //! `intellisense/*`: the ⚡ bolt (PLAN §7.1.1, issue #48), the
 //! `coqo.intellisense@1` service.
 //!
-//! Language servers cost memory (JDT LS and kotlin-lsp take a gigabyte
-//! each), so they run only when wanted. This service decides, per workspace
+//! Language servers cost memory (the IntelliJ server takes two gigabytes),
+//! so they run only when wanted. This service decides, per workspace
 //! and language, and starts and stops servers through [`LspService`] (the
 //! manager of #47). Syntax highlighting does not depend on it.
 //!
 //! - **Languages.** One per server Coqo knows, keyed by its first language
-//!   id ([`languages`]); a language several servers serve (PHP) runs the
-//!   one the user picked (`intellisense.php.server`) if it is installed, else the
-//!   first one installed. Java and Kotlin are two (ADR 0041: JDT LS and
-//!   kotlin-lsp side by side), each with its own switch and memory. The
-//!   bolt lists those with files in the workspace (by extension, from the
-//!   file index), and any that is on or awake.
+//!   id ([`languages`]), or one per language a
+//!   [`per_language`](ServerDef::per_language) server serves; a language
+//!   several servers serve (Java, Kotlin, PHP) runs the one the user picked
+//!   (`intellisense.php.server`) if it is installed, else the first one
+//!   installed. Java and Kotlin are two, each with its own switch; with
+//!   JetBrains' IntelliJ server (ADR 0047) both run its one process per
+//!   project root, which stays up while either is on, and both rows show it.
+//!   The bolt lists those with files in the workspace (by extension, from
+//!   the file index), and any that is on or awake.
+//! - **Servers the user brings** ([`ServerDef::needs`]: the IntelliJ
+//!   server, under the user's own license) are never installed: a missing
+//!   one's row says what it needs and links its docs.
 //! - **Companions.** A server that is a companion of languages
 //!   ([`ServerDef::companion_of`]: ESLint, Emmet and the HTML/CSS/JSON
 //!   servers of TypeScript) has no switch: it starts when one of them is on
@@ -140,34 +146,26 @@ fn pick_server(
 /// The bolt's languages for `registry`'s servers, in its order.
 pub fn languages(registry: &Registry) -> Vec<Language> {
     let mut out: Vec<Language> = Vec::new();
+    let extensions = |patterns: &mut dyn Iterator<Item = &String>| -> Vec<String> {
+        patterns
+            .filter_map(|p| p.strip_prefix("*."))
+            .map(str::to_ascii_lowercase)
+            .collect()
+    };
     for def in registry.all().iter().filter(|d| d.companion_of.is_empty()) {
+        if def.per_language {
+            // One row per language, all run by its one process.
+            for d in &def.documents {
+                let ext = extensions(&mut d.patterns.iter());
+                add_row(&mut out, &d.language_id, def, ext);
+            }
+            continue;
+        }
         let Some(first) = def.languages().into_iter().next() else {
             continue;
         };
-        let extensions: Vec<String> = def
-            .documents
-            .iter()
-            .flat_map(|d| d.patterns.iter())
-            .filter_map(|p| p.strip_prefix("*."))
-            .map(str::to_ascii_lowercase)
-            .collect();
-        match out.iter_mut().find(|l| l.id == first) {
-            Some(lang) => {
-                for e in extensions {
-                    if !lang.extensions.contains(&e) {
-                        lang.extensions.push(e);
-                    }
-                }
-                lang.servers.push(Arc::clone(def));
-            }
-            None => out.push(Language {
-                name: language_name(&first, &def.name),
-                id: first,
-                extensions,
-                servers: vec![Arc::clone(def)],
-                companions: Vec::new(),
-            }),
-        }
+        let ext = extensions(&mut def.documents.iter().flat_map(|d| d.patterns.iter()));
+        add_row(&mut out, &first, def, ext);
     }
     for def in registry.all().iter().filter(|d| !d.companion_of.is_empty()) {
         for lang in out.iter_mut().filter(|l| def.companion_of.contains(&l.id)) {
@@ -175,6 +173,29 @@ pub fn languages(registry: &Registry) -> Vec<Language> {
         }
     }
     out
+}
+
+/// Add `def` to language `id`'s row (made if new), with `extensions`.
+fn add_row(out: &mut Vec<Language>, id: &str, def: &Arc<ServerDef>, extensions: Vec<String>) {
+    match out.iter_mut().find(|l| l.id == id) {
+        Some(lang) => {
+            for e in extensions {
+                if !lang.extensions.contains(&e) {
+                    lang.extensions.push(e);
+                }
+            }
+            if !lang.serves(&def.id) {
+                lang.servers.push(Arc::clone(def));
+            }
+        }
+        None => out.push(Language {
+            name: language_name(id, &def.name),
+            id: id.to_owned(),
+            extensions,
+            servers: vec![Arc::clone(def)],
+            companions: Vec::new(),
+        }),
+    }
 }
 
 fn language_name(id: &str, server_name: &str) -> String {
@@ -195,6 +216,7 @@ fn language_name(id: &str, server_name: &str) -> String {
 fn typical_bytes(server: &str) -> Option<u64> {
     const MB: u64 = 1024 * 1024;
     Some(match server {
+        "intellij-server" => 2000 * MB,
         "jdtls" => 1100 * MB,
         "kotlin-lsp" => 1400 * MB,
         "vtsls" => 400 * MB,
@@ -248,6 +270,17 @@ impl ServerInstaller for NoInstaller {
 }
 
 fn cannot_install(def: &ServerDef) -> ErrorObject {
+    if let Some(needs) = &def.needs {
+        // The user's own install and license: never Coqo's to fetch.
+        return ErrorObject::new(
+            codes::UNSUPPORTED,
+            format!(
+                "{}. Coqo doesn't install it: set it up with JetBrains' own instructions ({}), \
+                 or set its command in Settings, Language servers.",
+                needs.label, needs.url
+            ),
+        );
+    }
     let command = def.commands.first().map_or(def.id.as_str(), String::as_str);
     ErrorObject::new(
         codes::UNSUPPORTED,
@@ -635,9 +668,13 @@ impl IntellisenseService {
             let Some(server) = self.pick(workspace, lang).await else {
                 return;
             };
-            // The other servers of the language stay off.
+            // The other servers of the language stay off, unless another
+            // language runs one.
             for s in &lang.servers {
-                if s.id != server.id && manager.is_enabled(&workspace.0, &s.id) {
+                if s.id != server.id
+                    && manager.is_enabled(&workspace.0, &s.id)
+                    && !self.held_by_other(workspace, language, &s.id).await
+                {
                     let _ = manager.stop(&workspace.0, &s.id).await;
                 }
             }
@@ -660,7 +697,9 @@ impl IntellisenseService {
             }
         } else {
             for s in &lang.servers {
+                // A server Java and Kotlin share stays up while either is on.
                 if manager.is_enabled(&workspace.0, &s.id)
+                    && !self.held_by_other(workspace, language, &s.id).await
                     && let Err(e) = manager.stop(&workspace.0, &s.id).await
                 {
                     tracing::warn!(workspace = %workspace.0, server = %s.id, error = %e.message, "a language server did not stop");
@@ -702,13 +741,53 @@ impl IntellisenseService {
         }
     }
 
-    /// The server `lang` runs: the one the user picked if it is installed, else
-    /// the first one installed, else the first.
+    /// Whether a language other than `language` that is on or awake in
+    /// `workspace` runs `server`.
+    async fn held_by_other(&self, workspace: &WorkspaceId, language: &str, server: &str) -> bool {
+        for other in &self.languages {
+            if other.id == language || !other.serves(server) {
+                continue;
+            }
+            let (on, _) = self.wanted(workspace, &other.id);
+            let awake = self
+                .state()
+                .get(workspace)
+                .is_some_and(|w| w.woken.contains_key(&other.id));
+            if (on || awake)
+                && self
+                    .pick(workspace, other)
+                    .await
+                    .is_some_and(|s| s.id == server)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The server `lang` runs: a shared one already running for another
+    /// language (one process for Java and Kotlin), else the one the user
+    /// picked if it is installed, else the first one installed, else the
+    /// first.
     async fn pick(&self, workspace: &WorkspaceId, lang: &Language) -> Option<Arc<ServerDef>> {
         if lang.servers.len() == 1 {
             return lang.servers.first().cloned();
         }
-        let infos = self.lsp.manager().servers(&workspace.0).await;
+        let manager = self.lsp.manager();
+        let infos = manager.servers(&workspace.0).await;
+        // Running (and installed) for the other language: share it.
+        let installed = |id: &str| {
+            infos
+                .iter()
+                .any(|i| i.id == id && i.command.source.is_some())
+        };
+        if let Some(shared) = lang
+            .servers
+            .iter()
+            .find(|s| s.per_language && manager.is_enabled(&workspace.0, &s.id) && installed(&s.id))
+        {
+            return Some(Arc::clone(shared));
+        }
         self.pick_from(lang, &infos)
             .or_else(|| lang.servers.first().cloned())
     }
@@ -858,12 +937,16 @@ impl IntellisenseService {
         let progress = installing
             .flatten()
             .or_else(|| instances.iter().find_map(|i| i.progress.first().cloned()));
-        let message = error.or_else(|| {
-            instances
-                .iter()
-                .find(|i| i.state == ServerState::Failed)
-                .and_then(|i| i.message.clone())
-        });
+        // What went wrong: a start error, what the server itself says (an
+        // IntelliJ server without a license), else why it stopped.
+        let message = error
+            .or_else(|| instances.iter().find_map(|i| i.notice.clone()))
+            .or_else(|| {
+                instances
+                    .iter()
+                    .find(|i| i.state == ServerState::Failed)
+                    .and_then(|i| i.message.clone())
+            });
         LanguageInfo {
             id: lang.id.clone(),
             name: lang.name.clone(),
@@ -884,6 +967,7 @@ impl IntellisenseService {
             } else {
                 None
             },
+            needs: if missing { server.needs.clone() } else { None },
         }
     }
 
@@ -1301,6 +1385,39 @@ mod tests {
         let kotlin = langs.iter().find(|l| l.id == "kotlin").unwrap();
         assert_eq!(kotlin.name, "Kotlin");
         assert_eq!(kotlin.extensions, ["kt", "kts"]);
+        // Java and Kotlin: the IntelliJ server first, in both rows (one
+        // process), then the free servers.
+        let java = langs.iter().find(|l| l.id == "java").unwrap();
+        assert_eq!(java.extensions, ["java"]);
+        let ids = |l: &Language| l.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(java), ["intellij-server", "jdtls"]);
+        assert_eq!(ids(kotlin), ["intellij-server", "kotlin-lsp"]);
+        assert!(Arc::ptr_eq(&java.servers[0], &kotlin.servers[0]));
+    }
+
+    #[test]
+    fn the_intellij_server_wins_when_found_and_is_never_installed() {
+        let langs = languages(&Registry::builtin());
+        let java = langs.iter().find(|l| l.id == "java").unwrap();
+        let id = |s: Option<Arc<ServerDef>>| s.map(|s| s.id.clone());
+        let both = ["intellij-server", "jdtls"];
+        assert_eq!(
+            id(pick_server(java, &both, None)).as_deref(),
+            Some("intellij-server")
+        );
+        assert_eq!(
+            id(pick_server(java, &["jdtls"], None)).as_deref(),
+            Some("jdtls")
+        );
+        assert!(pick_server(java, &[], None).is_none());
+        let e = cannot_install(&java.servers[0]);
+        assert_eq!(e.code, codes::UNSUPPORTED);
+        assert!(
+            e.message
+                .starts_with("Needs JetBrains' IntelliJ server (your license)"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]

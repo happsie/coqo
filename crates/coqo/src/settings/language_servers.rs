@@ -61,6 +61,7 @@ pub fn status(s: &ManagedServer) -> String {
             ),
             CommandSource::User => format!("Yours · your setting · {}", u.path),
             CommandSource::Path => format!("Yours · on your PATH · {}", u.path),
+            CommandSource::Known => format!("Yours · your own install · {}", u.path),
         },
     }
 }

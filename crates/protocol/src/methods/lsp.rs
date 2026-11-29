@@ -1203,6 +1203,9 @@ pub enum CommandSource {
     Path,
     /// A Coqo-managed install under the data directory (#452).
     Managed,
+    /// The user's own install in a known place: a VS Code extension's
+    /// folder, a JetBrains Toolbox app (#460).
+    Known,
 }
 
 /// How the daemon would run a server.
@@ -1298,6 +1301,11 @@ pub struct InstanceInfo {
     /// The last crash or error, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// What the server itself says is keeping it from working, in its own
+    /// words (the IntelliJ server without an active license, #460), with
+    /// what the user can do about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
     /// Work in progress.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress: Vec<Progress>,

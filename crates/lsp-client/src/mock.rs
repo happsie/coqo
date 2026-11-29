@@ -29,7 +29,8 @@
 //! Test-only requests: `mock/documentText {uri}` → `{text, version}`,
 //! `mock/state` → `{config, init_options, cancelled, log, args}` (every
 //! method received, and its command-line arguments), `mock/notify {method,
-//! params}` → it sends that notification.
+//! params}` → it sends that notification, `mock/stderr {line}` → it writes
+//! `line` to stderr.
 //!
 //! Flags: `--name <id>`, `--encoding utf-8|utf-16` (it picks it if the
 //! client offers it), `--sync incremental|full`.
@@ -425,6 +426,11 @@ impl Mock {
             "mock/notify" => {
                 let method = params.get("method").and_then(Value::as_str).unwrap_or("");
                 self.notify(method, params.get("params").cloned().unwrap_or_default());
+                Value::Null
+            }
+            "mock/stderr" => {
+                let line = params.get("line").and_then(Value::as_str).unwrap_or("");
+                eprintln!("{line}");
                 Value::Null
             }
             "textDocument/definition" => {

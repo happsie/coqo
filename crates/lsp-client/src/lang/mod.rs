@@ -23,7 +23,10 @@
 //!    ([`LaunchFn`](crate::registry::LaunchFn)) computes per-instance
 //!    arguments (JDT LS's per-project `-data`) and may run the program
 //!    differently (`java -jar`); a `ready_when` signal keeps an instance
-//!    `Indexing` until the server says its project is loaded.
+//!    `Indexing` until the server says its project is loaded. A server the
+//!    user brings under their own license (`lang::intellij`) has no recipe,
+//!    `needs` instead, known install places (`locate`), a check that a
+//!    program found is it (`accept`), and `notice`s in its own words.
 //! 5. **Companions** (`companion_of`): servers that run alongside a bolt
 //!    language's own server, without a switch (ESLint for TypeScript).
 //!    `replies` answers their custom requests.
@@ -38,6 +41,7 @@
 //! Nothing here starts a server: the ⚡ bolt (#48) does, per language.
 
 pub mod go;
+pub mod intellij;
 pub mod java;
 pub mod php;
 pub mod rust;

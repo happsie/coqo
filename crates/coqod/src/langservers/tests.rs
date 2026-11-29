@@ -230,6 +230,7 @@ impl Fixture {
                 },
                 platform: "linux-x64".into(),
                 probe: false,
+                home: None,
             },
             Ok(Http::loopback_for_tests("test")),
             None,

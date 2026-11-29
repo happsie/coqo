@@ -11,10 +11,12 @@
 //!
 //! **Command resolution** ([`resolve`]): the user's setting, then `PATH`
 //! (and a server's probe command, `rustup which rust-analyzer`), then the
-//! Coqo-managed install under `<data>/language-servers/<id>/<version>/`
-//! (#452). [`Resolution`] says which won (`user`, `path`, `managed`) or what
-//! was tried when none did: the "missing" state the bolt and the installer
-//! act on.
+//! user's own installs in known places ([`ServerDef::locate`]: a VS Code
+//! extension's folder), then the Coqo-managed install under
+//! `<data>/language-servers/<id>/<version>/` (#452). A program the server's
+//! check rejects ([`ServerDef::accept`]) is skipped. [`Resolution`] says
+//! which won (`user`, `path`, `known`, `managed`) or what was tried when
+//! none did: the "missing" state the bolt and the installer act on.
 //!
 //! **Per-language integrations** live in [`crate::lang`]: one module per
 //! language (`lang::rust`) builds its [`ServerDef`]s with what is specific
@@ -29,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use coqo_protocol::methods::intellisense::Needs;
 use coqo_protocol::methods::lsp::{CommandSource, InstallInfo};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde_json::Value;
@@ -179,34 +182,73 @@ pub struct Launch {
 pub type LaunchFn = fn(&ServerDef, &Path, &ConfigContext<'_>) -> Result<Launch, String>;
 
 /// A notification that says a server has finished loading its project:
-/// `method` with the JSON value at `pointer` (RFC 6901) equal to `value`.
-/// Until it arrives, an instance stays `Indexing` after `initialize`, rather
-/// than going `Ready` once its work-done progress ends (ADR 0042).
+/// `method` with the JSON value at `pointer` (RFC 6901) equal to one of
+/// `values`. Until it arrives, an instance stays `Indexing` after
+/// `initialize`, rather than going `Ready` once its work-done progress ends
+/// (ADR 0042).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadySignal {
     /// The notification (`language/status`).
     pub method: String,
     /// Where in its params to look (`/type`).
     pub pointer: String,
-    /// What it must be there (`"ServiceReady"`).
-    pub value: Value,
+    /// What it may be there (`"ServiceReady"`).
+    pub values: Vec<Value>,
 }
 
 impl ReadySignal {
     /// `method` with `pointer` equal to `value`.
     pub fn new(method: &str, pointer: &str, value: impl Into<Value>) -> Self {
+        Self::any(method, pointer, vec![value.into()])
+    }
+
+    /// `method` with `pointer` equal to any of `values` (an import that
+    /// finished, failed or was cancelled is over either way).
+    pub fn any(method: &str, pointer: &str, values: Vec<Value>) -> Self {
         Self {
             method: method.to_owned(),
             pointer: pointer.to_owned(),
-            value: value.into(),
+            values,
         }
     }
 
     /// Whether notification `method` with `params` is it.
     pub fn matches(&self, method: &str, params: &Value) -> bool {
-        method == self.method && params.pointer(&self.pointer) == Some(&self.value)
+        method == self.method
+            && params
+                .pointer(&self.pointer)
+                .is_some_and(|v| self.values.contains(v))
     }
 }
+
+/// The user's own installs of a server in known places (a VS Code
+/// extension's folder, a JetBrains Toolbox app), given the user's home
+/// folder: candidate programs, best first. Blocking (it lists folders).
+pub type LocateFn = fn(home: &Path) -> Vec<PathBuf>;
+
+/// Whether a program found for a server is that server. `Err` says why not
+/// (the free kotlin-lsp is also called `intellij-server`), and the program
+/// is skipped. Blocking (it may read the install's files).
+pub type AcceptFn = fn(program: &Path) -> Result<(), String>;
+
+/// Something a running server says, for [`NoticeFn`].
+#[derive(Clone, Copy, Debug)]
+pub enum Said<'a> {
+    /// A notification.
+    Notification {
+        /// Its method.
+        method: &'a str,
+        /// Its params.
+        params: &'a Value,
+    },
+    /// A line it wrote to stderr.
+    Stderr(&'a str),
+}
+
+/// Reads what a server says for a notice in its own words, for people
+/// (ADR 0047): `Some(Some(text))` sets the instance's notice,
+/// `Some(None)` clears it, `None` leaves it as it is.
+pub type NoticeFn = fn(&Said<'_>) -> Option<Option<String>>;
 
 /// Finds a file's project root within workspace root `top` when root
 /// markers are not enough (a Cargo workspace). `None`: use the markers.
@@ -592,6 +634,20 @@ pub struct ServerDef {
     /// Fixed answers to the server's own requests (`eslint/openDoc`), by
     /// method.
     pub replies: Vec<(String, Value)>,
+    /// Where the user's own installs may be, besides `PATH`.
+    pub locate: Option<LocateFn>,
+    /// Checks that a program found is this server.
+    pub accept: Option<AcceptFn>,
+    /// Turns what it says into a notice for the user.
+    pub notice: Option<NoticeFn>,
+    /// What the user must bring: Coqo never installs it (its licence is
+    /// the user's), and the bolt says this and links its docs instead.
+    pub needs: Option<Needs>,
+    /// The bolt shows each of its languages as its own row (Java and
+    /// Kotlin), all run by its one process per project root; without it, a
+    /// server is one row under its first language (TypeScript with
+    /// JavaScript).
+    pub per_language: bool,
     globs: Arc<Vec<(String, GlobSet)>>,
 }
 
@@ -625,6 +681,11 @@ impl ServerDef {
             ready: None,
             companion_of: Vec::new(),
             replies: Vec::new(),
+            locate: None,
+            accept: None,
+            notice: None,
+            needs: None,
+            per_language: false,
             globs: Arc::default(),
         };
         def.compile();
@@ -767,6 +828,46 @@ impl ServerDef {
     /// Ready once `method` arrives with `pointer` equal to `value`.
     pub fn ready_when(mut self, method: &str, pointer: &str, value: impl Into<Value>) -> Self {
         self.ready = Some(ReadySignal::new(method, pointer, value));
+        self
+    }
+
+    /// Ready once `method` arrives with `pointer` equal to any of `values`.
+    pub fn ready_when_any(mut self, method: &str, pointer: &str, values: &[&str]) -> Self {
+        let values = values.iter().map(|v| Value::from(*v)).collect();
+        self.ready = Some(ReadySignal::any(method, pointer, values));
+        self
+    }
+
+    /// Also look in the user's known install places.
+    pub fn locate(mut self, locate: LocateFn) -> Self {
+        self.locate = Some(locate);
+        self
+    }
+
+    /// Skip programs `accept` rejects.
+    pub fn accept(mut self, accept: AcceptFn) -> Self {
+        self.accept = Some(accept);
+        self
+    }
+
+    /// With notices in its own words.
+    pub fn notice(mut self, notice: NoticeFn) -> Self {
+        self.notice = Some(notice);
+        self
+    }
+
+    /// The user brings it: `label`, and its docs at `url`.
+    pub fn needs(mut self, label: &str, url: &str) -> Self {
+        self.needs = Some(Needs {
+            label: label.to_owned(),
+            url: url.to_owned(),
+        });
+        self
+    }
+
+    /// One bolt row per language it serves.
+    pub fn per_language(mut self) -> Self {
+        self.per_language = true;
         self
     }
 
@@ -919,6 +1020,9 @@ fn builtin_defs() -> Vec<ServerDef> {
         crate::lang::web::css(),
         crate::lang::web::json(),
         crate::lang::web::emmet(),
+        // Before JDT LS and kotlin-lsp: preferred for Java and Kotlin when
+        // the user has it (ADR 0047).
+        crate::lang::intellij::server(),
         crate::lang::java::server(),
         ServerDef::new(
             "kotlin-lsp",
@@ -999,6 +1103,9 @@ pub struct Lookup {
     pub managed: Option<PathBuf>,
     /// Run the server's probe command (off in tests).
     pub probe: bool,
+    /// The user's home folder, for [`ServerDef::locate`]; `None`: known
+    /// places are not looked in (tests and tools).
+    pub home: Option<PathBuf>,
 }
 
 fn on_path(name: &str, path: Option<&OsString>) -> Option<PathBuf> {
@@ -1007,6 +1114,16 @@ fn on_path(name: &str, path: Option<&OsString>) -> Option<PathBuf> {
         Some(p) => which::which_in(name, Some(p), cwd).ok(),
         None => which::which(name).ok(),
     }
+}
+
+/// Every `name` on `path`, in order.
+fn on_path_all(name: &str, path: Option<&OsString>) -> Vec<PathBuf> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let found = match path {
+        Some(p) => which::which_in_all(name, Some(p), cwd).map(Iterator::collect),
+        None => which::which_all(name).map(Iterator::collect),
+    };
+    found.unwrap_or_default()
 }
 
 fn is_executable(p: &Path) -> bool {
@@ -1027,9 +1144,23 @@ fn launcher_of<'a>(def: &'a ServerDef, program: &Path) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+/// Whether `def` takes `program`; a rejection is noted in `r.tried`.
+fn accepted(def: &ServerDef, program: &Path, r: &mut Resolution) -> bool {
+    match def.accept.map(|f| f(program)) {
+        Some(Err(why)) => {
+            r.tried
+                .push(format!("{}: skipped, {why}", program.display()));
+            false
+        }
+        _ => true,
+    }
+}
+
 /// Resolve `def`'s command: the user's override, then `PATH` (and its
-/// probe), then the managed install folder. Blocking (it may stat files and
-/// run the probe): call it off the async workers.
+/// probe), then the user's installs in known places, then the managed
+/// install folder; a program [`ServerDef::accept`] rejects is skipped.
+/// Blocking (it may stat files and run the probe): call it off the async
+/// workers.
 pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
     let mut r = Resolution::default();
     if let Some(user) = lookup
@@ -1046,7 +1177,7 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
         };
         r.tried
             .push(format!("setting {} = {user}", setting_key(&def.id)));
-        if let Some(p) = found {
+        if let Some(p) = found.filter(|p| accepted(def, p, &mut r)) {
             r.program = Some(p);
             r.source = Some(CommandSource::User);
             return r;
@@ -1054,10 +1185,14 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
     }
     for name in &def.commands {
         r.tried.push(format!("{name} on PATH"));
-        if let Some(p) = on_path(name, lookup.path.as_ref()) {
+        for p in on_path_all(name, lookup.path.as_ref()) {
             if let Some(launcher) = launcher_of(def, &p) {
                 r.tried
                     .push(format!("{} is {launcher}'s proxy: skipped", p.display()));
+                break;
+            }
+            // A program it rejects may be followed by the right one.
+            if !accepted(def, &p, &mut r) {
                 continue;
             }
             r.program = Some(p);
@@ -1082,6 +1217,16 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
             if is_executable(&p) {
                 r.program = Some(p);
                 r.source = Some(CommandSource::Path);
+                return r;
+            }
+        }
+    }
+    if let (Some(home), Some(locate)) = (&lookup.home, def.locate) {
+        r.tried.push(format!("{}'s known install places", def.name));
+        for p in locate(home) {
+            if is_executable(&p) && accepted(def, &p, &mut r) {
+                r.program = Some(p);
+                r.source = Some(CommandSource::Known);
                 return r;
             }
         }
@@ -1161,8 +1306,14 @@ mod tests {
                 "emmet:typescriptreact"
             ]
         );
-        assert_eq!(ids("/w/src/Main.java"), ["jdtls:java"]);
-        assert_eq!(ids("/w/src/Main.kt"), ["kotlin-lsp:kotlin"]);
+        assert_eq!(
+            ids("/w/src/Main.java"),
+            ["intellij-server:java", "jdtls:java"]
+        );
+        assert_eq!(
+            ids("/w/src/Main.kt"),
+            ["intellij-server:kotlin", "kotlin-lsp:kotlin"]
+        );
         assert_eq!(ids("/w/a.php"), ["phpactor:php", "intelephense:php"]);
         assert_eq!(ids("/w/main.go"), ["gopls:go"]);
         assert_eq!(ids("/w/src/lib.rs"), ["rust-analyzer:rust"]);
@@ -1203,6 +1354,7 @@ mod tests {
             path: Some(bin.clone().into_os_string()),
             managed: Some(managed.clone()),
             probe: false,
+            home: None,
         };
         let r = resolve(&def, &lookup);
         assert!(r.is_missing());

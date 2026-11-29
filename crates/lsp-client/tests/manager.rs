@@ -74,6 +74,7 @@ fn config(defs: Vec<ServerDef>) -> ManagerConfig {
         data_dir: None,
         path_env: Some(Path::new(MOCK).parent().unwrap().as_os_str().to_owned()),
         probe: false,
+        home: None,
         idle_after: None,
     }
 }
@@ -1160,6 +1161,84 @@ async fn a_ready_signal_holds_indexing_until_it_arrives() {
     f.wait_state("mock-a", ServerState::Indexing).await;
     f.raw("mock-a", "mock/notify", notify("FINISHED")).await;
     f.wait_state("mock-a", ServerState::Ready).await;
+}
+
+/// What a server says keeps it from working becomes its instance's notice,
+/// in its own words (#460, ADR 0047): the IntelliJ server's licensing state
+/// sets it and a valid license clears it; a stderr line about its license
+/// sets it too; and a server that exits says its last stderr line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_notice_comes_from_its_own_words() {
+    use coqo_lsp_client::lang::intellij;
+    async fn wait(f: &Fixture, want: Option<&str>) -> Option<String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let got = f.mgr.mgr_info().await.instances[0].notice.clone();
+            let ok = match want {
+                Some(w) => got.as_deref().is_some_and(|g| g.contains(w)),
+                None => got.is_none(),
+            };
+            if ok {
+                return got;
+            }
+            assert!(Instant::now() < deadline, "notice {got:?}, wanted {want:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let def = mock_def("mock-a", "ma", &[]).notice(intellij::notice);
+    let f = Fixture::new(vec![def], &[("a.ma", "one\n")]);
+    f.open("a.ma", "one\n");
+    f.start("mock-a").await;
+    assert_eq!(wait(&f, None).await, None);
+    let state = |params: Value| json!({"method": intellij::LICENSING_STATE, "params": params});
+    f.raw(
+        "mock-a",
+        "mock/notify",
+        state(json!({"featuresDeclined": true, "parkedReason": "StartedUnlicensed"})),
+    )
+    .await;
+    let n = wait(&f, Some("StartedUnlicensed")).await.unwrap();
+    assert!(n.ends_with(intellij::ACTIVATE), "{n}");
+    f.raw(
+        "mock-a",
+        "mock/notify",
+        state(json!({"activeLicense": {"status": "Valid"}})),
+    )
+    .await;
+    wait(&f, None).await;
+    // Its stderr, word for word.
+    let line = "Request refused: no active JetBrains license";
+    f.raw("mock-a", "mock/stderr", json!({ "line": line }))
+        .await;
+    wait(&f, Some(line)).await;
+    // It exits: the restart says its last words.
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+    let last = "giving up: license not found";
+    f.raw("mock-a", "mock/stderr", json!({ "line": last }))
+        .await;
+    // Read: it is the notice now.
+    wait(&f, Some(last)).await;
+    f.mgr
+        .change_doc(WS, &f.path("a.ma"), &[TextEdit::insert(0, "CRASH_NOW ")], 1)
+        .unwrap();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .expect("a restart")
+            .unwrap()
+            .unwrap()
+            .event;
+        if let LspEvent::State {
+            state: ServerState::Restarting,
+            message,
+            ..
+        } = ev
+        {
+            let m = message.unwrap();
+            assert!(m.ends_with(&format!(": {last}")), "{m}");
+            break;
+        }
+    }
 }
 
 /// A launch function (#465) gives each project root its own arguments, the

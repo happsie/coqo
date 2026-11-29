@@ -6,7 +6,10 @@
 //! - The top bar's button, "Intellisense · 1 of 3", opens a popover with one
 //!   switch per language found in the workspace, its server, state and
 //!   memory, and the agent policy ("Let agents wake a sleeping server").
-//!   A language whose server is missing shows "Not installed" and Install.
+//!   A language whose server is missing shows "Not installed" and Install,
+//!   or, for a server the user brings under their own license (JetBrains'
+//!   IntelliJ server for Java and Kotlin, ADR 0047), what it needs and a
+//!   link to its docs: never Install.
 //! - The status bar says which languages are on ("⚡ Kotlin on"), which are
 //!   syntax only, and how much memory the servers take.
 //! - A file tab whose language is on carries a ⚡ ([`on_for_file`]).
@@ -484,7 +487,10 @@ pub fn detail(lang: &LanguageInfo) -> String {
         },
         LanguageState::Ready => "indexed".to_owned(),
         LanguageState::Failed => "stopped after crashes".to_owned(),
-        LanguageState::Missing => "Not installed".to_owned(),
+        LanguageState::Missing => match &lang.needs {
+            Some(needs) => needs.label.clone(),
+            None => "Not installed".to_owned(),
+        },
         LanguageState::Installing => match lang.progress.as_ref().and_then(|p| p.percentage) {
             Some(pc) => format!("installing {pc}%"),
             None => "installing…".to_owned(),
@@ -536,10 +542,13 @@ pub fn summary(list: &ListResult) -> (Option<String>, Option<String>) {
     (on, off)
 }
 
-/// Memory of every running server, if any runs.
+/// Memory of every running server, if any runs; a server two languages
+/// share (Java and Kotlin) counts once.
 pub fn total_memory(list: &ListResult) -> Option<u64> {
+    let mut seen = HashSet::new();
     list.languages
         .iter()
+        .filter(|l| seen.insert(l.server.as_str()))
         .filter_map(|l| l.rss_bytes)
         .reduce(|a, b| a + b)
 }

@@ -299,9 +299,30 @@ impl BoltItem {
             .flatten();
         let blocked = managed.as_ref().and_then(|s| s.blocked.clone());
         let confirm = managed.as_ref().and_then(confirm);
-        let control = match lang.state {
-            LanguageState::Missing if blocked.is_some() => div().into_any_element(),
-            LanguageState::Missing | LanguageState::Installing => {
+        let control = match (lang.state, &lang.needs) {
+            // The user's own install and license: its docs, never Install.
+            (LanguageState::Missing, Some(needs)) => {
+                let url = needs.url.clone();
+                raised(
+                    div()
+                        .px(px(12.))
+                        .py(px(5.))
+                        .rounded(m.radius_control)
+                        .text_size(m.text_sm)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text.hsla()),
+                    cx,
+                )
+                .id(SharedString::from(format!("bolt-docs-{}", lang.id)))
+                .test_support()
+                .flex_none()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .child("Docs")
+                .into_any_element()
+            }
+            (LanguageState::Missing, _) if blocked.is_some() => div().into_any_element(),
+            (LanguageState::Missing | LanguageState::Installing, _) => {
                 let installing = lang.state == LanguageState::Installing || pending;
                 let bolt = self.bolt.clone();
                 let (ws, id) = (ws.clone(), lang.id.clone());
