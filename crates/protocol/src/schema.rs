@@ -558,6 +558,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Push the current branch (-u when it has no upstream); never forced.",
         ),
+        request::<git::CloneRepo>(
+            g,
+            "client→server",
+            "Clone a repository into a new folder with the user's git; never prompts.",
+        ),
         request::<git::Worktrees>(
             g,
             "client→server",

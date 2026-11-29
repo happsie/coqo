@@ -73,11 +73,13 @@ pub enum Icon {
     Lock,
     /// An indented list: a skeleton (its review tab, the chat card).
     ListTree,
+    /// A pull request: the PR inbox (its rail button and tab).
+    GitPullRequest,
 }
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 48] = [
+    pub const ALL: [Icon; 49] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -126,6 +128,7 @@ impl Icon {
         Icon::CaretDown,
         Icon::Lock,
         Icon::ListTree,
+        Icon::GitPullRequest,
     ];
 
     pub(crate) fn path(self) -> &'static str {
@@ -178,6 +181,7 @@ impl Icon {
             Icon::CaretDown => "icons/caret-down.svg",
             Icon::Lock => "icons/lock.svg",
             Icon::ListTree => "icons/list-tree.svg",
+            Icon::GitPullRequest => "icons/git-pull-request.svg",
         }
     }
 }

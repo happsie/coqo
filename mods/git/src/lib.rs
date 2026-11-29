@@ -67,7 +67,7 @@ pub use diff::{ChangedFile, DiffLine, FileDiff, FileSide, Hunk, LineKind, Side};
 pub use log::{EdgeKind, GraphEdge, GraphRow, LogCommit, LogOptions, LogPage};
 pub use patch::LineSelection;
 pub use refs::{Branch, Stash};
-pub use remote::{Fetched, PullMode, Pulled, Pushed, redact};
+pub use remote::{Cloned, Fetched, PullMode, Pulled, Pushed, is_ssh_url, redact};
 pub use status::{Change, Conflict, Head, Status, StatusEntry};
 pub use worktree::{Removal, Worktree, WorktreeWork};
 

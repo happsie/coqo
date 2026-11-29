@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Fetch, pull and push (ADR 0034), through the user's own `git`.
+//! Fetch, pull, push and clone (ADR 0034), through the user's own `git`.
 //!
 //! Network operations run the user's `git` in the work tree, so their
 //! credential helpers, SSH agent, `~/.gitconfig` and hooks apply as in a
@@ -20,10 +20,11 @@
 //! [`ErrorKind::Rejected`]: pull first.
 
 use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use crate::cli::{check_ref_arg, failure};
-use crate::{ErrorKind, GitError, Repo, Result};
+use crate::cli::{check_ref_arg, failure, run};
+use crate::{ErrorKind, Git, GitError, Repo, Result};
 
 /// How a pull joins the upstream's commits with the branch's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -167,6 +168,125 @@ fn last_line(text: &str) -> &str {
     line.strip_prefix("fatal: ").unwrap_or(line)
 }
 
+/// Whether the user set an ssh command of their own in the environment
+/// (`GIT_SSH_COMMAND`, `GIT_SSH`).
+fn own_ssh_in_env() -> bool {
+    ["GIT_SSH_COMMAND", "GIT_SSH"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
+}
+
+/// The environment of a network operation: no terminal prompt, no askpass
+/// program, and ssh in batch mode unless the user has an ssh command of
+/// their own (`own_ssh`).
+fn prompt_free_env(own_ssh: bool) -> Vec<(&'static str, Option<&'static OsStr>)> {
+    let mut env: Vec<(&str, Option<&OsStr>)> = vec![
+        ("GIT_TERMINAL_PROMPT", Some(OsStr::new("0"))),
+        // Set but empty: git skips GIT_ASKPASS, core.askPass and
+        // SSH_ASKPASS alike, and with terminal prompts off it fails.
+        ("GIT_ASKPASS", Some(OsStr::new(""))),
+    ];
+    if !own_ssh {
+        env.push((
+            "GIT_SSH_COMMAND",
+            Some(OsStr::new("ssh -o BatchMode=yes -o ConnectTimeout=30")),
+        ));
+    }
+    env
+}
+
+/// Whether a remote URL goes over ssh: `ssh://…`, `git+ssh://…`, or the
+/// scp-like `user@host:path` (a `:` before any `/`, and no scheme).
+pub fn is_ssh_url(url: &str) -> bool {
+    let url = url.trim();
+    if let Some((scheme, _)) = url.split_once("://") {
+        return matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "ssh" | "git+ssh" | "ssh+git"
+        );
+    }
+    match (url.find(':'), url.find('/')) {
+        // `C:\…` is a Windows path, not a host.
+        (Some(colon), slash) => colon > 1 && slash.is_none_or(|s| colon < s),
+        (None, _) => false,
+    }
+}
+
+/// What a clone made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cloned {
+    /// The new work tree's top folder (canonical).
+    pub path: PathBuf,
+}
+
+impl Git {
+    /// `git clone -- <url> <dest>` with the user's own `git`, never
+    /// prompting (ADR 0034). `dest` is absolute, its parent exists, and it
+    /// does not exist yet (or is an empty folder). What `git` prints is
+    /// [redacted](redact), and errors name the repository as `name`
+    /// (`owner/repo`), never by its URL.
+    pub fn clone_repo(&self, url: &str, dest: &Path, name: &str) -> Result<Cloned> {
+        let invalid = |m: String| GitError::new(ErrorKind::Invalid, m);
+        let lower = url.trim().to_ascii_lowercase();
+        if url.trim().is_empty()
+            || url.starts_with('-')
+            || url.chars().any(|c| c.is_whitespace() || c.is_control())
+            // Transports that run commands.
+            || lower.starts_with("ext::")
+            || lower.starts_with("fd::")
+        {
+            return Err(invalid(format!("not a repository URL: {}", redact(url))));
+        }
+        if !dest.is_absolute() {
+            return Err(invalid(format!("{} is not absolute", dest.display())));
+        }
+        let parent = dest.parent().filter(|p| p.is_dir()).ok_or_else(|| {
+            GitError::new(
+                ErrorKind::NotFound,
+                format!("{}: no such folder", dest.display()),
+            )
+        })?;
+        if dest.exists()
+            && std::fs::read_dir(dest).map_or(true, |mut entries| entries.next().is_some())
+        {
+            return Err(invalid(format!(
+                "{} already exists. Choose another folder.",
+                dest.display()
+            )));
+        }
+        let own_ssh = own_ssh_in_env() || {
+            let out = run(
+                &self.options.program,
+                parent,
+                ["config", "--get", "core.sshCommand"],
+                None,
+                &[],
+            )?;
+            !out.stdout.trim_ascii().is_empty()
+        };
+        let args: [&OsStr; 5] = [
+            OsStr::new("clone"),
+            OsStr::new("--quiet"),
+            OsStr::new("--"),
+            OsStr::new(url),
+            dest.as_os_str(),
+        ];
+        let out = run(
+            &self.options.program,
+            parent,
+            args,
+            None,
+            &prompt_free_env(own_ssh),
+        )?;
+        let out = RedactedOutput::of(&out);
+        if !out.success {
+            return Err(network_error(name, out.said()));
+        }
+        let path = dest.canonicalize().map_err(GitError::other)?;
+        Ok(Cloned { path })
+    }
+}
+
 impl Repo {
     /// Run a network operation: `git args…` with prompts off, its output
     /// redacted.
@@ -175,24 +295,27 @@ impl Repo {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let own_ssh = ["GIT_SSH_COMMAND", "GIT_SSH"]
-            .iter()
-            .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
-            || self.config("core.sshCommand").is_some();
-        let mut env: Vec<(&str, Option<&OsStr>)> = vec![
-            ("GIT_TERMINAL_PROMPT", Some(OsStr::new("0"))),
-            // Set but empty: git skips GIT_ASKPASS, core.askPass and
-            // SSH_ASKPASS alike, and with terminal prompts off it fails.
-            ("GIT_ASKPASS", Some(OsStr::new(""))),
-        ];
-        if !own_ssh {
-            env.push((
-                "GIT_SSH_COMMAND",
-                Some(OsStr::new("ssh -o BatchMode=yes -o ConnectTimeout=30")),
-            ));
-        }
-        let out = self.run_at(self.workdir(), args, None, &env)?;
+        let own_ssh = own_ssh_in_env() || self.config("core.sshCommand").is_some();
+        let out = self.run_at(self.workdir(), args, None, &prompt_free_env(own_ssh))?;
         Ok(RedactedOutput::of(&out))
+    }
+
+    /// The fetch URLs of the repository's remotes (`remote.<name>.url`), as
+    /// configured. They may hold userinfo: never log or show them unless
+    /// [redacted](redact).
+    pub fn remote_urls(&self) -> Result<Vec<String>> {
+        let out = self.run_at(
+            self.workdir(),
+            ["config", "--get-regexp", r"^remote\..*\.url$"],
+            None,
+            &[],
+        )?;
+        // Exit status 1: no remote at all.
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.split_once(' ').map(|(_, url)| url.trim().to_owned()))
+            .filter(|url| !url.is_empty())
+            .collect())
     }
 
     /// `git config --get key`, or `None` when it's not set.
@@ -565,5 +688,102 @@ mod tests {
              fatal: Could not read from remote repository."
         ));
         assert_eq!(last_line("hint: a\nfatal: the end\n"), "the end");
+    }
+}
+
+#[cfg(test)]
+mod clone_tests {
+    use std::path::{Path, PathBuf};
+
+    use crate::testing::{Fixture, bare};
+    use crate::{ErrorKind, Git};
+
+    use super::is_ssh_url;
+
+    #[test]
+    fn ssh_urls_are_told_from_https_and_paths() {
+        assert!(is_ssh_url("git@github.com:acme/web.git"));
+        assert!(is_ssh_url("ssh://git@ghe.example.com:2222/acme/web.git"));
+        assert!(is_ssh_url("git+ssh://host/acme/web"));
+        assert!(!is_ssh_url("https://github.com/acme/web.git"));
+        assert!(!is_ssh_url("http://user:pw@host/acme/web"));
+        assert!(!is_ssh_url("/home/me/web.git"));
+        assert!(!is_ssh_url("file:///home/me/web.git"));
+        assert!(!is_ssh_url(r"C:\code\web"));
+    }
+
+    /// A bare repository with one commit on `main`.
+    fn remote(tmp: &Path) -> PathBuf {
+        let bare = bare(&tmp.join("web.git"));
+        let them = Fixture::init(&tmp.join("them"));
+        them.write("README.md", "# web\n");
+        them.commit_all("initial");
+        them.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+        them.git(&["push", "-q", "-u", "origin", "main"]);
+        bare
+    }
+
+    #[test]
+    fn clones_into_a_new_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = remote(tmp.path());
+        let dest = tmp.path().join("code").join("web");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        let cloned = Git::default()
+            .clone_repo(bare.to_str().unwrap(), &dest, "acme/web")
+            .unwrap();
+        assert_eq!(cloned.path, dest.canonicalize().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(dest.join("README.md")).unwrap(),
+            "# web\n"
+        );
+    }
+
+    #[test]
+    fn refuses_what_it_should_not_clone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = remote(tmp.path());
+        let git = Git::default();
+        let url = bare.to_str().unwrap();
+        // An existing folder with files in it.
+        let taken = tmp.path().join("them");
+        let err = git.clone_repo(url, &taken, "acme/web").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Invalid, "{err:?}");
+        // A relative destination.
+        assert_eq!(
+            git.clone_repo(url, Path::new("web"), "acme/web")
+                .unwrap_err()
+                .kind,
+            ErrorKind::Invalid
+        );
+        // An option, a transport that runs commands, nothing.
+        let dest = tmp.path().join("new");
+        for url in ["--upload-pack=touch x", "ext::sh", ""] {
+            assert_eq!(
+                git.clone_repo(url, &dest, "acme/web").unwrap_err().kind,
+                ErrorKind::Invalid,
+                "{url}"
+            );
+        }
+        assert!(!dest.exists());
+        // A missing parent folder.
+        let orphan = tmp.path().join("no").join("such").join("web");
+        assert_eq!(
+            git.clone_repo(url, &orphan, "acme/web").unwrap_err().kind,
+            ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn a_failed_clone_names_the_repository_not_the_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("web");
+        let missing = tmp.path().join("nothing-here.git");
+        let url = format!("https://me:s3cret@127.0.0.1:1{}", missing.display());
+        let err = Git::default()
+            .clone_repo(&url, &dest, "acme/web")
+            .unwrap_err();
+        assert!(!err.message.contains("s3cret"), "{}", err.message);
+        assert!(err.message.contains("acme/web"), "{}", err.message);
     }
 }

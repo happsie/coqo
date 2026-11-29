@@ -379,3 +379,74 @@ async fn network_operations_on_one_repository_take_turns() {
     assert_eq!(b.unwrap().commits, 1);
     drop(r.tmp);
 }
+
+fn clone_params(url: &str, ssh_url: Option<&Path>, dest: &Path) -> gm::CloneParams {
+    gm::CloneParams {
+        url: url.to_owned(),
+        ssh_url: ssh_url.map(|p| p.to_str().unwrap().to_owned()),
+        dest: dest.to_str().unwrap().to_owned(),
+        name: Some("acme/web".into()),
+    }
+}
+
+#[tokio::test]
+async fn clone_makes_a_new_folder_over_https_by_default() {
+    let r = remote();
+    let h = harness(true).await;
+    let dest = r.tmp.path().join("cloned");
+    let cloned = h
+        .call::<gm::CloneRepo>(clone_params(r.bare.to_str().unwrap(), None, &dest))
+        .await;
+    assert_eq!(Path::new(&cloned.path), dest.canonicalize().unwrap());
+    assert!(!cloned.ssh);
+    assert_eq!(std::fs::read_to_string(dest.join("a.txt")).unwrap(), "a\n");
+
+    // Again into the same folder: refused, and the error names no URL.
+    let err = h
+        .fail::<gm::CloneRepo>(clone_params(r.bare.to_str().unwrap(), None, &dest))
+        .await;
+    assert_eq!(err.code, ErrorObject::invalid_params("").code, "{err:?}");
+
+    // A remote that isn't there: git's failure, named by the repository.
+    let missing = r.tmp.path().join("missing.git");
+    let err = h
+        .fail::<gm::CloneRepo>(clone_params(
+            missing.to_str().unwrap(),
+            None,
+            &r.tmp.path().join("other"),
+        ))
+        .await;
+    assert_eq!(err.code, codes::GIT_FAILED, "{err:?}");
+}
+
+#[tokio::test]
+async fn clone_takes_the_ssh_url_when_known_remotes_use_ssh() {
+    let r = remote();
+    let h = harness(true).await;
+    // No workspace yet: https (`url`), although an ssh URL is offered.
+    let first = r.tmp.path().join("first");
+    let cloned = h
+        .call::<gm::CloneRepo>(clone_params(
+            r.bare.to_str().unwrap(),
+            Some(Path::new("/nowhere/web.git")),
+            &first,
+        ))
+        .await;
+    assert!(!cloned.ssh);
+
+    // A known repository whose remote is ssh (never contacted): the ssh
+    // URL wins. It is the local bare repository here, so no network.
+    r.us.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "git@example.invalid:acme/web.git",
+    ]);
+    h.open(r.us.path()).await;
+    let second = r.tmp.path().join("second");
+    let cloned = h
+        .call::<gm::CloneRepo>(clone_params("/nowhere/web.git", Some(&r.bare), &second))
+        .await;
+    assert!(cloned.ssh);
+    assert!(second.join("a.txt").is_file());
+}

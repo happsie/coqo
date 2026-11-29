@@ -737,6 +737,26 @@ export type ChecksSummary = {
   total: number;
 };
 
+/** Params of [`CloneRepo`]. */
+export type CloneParams = {
+  /** The new clone's folder, absolute. Its parent must exist, and it must not exist yet (or be empty). */
+  dest: string;
+  /** The repository as errors name it (`owner/repo`), never by its URL. */
+  name?: string | null;
+  /** Its ssh URL, if it has one. The daemon clones from it instead of `url` when most of the remotes of the repositories Coqo knows use ssh; https is the default. */
+  sshUrl?: string | null;
+  /** Where to clone from: the repository's https URL (or any URL `git` takes, a local path included). */
+  url: string;
+};
+
+/** Result of [`CloneRepo`]. */
+export type CloneResult = {
+  /** The clone's top folder (canonical). Open it with `workspace/open`. */
+  path: string;
+  /** Cloned over ssh (`sshUrl`) rather than `url`. */
+  ssh: boolean;
+};
+
 /** Where a repository clones from. */
 export type CloneUrls = {
   /** `https://host/owner/name.git`. */
@@ -5346,6 +5366,8 @@ export interface Requests {
   "git/pull": { params: PullParams; result: PullResult };
   /** Push the current branch (-u when it has no upstream); never forced. (client→server) */
   "git/push": { params: RepoParams; result: PushResult };
+  /** Clone a repository into a new folder with the user's git; never prompts. (client→server) */
+  "git/clone": { params: CloneParams; result: CloneResult };
   /** Every worktree of a root's repository, with its branch and change count. (client→server) */
   "git/worktrees": { params: RepoParams; result: WorktreesResult };
   /** Check a branch out in a new worktree and open a workspace on it. (client→server) */
