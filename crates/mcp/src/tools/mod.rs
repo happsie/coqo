@@ -5,7 +5,8 @@
 //! A core tool exists only for what the agent's own tools cannot do: the
 //! editor's live state, the user, and Coqo's own features (ADR 0014,
 //! *Editor-only tools*). Reading, listing and searching files, outlines and
-//! code navigation are left to the harness (Claude Code's Read, Glob, Grep).
+//! code navigation are left to the harness (Claude Code's Read, Glob, Grep),
+//! except Coqo's own workspace symbol index (`find_symbol`, ADR 0043).
 //!
 //! Core tools run in the bridge and reach editor state through daemon
 //! methods on the session-scoped connection:
@@ -24,6 +25,8 @@
 //! | `publish_walkthrough` | a code walkthrough of the finished change, checked in full | `walkthroughs/create` |
 //! | `reply_to_review` | answer a thread of the user's code review, optionally resolving it | `review/reply` |
 //! | `propose_review_comments` | a pull request review's findings, as drafts the user accepts, edits or discards | `prs/proposeDrafts` |
+//! | `find_symbol` | where definitions are in the workspace, by (fuzzy) name, kind and path | `symbols/search` |
+//! | `find_references_approx` | an identifier's references by name and scope, labelled approximate | `symbols/search`, `symbols/referencesAt`, `fs/read` |
 //!
 //! [`daemon`] adds the tools mods contribute in the daemon (`mcp/*`).
 //!
@@ -47,6 +50,7 @@ mod review;
 pub mod skeleton;
 pub mod skeleton_mode;
 mod status;
+mod symbols;
 mod walkthrough;
 
 pub use ai_review::ProposeReviewCommentsTool;
@@ -56,11 +60,12 @@ pub use questions::{AnnotateTool, AskQuestionTool, AwaitAnswerTool};
 pub use review::ReplyToReviewTool;
 pub use skeleton::{AwaitSkeletonTool, ProposeSkeletonTool};
 pub use status::SetStatusTool;
+pub use symbols::{FindReferencesTool, FindSymbolTool};
 pub use walkthrough::PublishWalkthroughTool;
 
 /// Register the core tools.
 pub fn core(registry: &ToolRegistry) {
-    let tools: [Arc<dyn Tool>; 12] = [
+    let tools: [Arc<dyn Tool>; 14] = [
         Arc::new(EditorContextTool),
         Arc::new(EditorRevealTool),
         Arc::new(SetStatusTool),
@@ -73,6 +78,8 @@ pub fn core(registry: &ToolRegistry) {
         Arc::new(PublishWalkthroughTool),
         Arc::new(ReplyToReviewTool),
         Arc::new(ProposeReviewCommentsTool),
+        Arc::new(FindSymbolTool),
+        Arc::new(FindReferencesTool),
     ];
     for error in registry.update(&[], tools.into()) {
         tracing::warn!(error = %error, "cannot register a core tool");

@@ -64,7 +64,7 @@ Results come back in one response, not as a stream as #301's scope suggested: a 
   - Each reference says whether it is a definition, and has a one-line preview.
   - Limits: 500 results by default (at most 5,000), and a 5-second budget, after which `truncated` is set.
 
-**Access.** All three routes take the daemon token only (the palette). Agents get them through #205's tools, which make `symbols/search` and `symbols/referencesAt` session-callable within the session's workspace.
+**Access.** `symbols/search` and `symbols/referencesAt` take the daemon token or a session token for its own workspace (`Access::workspace`), for #205's `find_symbol` and `find_references_approx` tools ([ADR 0014](0014-editor-tools-and-mod-tools.md) records that exception to its editor-only rule). `symbols/definitionAt` takes the daemon token only.
 
 ## Measurements
 
@@ -125,7 +125,7 @@ It has no types, no build configuration and no overload resolution. What it gets
 ## Consequences
 
 - #301: the palette's `@` mode and a Symbols section in the mixed list. Each row has the kind's icon, the name with the matched characters lit, "in Container · path", and opens the file at the name.
-- #205 builds `find_symbol` and `find_references_approx` on `symbols/search` and `symbols/referencesAt`, and amends ADR 0014 for them.
+- Agents: `find_symbol` (name or pattern, kinds, path glob, limit; absolute path, 1-based line, container path) and `find_references_approx` (by position, or by a name it resolves with a search first) on `symbols/search` and `symbols/referencesAt` (#205). The guide's one line tells agents to use `find_symbol` before grepping.
 - #451 builds go to definition and find references with the bolt off on `symbols/definitionAt` and `symbols/referencesAt`.
 - #83 (or any feature that needs "which symbol is this, and where else is it") can use the same routes, or `coqo-symbols` directly.
 - Another source of workspace symbols (a server outside the LSP framework, a mod) is one more `WorkspaceSymbolProvider`.

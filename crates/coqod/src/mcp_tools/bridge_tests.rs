@@ -299,6 +299,8 @@ async fn core_tools_end_to_end() {
             "await_skeleton",
             "editor_context",
             "editor_reveal",
+            "find_references_approx",
+            "find_symbol",
             "lsp_call_hierarchy",
             "lsp_definition",
             "lsp_implementations",
@@ -472,6 +474,8 @@ async fn other_workspaces_are_forbidden() {
     for (name, args) in [
         ("editor_context", json!({})),
         ("editor_reveal", json!({ "path": "src/main.rs" })),
+        ("find_symbol", json!({ "query": "area" })),
+        ("find_references_approx", json!({ "symbol": "area" })),
     ] {
         let error = agent.error(name, args).await;
         assert!(
@@ -1732,4 +1736,155 @@ async fn propose_review_comments_outside_a_pr_worktree_says_so() {
         .await;
     assert!(e.contains("comments"), "{e}");
     drop(a_dir);
+}
+
+/// A mixed Java and Kotlin project, opened as a workspace.
+async fn jvm_project(ui: &Client) -> (TempDir, WorkspaceInfo) {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "src/main/java/shop/CheckoutService.java",
+        "package shop;\n\npublic class CheckoutService {\n    public long placeOrder(Cart cart) {\n        return cart.total();\n    }\n}\n",
+    );
+    write(
+        "src/main/kotlin/shop/Cart.kt",
+        "package shop\n\nclass Cart {\n    fun total(): Long {\n        return 1\n    }\n}\n",
+    );
+    // A hundred more, for the cap.
+    for i in 0..100 {
+        write(
+            &format!("src/main/kotlin/shop/gen/Place{i}.kt"),
+            &format!("package shop.gen\n\nfun place{i}() {{}}\n"),
+        );
+    }
+    let info = ui
+        .request::<wsm::Open>(wsm::OpenParams {
+            path: Some(dir.path().to_str().unwrap().to_owned()),
+            ..wsm::OpenParams::default()
+        })
+        .await
+        .unwrap();
+    (dir, info)
+}
+
+#[tokio::test]
+async fn find_symbol_and_references_end_to_end() {
+    let h = Harness::start();
+    let ui = h.ui().await;
+    let (dir, ws) = jvm_project(&ui).await;
+    let token = h.ctx.auth.mint_session(ws.id.0.clone(), "s-1").unwrap();
+    let mut agent = Agent::start(h.connect(token).await, &ws).await;
+    let root = std::path::Path::new(root(&ws));
+    let java = root.join("src/main/java/shop/CheckoutService.java");
+    let kotlin = root.join("src/main/kotlin/shop/Cart.kt");
+
+    // The index builds in the background: wait until it says it is done.
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    let found = loop {
+        let r = agent
+            .ok("find_symbol", json!({ "query": "placeOrder" }))
+            .await;
+        if r["structuredContent"]["indexing"] == false {
+            break r;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the index is built");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let s = &found["structuredContent"]["symbols"][0];
+    assert_eq!(s["path"], java.to_str().unwrap(), "{found}");
+    assert_eq!(
+        (s["line"].clone(), s["column"].clone()),
+        (json!(4), json!(17))
+    );
+    assert_eq!(s["kind"], "method");
+    assert_eq!(s["qualifiedName"], "CheckoutService.placeOrder");
+    assert_eq!(s["container"], json!(["CheckoutService"]));
+    assert!(
+        text(&found).contains(&format!(
+            "{}:4  method CheckoutService.placeOrder",
+            java.display()
+        )),
+        "{}",
+        text(&found)
+    );
+
+    // Filters: kinds and a path glob.
+    let r = agent
+        .ok(
+            "find_symbol",
+            json!({ "query": "cart", "kinds": ["type"], "path": "*.kt" }),
+        )
+        .await;
+    let names: Vec<&str> = r["structuredContent"]["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["qualifiedName"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Cart"]);
+
+    // The cap: the results say they were cut, and how to narrow them.
+    let r = agent
+        .ok("find_symbol", json!({ "query": "place", "limit": 5 }))
+        .await;
+    assert_eq!(
+        r["structuredContent"]["symbols"].as_array().unwrap().len(),
+        5
+    );
+    assert_eq!(r["structuredContent"]["truncated"], true);
+    assert!(
+        r["structuredContent"]["total"].as_u64().unwrap() > 100,
+        "{r}"
+    );
+    assert!(text(&r).contains("more matches not shown"), "{}", text(&r));
+
+    // References: from the Kotlin definition, by position and by name.
+    let by_place = agent
+        .ok(
+            "find_references_approx",
+            json!({ "path": kotlin.to_str().unwrap(), "line": 4, "symbol": "total" }),
+        )
+        .await;
+    let by_name = agent
+        .ok("find_references_approx", json!({ "symbol": "total" }))
+        .await;
+    for r in [&by_place, &by_name] {
+        let c = &r["structuredContent"];
+        assert_eq!(c["approximate"], true);
+        assert_eq!(c["identifier"], "total");
+        let refs: Vec<(String, u64, bool)> = c["references"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                (
+                    f["path"].as_str().unwrap().to_owned(),
+                    f["line"].as_u64().unwrap(),
+                    f["definition"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            refs,
+            [
+                (java.to_str().unwrap().to_owned(), 5, false),
+                (kotlin.to_str().unwrap().to_owned(), 4, true),
+            ],
+            "{r}"
+        );
+        assert!(text(r).contains("approximate"), "{}", text(r));
+    }
+    // A name that is not on the line is the agent's mistake.
+    let error = agent
+        .error(
+            "find_references_approx",
+            json!({ "path": kotlin.to_str().unwrap(), "line": 3, "symbol": "total" }),
+        )
+        .await;
+    assert!(error.contains("is not on line 3"), "{error}");
+    drop(dir);
 }

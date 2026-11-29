@@ -41,6 +41,8 @@ pub const CORE_TOOLS: &[&str] = &[
     "publish_walkthrough",
     "reply_to_review",
     "propose_review_comments",
+    "find_symbol",
+    "find_references_approx",
 ];
 
 /// Params of [`Tools`] and the [`ToolsChanged`] topic.
