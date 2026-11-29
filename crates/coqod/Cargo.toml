@@ -74,6 +74,10 @@ coqo-symbols = { path = "../symbols" }
 # The in-app updater: the daemon checks, downloads and verifies (ADR 0031).
 coqo-updater = { path = "../updater" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# Unpacking language server downloads (#452, ADR 0045): `.gz` and `.tar.gz`
+# (flate2, tar: MIT/Apache-2.0, already built for the updater), verified by
+# their pinned sha256.
+flate2 = "1"
 getrandom = { version = "0.3", features = ["std"] }
 # `symbols/search`'s path filter (MIT OR Unlicense; ripgrep's, already in
 # the tree through `ignore`).
@@ -85,11 +89,13 @@ notify = "8"
 portable-pty = "0.9"
 rusqlite = "0.43"
 semver = "1"
+sha2 = "0.10"
 serde = "1"
 serde_json = "1"
 # Unified diffs of the user's skeleton edits (Apache-2.0; already used by
 # coqo-anchors).
 similar = { version = "2.7", default-features = false, features = ["text"] }
+tar = { version = "0.4", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = "0.7"
@@ -97,11 +103,15 @@ tokio-util = "0.7"
 # and order (MIT/Apache-2.0).
 toml_edit = "0.25"
 tracing = "0.1"
+# Finding language servers' runtimes (node, go, java) on PATH (#452).
+which = "8"
 # `fs/delete` moves entries to the OS trash (MIT; the freedesktop.org trash
 # on Linux, the Finder's on macOS).
 trash = "5"
 
 [dev-dependencies]
+# Installer tests download from a local HTTP server (#452).
+coqo-updater = { path = "../updater", features = ["loopback-http"] }
 nix = { version = "0.30", default-features = false, features = ["fs", "process", "signal"] }
 proptest = "1"
 tempfile = "3"

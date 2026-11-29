@@ -597,6 +597,22 @@ impl LspManager {
         self.supervisor.shutdown().await;
     }
 
+    /// Forget how `server`'s command resolved: a managed install was added,
+    /// updated, rolled back or removed (#452). The next start looks again.
+    pub fn forget_resolution(&self, server: &str) {
+        self.state().resolved.remove(server);
+    }
+
+    /// The workspaces `server` is enabled in.
+    pub fn enabled_in(&self, server: &str) -> Vec<String> {
+        self.state()
+            .enabled
+            .iter()
+            .filter(|(_, s)| s == server)
+            .map(|(w, _)| w.clone())
+            .collect()
+    }
+
     /// Whether `server` is enabled in `workspace`.
     pub fn is_enabled(&self, workspace: &str, server: &str) -> bool {
         self.state()

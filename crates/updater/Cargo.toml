@@ -36,6 +36,11 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "ti
 toml = "1"
 tracing = "0.1"
 
+[features]
+# `Http::loopback_for_tests`: plain `http` from loopback addresses, for other
+# crates' tests. Only ever a dev-dependency feature.
+loopback-http = []
+
 [dev-dependencies]
 base64 = "0.22"
 # The test release server signs with a key made per test run: Ed25519 from

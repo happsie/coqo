@@ -269,9 +269,12 @@ impl Mod for WorkbenchSettings {
                 }
             }
             cx.register_settings(
-                SettingsSection::new("lsp".parse()?, "Language servers")
-                    .with_description("The servers behind navigation, completion and diagnostics.")
-                    .with_order(38),
+                SettingsSection::new("lsp".parse()?, "Language server commands")
+                    .with_description(
+                        "Your own programs for the servers behind navigation, completion and \
+                         diagnostics. Yours win over the ones Coqo installs (Language servers).",
+                    )
+                    .with_order(39),
                 servers,
             )?;
             // Read by the updater itself before every check (ADR 0031);

@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Language servers page of the Settings tab (issue #452, ADR 0045).
+//!
+//! One row per server Coqo knows: Not installed (with what Install would
+//! fetch, from where and how big), Installing… with a progress bar, or the
+//! version in use and whose it is: Coqo's (managed) or yours (your
+//! `lsp.<id>.command`, or on your PATH; yours always wins). Per row:
+//! **Install**, **Cancel**, **Update** (a newer Coqo pins a newer
+//! version), **Roll back** (to the version kept before) and **Remove**
+//! (Coqo's copies only). Turning a language on in the ⚡ bolt or in
+//! Intellisense installs its server the same way.
+
+use coqo_protocol::methods::langservers::{
+    self as lsm, ListParams, ListResult, ManagedServer, ServerParams,
+};
+use coqo_protocol::methods::lsp::CommandSource;
+use coqo_ui::{
+    ActiveTokens as _,
+    gpui::{
+        AnyElement, App, AppContext as _, Context, ElementId, FontWeight, InteractiveElement as _,
+        IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement,
+        Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative,
+    },
+    widgets::{TestSupportExt as _, panel, primary, raised},
+};
+
+use super::page::{CustomPage, register_page};
+use crate::daemon::{Daemon, DaemonError, DaemonEvent};
+use crate::intellisense::bytes;
+
+/// The page's id in the section list.
+pub const PAGE: &str = "language-servers";
+
+/// Register the page: after Intellisense (37), before the servers' command
+/// settings (39).
+pub fn register(cx: &mut App) {
+    register_page(
+        cx,
+        CustomPage::new(PAGE, "Language servers", 38, |window, cx| {
+            cx.new(|cx| LanguageServersPage::new(window, cx)).into()
+        }),
+    );
+}
+
+/// The row's status line: "Not installed", "Installing… 40%", "Installed
+/// 1.63.0 · managed by Coqo", "Yours · on your PATH · /usr/bin/gopls".
+pub fn status(s: &ManagedServer) -> String {
+    if let Some(p) = &s.installing {
+        return match p.percentage {
+            Some(pc) => format!("Installing… {pc}%"),
+            None => "Installing…".to_owned(),
+        };
+    }
+    match &s.in_use {
+        None => "Not installed".to_owned(),
+        Some(u) => match u.source {
+            CommandSource::Managed => format!(
+                "Installed {} · managed by Coqo",
+                u.version.as_deref().unwrap_or("")
+            ),
+            CommandSource::User => format!("Yours · your setting · {}", u.path),
+            CommandSource::Path => format!("Yours · on your PATH · {}", u.path),
+        },
+    }
+}
+
+/// What Install (or Update) fetches, said before it does: "Install
+/// downloads kotlin-server-271.3588.0.tar.gz (358 MB) from https://…,
+/// checked against its pinned SHA-256."
+pub fn confirm(s: &ManagedServer) -> Option<String> {
+    let offer = s.offer.as_ref()?;
+    if s.blocked.is_some() || s.installing.is_some() {
+        return None;
+    }
+    let verb = if s.in_use.is_none() {
+        "Install"
+    } else if s.update.is_some() {
+        "Update"
+    } else {
+        return None;
+    };
+    let size = offer.bytes.map(|b| {
+        if offer.approximate {
+            format!("about {}", bytes(b))
+        } else {
+            bytes(b)
+        }
+    });
+    Some(match offer.method.as_str() {
+        "archive" => format!(
+            "{verb} downloads {} ({}) from {}, checked against its pinned SHA-256.",
+            offer.what,
+            size.unwrap_or_else(|| "size unknown".into()),
+            offer.from
+        ),
+        "npm" => format!(
+            "{verb} runs your npm to fetch {}@{} from the npm registry{}, without running its install scripts.",
+            offer.what,
+            offer.version,
+            size.map(|s| format!(", {s}")).unwrap_or_default()
+        ),
+        _ => format!(
+            "{verb} runs your Go to build {}@{} from the Go module proxy{}.",
+            offer.what,
+            offer.version,
+            size.map(|s| format!(", {s}")).unwrap_or_default()
+        ),
+    })
+}
+
+/// The row's buttons, by id suffix: `install`, `cancel`, `update`,
+/// `rollback`, `remove`.
+pub fn actions(s: &ManagedServer) -> Vec<&'static str> {
+    if s.installing.is_some() {
+        return vec!["cancel"];
+    }
+    let mut out = Vec::new();
+    let managed = s
+        .in_use
+        .as_ref()
+        .is_some_and(|u| u.source == CommandSource::Managed);
+    if s.in_use.is_none() && s.offer.is_some() && s.blocked.is_none() {
+        out.push("install");
+    }
+    if s.update.is_some() && s.blocked.is_none() {
+        out.push("update");
+    }
+    if managed && s.previous.is_some() {
+        out.push("rollback");
+    }
+    if !s.installed.is_empty() {
+        out.push("remove");
+    }
+    out
+}
+
+fn label(action: &str) -> &'static str {
+    match action {
+        "install" => "Install",
+        "cancel" => "Cancel",
+        "update" => "Update",
+        "rollback" => "Roll back",
+        _ => "Remove",
+    }
+}
+
+/// The Language servers page. See the module docs.
+pub struct LanguageServersPage {
+    list: Option<ListResult>,
+    error: Option<String>,
+    _fetch: Option<Task<()>>,
+    _follow: Option<Task<()>>,
+    _action: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl LanguageServersPage {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut subscriptions = Vec::new();
+        if let Some(daemon) = Daemon::global(cx) {
+            subscriptions.push(cx.subscribe(&daemon, |this: &mut Self, _, event, cx| {
+                if *event == DaemonEvent::Connected {
+                    this.follow(cx);
+                    this.fetch(cx);
+                }
+            }));
+        }
+        let mut page = Self {
+            list: None,
+            error: None,
+            _fetch: None,
+            _follow: None,
+            _action: None,
+            _subscriptions: subscriptions,
+        };
+        page.follow(cx);
+        page.fetch(cx);
+        page
+    }
+
+    /// The servers, as last fetched.
+    pub fn servers(&self) -> &[ManagedServer] {
+        self.list.as_ref().map_or(&[], |l| &l.servers)
+    }
+
+    /// Show `list` without a daemon (tests).
+    #[cfg(test)]
+    pub fn set_for_tests(&mut self, list: ListResult, cx: &mut Context<Self>) {
+        self.list = Some(list);
+        cx.notify();
+    }
+
+    fn fetch(&mut self, cx: &mut Context<Self>) {
+        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+            return;
+        };
+        let list = daemon.read(cx).request::<lsm::List>(ListParams {});
+        self._fetch = Some(cx.spawn(async move |this, cx| {
+            let result = list.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(list) => this.list = Some(list),
+                    Err(e) => {
+                        this.error = Some(format!("Couldn't list the language servers: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Each `langservers/changes` event is a fetch.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+            return;
+        };
+        let subscribe = daemon.read(cx).subscribe::<lsm::Changes>(ListParams {});
+        self._follow = Some(cx.spawn(async move |this, cx| {
+            let Ok(mut events) = subscribe.await else {
+                return;
+            };
+            while let Some(Ok(_)) = events.next().await {
+                if this.update(cx, |this, cx| this.fetch(cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn act(&mut self, action: &'static str, server: String, cx: &mut Context<Self>) {
+        let Some(daemon) = Daemon::global(cx) else {
+            self.error = Some(DaemonError::NotConnected.to_string());
+            cx.notify();
+            return;
+        };
+        let params = ServerParams { server };
+        let d = daemon.read(cx);
+        type Answer = std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<ManagedServer, DaemonError>>>,
+        >;
+        let request: Answer = match action {
+            "install" | "update" => Box::pin(d.request::<lsm::Install>(params)),
+            "cancel" => Box::pin(d.request::<lsm::Cancel>(params)),
+            "rollback" => Box::pin(d.request::<lsm::Rollback>(params)),
+            _ => Box::pin(d.request::<lsm::Remove>(params)),
+        };
+        self.error = None;
+        self._action = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(e) = result {
+                    this.error = Some(e.to_string());
+                }
+                this.fetch(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn row(&self, s: &ManagedServer, cx: &Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let p = &t.palette;
+        let id = |what: &str| SharedString::from(format!("ls-{what}-{}", s.id));
+        let yours = s
+            .in_use
+            .as_ref()
+            .is_some_and(|u| u.source != CommandSource::Managed);
+        let badge = match (&s.in_use, yours) {
+            (Some(_), true) => Some(("YOURS", true)),
+            (Some(_), false) => Some(("MANAGED", false)),
+            _ => None,
+        };
+        let warn = |id: SharedString, text: String| {
+            div()
+                .id(id)
+                .test_support()
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .bg(p.surface.mix(p.rose, 0.14).hsla())
+                .border_1()
+                .border_color(p.rose.alpha(0.35))
+                .text_size(t.metrics.text_sm)
+                .child(text)
+        };
+        let title = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(s.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(id("status"))
+                            .test_support()
+                            .mt(px(2.))
+                            .text_size(t.metrics.text_xs)
+                            .text_color(p.text_muted.hsla())
+                            .child(status(s)),
+                    ),
+            )
+            .when_some(badge, |d, (text, sage)| {
+                d.child(
+                    div()
+                        .id(id("badge"))
+                        .test_support()
+                        .px(px(9.))
+                        .py(px(3.))
+                        .rounded(px(8.))
+                        .text_size(t.metrics.text_label)
+                        .font_weight(FontWeight::BOLD)
+                        .when(sage, |d| {
+                            d.bg(p.surface.mix(p.sage, 0.25).hsla())
+                                .text_color(p.text.hsla())
+                        })
+                        .when(!sage, |d| {
+                            d.bg(p.surface_strong.hsla())
+                                .text_color(p.text_muted.hsla())
+                        })
+                        .child(text),
+                )
+            });
+        let bar = s.installing.as_ref().map(|prog| {
+            let fraction = prog
+                .percentage
+                .map_or(0.05, |pc| pc.min(100) as f32 / 100.0);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id(id("progress"))
+                        .test_support()
+                        .h(px(6.))
+                        .w_full()
+                        .rounded(px(3.))
+                        .bg(p.surface_strong.hsla())
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(fraction))
+                                .rounded(px(3.))
+                                .bg(p.sage.hsla()),
+                        ),
+                )
+                .when_some(prog.message.clone(), |d, m| {
+                    d.child(
+                        div()
+                            .text_size(t.metrics.text_xs)
+                            .text_color(p.text_subtle.hsla())
+                            .child(m),
+                    )
+                })
+        });
+        let confirm_line = confirm(s).map(|text| {
+            div()
+                .id(id("confirm"))
+                .test_support()
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .bg(p.panel.hsla())
+                .text_size(t.metrics.text_sm)
+                .text_color(p.text_muted.hsla())
+                .child(text)
+        });
+        let blocked = s
+            .blocked
+            .clone()
+            .filter(|_| s.in_use.is_none() || s.update.is_some())
+            .map(|text| warn(id("blocked"), text));
+        let error = s.error.clone().map(|text| warn(id("error"), text));
+        let mut buttons = div().flex().flex_wrap().items_center().gap(px(8.));
+        for action in actions(s) {
+            let server = s.id.clone();
+            let strong = matches!(action, "install" | "update");
+            buttons =
+                buttons.child(button(id(action), label(action), strong, cx).on_click(
+                    cx.listener(move |this, _, _, cx| this.act(action, server.clone(), cx)),
+                ));
+        }
+        div()
+            .id(id("row"))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .px(px(16.))
+            .py(px(14.))
+            .rounded(px(16.))
+            .bg(p.panel_raised.hsla())
+            .child(title)
+            .children(bar)
+            .children(confirm_line)
+            .children(blocked)
+            .children(error)
+            .child(buttons)
+            .into_any_element()
+    }
+}
+
+fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    strong: bool,
+    cx: &App,
+) -> impl StatefulInteractiveElement + IntoElement {
+    let t = cx.tokens();
+    let base = div()
+        .px(px(12.))
+        .py(px(5.))
+        .rounded(px(10.))
+        .text_size(t.metrics.text_sm)
+        .cursor_pointer()
+        .child(label.into());
+    let base = if strong {
+        primary(base, cx).font_weight(FontWeight::SEMIBOLD)
+    } else {
+        raised(base, cx).text_color(t.palette.text.hsla())
+    };
+    base.id(id).test_support()
+}
+
+impl Render for LanguageServersPage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens();
+        let p = &t.palette;
+        let rows: Vec<AnyElement> = self.servers().iter().map(|s| self.row(s, cx)).collect();
+        let loading = self.list.is_none();
+        panel(p.panel, cx)
+            .id("settings-language-servers")
+            .test_support()
+            .size_full()
+            .px(px(18.))
+            .py(px(18.))
+            .gap(px(12.))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Language servers"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(4.))
+                            .text_color(p.text_muted.hsla())
+                            .child("Turning a language on installs its server when you don't have one. Coqo keeps its copies in its own data folder, never system-wide, and a server you installed yourself always wins."),
+                    ),
+            )
+            .when_some(self.error.clone(), |d, error| {
+                d.child(
+                    div()
+                        .id("ls-page-error")
+                        .test_support()
+                        .px(px(14.))
+                        .py(px(10.))
+                        .rounded(px(12.))
+                        .bg(p.surface.mix(p.rose, 0.14).hsla())
+                        .border_1()
+                        .border_color(p.rose.alpha(0.35))
+                        .text_size(t.metrics.text_sm)
+                        .child(error),
+                )
+            })
+            .when(loading, |d| {
+                d.child(div().text_color(p.text_muted.hsla()).child("Loading…"))
+            })
+            .children(rows)
+    }
+}
+
+#[cfg(test)]
+#[path = "language_servers_tests.rs"]
+mod tests;

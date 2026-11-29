@@ -95,6 +95,7 @@ pub fn init(cx: &mut App) {
     register_tab_kind(cx, KIND, |_, window, cx| Some(new(window, cx)));
     super::keybindings::register(cx);
     super::code_hosts::register(cx);
+    super::language_servers::register(cx);
     super::palette::init(cx);
 }
 

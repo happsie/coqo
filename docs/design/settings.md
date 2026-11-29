@@ -74,8 +74,20 @@ One `panel` card, 18 px padding, from the top:
 
 **The file.** `keybindings.toml` in `$COQO_CONFIG_DIR` is edited with `toml_edit`: only the entries changed are touched, and the file's comments, order and other entries stay. Keys are written in the file's syntax (`mod+k mod+s`, `mod` being `cmd` on macOS and `ctrl` elsewhere), a single sequence as a string and several as a list. Reset removes the command's entry; Reset all removes every entry. After each write the registry reads the file again (`registry::load_user_keys`), so the bindings apply at once.
 
+## Language servers page
+
+`settings/language_servers.rs` (#452, [ADR 0045](../adr/0045-language-server-installs.md)), after Intellisense and before Language server commands. One `panel` card with the header ("Language servers", and a muted line: turning a language on installs its server, Coqo's copies stay in its data folder, yours always win), then one row per server in board 8's provider-row style: a `panel_raised` card, radius 16, 16 × 14 px padding.
+
+- **Title line:** the server's name (semibold) and, under it in `text_xs` `text_muted`, its state: "Not installed", "Installing… 40%", "Installed 1.63.0 · managed by Coqo", or "Yours · on your PATH · /usr/bin/gopls" ("your setting" for `lsp.<id>.command`). On the right a tag: **MANAGED** (`surface_strong`) or **YOURS** (sage at 25 % on `surface`), as on the keyboard page.
+- **Installing:** a 6 px progress bar (sage on `surface_strong`, radius 3) and the current step ("Downloading kotlin-server-271.3588.0.tar.gz") in `text_xs` `text_subtle`.
+- **Confirm line**, before an install or an update, on `panel`, `text_sm` `text_muted`: what, from where and how big ("Install downloads kotlin-server-271.3588.0.tar.gz (358 MB) from https://download.jetbrains.com/…, checked against its pinned SHA-256"; npm and Go say "runs your npm/Go" and "about 45 MB").
+- **Problems**, in the rose bar: a missing runtime instead of Install ("… needs a Java runtime 25 or newer; found 21 at /usr/bin/java …"), and why the last install failed.
+- **Buttons:** **Install** or **Update** (primary), **Cancel** while installing, **Roll back** when Coqo's copy is in use and an earlier one is kept, **Remove** when Coqo has copies (raised). Yours has no buttons.
+
 ## Screenshots
 
 Offscreen, from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU), in dark and light, for Appearance and Claude Code: [`settings-dark.png`](screenshots/settings-dark.png), [`settings-light.png`](screenshots/settings-light.png), [`settings-claude-dark.png`](screenshots/settings-claude-dark.png), [`settings-claude-light.png`](screenshots/settings-claude-light.png).
+
+The Language servers page, from `settings::language_servers::tests::language_servers_screenshots` (`#[ignore]`): [`language-servers-dark.png`](screenshots/language-servers-dark.png), [`language-servers-light.png`](screenshots/language-servers-light.png).
 
 Keyboard shortcuts, with a recording row that has a conflict and a command with the user's own keys: [`keyboard-dark.png`](screenshots/keyboard-dark.png), [`keyboard-light.png`](screenshots/keyboard-light.png), from `settings::keybindings::tests::keybindings_screenshots` (`#[ignore]`, needs a GPU).
