@@ -791,6 +791,162 @@ pub(crate) mod view {
         assert_eq!(asked.borrow().len(), 2 * (1 + PREFETCH));
     }
 
+    /// One file the test edits between refreshes.
+    struct Editable {
+        file: Rc<RefCell<FileDiff>>,
+    }
+
+    impl DiffSource for Editable {
+        fn identity(&self) -> String {
+            "editable".into()
+        }
+
+        fn base_label(&self) -> SharedString {
+            "main".into()
+        }
+
+        fn head_label(&self) -> SharedString {
+            "topic".into()
+        }
+
+        fn files(&self, _: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>> {
+            let d = self.file.borrow();
+            let file = SourceFile {
+                path: d.path.clone(),
+                change: FileChange::Modified,
+                orig_path: None,
+                additions: d.additions,
+                deletions: d.deletions,
+                binary: false,
+                hash: None,
+            };
+            Box::pin(async move { Ok(vec![file]) })
+        }
+
+        fn file(
+            &self,
+            _: &SourceFile,
+            _: &mut App,
+        ) -> BoxFuture<'static, Result<FileDiff, SourceError>> {
+            let diff = self.file.borrow().clone();
+            Box::pin(async move { Ok(diff) })
+        }
+    }
+
+    fn text(lines: impl IntoIterator<Item = String>) -> String {
+        lines.into_iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    /// 400 lines `line N`, with 100 and 300 changed.
+    fn base_text() -> String {
+        text((1..=400).map(|i| match i {
+            100 | 300 => format!("line {i} changed"),
+            _ => format!("line {i}"),
+        }))
+    }
+
+    fn original_text() -> String {
+        text((1..=400).map(|i| format!("line {i}")))
+    }
+
+    /// #245: a refresh that changes the shown file keeps the reader on the
+    /// same text and keeps the folds they opened.
+    #[test]
+    fn a_refresh_keeps_the_anchor_line_and_the_open_folds() {
+        let file = Rc::new(RefCell::new(from_texts(
+            "src/lib.rs",
+            Some(&original_text()),
+            Some(&base_text()),
+        )));
+        let mut h = open_source(Rc::new(Editable { file: file.clone() }), (1440., 900.));
+        let viewer = h.cx.read(|cx| h.view.read(cx).viewer().clone());
+        // The reader opens the fold around line 200 and scrolls to it.
+        let at = LineRef::new("src/lib.rs", Side::New, 200);
+        h.view.update(&mut h.cx, |v, cx| v.scroll_to(&at, cx));
+        h.settle();
+        let before = h.cx.read(|cx| viewer.place(cx));
+        assert_eq!(before.top.as_ref().map(|t| t.line), Some(200), "{before:?}");
+        assert_eq!(before.opened.len(), 1, "{before:?}");
+        // An edit above: five lines are inserted after line 10, and the
+        // change at 300 grows. The shown file's change moves on.
+        let edited = text((1..=400).flat_map(|i| {
+            let mut out = Vec::new();
+            out.push(match i {
+                100 | 300 => format!("line {i} changed"),
+                _ => format!("line {i}"),
+            });
+            if i == 10 {
+                out.extend((0..5).map(|n| format!("inserted {n}")));
+            }
+            out
+        }));
+        *file.borrow_mut() = from_texts("src/lib.rs", Some(&original_text()), Some(&edited));
+        h.view.update(&mut h.cx, |v, cx| v.refresh(cx));
+        h.settle();
+        let after = h.cx.read(|cx| viewer.place(cx));
+        // The same text is at the top, five lines lower in the new file.
+        assert_eq!(after.top.as_ref().map(|t| t.line), Some(205), "{after:?}");
+        assert_eq!(after.opened.len(), 1, "{after:?}");
+        let (first, last) = &after.opened[0];
+        let (b_first, b_last) = &before.opened[0];
+        assert_eq!(first.line, b_first.line + 5);
+        assert_eq!(last.line, b_last.line + 5);
+        // Another fold stays shut: the file did not open wholesale.
+        let far = LineRef::new("src/lib.rs", Side::New, 250);
+        assert!(h.cx.read(|cx| viewer.has_line(&far, cx)));
+    }
+
+    /// A line that was edited away snaps to the nearest one that survived.
+    #[test]
+    fn a_vanished_anchor_line_snaps_to_the_nearest_surviving_one() {
+        let file = Rc::new(RefCell::new(from_texts(
+            "src/lib.rs",
+            Some(&original_text()),
+            Some(&base_text()),
+        )));
+        let mut h = open_source(Rc::new(Editable { file: file.clone() }), (1440., 900.));
+        let viewer = h.cx.read(|cx| h.view.read(cx).viewer().clone());
+        let at = LineRef::new("src/lib.rs", Side::New, 200);
+        h.view.update(&mut h.cx, |v, cx| v.scroll_to(&at, cx));
+        h.settle();
+        // Lines 199 to 201 are rewritten, and a line goes above.
+        let edited = text((1..=400).filter(|i| *i != 50).map(|i| match i {
+            100 | 300 => format!("line {i} changed"),
+            199..=201 => format!("rewritten {i}"),
+            _ => format!("line {i}"),
+        }));
+        *file.borrow_mut() = from_texts("src/lib.rs", Some(&original_text()), Some(&edited));
+        h.view.update(&mut h.cx, |v, cx| v.refresh(cx));
+        h.settle();
+        let top =
+            h.cx.read(|cx| viewer.place(cx))
+                .top
+                .expect("a line at the top");
+        // Old 198 is new 197 (line 50 is gone); that is the nearest survivor
+        // above the rewritten lines.
+        assert_eq!(top.line, 197, "{top:?}");
+    }
+
+    /// A refresh that changes nothing installs no patch, so nothing moves.
+    #[test]
+    fn an_unchanged_refresh_keeps_the_place() {
+        let file = Rc::new(RefCell::new(from_texts(
+            "src/lib.rs",
+            Some(&original_text()),
+            Some(&base_text()),
+        )));
+        let mut h = open_source(Rc::new(Editable { file: file.clone() }), (1440., 900.));
+        let viewer = h.cx.read(|cx| h.view.read(cx).viewer().clone());
+        let at = LineRef::new("src/lib.rs", Side::New, 200);
+        h.view.update(&mut h.cx, |v, cx| v.scroll_to(&at, cx));
+        h.settle();
+        let before = h.cx.read(|cx| viewer.place(cx));
+        // Same change: no new patch, nothing moves.
+        h.view.update(&mut h.cx, |v, cx| v.refresh(cx));
+        h.settle();
+        assert_eq!(h.cx.read(|cx| viewer.place(cx)), before);
+    }
+
     /// A file diff with full context, from two texts.
     fn from_texts(path: &str, old: Option<&str>, new: Option<&str>) -> FileDiff {
         use coqo_protocol::methods::git::{DiffLine, FileSide, Hunk, LineKind};
