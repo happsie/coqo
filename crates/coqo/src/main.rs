@@ -23,6 +23,7 @@ mod search;
 mod settings;
 mod shell;
 mod skeleton;
+mod skeleton_status;
 mod terminal;
 mod threads;
 mod update;
@@ -38,6 +39,8 @@ mod attach_tests;
 mod keys_tests;
 #[cfg(test)]
 mod no_key_hints_tests;
+#[cfg(test)]
+mod skeleton_card_tests;
 #[cfg(test)]
 mod test_support;
 

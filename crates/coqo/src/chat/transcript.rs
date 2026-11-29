@@ -18,6 +18,7 @@ use coqo_protocol::methods::agents::{
     ToolCallUpdate, Usage, config_category, follow_mode,
 };
 use coqo_protocol::methods::questions::{Question, QuestionId};
+use coqo_protocol::methods::skeletons::{SkeletonId, SkeletonSummary};
 use coqo_protocol::methods::walkthroughs::{WalkthroughId, WalkthroughSummary};
 
 use super::diff::DiffPreview;
@@ -157,6 +158,10 @@ pub enum Entry {
     /// The agent published a walkthrough again, replacing it in place: a
     /// line "Walkthrough updated" instead of a second card.
     WalkthroughUpdated(Box<WalkthroughSummary>),
+    /// The agent proposed a skeleton revision: a card that opens its
+    /// review, updated in place as the revision ends. A later revision is a
+    /// card of its own.
+    Skeleton(Box<SkeletonSummary>),
 }
 
 /// What [`Transcript::apply`] changed.
@@ -197,6 +202,8 @@ pub struct Transcript {
     questions: HashMap<QuestionId, usize>,
     /// The card of each walkthrough, by id.
     walkthrough_cards: HashMap<WalkthroughId, usize>,
+    /// The card of each skeleton revision.
+    skeleton_cards: HashMap<(SkeletonId, u32), usize>,
     pub plan: Vec<PlanEntry>,
     pub modes: Option<SessionModes>,
     /// The session's config options (model, effort, …), in the agent's
@@ -464,8 +471,19 @@ impl Transcript {
                     self.push(Entry::Question(question), changes);
                 }
             },
-            // The skeleton card is #282's; the review opens from the alert.
-            SessionUpdate::Skeleton(_) => {}
+            SessionUpdate::Skeleton(s) => {
+                let key = (s.id.clone(), s.revision);
+                match self.skeleton_cards.get(&key) {
+                    Some(&ix) => {
+                        self.entries[ix] = Entry::Skeleton(s);
+                        changes.update(ix);
+                    }
+                    None => {
+                        self.skeleton_cards.insert(key, self.entries.len());
+                        self.push(Entry::Skeleton(s), changes);
+                    }
+                }
+            }
             SessionUpdate::Walkthrough(w) => {
                 changes.meta = true;
                 self.walkthroughs.retain(|o| o.id != w.id);
@@ -988,5 +1006,53 @@ mod tests {
             ]
         );
         assert_eq!(t.walkthroughs, vec![again]);
+    }
+
+    #[test]
+    fn a_skeleton_revision_has_one_card_and_a_new_revision_another() {
+        use coqo_protocol::methods::{
+            agents::SessionId,
+            skeletons::{SkeletonState, SkeletonSummary},
+            workspace::WorkspaceId,
+        };
+        let r1 = SkeletonSummary {
+            id: SkeletonId("refunds".into()),
+            revision: 1,
+            workspace: WorkspaceId("w".into()),
+            session: SessionId("s".into()),
+            title: "Refunds".into(),
+            state: SkeletonState::Proposed,
+            shapes: 2,
+            flows: 1,
+            decisions: 1,
+            answered: 0,
+            seen: 0,
+            verdict: None,
+            written: 0,
+            created_at: 1,
+            resolved_at: None,
+        };
+        let ended = SkeletonSummary {
+            state: SkeletonState::Superseded,
+            ..r1.clone()
+        };
+        let r2 = SkeletonSummary {
+            revision: 2,
+            created_at: 2,
+            ..r1.clone()
+        };
+        let mut t = Transcript::default();
+        t.apply_all([(1, SessionUpdate::Skeleton(Box::new(r1)))]);
+        let c = t.apply_all([(2, SessionUpdate::Skeleton(Box::new(ended.clone())))]);
+        assert_eq!((c.appended_from, c.updated), (None, vec![0]));
+        let c = t.apply_all([(3, SessionUpdate::Skeleton(Box::new(r2.clone())))]);
+        assert_eq!(c.appended_from, Some(1));
+        assert_eq!(
+            t.entries,
+            vec![
+                Entry::Skeleton(Box::new(ended)),
+                Entry::Skeleton(Box::new(r2))
+            ]
+        );
     }
 }

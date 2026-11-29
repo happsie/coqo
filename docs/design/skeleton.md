@@ -223,3 +223,6 @@ How it differs from board 9, and why:
 - **Approve refusals** show in a rose notice above the panes: 2304 (not reviewed) and 2305 (a file in the way, named, with the advice to send it back).
 - **Large skeletons** (over 300 changed stub lines or 8 files) get a sand banner with the size and **Suggest a split**. It never blocks Approve.
 
+## As built (#420)
+
+The chat card and the waiting state came ahead of the stage line and drift banner (#282). The card follows the workspace's skeletons (`skeleton_status`: `skeletons/list` and `skeletons/changes`), so the counts move while the review is open, and falls back to the transcript's record. `SkeletonSummary` gained `written` for "n files written". The card is blue under review, with a **Review** button, and plain once the revision ended (an "Open rN" link when approved or sent back). The agents overview and the welcome-back banner lead a session that waits for its skeleton to the review (`AgentTarget::Skeleton`), with "Waiting for your skeleton approval" as the link.

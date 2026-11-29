@@ -13,6 +13,7 @@ use coqo_protocol::{
             self as agm, AgentState, PermissionOptionKind, PermissionOutcome, PermissionRequest,
             RespondPermissionParams, SessionId, SessionInfo, SessionParams,
         },
+        skeletons::SkeletonSummary,
         walkthroughs::WalkthroughSummary,
         workspace::WorkspaceId,
     },
@@ -30,9 +31,9 @@ use coqo_ui::{
 };
 
 use super::{
-    AgentTarget, Confirm, Detail, Group, KEY_CONTEXT, KIND, SelectNext, SelectPrev, badge,
-    criteria_line, detail, group, meta, ordered, questions_of, target_of, title, walkthrough_line,
-    workspace_name,
+    AgentTarget, Confirm, Detail, Group, KEY_CONTEXT, KIND, SelectNext, SelectPrev,
+    WAITING_FOR_SKELETON, badge, criteria_line, detail, group, meta, ordered, questions_of,
+    target_of, title, walkthrough_line, workspace_name,
 };
 use crate::{
     activity::AgentActivity,
@@ -40,6 +41,7 @@ use crate::{
     daemon::{Daemon, DaemonEvent},
     questions::{WorkspaceQuestions, questions_for},
     shell::Shell,
+    skeleton_status::{WorkspaceSkeletons, skeletons_for},
     walkthrough::marks::{WorkspaceWalkthroughs, walkthroughs_for},
     workspace::KnownWorkspaces,
 };
@@ -72,6 +74,9 @@ pub struct AgentsTab {
     /// The walkthroughs of the workspaces that have sessions: a done
     /// session that published one offers **Walkthrough**.
     walkthroughs: HashMap<WorkspaceId, Entity<WorkspaceWalkthroughs>>,
+    /// The skeletons of those workspaces: a session that waits for one
+    /// says so, and **Review** opens it (#420).
+    skeletons: HashMap<WorkspaceId, Entity<WorkspaceSkeletons>>,
     /// Walkthroughs by session, for screenshots without a daemon.
     #[cfg(test)]
     test_walkthroughs: HashMap<SessionId, WalkthroughSummary>,
@@ -127,6 +132,7 @@ impl AgentsTab {
             stores: HashMap::new(),
             asks: HashMap::new(),
             walkthroughs: HashMap::new(),
+            skeletons: HashMap::new(),
             #[cfg(test)]
             test_walkthroughs: HashMap::new(),
             providers: HashMap::new(),
@@ -232,7 +238,12 @@ impl AgentsTab {
             if let Some(store) = walkthroughs_for(&id, cx) {
                 self._subscriptions
                     .push(cx.observe(&store, |_, _, cx| cx.notify()));
-                self.walkthroughs.insert(id, store);
+                self.walkthroughs.insert(id.clone(), store);
+            }
+            if let Some(store) = skeletons_for(&id, cx) {
+                self._subscriptions
+                    .push(cx.observe(&store, |_, _, cx| cx.notify()));
+                self.skeletons.insert(id, store);
             }
         }
         self.asks.retain(|id, _| {
@@ -384,6 +395,15 @@ impl AgentsTab {
             let target = self.primary_target(&info, cx);
             self.open(&info, target, window, cx);
         }
+    }
+
+    /// The skeleton `info` waits for the user to review, if any.
+    pub fn waiting_skeleton(&self, info: &SessionInfo, cx: &App) -> Option<SkeletonSummary> {
+        if info.state != AgentState::NeedsInput {
+            return None;
+        }
+        let store = self.skeletons.get(&WorkspaceId(info.workspace.clone()?))?;
+        store.read(cx).waiting_for(&info.id).cloned()
     }
 
     /// The newest walkthrough of a done session, if it published one.
@@ -669,7 +689,9 @@ impl AgentsTab {
         });
         let ask = self.asks.get(&info.id).and_then(|a| a.request.as_ref());
         let walkthrough = self.walkthrough_of(info, cx);
+        let skeleton = self.waiting_skeleton(info, cx);
         let Detail { text, code } = match &walkthrough {
+            _ if skeleton.is_some() => Detail::text(WAITING_FOR_SKELETON),
             Some(w) => Detail {
                 text: walkthrough_line(w),
                 code: None,
@@ -693,8 +715,13 @@ impl AgentsTab {
         match info.state {
             AgentState::NeedsInput => {
                 let row = info.clone();
+                let label = if skeleton.is_some() {
+                    "Review"
+                } else {
+                    "Answer"
+                };
                 actions = actions.child(
-                    sand_button(("agents-primary", ix), "Answer", cx)
+                    sand_button(("agents-primary", ix), label, cx)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             let target = target_of(&row, cx);
@@ -874,7 +901,31 @@ impl AgentsTab {
                             .min_w_0()
                             .text_size(px(12.5))
                             .text_color(p.text_muted.hsla())
-                            .when(!text.is_empty(), |d| d.child(div().truncate().child(text)))
+                            .when(!text.is_empty() && skeleton.is_none(), |d| {
+                                d.child(div().truncate().child(text.clone()))
+                            })
+                            .when_some(skeleton.as_ref(), |d, s| {
+                                let id = s.id.clone();
+                                let row = info.clone();
+                                d.child(
+                                    div()
+                                        .id(("agents-skeleton-link", ix))
+                                        .test_support()
+                                        .truncate()
+                                        .cursor_pointer()
+                                        .text_color(p.blue.hsla())
+                                        .hover(|d| d.underline())
+                                        .child(text.clone())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            let target = AgentTarget::Skeleton {
+                                                session: row.id.clone(),
+                                                skeleton: id.clone(),
+                                            };
+                                            this.open(&row, target, window, cx);
+                                        })),
+                                )
+                            })
                             .children(code.map(|code| {
                                 div()
                                     .truncate()
