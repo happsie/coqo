@@ -44,8 +44,10 @@ use gpui_kit::{
 use crate::theme::ActiveTokens as _;
 
 mod markers;
+mod syntax;
 
 pub use markers::{AskClicked, CodeMarker, MarkerClicked, OverlayAnchor};
+pub use syntax::{OutlineItem, Symbol, SymbolKind};
 
 /// Code font size and line height, as on design board 2.
 const CODE_TEXT_SIZE: f32 = 13.;
@@ -194,6 +196,8 @@ pub struct CodeEditor {
     read_only: bool,
     /// The owner's items, after the clipboard's in the right-click menu.
     menu_items: Rc<Vec<MenuItem>>,
+    /// The text parsed by `coqo-syntax` (outline, breadcrumbs).
+    syntax: syntax::Syntax,
     _edits: Subscription,
 }
 
@@ -242,6 +246,7 @@ impl CodeEditor {
             overlays: markers::Overlays::default(),
             read_only: false,
             menu_items: Rc::default(),
+            syntax: Default::default(),
             _edits: edits,
         }
     }
@@ -255,6 +260,7 @@ impl CodeEditor {
     /// plain text.
     pub fn set_language(&mut self, language: Option<&str>, cx: &mut Context<Self>) {
         register_languages();
+        self.syntax.borrow_mut().set_language(language);
         let language = language.unwrap_or("text").to_owned();
         self.state
             .update(cx, |state, cx| state.set_highlighter(language, cx));

@@ -30,6 +30,7 @@ pub mod editor;
 pub mod finder;
 pub mod glyph;
 pub mod history;
+pub mod navigation;
 pub mod ops;
 pub mod tree;
 
@@ -145,6 +146,8 @@ pub fn init(cx: &mut App) {
 mod actions_tests;
 #[cfg(test)]
 mod finder_tests;
+#[cfg(test)]
+mod navigation_tests;
 #[cfg(test)]
 mod palette_tests;
 #[cfg(test)]

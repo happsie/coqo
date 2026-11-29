@@ -542,7 +542,17 @@ fn the_session_panel_row_opens_the_player_at_the_first_unread_step() {
     // asking the agent anything.
     assert!(ui.exists("walkthrough-coverage"));
     assert!(!ui.exists("walkthrough-coverage-ask"));
-    // A click on a step's marker goes there.
+    // A click on a step's marker goes there. Showing step 2 scrolled the code
+    // to put its lines near the top, so step 1's marker may be above the
+    // view (how far depends on the editor's height): scroll back up first.
+    let file = ui.editor(&player, "src/discount.rs").unwrap();
+    let code = ui.cx.read(|cx| file.read(cx).editor().cloned()).unwrap();
+    ui.cx.update(|cx| {
+        code.update(cx, |code, cx| {
+            code.scroll_by(coqo_ui::gpui::px(10_000.), cx)
+        })
+    });
+    ui.frame(|_, _| ());
     ui.click(ElementId::NamedInteger("code-marker".into(), marker(0, 0)));
     ui.wait_for("step 1", |ui| {
         ui.cx.read(|cx| player.read(cx).current()) == 0

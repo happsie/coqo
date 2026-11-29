@@ -198,7 +198,7 @@ const fn language(
     }
 }
 
-static LANGUAGES: [Language; 13] = [
+static LANGUAGES: [Language; 15] = [
     language(
         "rust",
         "Rust",
@@ -276,6 +276,28 @@ static LANGUAGES: [Language; 13] = [
         || tree_sitter_kotlin_sg::LANGUAGE.into(),
         &[tree_sitter_kotlin_sg::HIGHLIGHTS_QUERY],
         queries!("kotlin"),
+    ),
+    language(
+        "go",
+        "Go",
+        &["go"],
+        &["go.mod", "go.work"],
+        &[],
+        Some("//"),
+        || tree_sitter_go::LANGUAGE.into(),
+        &[tree_sitter_go::HIGHLIGHTS_QUERY],
+        queries!("go"),
+    ),
+    language(
+        "php",
+        "PHP",
+        &["php", "phtml"],
+        &[],
+        &["php"],
+        Some("//"),
+        || tree_sitter_php::LANGUAGE_PHP.into(),
+        &[tree_sitter_php::HIGHLIGHTS_QUERY],
+        queries!("php"),
     ),
     language(
         "json",
