@@ -17,6 +17,8 @@
 //! `jar:` class plus the word's second occurrence; type definition is a
 //! `jdt://` class; references are every occurrence, open or on disk.
 
+#![allow(clippy::single_range_in_vec_init)] // selections are lists of ranges
+
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -558,4 +560,129 @@ fn the_last_edit_location_is_remembered() {
     ui.wait_for("the last edit", |ui| {
         ui.cursor(&cart).is_some_and(|p| p.line == 3)
     });
+}
+
+/// Renders the picker and the references tab offscreen to PNGs for
+/// docs/design/navigation.md. Needs a GPU:
+/// `cargo test -p coqo -- --ignored navigation_screenshots`. Writes to
+/// `$COQO_SHOT_DIR` (default: the system temp dir).
+#[test]
+#[ignore = "needs a GPU; run manually"]
+fn navigation_screenshots() {
+    use coqo_protocol::methods::workspace::{WorkspaceInfo, WorkspaceRoot};
+    use coqo_ui::{gpui::size, test::render_offscreen};
+
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let project = tempfile::tempdir().unwrap();
+    let kotlin = "src/main/kotlin/shop/Checkout.kt";
+    let java = "src/main/java/shop/PriceRules.java";
+    write(
+        project.path(),
+        kotlin,
+        "package shop\n\nclass Checkout(private val rules: PriceRules) {\n    fun total(cart: Cart): Money = rules.total(cart.lines)\n}\n",
+    );
+    write(
+        project.path(),
+        java,
+        "package shop;\n\npublic interface PriceRules {\n    Money total(List<Line> lines);\n}\nfinal class DefaultRules implements PriceRules {\n    public Money total(List<Line> lines) { return Money.sum(lines); }\n}\n",
+    );
+    let root = RootId(0);
+    let ws = WorkspaceId("shots".into());
+    let loc = |path: &str, line: u32, col: u32| Location {
+        target: Target::Workspace {
+            root,
+            path: path.into(),
+        },
+        uri: format!("file:///{path}"),
+        range: TextRange::new(Pos::new(line, col), Pos::new(line, col + 5)),
+        selection: None,
+        origin: None,
+        server: "jdtls".into(),
+    };
+    let jar = Location {
+        target: Target::Virtual {
+            scheme: "jdt".into(),
+            name: "PricingEngine.class".into(),
+            binary_name: Some("com.acme.pricing.PricingEngine".into()),
+            archive: Some("/home/you/.m2/repository/acme-pricing-2.4.jar".into()),
+            fetchable: true,
+        },
+        uri: "jdt://contents/acme-pricing-2.4.jar/PricingEngine.class".into(),
+        range: TextRange::new(Pos::new(12, 4), Pos::new(12, 9)),
+        selection: None,
+        origin: None,
+        server: "jdtls".into(),
+    };
+    let implementations = vec![loc(java, 6, 17), jar, loc(kotlin, 3, 8)];
+    let references = vec![loc(kotlin, 3, 47), loc(java, 3, 10), loc(java, 6, 17)];
+    let origin = super::Origin {
+        workspace: ws.clone(),
+        root,
+        path: kotlin.into(),
+        at: Pos::new(3, 47),
+        rev: None,
+        word: Some("total".into()),
+    };
+    let info = WorkspaceInfo {
+        id: ws.clone(),
+        name: "checkout-service".into(),
+        roots: vec![WorkspaceRoot {
+            id: root,
+            path: project.path().to_string_lossy().into_owned(),
+            name: "checkout-service".into(),
+        }],
+        created_at: 0,
+        last_opened_at: 0,
+        open: true,
+        project: None,
+    };
+    for (shot, picker) in [("picker", true), ("references", false)] {
+        for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+            let (origin, info) = (origin.clone(), info.clone());
+            let (implementations, references) = (implementations.clone(), references.clone());
+            let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
+                crate::workspace::init(None, cx);
+                crate::shell::init(cx);
+                cx.new(|cx| {
+                    let shell = Shell::new(
+                        Rc::new(MemoryLayoutStore::default()),
+                        DEFAULT_WORKSPACE,
+                        window,
+                        cx,
+                    );
+                    if let Some(w) = Workspaces::for_window(window, cx) {
+                        w.update(cx, |w, cx| w.set_current_for_tests(info, cx));
+                    }
+                    let nav = Navigator::for_window(window, cx).unwrap();
+                    cx.spawn_in(window, async move |_, cx| {
+                        cx.update(|window, cx| {
+                            nav.update(cx, |nav, cx| {
+                                if picker {
+                                    nav.show_picker(
+                                        NavKind::Implementation,
+                                        origin,
+                                        implementations,
+                                        false,
+                                        window,
+                                        cx,
+                                    )
+                                } else {
+                                    nav.open_results(&origin, references, false, window, cx)
+                                }
+                            })
+                        })
+                        .ok();
+                    })
+                    .detach();
+                    shell
+                })
+            })
+            .expect("offscreen render");
+            let path = dir.join(format!("navigation-{shot}-{name}.png"));
+            image.save(&path).expect("save png");
+            println!("wrote {}", path.display());
+        }
+    }
 }

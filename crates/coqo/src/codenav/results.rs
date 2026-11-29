@@ -165,7 +165,15 @@ impl ResultsTab {
             .text_color(p.text_muted.hsla());
         let line = match (preview, word) {
             (Some(text), Some(word)) if text.contains(word.as_str()) => {
-                let at = text.find(word.as_str()).unwrap_or(0);
+                // The preview lost its indent, so the reference is the last
+                // occurrence at or before its column.
+                let col = location.range.start.col as usize;
+                let at = text
+                    .match_indices(word.as_str())
+                    .map(|(i, _)| i)
+                    .take_while(|i| *i <= col)
+                    .last()
+                    .unwrap_or(0);
                 let (before, rest) = text.split_at(at);
                 let (hit, after) = rest.split_at(word.len());
                 line.flex()

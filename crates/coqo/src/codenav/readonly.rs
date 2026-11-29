@@ -122,7 +122,7 @@ fn load(
 
 /// The language to highlight `location`'s text as.
 fn language_for(location: &Location, language: Option<&str>, text: &str) -> Option<&'static str> {
-    if let Some(l) = language.and_then(|id| coqo_syntax::Language::by_id(id)) {
+    if let Some(l) = language.and_then(coqo_syntax::Language::by_id) {
         return Some(l.id());
     }
     let (name, _) = super::display_parts(location);

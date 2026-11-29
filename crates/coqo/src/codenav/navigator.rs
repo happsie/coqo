@@ -333,7 +333,7 @@ impl Navigator {
         cx.notify();
     }
 
-    fn show_picker(
+    pub(super) fn show_picker(
         &mut self,
         kind: NavKind,
         origin: Origin,
@@ -362,7 +362,7 @@ impl Navigator {
         cx.notify();
     }
 
-    fn open_results(
+    pub(super) fn open_results(
         &mut self,
         origin: &Origin,
         locations: Vec<Location>,
@@ -801,7 +801,7 @@ impl Render for Navigator {
 /// What the picker reports.
 #[derive(Clone, Debug)]
 pub enum PickerEvent {
-    Chosen(Location),
+    Chosen(Box<Location>),
     Dismissed,
 }
 
@@ -901,7 +901,7 @@ impl Picker {
 
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
         if let Some(location) = self.locations.get(self.selected).cloned() {
-            cx.emit(PickerEvent::Chosen(location));
+            cx.emit(PickerEvent::Chosen(Box::new(location)));
         }
     }
 
