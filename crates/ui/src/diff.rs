@@ -144,6 +144,15 @@ impl LineRef {
     }
 }
 
+/// The reader's place in a diff body: see [`DiffViewer::place`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Place {
+    /// The line at the top of the body.
+    pub top: Option<LineRef>,
+    /// The first and last line of each unchanged run the reader opened.
+    pub opened: Vec<(LineRef, LineRef)>,
+}
+
 /// Selected lines of one file, from `start` to `end` inclusive in display
 /// order. In split mode both ends are on one side; in unified mode the range
 /// can start on an old line and end on a new one.
@@ -350,6 +359,37 @@ impl DiffViewer {
     pub fn scroll_to(&self, at: &LineRef, cx: &mut App) {
         let at = at.kit();
         self.state.update(cx, |s, cx| s.scroll_to_line(at, cx));
+    }
+
+    /// Where the reader is: the line at the top of the body and the
+    /// unchanged runs they opened.
+    pub fn place(&self, cx: &App) -> Place {
+        let state = self.state.read(cx);
+        Place {
+            top: state.top_line().as_ref().map(LineRef::from_kit),
+            opened: state
+                .expanded_lines()
+                .iter()
+                .map(|(a, b)| (LineRef::from_kit(a), LineRef::from_kit(b)))
+                .collect(),
+        }
+    }
+
+    /// Open the runs of `place` and scroll its top line to the top of the
+    /// body, without opening any other fold. [`set_patches`](Self::set_patches)
+    /// resets both; a host that refreshes a patch calls this with the
+    /// [`place`](Self::place) it took before, mapped to the new lines.
+    /// Returns whether the top line was found.
+    pub fn restore(&self, place: &Place, cx: &mut App) -> bool {
+        self.state.update(cx, |s, cx| {
+            for (first, last) in &place.opened {
+                s.expand_lines(&first.kit(), &last.kit(), cx);
+            }
+            place
+                .top
+                .as_ref()
+                .is_some_and(|top| s.reveal_line_in_place(&top.kit(), cx))
+        })
     }
 
     /// Scroll to the header of `path`.

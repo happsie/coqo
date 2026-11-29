@@ -31,6 +31,7 @@
 // The review API serves #94, #100 and the PR view; tests use all of it.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub mod anchor;
 pub mod large;
 pub mod patch;
 pub mod source;
@@ -281,6 +282,8 @@ pub struct DiffView {
     selected: Option<String>,
     /// The path and hash installed in the viewer.
     shown: Option<(String, String)>,
+    /// The lines of the shown diff, to find the reader's place in the next.
+    shown_lines: anchor::SideLines,
     viewed: viewed::Viewed,
     overlays: Vec<Rc<dyn DiffOverlay>>,
     selection: Option<LineRange>,
@@ -365,6 +368,7 @@ impl DiffView {
             file_scroll: UniformListScrollHandle::new(),
             selected: select,
             shown: None,
+            shown_lines: anchor::SideLines::default(),
             viewed,
             overlays: Vec::new(),
             selection: None,
@@ -785,11 +789,23 @@ impl DiffView {
             text: patch::to_patch(diff),
             language: coqo_ui::editor::language_for_path(&path).map(SharedString::from),
         };
+        let lines = anchor::SideLines::of(diff);
+        // A refresh of the file on screen keeps the reader's place.
+        let place = self
+            .shown
+            .as_ref()
+            .is_some_and(|(shown, _)| *shown == path)
+            .then(|| self.viewer.place(cx));
         if let Err(err) = self.viewer.set_patches(&[patch], cx) {
             self.loaded.insert(path, Loaded::Failed(err.to_string()));
             self.shown = None;
             return;
         }
+        if let Some(place) = place {
+            let place = anchor::map_place(&self.shown_lines, &lines, &place);
+            self.viewer.restore(&place, cx);
+        }
+        self.shown_lines = lines;
         self.shown = Some((path, hash));
         self.selection = None;
         if let Some(ix) = self.reveal_hunk.take() {

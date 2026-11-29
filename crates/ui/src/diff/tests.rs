@@ -157,3 +157,45 @@ fn word_level_emphasis_is_on() {
         assert_eq!(viewer.state.read(cx).context_lines(), Some(CONTEXT_LINES));
     });
 }
+
+#[test]
+fn the_place_survives_a_new_patch_when_restored() {
+    let (mut cx, window, viewer) = open();
+    let mut text = String::from("--- a/f.rs\n+++ b/f.rs\n@@ -1,40 +1,40 @@\n");
+    for i in 1..=40 {
+        if i == 20 {
+            text.push_str("-old twenty\n+new twenty\n");
+        } else {
+            text.push_str(&format!(" line {i}\n"));
+        }
+    }
+    let patch = Patch {
+        text,
+        language: None,
+    };
+    cx.update(|cx| {
+        viewer
+            .set_patches(std::slice::from_ref(&patch), cx)
+            .unwrap()
+    });
+    frame(&mut cx, window);
+    assert!(cx.read(|cx| viewer.place(cx)).opened.is_empty());
+    // Opening the fold at the end opens a run.
+    let at = LineRef::new("f.rs", Side::New, 38);
+    cx.update(|cx| viewer.scroll_to(&at, cx));
+    frame(&mut cx, window);
+    let place = cx.read(|cx| viewer.place(cx));
+    assert_eq!(place.opened.len(), 1, "{place:?}");
+    // A new patch resets it; restoring brings it back.
+    cx.update(|cx| {
+        viewer
+            .set_patches(std::slice::from_ref(&patch), cx)
+            .unwrap()
+    });
+    frame(&mut cx, window);
+    assert!(cx.read(|cx| viewer.place(cx)).opened.is_empty());
+    let shown = cx.update(|cx| viewer.restore(&place, cx));
+    frame(&mut cx, window);
+    assert!(shown);
+    assert_eq!(cx.read(|cx| viewer.place(cx)).opened, place.opened);
+}

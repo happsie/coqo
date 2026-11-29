@@ -22,6 +22,9 @@ all = { level = "warn", priority = -1 }
 # See third_party/gpui-base/PATCHES.md. It is the exact 0.11.0 that gpui-kit pins.
 [patch.crates-io]
 gpui-base = { path = "third_party/gpui-base" }
+# gpui-component carries a small Coqo patch (the diff body's place and folds, #245).
+# See third_party/gpui-component/PATCHES.md. It is the exact 0.11.0 that gpui-kit pins.
+gpui-component = { path = "third_party/gpui-component" }
 
 [profile.release]
 lto = "thin"
