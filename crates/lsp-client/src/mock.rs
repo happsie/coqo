@@ -16,8 +16,8 @@
 //! - hierarchies: supertype `Base`, subtype `Child`, incoming call from
 //!   `caller`, outgoing call to `callee`;
 //! - hover `**word**`, a fixed signature, three completions (one resolved
-//!   lazily), rename of every occurrence, code actions (one resolved
-//!   lazily, one running a command that sends `workspace/applyEdit`, a
+//!   lazily, with an auto-import `import alpha` at the top), rename of
+//!   every occurrence, code actions (one resolved lazily, one running a command that sends `workspace/applyEdit`, a
 //!   quick fix for `TODO` diagnostics), inlay hints after `let`, semantic
 //!   tokens, formatting (trailing whitespace, and indentation by brace depth
 //!   in the options' `tabSize` and `insertSpaces`), pushed and pulled
@@ -25,8 +25,8 @@
 //! - on `initialized`: progress (begin, report, end), a message, a watcher
 //!   registration for `**/*.conf`, and a `workspace/configuration` request.
 //!
-//! Scripted behaviour: hovering the word `slow` takes five seconds unless
-//! cancelled; a change inserting `CRASH_NOW` makes it exit with code 3.
+//! Scripted behaviour: hovering or completing the word `slow` takes five
+//! seconds unless cancelled; a change inserting `CRASH_NOW` makes it exit with code 3.
 //! Test-only requests: `mock/documentText {uri}` → `{text, version}`,
 //! `mock/state` → `{config, init_options, cancelled, log, args}` (every
 //! method received, and its command-line arguments), `mock/notify {method,
@@ -622,6 +622,31 @@ impl Mock {
             }
             "textDocument/completion" => {
                 let word = self.word_at(&params);
+                if word.as_ref().is_some_and(|(_, w, ..)| w == "slow") {
+                    // Answered after five seconds unless cancelled: a newer
+                    // request must supersede it (#504).
+                    let flag = Arc::new(AtomicBool::new(false));
+                    self.running
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id.to_string(), Arc::clone(&flag));
+                    let me = Arc::clone(self);
+                    std::thread::spawn(move || {
+                        let until = Instant::now() + Duration::from_secs(5);
+                        while Instant::now() < until && !flag.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        if flag.load(Ordering::Acquire) {
+                            me.send(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32800, "message": "cancelled"}}));
+                        } else {
+                            me.reply(
+                                &id,
+                                json!({"isIncomplete": false, "items": [{"label": "stale"}]}),
+                            );
+                        }
+                    });
+                    return None;
+                }
                 let edit = word.map(|(uri, _, l, a, b)| {
                     let docs = self.docs();
                     json!({"range": self.range(&docs[&uri].text, l, a, b), "newText": "beta(${1:x})"})
@@ -636,6 +661,10 @@ impl Mock {
                 let mut item = params;
                 item["documentation"] = json!({"kind": "markdown", "value": format!("{} docs", item["label"].as_str().unwrap_or(""))});
                 item["detail"] = json!("resolved");
+                if item["label"] == "alpha" {
+                    // An auto-import at the top of the file.
+                    item["additionalTextEdits"] = json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "import alpha\n"}]);
+                }
                 item
             }
             "textDocument/prepareRename" => {

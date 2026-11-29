@@ -46,6 +46,7 @@ Language intelligence is opt-in per language (PLAN §7.1.1) and lives in the dae
   - A failing server does not fail the route: its error goes into the result's `problems`.
   - So `.java` goes to JDT LS and `.kt` to kotlin-lsp in one Maven project, and a linter can sit beside a language server on the same file.
 - **Workspace symbols ask every running server of the workspace.**
+- **Completion trigger characters** (#504): a completion request that carries a typed character goes only to the servers whose `triggerCharacters` list it; with none, the result is empty without asking a server. So the editor can ask on any punctuation it types, without knowing each server's characters.
 - **Requests never start servers.** With nothing running for a file, a route fails with `LSP_NOT_RUNNING`, whose data lists the servers that could serve it. The bolt (#48) decides; `lsp/start` and `lsp/stop` switch a server on or off per workspace.
 - **Stale requests are superseded.**
   - A request of the same kind from the same caller (connection) cancels the older one. Kinds are completion, hover, signature help, the goto family, references, highlights, code actions and workspace symbols; inlay hints and semantic tokens are per caller and file.

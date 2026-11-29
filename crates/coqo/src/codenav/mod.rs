@@ -352,4 +352,4 @@ pub fn line_label(range: &TextRange) -> String {
 }
 
 #[cfg(all(test, unix))]
-mod tests;
+pub(crate) mod tests;

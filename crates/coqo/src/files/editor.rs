@@ -95,6 +95,7 @@ use crate::{
 };
 use coqo_protocol::methods::questions::{Question, QuestionId, QuestionStatus};
 
+mod assist;
 mod blame;
 pub mod nav;
 pub mod problems;
@@ -133,6 +134,8 @@ coqo_ui::gpui::actions!(
     [
         /// Save the file.
         Save,
+        /// Open the completion menu at the cursor (#504).
+        TriggerSuggest,
     ]
 );
 
@@ -167,6 +170,14 @@ pub fn init(cx: &mut App) {
             crate::commands::Command::new("file.save", "Save", "File", Save)
                 .key(SAVE_KEY)
                 .context(KEY_CONTEXT),
+            crate::commands::Command::new(
+                "editor.trigger_suggest",
+                "Trigger suggestions",
+                "Editor",
+                TriggerSuggest,
+            )
+            .key("ctrl-space")
+            .context(KEY_CONTEXT),
         ],
     );
     super::navigation::init(cx);
@@ -297,6 +308,9 @@ pub struct FileEditor {
     /// A save waiting for this tab's edits to be acknowledged (`true`:
     /// force).
     pending_save: Option<bool>,
+    /// Language requests waiting for this tab's edits to be acknowledged
+    /// (#504).
+    synced_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     saving: bool,
     /// The pending save's format-on-save step ran (#50).
     formatted: bool,
@@ -499,6 +513,7 @@ impl FileEditor {
             #[cfg(test)]
             held_open: None,
             pending_reveal: None,
+            synced_waiters: Vec::new(),
             pending_nav: None,
             outline_request: Task::ready(()),
             language_on: false,
@@ -559,6 +574,18 @@ impl FileEditor {
 
     /// Whether every edit of this tab reached the daemon.
     #[cfg_attr(not(test), allow(dead_code))]
+    /// A signal for when every edit of this tab has been acknowledged, or
+    /// `None` when they all are.
+    pub(super) fn when_synced(&mut self) -> Option<futures::channel::oneshot::Receiver<()>> {
+        if self.session.as_ref().is_none_or(|s| s.replica.is_synced()) {
+            return None;
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        self.synced_waiters.retain(|w| !w.is_canceled());
+        self.synced_waiters.push(tx);
+        Some(rx)
+    }
+
     pub fn is_synced(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.replica.is_synced())
     }
@@ -966,8 +993,9 @@ impl FileEditor {
                 let weak = cx.entity().downgrade();
                 editor.update(cx, |editor, cx| {
                     editor.set_navigation(true, cx);
-                    // Words from the syntax layer, until the language's server runs (#196).
-                    editor.set_word_completion(!self.language_is_on(cx), cx);
+                    // Words from the syntax layer (#196); the language server's
+                    // items join them while it runs (#504, `sync_assist`).
+                    editor.set_word_completion(true, cx);
                     editor.set_menu_items(vec![
                         editor::MenuItem::new("Go to Definition", crate::codenav::GoToDefinition),
                         editor::MenuItem::new(
@@ -1077,6 +1105,7 @@ impl FileEditor {
                     _outline_toggle: outline_toggle,
                 });
                 self.sync_outline_toggle(cx);
+                self.sync_assist(cx);
                 self.content = Content::Text;
             }
             Some(session) => match session.replica.resync(&open) {
@@ -1358,6 +1387,11 @@ impl FileEditor {
                 }
                 if incoming.acknowledged {
                     self.maybe_save(cx);
+                    if self.is_synced() {
+                        for waiter in self.synced_waiters.drain(..) {
+                            let _ = waiter.send(());
+                        }
+                    }
                 }
                 cx.notify();
                 true
@@ -1417,6 +1451,8 @@ impl FileEditor {
             let (range, text) = &shrink(session.replica.text(), range.clone(), text);
             let grouping = match self.last_typed {
                 _ if ix > 0 => UndoGrouping::Extend,
+                // An accepted completion is a step of its own (#504).
+                _ if event.own_step => UndoGrouping::NewGroup,
                 Some((at, end))
                     if now.duration_since(at) < UNDO_GROUP_WINDOW
                         && (range.start == end || range.end == end)
@@ -2605,6 +2641,9 @@ impl Render for FileEditor {
                     this.go_to_problem(false, window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &TriggerSuggest, _, cx| {
+                this.with_editor(cx, |editor, cx| editor.show_completions(cx))
+            }))
             .on_action(cx.listener(|this, _: &FoldAll, _, cx| {
                 this.with_editor(cx, |editor, cx| editor.fold_all(cx))
             }))

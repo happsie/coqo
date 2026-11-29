@@ -193,6 +193,12 @@ impl Converter {
     /// A server position in `uri`.
     pub fn pos(&mut self, uri: &str, p: lt::Position) -> Pos {
         let enc = self.enc;
+        // A UTF-8 column is a `Pos` column already. The text on disk may be
+        // older than the buffer the server answered about, so it must not
+        // clamp the position (#504).
+        if enc == Encoding::Utf8 {
+            return Pos::new(p.line, p.character);
+        }
         match self.text(uri) {
             Some(t) => t.from_lsp(p, enc),
             None => Pos::new(p.line, p.character),
@@ -527,7 +533,12 @@ impl Converter {
         Some(CompletionItem {
             handle,
             kind: i.kind.map(completion_kind),
-            detail: i.detail.clone(),
+            // Servers that fill `labelDetails` (we declare support) often
+            // leave `detail` for the resolve.
+            detail: i.detail.clone().or_else(|| {
+                let d = i.label_details.as_ref()?;
+                d.description.clone().or_else(|| d.detail.clone())
+            }),
             documentation: i.documentation.map(documentation),
             deprecated,
             preselect: i.preselect.unwrap_or(false),
@@ -798,6 +809,37 @@ fn completion_kind(k: lt::CompletionItemKind) -> CompletionKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn label_details_stand_in_for_a_missing_detail() {
+        let mut c = Converter::new("s", Encoding::Utf8, Vec::new(), Vec::new(), HashMap::new());
+        let item = serde_json::json!({
+            "label": "HashSet",
+            "labelDetails": {"detail": "(use std::collections::HashSet)", "description": "HashSet<T, S>"},
+        });
+        let i = c.completion(&item, None, "file:///a.rs", None).unwrap();
+        assert_eq!(i.detail.as_deref(), Some("HashSet<T, S>"));
+        let item = serde_json::json!({"label": "x", "detail": "i32", "labelDetails": {"description": "other"}});
+        let i = c.completion(&item, None, "file:///a.rs", None).unwrap();
+        assert_eq!(i.detail.as_deref(), Some("i32"));
+    }
+
+    #[test]
+    fn utf8_positions_are_not_clamped_to_the_file_on_disk() {
+        // The buffer has grown past what is saved: the server's answer is
+        // about the buffer, so the saved file must not shorten it.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.rs");
+        std::fs::write(&path, "}\n").unwrap();
+        let uri = file_uri(&path);
+        let at = lt::Position::new(0, 15);
+        let mut utf8 = Converter::new("s", Encoding::Utf8, Vec::new(), Vec::new(), HashMap::new());
+        assert_eq!(utf8.pos(&uri, at), Pos::new(0, 15));
+        // UTF-16 needs the text to convert, and has the buffer's (`known`).
+        let known = HashMap::from([(uri.clone(), Text::new("    let seen = HashSe\n"))]);
+        let mut utf16 = Converter::new("s", Encoding::Utf16, Vec::new(), Vec::new(), known);
+        assert_eq!(utf16.pos(&uri, at), Pos::new(0, 15));
+    }
 
     #[test]
     fn virtual_uris_carry_their_binary_names() {

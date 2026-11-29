@@ -20,7 +20,7 @@ The vendored crate is not a workspace member (`exclude = ["third_party"]`), so C
 
 ## The patch
 
-Seven changes. The first five are additive; 6 and 7 edit a few upstream lines, marked "Coqo patch".
+Eight changes. 1 to 5 and 8 are additive; 6 and 7 edit a few upstream lines, marked "Coqo patch".
 A new release takes the three new files and their `mod` lines, then the edits of 6 and 7.
 
 1. **New file `src/input/base/remote_edits.rs`.** An extra `impl<M: InputModeKind>
@@ -79,6 +79,12 @@ A new release takes the three new files and their `mod` lines, then the edits of
 7. **`src/input/editor/display_map/fold_map.rs`** (#195): `set_candidates` gives a fold that stays
    (same start line) its candidate's new end line and marks the projection for a rebuild, instead
    of keeping the old end.
+8. **`src/input/base/remote_edits.rs`** (#504, completion): one more public method,
+   `apply_local_edits(&mut self, edits: &[(Range<usize>, String)], window, cx)`. It applies the
+   user's own edits (a completion together with its auto-import) through `replace_text_in_ranges`,
+   so they undo as one transaction and are reported in one `InputEditsEvent`, like a multi-cursor
+   edit. Upstream has no public way to make several disjoint edits with different texts in one
+   step.
 
 Coqo code reaches these only through `coqo_ui::editor::CodeEditor`.
 

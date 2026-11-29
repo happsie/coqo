@@ -121,6 +121,39 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 }
 
+impl<M: InputModeKind> InputBaseState<M> {
+    /// Apply the user's own edits as one step (Coqo patch, #504: a
+    /// completion with its auto-import, a snippet).
+    ///
+    /// `edits` are `(UTF-8 byte range, replacement)` pairs in the coordinates
+    /// of the current [`text`](Self::text), disjoint. Unlike
+    /// [`apply_remote_edits`](Self::apply_remote_edits) they are local: they
+    /// enter the undo history as one transaction and are reported in one
+    /// `InputEditsEvent`, exactly like a multi-cursor edit. Each cursor
+    /// ends after the text of its edit; callers set the selection they want
+    /// afterwards. Nothing happens on a read-only or disabled input.
+    pub fn apply_local_edits(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if edits.is_empty() {
+            return;
+        }
+        let len = self.text.len();
+        let clipped: Vec<(Range<usize>, String)> = edits
+            .iter()
+            .map(|(range, text)| {
+                let start = self.text.clip_offset(range.start.min(len), Bias::Left);
+                let end = self.text.clip_offset(range.end.min(len), Bias::Right);
+                (start..end.max(start), text.clone())
+            })
+            .collect();
+        self.replace_text_in_ranges(&clipped, window, cx);
+    }
+}
+
 /// Where `offset` ends up after `edits` (pre-edit coordinates, sorted by start,
 /// disjoint). `Bias::Left` keeps an offset before text inserted exactly at it,
 /// `Bias::Right` moves it past.

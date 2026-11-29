@@ -340,6 +340,13 @@ async fn every_capability_through_the_manager() {
         .unwrap();
     assert_eq!(resolved.documentation.unwrap().value, "alpha docs");
     assert_eq!(resolved.detail.as_deref(), Some("resolved"));
+    assert_eq!(resolved.additional_edits.len(), 1, "the auto-import");
+    assert_eq!(resolved.additional_edits[0].text, "import alpha\n");
+    // A typed character asks only the servers that list it as a trigger.
+    let dot = f.mgr.completion(caller, &a, at, Some(".")).await.unwrap();
+    assert_eq!(dot.items.len(), 3);
+    let paren = f.mgr.completion(caller, &a, at, Some("(")).await.unwrap();
+    assert!(paren.items.is_empty() && paren.problems.is_empty());
 
     // Inlay hints, semantic tokens, diagnostics.
     let hints = f.mgr.inlay_hints(caller, &a, r(0, 0, 5, 0)).await.unwrap();

@@ -70,7 +70,7 @@ fn mock_lsp_server() {
     std::process::exit(0);
 }
 
-const CART: &str = "class Cart\nfn total\nval sum = total\n";
+pub(crate) const CART: &str = "class Cart\nfn total\nval sum = total\n";
 const ORDER: &str = "class Order\n  double total here\n";
 
 /// The script the daemon runs as Kotlin's server.
@@ -90,14 +90,14 @@ fn server_script(dir: &Path) -> PathBuf {
     script
 }
 
-struct Ui {
-    fixture: Fixture,
-    cx: TestAppContext,
-    window: AnyWindowHandle,
-    shell: Entity<Shell>,
+pub(crate) struct Ui {
+    pub(crate) fixture: Fixture,
+    pub(crate) cx: TestAppContext,
+    pub(crate) window: AnyWindowHandle,
+    pub(crate) shell: Entity<Shell>,
 }
 
-fn open_ui() -> Ui {
+pub(crate) fn open_ui() -> Ui {
     let fixture = Fixture::new();
     write(&fixture.project, "pom.xml", "<project/>\n");
     write(&fixture.project, "src/main/kotlin/Cart.kt", CART);
@@ -148,7 +148,7 @@ fn open_ui() -> Ui {
 }
 
 impl Ui {
-    fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+    pub(crate) fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
         self.cx
             .update_window(self.window, |_, window, cx| {
                 window.render_frame(cx);
@@ -157,7 +157,7 @@ impl Ui {
             .unwrap()
     }
 
-    fn wait_for(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+    pub(crate) fn wait_for(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             self.cx.run_until_parked();
@@ -173,7 +173,7 @@ impl Ui {
         }
     }
 
-    fn workspace(&mut self) -> Option<(WorkspaceId, RootId)> {
+    pub(crate) fn workspace(&mut self) -> Option<(WorkspaceId, RootId)> {
         self.cx.read(|cx| {
             let w = Workspaces::global(cx)?;
             let current = w.read(cx).current()?;
@@ -186,7 +186,7 @@ impl Ui {
     }
 
     /// Start Kotlin's server, as the bolt would.
-    fn start_server(&mut self) {
+    pub(crate) fn start_server(&mut self) {
         let (workspace, _) = self.workspace().unwrap();
         self.fixture.daemon.with_client(async |client| {
             client
@@ -200,7 +200,7 @@ impl Ui {
     }
 
     /// Open `path` in a file tab and wait for its editor.
-    fn open(&mut self, path: &str) -> Entity<FileEditor> {
+    pub(crate) fn open(&mut self, path: &str) -> Entity<FileEditor> {
         let (workspace, root) = self.workspace().unwrap();
         let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
         let tab = self
@@ -212,7 +212,7 @@ impl Ui {
         tab
     }
 
-    fn code(&mut self, tab: &Entity<FileEditor>) -> Option<Entity<CodeEditor>> {
+    pub(crate) fn code(&mut self, tab: &Entity<FileEditor>) -> Option<Entity<CodeEditor>> {
         self.cx.read(|cx| tab.read(cx).editor().cloned())
     }
 
@@ -220,7 +220,7 @@ impl Ui {
         self.cx.read(|cx| tab.read(cx).cursor_pos(cx))
     }
 
-    fn put_cursor(&mut self, tab: &Entity<FileEditor>, offset: usize) {
+    pub(crate) fn put_cursor(&mut self, tab: &Entity<FileEditor>, offset: usize) {
         let editor = self.code(tab).unwrap();
         self.frame(|window, cx| {
             editor.update(cx, |e, cx| {
@@ -568,7 +568,7 @@ fn the_last_edit_location_is_remembered() {
 }
 
 /// Turn Kotlin on with the bolt, as the user would.
-fn turn_kotlin_on(ui: &mut Ui) {
+pub(crate) fn turn_kotlin_on(ui: &mut Ui) {
     use coqo_protocol::methods::intellisense as ism;
     let (workspace, _) = ui.workspace().unwrap();
     ui.fixture.daemon.with_client(async |client| {

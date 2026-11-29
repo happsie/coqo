@@ -48,13 +48,18 @@ use gpui_kit::{
 use crate::theme::ActiveTokens as _;
 use gpui_kit::component::RopeExt as _;
 
+mod completion;
 mod diagnostics;
 mod hover;
 mod markers;
 mod navigation;
+mod snippet;
 mod syntax;
 mod words;
 
+pub use completion::{
+    CompletionItem, CompletionKind, Completions, Documentation, LanguageAssist, SignatureInfo,
+};
 pub use diagnostics::{Diagnostic, Severity};
 pub use hover::{HoverCard, HoverRequested, QuickFix, QuickFixChosen};
 pub use markers::{AskClicked, CodeMarker, MarkerClicked, OverlayAnchor};
@@ -152,6 +157,10 @@ pub struct EditorEdits {
     /// [`EditOrigin::Remote`], the edits exactly as they were passed in (all in
     /// pre-edit coordinates).
     pub edits: Vec<TextEdit>,
+    /// The editor made these edits for the user in one go (an accepted
+    /// completion with its auto-import): they are one undo step of their
+    /// own, not part of the typing before them.
+    pub own_step: bool,
 }
 
 /// An `Undo` or `Redo` request.
@@ -210,12 +219,14 @@ pub struct CodeEditor {
     menu_items: Rc<Vec<MenuItem>>,
     /// The text parsed by `coqo-syntax` (outline, breadcrumbs).
     syntax: syntax::Syntax,
-    /// Word completion's switch and language, shared with its provider.
-    words: Rc<words::Shared>,
+    /// Word completion's switch.
+    words: words::Shared,
     /// The language servers' diagnostics (#498).
     problems: diagnostics::Diagnostics,
     /// The hover card (#498).
     hover: hover::Hover,
+    /// The completion menu, signature help and snippet walk (#504).
+    assist: completion::Assist,
     _edits: Subscription,
 }
 
@@ -263,7 +274,7 @@ impl CodeEditor {
             )
         });
         let edits = cx.subscribe(&state, |this, _, event: &InputEditsEvent, cx| {
-            let edits = event
+            let edits: Vec<TextEdit> = event
                 .edits()
                 .iter()
                 .map(|(edit, after)| {
@@ -277,9 +288,12 @@ impl CodeEditor {
             this.close_hover(cx);
             this.follow_edits(cx);
             this.sync_folds(cx);
+            let own_step = this.is_own_step(cx);
+            this.assist_after_edit(&edits, cx);
             cx.emit(EditorEdits {
                 origin: EditOrigin::Local,
                 edits,
+                own_step,
             });
         });
         hover::install(&state, cx.entity().downgrade(), cx);
@@ -291,9 +305,10 @@ impl CodeEditor {
             read_only: false,
             menu_items: Rc::default(),
             syntax: Default::default(),
-            words: Rc::default(),
+            words: Default::default(),
             problems: Default::default(),
             hover: Default::default(),
+            assist: Default::default(),
             _edits: edits,
         }
     }
@@ -308,8 +323,6 @@ impl CodeEditor {
     pub fn set_language(&mut self, language: Option<&str>, cx: &mut Context<Self>) {
         register_languages();
         self.syntax.borrow_mut().set_language(language);
-        self.words
-            .set_language(language.and_then(coqo_syntax::Language::by_id));
         let language = language.unwrap_or("text").to_owned();
         self.state
             .update(cx, |state, cx| state.set_highlighter(language, cx));
@@ -426,11 +439,13 @@ impl CodeEditor {
         moved.sort_by_key(|(r, _)| std::cmp::Reverse((r.start, r.end)));
         self.follow_diagnostics(&moved, cx);
         self.close_hover(cx);
+        self.assist_after_remote_edit(edits, cx);
         self.follow_edits(cx);
         self.sync_folds(cx);
         cx.emit(EditorEdits {
             origin: EditOrigin::Remote,
             edits: edits.to_vec(),
+            own_step: false,
         });
     }
 
@@ -706,13 +721,14 @@ impl Render for CodeEditor {
         self.sync_folds(cx);
         let mut overlays = self.render_overlays(window, cx);
         overlays.extend(self.render_hover(cx));
+        let assist = self.render_assist(window, cx);
         let p = &cx.tokens().palette;
         let gutter = GutterStyle::default()
             .with_gap(px(GUTTER_GAP))
             .with_line_number_color(p.text_subtle.hsla())
             .with_active_line_number_color(p.text_muted.hsla());
-        div()
-            .relative()
+        let el = self.assist_keys(div(), cx);
+        el.relative()
             .size_full()
             .overflow_hidden()
             .on_mouse_move(cx.listener(|this, e: &gpui_kit::MouseMoveEvent, _, cx| {
@@ -759,6 +775,7 @@ impl Render for CodeEditor {
                     .line_height(px(CODE_LINE_HEIGHT)),
             )
             .children(overlays)
+            .children(assist)
     }
 }
 
@@ -770,6 +787,9 @@ mod fold_tests;
 
 #[cfg(test)]
 mod word_tests;
+
+#[cfg(test)]
+mod completion_tests;
 
 #[cfg(test)]
 mod viewport_tests;

@@ -146,6 +146,8 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(all(test, unix))]
+mod assist_tests;
 #[cfg(test)]
 mod finder_tests;
 #[cfg(test)]

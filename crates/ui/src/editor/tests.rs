@@ -180,6 +180,7 @@ fn remote_insert_above_keeps_cursors_selection_and_undo() {
         vec![EditorEdits {
             origin: EditOrigin::Local,
             edits: vec![(end..end, "// user\n".to_owned())],
+            own_step: false,
         }],
         "local edits are reported as local, in byte ranges"
     );
@@ -226,6 +227,7 @@ fn remote_insert_above_keeps_cursors_selection_and_undo() {
         vec![EditorEdits {
             origin: EditOrigin::Remote,
             edits: vec![(0..0, header.to_owned())],
+            own_step: false,
         }]
     );
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Word completion with intellisense off (#196), in a headless editor.
+//! Word completion (#196) in the completion menu (#504), in a headless
+//! editor.
 
 // `&[a..b]` is a list of one selection here.
 #![allow(clippy::single_range_in_vec_init)]
@@ -8,14 +9,13 @@
 use super::tests::{Harness, open};
 use super::*;
 
-/// The labels the completion menu holds, and whether it is open.
+/// The labels the completion menu shows, and whether it shows.
 fn menu(h: &mut Harness) -> (bool, Vec<String>) {
     h.cx.read(|cx| {
-        let state = h.editor.read(cx).state.read(cx);
-        let menu = state.completion_menu_state();
+        let rows = h.editor.read(cx).completion_rows();
         (
-            menu.open,
-            menu.items.iter().map(|i| i.label.clone()).collect(),
+            !rows.is_empty(),
+            rows.into_iter().map(|(label, _)| label).collect(),
         )
     })
 }
@@ -79,7 +79,7 @@ fn words_come_from_the_other_open_buffers_too() {
 }
 
 #[test]
-fn no_words_are_offered_while_a_language_server_runs() {
+fn no_words_are_offered_with_word_completion_off() {
     let mut h = words_harness(false);
     h.type_text("l");
     let (open, labels) = menu(&mut h);

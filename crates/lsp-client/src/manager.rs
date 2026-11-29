@@ -2011,7 +2011,19 @@ impl LspManager {
         at: Pos,
         trigger: Option<&str>,
     ) -> Result<CompletionResult, ErrorObject> {
-        let (servers, text, uri, rev) = self.prepare(doc, "completionProvider").await?;
+        let (mut servers, text, uri, rev) = self.prepare(doc, "completionProvider").await?;
+        // A typed character is a trigger only for servers that list it: the
+        // others are not asked, and with none the answer is empty (the
+        // editor asks on every punctuation character, #504).
+        if let Some(c) = trigger {
+            servers.retain(|s| is_completion_trigger(s, c));
+            if servers.is_empty() {
+                return Ok(CompletionResult {
+                    rev,
+                    ..CompletionResult::default()
+                });
+            }
+        }
         let context = match trigger {
             Some(c) => json!({"triggerKind": 2, "triggerCharacter": c}),
             None => json!({"triggerKind": 1}),
@@ -3589,6 +3601,15 @@ fn clear_diagnostics(mgr: &LspManager, inst: &Instance) {
         d.rev = None;
         mgr.emit(&inst.key.0, LspEvent::Diagnostics(d));
     }
+}
+
+/// Whether `server` lists `c` among its completion trigger characters.
+fn is_completion_trigger(server: &Server, c: &str) -> bool {
+    server
+        .capabilities()
+        .pointer("/completionProvider/triggerCharacters")
+        .and_then(Value::as_array)
+        .is_some_and(|list| list.iter().any(|t| t.as_str() == Some(c)))
 }
 
 #[cfg(test)]

@@ -1,33 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Word completion with intellisense off (#196).
+//! Word completion (#196), the syntax layer's half of the completion menu
+//! (#504, [`super::completion`]).
 //!
-//! The always-on syntax layer completes identifiers while the user types: the
-//! words of the buffer, the symbol names of the buffer first, then the words
-//! of every other open editor. No language server is involved. The owner
-//! turns it off for a file whose language server runs
-//! ([`CodeEditor::set_word_completion`]), so the server's items are never
-//! mixed with these.
-//!
-//! The answer is built synchronously from the text the editor hands over, so
-//! the menu never waits and never flickers between two lists. Candidates are
+//! The identifiers of the buffer, its symbol names first, then the words of
+//! every other open editor. No language server is involved: with the
+//! file's language server on, these come after the server's items, under a
+//! "Words" label. The answer is built synchronously from the text, so the
+//! menu never waits and never flickers between two lists. Candidates are
 //! ranked by a small fuzzy score: a prefix first, then word starts (`fB` for
 //! `fooBar`), then any subsequence; symbols and the current buffer break ties.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
 
-use anyhow::Result;
-use coqo_syntax::{Document, Language};
-use gpui_kit::component::input::CompletionProvider;
-use gpui_kit::component::{Rope, RopeExt as _};
-use gpui_kit::{App, Context, EntityId, Global, Task, WeakEntity, Window};
-use lsp_types::{CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse};
+use coqo_syntax::Document;
+use gpui_kit::{App, Context, Global, WeakEntity};
 
 use super::CodeEditor;
 
 /// The fewest characters typed before words are offered.
-const MIN_PREFIX: usize = 2;
+pub(super) const MIN_PREFIX: usize = 2;
 /// The most words offered.
 const MAX_ITEMS: usize = 30;
 /// Buffers above this size are not scanned.
@@ -78,18 +71,10 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
-/// What the editor and its provider share.
+/// Word completion's switch.
 #[derive(Default)]
 pub(super) struct Shared {
     on: Cell<bool>,
-    installed: Cell<bool>,
-    language: Cell<Option<&'static Language>>,
-}
-
-impl Shared {
-    pub(super) fn set_language(&self, language: Option<&'static Language>) {
-        self.language.set(language);
-    }
 }
 
 /// The editors with word completion, for the words of the open buffers.
@@ -100,9 +85,8 @@ impl Global for OpenEditors {}
 
 impl CodeEditor {
     /// Complete words (identifiers of this buffer and the other open ones)
-    /// while typing, with no language server. Turn it off for a file whose
-    /// language server runs. Either way the buffer's own words stay
-    /// available to the other editors.
+    /// while typing, with or without a language server. Either way the
+    /// buffer's own words stay available to the other editors.
     pub fn set_word_completion(&mut self, on: bool, cx: &mut Context<Self>) {
         let me = cx.entity();
         let open = cx.default_global::<OpenEditors>();
@@ -111,21 +95,8 @@ impl CodeEditor {
             open.0.push(me.downgrade());
         }
         self.words.on.set(on);
-        if on && !self.words.installed.get() {
-            self.words.installed.set(true);
-            let provider = Rc::new(Provider {
-                shared: self.words.clone(),
-                id: me.entity_id(),
-                own: RefCell::default(),
-            });
-            self.state.update(cx, |state, _| {
-                state.lsp_mut().completion_provider = Some(provider);
-            });
-        } else if !on && self.words.installed.get() {
-            self.words.installed.set(false);
-            self.state.update(cx, |state, _| {
-                state.lsp_mut().completion_provider = None;
-            });
+        if !on {
+            self.close_completions(cx);
         }
     }
 
@@ -134,99 +105,40 @@ impl CodeEditor {
         self.words.on.get()
     }
 
+    pub(super) fn words_enabled(&self) -> bool {
+        self.words.on.get()
+    }
+
+    /// The words that complete `prefix`, best first: this buffer's and the
+    /// other open editors'. `prefix` itself is not offered.
+    pub(super) fn words_for(&self, prefix: &str, cx: &Context<Self>) -> Vec<String> {
+        if prefix.starts_with(|c: char| c.is_ascii_digit()) {
+            return Vec::new();
+        }
+        let me = cx.entity_id();
+        let mut candidates: Vec<Candidate> = Vec::new();
+        if let Some(here) = self.buffer_words(cx) {
+            collect(&mut candidates, &here, true);
+        }
+        if let Some(open) = cx.try_global::<OpenEditors>() {
+            for weak in &open.0 {
+                if weak.entity_id() == me {
+                    continue;
+                }
+                if let Some(set) = weak.upgrade().and_then(|e| e.read(cx).buffer_words(cx)) {
+                    collect(&mut candidates, &set, false);
+                }
+            }
+        }
+        rank(prefix, candidates)
+    }
+
     /// The words of this buffer, for other editors' completion.
     fn buffer_words(&self, cx: &App) -> Option<Rc<WordSet>> {
         if self.state.read(cx).text().len() > MAX_BYTES {
             return None;
         }
         Some(self.word_set(cx))
-    }
-}
-
-/// The provider the editor's state asks.
-struct Provider {
-    shared: Rc<Shared>,
-    id: EntityId,
-    /// The buffer's own parse, kept between keystrokes. The editor itself
-    /// can't be asked: its state is being updated while the provider runs.
-    own: RefCell<Option<Document>>,
-}
-
-impl Provider {
-    fn words_of(&self, text: &str) -> WordSet {
-        let Some(language) = self.shared.language.get() else {
-            *self.own.borrow_mut() = None;
-            return WordSet::of_text(text);
-        };
-        let mut own = self.own.borrow_mut();
-        match own.as_mut() {
-            Some(doc) if doc.language().id() == language.id() => super::syntax::catch_up(doc, text),
-            _ => *own = Some(Document::new(language, text)),
-        }
-        own.as_ref().map(WordSet::of_document).unwrap_or_default()
-    }
-}
-
-impl CompletionProvider for Provider {
-    fn completions(
-        &self,
-        text: &Rope,
-        offset: usize,
-        _trigger: CompletionContext,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> Task<Result<CompletionResponse>> {
-        let none = || Task::ready(Ok(CompletionResponse::Array(Vec::new())));
-        if !self.shared.on.get() || text.len() > MAX_BYTES {
-            return none();
-        }
-        let offset = offset.min(text.len());
-        let line = text.offset_to_point(offset).row;
-        let line_start = text.line_start_offset(line);
-        let before = text.slice(line_start..offset).to_string();
-        let start = before
-            .char_indices()
-            .rev()
-            .take_while(|(_, c)| is_word(*c))
-            .last()
-            .map_or(before.len(), |(i, _)| i);
-        let prefix = &before[start..];
-        if prefix.chars().count() < MIN_PREFIX || prefix.starts_with(|c: char| c.is_ascii_digit()) {
-            return none();
-        }
-        let here = self.words_of(&text.to_string());
-        let mut others: Vec<Rc<WordSet>> = Vec::new();
-        if let Some(open) = cx.try_global::<OpenEditors>() {
-            for weak in &open.0 {
-                if weak.entity_id() == self.id {
-                    continue;
-                }
-                if let Ok(Some(set)) = weak.read_with(cx, |editor, cx| editor.buffer_words(cx)) {
-                    others.push(set);
-                }
-            }
-        }
-        let mut candidates: Vec<Candidate> = Vec::new();
-        collect(&mut candidates, &here, true);
-        for set in &others {
-            collect(&mut candidates, set, false);
-        }
-        let items = rank(prefix, candidates)
-            .into_iter()
-            .map(|word| CompletionItem {
-                label: word,
-                kind: Some(CompletionItemKind::TEXT),
-                ..CompletionItem::default()
-            })
-            .collect();
-        Task::ready(Ok(CompletionResponse::Array(items)))
-    }
-
-    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
-        self.shared.on.get() && {
-            let mut chars = new_text.chars();
-            chars.next().is_some_and(is_word) && chars.next().is_none()
-        }
     }
 }
 
@@ -292,7 +204,7 @@ pub(super) fn rank(prefix: &str, candidates: Vec<Candidate>) -> Vec<String> {
 
 /// How well `query` matches `word`: `None` when it doesn't. A prefix beats
 /// word-start matches (`fB` for `fooBar`), which beat a plain subsequence.
-fn fuzzy(query: &str, word: &str) -> Option<i32> {
+pub(super) fn fuzzy(query: &str, word: &str) -> Option<i32> {
     if word.starts_with(query) {
         return Some(1000);
     }

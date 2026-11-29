@@ -646,7 +646,9 @@ pub struct CompletionParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rev: Option<u64>,
     /// The character typed that asked for completion (`.`), if any;
-    /// otherwise completion was invoked.
+    /// otherwise completion was invoked. Only servers that list the
+    /// character as a trigger are asked; with none, the result is empty, so
+    /// an editor may ask on any punctuation it types.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
 }
