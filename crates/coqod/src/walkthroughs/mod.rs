@@ -56,17 +56,18 @@ use coqo_protocol::methods::inbox::ChangeRef;
 use coqo_protocol::methods::pr_worktree::PrWorktree;
 use coqo_protocol::methods::questions::AnchorSpan;
 use coqo_protocol::methods::walkthroughs::{
-    self as wtm, COMMITTED_DIR, ChangeKind, ChangesParams, CreateParams, DeleteParams,
-    STORAGE_STATE_KEY, SUMMARY_UNCOVERED, ScopeKind, SetStepStateParams, Step, StepAnchor,
-    StepState, StorageMode, TrivialHunk, Walkthrough, WalkthroughAuthor, WalkthroughChange,
-    WalkthroughCoverage, WalkthroughDraft, WalkthroughId, WalkthroughList, WalkthroughLocation,
-    WalkthroughParams, WalkthroughPr, WalkthroughProblems, WalkthroughScope, WalkthroughStorage,
-    WalkthroughSummary,
+    self as wtm, AttachParams, COMMITTED_DIR, ChangeKind, ChangesParams, CreateParams,
+    DeleteParams, PR_CONFIRMED_STATE_KEY, STORAGE_STATE_KEY, SUMMARY_UNCOVERED, ScopeKind,
+    SetStepStateParams, Step, StepAnchor, StepState, StorageMode, TrivialHunk, Walkthrough,
+    WalkthroughAuthor, WalkthroughChange, WalkthroughCoverage, WalkthroughDraft, WalkthroughId,
+    WalkthroughList, WalkthroughLocation, WalkthroughParams, WalkthroughPr, WalkthroughProblems,
+    WalkthroughScope, WalkthroughStorage, WalkthroughSummary,
 };
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceInfo, WorkspaceParams};
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use coqo_storage::Timestamp;
 use futures_util::StreamExt as _;
+use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use self::coverage::{AnchorLines, HunksError};
@@ -460,6 +461,25 @@ pub trait PrIndex: Send + Sync + std::fmt::Debug {
     fn change_of(&self, workspace: &WorkspaceId, root: &Path) -> Option<ChangeRef>;
     /// The local worktree of `change`, if it has one.
     fn worktree_of(&self, change: &ChangeRef) -> Option<PrWorktree>;
+    /// The open change request whose head branch is `branch`, in a
+    /// repository `workspace` has a clone of (the inbox's rows): a branch
+    /// with an open PR (#234).
+    fn open_change_of_branch(&self, workspace: &WorkspaceId, branch: &str) -> Option<ChangeRef> {
+        let _ = (workspace, branch);
+        None
+    }
+}
+
+/// Posts a walkthrough to its change request as a comment (#234,
+/// [`crate::pr_attach`]). Called only with the user's opt-in.
+pub trait PrAttach: Send + Sync + std::fmt::Debug {
+    /// Post (or update, if one is there) the one comment of `w` on `change`;
+    /// the comment's URL, or why it could not be.
+    fn attach<'a>(
+        &'a self,
+        w: &'a Walkthrough,
+        change: &'a ChangeRef,
+    ) -> BoxFuture<'a, Result<String, String>>;
 }
 
 /// The daemon's walkthroughs.
@@ -473,6 +493,8 @@ pub struct WalkthroughService {
     git: Option<Arc<GitService>>,
     /// The change requests' worktrees, once the PR worktrees are up.
     prs: std::sync::OnceLock<Arc<dyn PrIndex>>,
+    /// Posts walkthroughs to their change requests (opt-in), once up.
+    attach: std::sync::OnceLock<Arc<dyn PrAttach>>,
 }
 
 /// One anchor of a draft to check and make: `(step, anchor)` indexes and
@@ -499,6 +521,7 @@ impl WalkthroughService {
             sessions,
             git,
             prs: std::sync::OnceLock::new(),
+            attach: std::sync::OnceLock::new(),
         }))
     }
 
@@ -507,6 +530,14 @@ impl WalkthroughService {
     pub fn link_prs(&self, index: Arc<dyn PrIndex>) {
         if self.prs.set(index).is_err() {
             tracing::warn!("the walkthroughs' PR index was set twice");
+        }
+    }
+
+    /// Post walkthroughs to their change requests when a workspace opts in
+    /// (`walkthroughs.storage = "pr"`), from now on (#234). Set once.
+    pub fn link_attach(&self, attach: Arc<dyn PrAttach>) {
+        if self.attach.set(attach).is_err() {
+            tracing::warn!("the walkthroughs' PR attachments were set twice");
         }
     }
 
@@ -872,8 +903,129 @@ impl WalkthroughService {
             .and_then(|s| s.entries.get(STORAGE_STATE_KEY))
         {
             Some(Value::String(mode)) if mode == "committed" => StorageMode::Committed,
+            Some(Value::String(mode)) if mode == "pr" => StorageMode::Pr,
             _ => StorageMode::Local,
         }
+    }
+
+    /// Whether the user confirmed posting to this workspace's repository.
+    async fn pr_confirmed(&self, workspace: &WorkspaceId) -> bool {
+        let state = self
+            .workspaces
+            .get_state(WorkspaceParams {
+                id: workspace.clone(),
+            })
+            .await;
+        matches!(
+            state
+                .ok()
+                .as_ref()
+                .and_then(|s| s.entries.get(PR_CONFIRMED_STATE_KEY)),
+            Some(Value::Bool(true))
+        )
+    }
+
+    /// The change request `w` is of, for posting to: the one its worktree
+    /// is, else the open one whose head branch the scope's head, or the
+    /// branch checked out, names (#234). Links `w` to it.
+    fn change_to_post_to(&self, ws: &WorkspaceInfo, w: &mut Walkthrough) -> Option<ChangeRef> {
+        if let Some(link) = &w.pr {
+            return Some(link.id.clone());
+        }
+        let index = self.prs.get()?;
+        let dir = root_path(ws, w.scope.root)?;
+        let is_hash = |s: &str| s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit());
+        let named = w.scope.head.clone().filter(|h| !is_hash(h) && h != "HEAD");
+        let branch = named.or_else(|| git::current_branch(&dir))?;
+        let id = index.open_change_of_branch(&ws.id, &branch)?;
+        let head_sha = w
+            .scope
+            .head_commit
+            .clone()
+            .or_else(|| git::rev_parse(&dir, "HEAD").ok())?;
+        w.pr = Some(WalkthroughPr {
+            id: id.clone(),
+            head_sha,
+        });
+        Some(id)
+    }
+
+    /// `storage.mode = "pr"`: post `w` to its change request, or note that
+    /// the user has to confirm first (the repository's first post).
+    async fn attach_to_pr(&self, ws: &WorkspaceInfo, w: &mut Walkthrough) {
+        let Some(attach) = self.attach.get() else {
+            return;
+        };
+        let Some(change) = self.change_to_post_to(ws, w) else {
+            return;
+        };
+        if !self.pr_confirmed(&ws.id).await {
+            w.storage.pending_pr = Some(change);
+            return;
+        }
+        w.storage = Self::posted(attach.attach(w, &change).await);
+    }
+
+    fn posted(result: Result<String, String>) -> WalkthroughStorage {
+        match result {
+            Ok(url) => WalkthroughStorage {
+                mode: StorageMode::Pr,
+                path: Some(url),
+                ..WalkthroughStorage::default()
+            },
+            Err(e) => {
+                tracing::warn!(error = %e, "cannot attach the walkthrough to its change request");
+                WalkthroughStorage {
+                    mode: StorageMode::Pr,
+                    error: Some(e),
+                    ..WalkthroughStorage::default()
+                }
+            }
+        }
+    }
+
+    /// `walkthroughs/attach`: the user confirmed posting to the change
+    /// request.
+    pub async fn attach(&self, p: AttachParams) -> Result<Walkthrough, ErrorObject> {
+        let mut w = self.record(&p.id)?;
+        let ws = self
+            .workspaces
+            .get(WorkspaceParams {
+                id: w.workspace.clone(),
+            })
+            .await?;
+        let change = w
+            .storage
+            .pending_pr
+            .clone()
+            .or_else(|| w.pr.as_ref().map(|l| l.id.clone()))
+            .ok_or_else(|| {
+                ErrorObject::invalid_params(format!(
+                    "{} is not of a change request, so there is nowhere to post it",
+                    w.id
+                ))
+            })?;
+        if self.storage_mode(&w.workspace).await != StorageMode::Pr {
+            return Err(ErrorObject::invalid_params(
+                "this workspace does not post walkthroughs to change requests (walkthroughs.storage = \"pr\")",
+            ));
+        }
+        let attach = self.attach.get().ok_or_else(|| {
+            ErrorObject::new(codes::UNSUPPORTED, "no code host is set up to post to")
+        })?;
+        self.workspaces
+            .set_state(wtm_state(&ws.id, PR_CONFIRMED_STATE_KEY, Value::Bool(true)))
+            .await?;
+        w.storage = Self::posted(attach.attach(&w, &change).await);
+        let stored = lock(&self.store)
+            .replace_document(&w)
+            .map_err(|e| storage_error(&e))?;
+        if !stored {
+            return Err(unknown(&w.id));
+        }
+        let w = self.get(WalkthroughParams { id: w.id }).await?;
+        self.publish(ChangeKind::Updated, &w);
+        Ok(w)
     }
 
     // ---- methods --------------------------------------------------------------
@@ -983,8 +1135,12 @@ impl WalkthroughService {
         // Published in a change request's worktree: it is that change
         // request's walkthrough (#109).
         walkthrough.pr = self.pr_link(&ws, &walkthrough.scope);
-        if self.storage_mode(&p.workspace).await == StorageMode::Committed {
-            walkthrough.storage = self.commit_file(&ws, &walkthrough).await;
+        match self.storage_mode(&p.workspace).await {
+            StorageMode::Committed => {
+                walkthrough.storage = self.commit_file(&ws, &walkthrough).await;
+            }
+            StorageMode::Pr => self.attach_to_pr(&ws, &mut walkthrough).await,
+            StorageMode::Local => {}
         }
         let replaced = {
             let store = lock(&self.store);
@@ -1030,6 +1186,7 @@ impl WalkthroughService {
             mode: StorageMode::Committed,
             path: Some(rel.clone()),
             error: None,
+            pending_pr: None,
         };
         let Some(root) = root_path(ws, w.scope.root) else {
             storage.error = Some("its root is gone".into());
@@ -1072,6 +1229,7 @@ impl WalkthroughService {
         workspace: &WorkspaceId,
         mut doc: Walkthrough,
         path: &str,
+        mode: StorageMode,
         pr: WalkthroughPr,
         merge_base: &str,
     ) -> Result<Walkthrough, ErrorObject> {
@@ -1133,9 +1291,10 @@ impl WalkthroughService {
             h.root = root;
         }
         doc.storage = WalkthroughStorage {
-            mode: StorageMode::Committed,
+            mode,
             path: Some(path.to_owned()),
             error: None,
+            pending_pr: None,
         };
         doc.pr = Some(pr);
         doc.coverage = None;
@@ -1344,6 +1503,18 @@ impl WalkthroughService {
     }
 }
 
+fn wtm_state(
+    id: &WorkspaceId,
+    key: &str,
+    value: Value,
+) -> coqo_protocol::methods::workspace::SetStateParams {
+    coqo_protocol::methods::workspace::SetStateParams {
+        id: id.clone(),
+        key: key.to_owned(),
+        value,
+    }
+}
+
 /// Write `doc` to `root/rel` (atomically), refusing to follow a symlinked
 /// `.coqo` out of the repository.
 fn write_committed(root: &Path, rel: &str, doc: &Walkthrough) -> Result<(), String> {
@@ -1372,6 +1543,7 @@ pub fn register(router: Router, svc: Arc<WalkthroughService>) -> Router {
     let delete = Arc::clone(&svc);
     let step = Arc::clone(&svc);
     let create = Arc::clone(&svc);
+    let attach = Arc::clone(&svc);
     let changes = svc;
     router
         .method_with::<wtm::List, _, _>(Access::daemon(), move |_ctx, p| {
@@ -1384,6 +1556,10 @@ pub fn register(router: Router, svc: Arc<WalkthroughService>) -> Router {
         .method_with::<wtm::Delete, _, _>(Access::daemon(), move |_ctx, p| {
             let s = Arc::clone(&delete);
             async move { s.delete(p).await }
+        })
+        .method_with::<wtm::Attach, _, _>(Access::daemon(), move |_ctx, p| {
+            let s = Arc::clone(&attach);
+            async move { s.attach(p).await }
         })
         .method_with::<wtm::SetStepState, _, _>(Access::daemon(), move |_ctx, p| {
             std::future::ready(step.set_step_state(p))

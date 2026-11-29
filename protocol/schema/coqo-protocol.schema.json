@@ -6027,7 +6027,7 @@
           "description": "The change request."
         },
         "path": {
-          "description": "The committed file, as [`PrWalkthrough::Committed`] named it.",
+          "description": "The committed file, as [`PrWalkthrough::Committed`] named it, or the\ncomment's URL, as [`PrWalkthrough::Attached`] named it.",
           "type": "string"
         }
       },
@@ -8936,6 +8936,46 @@
           "required": [
             "kind",
             "path",
+            "headSha",
+            "title",
+            "steps"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Attached to the change request as a comment (ADR 0020 \"Attached to\nthe PR\"): the `Walkthrough` is embedded in it.",
+          "properties": {
+            "commentUrl": {
+              "description": "The comment's web page; pass it as the `path` of\n[`ImportWalkthrough`].",
+              "type": "string"
+            },
+            "headSha": {
+              "description": "The head commit it was made for.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "attached",
+              "type": "string"
+            },
+            "outdated": {
+              "default": false,
+              "description": "The change request has a newer head than that.",
+              "type": "boolean"
+            },
+            "steps": {
+              "description": "How many steps it has.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": {
+              "description": "Its title.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "commentUrl",
             "headSha",
             "title",
             "steps"
@@ -14395,6 +14435,11 @@
           "const": "committed",
           "description": "Also written to `.coqo/walkthroughs/<id>.json` in the repository,\nfor the user to commit.",
           "type": "string"
+        },
+        {
+          "const": "pr",
+          "description": "Also posted as a comment on the change request; `path` is its URL.",
+          "type": "string"
         }
       ]
     },
@@ -16701,7 +16746,7 @@
       "description": "Where a walkthrough is kept.",
       "properties": {
         "error": {
-          "description": "Why the committed file could not be written; the walkthrough is kept\nlocally anyway.",
+          "description": "Why the committed file could not be written, or the comment could not\nbe posted; the walkthrough is kept locally anyway.",
           "type": [
             "string",
             "null"
@@ -16712,11 +16757,22 @@
           "description": "Local, or committed too."
         },
         "path": {
-          "description": "The committed file, relative to the scope's root\n(`.coqo/walkthroughs/<id>.json`).",
+          "description": "The committed file, relative to the scope's root\n(`.coqo/walkthroughs/<id>.json`), or the PR comment's URL.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "pending_pr": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChangeRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The change request it will be posted to as soon as the user confirms\n([`Attach`]): the repository's first post asks first."
         }
       },
       "required": [

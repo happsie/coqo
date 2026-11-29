@@ -72,6 +72,17 @@ pub(crate) fn rev_parse(root: &Path, rev: &str) -> Result<String, RevError> {
     }
 }
 
+/// The branch checked out in the repository at `root`; `None` when HEAD is
+/// detached or `root` is not a repository.
+pub(crate) fn current_branch(root: &Path) -> Option<String> {
+    let out = git(root)
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .output()
+        .ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
 /// The best common ancestor of commits `a` and `b` (full hashes), where a
 /// pull request's diff starts.
 pub(crate) fn merge_base(root: &Path, a: &str, b: &str) -> Option<String> {

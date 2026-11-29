@@ -16,6 +16,9 @@
 //! - **Committed** in the change request (`.coqo/walkthroughs/`): "Play"
 //!   checks the change request out (`prs/checkout`, reason `walkthrough`),
 //!   stores the file in the worktree (`prs/importWalkthrough`) and plays it.
+//! - **Attached** to the change request as a comment (the author's Coqo
+//!   posted it, ADR 0020): the same as committed, "Play walkthrough" checks
+//!   the change request out and stores it in the worktree.
 //! - **None:** "Generate a walkthrough" checks the change request out
 //!   ("Checking out #123 locally…"), starts an agent session there with the
 //!   user's own agent (Claude Code when it is available), asks it to walk
@@ -256,7 +259,7 @@ impl PrWalkthroughPanel {
             Stage::Offer
                 if matches!(
                     self.found.as_ref().map(|f| &f.walkthrough),
-                    Some(PrWalkthrough::Committed { .. })
+                    Some(PrWalkthrough::Committed { .. } | PrWalkthrough::Attached { .. })
                 ) =>
             {
                 self.play_committed(cx)
@@ -294,10 +297,14 @@ impl PrWalkthroughPanel {
                 outdated,
                 ..
             } => self.play(workspace, id, outdated, cx),
-            PrWalkthrough::Committed { .. } if self.play_committed => self.play_committed(cx),
-            PrWalkthrough::Committed { .. } | PrWalkthrough::None => {
-                self.set_stage(Stage::Offer, cx)
+            PrWalkthrough::Committed { .. } | PrWalkthrough::Attached { .. }
+                if self.play_committed =>
+            {
+                self.play_committed(cx)
             }
+            PrWalkthrough::Committed { .. }
+            | PrWalkthrough::Attached { .. }
+            | PrWalkthrough::None => self.set_stage(Stage::Offer, cx),
         }
     }
 
@@ -541,13 +548,14 @@ impl PrWalkthroughPanel {
         cx.notify();
     }
 
-    /// Play the committed walkthrough: check out, store it there, play.
+    /// Play the committed (or attached) walkthrough: check out, store it
+    /// there, play.
     pub fn play_committed(&mut self, cx: &mut Context<Self>) {
         self.after_clone = Next::PlayCommitted;
-        let Some(PrWalkthrough::Committed { path, .. }) =
-            self.found.as_ref().map(|f| f.walkthrough.clone())
-        else {
-            return;
+        let path = match self.found.as_ref().map(|f| f.walkthrough.clone()) {
+            Some(PrWalkthrough::Committed { path, .. }) => path,
+            Some(PrWalkthrough::Attached { comment_url, .. }) => comment_url,
+            _ => return,
         };
         let id = self.id.clone();
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -805,6 +813,22 @@ impl PrWalkthroughPanel {
                     format!("{title} · {}", steps_label(*steps)),
                     Some(format!(
                         "This pull request commits a walkthrough. Coqo checks #{} out locally to play it on the code.",
+                        self.id.number
+                    )),
+                    vec![play, generate("Generate a new one", false, cx)],
+                    cx,
+                )
+            }
+            Some(PrWalkthrough::Attached { title, steps, .. }) => {
+                let play = button("pr-walkthrough-play", "Play walkthrough", true, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.play_committed(cx)))
+                    .into_any_element();
+                self.card(
+                    "pr-walkthrough-attached",
+                    (Icon::ListTree, p.sage),
+                    format!("{title} · {}", steps_label(*steps)),
+                    Some(format!(
+                        "A walkthrough is attached to this pull request as a comment. Coqo checks #{} out locally to play it on the code.",
                         self.id.number
                     )),
                     vec![play, generate("Generate a new one", false, cx)],

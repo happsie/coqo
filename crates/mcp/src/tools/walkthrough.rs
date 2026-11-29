@@ -124,6 +124,15 @@ fn published(w: &Walkthrough) -> String {
         (StorageMode::Committed, Some(path), None) => text.push_str(&format!(
             " Also written to {path} in the repository for the user to commit (do not commit it yourself unless asked)."
         )),
+        (StorageMode::Pr, _, Some(e)) => text.push_str(&format!(
+            " This workspace attaches walkthroughs to pull requests, but the comment could not be posted ({e}); it is kept in Coqo only."
+        )),
+        (StorageMode::Pr, Some(url), None) => text.push_str(&format!(
+            " Also posted as a comment on the pull request ({url}); publishing it again updates that comment."
+        )),
+        _ if w.storage.pending_pr.is_some() => text.push_str(
+            " This workspace attaches walkthroughs to pull requests; the user is asked in Coqo before the first one is posted.",
+        ),
         _ => {}
     }
     if let Some(c) = w.coverage.as_ref().filter(|_| incomplete.is_none()) {

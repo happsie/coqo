@@ -705,7 +705,7 @@ fn parse_trivial(v: &Value, path: &str, pr: &mut Problems) -> Option<TrivialHunk
     })
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=MAX_STEP_ID).contains(&id.len())
         && id
             .bytes()
@@ -901,7 +901,7 @@ pub(crate) fn check(
 
 /// Each cycle of the `depends_on` graph once, as the steps on it starting
 /// from its earliest.
-fn cycles(n: usize, edges: &BTreeMap<usize, Vec<usize>>) -> Vec<Vec<usize>> {
+pub(crate) fn cycles(n: usize, edges: &BTreeMap<usize, Vec<usize>>) -> Vec<Vec<usize>> {
     #[derive(Clone, Copy, PartialEq)]
     enum Mark {
         New,

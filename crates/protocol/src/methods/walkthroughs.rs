@@ -43,6 +43,16 @@
 //! written to `.coqo/walkthroughs/<id>.json` in its scope's repository for
 //! the user to commit. Coqo never commits it.
 //!
+//! A workspace can instead opt in to **attached** walkthroughs (state
+//! [`STORAGE_STATE_KEY`] = `"pr"`): a walkthrough of a change request (made
+//! in its worktree, or on a branch with an open one) is also posted as one
+//! collapsible comment on it, updated in place when published again
+//! (ADR 0020 "Attached to the PR"). That is visible to everyone on the
+//! change request, so the first post in a repository waits for the user's
+//! confirmation in the UI ([`WalkthroughStorage::pending_pr`], then
+//! [`Attach`]); nothing is ever posted without the opt-in. The result is
+//! `storage.mode = "pr"` and `storage.path` = the comment's URL.
+//!
 //! # For the UI
 //!
 //! [`List`] a workspace's walkthroughs, [`Get`] one with its anchors
@@ -73,9 +83,19 @@ use crate::method::{Method, Topic};
 pub const SCHEMA_JSON: &str = include_str!("../../../../protocol/schema/walkthrough.schema.json");
 /// Where agents read [`SCHEMA_JSON`] (an MCP resource of `coqo-editor`).
 pub const SCHEMA_URI: &str = "coqo://schemas/walkthrough.json";
-/// The workspace state key of the storage mode: `"local"` (the default) or
-/// `"committed"`.
+/// The workspace state key of the storage mode: `"local"` (the default),
+/// `"committed"` or `"pr"`.
 pub const STORAGE_STATE_KEY: &str = "walkthroughs.storage";
+/// The workspace state key that is `true` once the user confirmed, in the
+/// UI, that Coqo may post a walkthrough to a pull request of this
+/// repository (the first post in a repository asks, even with the opt-in).
+pub const PR_CONFIRMED_STATE_KEY: &str = "walkthroughs.pr.confirmed";
+/// The marker a walkthrough's PR comment starts with:
+/// `<!-- coqo-walkthrough:v1 id=<walkthrough id> -->`.
+pub const PR_COMMENT_MARKER: &str = "<!-- coqo-walkthrough:v1 id=";
+/// Longest PR comment Coqo posts, in bytes (GitHub's limit is 65536
+/// characters).
+pub const MAX_PR_COMMENT: usize = 60_000;
 /// Where committed walkthroughs go, relative to the repository root.
 pub const COMMITTED_DIR: &str = ".coqo/walkthroughs";
 
@@ -244,6 +264,8 @@ pub enum StorageMode {
     /// Also written to `.coqo/walkthroughs/<id>.json` in the repository,
     /// for the user to commit.
     Committed,
+    /// Also posted as a comment on the change request; `path` is its URL.
+    Pr,
 }
 
 // ---- the draft: what agents publish (`walkthrough.schema.json`) -------------------
@@ -531,13 +553,17 @@ pub struct WalkthroughStorage {
     /// Local, or committed too.
     pub mode: StorageMode,
     /// The committed file, relative to the scope's root
-    /// (`.coqo/walkthroughs/<id>.json`).
+    /// (`.coqo/walkthroughs/<id>.json`), or the PR comment's URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// Why the committed file could not be written; the walkthrough is kept
-    /// locally anyway.
+    /// Why the committed file could not be written, or the comment could not
+    /// be posted; the walkthrough is kept locally anyway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The change request it will be posted to as soon as the user confirms
+    /// ([`Attach`]): the repository's first post asks first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_pr: Option<ChangeRef>,
 }
 
 /// A published walkthrough.
@@ -965,6 +991,30 @@ impl Method for Delete {
     type Result = bool;
 }
 
+/// Params of [`Attach`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AttachParams {
+    /// The walkthrough, which has a
+    /// [`pending_pr`](WalkthroughStorage::pending_pr).
+    pub id: WalkthroughId,
+}
+
+/// `walkthroughs/attach`: the user confirmed posting a walkthrough to its
+/// change request. Remembers the confirmation for the workspace (later
+/// walkthroughs post without asking), posts or updates the one comment, and
+/// returns the walkthrough with `storage.mode = "pr"` and `storage.path` the
+/// comment's URL, or `storage.error` when the host refused. Takes the
+/// daemon token only: an agent cannot confirm for the user.
+#[derive(Debug)]
+pub enum Attach {}
+impl Method for Attach {
+    const NAME: &'static str = "walkthroughs/attach";
+    type Params = AttachParams;
+    type Result = Walkthrough;
+}
+
 /// `walkthroughs/setStepState`: mark a step unread, understood or with a
 /// question.
 #[derive(Debug)]
@@ -1099,6 +1149,7 @@ mod tests {
                 mode: StorageMode::Committed,
                 path: Some(".coqo/walkthroughs/volume-discount-3f2a9c1b.json".into()),
                 error: None,
+                pending_pr: None,
             },
             step_states: BTreeMap::from([("s1".into(), StepState::Understood)]),
             pr: None,

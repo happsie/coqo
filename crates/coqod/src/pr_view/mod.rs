@@ -297,7 +297,10 @@ impl PrService {
     }
 
     /// The change request's id on the host, and its account's host.
-    fn host(&self, id: &im::ChangeRef) -> Result<(ChangeRef, Arc<dyn GitHost>), ErrorObject> {
+    pub(crate) fn host(
+        &self,
+        id: &im::ChangeRef,
+    ) -> Result<(ChangeRef, Arc<dyn GitHost>), ErrorObject> {
         let change = githost_change(id)?;
         let host = self.hosts.for_repo(&change.repo).ok_or_else(|| {
             ErrorObject::new(

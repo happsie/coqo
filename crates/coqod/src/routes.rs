@@ -185,6 +185,11 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     moves.follow(Arc::clone(&walkthrough_service) as Arc<dyn FollowsMoves>);
     // PR walkthroughs (#109): published in a PR's worktree, linked to it.
     walkthrough_service.link_prs(Arc::clone(&pr_worktrees) as Arc<dyn walkthroughs::PrIndex>);
+    // Attached to the PR (#234): only for workspaces that opted in.
+    walkthrough_service.link_attach(
+        crate::pr_attach::PrAttachments::new(Arc::clone(&pr_service))
+            as Arc<dyn walkthroughs::PrAttach>,
+    );
     let router = pr_walkthrough::register(
         router,
         pr_walkthrough::PrWalkthroughs::new(
