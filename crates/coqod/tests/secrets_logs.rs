@@ -121,7 +121,9 @@ async fn a_secret_never_reaches_the_logs_even_at_trace() {
 
     let logs = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
     assert!(
-        logs.contains("secret stored") && logs.contains("TRACE"),
+        logs.contains("secret stored")
+            && logs.contains("secrets/set")
+            && logs.contains("<redacted>"),
         "the daemon did not log at trace:\n{logs}"
     );
     assert!(

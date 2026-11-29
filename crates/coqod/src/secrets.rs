@@ -84,9 +84,12 @@ pub fn register(router: Router, secrets: Secrets) -> Router {
             let secrets = for_status.clone();
             async move { status(&secrets, params).await }
         })
-        .method_with::<sm::Set, _, _>(Access::daemon(), move |_, SetParams { key: raw, value }| {
+        .method_with::<sm::Set, _, _>(Access::daemon(), move |_, params: SetParams| {
             let secrets = for_set.clone();
             async move {
+                // The value prints as `<redacted>` (the canary test checks).
+                tracing::trace!(?params, "secrets/set");
+                let SetParams { key: raw, value } = params;
                 let key = key(&raw)?;
                 secrets.set(&key, value).await.map_err(|e| {
                     tracing::warn!(%key, error = %e, "cannot store a secret");
@@ -99,6 +102,7 @@ pub fn register(router: Router, secrets: Secrets) -> Router {
         .method_with::<sm::Delete, _, _>(Access::daemon(), move |_, KeyParams { key: raw }| {
             let secrets = for_delete.clone();
             async move {
+                tracing::trace!(key = %raw, "secrets/delete");
                 let key = key(&raw)?;
                 let deleted = secrets.delete(&key).await.map_err(|e| {
                     tracing::warn!(%key, error = %e, "cannot delete a secret");
