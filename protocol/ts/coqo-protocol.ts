@@ -1011,7 +1011,7 @@ export type CommandInfo = {
 };
 
 /** Where a server's command was found. */
-export type CommandSource = "user" | "path" | "managed" | "known";
+export type CommandSource = "user" | "path" | "managed" | "known" | "project";
 
 /** One comment of a thread. */
 export type Comment = {
@@ -2930,7 +2930,10 @@ export type ListParams = {
 };
 
 /** Params of [`List`] and [`Changes`]. */
-export type ListParams2 = Record<string, unknown>;
+export type ListParams2 = {
+  /** The workspace whose projects are looked in: a server a project brings (`node_modules/.bin/vtsls`) is in use there (#487). `None`: none is. */
+  workspace?: WorkspaceId | null;
+};
 
 /** Params of [`List`]. */
 export type ListParams3 = {

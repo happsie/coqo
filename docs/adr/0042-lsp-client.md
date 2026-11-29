@@ -142,10 +142,11 @@ Full capabilities are offered:
 - Runtimes are `Runtime { name: node | java | go, min_major }`.
 - **The command resolves**, in order, from:
   1. the user's `lsp.<id>.command` setting. It is user-only, because a repository's settings must not choose a program to run.
-  2. `PATH`, skipping a hit that is one of the definition's launchers (followed through symlinks). rustup's `~/.cargo/bin/rust-analyzer` is a link to `rustup` and fails with "unknown binary" when the component isn't installed, so it is not taken for rust-analyzer;
-  3. the definition's probe (`rustup which rust-analyzer`);
-  4. the managed folder `<data>/language-servers/<id>/<version>/<entry>`, or the newest version present.
-- Which one won is reported as `CommandInfo { path, source: user | path | managed, version, tried }`, with the version from `version_args`. Settings and the bolt show it.
+  2. the project's own copy (#487): the definition's `project_bins` (`node_modules/.bin/vtsls` and the other npm servers' bins, `vendor/bin/phpactor`, `node_modules/.bin/intelephense`) in the server's project root and the folders above it, up to the workspace root, nearest first. A project that pins its server gets that version, the way Prettier and php-cs-fixer are already the project's (see "Formatter" below). It is the same trust: the program comes from the repository, and runs only once the user turns its language on. A copy that appears later (`npm install`) is picked up on the next start;
+  3. `PATH`, skipping a hit that is one of the definition's launchers (followed through symlinks). rustup's `~/.cargo/bin/rust-analyzer` is a link to `rustup` and fails with "unknown binary" when the component isn't installed, so it is not taken for rust-analyzer;
+  4. the definition's probe (`rustup which rust-analyzer`);
+  5. the managed folder `<data>/language-servers/<id>/<version>/<entry>`, or the newest version present.
+- Which one won is reported as `CommandInfo { path, source: user | project | path | known | managed, version, tried }`, with the version from `version_args`. Settings and the bolt show it; `langservers/list` takes the window's workspace, so Settings → Language servers says "In the project" for a project's copy.
 - A server whose command is found nowhere is in state `Missing`, and `lsp/start` fails with `LSP_SERVER_MISSING`, whose data includes what was tried and the install recipe. **#452 adds installing into that layout, and fills in the `sha256` values; nothing else changes.**
 - **Built in:** vtsls, Eclipse JDT LS, kotlin-lsp, phpactor, intelephense, gopls and rust-analyzer.
   - rust-analyzer: see "Language integrations" below.
@@ -162,6 +163,7 @@ Each language's servers are built in a module of `coqo_lsp_client::lang` (`lang:
   - `lsp/format` (whole document) runs it instead of the server's formatting, when all of these hold: the file's server is running (the bolt is on), the file matches the formatter's patterns, its switch option isn't `false`, and the project has the program. The program is the nearest `local_bin` (`node_modules/.bin/prettier`) at or above the file, within the workspace root.
   - It runs in the folder that holds that `node_modules`, with the text on stdin; `{path}` in its arguments is the file's path. The result is one edit covering only the changed middle, and the result's `server` is the formatter's name.
   - If it fails, the route fails with its first stderr line. Without a program, or for range formatting, the server formats.
+- **Organize imports on save** (#487): with `editor.organize_imports_on_save` (off by default; a repository may set it), the file tab asks `lsp/codeActions` for `only: ["source.organizeImports"]` over the whole file and applies the first such action with `lsp/applyCodeAction`, before format on save. A server without one is skipped, and a failure never blocks the save.
 - **Indentation** (#498): with `fileIndent`, `lsp/format` sends the file's own indentation as `tabSize` and `insertSpaces`: its `.editorconfig` (nearest files first, up to `root = true`), else what its text uses (tabs, or the most common step of its space indents); the request's `tabSize` and `insertSpaces` fill in what neither says. Format on save sets it, with the `editor.tab_size` and `editor.insert_spaces` settings as the fallback.
 - **Tests:**
   - unit tests of the root rule and the configuration in the module;
@@ -182,7 +184,7 @@ Each language's servers are built in a module of `coqo_lsp_client::lang` (`lang:
 
 **TypeScript and JavaScript (vtsls, `lang::web`, #49):**
 
-- **Command:** `lsp.vtsls.command`, then `vtsls` on `PATH`, then the managed npm install of `@vtsls/language-server` (pinned, Node.js 18 or later).
+- **Command:** `lsp.vtsls.command`, then the project's `node_modules/.bin/vtsls`, then `vtsls` on `PATH`, then the managed npm install of `@vtsls/language-server` (pinned, Node.js 18 or later).
 - **Roots:** the outermost `tsconfig.json`, `jsconfig.json` or `package.json`. One tsserver per repository serves all of its `tsconfig` projects.
 - **The project's TypeScript.** The nearest `node_modules/typescript/lib` with a `tsserver.js`, at or above the root, becomes `typescript.tsdk`, so diagnostics match the project's `tsc`. A TypeScript without `tsserver.js` (a native-only build) is skipped. `lsp.vtsls.workspace_typescript = false` uses vtsls's bundled TypeScript instead.
 - **Formatting** uses the project's Prettier (`lsp.vtsls.prettier`, on by default), else TypeScript's formatter.

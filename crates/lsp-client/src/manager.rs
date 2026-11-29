@@ -39,10 +39,10 @@ use coqo_kernel::supervisor::{
 use coqo_protocol::methods::buffer::TextEdit;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::lsp::{
-    Applied, ApplyFailure, CallsResult, CodeAction, CodeActionsResult, CommandInfo, CompletionItem,
-    CompletionResult, DiagnosticsResult, DocumentSymbolsResult, EditResult, FileDiagnostics,
-    FileEdits, FormatResult, HierarchyCall, HighlightsResult, Hover, HoverResult, InlayHintsResult,
-    InstanceInfo, LspEvent, MessageLevel, NavResult, Pos, PrepareHierarchyResult,
+    Applied, ApplyFailure, CallsResult, CodeAction, CodeActionsResult, CommandInfo, CommandSource,
+    CompletionItem, CompletionResult, DiagnosticsResult, DocumentSymbolsResult, EditResult,
+    FileDiagnostics, FileEdits, FormatResult, HierarchyCall, HighlightsResult, Hover, HoverResult,
+    InlayHintsResult, InstanceInfo, LspEvent, MessageLevel, NavResult, Pos, PrepareHierarchyResult,
     PrepareRenameResult, Progress, RangeEdit, SemanticTokensResult, ServerInfo, ServerProblem,
     ServerState, SignatureHelpResult, Target, TextRange, TypeHierarchyResult,
     VirtualDocumentResult, WorkspaceSymbolsResult,
@@ -325,7 +325,8 @@ struct State {
     raw_diagnostics: HashMap<(String, String, String), Vec<Value>>,
     virtual_texts: VecDeque<(String, Text)>,
     supersede: HashMap<(Caller, &'static str, Option<PathBuf>), (u64, CancellationToken)>,
-    resolved: HashMap<String, (Option<String>, Resolution)>,
+    /// By server and the project folders looked in.
+    resolved: HashMap<(String, Vec<PathBuf>), (Option<String>, Resolution)>,
     versions: HashMap<PathBuf, Option<String>>,
 }
 
@@ -516,14 +517,51 @@ impl LspManager {
 
     // ---- lifecycle ---------------------------------------------------------------
 
-    /// How `def`'s command resolves now (cached until the override changes).
-    async fn resolution(&self, def: &Arc<ServerDef>) -> Resolution {
+    /// The folders a server for `root` in `workspace` looks in for the
+    /// project's own copy (#487): `root` and those above it, up to its
+    /// workspace root; without a `root`, the workspace's roots.
+    pub fn project_folders(&self, workspace: &str, root: Option<&Path>) -> Vec<PathBuf> {
+        match root {
+            Some(root) => {
+                let top = self.top_of(workspace, root);
+                root.ancestors()
+                    .take_while(|a| top.as_deref().is_some_and(|t| a.starts_with(t)))
+                    .map(Path::to_path_buf)
+                    .collect()
+            }
+            None => self.roots(workspace).into_iter().map(|(_, p)| p).collect(),
+        }
+    }
+
+    /// How `def`'s command resolves now for a server looking in `project`
+    /// ([`Self::project_folders`]). Cached until the override changes, or
+    /// a project copy appears.
+    async fn resolution(&self, def: &Arc<ServerDef>, project: Vec<PathBuf>) -> Resolution {
         let user = self.host.command_override(&def.id);
-        if let Some((cached_user, r)) = self.state().resolved.get(&def.id)
-            && *cached_user == user
+        let project = if def.project_bins.is_empty() {
+            Vec::new()
+        } else {
+            project
+        };
+        let key = (def.id.clone(), project.clone());
+        let cached = self.state().resolved.get(&key).cloned();
+        if let Some((cached_user, r)) = cached
+            && cached_user == user
             && !r.is_missing()
         {
-            return r.clone();
+            // `npm install` may have brought the project's own since.
+            let (d, folders) = (Arc::clone(def), project.clone());
+            let appeared = r.source != Some(CommandSource::Project)
+                && r.source != Some(CommandSource::User)
+                && !project.is_empty()
+                && tokio::task::spawn_blocking(move || {
+                    crate::registry::project_bin(&d, &folders).is_some()
+                })
+                .await
+                .unwrap_or(false);
+            if !appeared {
+                return r;
+            }
         }
         let lookup = Lookup {
             user: user.clone(),
@@ -531,14 +569,13 @@ impl LspManager {
             managed: self.config.managed_dir.clone(),
             probe: self.config.probe,
             home: self.config.home.clone(),
+            project,
         };
         let d = Arc::clone(def);
         let r = tokio::task::spawn_blocking(move || resolve(&d, &lookup))
             .await
             .unwrap_or_default();
-        self.state()
-            .resolved
-            .insert(def.id.clone(), (user, r.clone()));
+        self.state().resolved.insert(key, (user, r.clone()));
         r
     }
 
@@ -550,7 +587,8 @@ impl LspManager {
                 format!("no language server `{server}`"),
             )
         })?;
-        let resolution = self.resolution(&def).await;
+        let folders = self.project_folders(workspace, None);
+        let resolution = self.resolution(&def, folders).await;
         if resolution.is_missing() {
             let mut e = err(
                 codes::LSP_SERVER_MISSING,
@@ -658,7 +696,7 @@ impl LspManager {
     /// Forget how `server`'s command resolved: a managed install was added,
     /// updated, rolled back or removed (#452). The next start looks again.
     pub fn forget_resolution(&self, server: &str) {
-        self.state().resolved.remove(server);
+        self.state().resolved.retain(|(s, _), _| s != server);
     }
 
     /// The workspaces `server` is enabled in.
@@ -742,7 +780,9 @@ impl LspManager {
     }
 
     async fn server_info(&self, workspace: &str, def: &Arc<ServerDef>) -> ServerInfo {
-        let r = self.resolution(def).await;
+        let r = self
+            .resolution(def, self.project_folders(workspace, None))
+            .await;
         let version = match (&r.version, &r.program) {
             (Some(v), _) => Some(v.clone()),
             (None, Some(p)) => {
@@ -3310,7 +3350,8 @@ fn follow_stderr(
 async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
     let weak = Arc::downgrade(&mgr);
     mgr.set_state(&inst, ServerState::Starting, None);
-    let resolution = mgr.resolution(&inst.def).await;
+    let folders = mgr.project_folders(&inst.key.0, Some(&inst.key.2));
+    let resolution = mgr.resolution(&inst.def, folders).await;
     let Some(program) = resolution.program.clone() else {
         let why = format!("not installed: tried {}", resolution.tried.join(", "));
         mgr.set_state(&inst, ServerState::Missing, Some(why.clone()));

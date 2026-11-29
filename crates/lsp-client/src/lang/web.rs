@@ -130,6 +130,7 @@ pub fn vtsls() -> ServerDef {
         ],
     )
     .args(&["--stdio"])
+    .project_bins(&["node_modules/.bin/vtsls"])
     .roots(
         RootMode::Outermost,
         &["tsconfig.json", "jsconfig.json", "package.json"],
@@ -208,6 +209,7 @@ pub fn eslint() -> ServerDef {
         ],
     )
     .args(&["--stdio"])
+    .project_bins(&["node_modules/.bin/vscode-eslint-language-server"])
     .roots(
         RootMode::Outermost,
         &["tsconfig.json", "jsconfig.json", "package.json"],
@@ -271,6 +273,7 @@ pub fn html() -> ServerDef {
         vec![DocumentFilter::new("html", &["*.html", "*.htm"])],
     )
     .args(&["--stdio"])
+    .project_bins(&["node_modules/.bin/vscode-html-language-server"])
     .roots(RootMode::Outermost, &["package.json"])
     .companion_of(&[LANGUAGE])
     .init_options(json!({
@@ -297,6 +300,7 @@ pub fn css() -> ServerDef {
         ],
     )
     .args(&["--stdio"])
+    .project_bins(&["node_modules/.bin/vscode-css-language-server"])
     .roots(RootMode::Outermost, &["package.json"])
     .companion_of(&[LANGUAGE])
     .init_options(json!({ "provideFormatter": true }))
@@ -324,6 +328,7 @@ pub fn json() -> ServerDef {
         ],
     )
     .args(&["--stdio"])
+    .project_bins(&["node_modules/.bin/vscode-json-language-server"])
     .roots(RootMode::Outermost, &["package.json"])
     .companion_of(&[LANGUAGE])
     .init_options(json!({
@@ -354,6 +359,7 @@ pub fn emmet() -> ServerDef {
         ],
     )
     .args(&["--stdio"])
+    .project_bins(&["node_modules/.bin/emmet-language-server"])
     .roots(RootMode::Outermost, &["package.json"])
     .companion_of(&[LANGUAGE])
     .install(

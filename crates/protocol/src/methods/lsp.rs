@@ -1210,6 +1210,9 @@ pub enum CommandSource {
     /// The user's own install in a known place: a VS Code extension's
     /// folder, a JetBrains Toolbox app (#460).
     Known,
+    /// The project's own copy: `node_modules/.bin/vtsls`,
+    /// `vendor/bin/phpactor` (#487).
+    Project,
 }
 
 /// How the daemon would run a server.

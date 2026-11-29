@@ -1518,8 +1518,9 @@ impl FileEditor {
         let Some(daemon) = Self::daemon(cx) else {
             return;
         };
-        if !self.formatted && self.format_on_save(cx) {
-            self.format_then_save(&daemon, cx);
+        let (organize, format) = (self.organize_imports_on_save(cx), self.format_on_save(cx));
+        if !self.formatted && (organize || format) {
+            self.format_then_save(&daemon, organize, format, cx);
             return;
         }
         self.formatted = false;
@@ -1537,15 +1538,34 @@ impl FileEditor {
 
     /// `editor.format_on_save` is on here and the file's language server runs.
     fn format_on_save(&self, cx: &App) -> bool {
+        self.on_save(crate::settings::FORMAT_ON_SAVE, cx)
+    }
+
+    /// `editor.organize_imports_on_save` is on here and the file's language
+    /// server runs (#487).
+    fn organize_imports_on_save(&self, cx: &App) -> bool {
+        self.on_save(crate::settings::ORGANIZE_IMPORTS_ON_SAVE, cx)
+    }
+
+    fn on_save(&self, key: &str, cx: &App) -> bool {
         let name = self.path.rsplit('/').next().unwrap_or(&self.path);
-        crate::settings::get(cx).bool(crate::settings::FORMAT_ON_SAVE, Some(&self.workspace))
+        crate::settings::get(cx).bool(key, Some(&self.workspace))
             && crate::intellisense::on_for_file(cx, &self.workspace, name)
     }
 
-    /// Format the buffer through its language server, then go on saving. A
-    /// formatter that fails or has nothing to say never blocks the save.
-    fn format_then_save(&mut self, daemon: &Entity<Daemon>, cx: &mut Context<Self>) {
+    /// Organize the buffer's imports, then format it, through its language
+    /// server (each if asked), then go on saving. A server that fails or
+    /// has nothing to say never blocks the save; one without organize
+    /// imports skips it.
+    fn format_then_save(
+        &mut self,
+        daemon: &Entity<Daemon>,
+        organize: bool,
+        format: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.formatting = true;
+        let organized = organize.then(|| self.organize_imports(daemon, cx));
         // The file's own indentation; the editor settings where it says
         // nothing (#498).
         let settings = crate::settings::get(cx);
@@ -1560,7 +1580,7 @@ impl FileEditor {
             .value(crate::settings::INSERT_SPACES, ws)
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
-        let call = daemon.read(cx).request::<lspm::Format>(lspm::FormatParams {
+        let params = lspm::FormatParams {
             workspace: self.workspace.clone(),
             root: self.root,
             path: self.path.clone(),
@@ -1570,9 +1590,19 @@ impl FileEditor {
             insert_spaces,
             file_indent: true,
             apply: true,
-        });
+        };
+        let daemon = daemon.downgrade();
         self._formatting = Some(cx.spawn(async move |this, cx| {
-            let result = call.await;
+            if let Some(organized) = organized {
+                organized.await;
+            }
+            let result = match (format, daemon.upgrade()) {
+                (true, Some(daemon)) => {
+                    let call = cx.update(|cx| daemon.read(cx).request::<lspm::Format>(params));
+                    call.await.map(|_| ())
+                }
+                _ => Ok(()),
+            };
             this.update(cx, |this, cx| {
                 if let Err(e) = result {
                     eprintln!("coqo: format on save of {} skipped: {e}", this.path);

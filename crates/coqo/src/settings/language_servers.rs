@@ -4,8 +4,9 @@
 //!
 //! One row per server Coqo knows: Not installed (with what Install would
 //! fetch, from where and how big), Installing… with a progress bar, or the
-//! version in use and whose it is: Coqo's (managed) or yours (your
-//! `lsp.<id>.command`, or on your PATH; yours always wins). Per row:
+//! version in use and whose it is: Coqo's (managed), the project's
+//! (`node_modules/.bin`, `vendor/bin` in the window's workspace, #487) or
+//! yours (your `lsp.<id>.command`, or on your PATH; yours always wins). Per row:
 //! **Install**, **Cancel**, **Update** (a newer Coqo pins a newer
 //! version), **Roll back** (to the version kept before) and **Remove**
 //! (Coqo's copies only). Turning a language on in the ⚡ bolt or in
@@ -15,6 +16,7 @@ use coqo_protocol::methods::langservers::{
     self as lsm, ListParams, ListResult, ManagedServer, ServerParams,
 };
 use coqo_protocol::methods::lsp::CommandSource;
+use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
@@ -62,6 +64,7 @@ pub fn status(s: &ManagedServer) -> String {
             CommandSource::User => format!("Yours · your setting · {}", u.path),
             CommandSource::Path => format!("Yours · on your PATH · {}", u.path),
             CommandSource::Known => format!("Yours · your own install · {}", u.path),
+            CommandSource::Project => format!("In the project · {}", u.path),
         },
     }
 }
@@ -148,6 +151,8 @@ fn label(action: &str) -> &'static str {
 
 /// The Language servers page. See the module docs.
 pub struct LanguageServersPage {
+    /// The window's workspace: its projects' own servers are in use there.
+    workspace: Option<WorkspaceId>,
     list: Option<ListResult>,
     error: Option<String>,
     _fetch: Option<Task<()>>,
@@ -157,7 +162,9 @@ pub struct LanguageServersPage {
 }
 
 impl LanguageServersPage {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let workspace = crate::workspace::Workspaces::for_window(window, cx)
+            .and_then(|w| w.read(cx).current().map(|i| i.id.clone()));
         let mut subscriptions = Vec::new();
         if let Some(daemon) = Daemon::global(cx) {
             subscriptions.push(cx.subscribe(&daemon, |this: &mut Self, _, event, cx| {
@@ -168,6 +175,7 @@ impl LanguageServersPage {
             }));
         }
         let mut page = Self {
+            workspace,
             list: None,
             error: None,
             _fetch: None,
@@ -196,7 +204,9 @@ impl LanguageServersPage {
         let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
             return;
         };
-        let list = daemon.read(cx).request::<lsm::List>(ListParams {});
+        let list = daemon.read(cx).request::<lsm::List>(ListParams {
+            workspace: self.workspace.clone(),
+        });
         self._fetch = Some(cx.spawn(async move |this, cx| {
             let result = list.await;
             let _ = this.update(cx, |this, cx| {
@@ -216,7 +226,9 @@ impl LanguageServersPage {
         let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
             return;
         };
-        let subscribe = daemon.read(cx).subscribe::<lsm::Changes>(ListParams {});
+        let subscribe = daemon
+            .read(cx)
+            .subscribe::<lsm::Changes>(ListParams::default());
         self._follow = Some(cx.spawn(async move |this, cx| {
             let Ok(mut events) = subscribe.await else {
                 return;

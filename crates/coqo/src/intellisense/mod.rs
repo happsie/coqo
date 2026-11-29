@@ -308,7 +308,9 @@ impl Bolt {
         let Some(daemon) = Daemon::global(cx) else {
             return;
         };
-        let call = daemon.read(cx).request::<lsm::List>(lsm::ListParams {});
+        let call = daemon
+            .read(cx)
+            .request::<lsm::List>(lsm::ListParams::default());
         cx.spawn(async move |this, cx| {
             if let Ok(list) = call.await {
                 this.update(cx, |this, cx| {

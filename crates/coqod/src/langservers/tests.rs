@@ -257,7 +257,7 @@ async fn install(svc: &LangServers, def: &ServerDef) -> Result<String, ErrorObje
 }
 
 async fn row(svc: &LangServers, id: &str) -> ManagedServer {
-    svc.list()
+    svc.list(None)
         .await
         .servers
         .into_iter()
@@ -872,5 +872,52 @@ fn real_archives_unpack() {
             assert!(into.path().join(recipe.entry()).exists(), "{}", a.asset);
             eprintln!("ok {}", a.asset);
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_projects_own_server_is_preferred_and_shown_as_the_projects() {
+    use coqo_protocol::methods::workspace::OpenParams;
+    let fx = Fixture::new();
+    let data = fx.root.parent().unwrap().to_path_buf();
+    let project = data.parent().unwrap().join("shop");
+    std::fs::create_dir_all(&project).unwrap();
+    let defs: Vec<ServerDef> = ["vtsls", "phpactor"]
+        .iter()
+        .map(|id| Registry::builtin().get(id).unwrap().as_ref().clone())
+        .collect();
+    let svc = fx.service(defs);
+    let workspaces = Arc::new(
+        crate::workspace::WorkspaceService::open(coqo_storage::DataDirs::at(&data)).unwrap(),
+    );
+    svc.attach_workspaces(Arc::clone(&workspaces));
+    let ws = workspaces
+        .open_workspace(OpenParams {
+            path: Some(project.display().to_string()),
+            ..OpenParams::default()
+        })
+        .await
+        .unwrap()
+        .id;
+    for (id, local) in [("vtsls", "node_modules/.bin"), ("phpactor", "vendor/bin")] {
+        script(&fx.bin, id, "exit 0");
+        let in_use = |list: ListResult| {
+            list.servers
+                .into_iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.in_use)
+                .unwrap()
+        };
+        let used = in_use(svc.list(Some(&ws.0)).await);
+        assert_eq!(used.source, CommandSource::Path, "{id}");
+        let local = script(&project.join(local), id, "exit 0");
+        let used = in_use(svc.list(Some(&ws.0)).await);
+        assert_eq!(used.source, CommandSource::Project, "{id}");
+        assert_eq!(
+            Path::new(&used.path).canonicalize().unwrap(),
+            local.canonicalize().unwrap()
+        );
+        // Without a workspace there is no project.
+        assert_eq!(in_use(svc.list(None).await).source, CommandSource::Path);
     }
 }

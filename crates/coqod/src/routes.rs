@@ -245,6 +245,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(Arc::clone(&settings_service)),
     );
     langservers_service.attach(Arc::clone(lsp_service.manager()));
+    langservers_service.attach_workspaces(Arc::clone(&workspaces));
     let router = langservers::register(router, langservers_service.clone());
     // The ⚡ bolt (#48): which languages' servers run.
     let intellisense_service = intellisense::IntellisenseService::new(

@@ -63,6 +63,9 @@ pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 /// `editor.format_on_save`: saving formats the file with its language
 /// server first (#50). Off by default.
 pub const FORMAT_ON_SAVE: &str = "editor.format_on_save";
+/// `editor.organize_imports_on_save`: saving runs the language server's
+/// organize imports first, before format on save (#487). Off by default.
+pub const ORGANIZE_IMPORTS_ON_SAVE: &str = "editor.organize_imports_on_save";
 /// `editor.tab_size`: columns per indent level, for formatting a file
 /// whose `.editorconfig` and text don't say (#498). 4 by default.
 pub const TAB_SIZE: &str = "editor.tab_size";
@@ -89,6 +92,7 @@ fn ui_default(key: &str) -> Option<Value> {
         AUTO_REVEAL => Value::Bool(false),
         FINDINGS_IN_GUTTER => Value::Bool(true),
         FORMAT_ON_SAVE => Value::Bool(false),
+        ORGANIZE_IMPORTS_ON_SAVE => Value::Bool(false),
         TAB_SIZE => Value::from(4),
         INSERT_SPACES => Value::Bool(true),
         SKELETON_MODE => Value::String("auto".into()),

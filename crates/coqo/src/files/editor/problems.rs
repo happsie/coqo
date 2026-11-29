@@ -14,13 +14,16 @@
 //!   through `lsp/applyCodeAction`; its edit comes back as a buffer change.
 //! - **Next / previous problem** (palette): the cursor goes to the next
 //!   diagnostic, and its card opens with its quick fixes.
+//! - **Organize imports on save** (#487): the server's
+//!   `source.organizeImports`, applied before format on save.
 
 use coqo_protocol::methods::lsp::{
-    self as lspm, ApplyCodeActionParams, AtParams, CodeActionsParams, MarkupKind, Target, TextRange,
+    self as lspm, ApplyCodeActionParams, AtParams, CodeActionsParams, MarkupKind, Pos, Target,
+    TextRange,
 };
 use coqo_ui::{
     editor::{self, CodeEditor, HoverRequested, QuickFix, QuickFixChosen, Severity},
-    gpui::{App, Context, Entity, SharedString, Window},
+    gpui::{App, Context, Entity, SharedString, Task, Window},
 };
 
 use super::{
@@ -28,6 +31,9 @@ use super::{
     nav::{offset_of, pos_of},
 };
 use crate::{daemon::Daemon, problems::Problems};
+
+/// The code action kind of organizing imports.
+const ORGANIZE_IMPORTS: &str = "source.organizeImports";
 use coqo_ui::gpui; // The action derives spell their paths `gpui::…`.
 
 coqo_ui::gpui::actions!(
@@ -266,6 +272,63 @@ impl FileEditor {
             }
         })
         .detach();
+    }
+
+    /// Ask the file's servers for their organize imports and apply the
+    /// first (#487). Done when it is applied, or there is none: a server
+    /// without one is skipped.
+    pub(super) fn organize_imports(
+        &self,
+        daemon: &Entity<Daemon>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        let Some(session) = &self.session else {
+            return Task::ready(());
+        };
+        let text = session.replica.text();
+        let whole = TextRange::new(Pos::new(0, 0), pos_of(text, text.len()));
+        let actions = daemon
+            .read(cx)
+            .request::<lspm::CodeActions>(CodeActionsParams {
+                workspace: self.workspace.clone(),
+                root: self.root,
+                path: self.path.clone(),
+                range: whole,
+                rev: Some(session.replica.rev()),
+                only: vec![ORGANIZE_IMPORTS.into()],
+            });
+        let (workspace, path) = (self.workspace.clone(), self.path.clone());
+        let daemon = daemon.downgrade();
+        cx.spawn(async move |_, cx| {
+            let organize = match actions.await {
+                Ok(r) => r.actions.into_iter().find(|a| {
+                    a.disabled.is_none()
+                        && a.kind.as_deref().is_some_and(|k| {
+                            k == ORGANIZE_IMPORTS
+                                || k.strip_prefix(ORGANIZE_IMPORTS)
+                                    .is_some_and(|rest| rest.starts_with('.'))
+                        })
+                }),
+                Err(e) => {
+                    eprintln!("coqo: organize imports in {path} skipped: {e}");
+                    None
+                }
+            };
+            let (Some(organize), Some(daemon)) = (organize, daemon.upgrade()) else {
+                return;
+            };
+            let apply = cx.update(|cx| {
+                daemon
+                    .read(cx)
+                    .request::<lspm::ApplyCodeAction>(ApplyCodeActionParams {
+                        workspace,
+                        handle: organize.handle,
+                    })
+            });
+            if let Err(e) = apply.await {
+                eprintln!("coqo: organize imports in {path} failed: {e}");
+            }
+        })
     }
 
     /// Move to the next (or previous) problem after the cursor, wrapping

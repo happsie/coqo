@@ -16,7 +16,7 @@ Turning a language on (Settings → Intellisense, or the ⚡ bolt) is the consen
 
 ### The user's own server always wins
 
-Resolution stays ADR 0042's: the user's `lsp.<id>.command`, then `PATH` (and a probe such as `rustup which`), then Coqo's managed copy. The page shows which one runs and labels it **Yours** (with its path) or **Managed**. Remove only ever deletes Coqo's copies.
+Resolution stays ADR 0042's: the user's `lsp.<id>.command`, then the project's own copy (`node_modules/.bin`, `vendor/bin`; #487), then `PATH` (and a probe such as `rustup which`), then Coqo's managed copy. The page shows which one runs and labels it **Yours** (with its path), **In the project** (the window's workspace) or **Managed**. Remove only ever deletes Coqo's copies.
 
 ### Where
 
