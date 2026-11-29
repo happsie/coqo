@@ -18,7 +18,6 @@
 //!   filters a host cannot answer are hidden by its capabilities.
 
 pub mod view;
-pub mod wire;
 
 #[cfg(test)]
 mod tests;
@@ -27,6 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use coqo_protocol::methods::git::{CloneParams, CloneRepo};
+use coqo_protocol::methods::inbox;
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::dock::register_tab_kind;
 use coqo_ui::gpui::{
@@ -36,7 +36,7 @@ use coqo_ui::gpui::{
 
 use crate::daemon::{Daemon, DaemonEvent};
 use crate::workspace::Workspaces;
-use wire::{
+use coqo_protocol::methods::inbox::{
     ChangeRef, ChecksState, Focus, FocusParams, InboxAccount, InboxRow, InboxSnapshot, MarkRead,
     MarkReadParams, RefreshParams, RepoRef, ReviewDecision, SectionKey,
 };
@@ -46,10 +46,6 @@ use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
 
 /// The inbox tab's kind. Persisted: never change it.
 pub const KIND: &str = "inbox";
-
-/// The Settings section where code-host accounts are signed in (#102).
-// TODO(#102): `crate::settings::code_hosts::PAGE` once it lands.
-pub const CODE_HOSTS_SECTION: &str = "code-hosts";
 
 coqo_ui::gpui::actions!(
     inbox,
@@ -176,23 +172,21 @@ impl Inbox {
         let Some(daemon) = Self::daemon(cx) else {
             return;
         };
-        let changes = daemon.read(cx).subscribe::<wire::Changes>(());
+        let changes = daemon.read(cx).subscribe::<inbox::Changes>(());
         self._follow = Some(cx.spawn(async move |this, cx| {
             let stream = changes.await;
             let Ok(Some(get)) = this.update(cx, |_, cx| {
-                Self::daemon(cx).map(|d| d.read(cx).request::<wire::Get>(()))
+                Self::daemon(cx).map(|d| d.read(cx).request::<inbox::Get>(()))
             }) else {
                 return;
             };
             let first = get.await;
-            let ok = this.update(cx, |this, cx| {
-                match first {
-                    Ok(snapshot) => this.set(snapshot, cx),
-                    Err(err) => {
-                        eprintln!("coqo: couldn't read the inbox: {err}");
-                        this.error = Some(err.to_string());
-                        cx.notify();
-                    }
+            let ok = this.update(cx, |this, cx| match first {
+                Ok(snapshot) => this.set(snapshot, cx),
+                Err(err) => {
+                    eprintln!("coqo: couldn't read the inbox: {err}");
+                    this.error = Some(err.to_string());
+                    cx.notify();
                 }
             });
             let (Ok(()), Ok(mut stream)) = (ok, stream) else {
@@ -260,6 +254,7 @@ impl Inbox {
     }
 
     /// One row, by id.
+    #[allow(dead_code)] // Tests use it.
     pub fn row(&self, id: &ChangeRef) -> Option<&InboxRow> {
         self.snapshot
             .as_ref()?
@@ -298,9 +293,7 @@ impl Inbox {
             return;
         };
         self.focused = focused;
-        let sent = daemon
-            .read(cx)
-            .request::<Focus>(FocusParams { focused });
+        let sent = daemon.read(cx).request::<Focus>(FocusParams { focused });
         cx.background_spawn(async move {
             if let Err(err) = sent.await {
                 eprintln!("coqo: couldn't tell the inbox it is on screen: {err}");
@@ -349,7 +342,7 @@ impl Inbox {
             provider: account.map(|a| a.provider.clone()),
             host: account.map(|a| a.host.clone()),
         };
-        let refreshed = daemon.read(cx).request::<wire::Refresh>(params);
+        let refreshed = daemon.read(cx).request::<inbox::Refresh>(params);
         self.refreshing = true;
         cx.notify();
         self._refresh = Some(cx.spawn(async move |this, cx| {

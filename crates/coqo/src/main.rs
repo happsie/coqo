@@ -16,6 +16,7 @@ mod daemon;
 mod diff;
 mod files;
 mod git;
+mod inbox;
 mod layout;
 mod questions;
 mod resume;

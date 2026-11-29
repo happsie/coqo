@@ -26,6 +26,11 @@
 //! per repository (keyed by its common directory, so a repository's
 //! worktrees queue behind each other too).
 //!
+//! **`git/clone`** (the PR inbox's "Clone owner/repo…", #105) clones into a
+//! new folder under the same rules: the user's `git`, never a prompt. It
+//! takes the ssh URL when one is given and most of the remotes of the open
+//! workspaces' repositories use ssh, and https otherwise.
+//!
 //! **Access:** every route needs the daemon token. Agents have their own
 //! git; the editor's MCP tools stay to what harnesses lack, so no git tools
 //! are offered to them.

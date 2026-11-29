@@ -64,6 +64,7 @@ use crate::{
         editor::{self as file_editor, FileEditor},
     },
     git,
+    inbox::{self, Inbox},
     layout::{DaemonLayoutStore, LAYOUT_KEY},
     questions::{self, QuestionsEvent, navigate, popover::OpenQuestionChat},
     welcome,
@@ -101,6 +102,7 @@ pub fn init(cx: &mut App) {
     worktrees::init(cx);
     crate::search::init(cx);
     alerts::init(cx);
+    crate::inbox::init(cx);
     crate::update::init(cx);
     crate::diff::init(cx);
     crate::walkthrough::init(cx);
@@ -148,6 +150,8 @@ pub struct Shell {
     /// The current workspace's questions, for the popovers of questions an
     /// agent starts waiting for.
     _questions: Option<Subscription>,
+    /// Whether a tab group shows the PR inbox (told to [`Inbox`]).
+    inbox_shown: bool,
     _dock_events: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -190,6 +194,10 @@ impl Shell {
             cx.on_release(|this, cx| {
                 this.save_to_store(cx);
                 this.context.withdraw(cx);
+                if let Some(inbox) = Inbox::global(cx) {
+                    let window = this.window;
+                    inbox.update(cx, |inbox, cx| inbox.set_shown(window, false, cx));
+                }
             }),
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.context.set_focused(window.is_window_active());
@@ -266,6 +274,7 @@ impl Shell {
                 RailEvent::OpenAlert(alert) => this.open_alert((**alert).clone(), window, cx),
                 RailEvent::ShowAgents => this.show_agents(window, cx),
                 RailEvent::ShowSettings => this.show_settings(None, window, cx),
+                RailEvent::ShowInbox => this.show_inbox(window, cx),
             },
         ));
         ShellWindows::add(window.window_handle(), cx.entity().downgrade(), cx);
@@ -293,6 +302,7 @@ impl Shell {
             pending_alert: None,
             pending_agent: None,
             _questions: None,
+            inbox_shown: false,
             _subscriptions: subscriptions,
         };
         this.follow_questions(window, cx);
@@ -518,7 +528,14 @@ impl Shell {
                 }
             }
             // The PR Inbox's alerts (#104); the inbox tab (#105) opens them.
-            Some(AlertTarget::ChangeRequest { .. }) => {}
+            // A PR inbox alert: its row, in the inbox tab.
+            Some(AlertTarget::ChangeRequest { id }) => {
+                self.show_inbox(window, cx);
+                if let Some(inbox) = Inbox::global(cx) {
+                    let id = id.clone();
+                    inbox.update(cx, |inbox, cx| inbox.reveal(id, cx));
+                }
+            }
             None => {
                 if let Some(session) = &alert.session {
                     chat_of(session, self, window, cx);
@@ -651,13 +668,34 @@ impl Shell {
 
     /// Whether the agents overview is the shown tab of a tab group.
     pub fn agents_shown(&self, cx: &App) -> bool {
+        self.kind_shown(agents::KIND, cx)
+    }
+
+    /// Show the PR inbox: bring its tab forward, or open it.
+    pub fn show_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dock = self.dock.clone();
+        if let Some(id) = dock.read(cx).find_tab(inbox::KIND, inbox::KIND, cx) {
+            dock.update(cx, |dock, cx| dock.activate_tab(id, window, cx));
+            return;
+        }
+        let tab = inbox::view::new(window, cx);
+        dock.update(cx, |dock, cx| dock.open_tab(tab, window, cx));
+    }
+
+    /// Whether the PR inbox is the shown tab of a tab group.
+    pub fn inbox_shown(&self, cx: &App) -> bool {
+        self.kind_shown(inbox::KIND, cx)
+    }
+
+    /// Whether a tab of `kind` is the shown tab of a tab group.
+    fn kind_shown(&self, kind: &str, cx: &App) -> bool {
         let dock = self.dock.read(cx);
         dock.tree()
             .groups()
             .into_iter()
             .filter_map(|g| g.active_tab())
             .filter_map(|id| dock.tab(id))
-            .any(|tab| tab.kind(cx) == agents::KIND)
+            .any(|tab| tab.kind(cx) == kind)
     }
 
     /// Take an agent session's next step (its chat, the question it waits
@@ -1065,6 +1103,15 @@ impl Render for Shell {
                 cx.defer(move |cx| center.update(cx, |c, cx| c.seen(&visible, cx)));
             }
         }
+        // The daemon polls faster while the inbox is on screen.
+        let inbox_shown = self.inbox_shown(cx);
+        if inbox_shown != self.inbox_shown
+            && let Some(inbox) = Inbox::global(cx)
+        {
+            self.inbox_shown = inbox_shown;
+            let window = self.window;
+            cx.defer(move |cx| inbox.update(cx, |i, cx| i.set_shown(window, inbox_shown, cx)));
+        }
         let toast = self.render_toast(cx);
         let welcome = self.render_welcome(cx);
         div()
@@ -1075,6 +1122,9 @@ impl Render for Shell {
                 this.rail
                     .update(cx, |rail, cx| rail.switch_to_index(action.index, cx))
             }))
+            .on_action(
+                cx.listener(|this, _: &inbox::ShowInbox, window, cx| this.show_inbox(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &agents::ShowAgents, window, cx| {
                     this.show_agents(window, cx)

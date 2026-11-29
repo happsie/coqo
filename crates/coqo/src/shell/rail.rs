@@ -56,6 +56,7 @@ use crate::{
         view::{self as alert_view, CenterActions},
     },
     chat::{agent_dot, status_line},
+    inbox::Inbox,
     shell::Shell,
     welcome::shortcut,
     windows,
@@ -115,6 +116,8 @@ pub enum RailEvent {
     ShowAgents,
     /// Open the Settings tab (its button was clicked).
     ShowSettings,
+    /// Show the PR inbox (its button was clicked).
+    ShowInbox,
 }
 
 /// A click on the bell this soon after the alert center closed by a click
@@ -177,6 +180,9 @@ impl Rail {
         }
         if let Some(center) = AlertCenter::global(cx) {
             subscriptions.push(cx.observe(&center, |_, _, cx| cx.notify()));
+        }
+        if let Some(inbox) = Inbox::global(cx) {
+            subscriptions.push(cx.observe(&inbox, |_, _, cx| cx.notify()));
         }
         Self {
             workspaces,
@@ -410,6 +416,7 @@ impl Render for Rail {
                     .on_click(move |_, _, cx| prompt_open_folder_in(open_folder.clone(), cx)),
             )
             .child(div().flex_1())
+            .child(self.render_inbox(window, cx))
             .child(self.render_agents(window, cx))
             .child(self.render_bell(cx))
             .child(
@@ -464,6 +471,79 @@ impl Rail {
             button.child(icon(Icon::LayoutGrid, px(20.), p.text_muted.hsla()))
         };
         button.test_support().into_any_element()
+    }
+
+    /// The PR inbox button (board 5): lit in sage while the inbox is on
+    /// screen, with the number of pull requests that ask for the user's
+    /// review in a `sand` badge.
+    fn render_inbox(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let lit = Shell::of_window(window.window_handle(), cx)
+            .is_some_and(|shell| shell.read(cx).inbox_shown(cx));
+        let waiting = Inbox::global(cx).map_or(0, |i| i.read(cx).review_requested());
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let light = t.appearance == Appearance::Light;
+        let name: SharedString = match waiting {
+            0 => "Pull requests".into(),
+            1 => "Pull requests · 1 review requested".into(),
+            n => format!("Pull requests · {n} reviews requested").into(),
+        };
+        let button = rail_button("rail-inbox", cx)
+            .cursor_pointer()
+            .hover(|s| s.bg(p.surface.hsla()))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(RailEvent::ShowInbox)))
+            .tooltip(move |_, cx| {
+                let name = name.clone();
+                cx.new(|_| RailTooltip {
+                    name,
+                    key: None,
+                    sessions: Vec::new(),
+                })
+                .into()
+            });
+        let button = if lit {
+            workspace_surface(button, true, &p, light).child(icon(
+                Icon::GitPullRequest,
+                px(20.),
+                p.text.hsla(),
+            ))
+        } else {
+            button.child(icon(Icon::GitPullRequest, px(20.), p.text_muted.hsla()))
+        };
+        // Dark text on the light accent in the dark appearance, and the other
+        // way round, as the workspace badges.
+        let text = if light { p.panel_raised } else { p.ground };
+        let badge = (waiting > 0).then(|| {
+            div()
+                .id("inbox-badge")
+                .test_support()
+                .absolute()
+                .top(px(-5.))
+                .right(px(-5.))
+                .min_w(px(18.))
+                .h(px(18.))
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(9.))
+                .bg(p.sand.hsla())
+                .text_color(text.hsla())
+                .text_size(px(11.))
+                .font_weight(FontWeight::BOLD)
+                .child(if waiting > 99 {
+                    "99+".to_owned()
+                } else {
+                    waiting.to_string()
+                })
+        });
+        div()
+            .relative()
+            .size(m.rail_button)
+            .flex_none()
+            .child(button.test_support())
+            .children(badge)
+            .into_any_element()
     }
 
     /// The bell, its unread badge, and the alert center when open.

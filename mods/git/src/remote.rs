@@ -240,10 +240,12 @@ impl Git {
         if !dest.is_absolute() {
             return Err(invalid(format!("{} is not absolute", dest.display())));
         }
-        let parent = dest
-            .parent()
-            .filter(|p| p.is_dir())
-            .ok_or_else(|| GitError::new(ErrorKind::NotFound, format!("{}: no such folder", dest.display())))?;
+        let parent = dest.parent().filter(|p| p.is_dir()).ok_or_else(|| {
+            GitError::new(
+                ErrorKind::NotFound,
+                format!("{}: no such folder", dest.display()),
+            )
+        })?;
         if dest.exists()
             && std::fs::read_dir(dest).map_or(true, |mut entries| entries.next().is_some())
         {

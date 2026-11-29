@@ -47,6 +47,8 @@ The status bar showed `main ↓21`, but Coqo had no way to fetch, pull or push. 
 - The status bar's branch opens a menu with the three operations. It stays open to show the result, and the bar itself shows "Pulling…" and then the result for a few seconds.
 - The palette has "Git: Fetch", "Git: Pull" and "Git: Push".
 
+**Clone** (added by #105 for the PR inbox): `git/clone { url, sshUrl?, dest, name? }` runs `git clone --quiet -- <url> <dest>` under the same rules: the user's `git`, prompts off, `core.sshCommand` and the ssh agent respected, output redacted, the same error classes. It refuses option-like and `ext::`/`fd::` URLs, a relative `dest`, a missing parent folder, and a `dest` that exists and isn't empty. When the caller gives both URLs, the daemon takes ssh if most remotes of the open workspaces' repositories use ssh, and https otherwise; the result says which it used.
+
 The same change makes the branch picker a popover over the pane, as the worktree switcher's list is, instead of pushing the pane down. Its inline name field became a **New branch…** button that asks for the name in the popover.
 
 ## Consequences

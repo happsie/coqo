@@ -12,25 +12,27 @@ use coqo_ui::{
     dock::{AnyTab, TabItem},
     gpui::{
         AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, ElementId, Entity,
-        FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ListAlignment, ListState,
-        ParentElement as _, PathPromptOptions, Render, SharedString, Stateful,
+        FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ListAlignment, ListOffset,
+        ListState, ParentElement as _, PathPromptOptions, Render, SharedString, Stateful,
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
-        deferred, div, list, prelude::FluentBuilder as _, px,
+        base::ObservedElement, deferred, div, list, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{Icon, TestSupportExt as _, icon, popover, raised, tooltip},
 };
 
+use coqo_protocol::methods::inbox::{
+    AccountState, ChangeRef, ChecksState, InboxAccount, InboxRow, RepoRef, ReviewDecision,
+    ReviewRequest, SectionKey,
+};
+
 use super::{
-    AccountKey, CODE_HOSTS_SECTION, Cloning, Filters, Inbox, InboxEvent, KIND, LocalAction,
-    Readiness, listed, repos, section_label,
-    wire::{
-        AccountState, ChangeRef, ChecksState, InboxAccount, InboxRow, RepoRef, ReviewDecision,
-        ReviewRequest, SectionKey,
-    },
+    AccountKey, Cloning, Filters, Inbox, InboxEvent, KIND, LocalAction, Readiness, listed, repos,
+    section_label,
 };
 use crate::{
     alerts::{age, now_ms},
+    settings::code_hosts,
     shell::Shell,
     workspace::Workspaces,
 };
@@ -72,7 +74,8 @@ pub fn local_id(id: &ChangeRef) -> ElementId {
 pub struct InboxTab {
     focus: FocusHandle,
     window: AnyWindowHandle,
-    workspaces: WeakEntity<Workspaces>,
+    /// The window's workspaces, which local actions switch.
+    workspaces: Option<WeakEntity<Workspaces>>,
     filter: Entity<PromptInput>,
     filters: Filters,
     repo_menu: bool,
@@ -95,7 +98,8 @@ impl std::fmt::Debug for InboxTab {
 
 impl InboxTab {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| PromptInput::new("Filter by repo, author, title", 1, 1, window, cx));
+        let filter =
+            cx.new(|cx| PromptInput::new("Filter by repo, author, title", 1, 1, window, cx));
         let mut subscriptions = vec![cx.subscribe(&filter, |this, input, event, cx| {
             if *event == PromptInputEvent::Changed {
                 this.filters.text = input.read(cx).text(cx);
@@ -119,9 +123,7 @@ impl InboxTab {
         let mut this = Self {
             focus: cx.focus_handle(),
             window: window.window_handle(),
-            workspaces: Workspaces::for_window(window, cx)
-                .map(|w| w.downgrade())
-                .unwrap_or_default(),
+            workspaces: Workspaces::for_window(window, cx).map(|w| w.downgrade()),
             filter,
             filters: Filters::default(),
             repo_menu: false,
@@ -206,7 +208,12 @@ impl InboxTab {
                     count: section.rows.len(),
                     more: section.more,
                 });
-                items.extend(section.rows.into_iter().map(|r| Item::Row(Box::new(r.clone()))));
+                items.extend(
+                    section
+                        .rows
+                        .into_iter()
+                        .map(|r| Item::Row(Box::new(r.clone()))),
+                );
             }
         }
         let top = self.list.logical_scroll_top();
@@ -231,7 +238,17 @@ impl InboxTab {
         }
         self.selected = Some(id.clone());
         if let Some(ix) = at(self) {
-            self.list.scroll_to_reveal_item(ix);
+            if self.list.bounds_for_item(ix).is_some() {
+                self.list.scroll_to_reveal_item(ix);
+            } else {
+                // Not laid out yet, so the list can't tell how far down it
+                // is: bring it to the top, under its section's header.
+                let header = ix > 0 && matches!(self.items[ix - 1], Item::Header { .. });
+                self.list.scroll_to(ListOffset {
+                    item_ix: if header { ix - 1 } else { ix },
+                    offset_in_item: px(0.),
+                });
+            }
         }
         cx.notify();
     }
@@ -261,7 +278,9 @@ impl InboxTab {
                 workspace: None,
                 path,
             } => {
-                let workspaces = self.workspaces.clone();
+                let Some(workspaces) = self.workspaces.clone() else {
+                    return;
+                };
                 window.defer(cx, move |_, cx| {
                     workspaces
                         .update(cx, |w, cx| w.open_path(PathBuf::from(path), cx))
@@ -278,7 +297,9 @@ impl InboxTab {
             handle.update(cx, |_, w, _| w.activate_window()).ok();
             return;
         }
-        let workspaces = self.workspaces.clone();
+        let Some(workspaces) = self.workspaces.clone() else {
+            return;
+        };
         // After this update: switching swaps the layout this tab is in.
         window.defer(cx, move |_, cx| {
             workspaces.update(cx, |w, cx| w.switch_to(id, cx)).ok();
@@ -312,9 +333,13 @@ impl InboxTab {
 
     /// Clone `row`'s repository into `parent/<name>`, then open it.
     pub fn clone_into(&mut self, row: &InboxRow, parent: PathBuf, cx: &mut Context<Self>) {
-        let workspaces = self.workspaces.clone();
+        let Some(workspaces) = self.workspaces.clone() else {
+            return;
+        };
         if let Some(inbox) = Inbox::global(cx) {
-            inbox.update(cx, |inbox, cx| inbox.clone_into(row, parent, workspaces, cx));
+            inbox.update(cx, |inbox, cx| {
+                inbox.clone_into(row, parent, workspaces, cx)
+            });
         }
     }
 
@@ -324,7 +349,7 @@ impl InboxTab {
         };
         window.defer(cx, move |window, cx| {
             shell.update(cx, |shell, cx| {
-                shell.show_settings(Some(CODE_HOSTS_SECTION.into()), window, cx)
+                shell.show_settings(Some(code_hosts::PAGE.into()), window, cx)
             });
         });
     }
@@ -409,12 +434,16 @@ fn teams(row: &InboxRow) -> Vec<String> {
         .collect()
 }
 
-fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: &App) -> Stateful<Div> {
+/// A filter toggle: raised while on, a hairline while off.
+fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
     let t = cx.tokens();
     let (p, m) = (&t.palette, &t.metrics);
     let base = div()
-        .id(id.into())
-        .test_support()
         .flex()
         .flex_none()
         .items_center()
@@ -425,17 +454,19 @@ fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, cx: 
         .text_size(m.text_xs)
         .cursor_pointer()
         .child(label.into());
-    if on {
+    let base = if on {
         raised(base, cx)
             .text_color(p.text.hsla())
             .font_weight(FontWeight::SEMIBOLD)
-            .id(ElementId::Name("".into()))
     } else {
         base.border_1()
             .border_color(p.border.hsla())
             .text_color(p.text_muted.hsla())
-            .hover(|s| s.bg(p.surface.hsla()))
-    }
+    };
+    let hover = p.surface.hsla();
+    base.id(id.into())
+        .test_support()
+        .when(!on, |d| d.hover(move |s| s.bg(hover)))
 }
 
 impl InboxTab {
@@ -476,7 +507,11 @@ impl InboxTab {
         let meta = |s: Div| s.text_size(m.text_xs).text_color(p.text_muted.hsla());
         let review_section = row.sections.first() == Some(&SectionKey::ReviewRequested);
         let mut facts = div().flex().flex_1().min_w_0().items_center().gap(px(10.));
-        let people = if review_section { teams(row) } else { Vec::new() };
+        let people = if review_section {
+            teams(row)
+        } else {
+            Vec::new()
+        };
         if people.is_empty() {
             facts = facts.children(row.author.clone().map(|a| div().flex_none().child(a)));
         } else {
@@ -624,7 +659,9 @@ impl InboxTab {
                     .max_w(px(320.))
                     .child(
                         div()
-                            .id(ElementId::Name(format!("inbox-clone-error-{}", row.id).into()))
+                            .id(ElementId::Name(
+                                format!("inbox-clone-error-{}", row.id).into(),
+                            ))
                             .test_support()
                             .truncate()
                             .text_color(p.rose.hsla())
@@ -652,7 +689,11 @@ impl InboxTab {
     }
 
     /// The header's right side: the account, or a switcher between several.
-    fn render_accounts(&self, accounts: &[InboxAccount], cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_accounts(
+        &self,
+        accounts: &[InboxAccount],
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let name = |a: &InboxAccount| match &a.user {
@@ -673,9 +714,9 @@ impl InboxTab {
             several => {
                 let all = self.filters.account.is_none();
                 let mut row = div().flex().flex_wrap().gap(px(6.)).child(
-                    chip("inbox-account-all", "All accounts", all, cx).on_click(cx.listener(
-                        |this, _, _, cx| this.update_filters(cx, |f| f.account = None),
-                    )),
+                    chip("inbox-account-all", "All accounts", all, cx).on_click(
+                        cx.listener(|this, _, _, cx| this.update_filters(cx, |f| f.account = None)),
+                    ),
                 );
                 for (ix, account) in several.iter().enumerate() {
                     let key = AccountKey::of(account);
@@ -687,9 +728,7 @@ impl InboxTab {
                     };
                     row = row.child(
                         chip(("inbox-account", ix), name(account), on, cx)
-                            .children(dot.map(|c| {
-                                div().size(px(6.)).rounded_full().bg(c.hsla())
-                            }))
+                            .children(dot.map(|c| div().size(px(6.)).rounded_full().bg(c.hsla())))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let key = key.clone();
                                 this.update_filters(cx, |f| f.account = Some(key));
@@ -756,7 +795,9 @@ impl InboxTab {
                             ElementId::Name(format!("inbox-sign-in-{ix}").into()),
                             "Sign in from Settings",
                         )
-                        .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                        ),
                     )
                     .into_any_element(),
                     AccountState::RateLimited { reset_at } => card(
@@ -787,9 +828,9 @@ impl InboxTab {
                                 ElementId::Name(format!("inbox-retry-{ix}").into()),
                                 "Try again",
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.refresh(Some(key.clone()), cx)
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| this.refresh(Some(key.clone()), cx),
+                            )),
                         )
                         .into_any_element()
                     }
@@ -864,18 +905,28 @@ impl InboxTab {
                         None,
                         f.repo.is_none(),
                     )
-                    .on_click(cx.listener(|this, _, _, cx| this.update_filters(cx, |f| f.repo = None))),
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.update_filters(cx, |f| f.repo = None)),
+                    ),
                 );
-            let mut options = div().id("inbox-repo-options").flex().flex_col().overflow_y_scroll();
+            let mut options = div()
+                .id("inbox-repo-options")
+                .flex()
+                .flex_col()
+                .overflow_y_scroll();
             for (ix, (repo, count)) in choices.into_iter().enumerate() {
                 let on = f.repo.as_ref() == Some(&repo);
                 options = options.child(
-                    item(("inbox-repo-option", ix).into(), repo.to_string(), Some(count), on).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            let repo: RepoRef = repo.clone();
-                            this.update_filters(cx, |f| f.repo = Some(repo))
-                        }),
-                    ),
+                    item(
+                        ("inbox-repo-option", ix).into(),
+                        repo.to_string(),
+                        Some(count),
+                        on,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let repo: RepoRef = repo.clone();
+                        this.update_filters(cx, |f| f.repo = Some(repo))
+                    })),
                 );
             }
             menu = menu.child(options);
@@ -892,29 +943,38 @@ impl InboxTab {
             .child(repo_slot)
             .when(drafts, |d| {
                 d.child(
-                    chip("inbox-filter-ready", "Ready", readiness == Readiness::Ready, cx).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.update_filters(cx, |f| {
-                                f.readiness = if f.readiness == Readiness::Ready {
-                                    Readiness::All
-                                } else {
-                                    Readiness::Ready
-                                }
-                            })
-                        }),
-                    ),
+                    chip(
+                        "inbox-filter-ready",
+                        "Ready",
+                        readiness == Readiness::Ready,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_filters(cx, |f| {
+                            f.readiness = if f.readiness == Readiness::Ready {
+                                Readiness::All
+                            } else {
+                                Readiness::Ready
+                            }
+                        })
+                    })),
                 )
                 .child(
-                    chip("inbox-filter-drafts", "Drafts", readiness == Readiness::Drafts, cx)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.update_filters(cx, |f| {
-                                f.readiness = if f.readiness == Readiness::Drafts {
-                                    Readiness::All
-                                } else {
-                                    Readiness::Drafts
-                                }
-                            })
-                        })),
+                    chip(
+                        "inbox-filter-drafts",
+                        "Drafts",
+                        readiness == Readiness::Drafts,
+                        cx,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.update_filters(cx, |f| {
+                            f.readiness = if f.readiness == Readiness::Drafts {
+                                Readiness::All
+                            } else {
+                                Readiness::Drafts
+                            }
+                        })
+                    })),
                 )
             })
             .when(checks, |d| {
@@ -948,7 +1008,11 @@ impl InboxTab {
         let error = inbox.and_then(|i| i.error()).map(str::to_owned);
         let no_accounts = snapshot.is_some_and(|s| s.accounts.is_empty());
         let (id, text, sub): (&str, String, Option<(&str, &str)>) = if let Some(error) = error {
-            ("inbox-unavailable", format!("Couldn't read the inbox: {error}"), None)
+            (
+                "inbox-unavailable",
+                format!("Couldn't read the inbox: {error}"),
+                None,
+            )
         } else if snapshot.is_none() {
             ("inbox-loading", "Loading pull requests…".into(), None)
         } else if no_accounts {
@@ -964,7 +1028,11 @@ impl InboxTab {
                 Some(("inbox-clear-filters", "Clear filters")),
             )
         } else {
-            ("inbox-empty", "No open pull requests involve you.".into(), None)
+            (
+                "inbox-empty",
+                "No open pull requests involve you.".into(),
+                None,
+            )
         };
         let filtered = self.filters.is_active() && !no_accounts;
         Some(
@@ -1015,8 +1083,13 @@ impl Render for InboxTab {
             .and_then(|i| i.read(cx).snapshot().map(|s| s.accounts.clone()))
             .unwrap_or_default();
         let refreshing = inbox.as_ref().is_some_and(|i| i.read(cx).is_refreshing());
+        // One account is named in the header; several get a row of chips.
         let switcher = self.render_accounts(&accounts, cx);
-        let several = accounts.len() > 1;
+        let (inline, below) = if accounts.len() > 1 {
+            (None, switcher)
+        } else {
+            (switcher, None)
+        };
         let notices = self.render_notices(&accounts, cx);
         let filters = self.render_filters(cx);
         let empty = self.render_empty(cx);
@@ -1086,26 +1159,15 @@ impl Render for InboxTab {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Pull requests"),
                             )
-                            .when(!several, |d| d.children(switcher.clone_none()))
+                            .children(inline)
                             .child(refresh),
                     )
-                    .when(several, |d| d.children(switcher))
+                    .children(below)
                     .children(notices)
                     .child(field)
                     .child(filters)
                     .children(empty)
                     .child(rows),
             )
-    }
-}
-
-/// `Option::clone` for an element that can't be cloned: take it once.
-trait TakeOnce {
-    fn clone_none(self) -> Self;
-}
-
-impl TakeOnce for Option<AnyElement> {
-    fn clone_none(self) -> Self {
-        self
     }
 }
