@@ -30,6 +30,10 @@ gpui-kit = { version = "=0.11.0", features = [
     "tree-sitter-typescript",
     "tree-sitter-yaml",
 ] }
+# The vendored engine itself, for the types of Coqo's own patches to it that
+# gpui-component does not re-export (inline texts, #133). The same 0.11.0
+# gpui-kit pins, replaced by third_party/gpui-base.
+gpui-base = { version = "=0.11.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The editor's definition hook speaks LSP types (gpui-base's own version);

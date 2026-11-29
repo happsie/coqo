@@ -135,6 +135,12 @@ pub trait InputExtras: Default + 'static {
         None
     }
 
+    /// Coqo patch (PATCHES.md, #133): the inline texts at offsets in
+    /// `range`, its end included, in layout order.
+    fn inline_texts(&self, _range: std::ops::Range<usize>) -> &[super::InlineText] {
+        &[]
+    }
+
     /// The inline completion to paint as ghost text.
     fn inline_completion_item(&self) -> Option<&lsp_types::InlineCompletionItem> {
         None
@@ -409,6 +415,8 @@ pub struct EditorExtras {
     pub(crate) gutter_decorations: DecorationCollections<GutterDecoration>,
     pub(crate) gutter_decorations_width: gpui::Pixels,
     pub(crate) overview_ruler_decorations: DecorationCollections<OverviewRulerDecoration>,
+    // Coqo patch (PATCHES.md, #133).
+    pub(crate) inline_texts: super::inline_text::InlineTexts,
     pub(crate) inline_completion: InlineCompletion,
     pub(crate) context_menu_content: ContextMenuContent,
     pub(crate) hover_popover: Option<HoverPopoverState>,
@@ -425,6 +433,7 @@ impl Default for EditorExtras {
             gutter_decorations: DecorationCollections::default(),
             gutter_decorations_width: gpui::px(3.),
             overview_ruler_decorations: DecorationCollections::default(),
+            inline_texts: Default::default(),
             inline_completion: InlineCompletion::default(),
             context_menu_content: ContextMenuContent::default(),
             hover_popover: None,

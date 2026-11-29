@@ -135,6 +135,8 @@ impl InputModeKind for EditorMode {
         state.extras.range_decorations.clear();
         state.extras.gutter_decorations.clear();
         state.extras.overview_ruler_decorations.clear();
+        // Coqo patch (PATCHES.md, #133).
+        state.extras.inline_texts.clear();
     }
 
     fn editing_syntax_context(state: &InputBaseState<Self>, offset: usize) -> super::SyntaxContext {
@@ -159,6 +161,8 @@ impl InputModeKind for EditorMode {
             .extras
             .overview_ruler_decorations
             .adjust_for_edit(range, new_len);
+        // Coqo patch (PATCHES.md, #133).
+        state.extras.inline_texts.adjust_for_edit(range, new_len);
     }
 
     fn refresh_language_features(
@@ -368,6 +372,11 @@ impl<R: EditorLineNumberRenderer> View for Editor<R> {
 
 /// What a code editor exposes to the renderer. See [`crate::input::InputExtras`].
 impl crate::input::InputExtras for super::EditorExtras {
+    // Coqo patch (PATCHES.md, #133).
+    fn inline_texts(&self, range: std::ops::Range<usize>) -> &[super::InlineText] {
+        self.inline_texts.within(range)
+    }
+
     fn decoration_layers(&self) -> Vec<&[super::TextDecoration]> {
         self.decorations.iter().collect()
     }

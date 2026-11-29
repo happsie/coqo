@@ -74,6 +74,10 @@ mod overlay_geometry;
 // Coqo patch: text revision for coqo-syntax (PATCHES.md).
 #[path = "base/syntax_state.rs"]
 mod syntax_state;
+// Coqo patch: inline virtual text (PATCHES.md, #133).
+#[path = "editor/inline_text.rs"]
+mod inline_text;
+pub use inline_text::{InlineText, InlineTextSide, InlineTextStyle};
 mod scrollbar_presentation;
 #[path = "editor/search.rs"]
 mod search;

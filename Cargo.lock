@@ -1555,6 +1555,7 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "coqo-syntax",
+ "gpui-base",
  "gpui-kit",
  "image",
  "lsp-types",

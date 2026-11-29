@@ -50,6 +50,7 @@ use gpui_kit::component::RopeExt as _;
 
 mod diagnostics;
 mod hover;
+mod inline_text;
 mod markers;
 mod navigation;
 mod syntax;
@@ -57,6 +58,7 @@ mod words;
 
 pub use diagnostics::{Diagnostic, Severity};
 pub use hover::{HoverCard, HoverRequested, QuickFix, QuickFixChosen};
+pub use inline_text::{InlineKind, InlineText};
 pub use markers::{AskClicked, CodeMarker, MarkerClicked, OverlayAnchor};
 pub use navigation::{NavigateRequested, word_at};
 pub use syntax::{FoldKind, OutlineItem, Symbol, SymbolKind};
@@ -776,3 +778,6 @@ mod viewport_tests;
 
 #[cfg(test)]
 mod diagnostics_tests;
+
+#[cfg(test)]
+mod inline_text_tests;

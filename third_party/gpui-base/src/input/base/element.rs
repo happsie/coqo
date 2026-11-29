@@ -2943,7 +2943,25 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 expand_tabs(&mut shaped_line, tab_stop);
 
                 line_has_background |= has_background(&line_runs);
-                wrapped_lines.push(InputLine::from(shaped_line));
+                // Coqo patch (PATCHES.md, #133): inline texts in this row. A
+                // row's end is the next row's start, so only the last row
+                // takes the texts at it.
+                let line_start = state.text.line_start_offset(buffer_line);
+                let end = if range.end == line_text.len() {
+                    range.end
+                } else {
+                    range.end.saturating_sub(1)
+                };
+                let texts = state
+                    .extras
+                    .inline_texts(line_start + range.start..line_start + end);
+                if texts.is_empty() {
+                    wrapped_lines.push(InputLine::from(shaped_line));
+                } else {
+                    line_has_background |= texts.iter().any(|t| t.style().background.is_some());
+                    let inlays = Self::layout_inlays(texts, line_start + range.start, font_size, window);
+                    wrapped_lines.push(InputLine::with_inlays(shaped_line, inlays));
+                }
             }
 
             // Use the first visual line's indentation width for continuation lines.
@@ -2970,6 +2988,53 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         lines
+    }
+
+    /// Coqo patch (PATCHES.md, #133): shape inline `texts` for a row that
+    /// starts at buffer offset `row_start`.
+    fn layout_inlays(
+        texts: &[super::InlineText],
+        row_start: usize,
+        font_size: Pixels,
+        window: &mut Window,
+    ) -> Vec<crate::input::display_map::Inlay> {
+        let style = window.text_style();
+        texts
+            .iter()
+            .map(|t| {
+                let s = t.style();
+                let mut font = style.font();
+                if s.italic {
+                    font.style = gpui::FontStyle::Italic;
+                }
+                let color = s.color.unwrap_or_else(|| style.color.opacity(0.6));
+                let text = window.text_system().shape_line(
+                    t.text().clone(),
+                    s.font_size.unwrap_or(font_size),
+                    &[TextRun {
+                        len: t.text().len(),
+                        font,
+                        color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                );
+                let pill_width = text.width + s.padding * 2.;
+                crate::input::display_map::Inlay {
+                    ix: t.offset() - row_start,
+                    leads: t.side() == super::InlineTextSide::Before,
+                    x: px(0.),
+                    width: t.width(text.width),
+                    pill_x: s.margin_left,
+                    pill_width,
+                    text_x: s.padding,
+                    background: s.background.map(|c| (c, s.corner_radius)),
+                    text,
+                }
+            })
+            .collect()
     }
 
     /// First usize is the offset of skipped.
