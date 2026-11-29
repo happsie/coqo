@@ -22,6 +22,7 @@ mod resume;
 mod search;
 mod settings;
 mod shell;
+mod skeleton;
 mod terminal;
 mod threads;
 mod update;
