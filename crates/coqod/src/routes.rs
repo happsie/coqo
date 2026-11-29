@@ -37,7 +37,8 @@ use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
-    agents, alerts, code_hosts, commands, file_ops, methods, path_moves, secrets, terminal, updates,
+    agents, alerts, code_hosts, commands, file_ops, inbox, methods, path_moves, secrets, terminal,
+    updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -130,9 +131,17 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(Arc::clone(&moves)),
     ));
     let router = skeletons::register(router, Arc::clone(&skeletons));
-    let router = alerts::register(
+    let alert_service = alerts::open(ctx, sessions.clone(), questions, skeletons)?;
+    let router = alerts::register(router, Arc::clone(&alert_service));
+    // The PR Inbox (#104): polls the code-host accounts, raises alerts.
+    let router = inbox::register(
         router,
-        alerts::open(ctx, sessions.clone(), questions, skeletons)?,
+        inbox::open(
+            ctx,
+            Arc::clone(&workspaces),
+            Arc::clone(&settings_service),
+            alert_service,
+        )?,
     );
     let thread_service = ThreadService::open(
         &ctx.data.global_db(),

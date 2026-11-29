@@ -112,6 +112,26 @@ pub const CORE_SOURCES: &[CoreSource] = &[
         name: "Finished turns",
         description: "An agent finished its turn.",
     },
+    CoreSource {
+        id: crate::inbox::notify::REVIEW_REQUESTED,
+        name: "Review requests",
+        description: "Someone asked you to review a pull request.",
+    },
+    CoreSource {
+        id: crate::inbox::notify::CI_FAILED,
+        name: "CI failures",
+        description: "The checks of a pull request you opened started failing.",
+    },
+    CoreSource {
+        id: crate::inbox::notify::VERDICT,
+        name: "Approvals and change requests",
+        description: "A pull request you opened was approved, or changes were requested.",
+    },
+    CoreSource {
+        id: crate::inbox::notify::ACTIVITY,
+        name: "Comments and reviews",
+        description: "Someone commented on or reviewed a pull request you opened.",
+    },
 ];
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

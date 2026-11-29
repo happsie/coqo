@@ -36,6 +36,8 @@
 //! - [`cli`]: command-line arguments.
 //! - [`commands`]: the commands mods contribute (`commands/*`), for the
 //!   UI's command palette and keybindings.
+//! - [`inbox`]: the PR Inbox (`inbox/*`): polls every signed-in code-host
+//!   account, keeps the last snapshot, maps rows to local clones, alerts.
 //! - [`git`]: `git/*`, everyday git on a root's repository, from the
 //!   `coqo.git` mod, and `git/changes`.
 //! - [`buffers`]: replicated text buffers (`buffer/*`): open, edit, save,
@@ -67,6 +69,7 @@ pub mod editor;
 pub mod editor_mcp;
 pub mod file_ops;
 pub mod git;
+pub mod inbox;
 pub mod lifecycle;
 pub mod mcp_tools;
 pub mod methods;
