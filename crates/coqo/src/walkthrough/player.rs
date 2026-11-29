@@ -21,9 +21,9 @@ use coqo_protocol::methods::{
     editor::LineRange as ProtocolLines,
     questions::{AnchorStatus, AskParams, NewAnchor, QuestionId},
     walkthroughs::{
-        self as wtm, ChangeKind, ChangesParams, SetStepStateParams, StepState, StorageMode,
-        UncoveredHunk, Walkthrough, WalkthroughCoverage, WalkthroughId, WalkthroughParams,
-        WholeFile,
+        self as wtm, AttachParams, ChangeKind, ChangesParams, SetStepStateParams, StepState,
+        StorageMode, UncoveredHunk, Walkthrough, WalkthroughCoverage, WalkthroughId,
+        WalkthroughParams, WholeFile,
     },
     workspace::{RootId, WorkspaceId},
 };
@@ -133,6 +133,11 @@ pub struct WalkthroughPlayer {
     _loading: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _saving: Option<Task<()>>,
+    /// "Not now" was pressed on the offer to post it to the pull request.
+    attach_dismissed: bool,
+    /// The comment is being posted.
+    attaching: bool,
+    _attaching: Option<Task<()>>,
     _asking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -202,6 +207,9 @@ impl WalkthroughPlayer {
             _loading: None,
             _changes: None,
             _saving: None,
+            attach_dismissed: false,
+            attaching: false,
+            _attaching: None,
             _asking: None,
             _subscriptions: subscriptions,
         };
@@ -943,7 +951,16 @@ impl WalkthroughPlayer {
             (StorageMode::Committed, None) => "In .coqo/walkthroughs".to_owned(),
             (StorageMode::Committed, Some(_)) => "Stored locally (commit failed)".to_owned(),
             (StorageMode::Local, _) => "Stored locally".to_owned(),
+            (StorageMode::Pr, Some(_)) => "Stored locally (not attached to the PR)".to_owned(),
+            (StorageMode::Pr, None) => format!(
+                "Attached to PR #{}",
+                w.pr.as_ref().map_or(0, |pr| pr.id.number)
+            ),
         };
+        // Where it went, for the user to open: the comment's page.
+        let comment_url = (w.storage.mode == StorageMode::Pr)
+            .then(|| w.storage.path.clone())
+            .flatten();
         let subtitle = format!(
             "{} · {} · written by {}",
             super::scope_label(w),
@@ -1027,7 +1044,25 @@ impl WalkthroughPlayer {
                             .bg(p.surface.hsla())
                             .text_size(m.text_sm)
                             .text_color(p.text_muted.hsla())
-                            .child(storage),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("walkthrough-storage")
+                                    .test_support()
+                                    .child(SharedString::from(storage)),
+                            )
+                            .children(comment_url.map(|url| {
+                                div()
+                                    .id("walkthrough-pr-comment")
+                                    .test_support()
+                                    .text_color(p.blue.hsla())
+                                    .cursor_pointer()
+                                    .hover(|d| d.underline())
+                                    .child("· View comment")
+                                    .on_click(move |_, _, cx| cx.open_url(&url))
+                            })),
                     )
                     .child(
                         div()
@@ -1074,6 +1109,110 @@ impl WalkthroughPlayer {
                 )
             })
             .into_any_element()
+    }
+
+    /// The first post to a pull request asks first: posting is visible to
+    /// everyone on it. Shown while the daemon waits for the answer.
+    fn render_attach_ask(&self, w: &Walkthrough, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let change = w.storage.pending_pr.as_ref()?;
+        if self.attach_dismissed {
+            return None;
+        }
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let number = change.number;
+        let post = div()
+            .id("walkthrough-attach-post")
+            .test_support()
+            .flex_none()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .bg(p.surface_selected.hsla())
+            .text_size(m.text_sm)
+            .text_color(p.text.hsla())
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .child(if self.attaching {
+                "Posting…"
+            } else {
+                "Post to the pull request"
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.attach(window, cx)));
+        let later = div()
+            .id("walkthrough-attach-later")
+            .test_support()
+            .flex_none()
+            .px(px(12.))
+            .py(px(6.))
+            .rounded(px(10.))
+            .text_size(m.text_sm)
+            .text_color(p.text_muted.hsla())
+            .cursor_pointer()
+            .child("Not now")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.attach_dismissed = true;
+                cx.notify();
+            }));
+        Some(
+            div()
+                .id("walkthrough-attach")
+                .test_support()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(12.))
+                .px(px(16.))
+                .py(px(10.))
+                .rounded(px(14.))
+                .bg(p.surface.hsla())
+                .text_size(m.text_sm)
+                .child(icon(Icon::CircleAlert, px(16.), p.blue.hsla()))
+                .child(
+                    div()
+                        .id("walkthrough-attach-text")
+                        .test_support()
+                        .flex_1()
+                        .min_w(px(240.))
+                        .text_color(p.text.hsla())
+                        .child(SharedString::from(format!(
+                            "This workspace attaches walkthroughs to their pull request. Post this one as a comment on #{number}? Everyone who can see the pull request will see it."
+                        ))),
+                )
+                .child(post)
+                .child(later)
+                .into_any_element(),
+        )
+    }
+
+    /// Post the walkthrough to its pull request (`walkthroughs/attach`):
+    /// the user confirmed.
+    fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attaching {
+            return;
+        }
+        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+            return;
+        };
+        let call = daemon.read(cx).request::<wtm::Attach>(AttachParams {
+            id: self.id.clone(),
+        });
+        self.attaching = true;
+        cx.notify();
+        self._attaching = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| {
+                this.attaching = false;
+                match result {
+                    Ok(w) => this.loaded(w, window, cx),
+                    Err(e) => {
+                        this.error = Some(format!("Couldn't post it to the pull request: {e}"));
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Board 3's coverage banner, under the header, while hunks are
@@ -1647,7 +1786,9 @@ impl Render for WalkthroughPlayer {
                 .child(SharedString::from(e))
         });
         let coverage = self.render_coverage(&w, cx);
+        let attach = self.render_attach_ask(&w, cx);
         root.child(self.render_header(&w, cx))
+            .children(attach)
             .children(coverage)
             .children(error)
             .child(

@@ -15,6 +15,9 @@
 //!   `.coqo/walkthroughs/` (a teammate's committed walkthrough, ADR 0020).
 //!   It is found through the host's file list and read at the head, with no
 //!   checkout.
+//! - **Attached:** the change request has a Coqo comment with a walkthrough
+//!   embedded (the author opted in to `walkthroughs.storage = "pr"`). It is
+//!   found through the conversation, and validated like a published one.
 //!
 //! # For the UI
 //!
@@ -24,7 +27,7 @@
 //!    against the files as they are (drifted ones are flagged by the
 //!    player).
 //! 2. A stored one plays in its workspace (`walkthroughs/get`).
-//! 3. A committed one needs the code to play: check the change request out
+//! 3. A committed or attached one needs the code to play: check the change request out
 //!    (`prs/checkout`, reason `walkthrough`), then [`ImportWalkthrough`]
 //!    stores it in that worktree's workspace, linked to the change request,
 //!    and returns its id.
@@ -79,6 +82,23 @@ pub enum PrWalkthrough {
         /// How many steps it has.
         steps: u32,
     },
+    /// Attached to the change request as a comment (ADR 0020 "Attached to
+    /// the PR"): the `Walkthrough` is embedded in it.
+    #[serde(rename_all = "camelCase")]
+    Attached {
+        /// The comment's web page; pass it as the `path` of
+        /// [`ImportWalkthrough`].
+        comment_url: String,
+        /// The head commit it was made for.
+        head_sha: String,
+        /// Its title.
+        title: String,
+        /// How many steps it has.
+        steps: u32,
+        /// The change request has a newer head than that.
+        #[serde(default)]
+        outdated: bool,
+    },
 }
 
 /// Result of [`FindWalkthrough`].
@@ -100,7 +120,8 @@ pub struct FindResult {
 pub struct ImportParams {
     /// The change request.
     pub id: ChangeRef,
-    /// The committed file, as [`PrWalkthrough::Committed`] named it.
+    /// The committed file, as [`PrWalkthrough::Committed`] named it, or the
+    /// comment's URL, as [`PrWalkthrough::Attached`] named it.
     pub path: String,
 }
 

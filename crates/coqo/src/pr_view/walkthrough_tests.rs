@@ -45,7 +45,7 @@ use coqo_ui::{
     serde_json::{Value, json},
     test::{TestAppContext, TestWindowExt as _},
 };
-use coqod::pr_view::testing::{MockHost, details};
+use coqod::pr_view::testing::{Call as HostCall, MockHost, details};
 use tokio::sync::Notify;
 
 use super::{
@@ -273,6 +273,9 @@ impl Env {
         let fake = Arc::clone(&worktrees);
         let daemon = AgentDaemon::with_routes(&root.join("daemon"), provider, move |router, s| {
             let prs = coqod::pr_view::PrService::new(registry);
+            s.walkthroughs
+                .link_attach(coqod::pr_attach::PrAttachments::new(Arc::clone(&prs))
+                    as Arc<dyn coqod::walkthroughs::PrAttach>);
             s.walkthroughs
                 .link_prs(Arc::clone(&fake) as Arc<dyn coqod::walkthroughs::PrIndex>);
             let router = coqod::pr_view::register(router, Arc::clone(&prs));
@@ -746,4 +749,77 @@ fn a_walkthrough_made_for_an_older_head_says_so_and_still_plays() {
         ui.exists("pr-walkthrough-outdated") && ui.exists("pr-walkthrough-regenerate")
     });
     assert!(ui.exists(ROOT));
+}
+
+// ---- attached to the PR (#234) ------------------------------------------------------
+
+#[test]
+fn the_first_post_to_the_pr_asks_in_the_page_then_says_where_it_went() {
+    let provider = ScriptedProvider::new();
+    let env = Env::new(&provider, true);
+    let worktree = env.check_out();
+    // The workspace opted in to attaching walkthroughs to the PR.
+    let ws = worktree.workspace.clone();
+    env.daemon.with_client(async move |client| {
+        client
+            .request::<coqo_protocol::methods::workspace::SetState>(
+                coqo_protocol::methods::workspace::SetStateParams {
+                    id: ws,
+                    key: wtm::STORAGE_STATE_KEY.into(),
+                    value: json!("pr"),
+                },
+            )
+            .await
+            .unwrap();
+    });
+    let published = env.publish(&worktree);
+    let posts = |env: &Env| {
+        env.host
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, HostCall::PostComment(_) | HostCall::EditComment(..)))
+            .count()
+    };
+    assert_eq!(posts(&env), 0, "nothing is posted before the user agrees");
+
+    let mut ui = open_ui(&env.home, &env.daemon.paths);
+    let view = ui.open_pr();
+    ui.click("pr-tab-walkthrough");
+    ui.wait_for("the player", |ui| {
+        ui.playing(&view).as_ref() == Some(&published)
+    });
+    // The question is in the page, naming the pull request.
+    ui.wait_for("the question", |ui| ui.exists("walkthrough-attach"));
+    assert!(!ui.exists("walkthrough-pr-comment"));
+    assert_eq!(posts(&env), 0);
+
+    ui.click("walkthrough-attach-post");
+    ui.wait_for("where it went", |ui| ui.exists("walkthrough-pr-comment"));
+    assert!(!ui.exists("walkthrough-attach"), "asked once");
+    assert_eq!(posts(&env), 1);
+    let player = ui.player(&view).unwrap();
+    let storage = ui.cx.read(|cx| {
+        player
+            .read(cx)
+            .walkthrough()
+            .map(|w| (w.storage.mode, w.storage.path.clone()))
+    });
+    let (mode, path) = storage.unwrap();
+    assert_eq!(mode, wtm::StorageMode::Pr);
+    assert!(path.unwrap().contains("/pull/7#issuecomment-"));
+}
+
+#[test]
+fn the_attach_question_has_no_key_hints() {
+    let source = include_str!("../walkthrough/player.rs");
+    let start = source.find("fn render_attach_ask").unwrap();
+    let end = source[start..].find("fn attach(").unwrap() + start;
+    for hint in ["Enter", "Esc", "Ctrl", "Cmd", "press", "⌘", "Shift"] {
+        let found = source[start..end]
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .filter(|l| l.contains('"'))
+            .find(|l| l.contains(hint));
+        assert!(found.is_none(), "a key hint in the question: {found:?}");
+    }
 }

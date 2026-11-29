@@ -239,24 +239,34 @@ impl Env {
     /// A session of the scripted agent in `ws` (folder `cwd`), and its
     /// walkthrough of the change request, published as the agent would.
     async fn publish(&self, ui: &Client, ws: &WorkspaceInfo, cwd: &Path) -> Walkthrough {
-        let session = ui
-            .request::<agm::Create>(CreateSessionParams {
-                provider: "fake".into(),
-                cwd: cwd.to_str().unwrap().to_owned(),
-                workspace: Some(ws.id.0.clone()),
-                title: Some("Walkthrough of #7".into()),
-                mode: None,
-                from: None,
-            })
-            .await
-            .unwrap()
-            .id
-            .0;
-        let agent = self.agent(ws, &session).await;
+        let session = self.session(ui, ws, cwd).await;
+        self.publish_in(ws, &session).await
+    }
+
+    /// A session of the scripted agent in `ws` (folder `cwd`).
+    async fn session(&self, ui: &Client, ws: &WorkspaceInfo, cwd: &Path) -> String {
+        ui.request::<agm::Create>(CreateSessionParams {
+            provider: "fake".into(),
+            cwd: cwd.to_str().unwrap().to_owned(),
+            workspace: Some(ws.id.0.clone()),
+            title: Some("Walkthrough of #7".into()),
+            mode: None,
+            from: None,
+        })
+        .await
+        .unwrap()
+        .id
+        .0
+    }
+
+    /// The walkthrough of the change request, published by `session`;
+    /// published again by the same session, it replaces its earlier one.
+    async fn publish_in(&self, ws: &WorkspaceInfo, session: &str) -> Walkthrough {
+        let agent = self.agent(ws, session).await;
         agent
             .request::<wtm::Create>(CreateParams {
                 workspace: ws.id.clone(),
-                session,
+                session: session.to_owned(),
                 walkthrough: draft(&self.merge_base, &self.head),
             })
             .await
@@ -484,4 +494,360 @@ async fn a_committed_walkthrough_is_found_at_the_head_and_imported() {
     let again = ui.request::<ImportWalkthrough>(params).await.unwrap();
     assert_eq!(again.id, imported.id);
     env.stop();
+}
+
+// ---- attached to the PR (#234) --------------------------------------------------
+
+mod attached {
+    use coqo_githost::{Comment, CommentId, TimelineEvent, TimelineItem};
+    use coqo_protocol::methods::walkthroughs::{AttachParams, PR_CONFIRMED_STATE_KEY};
+    use coqo_protocol::methods::workspace::SetStateParams;
+
+    use super::*;
+    use crate::pr_attach;
+    use crate::pr_view::testing::user;
+
+    /// The writes the host received.
+    fn writes(env: &Env) -> Vec<Call> {
+        env.host
+            .calls()
+            .into_iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    Call::PostComment(_) | Call::EditComment(..) | Call::Other(_)
+                )
+            })
+            .collect()
+    }
+
+    fn posts(env: &Env) -> usize {
+        writes(env)
+            .iter()
+            .filter(|c| matches!(c, Call::PostComment(_)))
+            .count()
+    }
+
+    fn edits(env: &Env) -> usize {
+        writes(env)
+            .iter()
+            .filter(|c| matches!(c, Call::EditComment(..)))
+            .count()
+    }
+
+    async fn opt_in(ui: &Client, ws: &WorkspaceInfo, mode: &str) {
+        ui.request::<wsm::SetState>(SetStateParams {
+            id: ws.id.clone(),
+            key: wtm::STORAGE_STATE_KEY.into(),
+            value: json!(mode),
+        })
+        .await
+        .unwrap();
+    }
+
+    /// The change request's worktree workspace, checked out.
+    async fn worktree(env: &Env, ui: &Client) -> (WorkspaceInfo, PathBuf) {
+        let checkout = env.checkout(ui).await;
+        let ws = ui
+            .request::<wsm::Get>(wsm::WorkspaceParams {
+                id: checkout.worktree.workspace.clone(),
+            })
+            .await
+            .unwrap();
+        (ws, PathBuf::from(checkout.worktree.path))
+    }
+
+    /// A comment on the change request, as its author left it.
+    fn comment(env: &Env, body: &str) -> String {
+        let mut s = env.host.script();
+        let items = s.conversation.entry(7).or_default();
+        let n = items.len() + 1;
+        let url = format!("https://github.com/acme/app/pull/7#issuecomment-{n}");
+        let c = Comment {
+            id: CommentId(format!("theirs-{n}")),
+            author: Some(user("jonas-b")),
+            body: body.into(),
+            created_at: 1_795_900_000_000 + n as i64,
+            edited_at: None,
+            url: url.clone(),
+        };
+        items.push(TimelineItem {
+            id: c.id.0.clone(),
+            actor: c.author.clone(),
+            at: c.created_at,
+            event: TimelineEvent::Comment(c),
+        });
+        url
+    }
+
+    /// The body of the one comment the host holds.
+    fn posted_body(env: &Env) -> String {
+        let s = env.host.script();
+        let bodies: Vec<String> = s.conversation[&7]
+            .iter()
+            .filter_map(|i| match &i.event {
+                TimelineEvent::Comment(c) => Some(c.body.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        bodies.into_iter().next().unwrap()
+    }
+
+    fn links(env: &Env) -> pr_attach::Links {
+        pr_attach::Links {
+            kind: ProviderKind::Github,
+            web_url: "https://github.com".into(),
+            repo: "acme/app".into(),
+            head_sha: env.head.clone(),
+        }
+    }
+
+    #[tokio::test]
+    async fn with_the_opt_in_the_first_post_asks_then_one_comment_is_posted_and_updated() {
+        let env = Env::new().await;
+        let ui = env.ui().await;
+        let (ws, dir) = worktree(&env, &ui).await;
+        opt_in(&ui, &ws, "pr").await;
+
+        // Opted in, but it is the repository's first post: nothing goes out
+        // until the user confirms in the page.
+        let session = env.session(&ui, &ws, &dir).await;
+        let w = env.publish_in(&ws, &session).await;
+        assert_eq!(w.storage.mode, StorageMode::Local);
+        assert_eq!(w.storage.pending_pr, Some(id()));
+        assert_eq!(w.storage.path, None);
+        assert!(writes(&env).is_empty(), "{:?}", writes(&env));
+
+        // An agent cannot confirm for the user.
+        let agent = env.agent(&ws, &session).await;
+        let denied = agent
+            .request::<wtm::Attach>(AttachParams { id: w.id.clone() })
+            .await
+            .unwrap_err();
+        assert!(matches!(denied, ProtocolError::Rpc(_)), "{denied:?}");
+        assert!(writes(&env).is_empty());
+
+        // The user confirms: one comment, whose URL is where it went.
+        let attached = ui
+            .request::<wtm::Attach>(AttachParams { id: w.id.clone() })
+            .await
+            .unwrap();
+        assert_eq!(attached.storage.mode, StorageMode::Pr);
+        assert_eq!(attached.storage.pending_pr, None);
+        assert_eq!(attached.storage.error, None);
+        let url = attached.storage.path.clone().expect("the comment's URL");
+        assert!(url.starts_with("https://github.com/acme/app/pull/7#issuecomment-"));
+        assert_eq!((posts(&env), edits(&env)), (1, 0));
+        let state = ui
+            .request::<wsm::GetState>(wsm::WorkspaceParams { id: ws.id.clone() })
+            .await
+            .unwrap();
+        assert_eq!(state.entries[PR_CONFIRMED_STATE_KEY], json!(true));
+
+        // The comment: the marker, the rendering, and the walkthrough.
+        let body = posted_body(&env);
+        assert!(body.starts_with(&pr_attach::marker(&w.id.0)), "{body}");
+        assert!(body.contains("<details>") && body.contains("The price takes the discount off"));
+        assert!(body.contains(&format!(
+            "https://github.com/acme/app/blob/{}/src/price.rs#L2",
+            env.head
+        )));
+        let parsed = pr_attach::parse(&body).unwrap().unwrap();
+        assert_eq!(parsed, pr_attach::embedded(&w));
+
+        // Published again (the agent fixed it): the same comment is edited,
+        // with no second post and no new question.
+        let again = env.publish_in(&ws, &session).await;
+        assert_eq!(again.id, w.id);
+        assert_eq!(again.revision, 1);
+        assert_eq!(again.storage.mode, StorageMode::Pr);
+        assert_eq!(again.storage.path.as_deref(), Some(url.as_str()));
+        assert_eq!(again.storage.pending_pr, None);
+        assert_eq!((posts(&env), edits(&env)), (1, 1));
+        assert_eq!(
+            pr_attach::parse(&posted_body(&env))
+                .unwrap()
+                .unwrap()
+                .revision,
+            1
+        );
+        env.stop();
+    }
+
+    #[tokio::test]
+    async fn without_the_opt_in_nothing_is_posted() {
+        let env = Env::new().await;
+        let ui = env.ui().await;
+        let (ws, dir) = worktree(&env, &ui).await;
+
+        // Off by default, and the committed mode posts nothing either.
+        let w = env.publish(&ui, &ws, &dir).await;
+        assert_eq!(w.storage.mode, StorageMode::Local);
+        assert_eq!(w.storage.pending_pr, None);
+        opt_in(&ui, &ws, "committed").await;
+        let w = env.publish(&ui, &ws, &dir).await;
+        assert_eq!(w.storage.mode, StorageMode::Committed);
+        assert_eq!(w.storage.pending_pr, None);
+        assert!(writes(&env).is_empty(), "{:?}", writes(&env));
+
+        // Asking to attach does not post without the opt-in.
+        let err = ui
+            .request::<wtm::Attach>(AttachParams { id: w.id.clone() })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ProtocolError::Rpc(_)), "{err:?}");
+        assert!(writes(&env).is_empty(), "{:?}", writes(&env));
+        env.stop();
+    }
+
+    #[tokio::test]
+    async fn a_walkthrough_that_is_not_of_a_change_request_is_not_posted() {
+        let env = Env::new().await;
+        let ui = env.ui().await;
+        let ws = env.open(&ui, &env.seed).await;
+        opt_in(&ui, &ws, "pr").await;
+        let w = env.publish(&ui, &ws, &env.seed).await;
+        assert_eq!(w.storage.mode, StorageMode::Local);
+        assert_eq!(w.storage.pending_pr, None);
+        assert!(writes(&env).is_empty());
+        env.stop();
+    }
+
+    #[tokio::test]
+    async fn an_attached_walkthrough_is_found_and_imported_with_exact_anchors() {
+        let env = Env::new().await;
+        let ui = env.ui().await;
+        // The author's walkthrough, as their Coqo posted it.
+        let theirs = env.open(&ui, &env.seed).await;
+        let doc = env.publish(&ui, &theirs, &env.seed).await;
+        let url = comment(&env, &pr_attach::render(&doc, &links(&env)).unwrap());
+        // Someone else's remark is not a walkthrough.
+        comment(&env, "Looks good to me");
+
+        assert_eq!(
+            env.find(&ui).await,
+            PrWalkthrough::Attached {
+                comment_url: url.clone(),
+                head_sha: env.head.clone(),
+                title: "Volume discount".into(),
+                steps: 2,
+                outdated: false,
+            }
+        );
+        assert!(writes(&env).is_empty(), "reading posts nothing");
+
+        // Importing needs the code.
+        let params = ImportParams {
+            id: id(),
+            path: url.clone(),
+        };
+        let err = ui
+            .request::<ImportWalkthrough>(params.clone())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ProtocolError::Rpc(e) if e.code == codes::PR_NO_WORKTREE),
+            "{err:?}"
+        );
+
+        let checkout = env.checkout(&ui).await;
+        let imported = ui
+            .request::<ImportWalkthrough>(params.clone())
+            .await
+            .unwrap();
+        assert_eq!(imported.workspace, checkout.worktree.workspace);
+        let w = ui
+            .request::<wtm::Get>(WalkthroughParams {
+                id: imported.id.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(w.scope.kind, ScopeKind::Pr);
+        assert_eq!(w.storage.mode, StorageMode::Pr);
+        assert_eq!(w.storage.path.as_deref(), Some(url.as_str()));
+        assert_eq!(w.pr.as_ref().map(|p| &p.head_sha), Some(&env.head));
+        for (step, line) in [(0, 1), (1, 4)] {
+            let r = w.steps[step].anchors[0].resolution.unwrap();
+            assert_eq!(r.status, AnchorStatus::Exact, "step {step}");
+            assert_eq!(r.range.unwrap().start.line, line, "step {step}");
+        }
+        assert!(w.coverage.as_ref().unwrap().is_complete());
+        // Importing it posts nothing, and again updates the same one.
+        let again = ui.request::<ImportWalkthrough>(params).await.unwrap();
+        assert_eq!(again.id, imported.id);
+        assert!(writes(&env).is_empty());
+
+        // Now it is the change request's stored walkthrough; the head moved
+        // since, so it is outdated.
+        env.host.script().details[0].summary.head_sha = "f".repeat(40);
+        assert!(matches!(
+            env.find(&ui).await,
+            PrWalkthrough::Stored { outdated: true, .. }
+        ));
+        env.stop();
+    }
+
+    #[tokio::test]
+    async fn an_attached_walkthrough_for_an_older_head_is_outdated() {
+        let env = Env::new().await;
+        let ui = env.ui().await;
+        let theirs = env.open(&ui, &env.seed).await;
+        let doc = env.publish(&ui, &theirs, &env.seed).await;
+        comment(&env, &pr_attach::render(&doc, &links(&env)).unwrap());
+        env.host.script().details[0].summary.head_sha = "f".repeat(40);
+        match env.find(&ui).await {
+            PrWalkthrough::Attached {
+                outdated, head_sha, ..
+            } => {
+                assert!(outdated);
+                assert_eq!(head_sha, env.head);
+            }
+            other => panic!("{other:?}"),
+        }
+        env.stop();
+    }
+
+    #[tokio::test]
+    async fn a_tampered_comment_is_not_offered_and_importing_it_says_why() {
+        let env = Env::new().await;
+        let ui = env.ui().await;
+        let theirs = env.open(&ui, &env.seed).await;
+        let doc = env.publish(&ui, &theirs, &env.seed).await;
+        let good = pr_attach::render(&doc, &links(&env)).unwrap();
+        // The marker is edited to name another walkthrough.
+        let forged = good.replacen(&doc.id.0, "someone-elses", 1);
+        let url = comment(&env, &forged);
+        assert_eq!(env.find(&ui).await, PrWalkthrough::None);
+
+        env.checkout(&ui).await;
+        let err = ui
+            .request::<ImportWalkthrough>(ImportParams {
+                id: id(),
+                path: url.clone(),
+            })
+            .await
+            .unwrap_err();
+        match err {
+            ProtocolError::Rpc(e) => {
+                assert_eq!(e.code, codes::INVALID_WALKTHROUGH);
+                assert!(e.message.contains("was changed"), "{}", e.message);
+                assert!(e.message.contains(&url), "{}", e.message);
+            }
+            other => panic!("{other:?}"),
+        }
+        // A comment that is not there at all.
+        let err = ui
+            .request::<ImportWalkthrough>(ImportParams {
+                id: id(),
+                path: "https://github.com/acme/app/pull/7#issuecomment-99".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ProtocolError::Rpc(e) if e.code == codes::NOT_FOUND),
+            "{err:?}"
+        );
+        env.stop();
+    }
 }

@@ -2072,7 +2072,7 @@ export type IdleStatus = {
 export type ImportParams = {
   /** The change request. */
   id: ChangeRef;
-  /** The committed file, as [`PrWalkthrough::Committed`] named it. */
+  /** The committed file, as [`PrWalkthrough::Committed`] named it, or the comment's URL, as [`PrWalkthrough::Attached`] named it. */
   path: string;
 };
 
@@ -2995,6 +2995,18 @@ export type PrWalkthrough = {
   kind: "committed";
   /** The file, `.coqo/walkthroughs/<id>.json`. */
   path: string;
+  /** How many steps it has. */
+  steps: number;
+  /** Its title. */
+  title: string;
+} | {
+  /** The comment's web page; pass it as the `path` of [`ImportWalkthrough`]. */
+  commentUrl: string;
+  /** The head commit it was made for. */
+  headSha: string;
+  kind: "attached";
+  /** The change request has a newer head than that. */
+  outdated?: boolean;
   /** How many steps it has. */
   steps: number;
   /** Its title. */
@@ -4763,7 +4775,7 @@ export type StepState = "unread" | "understood" | "question";
 export type StopReason = "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled" | "error" | "interrupted";
 
 /** Where a walkthrough is kept. */
-export type StorageMode = "local" | "committed";
+export type StorageMode = "local" | "committed" | "pr";
 
 /** How a run of cells is drawn. */
 export type Style = {
@@ -5454,12 +5466,14 @@ export type WalkthroughScope = {
 
 /** Where a walkthrough is kept. */
 export type WalkthroughStorage = {
-  /** Why the committed file could not be written; the walkthrough is kept locally anyway. */
+  /** Why the committed file could not be written, or the comment could not be posted; the walkthrough is kept locally anyway. */
   error?: string | null;
   /** Local, or committed too. */
   mode: StorageMode;
-  /** The committed file, relative to the scope's root (`.coqo/walkthroughs/<id>.json`). */
+  /** The committed file, relative to the scope's root (`.coqo/walkthroughs/<id>.json`), or the PR comment's URL. */
   path?: string | null;
+  /** The change request it will be posted to as soon as the user confirms ([`Attach`]): the repository's first post asks first. */
+  pending_pr?: ChangeRef | null;
 };
 
 /** A walkthrough in a list, the transcript and change events. */

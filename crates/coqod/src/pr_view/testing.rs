@@ -19,8 +19,8 @@ use coqo_githost::{
     Account, AccountKind, Capabilities, ChangeDetails, ChangeRef, ChangeRequest, ChangeSearch,
     ChangeState, ChangedFile, Checks, CloneUrls, Comment, CommentId, CommentState, Cursor, GitHost,
     GitHostError, MergeState, Mergeable, NewThread, Page, Provider, ProviderKind, RateLimitState,
-    RepoRef, Review, ReviewId, ReviewState, ReviewThread, ThreadComment, ThreadId, TimelineItem,
-    Verdict,
+    RepoRef, Review, ReviewId, ReviewState, ReviewThread, ThreadComment, ThreadId, TimelineEvent,
+    TimelineItem, Verdict,
 };
 use futures_util::future::BoxFuture;
 
@@ -74,6 +74,10 @@ pub enum Call {
     },
     /// `discard_review`.
     DiscardReview { review: String },
+    /// `post_comment(body)`: posted at once, visible to everyone.
+    PostComment(String),
+    /// `edit_comment(id, body)`.
+    EditComment(String, String),
     /// A conversation write: the PR view must make none.
     Other(&'static str),
 }
@@ -100,7 +104,11 @@ impl Call {
             Call::EditReviewComment { pending, .. } | Call::DeleteReviewComment { pending, .. } => {
                 !pending
             }
-            Call::SetResolved { .. } | Call::SubmitReview { .. } | Call::Other(_) => true,
+            Call::SetResolved { .. }
+            | Call::SubmitReview { .. }
+            | Call::PostComment(_)
+            | Call::EditComment(..)
+            | Call::Other(_) => true,
         }
     }
 }
@@ -265,19 +273,6 @@ impl MockHost {
         r: coqo_githost::Result<T>,
     ) -> BoxFuture<'a, coqo_githost::Result<T>> {
         Box::pin(async move { r })
-    }
-
-    fn other<'a, T: Send + 'a>(
-        &self,
-        what: &'static str,
-    ) -> BoxFuture<'a, coqo_githost::Result<T>> {
-        let r = self.log(Call::Other(what)).and_then(|()| {
-            Err(GitHostError::Unsupported {
-                provider: "mock".into(),
-                what: what.into(),
-            })
-        });
-        Self::ready(r)
     }
 }
 
@@ -767,19 +762,61 @@ impl GitHost for MockHost {
         Self::ready(r)
     }
 
+    /// Added to the change request's conversation, as the host would.
     fn post_comment<'a>(
         &'a self,
-        _: &'a ChangeRef,
-        _: &'a str,
+        change: &'a ChangeRef,
+        body: &'a str,
     ) -> BoxFuture<'a, coqo_githost::Result<Comment>> {
-        self.other("post_comment")
+        let r = self.log(Call::PostComment(body.into())).map(|()| {
+            let mut s = self.script();
+            let items = s.conversation.entry(change.number).or_default();
+            let n = items.len() + 1;
+            let comment = Comment {
+                id: CommentId(format!("c-{n}")),
+                author: Some(user("me")),
+                body: body.into(),
+                created_at: 1_795_950_000_000 + n as i64,
+                edited_at: None,
+                url: format!(
+                    "https://{}/{}/{}/pull/{}#issuecomment-{n}",
+                    change.repo.host, change.repo.owner, change.repo.name, change.number
+                ),
+            };
+            items.push(TimelineItem {
+                id: comment.id.0.clone(),
+                actor: comment.author.clone(),
+                at: comment.created_at,
+                event: TimelineEvent::Comment(comment.clone()),
+            });
+            comment
+        });
+        Self::ready(r)
     }
 
+    /// Changes the comment in the conversation, as the host would.
     fn edit_comment<'a>(
         &'a self,
-        _: &'a CommentId,
-        _: &'a str,
+        id: &'a CommentId,
+        body: &'a str,
     ) -> BoxFuture<'a, coqo_githost::Result<Comment>> {
-        self.other("edit_comment")
+        let r = self
+            .log(Call::EditComment(id.0.clone(), body.into()))
+            .and_then(|()| {
+                let mut s = self.script();
+                s.conversation
+                    .values_mut()
+                    .flatten()
+                    .find_map(|i| match &mut i.event {
+                        TimelineEvent::Comment(c) if c.id == *id => {
+                            c.body = body.into();
+                            c.edited_at = Some(1_795_960_000_000);
+                            Some(c.clone())
+                        }
+                        _ => None,
+                    })
+                    .ok_or_else(|| GitHostError::NotFound { what: id.0.clone() })
+            });
+        Self::ready(r)
     }
 }

@@ -1028,6 +1028,26 @@ impl crate::walkthroughs::PrIndex for PrWorktrees {
             .map(|r| r.id.clone())
     }
 
+    fn open_change_of_branch(
+        &self,
+        workspace: &WorkspaceId,
+        branch: &str,
+    ) -> Option<im::ChangeRef> {
+        self.inbox
+            .snapshot()
+            .sections
+            .into_iter()
+            .flat_map(|s| s.rows)
+            .find(|r| {
+                r.state == im::ChangeState::Open
+                    && r.head_ref.as_deref() == Some(branch)
+                    && r.local
+                        .as_ref()
+                        .is_some_and(|l| l.projects.iter().any(|p| &p.workspace == workspace))
+            })
+            .map(|r| r.id)
+    }
+
     fn worktree_of(&self, change: &im::ChangeRef) -> Option<PrWorktree> {
         let key = change_key(&githost_id(change).ok()?);
         self.record(&key)

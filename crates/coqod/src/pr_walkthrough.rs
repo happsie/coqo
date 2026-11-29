@@ -17,6 +17,12 @@
 //!   [`MAX_COMMITTED_READS`] files are read; the newest wins. Playing it
 //!   needs the code: after `prs/checkout`, [`PrWalkthroughs::import`]
 //!   stores it in the worktree's workspace, linked to the change request.
+//! - **Attached.** Otherwise, a walkthrough in a comment of the change
+//!   request (the author opted in to `walkthroughs.storage = "pr"`, #234):
+//!   found through the conversation by its marker
+//!   ([`crate::pr_attach`]), validated like a published one, and imported
+//!   like a committed one (the `path` is the comment's URL). A comment that
+//!   cannot be read is not offered; importing it says why.
 //! - **The head** comes from the host on every `find` (one details request;
 //!   the merge base is memoised by `coqo-githost`), so a push since the
 //!   walkthrough was made is noticed even between inbox polls.
@@ -34,10 +40,11 @@ use coqo_protocol::methods::pr_walkthrough::{
     PrWalkthrough,
 };
 use coqo_protocol::methods::prs::{PrFileContent, PrFileParams, PrFileStatus, PrParams, PrSide};
-use coqo_protocol::methods::walkthroughs::{Walkthrough, WalkthroughPr};
+use coqo_protocol::methods::walkthroughs::{StorageMode, Walkthrough, WalkthroughPr};
 use coqo_protocol::methods::workspace::WorkspaceParams;
 use coqo_protocol::{Access, ErrorObject, Router};
 
+use crate::pr_attach;
 use crate::pr_view::PrService;
 use crate::walkthroughs::{PrIndex, WalkthroughService};
 use crate::workspace::WorkspaceService;
@@ -104,12 +111,55 @@ impl PrWalkthroughs {
                 merge_base,
             });
         }
-        let walkthrough = self.committed(&p, &head).await?;
+        let mut walkthrough = self.committed(&p, &head).await?;
+        if walkthrough == PrWalkthrough::None {
+            walkthrough = self.attached(&p, &head).await;
+        }
         Ok(FindResult {
             head_sha: head,
             merge_base,
             walkthrough,
         })
+    }
+
+    /// The newest walkthrough attached to the change request as a comment.
+    /// A host that cannot be read here is no walkthrough, not an error: the
+    /// tab still offers to generate one.
+    async fn attached(&self, p: &PrParams, head: &str) -> PrWalkthrough {
+        let found = match pr_attach::comments(&self.prs, &p.id).await {
+            Ok(c) => c.found,
+            Err(e) => {
+                tracing::debug!(error = %e, "cannot read the conversation for walkthroughs");
+                return PrWalkthrough::None;
+            }
+        };
+        let best = found
+            .into_iter()
+            .filter_map(|f| match f.walkthrough {
+                Ok(w) => Some((f.url, w)),
+                Err(e) => {
+                    tracing::debug!(url = %f.url, error = %e, "not a usable walkthrough comment");
+                    None
+                }
+            })
+            .max_by_key(|(_, w)| w.created_at);
+        match best {
+            Some((url, w)) => {
+                let made_for = w
+                    .scope
+                    .head_commit
+                    .clone()
+                    .unwrap_or_else(|| head.to_owned());
+                PrWalkthrough::Attached {
+                    comment_url: url,
+                    outdated: made_for != head,
+                    head_sha: made_for,
+                    title: w.title,
+                    steps: u32::try_from(w.steps.len()).unwrap_or(u32::MAX),
+                }
+            }
+            None => PrWalkthrough::None,
+        }
     }
 
     /// The newest walkthrough the change request commits, read at `head`.
@@ -161,7 +211,8 @@ impl PrWalkthroughs {
 
     /// `prs/importWalkthrough`.
     pub async fn import(&self, p: ImportParams) -> Result<ImportResult, ErrorObject> {
-        if !is_committed_walkthrough(&p.path) {
+        let attached = p.path.starts_with("https://") || p.path.starts_with("http://");
+        if !attached && !is_committed_walkthrough(&p.path) {
             return Err(ErrorObject::invalid_params(format!(
                 "{} is not a committed walkthrough (a .json file in {COMMITTED_PREFIX})",
                 p.path
@@ -174,6 +225,11 @@ impl PrWalkthroughs {
             )
         })?;
         let (head, merge_base) = self.prs.revisions(&p.id).await?;
+        if attached {
+            return self
+                .import_attached(&p, &worktree.workspace, head, &merge_base)
+                .await;
+        }
         let read = self
             .prs
             .file(&PrFileParams {
@@ -209,7 +265,56 @@ impl PrWalkthroughs {
         };
         let w = self
             .walkthroughs
-            .import(&worktree.workspace, doc, &p.path, link, &merge_base)
+            .import(
+                &worktree.workspace,
+                doc,
+                &p.path,
+                StorageMode::Committed,
+                link,
+                &merge_base,
+            )
+            .await?;
+        Ok(ImportResult {
+            id: w.id,
+            workspace: w.workspace,
+        })
+    }
+
+    /// Import the walkthrough in the comment at `p.path` (its URL).
+    async fn import_attached(
+        &self,
+        p: &ImportParams,
+        workspace: &coqo_protocol::methods::workspace::WorkspaceId,
+        head: String,
+        merge_base: &str,
+    ) -> Result<ImportResult, ErrorObject> {
+        let invalid = |why: &str| {
+            ErrorObject::new(
+                codes::INVALID_WALKTHROUGH,
+                format!("{} is not a usable walkthrough: {why}", p.path),
+            )
+        };
+        let comments = pr_attach::comments(&self.prs, &p.id)
+            .await
+            .map_err(|e| ErrorObject::new(codes::CODE_HOST_UNREACHABLE, e))?;
+        let found = comments
+            .found
+            .into_iter()
+            .find(|f| f.url == p.path)
+            .ok_or_else(|| {
+                ErrorObject::new(
+                    codes::NOT_FOUND,
+                    format!("no walkthrough comment at {} on #{}", p.path, p.id.number),
+                )
+            })?;
+        let doc = found.walkthrough.map_err(|e| invalid(&e))?;
+        let link = WalkthroughPr {
+            id: p.id.clone(),
+            head_sha: head,
+        };
+        let w = self
+            .walkthroughs
+            .import(workspace, doc, &p.path, StorageMode::Pr, link, merge_base)
             .await?;
         Ok(ImportResult {
             id: w.id,
