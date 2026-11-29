@@ -110,6 +110,7 @@ jobs:
           echo "Minimum glibc: $(sed 's/GLIBC_//' glibc.txt)" >> "$GITHUB_STEP_SUMMARY"
           [ "$(check/coqo/bin/coqod --version)" = "coqod ${{ steps.version.outputs.version }}" ] \
             || { check/coqo/bin/coqod --version; exit 1; }
+          [ -s check/coqo/bin/icons/hicolor/512x512/apps/coqo.png ]
 
       - name: Check the architecture and version (macOS)
         if: runner.os == 'macOS'
@@ -122,6 +123,10 @@ jobs:
           [ "$(check/Coqo.app/Contents/MacOS/coqod --version)" = "coqod ${{ steps.version.outputs.version }}" ] \
             || { check/Coqo.app/Contents/MacOS/coqod --version; exit 1; }
           check/Coqo.app/Contents/MacOS/coqo --version
+          # The app icon (#484): Info.plist names it and the bundle has it.
+          plutil -lint check/Coqo.app/Contents/Info.plist
+          [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' check/Coqo.app/Contents/Info.plist)" = coqo ]
+          python3 scripts/brand/pack_icons.py check-icns check/Coqo.app/Contents/Resources/coqo.icns
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -280,6 +285,9 @@ jobs:
           [ -L "$HOME/.local/bin/coqo" ] && [ -L "$HOME/.local/bin/coqod" ]
           cat "$HOME/.local/share/applications/coqo.desktop"
           grep -q "^Exec=$HOME/.local/share/coqo/bin/coqo" "$HOME/.local/share/applications/coqo.desktop"
+          grep -qx "Icon=coqo" "$HOME/.local/share/applications/coqo.desktop"
+          ls "$HOME/.local/share/icons/hicolor/"*/apps/coqo.*
+          [ -s "$HOME/.local/share/icons/hicolor/256x256/apps/coqo.png" ]
           # A tampered manifest must be refused.
           echo ' ' >> dist/manifest.json
           if COQO_BASE_URL="file://$GITHUB_WORKSPACE/dist" COQO_PUBKEY_FILE="$GITHUB_WORKSPACE/dist/release.pub" \

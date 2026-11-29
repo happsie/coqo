@@ -99,6 +99,7 @@ case "$target" in
     mv "$tmp/x/Coqo.app" "$dest/Coqo.app.new"
     rm -rf "$dest/Coqo.app"
     mv "$dest/Coqo.app.new" "$dest/Coqo.app"
+    touch "$dest/Coqo.app" # so Finder and the Dock pick up a changed icon
     say "installed $dest/Coqo.app"
     say "run it with: $dest/Coqo.app/Contents/MacOS/coqo"
     ;;
@@ -112,14 +113,19 @@ case "$target" in
     mv "$share/bin.new" "$share/bin"
     ln -sf "$share/bin/coqo" "$HOME/.local/bin/coqo"
     ln -sf "$share/bin/coqod" "$HOME/.local/bin/coqod"
-    # Desktop entry (and an icon if the archive ships one) so launchers find Coqo.
-    apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    # Desktop entry and icons, in the user's data dir (never system-wide), so
+    # launchers and taskbars show Coqo. StartupWMClass is the window's app id.
+    data="${XDG_DATA_HOME:-$HOME/.local/share}"
+    apps="$data/applications"
     mkdir -p "$apps"
-    icon=coqo
-    if [ -f "$tmp/x/coqo/share/coqo.png" ]; then
-      icons="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/512x512/apps"
-      mkdir -p "$icons"
-      cp "$tmp/x/coqo/share/coqo.png" "$icons/coqo.png"
+    if [ -d "$share/bin/icons/hicolor" ]; then
+      mkdir -p "$data/icons"
+      # Merges hicolor/<size>/apps/coqo.png into the existing theme folders.
+      cp -R "$share/bin/icons/hicolor" "$data/icons/"
+      touch "$data/icons/hicolor"
+      if [ -f "$data/icons/hicolor/icon-theme.cache" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f "$data/icons/hicolor" || true
+      fi
     fi
     cat > "$apps/coqo.desktop" <<DESKTOP
 [Desktop Entry]
@@ -127,10 +133,10 @@ Type=Application
 Name=Coqo
 Comment=Agent-first code editor
 Exec=$share/bin/coqo %F
-Icon=$icon
+Icon=coqo
 Terminal=false
 Categories=Development;TextEditor;
-StartupWMClass=coqo
+StartupWMClass=dev.coqo.Coqo
 DESKTOP
     say "installed to $share/bin (symlinked from ~/.local/bin, desktop entry in $apps)"
     case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) say "note: add ~/.local/bin to your PATH" ;; esac

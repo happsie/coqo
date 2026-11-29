@@ -9,3 +9,7 @@ The visual language and the per-surface descriptions live in this folder. PLAN Â
   - **Not affected:** the bindings themselves. Keys still work as before; they are just not explained in the UI.
   - A note whose message is still needed keeps its sentence and drops the key: "Save the file first: review comments are pinned to the saved file."
   - A guard test (`crates/coqo/src/no_key_hints.rs`) fails when a known hint phrase appears in a source string literal.
+
+## Logo
+
+The logo and app icon (the **checkpoint** mark, issue #484) live in [`assets/brand/`](../../assets/brand/README.md), with their colours, rules and the script that renders the icon sets. In the app, `coqo_ui::widgets::logo_mark` draws the mark in the theme's `text` and `sage`: Settings â†’ About opens with it at 44 px. The mark never animates.

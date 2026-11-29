@@ -37,6 +37,11 @@ regex = "1"
 # The daemon connection runs on its own tokio runtime; GPUI is not tokio.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The X11 window icon (#484): GPUI's WindowOptions takes an image::RgbaImage
+# (the same 0.25 GPUI uses). Wayland uses the app id and the desktop entry.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
 [dev-dependencies]
 coqo-ui = { path = "../ui", features = ["test-support"] }
 # UI tests run a real daemon in-process on a temporary socket.

@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Coqo</title>
+  <!-- Linux app icon: a round dark tile with the mark at 470 of 1024. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2E2F35"/>
+      <stop offset="1" stop-color="#17181B"/>
+    </linearGradient>
+  </defs>
+  <circle cx="512" cy="512" r="448" fill="url(#tile)"/>
+  <circle cx="512" cy="512" r="448" fill="none" stroke="#000" stroke-opacity="0.5" stroke-width="2"/>
+  <g transform="translate(277 277) scale(4.7)">
+    <path d="M80 50A30 30 0 1 1 50 20" fill="none" stroke="#E8E6E1" stroke-width="14" stroke-linecap="round"/>
+    <circle cx="71.21" cy="28.79" r="8.5" fill="#9DBF9E"/>
+  </g>
+</svg>

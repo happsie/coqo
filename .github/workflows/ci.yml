@@ -121,6 +121,11 @@ jobs:
       - name: cargo deny
         run: cargo deny check
 
+      # The app icon: the .icns holds every size, and install.sh puts the
+      # Linux icons and desktop entry in the user's data dir (#484).
+      - name: App icon and install.sh icon step
+        run: scripts/test-install-icons.sh
+
   # The fixture projects build and pass their own tests (fixtures/README.md).
   # Slow (a Maven and an npm install), so a PR runs it only when it touches
   # them; main always does.

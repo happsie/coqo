@@ -215,6 +215,27 @@ pub fn icon(icon: Icon, size: Pixels, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+/// Coqo's logo mark (`assets/brand/`) at `size`: the ring in `text` and the
+/// sign-off dot in `sage`, so it follows the appearance. It never animates.
+pub fn logo_mark(size: Pixels, cx: &App) -> Div {
+    let p = &cx.tokens().palette;
+    let layer = |path: &'static str, color: Hsla| {
+        svg()
+            .path(path)
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(size)
+            .text_color(color)
+    };
+    div()
+        .relative()
+        .flex_none()
+        .size(size)
+        .child(layer("icons/coqo-mark-ring.svg", p.text.hsla()))
+        .child(layer("icons/coqo-mark-dot.svg", p.sage.hsla()))
+}
+
 fn shadow(color: Hsla, y: f32, blur: f32) -> BoxShadow {
     BoxShadow {
         color,
