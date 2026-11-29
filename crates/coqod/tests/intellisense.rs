@@ -70,6 +70,20 @@ fn registry() -> Registry {
             "coqo-test-not-installed",
             vec![DocumentFilter::new("kotlin", &["*.kt"])],
         )
+        .args(&["--name", "kotlin-missing"])
+        .roots(RootMode::Outermost, &["pom.xml"])
+        .install(recipe("coqo-test-not-installed"), None)
+        .companion_of(&["kotlin"]),
+    );
+    // Its install fails (the fake installer refuses it).
+    r.add(
+        ServerDef::new(
+            "kotlin-broken",
+            "Kotlin broken helper",
+            "coqo-test-broken",
+            vec![DocumentFilter::new("kotlin", &["*.kt"])],
+        )
+        .install(recipe("coqo-test-broken"), None)
         .companion_of(&["kotlin"]),
     );
     r.add(
@@ -101,6 +115,14 @@ fn registry() -> Registry {
     r
 }
 
+fn recipe(bin: &str) -> InstallRecipe {
+    InstallRecipe::GoInstall {
+        module: "example.com/fake".into(),
+        version: "v0.0.0".into(),
+        bin: bin.into(),
+    }
+}
+
 /// "Installs" Go's server by linking the scripted one into the managed bin
 /// folder on the manager's `PATH`.
 #[derive(Debug)]
@@ -120,6 +142,9 @@ impl ServerInstaller for LinkInstaller {
     ) -> BoxFuture<Result<(), ErrorObject>> {
         let target = self.bin.join(&def.commands[0]);
         Box::pin(async move {
+            if def.id == "kotlin-broken" {
+                return Err(ErrorObject::internal("the registry is down"));
+            }
             progress(Progress {
                 token: "install".into(),
                 title: "Installing".into(),
@@ -632,6 +657,62 @@ async fn switching_a_missing_language_on_installs_then_starts_it() {
     })
     .await;
     assert!(env.lsp.manager().is_enabled(&env.workspace.0, "gopls"));
+}
+
+/// #473: turning a language on installs its missing companions too, and
+/// starts them. One that fails to install shows in the row's message and
+/// does not fail the language.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn turning_a_language_on_installs_its_missing_companions() {
+    let env = Env::new(None, None, Options::default()).await;
+    let installer = Arc::new(LinkInstaller {
+        bin: env.dir.path().join("bin"),
+    });
+    let (dir, root, ws) = (
+        Arc::clone(&env.dir),
+        env.root.clone(),
+        env.workspace.clone(),
+    );
+    drop(env);
+    let env = Env::start(
+        dir,
+        root,
+        Some(ws),
+        Options {
+            installer: Some(installer),
+            ..Options::default()
+        },
+    )
+    .await;
+    assert!(
+        !env.lsp
+            .manager()
+            .is_enabled(&env.workspace.0, "kotlin-missing")
+    );
+    env.set("kotlin", true).await;
+    let row = env
+        .wait_row("kotlin", "its companion's failure", |r| r.message.is_some())
+        .await;
+    assert!(
+        row.message
+            .as_deref()
+            .unwrap()
+            .contains("Kotlin broken helper"),
+        "{row:?}"
+    );
+    assert_ne!(row.state, LanguageState::Failed);
+    // The installed one started; the language runs.
+    let deadline = Instant::now() + TIMEOUT;
+    while env.pid("kotlin-missing").is_none() {
+        assert!(Instant::now() < deadline, "kotlin-missing never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(env.pid("kotlin-lsp").is_some());
+    assert!(
+        !env.lsp
+            .manager()
+            .is_enabled(&env.workspace.0, "kotlin-broken")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

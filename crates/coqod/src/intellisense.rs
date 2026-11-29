@@ -18,7 +18,10 @@
 //! - **Companions.** A server that is a companion of languages
 //!   ([`ServerDef::companion_of`]: ESLint, Emmet and the HTML/CSS/JSON
 //!   servers of TypeScript) has no switch: it starts when one of them is on
-//!   (if it is installed) and stops when none is.
+//!   (if it is installed) and stops when none is. Switching the language on
+//!   (or `intellisense/install`) installs its missing companions too, after
+//!   its own server, through the same installer; a failed one shows in the
+//!   row's message and does not fail the language.
 //! - **On or off.** The bolt's switch for the workspace (kept in the
 //!   workspace's state, so it survives restarts), else
 //!   `intellisense.<language>` in the workspace's `.coqo/settings.toml`,
@@ -45,7 +48,7 @@
 //!
 //! **Access:** daemon token only.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -343,6 +346,9 @@ struct Ws {
     woken: HashMap<String, Instant>,
     /// Languages being installed, with the install's progress.
     installing: HashMap<String, Option<Progress>>,
+    /// Languages whose companion servers are being installed (their own
+    /// server runs meanwhile).
+    companions_installing: HashSet<String>,
     /// The last install or start error of a language.
     errors: HashMap<String, String>,
     /// Extension counts, when they were taken, and whether complete.
@@ -358,6 +364,7 @@ impl Default for Ws {
             peaks: BTreeMap::new(),
             woken: HashMap::new(),
             installing: HashMap::new(),
+            companions_installing: HashSet::new(),
             errors: HashMap::new(),
             counts: None,
             changes: Arc::new(SeqLog::new(CHANGE_LOG)),
@@ -929,17 +936,22 @@ impl IntellisenseService {
             })
             .await?;
         self.apply(workspace, &lang.id).await;
-        // On, but not installed: install it if Coqo can (#452).
-        let row = self.one(workspace, &lang.id).await?;
-        if on && row.state == LanguageState::Missing {
-            let server = self
-                .language(&lang.id)?
-                .servers
-                .iter()
-                .find(|s| s.id == row.server)
-                .cloned();
-            if let Some(server) = server.filter(|s| self.installer.can_install(s)) {
-                self.spawn_install(workspace.clone(), lang.id.clone(), server);
+        // On, but not installed: install it if Coqo can (#452), and its
+        // missing companions with it.
+        if on {
+            let row = self.one(workspace, &lang.id).await?;
+            let main = if row.state == LanguageState::Missing {
+                lang.servers
+                    .iter()
+                    .find(|s| s.id == row.server)
+                    .filter(|s| self.installer.can_install(s))
+                    .cloned()
+            } else {
+                None
+            };
+            let companions = self.missing_companions(workspace, &lang).await;
+            if main.is_some() || !companions.is_empty() {
+                self.spawn_install(workspace.clone(), lang.id.clone(), main, companions);
             }
         }
         self.changed(workspace, Some(&lang.id));
@@ -964,26 +976,61 @@ impl IntellisenseService {
         if !self.installer.can_install(&server) {
             return Err(cannot_install(&server));
         }
-        self.spawn_install(workspace.clone(), language.to_owned(), server);
+        let lang = self.language(language)?.clone();
+        let companions = self.missing_companions(workspace, &lang).await;
+        self.spawn_install(
+            workspace.clone(),
+            language.to_owned(),
+            Some(server),
+            companions,
+        );
         self.changed(workspace, Some(language));
         self.one(workspace, language).await
     }
 
-    /// Install `server` in the background, showing its progress; then start
-    /// the language if it is on.
+    /// `lang`'s companions that are not installed and that Coqo can install.
+    async fn missing_companions(
+        &self,
+        workspace: &WorkspaceId,
+        lang: &Language,
+    ) -> Vec<Arc<ServerDef>> {
+        let infos = self.lsp.manager().servers(&workspace.0).await;
+        lang.companions
+            .iter()
+            .filter(|c| {
+                infos
+                    .iter()
+                    .any(|i| i.id == c.id && i.command.source.is_none())
+            })
+            .filter(|c| self.installer.can_install(c))
+            .cloned()
+            .collect()
+    }
+
+    /// Install `main` (the language's own server, if missing) in the
+    /// background, showing its progress, then start the language if it is
+    /// on; then `companions`, which never fail the language: a failed one
+    /// shows in the row's message.
     fn spawn_install(
         self: &Arc<Self>,
         workspace: WorkspaceId,
         language: String,
-        server: Arc<ServerDef>,
+        main: Option<Arc<ServerDef>>,
+        companions: Vec<Arc<ServerDef>>,
     ) {
         {
             let mut st = self.state();
             let ws = st.entry(workspace.clone()).or_default();
-            if ws.installing.contains_key(&language) {
+            if ws.installing.contains_key(&language) || ws.companions_installing.contains(&language)
+            {
                 return;
             }
-            ws.installing.insert(language.clone(), None);
+            if main.is_some() {
+                ws.installing.insert(language.clone(), None);
+            }
+            if !companions.is_empty() {
+                ws.companions_installing.insert(language.clone());
+            }
             ws.errors.remove(&language);
         }
         let me = Arc::downgrade(self);
@@ -997,16 +1044,47 @@ impl IntellisenseService {
         });
         let svc = Arc::clone(self);
         tokio::spawn(async move {
-            let result = svc.installer.install(server, progress).await;
+            let mut main_ok = true;
+            if let Some(server) = main {
+                let result = svc.installer.install(server, progress).await;
+                {
+                    let mut st = svc.state();
+                    let ws = st.entry(workspace.clone()).or_default();
+                    ws.installing.remove(&language);
+                    if let Err(e) = &result {
+                        ws.errors.insert(language.clone(), e.message.clone());
+                    }
+                }
+                main_ok = result.is_ok();
+                if main_ok {
+                    svc.apply(&workspace, &language).await;
+                }
+                svc.changed(&workspace, Some(&language));
+            }
+            let mut failed = Vec::new();
+            if main_ok {
+                for c in companions {
+                    // Their progress is not the language's.
+                    let result = svc
+                        .installer
+                        .install(Arc::clone(&c), Arc::new(|_| {}))
+                        .await;
+                    if let Err(e) = result {
+                        tracing::warn!(workspace = %workspace.0, server = %c.id, error = %e.message, "a companion server did not install");
+                        failed.push(format!("{}: {}", c.name, e.message));
+                    }
+                }
+            }
             {
                 let mut st = svc.state();
                 let ws = st.entry(workspace.clone()).or_default();
-                ws.installing.remove(&language);
-                if let Err(e) = &result {
-                    ws.errors.insert(language.clone(), e.message.clone());
+                ws.companions_installing.remove(&language);
+                if !failed.is_empty() {
+                    ws.errors.insert(language.clone(), failed.join(" "));
                 }
             }
-            if result.is_ok() {
+            if main_ok {
+                // Start the ones that arrived.
                 svc.apply(&workspace, &language).await;
             }
             svc.changed(&workspace, Some(&language));
