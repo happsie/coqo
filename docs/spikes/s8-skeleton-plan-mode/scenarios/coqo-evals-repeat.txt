@@ -1,0 +1,1 @@
+coqo-evals: add a `--repeat <n>` option that runs each selected scenario n times, and make the table print, per scenario, how many of the n runs passed (k/n) and the median tokens instead of one row per run.

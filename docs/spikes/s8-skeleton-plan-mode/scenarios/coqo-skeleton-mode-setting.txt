@@ -1,0 +1,1 @@
+Add a `skeleton.mode` setting (always, auto or never; default auto) to the Claude mod's settings, and when it is `never`, leave any skeleton rule out of the guide text Coqo sends to Claude.

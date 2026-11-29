@@ -1,0 +1,1 @@
+Cancelling an order more than 24 hours after it was placed should cost a cancellation fee of 5% of the order amount. Make the fee and the 24 hours configurable, and keep the fee on the order so refunds can take it into account.
