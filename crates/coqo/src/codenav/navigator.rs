@@ -381,6 +381,24 @@ impl Navigator {
         });
     }
 
+    /// Open a hierarchy tab for the symbol at `origin`.
+    pub fn open_hierarchy(
+        &mut self,
+        kind: super::hierarchy::HierarchyKind,
+        origin: Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = None;
+        let Some(dock) = self.dock.upgrade() else {
+            return;
+        };
+        let tab = cx.new(|cx| super::hierarchy::HierarchyTab::new(kind, origin, cx));
+        dock.update(cx, |dock, cx| {
+            dock.open_tab(AnyTab::new(tab), window, cx);
+        });
+    }
+
     /// Close the picker or the notice, back to where the focus was.
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let had_picker = matches!(self.overlay, Some(Overlay::Picker(..)));
@@ -689,7 +707,7 @@ pub(super) fn language_chip(language: &str, cx: &App) -> AnyElement {
 }
 
 /// Open the ⚡ bolt's popover (#48), where the language is switched on.
-fn open_bolt(window: &mut Window, cx: &mut App) {
+pub(super) fn open_bolt(window: &mut Window, cx: &mut App) {
     let Some(bolt) = crate::intellisense::Bolt::global(cx) else {
         return;
     };

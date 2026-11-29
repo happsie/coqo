@@ -108,22 +108,44 @@ impl FileEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = self.session.as_ref() else {
+        if let Some(origin) = self.origin_at(offset) {
+            codenav::go(kind, origin, window, cx);
+        }
+    }
+
+    /// Open `kind`'s hierarchy of the symbol at the cursor.
+    pub fn show_hierarchy(
+        &mut self,
+        kind: codenav::hierarchy::HierarchyKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(offset) = self
+            .text_and_editor()
+            .and_then(|(_, e)| e.read(cx).selections(cx).first().map(|r| r.start))
+        else {
             return;
         };
+        if let Some(origin) = self.origin_at(offset) {
+            codenav::show_hierarchy(kind, origin, window, cx);
+        }
+    }
+
+    /// A request from `offset`, with the word there and the buffer revision.
+    fn origin_at(&self, offset: usize) -> Option<Origin> {
+        let session = self.session.as_ref()?;
         let text = session.replica.text();
         let at = pos_of(text, offset);
         let line = text.line(at.line as usize, LINES).to_string();
         let word = coqo_ui::editor::word_at(&line, at.col as usize).map(|r| line[r].to_owned());
-        let origin = Origin {
+        Some(Origin {
             workspace: self.workspace.clone(),
             root: self.root,
             path: self.path.clone(),
             at,
             rev: Some(session.replica.rev()),
             word,
-        };
-        codenav::go(kind, origin, window, cx);
+        })
     }
 
     /// Ask the language server for the file's outline, when its language is
@@ -218,8 +240,7 @@ pub fn outline_items(
         .iter()
         .map(|s| {
             let range = offset_of(text, s.range.start)..offset_of(text, s.range.end);
-            let name_range =
-                offset_of(text, s.selection.start)..offset_of(text, s.selection.end);
+            let name_range = offset_of(text, s.selection.start)..offset_of(text, s.selection.end);
             let mut inner = container.to_vec();
             inner.push(s.name.clone());
             OutlineItem {
@@ -255,13 +276,9 @@ fn symbol_kind(kind: lspm::SymbolKind) -> SymbolKind {
         L::Property | L::Field => SymbolKind::Field,
         L::Constant => SymbolKind::Constant,
         L::Key => SymbolKind::Key,
-        L::Variable
-        | L::String
-        | L::Number
-        | L::Boolean
-        | L::Array
-        | L::Null
-        | L::Other => SymbolKind::Variable,
+        L::Variable | L::String | L::Number | L::Boolean | L::Array | L::Null | L::Other => {
+            SymbolKind::Variable
+        }
     }
 }
 

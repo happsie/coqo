@@ -961,6 +961,14 @@ impl FileEditor {
                             crate::codenav::GoToImplementation,
                         ),
                         editor::MenuItem::new("Find References", crate::codenav::FindReferences),
+                        editor::MenuItem::new(
+                            "Show Type Hierarchy",
+                            crate::codenav::ShowTypeHierarchy,
+                        ),
+                        editor::MenuItem::new(
+                            "Show Call Hierarchy",
+                            crate::codenav::ShowCallHierarchy,
+                        ),
                         editor::MenuItem::new("Toggle blame", crate::git::history::ToggleBlame),
                         editor::MenuItem::new("File history", crate::git::history::FileHistory),
                         editor::MenuItem::new("Line history", crate::git::history::LineHistory),
@@ -988,9 +996,8 @@ impl FileEditor {
                 ));
                 // The server's outline once the file's language is turned on.
                 if let Some(bolt) = crate::intellisense::Bolt::global(cx) {
-                    self._subscriptions.push(cx.observe(&bolt, |this, _, cx| {
-                        this.bolt_changed(cx)
-                    }));
+                    self._subscriptions
+                        .push(cx.observe(&bolt, |this, _, cx| this.bolt_changed(cx)));
                 }
                 let markers = cx.subscribe_in(
                     &editor,
@@ -2491,6 +2498,16 @@ impl Render for FileEditor {
             .on_action(
                 cx.listener(|this, _: &crate::codenav::FindReferences, window, cx| {
                     this.navigate(crate::codenav::NavKind::References, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::codenav::ShowTypeHierarchy, window, cx| {
+                    this.show_hierarchy(crate::codenav::hierarchy::HierarchyKind::Type, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::codenav::ShowCallHierarchy, window, cx| {
+                    this.show_hierarchy(crate::codenav::hierarchy::HierarchyKind::Call, window, cx)
                 }),
             )
             .on_action(

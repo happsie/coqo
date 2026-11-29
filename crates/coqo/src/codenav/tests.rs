@@ -44,6 +44,7 @@ use coqo_ui::{
 
 use super::{
     NavKind, Navigator,
+    hierarchy::{HierarchyKind, HierarchyTab, State as HierarchyState},
     readonly::{Body, ReadOnlyDoc},
     results::ResultsTab,
 };
@@ -739,4 +740,110 @@ fn navigation_screenshots() {
             println!("wrote {}", path.display());
         }
     }
+}
+
+/// The rows a hierarchy tab shows: (depth, name).
+fn rows(ui: &mut Ui, tab: &Entity<HierarchyTab>) -> Vec<(usize, String)> {
+    ui.cx.read(|cx| {
+        let t = tab.read(cx);
+        t.visible()
+            .into_iter()
+            .map(|ix| (t.nodes()[ix].depth, t.nodes()[ix].item.name.clone()))
+            .collect()
+    })
+}
+
+fn row_ix(ui: &mut Ui, tab: &Entity<HierarchyTab>, name: &str) -> usize {
+    ui.cx.read(|cx| {
+        let t = tab.read(cx);
+        t.visible()
+            .into_iter()
+            .find(|ix| t.nodes()[*ix].item.name == name)
+            .unwrap_or_else(|| panic!("no row {name}"))
+    })
+}
+
+fn show_hierarchy(
+    ui: &mut Ui,
+    file: &Entity<FileEditor>,
+    kind: HierarchyKind,
+) -> Entity<HierarchyTab> {
+    let file = file.clone();
+    ui.frame(|window, cx| file.update(cx, |f, cx| f.show_hierarchy(kind, window, cx)));
+    ui.wait_for("the hierarchy tab", |ui| {
+        ui.active_tab::<HierarchyTab>().is_some()
+    });
+    ui.active_tab::<HierarchyTab>().unwrap()
+}
+
+#[test]
+fn the_type_hierarchy_expands_lazily_both_ways() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "Cart") + 1);
+    let tab = show_hierarchy(&mut ui, &cart, HierarchyKind::Type);
+    assert_eq!(
+        ui.cx
+            .read(|cx| coqo_ui::dock::TabItem::title(tab.read(cx), cx))
+            .as_ref(),
+        "Type hierarchy of Cart"
+    );
+    // Subtypes first: the type, opened one level.
+    ui.wait_for("the subtypes", |ui| {
+        rows(ui, &tab) == [(0, "Cart".to_owned()), (1, "Child".to_owned())]
+    });
+    // Nothing below `Child` is asked for until it is opened.
+    let child = row_ix(&mut ui, &tab, "Child");
+    assert!(
+        ui.cx
+            .read(|cx| tab.read(cx).nodes()[child].children.is_none())
+    );
+    ui.frame(|window, cx| window.click(("nav-hier-toggle", child), cx));
+    ui.wait_for("Child's subtypes", |ui| rows(ui, &tab).len() == 3);
+    // The other way.
+    ui.frame(|window, cx| window.click(("nav-hier-direction", 1usize), cx));
+    ui.wait_for("the supertypes", |ui| {
+        rows(ui, &tab) == [(0, "Cart".to_owned()), (1, "Base".to_owned())]
+    });
+    // A row opens its type.
+    let base = row_ix(&mut ui, &tab, "Base");
+    ui.frame(|window, cx| window.click(("nav-hier-node", base), cx));
+    ui.wait_for("Base's file", |ui| ui.active_tab::<FileEditor>().is_some());
+}
+
+#[test]
+fn the_call_hierarchy_shows_callers_and_callees() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    let tab = show_hierarchy(&mut ui, &cart, HierarchyKind::Call);
+    ui.wait_for("the callers", |ui| {
+        rows(ui, &tab) == [(0, "total".to_owned()), (1, "caller".to_owned())]
+    });
+    let caller = row_ix(&mut ui, &tab, "caller");
+    assert_eq!(ui.cx.read(|cx| tab.read(cx).nodes()[caller].calls.len()), 1);
+    ui.frame(|window, cx| window.click(("nav-hier-direction", 1usize), cx));
+    ui.wait_for("the callees", |ui| {
+        rows(ui, &tab) == [(0, "total".to_owned()), (1, "callee".to_owned())]
+    });
+    // A callee opens too, lazily.
+    let callee = row_ix(&mut ui, &tab, "callee");
+    ui.frame(|window, cx| window.click(("nav-hier-toggle", callee), cx));
+    ui.wait_for("the callee's callees", |ui| rows(ui, &tab).len() == 3);
+}
+
+#[test]
+fn a_hierarchy_without_a_server_says_intellisense_is_off() {
+    let mut ui = open_ui();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "Cart") + 1);
+    let tab = show_hierarchy(&mut ui, &cart, HierarchyKind::Type);
+    ui.wait_for("the notice", |ui| {
+        ui.cx.read(|cx| {
+            *tab.read(cx).state() == HierarchyState::Off("Intellisense is off for Kotlin".into())
+        })
+    });
+    ui.frame(|window, _| assert!(window.try_find("nav-hier-bolt").is_some()));
 }
