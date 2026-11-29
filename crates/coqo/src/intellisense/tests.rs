@@ -7,6 +7,7 @@
 use std::rc::Rc;
 
 use coqo_protocol::methods::intellisense::{LanguageInfo, LanguageState, ListResult, OnSource};
+use coqo_protocol::methods::langservers::{InstallOffer, ManagedServer};
 use coqo_protocol::methods::lsp::InstallInfo;
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceInfo, WorkspaceRoot};
 use coqo_ui::{
@@ -240,6 +241,60 @@ fn a_missing_server_shows_not_installed_and_install() {
     // Without a daemon nothing is sent; the popover stays.
     ui.click("bolt-install-go");
     assert!(ui.shows("bolt-popover"));
+}
+
+fn managed_gopls(blocked: Option<&str>) -> ManagedServer {
+    ManagedServer {
+        id: "gopls".into(),
+        name: "gopls".into(),
+        languages: vec!["go".into()],
+        in_use: None,
+        installed: vec![],
+        pinned: Some("v0.20.0".into()),
+        update: None,
+        previous: None,
+        offer: Some(InstallOffer {
+            method: "goInstall".into(),
+            what: "golang.org/x/tools/gopls".into(),
+            version: "v0.20.0".into(),
+            from: "proxy.golang.org".into(),
+            bytes: Some(40 * MB),
+            approximate: true,
+            runtime: Some("go".into()),
+        }),
+        blocked: blocked.map(str::to_owned),
+        installing: None,
+        error: None,
+    }
+}
+
+#[test]
+fn a_missing_server_says_what_install_fetches_before_it_does() {
+    let mut ui = Ui::open(board());
+    ui.cx.update(|cx| {
+        ui.bolt.update(cx, |b, cx| {
+            b.set_servers_for_tests(vec![managed_gopls(None)], cx)
+        });
+    });
+    ui.click("bolt");
+    assert!(ui.shows("bolt-confirm-go"));
+    assert!(ui.shows("bolt-install-go"));
+    assert!(!ui.shows("bolt-blocked-go"));
+}
+
+#[test]
+fn a_missing_runtime_shows_instead_of_install() {
+    let mut ui = Ui::open(board());
+    let why = "Needs Go; it isn't on your PATH.";
+    ui.cx.update(|cx| {
+        ui.bolt.update(cx, |b, cx| {
+            b.set_servers_for_tests(vec![managed_gopls(Some(why))], cx)
+        });
+    });
+    ui.click("bolt");
+    assert!(ui.shows("bolt-blocked-go"));
+    assert!(!ui.shows("bolt-install-go"));
+    assert!(!ui.shows("bolt-confirm-go"));
 }
 
 #[test]

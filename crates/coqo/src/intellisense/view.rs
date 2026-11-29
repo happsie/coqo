@@ -19,6 +19,7 @@ use coqo_ui::{
 
 use super::{Bolt, button_label, detail, is_running, summary, total_memory};
 use crate::files::glyph::{self, Glyph};
+use crate::settings::language_servers::confirm;
 use crate::workspace::{Workspaces, WorkspacesEvent};
 
 /// Which piece of the bolt a [`BoltItem`] draws.
@@ -291,7 +292,15 @@ impl BoltItem {
         let running = is_running(lang);
         let (letter, accent) = language_glyph(lang, &p);
         let pending = self.bolt.read(cx).is_pending(ws, &lang.id);
+        // What `langservers/list` says about a missing server: what Install
+        // fetches, or why Coqo can't install it here.
+        let managed = (lang.state == LanguageState::Missing)
+            .then(|| self.bolt.read(cx).server(&lang.server).cloned())
+            .flatten();
+        let blocked = managed.as_ref().and_then(|s| s.blocked.clone());
+        let confirm = managed.as_ref().and_then(confirm);
         let control = match lang.state {
+            LanguageState::Missing if blocked.is_some() => div().into_any_element(),
             LanguageState::Missing | LanguageState::Installing => {
                 let installing = lang.state == LanguageState::Installing || pending;
                 let bolt = self.bolt.clone();
@@ -381,6 +390,22 @@ impl BoltItem {
                             .truncate()
                             .child(detail(lang)),
                     )
+                    .children(confirm.map(|text| {
+                        div()
+                            .id(SharedString::from(format!("bolt-confirm-{}", lang.id)))
+                            .test_support()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_muted.hsla())
+                            .child(text)
+                    }))
+                    .children(blocked.map(|text| {
+                        div()
+                            .id(SharedString::from(format!("bolt-blocked-{}", lang.id)))
+                            .test_support()
+                            .text_size(m.text_xs)
+                            .text_color(p.rose.hsla())
+                            .child(text)
+                    }))
                     .children(lang.message.clone().map(|msg| {
                         div()
                             .text_size(m.text_xs)

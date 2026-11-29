@@ -35,9 +35,13 @@
 //!   agents wake servers (`intellisense.agents_wake`, on by default), and
 //!   stops again after `intellisense.agent_idle_minutes` without an agent
 //!   call; otherwise the tool gets "intellisense is off for <language>".
-//! - **Installing** a missing server goes through [`ServerInstaller`].
-//!   Until #452 fills it in, [`NoInstaller`] refuses with `UNSUPPORTED`, and
-//!   the bolt shows "Not installed".
+//! - **Installing** a missing server goes through [`ServerInstaller`] (#452):
+//!   Coqo's pinned, verified install under the data directory, from the
+//!   bolt's Install, `intellisense/install`, or switching the language on.
+//!   The bolt row says what Install fetches (the `langservers/list` confirm
+//!   line), or why Coqo can't install it here. [`NoInstaller`] is the
+//!   installer of a daemon built without one: it refuses with
+//!   `UNSUPPORTED`.
 //!
 //! **Access:** daemon token only.
 
@@ -221,7 +225,8 @@ pub trait ServerInstaller: Send + Sync + std::fmt::Debug {
     ) -> BoxFuture<Result<(), ErrorObject>>;
 }
 
-/// No installs (until #452): every install fails with `UNSUPPORTED`.
+/// No installs: every install fails with `UNSUPPORTED`. For a daemon
+/// built without an installer (and tests).
 #[derive(Debug, Default)]
 pub struct NoInstaller;
 
