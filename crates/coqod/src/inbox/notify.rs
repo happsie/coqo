@@ -57,7 +57,13 @@ fn failing(c: &ChangeRequest) -> bool {
     matches!(c.checks, Some(CheckState::Failure | CheckState::Error))
 }
 
-fn alert(source: &str, row: &StoredRow, kind: AlertKind, title: String, body: Option<String>) -> NewAlert {
+fn alert(
+    source: &str,
+    row: &StoredRow,
+    kind: AlertKind,
+    title: String,
+    body: Option<String>,
+) -> NewAlert {
     NewAlert {
         source: source.to_owned(),
         key: change_key(&row.change.id),
@@ -86,7 +92,11 @@ fn other(login: Option<&coqo_githost::Account>, viewer: Option<&str>) -> Option<
 
 /// The alerts for `new`, compared with `old` (`None`: it was not in the
 /// inbox before). `viewer` is the user's login, when known.
-pub(crate) fn changed(old: Option<&StoredRow>, new: &StoredRow, viewer: Option<&str>) -> Vec<Action> {
+pub(crate) fn changed(
+    old: Option<&StoredRow>,
+    new: &StoredRow,
+    viewer: Option<&str>,
+) -> Vec<Action> {
     let mut out = Vec::new();
     let c = &new.change;
     let name = format!("{}#{}", c.id.repo, c.id.number);
@@ -95,7 +105,10 @@ pub(crate) fn changed(old: Option<&StoredRow>, new: &StoredRow, viewer: Option<&
 
     // Review requested.
     if in_rr(new) && !old.is_some_and(in_rr) {
-        let by = c.author.as_ref().map(|a| format!("@{} asks for your review", a.login));
+        let by = c
+            .author
+            .as_ref()
+            .map(|a| format!("@{} asks for your review", a.login));
         out.push(Action::Raise(alert(
             REVIEW_REQUESTED,
             new,

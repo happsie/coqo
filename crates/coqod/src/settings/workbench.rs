@@ -115,17 +115,15 @@ impl Mod for WorkbenchSettings {
                 SettingsSection::new("inbox".parse()?, "PR Inbox")
                     .with_description("Pull requests you are involved in, on your code hosts.")
                     .with_order(35),
-                [Setting::integer(
-                    INBOX_POLL_INTERVAL.parse()?,
-                    "Check every (seconds)",
-                    60,
-                )
-                .with_bounds(Some(15.0), Some(3600.0))
-                .with_description(
-                    "How often Coqo asks each signed-in code host for your pull requests. \
+                [
+                    Setting::integer(INBOX_POLL_INTERVAL.parse()?, "Check every (seconds)", 60)
+                        .with_bounds(Some(15.0), Some(3600.0))
+                        .with_description(
+                            "How often Coqo asks each signed-in code host for your pull requests. \
                      Faster while the inbox is on screen; slower when Coqo is idle.",
-                )
-                .user_only()],
+                        )
+                        .user_only(),
+                ],
             )?;
             // Read by the updater itself before every check (ADR 0031);
             // registered here so the page shows and checks them.

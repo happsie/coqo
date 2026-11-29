@@ -27,8 +27,8 @@ use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
     self, agents, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, questions,
-    search,
-    secrets, settings, skeletons, syntax, terminal, threads, update, walkthroughs, workspace,
+    search, secrets, settings, skeletons, syntax, terminal, threads, update, walkthroughs,
+    workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -738,10 +738,7 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "The user opened a change request: its row is read until it changes again.",
         ),
-        topic::<inbox::Changes>(
-            g,
-            "The whole inbox each time it changes (live, resumable).",
-        ),
+        topic::<inbox::Changes>(g, "The whole inbox each time it changes (live, resumable)."),
         request::<secrets::Status>(
             g,
             "client→server",

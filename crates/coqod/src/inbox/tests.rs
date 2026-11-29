@@ -13,7 +13,7 @@ use coqo_githost::auth::{GITHUB, StaticTokens};
 use coqo_githost::{
     Account, AccountKind, Capabilities, ChangeActivity, ChangeDetails, ChangeFilter, ChangeRef,
     ChangeRequest, ChangeSearch, ChangeState, ChangedFile, CheckCounts, CheckState, Checks,
-    CloneUrls, Comment, CommentId, Cursor, GitHost, GitHostError, Mergeable, MergeState, NewThread,
+    CloneUrls, Comment, CommentId, Cursor, GitHost, GitHostError, MergeState, Mergeable, NewThread,
     Page, Provider, ProviderKind, Quota, RateLimitKind, RateLimitState, RepoRef, Review,
     ReviewBrief, ReviewId, ReviewState, ReviewThread, ThreadComment, ThreadId, TimelineItem,
     TokenSource, Verdict,
@@ -490,6 +490,7 @@ impl Fixture {
             InboxConfig {
                 tokens: Arc::clone(tokens),
                 opener,
+                registry: Arc::new(HostRegistry::new()),
                 alerts: Some(Arc::clone(alerts)),
                 workspaces: workspaces.clone(),
                 pace: Arc::new(Pace::default),
@@ -546,11 +547,11 @@ impl Fixture {
     }
 }
 
-fn section<'a>(s: &'a InboxSnapshot, key: SectionKey) -> &'a im::InboxSection {
+fn section(s: &InboxSnapshot, key: SectionKey) -> &im::InboxSection {
     s.sections.iter().find(|x| x.key == key).unwrap()
 }
 
-fn row<'a>(s: &'a InboxSnapshot, number: u64) -> &'a InboxRow {
+fn row(s: &InboxSnapshot, number: u64) -> &InboxRow {
     s.sections
         .iter()
         .flat_map(|x| &x.rows)
@@ -614,7 +615,11 @@ async fn long_sections_page_without_a_request_per_row() {
     fx.gh().state().page = Some(50);
     fx.svc.poll_due().await;
     let s = fx.gh().state();
-    assert_eq!(s.searches, [4, 1, 1], "two more pages of the one long section");
+    assert_eq!(
+        s.searches,
+        [4, 1, 1],
+        "two more pages of the one long section"
+    );
     assert_eq!(s.details.len(), 1, "details in one call");
     assert_eq!(s.details[0].len(), 150);
     drop(s);
@@ -627,26 +632,38 @@ async fn long_sections_page_without_a_request_per_row() {
 #[tokio::test]
 async fn details_are_fetched_only_when_a_row_changes() {
     let fx = Fixture::new(tokens(&["github.com"]), &["github.com"]);
-    fx.gh()
-        .set(ChangeFilter::Authored, vec![pr(1, T0), pr(2, T0), pr(3, T0)]);
+    fx.gh().set(
+        ChangeFilter::Authored,
+        vec![pr(1, T0), pr(2, T0), pr(3, T0)],
+    );
     fx.svc.poll_due().await;
     assert_eq!(fx.gh().state().details.len(), 1);
     assert_eq!(row(&fx.svc.snapshot(), 2).head_ref.as_deref(), Some("pr-2"));
 
     fx.tick().await;
     assert_eq!(fx.gh().searches(), 2);
-    assert_eq!(fx.gh().state().details.len(), 1, "nothing changed: no details");
+    assert_eq!(
+        fx.gh().state().details.len(),
+        1,
+        "nothing changed: no details"
+    );
 
     fx.gh().update(2, |c| c.updated_at = T0 + 1);
     fx.gh().update(3, |c| c.head_sha = "f".repeat(40));
-    fx.gh().state().head_refs.insert(ChangeRef::new(repo("github.com", "app"), 3), "renamed".into());
+    fx.gh().state().head_refs.insert(
+        ChangeRef::new(repo("github.com", "app"), 3),
+        "renamed".into(),
+    );
     fx.tick().await;
     let s = fx.gh().state();
     assert_eq!(s.details.len(), 2);
     let numbers: Vec<u64> = s.details[1].iter().map(|c| c.number).collect();
     assert_eq!(numbers, [2, 3], "only the changed rows");
     drop(s);
-    assert_eq!(row(&fx.svc.snapshot(), 3).head_ref.as_deref(), Some("renamed"));
+    assert_eq!(
+        row(&fx.svc.snapshot(), 3).head_ref.as_deref(),
+        Some("renamed")
+    );
 }
 
 #[tokio::test]
@@ -664,15 +681,20 @@ async fn a_rate_limit_waits_until_its_reset() {
     let next = fx.tick().await;
     assert_eq!(next, reset, "the loop sleeps until the reset");
     let snap = fx.svc.snapshot();
-    assert_eq!(snap.accounts[0].state, AccountState::RateLimited { reset_at: reset });
+    assert_eq!(
+        snap.accounts[0].state,
+        AccountState::RateLimited { reset_at: reset }
+    );
     assert_eq!(snap.sections[2].rows.len(), 1, "the last rows still show");
     assert_eq!(fx.gh().searches(), 2);
 
     // Ticks before the reset ask nothing, however often they come.
     for _ in 0..5 {
         assert_eq!(fx.tick().await, reset);
-        assert_eq!(fx.svc.refresh(&RefreshParams::default()).await.accounts[0].state,
-            AccountState::RateLimited { reset_at: reset });
+        assert_eq!(
+            fx.svc.refresh(&RefreshParams::default()).await.accounts[0].state,
+            AccountState::RateLimited { reset_at: reset }
+        );
     }
     assert_eq!(fx.gh().searches(), 2, "no request until the reset");
 
@@ -696,20 +718,25 @@ async fn a_low_quota_waits_for_the_reset_without_asking() {
         ..RateLimitState::default()
     };
     assert_eq!(fx.svc.poll_due().await, reset);
-    assert_eq!(fx.gh().searches(), 0, "a twentieth of the quota is kept back");
+    assert_eq!(
+        fx.gh().searches(),
+        0,
+        "a twentieth of the quota is kept back"
+    );
     assert_eq!(
         fx.svc.snapshot().accounts[0].state,
         AccountState::RateLimited { reset_at: reset }
     );
 
     // A host's own backoff holds too.
-    let until = T0 + 2 * MINUTE;
+    let until = reset + 2 * MINUTE;
     fx.gh().state().rate = RateLimitState {
         backoff_until: Some(until),
         ..RateLimitState::default()
     };
     fx.clock.0.store(reset, Ordering::SeqCst);
-    assert_eq!(fx.svc.poll_due().await, reset.max(until));
+    assert_eq!(fx.svc.poll_due().await, until);
+    assert_eq!(fx.gh().searches(), 0);
 }
 
 #[tokio::test]
@@ -743,16 +770,26 @@ async fn a_signed_out_account_is_listed_but_not_polled() {
             .signed_out(GITHUB, "ghe.example.com", "https://ghe.example.com/api/v3"),
     );
     let fx = Fixture::new(tokens, &["github.com", "ghe.example.com"]);
-    fx.host("ghe.example.com")
-        .set(ChangeFilter::Authored, vec![pr_on("ghe.example.com", "x", 9, T0)]);
+    fx.host("ghe.example.com").set(
+        ChangeFilter::Authored,
+        vec![pr_on("ghe.example.com", "x", 9, T0)],
+    );
     fx.svc.poll_due().await;
     fx.tick().await;
     let snap = fx.svc.snapshot();
-    let ghe = snap.accounts.iter().find(|a| a.host == "ghe.example.com").unwrap();
+    let ghe = snap
+        .accounts
+        .iter()
+        .find(|a| a.host == "ghe.example.com")
+        .unwrap();
     assert_eq!(ghe.state, AccountState::SignedOut);
     assert_eq!(ghe.capabilities, None);
     assert_eq!(fx.host("ghe.example.com").searches(), 0);
-    assert_eq!(fx.opened.load(Ordering::SeqCst), 1, "only the signed-in host opens");
+    assert_eq!(
+        fx.opened.load(Ordering::SeqCst),
+        1,
+        "only the signed-in host opens"
+    );
     assert!(snap.sections.iter().all(|s| s.rows.is_empty()));
 }
 
@@ -791,7 +828,10 @@ async fn the_snapshot_survives_a_restart() {
 
     // The stored snapshot is the baseline: this is not a first sync, so
     // a change alerts, and nothing is unread that was read.
-    fx.gh().update(1, |c| c.checks = Some(CheckState::Failure));
+    fx.gh().update(1, |c| {
+        c.checks = Some(CheckState::Failure);
+        c.updated_at = T0 + 1;
+    });
     fx.tick().await;
     assert_eq!(fx.active(notify::CI_FAILED).len(), 1);
     assert!(!row(&fx.svc.snapshot(), 2).unread);
@@ -800,34 +840,59 @@ async fn the_snapshot_survives_a_restart() {
         2,
         "details of the unchanged row were kept"
     );
-    assert_eq!(fx.gh().state().details[1].len(), 0 + 1);
+    assert_eq!(fx.gh().state().details[1].len(), 1);
 }
 
 #[tokio::test]
 async fn rows_are_deduplicated_across_sections() {
     let fx = Fixture::new(tokens(&["github.com"]), &["github.com"]);
     fx.gh().set(ChangeFilter::ReviewRequested, vec![pr(1, T0)]);
-    fx.gh().set(ChangeFilter::Mentioned, vec![pr(1, T0), pr(2, T0)]);
+    fx.gh()
+        .set(ChangeFilter::Mentioned, vec![pr(1, T0), pr(2, T0)]);
     fx.gh().set(ChangeFilter::Assigned, vec![pr(1, T0)]);
     fx.svc.poll_due().await;
     let snap = fx.svc.snapshot();
     let r = row(&snap, 1);
     assert_eq!(
         r.sections,
-        [SectionKey::ReviewRequested, SectionKey::Assigned, SectionKey::Mentioned]
+        [
+            SectionKey::ReviewRequested,
+            SectionKey::Assigned,
+            SectionKey::Mentioned
+        ]
     );
-    for key in [SectionKey::ReviewRequested, SectionKey::Assigned, SectionKey::Mentioned] {
-        assert_eq!(section(&snap, key).rows.iter().filter(|r| r.number == 1).count(), 1);
+    for key in [
+        SectionKey::ReviewRequested,
+        SectionKey::Assigned,
+        SectionKey::Mentioned,
+    ] {
+        assert_eq!(
+            section(&snap, key)
+                .rows
+                .iter()
+                .filter(|r| r.number == 1)
+                .count(),
+            1
+        );
         assert_eq!(&section(&snap, key).rows[0], r, "the same row in each");
     }
-    let s = fx.gh().state();
-    assert_eq!(s.details[0].len(), 2, "one details slot per change request");
-    drop(s);
+    assert_eq!(
+        fx.gh().state().details[0].len(),
+        2,
+        "one details slot per change request"
+    );
 
     // A new change request in three sections is one alert.
-    fx.gh().set(ChangeFilter::ReviewRequested, vec![pr(3, T0 + 1), pr(1, T0)]);
-    fx.gh().set(ChangeFilter::Mentioned, vec![pr(3, T0 + 1), pr(1, T0), pr(2, T0)]);
-    fx.gh().set(ChangeFilter::Assigned, vec![pr(3, T0 + 1), pr(1, T0)]);
+    fx.gh().set(
+        ChangeFilter::ReviewRequested,
+        vec![pr(3, T0 + 1), pr(1, T0)],
+    );
+    fx.gh().set(
+        ChangeFilter::Mentioned,
+        vec![pr(3, T0 + 1), pr(1, T0), pr(2, T0)],
+    );
+    fx.gh()
+        .set(ChangeFilter::Assigned, vec![pr(3, T0 + 1), pr(1, T0)]);
     fx.tick().await;
     assert_eq!(fx.alerts().len(), 1);
 }
@@ -837,7 +902,8 @@ async fn rows_are_deduplicated_across_sections() {
 #[tokio::test]
 async fn unread_until_marked_read() {
     let fx = Fixture::new(tokens(&["github.com"]), &["github.com"]);
-    fx.gh().set(ChangeFilter::Authored, vec![pr(1, T0), pr(2, T0)]);
+    fx.gh()
+        .set(ChangeFilter::Authored, vec![pr(1, T0), pr(2, T0)]);
     fx.svc.poll_due().await;
     let snap = fx.svc.snapshot();
     assert!(!row(&snap, 1).unread, "the first sync is the baseline");
@@ -892,10 +958,17 @@ async fn each_alert_fires_once_and_never_on_the_first_sync() {
     fx.gh().set(ChangeFilter::Authored, vec![mine.clone()]);
     fx.gh().set(ChangeFilter::ReviewRequested, vec![pr(2, T0)]);
     fx.svc.poll_due().await;
-    assert!(fx.alerts().is_empty(), "nothing on the first sync: {:?}", fx.alerts());
+    assert!(
+        fx.alerts().is_empty(),
+        "nothing on the first sync: {:?}",
+        fx.alerts()
+    );
 
     // Review requested.
-    fx.gh().set(ChangeFilter::ReviewRequested, vec![pr(3, T0 + 1), pr(2, T0)]);
+    fx.gh().set(
+        ChangeFilter::ReviewRequested,
+        vec![pr(3, T0 + 1), pr(2, T0)],
+    );
     fx.tick().await;
     let rr = fx.active(notify::REVIEW_REQUESTED);
     assert_eq!(rr.len(), 1);
@@ -956,7 +1029,11 @@ async fn each_alert_fires_once_and_never_on_the_first_sync() {
         });
     });
     fx.tick().await;
-    assert_eq!(fx.active(notify::ACTIVITY)[0].seq, activity[0].seq, "not for my own");
+    assert_eq!(
+        fx.active(notify::ACTIVITY)[0].seq,
+        activity[0].seq,
+        "not for my own"
+    );
 
     // Approved.
     fx.gh().update(1, |c| {
@@ -976,11 +1053,19 @@ async fn each_alert_fires_once_and_never_on_the_first_sync() {
     let verdict = fx.active(notify::VERDICT);
     assert_eq!(verdict.len(), 1);
     assert_eq!(verdict[0].kind, AlertKind::Done);
-    assert!(verdict[0].title.starts_with("Approved"), "{}", verdict[0].title);
+    assert!(
+        verdict[0].title.starts_with("Approved"),
+        "{}",
+        verdict[0].title
+    );
     assert_eq!(verdict[0].body.as_deref(), Some("by @carol"));
     fx.tick().await;
     assert_eq!(fx.active(notify::VERDICT)[0].seq, verdict[0].seq, "once");
-    assert_eq!(fx.active(notify::ACTIVITY).len(), 1, "a verdict is not also activity");
+    assert_eq!(
+        fx.active(notify::ACTIVITY).len(),
+        1,
+        "a verdict is not also activity"
+    );
 
     // Changes requested: a new occurrence of the verdict alert.
     fx.gh().update(1, |c| {
@@ -1025,7 +1110,11 @@ fn git(dir: &Path, args: &[&str]) {
         .env_remove("GIT_COMMON_DIR")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 fn repo_at(dir: &Path, remote: &str) {
@@ -1034,7 +1123,17 @@ fn repo_at(dir: &Path, remote: &str) {
     git(dir, &["remote", "add", "origin", remote]);
     git(
         dir,
-        &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"],
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
     );
 }
 
@@ -1062,11 +1161,32 @@ async fn rows_map_to_projects_and_worktrees() {
     let svc_repo = code.join("svc");
     repo_at(&svc_repo, "https://github.com/Acme/Svc");
     let feature = code.join("svc-feature");
-    git(&svc_repo, &["worktree", "add", "-q", "-b", "feature", feature.to_str().unwrap()]);
+    git(
+        &svc_repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            feature.to_str().unwrap(),
+        ],
+    );
     let other = code.join("svc-other");
-    git(&svc_repo, &["worktree", "add", "-q", "-b", "other", other.to_str().unwrap()]);
+    git(
+        &svc_repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            other.to_str().unwrap(),
+        ],
+    );
 
-    let workspaces = Arc::new(WorkspaceService::open(DataDirs::at(tmp.path().join("data"))).unwrap());
+    let workspaces =
+        Arc::new(WorkspaceService::open(DataDirs::at(tmp.path().join("data"))).unwrap());
     let open = |path: &Path| {
         let ws = Arc::clone(&workspaces);
         let path = path.to_str().unwrap().to_owned();
@@ -1082,7 +1202,12 @@ async fn rows_map_to_projects_and_worktrees() {
     let app_ws = open(&app).await;
     let svc_ws = open(&svc_repo).await;
 
-    let fx = Fixture::build(tmp, tokens(&["github.com"]), &["github.com"], Some(Arc::clone(&workspaces)));
+    let fx = Fixture::build(
+        tmp,
+        tokens(&["github.com"]),
+        &["github.com"],
+        Some(Arc::clone(&workspaces)),
+    );
     fx.gh().set(
         ChangeFilter::Authored,
         vec![
@@ -1091,10 +1216,10 @@ async fn rows_map_to_projects_and_worktrees() {
             pr_on("github.com", "elsewhere", 3, T0),
         ],
     );
-    fx.gh()
-        .state()
-        .head_refs
-        .insert(ChangeRef::new(repo("github.com", "svc"), 2), "feature".into());
+    fx.gh().state().head_refs.insert(
+        ChangeRef::new(repo("github.com", "svc"), 2),
+        "feature".into(),
+    );
     fx.svc.refresh(&RefreshParams::default()).await;
     let snap = fx.svc.snapshot();
 
@@ -1120,17 +1245,28 @@ async fn rows_map_to_projects_and_worktrees() {
     fx.svc.refresh_local().await;
     let snap = fx.svc.snapshot();
     let svc_local = row(&snap, 2).local.clone().unwrap();
-    assert_eq!(svc_local.worktree.unwrap().workspace, Some(feature_ws.id.clone()));
+    assert_eq!(
+        svc_local.worktree.unwrap().workspace,
+        Some(feature_ws.id.clone())
+    );
     assert_eq!(
         svc_local.projects[0].workspace, svc_ws.id,
         "the main worktree's workspace first"
     );
-    assert!(svc_local.projects.iter().any(|p| p.workspace == feature_ws.id));
+    assert!(
+        svc_local
+            .projects
+            .iter()
+            .any(|p| p.workspace == feature_ws.id)
+    );
 
     // A branch switched outside Coqo shows on the next rebuild.
     git(&feature, &["switch", "-q", "-c", "elsewhere"]);
     fx.svc.refresh_local().await;
-    assert_eq!(row(&fx.svc.snapshot(), 2).local.clone().unwrap().worktree, None);
+    assert_eq!(
+        row(&fx.svc.snapshot(), 2).local.clone().unwrap().worktree,
+        None
+    );
 }
 
 trait CanonicalOrCreate {
@@ -1183,5 +1319,9 @@ async fn routes_serve_the_inbox() {
         })
         .await
         .unwrap();
-    assert_eq!(client.request::<im::Get>(()).await.unwrap(), snap, "already read");
+    assert_eq!(
+        client.request::<im::Get>(()).await.unwrap(),
+        snap,
+        "already read"
+    );
 }

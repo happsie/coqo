@@ -49,8 +49,9 @@ impl Store {
     /// longer parses (an older shape) is skipped: the next poll replaces it.
     pub fn accounts(&self) -> Result<Vec<((String, String), AccountSnapshot)>> {
         let conn = self.db.connection();
-        let mut stmt =
-            conn.prepare("SELECT provider, host, snapshot FROM inbox_accounts ORDER BY provider, host")?;
+        let mut stmt = conn.prepare(
+            "SELECT provider, host, snapshot FROM inbox_accounts ORDER BY provider, host",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -72,7 +73,12 @@ impl Store {
     }
 
     /// Store `snapshot` as the account's last.
-    pub fn save_account(&self, provider: &str, host: &str, snapshot: &AccountSnapshot) -> Result<()> {
+    pub fn save_account(
+        &self,
+        provider: &str,
+        host: &str,
+        snapshot: &AccountSnapshot,
+    ) -> Result<()> {
         self.db.connection().execute(
             "INSERT INTO inbox_accounts (provider, host, snapshot) VALUES (?1, ?2, ?3) \
              ON CONFLICT (provider, host) DO UPDATE SET snapshot = excluded.snapshot",

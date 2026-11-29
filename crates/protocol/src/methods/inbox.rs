@@ -530,11 +530,23 @@ mod tests {
         let v = serde_json::to_value(&row).unwrap();
         assert_eq!(v["updatedAt"], 1);
         assert_eq!(v["reviewDecision"], "changes_requested");
-        assert_eq!(v["checks"], json!({"state": "failing", "failing": 1, "total": 4}));
-        assert_eq!(v["reviewRequests"], json!([{"kind": "team", "org": "acme", "slug": "core"}]));
+        assert_eq!(
+            v["checks"],
+            json!({"state": "failing", "failing": 1, "total": 4})
+        );
+        assert_eq!(
+            v["reviewRequests"],
+            json!([{"kind": "team", "org": "acme", "slug": "core"}])
+        );
         assert_eq!(v["sections"], json!(["review_requested", "mentioned"]));
-        assert_eq!(v["cloneUrls"], json!({"https": "https://github.com/acme/app.git"}));
-        assert_eq!(v["local"], json!({"projects": [{"workspace": "w", "root": 1}]}));
+        assert_eq!(
+            v["cloneUrls"],
+            json!({"https": "https://github.com/acme/app.git"})
+        );
+        assert_eq!(
+            v["local"],
+            json!({"projects": [{"workspace": "w", "root": 1}]})
+        );
         let back: InboxRow = serde_json::from_value(v).unwrap();
         assert_eq!(back, row);
     }

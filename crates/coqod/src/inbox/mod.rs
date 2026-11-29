@@ -4,9 +4,11 @@
 //! #104, ADR 0039).
 //!
 //! - **Accounts.** The inbox covers every code-host account auth knows
-//!   ([`TokenSource::hosts`], Settings → Code hosts). A signed-in one gets
-//!   a [`GitHost`] (in [`InboxService::hosts`]); a signed-out one is listed
-//!   as `signed_out` and not polled.
+//!   ([`TokenSource::hosts`], Settings → Code hosts). A signed-in one is
+//!   polled through its [`GitHost`] in the daemon's registry
+//!   (`DaemonContext::git_hosts`); a signed-out one is listed as
+//!   `signed_out` and not polled. A sign-in change (`codehosts/*`) updates
+//!   the accounts at once.
 //! - **Polling.** Each account is polled every `inbox.poll_interval_s`
 //!   (default 60 s), a third of that while the inbox is on screen
 //!   (`inbox/focus`), five times that once the daemon has stopped its idle
@@ -39,7 +41,6 @@
 pub(crate) mod local;
 pub mod notify;
 pub(crate) mod store;
-pub mod tokens;
 
 #[cfg(test)]
 mod tests;
@@ -142,13 +143,24 @@ impl Default for Pace {
 pub type PaceSource = Arc<dyn Fn() -> Pace + Send + Sync>;
 
 /// Opens the [`GitHost`] of a signed-in account.
-pub type Opener =
-    Arc<dyn Fn(&HostInfo, Arc<dyn TokenSource>) -> coqo_githost::Result<Arc<dyn GitHost>> + Send + Sync>;
+pub type Opener = Arc<
+    dyn Fn(&HostInfo, Arc<dyn TokenSource>) -> coqo_githost::Result<Arc<dyn GitHost>> + Send + Sync,
+>;
 
-/// The real hosts: `coqo_githost::registry::open`.
-pub fn real_opener() -> Opener {
+/// The hosts of `registry` (the daemon's, kept in step with sign-ins),
+/// opening one the registry has not caught up with yet.
+pub fn registry_opener(registry: Arc<HostRegistry>) -> Opener {
     let agent = format!("coqo/{}", crate::daemon::VERSION);
-    Arc::new(move |info, tokens| coqo_githost::registry::open(info, tokens, &agent))
+    Arc::new(move |info, tokens| {
+        if let Some(kind) = ProviderKind::parse(&info.provider)
+            && let Some(host) = registry.get(kind, &info.host)
+        {
+            return Ok(host);
+        }
+        let host = coqo_githost::registry::open(info, tokens, &agent)?;
+        registry.insert(Arc::clone(&host));
+        Ok(host)
+    })
 }
 
 // ---- the stored snapshot -------------------------------------------------------
@@ -174,9 +186,9 @@ pub(crate) struct StoredRow {
 
 impl StoredRow {
     fn details_current(&self) -> bool {
-        self.details_of.as_ref().is_some_and(|(at, sha)| {
-            *at == self.change.updated_at && *sha == self.change.head_sha
-        })
+        self.details_of
+            .as_ref()
+            .is_some_and(|(at, sha)| *at == self.change.updated_at && *sha == self.change.head_sha)
     }
 }
 
@@ -391,7 +403,7 @@ pub struct InboxService {
     polling: tokio::sync::Mutex<()>,
     tokens: Arc<dyn TokenSource>,
     opener: Opener,
-    registry: HostRegistry,
+    registry: Arc<HostRegistry>,
     alerts: Option<Arc<AlertService>>,
     workspaces: Option<Arc<WorkspaceService>>,
     pace: PaceSource,
@@ -412,6 +424,8 @@ pub struct InboxConfig {
     pub tokens: Arc<dyn TokenSource>,
     /// Opens a signed-in account's host.
     pub opener: Opener,
+    /// Where the open hosts are kept.
+    pub registry: Arc<HostRegistry>,
     /// Where alerts go.
     pub alerts: Option<Arc<AlertService>>,
     /// The workspaces, for the local mapping.
@@ -453,7 +467,7 @@ impl InboxService {
             polling: tokio::sync::Mutex::new(()),
             tokens: config.tokens,
             opener: config.opener,
-            registry: HostRegistry::new(),
+            registry: config.registry,
             alerts: config.alerts,
             workspaces: config.workspaces,
             pace: config.pace,
@@ -504,7 +518,10 @@ impl InboxService {
                 user: account.user(),
                 state: account.state.clone(),
                 refreshed_at: account.snapshot.as_ref().map(|s| s.refreshed_at),
-                capabilities: account.host.as_ref().map(|h| capabilities(h.capabilities())),
+                capabilities: account
+                    .host
+                    .as_ref()
+                    .map(|h| capabilities(h.capabilities())),
             });
             if account.state == AccountState::SignedOut {
                 continue;
@@ -1110,7 +1127,8 @@ impl InboxService {
             loop {
                 let next = svc.poll_due().await;
                 svc.refresh_local().await;
-                let wait = (next - svc.clock.now_ms()).clamp(MIN_WAIT_MS, MAX_INTERVAL_S as i64 * 5000);
+                let wait =
+                    (next - svc.clock.now_ms()).clamp(MIN_WAIT_MS, MAX_INTERVAL_S as i64 * 5000);
                 let hosts_changed = async {
                     match &mut code_hosts {
                         Some(rx) => {
@@ -1133,7 +1151,10 @@ impl InboxService {
             let svc = Arc::clone(self);
             let shutdown = shutdown.clone();
             tokio::spawn(async move {
-                let Ok(feed) = workspaces.events(EventsParams { workspace: None }, None).await else {
+                let Ok(feed) = workspaces
+                    .events(EventsParams { workspace: None }, None)
+                    .await
+                else {
                     return;
                 };
                 let mut events = feed.events;
@@ -1177,8 +1198,9 @@ pub fn open(
     let svc = InboxService::open(
         &ctx.data.global_db(),
         InboxConfig {
-            tokens: tokens::HostAuthTokens::shared(ctx.code_hosts.clone()),
-            opener: real_opener(),
+            tokens: Arc::new(ctx.code_hosts.clone()),
+            opener: registry_opener(Arc::clone(&ctx.git_hosts)),
+            registry: Arc::clone(&ctx.git_hosts),
             alerts: Some(alerts),
             workspaces: Some(workspaces),
             pace,
