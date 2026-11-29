@@ -22,6 +22,10 @@
 //!   lines (gutter bar, band, a clickable diamond) and
 //!   [`CodeEditor::set_overlay`] draws a view over the code next to a marker,
 //!   for anchored questions (`markers`).
+//! - **Problems and hover:** [`CodeEditor::set_diagnostics`] underlines
+//!   diagnostics and marks their lines; the hover card shows them with the
+//!   owner's docs and quick fixes ([`HoverRequested`],
+//!   [`CodeEditor::set_hover_content`], `diagnostics`, `hover`).
 //! - **Languages:** [`language_for_path`] and [`language_for`] pick the
 //!   bundled tree-sitter grammar for a file from `coqo-syntax`'s registry.
 //!   Highlighting, folding, indent guides, line numbers and find
@@ -44,11 +48,15 @@ use gpui_kit::{
 use crate::theme::ActiveTokens as _;
 use gpui_kit::component::RopeExt as _;
 
+mod diagnostics;
+mod hover;
 mod markers;
 mod navigation;
 mod syntax;
 mod words;
 
+pub use diagnostics::{Diagnostic, Severity};
+pub use hover::{HoverCard, HoverRequested, QuickFix, QuickFixChosen};
 pub use markers::{AskClicked, CodeMarker, MarkerClicked, OverlayAnchor};
 pub use navigation::{NavigateRequested, word_at};
 pub use syntax::{FoldKind, OutlineItem, Symbol, SymbolKind};
@@ -204,6 +212,10 @@ pub struct CodeEditor {
     syntax: syntax::Syntax,
     /// Word completion's switch and language, shared with its provider.
     words: Rc<words::Shared>,
+    /// The language servers' diagnostics (#498).
+    problems: diagnostics::Diagnostics,
+    /// The hover card (#498).
+    hover: hover::Hover,
     _edits: Subscription,
 }
 
@@ -219,6 +231,8 @@ impl EventEmitter<EditorEdits> for CodeEditor {}
 impl EventEmitter<MarkerClicked> for CodeEditor {}
 impl EventEmitter<AskClicked> for CodeEditor {}
 impl EventEmitter<NavigateRequested> for CodeEditor {}
+impl EventEmitter<HoverRequested> for CodeEditor {}
+impl EventEmitter<QuickFixChosen> for CodeEditor {}
 
 impl CodeEditor {
     /// An editor with line numbers, showing `text`.
@@ -256,7 +270,11 @@ impl CodeEditor {
                     let text = after.slice(edit.start_byte..edit.new_end_byte).to_string();
                     (edit.start_byte..edit.old_end_byte, text)
                 })
-                .collect();
+                .collect::<Vec<TextEdit>>();
+            let moved: Vec<(Range<usize>, usize)> =
+                edits.iter().map(|(r, t)| (r.clone(), t.len())).collect();
+            this.follow_diagnostics(&moved, cx);
+            this.close_hover(cx);
             this.follow_edits(cx);
             this.sync_folds(cx);
             cx.emit(EditorEdits {
@@ -264,6 +282,7 @@ impl CodeEditor {
                 edits,
             });
         });
+        hover::install(&state, cx.entity().downgrade(), cx);
         Self {
             state,
             history: None,
@@ -273,6 +292,8 @@ impl CodeEditor {
             menu_items: Rc::default(),
             syntax: Default::default(),
             words: Rc::default(),
+            problems: Default::default(),
+            hover: Default::default(),
             _edits: edits,
         }
     }
@@ -399,6 +420,12 @@ impl CodeEditor {
         self.state
             .update(cx, |state, cx| state.apply_remote_edits(edits, window, cx));
         self.keep_viewport(anchor, edits, cx);
+        // Pre-edit coordinates: the last edit first, so earlier ones stay put.
+        let mut moved: Vec<(Range<usize>, usize)> =
+            edits.iter().map(|(r, t)| (r.clone(), t.len())).collect();
+        moved.sort_by_key(|(r, _)| std::cmp::Reverse((r.start, r.end)));
+        self.follow_diagnostics(&moved, cx);
+        self.close_hover(cx);
         self.follow_edits(cx);
         self.sync_folds(cx);
         cx.emit(EditorEdits {
@@ -677,7 +704,8 @@ impl Render for CodeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Folds follow any change to the text, however it came about.
         self.sync_folds(cx);
-        let overlays = self.render_overlays(window, cx);
+        let mut overlays = self.render_overlays(window, cx);
+        overlays.extend(self.render_hover(cx));
         let p = &cx.tokens().palette;
         let gutter = GutterStyle::default()
             .with_gap(px(GUTTER_GAP))
@@ -688,11 +716,13 @@ impl Render for CodeEditor {
             .size_full()
             .overflow_hidden()
             .on_mouse_move(cx.listener(|this, e: &gpui_kit::MouseMoveEvent, _, cx| {
-                this.hover_at(e.position.y, cx)
+                this.hover_at(e.position.y, cx);
+                this.track_pointer(e.position, cx);
             }))
-            .on_mouse_exit(
-                cx.listener(|this, _: &gpui_kit::MouseExitEvent, _, cx| this.hover_at(px(-1.), cx)),
-            )
+            .on_mouse_exit(cx.listener(|this, _: &gpui_kit::MouseExitEvent, _, cx| {
+                this.hover_at(px(-1.), cx);
+                this.pointer_left(cx);
+            }))
             .capture_action(cx.listener(|this, _: &Undo, window, cx| {
                 this.on_history(HistoryAction::Undo, window, cx)
             }))
@@ -743,3 +773,6 @@ mod word_tests;
 
 #[cfg(test)]
 mod viewport_tests;
+
+#[cfg(test)]
+mod diagnostics_tests;

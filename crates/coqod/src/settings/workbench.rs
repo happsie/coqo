@@ -42,6 +42,12 @@ pub const REVIEW_SKILL: &str = "review.skill";
 /// `editor.format_on_save`: saving a file formats it first with its
 /// language server (#50).
 pub const FORMAT_ON_SAVE: &str = "editor.format_on_save";
+/// `editor.tab_size`: columns per indent level when formatting a file
+/// whose `.editorconfig` and text don't say (#498).
+pub const TAB_SIZE: &str = "editor.tab_size";
+/// `editor.insert_spaces`: indent with spaces when formatting a file whose
+/// `.editorconfig` and text don't say (#498).
+pub const INSERT_SPACES: &str = "editor.insert_spaces";
 /// `updates.check`: the daemon checks GitHub Releases (ADR 0031).
 pub const UPDATES_CHECK: &str = "updates.check";
 /// `updates.channel`: `stable`, or `pre` for pre-releases too.
@@ -196,6 +202,16 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
                 "Saving a file formats it first with its language server, when the \
              language's intellisense is on. A repository's .coqo/settings.toml can \
              set it too.",
+            ),
+            Setting::integer(TAB_SIZE.parse()?, "Tab size", 4)
+                .with_bounds(Some(1.0), Some(16.0))
+                .with_description(
+                    "Columns per indent level when formatting a file. A file's .editorconfig, \
+                     or the indentation its text already uses, comes first.",
+                ),
+            Setting::boolean(INSERT_SPACES.parse()?, "Indent with spaces", true).with_description(
+                "Spaces or tabs when formatting a file. A file's .editorconfig, or the \
+                 indentation its text already uses, comes first.",
             ),
         ],
     )?;

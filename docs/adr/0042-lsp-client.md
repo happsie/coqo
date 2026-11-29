@@ -162,6 +162,7 @@ Each language's servers are built in a module of `coqo_lsp_client::lang` (`lang:
   - `lsp/format` (whole document) runs it instead of the server's formatting, when all of these hold: the file's server is running (the bolt is on), the file matches the formatter's patterns, its switch option isn't `false`, and the project has the program. The program is the nearest `local_bin` (`node_modules/.bin/prettier`) at or above the file, within the workspace root.
   - It runs in the folder that holds that `node_modules`, with the text on stdin; `{path}` in its arguments is the file's path. The result is one edit covering only the changed middle, and the result's `server` is the formatter's name.
   - If it fails, the route fails with its first stderr line. Without a program, or for range formatting, the server formats.
+- **Indentation** (#498): with `fileIndent`, `lsp/format` sends the file's own indentation as `tabSize` and `insertSpaces`: its `.editorconfig` (nearest files first, up to `root = true`), else what its text uses (tabs, or the most common step of its space indents); the request's `tabSize` and `insertSpaces` fill in what neither says. Format on save sets it, with the `editor.tab_size` and `editor.insert_spaces` settings as the fallback.
 - **Tests:**
   - unit tests of the root rule and the configuration in the module;
   - a real-server test against a fixture under `fixtures/` (`crates/lsp-client/tests/<language>.rs`, sharing `tests/common`). It skips when the server isn't installed, and finds it like Coqo does or at `COQO_TEST_<SERVER>`.

@@ -97,6 +97,7 @@ use coqo_protocol::methods::questions::{Question, QuestionId, QuestionStatus};
 
 mod blame;
 pub mod nav;
+pub mod problems;
 mod steps;
 pub mod threads;
 
@@ -169,6 +170,7 @@ pub fn init(cx: &mut App) {
         ],
     );
     super::navigation::init(cx);
+    problems::init(cx);
 }
 
 /// What the tab shows.
@@ -356,6 +358,10 @@ pub struct FileEditor {
     blame_wanted: bool,
     /// The outline panel is shown.
     outline_open: bool,
+    /// The diagnostic sets given to the editor: server and generation (#498).
+    diagnostic_sets: Vec<(String, u64)>,
+    /// The servers being asked about the hovered code (#498).
+    hover_request: Task<()>,
     _opening: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _saving: Option<Task<()>>,
@@ -517,6 +523,8 @@ impl FileEditor {
             blame: None,
             blame_wanted: false,
             outline_open: false,
+            diagnostic_sets: Vec::new(),
+            hover_request: Task::ready(()),
             _opening: None,
             _changes: None,
             _saving: None,
@@ -1005,6 +1013,8 @@ impl FileEditor {
                         this.navigate_at(e.offset, crate::codenav::NavKind::Definition, window, cx)
                     },
                 ));
+                // Squiggles and the hover card (#498).
+                self.follow_problems(&editor, window, cx);
                 // The server's outline once the file's language is turned on.
                 if let Some(bolt) = crate::intellisense::Bolt::global(cx) {
                     self._subscriptions
@@ -1101,6 +1111,7 @@ impl FileEditor {
         // The ranges of a list taken before the buffer opened are of the
         // file on disk; list this file again for the open buffer's.
         self.sync_markers(cx);
+        self.sync_diagnostics(cx);
         let (root, path) = (self.root, self.path.clone());
         if let Some(store) = self.questions.clone() {
             store.update(cx, |store, cx| store.relist_file(root, &path, cx));
@@ -1308,6 +1319,8 @@ impl FileEditor {
                 return;
             }
         }
+        // A set that waited for this revision.
+        self.sync_diagnostics(cx);
     }
 
     /// Feed one change to the replica and the editor. `false` if the stream
@@ -1533,14 +1546,29 @@ impl FileEditor {
     /// formatter that fails or has nothing to say never blocks the save.
     fn format_then_save(&mut self, daemon: &Entity<Daemon>, cx: &mut Context<Self>) {
         self.formatting = true;
+        // The file's own indentation; the editor settings where it says
+        // nothing (#498).
+        let settings = crate::settings::get(cx);
+        let ws = Some(&self.workspace);
+        let tab_size = settings
+            .value(crate::settings::TAB_SIZE, ws)
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(4);
+        let insert_spaces = settings
+            .value(crate::settings::INSERT_SPACES, ws)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         let call = daemon.read(cx).request::<lspm::Format>(lspm::FormatParams {
             workspace: self.workspace.clone(),
             root: self.root,
             path: self.path.clone(),
             range: None,
             rev: None,
-            tab_size: 4,
-            insert_spaces: true,
+            tab_size,
+            insert_spaces,
+            file_indent: true,
             apply: true,
         });
         self._formatting = Some(cx.spawn(async move |this, cx| {
@@ -2568,6 +2596,14 @@ impl Render for FileEditor {
             )
             .on_action(
                 cx.listener(|this, _: &ToggleOutline, window, cx| this.toggle_outline(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &problems::NextProblem, window, cx| {
+                this.go_to_problem(true, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &problems::PreviousProblem, window, cx| {
+                    this.go_to_problem(false, window, cx)
+                }),
             )
             .on_action(cx.listener(|this, _: &FoldAll, _, cx| {
                 this.with_editor(cx, |editor, cx| editor.fold_all(cx))

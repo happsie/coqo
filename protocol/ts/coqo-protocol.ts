@@ -2260,6 +2260,8 @@ export type FoldingResult = {
 export type FormatParams = {
   /** Apply the edits to the open buffer (a `format` change) or the file. */
   apply?: boolean;
+  /** Use the file's own indentation: its `.editorconfig`, else what its text uses. `tab_size` and `insert_spaces` fill in what neither says. */
+  fileIndent?: boolean;
   /** Indent with spaces. */
   insertSpaces: boolean;
   /** `/`-separated path of the file, relative to the root. */

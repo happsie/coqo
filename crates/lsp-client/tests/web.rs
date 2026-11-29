@@ -230,7 +230,7 @@ async fn vtsls_on_the_storefront() {
     s.open("src/ugly.ts");
     let fmt = s
         .mgr
-        .format(&s.doc("src/ugly.ts"), None, 2, true, true)
+        .format(&s.doc("src/ugly.ts"), None, (2, true), true)
         .await
         .unwrap();
     assert_eq!(fmt.server.as_deref(), Some("prettier"), "{fmt:?}");
@@ -245,7 +245,7 @@ async fn vtsls_on_the_storefront() {
     s.mgr.reset_doc(WS, &root.join("src/ugly.ts"), ugly, 1);
     let fmt = s
         .mgr
-        .format(&s.doc("src/ugly.ts"), None, 2, true, false)
+        .format(&s.doc("src/ugly.ts"), None, (2, true), false)
         .await
         .unwrap();
     assert_eq!(fmt.server.as_deref(), Some(web::VTSLS));
@@ -403,7 +403,7 @@ async fn companions_on_the_storefront() {
     s.log(&format!("completion items: {}", items.items.len()));
 
     // The project's Prettier formats CSS too.
-    let fmt = s.mgr.format(&c, None, 2, true, false).await.unwrap();
+    let fmt = s.mgr.format(&c, None, (2, true), false).await.unwrap();
     assert_eq!(fmt.server.as_deref(), Some("prettier"));
 
     for id in [web::ESLINT, web::HTML, web::CSS, web::JSON, web::EMMET] {

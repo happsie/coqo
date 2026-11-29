@@ -174,6 +174,25 @@ pub trait LspHost: Send + Sync + 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Caller(pub u64);
 
+/// The indentation [`LspManager::format`] formats with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Indent {
+    /// Exactly this.
+    Given { tab_size: u32, insert_spaces: bool },
+    /// The file's own (`.editorconfig`, else its text), this where it
+    /// says nothing (#498).
+    FileOr { tab_size: u32, insert_spaces: bool },
+}
+
+impl From<(u32, bool)> for Indent {
+    fn from((tab_size, insert_spaces): (u32, bool)) -> Self {
+        Indent::Given {
+            tab_size,
+            insert_spaces,
+        }
+    }
+}
+
 /// A document address the host resolved: workspace and absolute path.
 #[derive(Clone, Debug)]
 pub struct DocRef {
@@ -2519,10 +2538,10 @@ impl LspManager {
         &self,
         doc: &DocRef,
         range: Option<TextRange>,
-        tab_size: u32,
-        insert_spaces: bool,
+        indent: impl Into<Indent>,
         apply: bool,
     ) -> Result<FormatResult, ErrorObject> {
+        let indent = indent.into();
         let capability = if range.is_some() {
             "documentRangeFormattingProvider"
         } else {
@@ -2551,6 +2570,23 @@ impl LspManager {
                 .finish_format(doc, rev, uri, edits, formatter.name, apply)
                 .await;
         }
+        let (tab_size, insert_spaces) = match indent {
+            Indent::Given {
+                tab_size,
+                insert_spaces,
+            } => (tab_size, insert_spaces),
+            Indent::FileOr {
+                tab_size,
+                insert_spaces,
+            } => {
+                let (path, body) = (doc.path.clone(), text.to_string_lossless());
+                tokio::task::spawn_blocking(move || {
+                    crate::indent::file_indent(&path, &body).resolve((tab_size, insert_spaces))
+                })
+                .await
+                .unwrap_or((tab_size, insert_spaces))
+            }
+        };
         let options = json!({"tabSize": tab_size, "insertSpaces": insert_spaces, "trimTrailingWhitespace": true});
         let (method, params) = match range {
             Some(r) => (

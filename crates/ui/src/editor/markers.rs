@@ -178,6 +178,13 @@ pub(super) struct Overlays {
     room: Cell<Option<Pixels>>,
 }
 
+impl Overlays {
+    /// The editor's bounds in the last frame.
+    pub(super) fn frame(&self) -> Option<Bounds<Pixels>> {
+        self.frame.get()
+    }
+}
+
 /// The lines `range` touches in `text`: the line of its start up to the
 /// line of its last byte (an empty range is its line).
 fn lines_of(text: &Rope, range: &Range<usize>) -> Range<usize> {
