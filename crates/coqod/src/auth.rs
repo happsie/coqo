@@ -18,9 +18,13 @@
 //! Closing an agent session ([`Auth::revoke_session`]) also closes the
 //! connections attached with its scope ([`Authenticator::revoked`]).
 //!
+//! Connections let in by a one-time token are `coqod mcp` bridges; while
+//! they last they count as the session's attached editor tools
+//! ([`Auth::attachments`], #201).
+//!
 //! [`daemon::acquire`]: crate::daemon::acquire
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -29,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use coqo_client::{RuntimeDir, TOKEN_FILE};
-use coqo_protocol::{Authenticator, Revoked, Scope, SessionToken, Unauthorized};
+use coqo_protocol::{Admission, Authenticator, Revoked, Scope, SessionToken, Unauthorized};
 use nix::fcntl::{OFlag, renameat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use tokio::net::UnixStream;
@@ -56,7 +60,10 @@ pub fn generate_token() -> io::Result<SessionToken> {
 pub const TICKET_TTL: Duration = Duration::from_secs(60);
 
 /// An agent session: (workspace, session).
-type SessionKey = (String, String);
+pub type SessionKey = (String, String);
+
+/// How many `coqod mcp` bridges each agent session has attached.
+pub type Attachments = HashMap<SessionKey, usize>;
 
 /// The tokens the daemon accepts. Cheap to clone; clones share the table.
 #[derive(Clone)]
@@ -64,6 +71,8 @@ pub struct Auth {
     inner: Arc<Mutex<Tokens>>,
     /// Agent sessions whose scope was revoked. Their connections close.
     revoked: Arc<watch::Sender<HashSet<SessionKey>>>,
+    /// The bridges attached now, per session ([`Self::attachments`]).
+    attached: Arc<watch::Sender<Attachments>>,
 }
 
 struct Tokens {
@@ -116,7 +125,15 @@ impl Auth {
                 tickets: Vec::new(),
             })),
             revoked: Arc::new(watch::channel(HashSet::new()).0),
+            attached: Arc::new(watch::channel(HashMap::new()).0),
         }
+    }
+
+    /// How many `coqod mcp` bridges each agent session has attached: the
+    /// connections let in by its one-time tokens that are still open.
+    /// Sessions with none are left out.
+    pub fn attachments(&self) -> watch::Receiver<Attachments> {
+        self.attached.subscribe()
     }
 
     fn lock(&self) -> MutexGuard<'_, Tokens> {
@@ -215,6 +232,16 @@ impl Auth {
         token: Option<&SessionToken>,
         now: Instant,
     ) -> Result<Scope, Unauthorized> {
+        self.redeem_at(token, now).map(|(scope, _)| scope)
+    }
+
+    /// The scope `token` grants at `now`, and whether it was a one-time
+    /// token.
+    fn redeem_at(
+        &self,
+        token: Option<&SessionToken>,
+        now: Instant,
+    ) -> Result<(Scope, bool), Unauthorized> {
         let Some(token) = token else {
             return Err(Unauthorized(format!(
                 "coqod requires a session token: send the one in `{TOKEN_FILE}` in its runtime \
@@ -246,9 +273,9 @@ impl Auth {
                 age = ?now.saturating_duration_since(ticket.issued),
                 "one-time token redeemed"
             );
-            scope = Some(ticket.scope);
+            return Ok((ticket.scope, true));
         }
-        scope.ok_or_else(|| {
+        scope.map(|s| (s, false)).ok_or_else(|| {
             Unauthorized(
                 "invalid session token (if coqod restarted, reconnect to pick up its new token; \
                  the one-time tokens coqod gives `coqod mcp` work once, shortly after it starts)"
@@ -263,6 +290,23 @@ impl Authenticator for Auth {
         self.authenticate_at(token, Instant::now())
     }
 
+    fn admit(&self, token: Option<&SessionToken>) -> Result<Admission, Unauthorized> {
+        let (scope, ticket) = self.redeem_at(token, Instant::now())?;
+        let revoked = self.revoked(&scope);
+        let revoked: Revoked = match &scope {
+            Scope::Session { workspace, session } if ticket => {
+                // A bridge: attached for as long as the server holds this.
+                let attached = Attached::new(&self.attached, (workspace.clone(), session.clone()));
+                Box::pin(async move {
+                    let _attached = attached;
+                    revoked.await;
+                })
+            }
+            _ => revoked,
+        };
+        Ok(Admission { scope, revoked })
+    }
+
     fn revoked(&self, scope: &Scope) -> Revoked {
         let Scope::Session { workspace, session } = scope else {
             return Box::pin(std::future::pending());
@@ -275,6 +319,35 @@ impl Authenticator for Auth {
                 std::future::pending::<()>().await;
             }
         })
+    }
+}
+
+/// One attached bridge, counted in [`Auth::attachments`] until dropped.
+struct Attached {
+    table: Arc<watch::Sender<Attachments>>,
+    key: SessionKey,
+}
+
+impl Attached {
+    fn new(table: &Arc<watch::Sender<Attachments>>, key: SessionKey) -> Self {
+        table.send_modify(|t| *t.entry(key.clone()).or_default() += 1);
+        Self {
+            table: Arc::clone(table),
+            key,
+        }
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        self.table.send_modify(|t| {
+            if let Some(n) = t.get_mut(&self.key) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    t.remove(&self.key);
+                }
+            }
+        });
     }
 }
 

@@ -199,6 +199,9 @@ impl Shared {
             }
             _ => {}
         }
+        if let Some(reason) = convert::editor_tools_failed(update) {
+            route.events.update(AgentUpdate::EditorToolsFailed(reason));
+        }
         match convert::update(update) {
             Some(mut u) => {
                 self.map_terminals(id, &mut u);

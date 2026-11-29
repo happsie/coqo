@@ -3,18 +3,20 @@
 //! End to end in-process: an agent session gets the `coqo-editor` server
 //! spec with a one-time token off `argv`; the bridge launched from that spec
 //! reaches its own workspace through the real router and route policy, and
-//! nothing else; closing the session cuts the bridge off.
+//! nothing else; closing the session cuts the bridge off. The session shows
+//! whether its bridge is attached (#201).
 
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use coqo_agents::model::ContentBlock;
-use coqo_agents::model::{CreateSessionParams, ProviderInfo};
+use coqo_agents::model::{
+    ContentBlock, CreateSessionParams, EditorTools, ProviderInfo, SessionId, SessionInfo,
+};
 use coqo_agents::testing::{Call, ScriptedProvider};
 use coqo_agents::{
-    AgentProvider, ManagerOptions, McpServer, McpServerSource, ProviderError, ProviderRegistry,
-    SessionManager, SessionStore,
+    AgentProvider, AgentUpdate, ManagerOptions, McpServer, McpServerSource, ProviderError,
+    ProviderRegistry, SessionManager, SessionStore,
 };
 use coqo_client::{RUNTIME_DIR_ENV, SESSION_TOKEN_ENV};
 use coqo_mcp::{BridgeError, BridgeOptions, Exit, ToolRegistry};
@@ -23,6 +25,7 @@ use coqo_protocol::methods::workspace::{self as wsm, WorkspaceInfo};
 use coqo_protocol::{
     Client, ClientConfig, ProtocolError, Server, ServerConfig, SessionToken, codes,
 };
+use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{
@@ -30,7 +33,7 @@ use tokio::io::{
 };
 use tokio::task::JoinHandle;
 
-use super::{EditorMcp, revoke_on_close};
+use super::{EditorMcp, revoke_on_close, track_attachments};
 use crate::auth::TICKET_TTL;
 use crate::cli::{self, Mode};
 use crate::daemon::DaemonContext;
@@ -115,6 +118,7 @@ impl Harness {
         )
         .unwrap();
         revoke_on_close(&manager, self.ctx.auth.clone(), self.ctx.shutdown.clone());
+        track_attachments(&manager, &self.ctx.auth, self.ctx.shutdown.clone());
         manager
     }
 
@@ -273,6 +277,25 @@ impl Bridge {
                 .to_owned(),
             result["structuredContent"].clone(),
         )
+    }
+
+    /// The agent stops the server: it closes stdin, and the bridge exits
+    /// and drops its daemon connection.
+    async fn quit(self) -> Exit {
+        let Self {
+            lines,
+            stdin,
+            task,
+            daemon,
+            ..
+        } = self;
+        // Both halves of the pipe: then the bridge reads end of file.
+        drop((lines, stdin, daemon));
+        tokio::time::timeout(TIMEOUT, task)
+            .await
+            .expect("the bridge exits")
+            .unwrap()
+            .unwrap()
     }
 
     async fn exit(self) -> Exit {
@@ -578,6 +601,8 @@ async fn the_daemon_injects_the_server_by_default() {
         criteria: Vec::new(),
         tool_use: Vec::new(),
         worktrees: Vec::new(),
+        editor_tools: None,
+        editor_tools_reason: None,
         skeleton_mode: None,
         mode: None,
         closed: false,
@@ -592,4 +617,157 @@ async fn the_daemon_injects_the_server_by_default() {
     assert!(servers[0].command.is_absolute());
     assert_eq!(super::coqod_binary().unwrap(), exe);
     ctx.shutdown.cancel();
+}
+
+/// A session in a fresh workspace, on the `fake` provider.
+async fn editor_session(h: &Harness, admin: &Client) -> (TempDir, WorkspaceInfo, SessionInfo) {
+    let (dir, ws) = workspace(admin, "a.txt").await;
+    let session = h
+        .manager()
+        .create(CreateSessionParams {
+            provider: "fake".into(),
+            cwd: dir.path().to_str().unwrap().to_owned(),
+            workspace: Some(ws.id.0.clone()),
+            title: None,
+            mode: None,
+            from: None,
+        })
+        .await
+        .unwrap();
+    (dir, ws, session)
+}
+
+/// Waits until `id`'s editor tools are `want`, as `sessions/changes` says.
+async fn tools_become(manager: &SessionManager, id: &SessionId, want: EditorTools) -> SessionInfo {
+    let mut events = manager.changes(None, None).unwrap().events;
+    let info = manager.snapshot(id).unwrap().info;
+    if info.editor_tools == Some(want) {
+        return info;
+    }
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let change = events.next().await.expect("the feed is open").unwrap();
+            if change.event.id == *id && change.event.editor_tools == Some(want) {
+                return change.event;
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("editor tools never became {want:?}"))
+}
+
+#[tokio::test]
+async fn the_session_shows_whether_its_bridge_is_attached() {
+    let h = Harness::start();
+    let admin = h.connect(h.ctx.auth.daemon_token()).await.unwrap();
+    let (_dir, ws, session) = editor_session(&h, &admin).await;
+    let id = &session.id;
+    // Given the server, not attached yet.
+    assert_eq!(session.editor_tools, Some(EditorTools::Disconnected));
+
+    let first = Bridge::launch(&h, &h.last_spec(), None).await;
+    tools_become(h.manager(), id, EditorTools::Connected).await;
+    // A second bridge of the same session (a token of its own) keeps it
+    // connected after the first exits; the last one to go disconnects it.
+    let ticket = h
+        .ctx
+        .auth
+        .issue_ticket(ws.id.0.clone(), id.0.clone(), TICKET_TTL)
+        .unwrap();
+    let second = Bridge::launch(&h, &h.last_spec(), Some(ticket.expose())).await;
+    assert_eq!(first.quit().await, Exit::StdinClosed);
+    let mut attachments = h.ctx.auth.attachments();
+    attachments
+        .wait_for(|a| a.get(&(ws.id.0.clone(), id.0.clone())) == Some(&1))
+        .await
+        .unwrap();
+    assert_eq!(second.quit().await, Exit::StdinClosed);
+    let info = tools_become(h.manager(), id, EditorTools::Disconnected).await;
+    assert_eq!(info.editor_tools_reason, None);
+    assert!(h.ctx.auth.attachments().borrow().is_empty());
+
+    // The daemon cuts a bridge when the session closes.
+    let ticket = h
+        .ctx
+        .auth
+        .issue_ticket(ws.id.0.clone(), id.0.clone(), TICKET_TTL)
+        .unwrap();
+    let bridge = Bridge::launch(&h, &h.last_spec(), Some(ticket.expose())).await;
+    tools_become(h.manager(), id, EditorTools::Connected).await;
+    assert!(h.manager().close(id).await.unwrap());
+    assert_eq!(bridge.exit().await, Exit::DaemonGone);
+    let info = tools_become(h.manager(), id, EditorTools::Disconnected).await;
+    assert!(info.closed);
+    // A daemon-token or reusable-token connection is not a bridge.
+    assert!(h.ctx.auth.attachments().borrow().is_empty());
+    let _admin2 = h.connect(h.ctx.auth.daemon_token()).await.unwrap();
+    assert!(h.ctx.auth.attachments().borrow().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_notice_shows_failed_until_a_bridge_attaches() {
+    let provider = ScriptedProvider::new();
+    let h = Harness::open(SessionStore::open_in_memory().unwrap(), provider.clone());
+    let admin = h.connect(h.ctx.auth.daemon_token()).await.unwrap();
+    let (_dir, _ws, session) = editor_session(&h, &admin).await;
+    let id = &session.id;
+    let events = provider.events().pop().expect("the session's events");
+
+    // What coqo-acp-host reports for the adapter's mcpServerStatus notice.
+    let head = h.manager().snapshot(id).unwrap().head;
+    events.update(AgentUpdate::EditorToolsFailed(
+        "  Its tools are unavailable in this session. spawn ENOENT ".into(),
+    ));
+    let info = h.manager().snapshot(id).unwrap().info;
+    assert_eq!(info.editor_tools, Some(EditorTools::Failed));
+    assert_eq!(
+        info.editor_tools_reason.as_deref(),
+        Some("Its tools are unavailable in this session. spawn ENOENT")
+    );
+    // A detach does not hide the failure.
+    let info = h.manager().editor_tools_attached(id, false).unwrap();
+    assert_eq!(info.editor_tools, Some(EditorTools::Failed));
+    // Not in the transcript.
+    assert_eq!(h.manager().snapshot(id).unwrap().head, head);
+
+    // A bridge that does attach wins.
+    let bridge = Bridge::launch(&h, &h.last_spec(), None).await;
+    let info = tools_become(h.manager(), id, EditorTools::Connected).await;
+    assert_eq!(info.editor_tools_reason, None);
+    // And a failure while attached shows too: Claude Code gave up on it.
+    events.update(AgentUpdate::EditorToolsFailed(String::new()));
+    let info = h.manager().snapshot(id).unwrap().info;
+    assert_eq!(info.editor_tools, Some(EditorTools::Failed));
+    assert_eq!(info.editor_tools_reason, None);
+    drop(bridge);
+}
+
+#[tokio::test]
+async fn without_the_server_the_tools_are_off() {
+    // What `COQO_EDITOR_MCP=0` gives the session manager: no MCP source.
+    let manager = SessionManager::open(
+        SessionStore::open_in_memory().unwrap(),
+        Arc::new(Fake(ScriptedProvider::new())),
+        ManagerOptions::default(),
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let create = |workspace: Option<&str>| CreateSessionParams {
+        provider: "fake".into(),
+        cwd: dir.path().to_str().unwrap().to_owned(),
+        workspace: workspace.map(Into::into),
+        title: None,
+        mode: None,
+        from: None,
+    };
+    let session = manager.create(create(Some("ws-1"))).await.unwrap();
+    assert_eq!(session.editor_tools, Some(EditorTools::Off));
+    // Nothing turns them on.
+    let info = manager.editor_tools_attached(&session.id, true).unwrap();
+    assert_eq!(info.editor_tools, Some(EditorTools::Off));
+    // A session without a workspace never gets the server: nothing to show.
+    let loose = manager.create(create(None)).await.unwrap();
+    assert_eq!(loose.editor_tools, None);
+    let json = serde_json::to_value(&session).unwrap();
+    assert_eq!(json["editorTools"], "off");
 }

@@ -16,6 +16,11 @@
 //! tokens stop working and the bridge's connection is cut, so the bridge
 //! exits.
 //!
+//! [`track_attachments`] shows whether a session's bridge is attached
+//! (`SessionInfo::editor_tools`, #201): the agent reports a server that
+//! fails to start, but not one that connects, so `connected` comes from the
+//! daemon, which sees the bridge's connection open and close.
+//!
 //! Every agent session with a workspace gets the server ([`source`]):
 //! each start and resume, and the fresh start after a failed resume. Set
 //! `COQO_EDITOR_MCP=0` to leave it out, for debugging an agent without it.
@@ -23,12 +28,13 @@
 //! adapter loads the user's Claude Code settings (`settingSources` user,
 //! project and local) and adds Coqo's servers to them (ADR 0012).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use coqo_agents::model::SessionInfo;
+use coqo_agents::model::{SessionId, SessionInfo};
 use coqo_agents::{McpServer, McpServerSource, SessionManager};
 use coqo_client::{DaemonPaths, RUNTIME_DIR_ENV, SESSION_TOKEN_ENV};
 use futures_util::StreamExt as _;
@@ -193,6 +199,33 @@ pub fn revoke_on_close(manager: &SessionManager, auth: Auth, shutdown: Cancellat
             tokio::select! {
                 () = shutdown.cancelled() => return,
                 () = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
+        }
+    });
+}
+
+/// Tell `manager` when a session's first bridge attaches and its last one
+/// detaches ([`Auth::attachments`] to
+/// [`SessionManager::editor_tools_attached`]), until `shutdown`.
+pub fn track_attachments(manager: &SessionManager, auth: &Auth, shutdown: CancellationToken) {
+    let manager = manager.clone();
+    let mut attachments = auth.attachments();
+    tokio::spawn(async move {
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        loop {
+            let now: HashSet<_> = attachments.borrow_and_update().keys().cloned().collect();
+            let attached = now.difference(&seen).map(|k| (k, true));
+            let detached = seen.difference(&now).map(|k| (k, false));
+            for ((_, session), attached) in attached.chain(detached) {
+                let id = SessionId(session.clone());
+                if let Err(e) = manager.editor_tools_attached(&id, attached) {
+                    tracing::debug!(%session, attached, error = %e, "cannot record the editor tools status");
+                }
+            }
+            seen = now;
+            tokio::select! {
+                () = shutdown.cancelled() => return,
+                changed = attachments.changed() => if changed.is_err() { return },
             }
         }
     });
