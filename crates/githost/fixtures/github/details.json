@@ -1,0 +1,52 @@
+{
+  "data": {
+    "c0": {
+      "pullRequest": {
+        "id": "PR_kwFAKE0000000482",
+        "number": 482,
+        "title": "Add volume discount to checkout",
+        "url": "https://github.com/acme-example/checkout-service/pull/482",
+        "state": "OPEN",
+        "isDraft": false,
+        "createdAt": "2026-11-28T08:00:00Z",
+        "updatedAt": "2026-11-29T08:00:00Z",
+        "additions": 96,
+        "deletions": 3,
+        "changedFiles": 5,
+        "reviewDecision": "REVIEW_REQUIRED",
+        "headRefOid": "1111111111111111111111111111111111111111",
+        "repository": {
+          "name": "checkout-service",
+          "owner": { "login": "acme-example" },
+          "url": "https://github.com/acme-example/checkout-service",
+          "sshUrl": "git@github.com:acme-example/checkout-service.git"
+        },
+        "author": { "__typename": "User", "login": "alice-example" },
+        "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "PENDING" } } } ] },
+        "reviewRequests": { "nodes": [ { "requestedReviewer": { "__typename": "User", "login": "octo-viewer" } } ] },
+        "body": "Applies a discount for orders of ten items or more.\n\n- [x] tests",
+        "baseRefName": "main",
+        "headRefName": "feature/volume-discount",
+        "baseRefOid": "0000000000000000000000000000000000000aaa",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "BLOCKED",
+        "closedAt": null,
+        "mergedAt": null,
+        "isCrossRepository": true,
+        "headRepository": { "name": "checkout-service", "owner": { "login": "alice-example" } },
+        "labels": { "nodes": [ { "name": "pricing", "color": "0e8a16" }, { "name": "needs-qa", "color": "fbca04" } ] },
+        "assignees": { "nodes": [ { "__typename": "User", "login": "bob-example" } ] }
+      }
+    },
+    "c1": { "pullRequest": null },
+    "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4989, "resetAt": "2026-11-29T11:00:00Z" }
+  },
+  "errors": [
+    {
+      "type": "NOT_FOUND",
+      "path": ["c1", "pullRequest"],
+      "locations": [ { "line": 3, "column": 66 } ],
+      "message": "Could not resolve to a PullRequest with the number of 9999."
+    }
+  ]
+}

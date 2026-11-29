@@ -1,0 +1,119 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "reviewThreads": {
+          "totalCount": 3,
+          "pageInfo": { "hasNextPage": true, "endCursor": "dGhyZWFkczoy" },
+          "nodes": [
+            {
+              "id": "PRRT_kwFAKEthread0001",
+              "path": "src/main/java/acme/CheckoutService.java",
+              "subjectType": "LINE",
+              "diffSide": "RIGHT",
+              "startDiffSide": "RIGHT",
+              "line": 43,
+              "startLine": 42,
+              "originalLine": 43,
+              "originalStartLine": 42,
+              "isOutdated": false,
+              "isResolved": false,
+              "resolvedBy": null,
+              "viewerCanReply": true,
+              "viewerCanResolve": true,
+              "viewerCanUnresolve": false,
+              "comments": {
+                "pageInfo": { "hasNextPage": false },
+                "nodes": [
+                  {
+                    "id": "PRRC_kwFAKEcomment01",
+                    "author": { "__typename": "User", "login": "carol-example" },
+                    "body": "Should we log the applied discount here?",
+                    "createdAt": "2026-11-29T07:00:00Z",
+                    "lastEditedAt": null,
+                    "url": "https://github.com/acme-example/checkout-service/pull/482#discussion_r1",
+                    "state": "SUBMITTED",
+                    "diffHunk": "@@ -40,3 +40,5 @@\n         Order order = orders.create(req);\n+        BigDecimal discount = discounts.volumeDiscount(order);\n+        order.applyDiscount(discount);",
+                    "pullRequestReview": { "id": "PRR_kwFAKEreview001" },
+                    "commit": { "oid": "1111111111111111111111111111111111111111" },
+                    "originalCommit": { "oid": "1111111111111111111111111111111111111111" },
+                    "replyTo": null
+                  },
+                  {
+                    "id": "PRRC_kwFAKEcomment02",
+                    "author": { "__typename": "User", "login": "octo-viewer" },
+                    "body": "Good idea.\n\n```suggestion\n        log.info(\"discount {}\", discount);\n```",
+                    "createdAt": "2026-11-29T07:30:00Z",
+                    "lastEditedAt": "2026-11-29T07:35:00Z",
+                    "url": "https://github.com/acme-example/checkout-service/pull/482#discussion_r2",
+                    "state": "PENDING",
+                    "diffHunk": "@@ -40,3 +40,5 @@",
+                    "pullRequestReview": { "id": "PRR_kwFAKEpending01" },
+                    "commit": { "oid": "1111111111111111111111111111111111111111" },
+                    "originalCommit": { "oid": "1111111111111111111111111111111111111111" },
+                    "replyTo": { "id": "PRRC_kwFAKEcomment01" }
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_kwFAKEthread0002",
+              "path": "docs/pricing.md",
+              "subjectType": "FILE",
+              "diffSide": "RIGHT",
+              "startDiffSide": null,
+              "line": null,
+              "startLine": null,
+              "originalLine": null,
+              "originalStartLine": null,
+              "isOutdated": true,
+              "isResolved": true,
+              "resolvedBy": { "__typename": "User", "login": "alice-example" },
+              "viewerCanReply": true,
+              "viewerCanResolve": false,
+              "viewerCanUnresolve": true,
+              "comments": {
+                "pageInfo": { "hasNextPage": true },
+                "nodes": [
+                  {
+                    "id": "PRRC_kwFAKEcomment03",
+                    "author": null,
+                    "body": "This page is out of date.",
+                    "createdAt": "2026-11-28T12:00:00Z",
+                    "lastEditedAt": null,
+                    "url": "https://github.com/acme-example/checkout-service/pull/482#discussion_r3",
+                    "state": "SUBMITTED",
+                    "diffHunk": "",
+                    "pullRequestReview": { "id": "PRR_kwFAKEreview002" },
+                    "commit": null,
+                    "originalCommit": { "oid": "4444444444444444444444444444444444444444" },
+                    "replyTo": null
+                  }
+                ]
+              }
+            },
+            {
+              "id": "PRRT_kwFAKEthread0003",
+              "path": "src/main/kotlin/acme/DiscountService.kt",
+              "subjectType": "LINE",
+              "diffSide": "LEFT",
+              "startDiffSide": null,
+              "line": 15,
+              "startLine": null,
+              "originalLine": 15,
+              "originalStartLine": null,
+              "isOutdated": false,
+              "isResolved": false,
+              "resolvedBy": null,
+              "viewerCanReply": true,
+              "viewerCanResolve": true,
+              "viewerCanUnresolve": false,
+              "comments": { "pageInfo": { "hasNextPage": false }, "nodes": [] }
+            }
+          ]
+        }
+      }
+    },
+    "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4988, "resetAt": "2026-11-29T11:00:00Z" }
+  }
+}

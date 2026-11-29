@@ -1,0 +1,24 @@
+[
+  {
+    "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "filename": "src/main/java/acme/CheckoutService.java",
+    "status": "modified",
+    "additions": 4,
+    "deletions": 1,
+    "changes": 5,
+    "blob_url": "https://github.com/acme-example/checkout-service/blob/1111111111111111111111111111111111111111/src/main/java/acme/CheckoutService.java",
+    "raw_url": "https://github.com/acme-example/checkout-service/raw/1111111111111111111111111111111111111111/src/main/java/acme/CheckoutService.java",
+    "contents_url": "https://api.github.com/repos/acme-example/checkout-service/contents/src/main/java/acme/CheckoutService.java?ref=1111111111111111111111111111111111111111",
+    "patch": "@@ -40,3 +40,5 @@ public Receipt checkout(Request req) {\n         Order order = orders.create(req);\n+        BigDecimal discount = discounts.volumeDiscount(order);\n+        order.applyDiscount(discount);\n         return payments.charge(order);"
+  },
+  {
+    "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "filename": "src/main/kotlin/acme/Discounts.kt",
+    "previous_filename": "src/main/kotlin/acme/DiscountService.kt",
+    "status": "renamed",
+    "additions": 18,
+    "deletions": 2,
+    "changes": 20,
+    "patch": "@@ -12,2 +12,18 @@\n-old\n+new"
+  }
+]

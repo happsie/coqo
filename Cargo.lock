@@ -1360,6 +1360,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "coqo-githost"
+version = "0.1.1"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "coqo-kernel"
 version = "0.1.1"
 dependencies = [

@@ -1,0 +1,59 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "headRefOid": "1111111111111111111111111111111111111111",
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "oid": "1111111111111111111111111111111111111111",
+                "statusCheckRollup": {
+                  "state": "FAILURE",
+                  "contexts": {
+                    "totalCount": 3,
+                    "pageInfo": { "hasNextPage": false, "endCursor": "Y2hlY2tzOjM=" },
+                    "nodes": [
+                      {
+                        "__typename": "CheckRun",
+                        "name": "test (ubuntu-latest)",
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "detailsUrl": "https://github.com/acme-example/checkout-service/actions/runs/1/job/1",
+                        "startedAt": "2026-11-29T08:01:00Z",
+                        "completedAt": "2026-11-29T08:09:00Z",
+                        "isRequired": true,
+                        "checkSuite": { "app": { "name": "GitHub Actions" }, "workflowRun": { "workflow": { "name": "CI" } } }
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint",
+                        "status": "IN_PROGRESS",
+                        "conclusion": null,
+                        "detailsUrl": null,
+                        "startedAt": "2026-11-29T08:01:00Z",
+                        "completedAt": null,
+                        "isRequired": false,
+                        "checkSuite": { "app": { "name": "Lint App" }, "workflowRun": null }
+                      },
+                      {
+                        "__typename": "StatusContext",
+                        "context": "ci/legacy",
+                        "state": "FAILURE",
+                        "description": "2 tests failed",
+                        "targetUrl": "https://ci.example.com/build/7",
+                        "createdAt": "2026-11-29T08:05:00Z",
+                        "isRequired": true
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4986, "resetAt": "2026-11-29T11:00:00Z" }
+  }
+}

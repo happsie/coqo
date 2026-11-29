@@ -1,0 +1,71 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "timelineItems": {
+          "totalCount": 7,
+          "pageInfo": { "hasNextPage": false, "endCursor": "dGltZWxpbmU6Nw==" },
+          "nodes": [
+            {
+              "__typename": "PullRequestCommit",
+              "id": "PURC_kwFAKEcommit01",
+              "commit": {
+                "oid": "1111111111111111111111111111111111111111",
+                "messageHeadline": "Add volume discount",
+                "committedDate": "2026-11-28T07:55:00Z",
+                "author": { "user": { "__typename": "User", "login": "alice-example" } }
+              }
+            },
+            {
+              "__typename": "ReviewRequestedEvent",
+              "id": "RRE_kwFAKEevent01",
+              "actor": { "__typename": "User", "login": "alice-example" },
+              "createdAt": "2026-11-28T08:01:00Z",
+              "requestedReviewer": { "__typename": "Team", "slug": "payments", "organization": { "login": "acme-example" } }
+            },
+            {
+              "__typename": "IssueComment",
+              "id": "IC_kwFAKEcomment01",
+              "author": { "__typename": "User", "login": "bob-example" },
+              "body": "Can you confirm checkout no longer uses the old engine?",
+              "createdAt": "2026-11-28T09:00:00Z",
+              "lastEditedAt": null,
+              "url": "https://github.com/acme-example/checkout-service/pull/482#issuecomment-1"
+            },
+            {
+              "__typename": "PullRequestReview",
+              "id": "PRR_kwFAKEreview001",
+              "author": { "__typename": "User", "login": "carol-example" },
+              "state": "CHANGES_REQUESTED",
+              "body": "A couple of things.",
+              "submittedAt": "2026-11-29T07:00:05Z",
+              "createdAt": "2026-11-29T06:50:00Z"
+            },
+            {
+              "__typename": "HeadRefForcePushedEvent",
+              "id": "HRFPE_kwFAKEevent02",
+              "actor": { "__typename": "User", "login": "alice-example" },
+              "createdAt": "2026-11-29T07:40:00Z",
+              "beforeCommit": { "oid": "4444444444444444444444444444444444444444" },
+              "afterCommit": { "oid": "1111111111111111111111111111111111111111" }
+            },
+            {
+              "__typename": "ReadyForReviewEvent",
+              "id": "RFRE_kwFAKEevent03",
+              "actor": { "__typename": "User", "login": "alice-example" },
+              "createdAt": "2026-11-29T07:41:00Z"
+            },
+            {
+              "__typename": "MergedEvent",
+              "id": "ME_kwFAKEevent04",
+              "actor": { "__typename": "Bot", "login": "build-bot" },
+              "createdAt": "2026-11-29T09:00:00Z",
+              "mergeCommit": { "oid": "5555555555555555555555555555555555555555" }
+            }
+          ]
+        }
+      }
+    },
+    "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4985, "resetAt": "2026-11-29T11:00:00Z" }
+  }
+}

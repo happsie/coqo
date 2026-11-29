@@ -1,0 +1,49 @@
+{
+  "bad_credentials": {
+    "message": "Bad credentials",
+    "documentation_url": "https://docs.github.com/rest",
+    "status": "401"
+  },
+  "secondary_limit": {
+    "message": "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+    "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits"
+  },
+  "primary_limit": {
+    "message": "API rate limit exceeded for user ID 1.",
+    "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"
+  },
+  "saml_forbidden": {
+    "message": "Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.",
+    "documentation_url": "https://docs.github.com/articles/authenticating-to-a-github-organization-with-saml-single-sign-on/"
+  },
+  "unprocessable": {
+    "message": "Validation Failed",
+    "errors": [ { "resource": "PullRequestReviewComment", "code": "custom", "message": "line must be part of the diff" } ]
+  },
+  "graphql_rate_limited": {
+    "data": null,
+    "errors": [
+      { "type": "RATE_LIMITED", "message": "API rate limit already exceeded for user ID 1." }
+    ]
+  },
+  "graphql_not_found": {
+    "data": { "repository": null },
+    "errors": [
+      {
+        "type": "NOT_FOUND",
+        "path": ["repository"],
+        "message": "Could not resolve to a Repository with the name 'acme-example/gone'."
+      }
+    ]
+  },
+  "graphql_rejected": {
+    "data": { "addPullRequestReviewThread": null },
+    "errors": [
+      {
+        "type": "UNPROCESSABLE",
+        "path": ["addPullRequestReviewThread"],
+        "message": "Line could not be resolved"
+      }
+    ]
+  }
+}
