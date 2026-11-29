@@ -2,9 +2,10 @@
 
 //! "Your review", the footer of the PR view's Files tab (board 5, #107).
 //!
-//! - **The count:** "2 comments · nothing is posted until you submit". The
-//!   comments are in the user's pending review on the host, so they are
-//!   still there after a restart.
+//! - **The count:** "2 comments · nothing is posted until you submit", or
+//!   with AI drafts the user accepted (#110) "1 comment, 1 accepted AI
+//!   draft · …". The comments are in the user's pending review on the
+//!   host, so they are still there after a restart.
 //! - **The verdict:** Comment / Approve / Request changes, a segmented
 //!   control. Approve and Request changes are hidden on the user's own
 //!   change request, and whatever the host cannot do.
@@ -26,12 +27,22 @@ use coqo_ui::{
 
 use super::threads::{Place, PrThreadsState, flat, go_button};
 
-/// "2 comments · nothing is posted until you submit".
-pub fn review_summary(pending: usize) -> String {
-    let what = match pending {
-        0 => "No comments yet".to_owned(),
+/// "2 comments · nothing is posted until you submit", and with accepted
+/// AI drafts (#110) "1 comment, 1 accepted AI draft · …".
+pub fn review_summary(comments: usize, accepted_drafts: usize) -> String {
+    let own = match comments {
         1 => "1 comment".to_owned(),
         n => format!("{n} comments"),
+    };
+    let drafts = match accepted_drafts {
+        1 => "1 accepted AI draft".to_owned(),
+        n => format!("{n} accepted AI drafts"),
+    };
+    let what = match (comments, accepted_drafts) {
+        (0, 0) => "No comments yet".to_owned(),
+        (_, 0) => own,
+        (0, _) => drafts,
+        _ => format!("{own}, {drafts}"),
     };
     format!("{what} · nothing is posted until you submit")
 }
@@ -199,7 +210,10 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                             .mt(px(2.))
                             .text_size(px(12.))
                             .text_color(p.text_muted.hsla())
-                            .child(review_summary(pending)),
+                            .child(review_summary(
+                                s.own_pending_count(),
+                                s.accepted_draft_count(),
+                            )),
                     )
                     .children(s.submitted().map(|done| {
                         div()

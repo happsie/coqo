@@ -154,12 +154,13 @@ impl Mod for WorkbenchSettings {
                          comments; you accept, edit or discard each one.",
                     )
                     .with_order(36),
-                [Setting::string(REVIEW_SKILL.parse()?, "Review skill", "")
-                    .with_description(
+                [
+                    Setting::string(REVIEW_SKILL.parse()?, "Review skill", "").with_description(
                         "The name of a Claude Code skill you have (from a plugin, or in your \
                          skills folder), or the path of a SKILL.md. Empty: the AI review tab \
                          offers Coqo's default review.",
-                    )],
+                    ),
+                ],
             )?;
             // Read by the updater itself before every check (ADR 0031);
             // registered here so the page shows and checks them.

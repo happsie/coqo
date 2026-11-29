@@ -318,6 +318,8 @@ impl Fixture {
 pub struct AgentServices {
     pub workspaces: Arc<coqod::workspace::WorkspaceService>,
     pub walkthroughs: Arc<coqod::walkthroughs::WalkthroughService>,
+    /// The review threads (with the git mod): the AI review's (#110).
+    pub threads: Option<Arc<coqod::threads::ThreadService>>,
 }
 
 type ExtraRoutes<'a> = Box<dyn FnOnce(Router, &AgentServices) -> Router + 'a>;
@@ -462,7 +464,7 @@ impl AgentDaemon {
         )
         .with_skeletons(skeletons.clone())
         .spawn(stop.clone());
-        let router = match git {
+        let (router, threads) = match git {
             Some(git) => {
                 let threads = coqod::threads::ThreadService::open(
                     &db,
@@ -472,9 +474,12 @@ impl AgentDaemon {
                 )
                 .unwrap();
                 let router = coqod::git::register(Router::new(), git);
-                coqod::threads::register(router, threads)
+                (
+                    coqod::threads::register(router, Arc::clone(&threads)),
+                    Some(threads),
+                )
             }
-            None => Router::new(),
+            None => (Router::new(), None),
         };
         let router = match extra {
             Some(extra) => extra(
@@ -482,6 +487,7 @@ impl AgentDaemon {
                 &AgentServices {
                     workspaces: Arc::clone(&workspaces),
                     walkthroughs: Arc::clone(&walkthroughs),
+                    threads,
                 },
             ),
             None => router,

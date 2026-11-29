@@ -93,7 +93,7 @@ One pull request, read from its code host (#106). It opens whether or not the re
   - "jonas-b wants to merge `head` into `base`", the branches as mono pills on `surface`, then `· all 6 checks passed` in `green` (failing in `rose`, running in `blue`), only when the host has checks;
   - on the right: the local chip, then **Open walkthrough** (raised).
   - **Local chip**, from the inbox row's local match, which the daemon keeps current (#108): "Local worktree ready" with a `sage` dot; "Local worktree has changes" (`sand` dot) when it has work of its own; "Local worktree behind" (`sand` dot) with **Update** (`prs/updateWorktree`) when the PR has new commits; **Check out locally** (raised, `prs/checkout`) when there is a clone but no worktree; "Not cloned" in `text_subtle` otherwise (the inbox row offers the clone). While a checkout or update runs, from this view or elsewhere (`prs/progress`), the chip shows the daemon's message with a `blue` dot ("Checking out #482 locally…"). A refusal shows its reason in `rose` beside the button ("Not updated: an agent is working in it").
-  - **Tabs** under it, as board 5's pills: the selected one raised, the others plain. *Conversation n* (comments and submitted reviews), *Files n*, *Walkthrough*, *AI review*. It opens on Files.
+  - **Tabs** under it, as board 5's pills: the selected one raised, the others plain. *Conversation n* (comments and submitted reviews), *Files n*, *Walkthrough*, *AI review n drafts* (the drafts still to handle, in `lavender`). It opens on Files.
 - **Body** on `panel`, radius 16.
 
 ### Files
@@ -150,9 +150,33 @@ The tab plays the PR's walkthrough in board 3's player (ADR 0020, *PR walkthroug
 - **Not cloned:** a `sand` branch glyph, "owner/repo isn't cloned here", and **Clone owner/repo…**, which asks for a folder, clones, and carries on.
 - **Failed:** a `rose` alert glyph, the reason, and *Try again*.
 
-### AI review
+### AI review (#110)
 
-A placeholder on `surface`, with a `lavender` sparkle: what it will do. The text mentions the pending review only when the host has pending reviews (#110).
+The tab runs the user's review skill on the PR and lists its drafts. Cards on `surface` (radius 14), as the Walkthrough tab's, then the drafts.
+
+- **A skill chosen** (`review.skill`, the clone's workspace settings over the user's): a `lavender` sparkle, "Review skill: acme-backend-review", what happens (an agent runs it in the PR's worktree, findings come back as drafts, nothing is posted until you submit), **Run acme-backend-review on this PR** (raised) and *Change in Settings* (`blue` link, Settings → AI review).
+- **None chosen:** "Choose a review skill", how (a Claude Code skill's name, from a plugin or the skills folder, or a `SKILL.md` path; a repository can name its own in `.coqo/settings.toml`), a mono field with **Use this skill**, then "Your agent has:" and `lavender` chips of the review skills the agent reported in its open sessions, and **Run Coqo's default review** (outlined) with *Change in Settings*. Coqo never lists `~/.claude`.
+- **Under way:** the `blue` spinner card: "Checking out #482 locally…", "Updating #482 locally…", "Starting the agent…", "Cloning owner/repo…".
+- **Reviewing:** "Claude is reviewing #482 with acme-backend-review", that findings show here and in the diff as it drafts them, then the agent's dot, state and status line, and **Open chat**. **Finished:** a `sage` check, "Claude finished the review · 3 drafts" (or "finished without drafting comments", and that its chat says why), *Open chat* and **Run again**.
+- **Not cloned** and **Failed**: as on the Walkthrough tab.
+- **Drafts:** "Drafts" and "2 to review · 1 in your review", then the open drafts' cards, then the accepted ones (their footer reads "In your review · nothing is posted until you submit" in `sage`). In the tab the card's header also says where: `path · line 14` in mono. A draft being edited shows the composer in its place.
+
+**The draft card** (board 5's, in the diff under its last line on its side, and in the tab):
+
+- A `surface` mixed 8% with `lavender`, radius 14, a 1 px **dashed** `lavender` border at 50%, so it never reads as a posted comment; in the diff at most 760 px, margin 8 × 14.
+- **Header:** the pill "AI DRAFT" (10.5 px bold, `lavender` at 24% behind `lavender` mixed with `text`, radius 7), the severity ("Blocking" `rose`, "Important" `sand`, "Suggestion" and "Nit" muted), then "review skill: acme-backend-review · not posted" (or "Coqo's default review · not posted") in `text_muted`.
+- **Text:** the title in bold `text`, then the body inline, 13 px on 20.
+- **Suggested change:** a `panel` block, radius 10, mono 12 px, each line on a 12% `sage` tint with a `sage` "+".
+- **Footer:** a strip of `panel` mixed 7% with `lavender`: **Add to my review** (the sage primary), **Edit** (raised), **Discard** (outlined, transparent).
+- **Outdated** (the head moved since): "OUTDATED · made for an older version of this PR; run the review again" in `sand` with a history glyph, under the header; only **Discard** is offered, and the card sits under the file's header.
+- In the gutter, a `lavender` sparkle on the draft's first line; the file list shows a `lavender` sparkle count beside the thread count.
+- **Add to my review** makes a pending thread; its first comment says "from AI draft" with a `lavender` sparkle, before "PENDING". **Edit** opens the composer ("Editing an AI draft · line 14") with the draft's text, and its suggested change open; **Add to my review** there adds the edited text. An error shows on the card.
+
+**The footer** counts them apart: "1 comment, 1 accepted AI draft · nothing is posted until you submit".
+
+![An AI draft, dark](screenshots/pr-ai-draft-dark.png)
+
+![An AI draft, light](screenshots/pr-ai-draft-light.png)
 
 ### States
 
@@ -167,9 +191,10 @@ A placeholder on `surface`, with a `lavender` sparkle: what it will do. The text
 
 ### Differences from board 5
 
-- **No AI drafts yet** (#110). The footer counts only your comments, not "1 accepted AI draft".
 - **The footer has a summary field** under its row. The board has none, but GitHub's review takes one.
 - **The suggestion editor is a plain field:** Shift+Return adds a line in it, as in every prompt field.
-- **AI review is a placeholder** (#110), and has no draft count.
+- **The AI draft card says the severity** ("Blocking") between the pill and the skill. The board has none; the severity is the agent's and is never posted.
+- **The AI review tab is ours:** board 5 shows drafts only in the diff. The tab holds the skill, the run's progress and every draft, with where it is.
+- **An outdated draft** (the head moved) can only be discarded; the board has no such state.
 - **The diff's own header stays** ("Review changes", the counts and the side-by-side switch): it is the shared diff's, and the PR header above it is the PR's.
 - **The view is a tab, beside the inbox,** rather than a fixed pane; see Layout.

@@ -26,9 +26,9 @@ use crate::handshake::{IncompatibleProtocol, PROTOCOL_VERSION};
 use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
-    self, agents, ai_review, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, pr_walkthrough,
-    pr_worktree, prs, questions, search, secrets, settings, skeletons, syntax, terminal, threads,
-    update, walkthroughs, workspace,
+    self, agents, ai_review, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp,
+    pr_walkthrough, pr_worktree, prs, questions, search, secrets, settings, skeletons, syntax,
+    terminal, threads, update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 

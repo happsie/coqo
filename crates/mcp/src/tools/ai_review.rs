@@ -264,13 +264,23 @@ mod tests {
         let file = finding(0, &json!({ "path": "a.rs", "title": "T", "body": "B" })).unwrap();
         assert_eq!((file.lines, file.side), (None, ThreadSide::New));
         assert_eq!(file.severity, DraftSeverity::Suggestion);
-        assert!(finding(0, &json!({ "path": "a.rs", "end_line": 3, "title": "T", "body": "B" })).is_err());
+        assert!(
+            finding(
+                0,
+                &json!({ "path": "a.rs", "end_line": 3, "title": "T", "body": "B" })
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn the_description_says_they_are_drafts_the_user_reviews() {
         let d = ProposeReviewCommentsTool.definition();
-        for words in ["DRAFTS", "nothing is posted", "Do not post anything yourself"] {
+        for words in [
+            "DRAFTS",
+            "nothing is posted",
+            "Do not post anything yourself",
+        ] {
             assert!(d.description.contains(words), "{words}: {}", d.description);
         }
     }

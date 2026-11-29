@@ -32,8 +32,8 @@ use futures_util::StreamExt as _;
 use super::{AiReviewService, check, hunks, register};
 use crate::git::GitService;
 use crate::mods::Mods;
-use crate::pr_view::testing::{Call, MockHost, details};
 use crate::pr_view::PrService;
+use crate::pr_view::testing::{Call, MockHost, details};
 use crate::threads::ThreadService;
 use crate::walkthroughs::PrIndex;
 use crate::workspace::WorkspaceService;
@@ -41,7 +41,8 @@ use crate::workspace::WorkspaceService;
 const HOST: &str = "github.com";
 /// Lines 10–16 of the head (12–13 added), and 40–42 of the base (41
 /// removed) against 42–43 of the head.
-const PATCH: &str = "@@ -10,5 +10,7 @@ fun checkout() {\n a\n b\n+c\n+d\n e\n f\n g\n@@ -40,3 +42,2 @@\n x\n-y\n z";
+const PATCH: &str =
+    "@@ -10,5 +10,7 @@ fun checkout() {\n a\n b\n+c\n+d\n e\n f\n g\n@@ -40,3 +42,2 @@\n x\n-y\n z";
 
 fn repo() -> RepoRef {
     RepoRef::new(ProviderKind::Github, HOST, "acme", "checkout-service")
@@ -75,8 +76,16 @@ fn files() -> Vec<ChangedFile> {
     renamed.previous_path = Some("src/Old.kt".into());
     vec![
         file("src/DiscountService.kt", FileStatus::Modified, Some(PATCH)),
-        file("src/Added.kt", FileStatus::Added, Some("@@ -0,0 +1,3 @@\n+a\n+b\n+c")),
-        file("src/Gone.kt", FileStatus::Removed, Some("@@ -1,2 +0,0 @@\n-a\n-b")),
+        file(
+            "src/Added.kt",
+            FileStatus::Added,
+            Some("@@ -0,0 +1,3 @@\n+a\n+b\n+c"),
+        ),
+        file(
+            "src/Gone.kt",
+            FileStatus::Removed,
+            Some("@@ -1,2 +0,0 @@\n-a\n-b"),
+        ),
         file("logo.png", FileStatus::Modified, None),
         renamed,
     ]
@@ -134,8 +143,7 @@ async fn harness(data: &Path, host: &Arc<MockHost>) -> Harness {
     registry.insert(Arc::clone(host) as Arc<dyn GitHost>);
     threads.attach_hosts(Arc::clone(&registry));
     let prs = PrService::new(registry);
-    let svc =
-        AiReviewService::open(&db, prs, Arc::clone(&threads), Arc::new(Worktrees)).unwrap();
+    let svc = AiReviewService::open(&db, prs, Arc::clone(&threads), Arc::new(Worktrees)).unwrap();
     let router = register(Router::new(), Arc::clone(&svc));
     let router = crate::threads::register(router, threads);
     let server = Server::new(router, ServerConfig::new("coqod", "test"));
@@ -225,15 +233,24 @@ fn anchors_are_checked_against_the_diff() {
     let mut base = input("src/DiscountService.kt", Some((41, 41)));
     base.side = ThreadSide::Old;
     assert!(ok(base).is_ok());
-    assert!(ok(input("logo.png", None)).is_ok(), "a file without a patch takes file comments");
+    assert!(
+        ok(input("logo.png", None)).is_ok(),
+        "a file without a patch takes file comments"
+    );
     let mut renamed = input("src/Old.kt", Some((11, 11)));
     renamed.side = ThreadSide::Old;
-    assert!(ok(renamed).is_ok(), "a renamed file's base has its old path");
+    assert!(
+        ok(renamed).is_ok(),
+        "a renamed file's base has its old path"
+    );
 
     let reason = |d: DraftInput| check(&d, &files, &caps).unwrap_err();
     let outside = reason(input("src/DiscountService.kt", Some((30, 31))));
     assert!(outside.contains("not in one hunk"), "{outside}");
-    assert!(outside.contains("10–16, 42–43"), "says where it can: {outside}");
+    assert!(
+        outside.contains("10–16, 42–43"),
+        "says where it can: {outside}"
+    );
     let across = reason(input("src/DiscountService.kt", Some((15, 42))));
     assert!(across.contains("not in one hunk"), "{across}");
     let other = reason(input("src/Other.kt", Some((1, 1))));
@@ -264,8 +281,16 @@ fn anchors_are_checked_against_the_diff() {
         multi_line_threads: false,
         ..caps
     };
-    assert!(check(&fix, &files, &plain).unwrap_err().contains("no suggested changes"));
-    let range = check(&input("src/DiscountService.kt", Some((12, 13))), &files, &plain);
+    assert!(
+        check(&fix, &files, &plain)
+            .unwrap_err()
+            .contains("no suggested changes")
+    );
+    let range = check(
+        &input("src/DiscountService.kt", Some((12, 13))),
+        &files,
+        &plain,
+    );
     assert!(range.unwrap_err().contains("one line only"));
     let whole = check(&input("logo.png", None), &files, &plain);
     assert!(whole.unwrap_err().contains("no comments on a whole file"));
@@ -286,7 +311,8 @@ async fn proposing_stores_drafts_and_never_writes_to_the_host() {
     })
     .await;
     let mut fix = input("src/DiscountService.kt", Some((12, 12)));
-    fix.suggestion = Some("if (loyalty.isMemberOrFalse(order.customerId, timeout = 300.ms)) {".into());
+    fix.suggestion =
+        Some("if (loyalty.isMemberOrFalse(order.customerId, timeout = 300.ms)) {".into());
     let r = h
         .propose(vec![
             fix,
@@ -323,7 +349,10 @@ async fn proposing_stores_drafts_and_never_writes_to_the_host() {
         .propose(vec![input("src/DiscountService.kt", Some((12, 12)))])
         .await;
     assert!(retry.added.is_empty());
-    assert!(retry.rejected[0].reason.contains("already drafted"), "{retry:?}");
+    assert!(
+        retry.rejected[0].reason.contains("already drafted"),
+        "{retry:?}"
+    );
 
     // Only reads reached the host: no pending review, no thread, no post.
     assert!(review_writes(&gh).is_empty(), "{:?}", gh.calls());
@@ -383,7 +412,10 @@ async fn accepting_adds_exactly_one_pending_thread() {
         c.body,
         "**Blocking call without a timeout.** isMember() calls the loyalty service on every checkout."
     );
-    assert_eq!(done.thread.anchor.lines, Some(ThreadLines { start: 12, end: 13 }));
+    assert_eq!(
+        done.thread.anchor.lines,
+        Some(ThreadLines { start: 12, end: 13 })
+    );
     let adds = |gh: &MockHost| {
         gh.calls()
             .into_iter()
@@ -413,14 +445,26 @@ async fn accepting_adds_exactly_one_pending_thread() {
         .await;
     let body = &edited.thread.comments[0].body;
     assert!(body.starts_with("Can this time out?"), "{body}");
-    assert!(body.contains("```suggestion\ncheck(timeout = 300.ms)\n```"), "{body}");
+    assert!(
+        body.contains("```suggestion\ncheck(timeout = 300.ms)\n```"),
+        "{body}"
+    );
     assert_eq!(adds(&gh), 2);
 
     // Both are in the user's pending review; nothing was posted.
     let threads = h.call::<pm::Threads>(PrParams { id: pr(482) }).await;
     assert_eq!(threads.threads.len(), 2);
-    assert!(threads.threads.iter().all(|t| t.comments.iter().all(|c| c.pending)));
-    assert!(gh.calls().iter().all(|c| !c.is_visible_write()), "{:?}", gh.calls());
+    assert!(
+        threads
+            .threads
+            .iter()
+            .all(|t| t.comments.iter().all(|c| c.pending))
+    );
+    assert!(
+        gh.calls().iter().all(|c| !c.is_visible_write()),
+        "{:?}",
+        gh.calls()
+    );
     let list = h.call::<arm::Drafts>(PrParams { id: pr(482) }).await;
     assert!(list.drafts.iter().all(|d| d.state == DraftState::Accepted));
 }
@@ -438,11 +482,12 @@ async fn discarding_removes_the_draft() {
     h.call::<arm::DiscardDraft>(DraftParams { draft: id }).await;
     let event = changes.next().await.unwrap().unwrap();
     assert_eq!(event.event.kind, DraftChangeKind::Discarded);
-    assert!(h
-        .call::<arm::Drafts>(PrParams { id: pr(482) })
-        .await
-        .drafts
-        .is_empty());
+    assert!(
+        h.call::<arm::Drafts>(PrParams { id: pr(482) })
+            .await
+            .drafts
+            .is_empty()
+    );
     let e = h.fail::<arm::DiscardDraft>(DraftParams { draft: id }).await;
     assert_eq!(e.code, codes::UNKNOWN_DRAFT);
     let e = h

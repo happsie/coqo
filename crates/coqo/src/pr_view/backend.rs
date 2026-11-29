@@ -7,6 +7,9 @@
 use std::rc::Rc;
 
 use coqo_protocol::ErrorObject;
+use coqo_protocol::methods::ai_review::{
+    self as arm, AcceptDraftParams, AcceptDraftResult, DraftId, DraftParams, DraftsResult,
+};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::pr_worktree::{
     self as pw, CheckoutParams, CheckoutReason, CheckoutResult, UpdateResult, WorktreeBusy,
@@ -172,6 +175,21 @@ pub trait PrBackend: 'static {
     fn submit_review(&self, params: SubmitReviewParams, cx: &mut App) -> PrResult<PrSubmitted>;
     /// Throw the pending review away (`prs/discardReview`).
     fn discard_review(&self, id: &ChangeRef, cx: &mut App) -> PrResult<PrThreads>;
+
+    // ---- AI review drafts (#110): kept by coqod, never on the host ----
+
+    /// The change request's AI drafts (`prs/drafts`).
+    fn drafts(&self, id: &ChangeRef, cx: &mut App) -> PrResult<DraftsResult>;
+    /// Add a draft to the pending review, edited first or as it is
+    /// (`prs/acceptDraft`): one pending thread, like the composer's.
+    fn accept_draft(
+        &self,
+        id: &ChangeRef,
+        params: AcceptDraftParams,
+        cx: &mut App,
+    ) -> PrResult<AcceptDraftResult>;
+    /// Throw a draft away (`prs/discardDraft`).
+    fn discard_draft(&self, id: &ChangeRef, draft: DraftId, cx: &mut App) -> PrResult<()>;
 }
 
 /// The daemon's `prs/*` routes.
@@ -294,6 +312,23 @@ impl PrBackend for DaemonBackend {
     fn discard_review(&self, id: &ChangeRef, cx: &mut App) -> PrResult<PrThreads> {
         call::<pm::DiscardReview>(PrParams { id: id.clone() }, id, cx)
     }
+
+    fn drafts(&self, id: &ChangeRef, cx: &mut App) -> PrResult<DraftsResult> {
+        call::<arm::Drafts>(PrParams { id: id.clone() }, id, cx)
+    }
+
+    fn accept_draft(
+        &self,
+        id: &ChangeRef,
+        params: AcceptDraftParams,
+        cx: &mut App,
+    ) -> PrResult<AcceptDraftResult> {
+        call::<arm::AcceptDraft>(params, id, cx)
+    }
+
+    fn discard_draft(&self, id: &ChangeRef, draft: DraftId, cx: &mut App) -> PrResult<()> {
+        call::<arm::DiscardDraft>(DraftParams { draft }, id, cx)
+    }
 }
 
 /// A write the PR view asked of a [`StaticBackend`] (tests).
@@ -301,12 +336,26 @@ impl PrBackend for DaemonBackend {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PrWrite {
     CreateThread(CreateThreadParams),
-    Reply { thread: ThreadId, body: String },
-    Edit { comment: CommentId, body: String },
-    Delete { comment: CommentId },
-    Resolve { thread: ThreadId, resolved: bool },
+    Reply {
+        thread: ThreadId,
+        body: String,
+    },
+    Edit {
+        comment: CommentId,
+        body: String,
+    },
+    Delete {
+        comment: CommentId,
+    },
+    Resolve {
+        thread: ThreadId,
+        resolved: bool,
+    },
     Submit(SubmitReviewParams),
     Discard,
+    /// An AI draft added to the pending review (a pending thread).
+    AcceptDraft(AcceptDraftParams),
+    DiscardDraft(DraftId),
 }
 
 #[cfg(test)]
@@ -338,6 +387,10 @@ pub struct StaticBackend {
     /// The threads as the writes left them (from `threads` at the first).
     pub live: std::cell::RefCell<Option<Vec<Thread>>>,
     pub ids: std::cell::Cell<u64>,
+    /// The AI drafts, as the writes left them, and the head they are
+    /// checked against.
+    pub drafts: std::cell::RefCell<Vec<arm::AiDraft>>,
+    pub head_sha: String,
 }
 
 #[cfg(test)]
@@ -593,6 +646,100 @@ impl PrBackend for StaticBackend {
                 threads,
             })
         })
+    }
+
+    fn drafts(&self, _: &ChangeRef, _: &mut App) -> PrResult<DraftsResult> {
+        let head = self.head_sha.clone();
+        let drafts = self
+            .drafts
+            .borrow()
+            .iter()
+            .cloned()
+            .map(|mut d| {
+                d.outdated = d.head_sha != head;
+                d
+            })
+            .collect();
+        Self::ready(Ok(DraftsResult {
+            drafts,
+            head_sha: head,
+        }))
+    }
+
+    fn accept_draft(
+        &self,
+        id: &ChangeRef,
+        params: AcceptDraftParams,
+        cx: &mut App,
+    ) -> PrResult<AcceptDraftResult> {
+        let draft = self
+            .drafts
+            .borrow()
+            .iter()
+            .find(|d| d.id == params.draft)
+            .cloned();
+        let Some(draft) = draft else {
+            self.writes.borrow_mut().push(PrWrite::AcceptDraft(params));
+            return Self::ready(Err(PrError::Other("no such draft".into())));
+        };
+        if draft.state == arm::DraftState::Accepted || draft.head_sha != self.head_sha {
+            self.writes.borrow_mut().push(PrWrite::AcceptDraft(params));
+            return Self::ready(Err(PrError::Other(
+                "The draft was made for an older version of this pull request".into(),
+            )));
+        }
+        let (body, suggestion) = match &params.edit {
+            Some(e) => (e.body.clone(), e.suggestion.clone()),
+            None => (draft.comment_body(), draft.suggestion.clone()),
+        };
+        let create = CreateThreadParams {
+            id: id.clone(),
+            path: draft.path.clone(),
+            side: draft.side,
+            lines: draft.lines,
+            body,
+            suggestion,
+        };
+        // Logged as the accept, not as a thread of the user's own.
+        let thread = self.create_thread(create, cx);
+        let logged = matches!(self.writes.borrow().last(), Some(PrWrite::CreateThread(_)));
+        if logged {
+            self.writes.borrow_mut().pop();
+        }
+        self.writes
+            .borrow_mut()
+            .push(PrWrite::AcceptDraft(params.clone()));
+        let failed = self.write_error.borrow().is_some();
+        let mut accepted = draft;
+        if !failed {
+            accepted.state = arm::DraftState::Accepted;
+            accepted.thread = Some(ThreadId(1000 + self.ids.get()));
+            if let Some(d) = self
+                .drafts
+                .borrow_mut()
+                .iter_mut()
+                .find(|d| d.id == accepted.id)
+            {
+                *d = accepted.clone();
+            }
+        }
+        Box::pin(async move {
+            let thread = thread.await?;
+            Ok(AcceptDraftResult {
+                thread,
+                draft: accepted,
+            })
+        })
+    }
+
+    fn discard_draft(&self, _: &ChangeRef, draft: DraftId, _: &mut App) -> PrResult<()> {
+        self.writes.borrow_mut().push(PrWrite::DiscardDraft(draft));
+        let before = self.drafts.borrow().len();
+        self.drafts.borrow_mut().retain(|d| d.id != draft);
+        if self.drafts.borrow().len() == before {
+            return Self::ready(Err(PrError::Other("no such draft".into())));
+        }
+        Self::ready(Ok(()))
     }
 
     fn discard_review(&self, _: &ChangeRef, _: &mut App) -> PrResult<PrThreads> {

@@ -53,7 +53,9 @@ use coqo_protocol::methods::ai_review::{
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::inbox::ChangeRef;
 use coqo_protocol::methods::prs::{CreateThreadParams, PrParams};
-use coqo_protocol::methods::threads::{self as tm, MAX_COMMENT, MAX_THREAD_LINES, ThreadLines, ThreadSide};
+use coqo_protocol::methods::threads::{
+    self as tm, MAX_COMMENT, MAX_THREAD_LINES, ThreadLines, ThreadSide,
+};
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use coqo_storage::Timestamp;
 
@@ -165,9 +167,7 @@ pub(crate) fn check(
     let suggestion = d.suggestion.clone();
     let size = title.len() + body.len() + suggestion.as_ref().map_or(0, String::len);
     if size > MAX_COMMENT - 64 {
-        return Err(format!(
-            "the comment is longer than {MAX_COMMENT} bytes"
-        ));
+        return Err(format!("the comment is longer than {MAX_COMMENT} bytes"));
     }
     let file = files
         .iter()
@@ -203,9 +203,7 @@ pub(crate) fn check(
     }
     match d.lines {
         None if !caps.file_threads => {
-            return Err(
-                "this code host takes no comments on a whole file: give `lines`".into(),
-            );
+            return Err("this code host takes no comments on a whole file: give `lines`".into());
         }
         None => {}
         Some(l) => {
@@ -236,7 +234,13 @@ pub(crate) fn check(
             if !ranges.iter().any(|(a, b)| *a <= l.start && l.end <= *b) {
                 let shown: Vec<String> = ranges
                     .iter()
-                    .map(|(a, b)| if a == b { a.to_string() } else { format!("{a}–{b}") })
+                    .map(|(a, b)| {
+                        if a == b {
+                            a.to_string()
+                        } else {
+                            format!("{a}–{b}")
+                        }
+                    })
                     .collect();
                 return Err(format!(
                     "`{path}` {} ({}) is not in one hunk of this pull request's diff, where the host takes comments; its {} lines in the diff are {}",

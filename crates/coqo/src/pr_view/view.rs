@@ -29,7 +29,9 @@ use coqo_ui::{
 };
 
 use super::{
-    KIND, author_letter,
+    KIND,
+    ai_review::PrAiReviewPanel,
+    author_letter,
     backend::{Backend, DaemonBackend, PrError},
     key, provider_name,
     review::render_review,
@@ -232,6 +234,9 @@ pub struct PrView {
     local_override: Option<LocalChip>,
     /// The Walkthrough tab (#109).
     walkthrough: Entity<PrWalkthroughPanel>,
+    /// The AI review tab (#110).
+    ai_review: Entity<PrAiReviewPanel>,
+    _drafts: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -274,6 +279,8 @@ impl PrView {
         ];
         let walkthrough = cx.new(|_| PrWalkthroughPanel::new(id.clone()));
         subscriptions.push(cx.observe(&walkthrough, |_, _, cx| cx.notify()));
+        let ai_review = cx.new(|cx| PrAiReviewPanel::new(id.clone(), threads.clone(), window, cx));
+        subscriptions.push(cx.observe(&ai_review, |_, _, cx| cx.notify()));
         if let Some(inbox) = Inbox::global(cx) {
             subscriptions.push(cx.observe(&inbox, |_, _, cx| cx.notify()));
             let read = id.clone();
@@ -298,10 +305,13 @@ impl PrView {
             _progress: None,
             local_override: None,
             walkthrough,
+            ai_review,
+            _drafts: None,
             _subscriptions: subscriptions,
         };
         this.load(cx);
         this.follow_progress(cx);
+        this.follow_drafts(cx);
         this
     }
 
@@ -338,9 +348,10 @@ impl PrView {
         let files = self.backend.files(&self.id, cx);
         let threads = self.backend.threads(&self.id, cx);
         let conversation = self.backend.conversation(&self.id, cx);
+        let drafts = self.backend.drafts(&self.id, cx);
         self._load = Some(cx.spawn(async move |this, cx| {
-            let (get, files, threads, conversation) =
-                futures::join!(get, files, threads, conversation);
+            let (get, files, threads, conversation, drafts) =
+                futures::join!(get, files, threads, conversation, drafts);
             this.update(cx, |this, cx| {
                 this.overview = Load::of(get);
                 this.files = Load::of(files);
@@ -353,11 +364,16 @@ impl PrView {
                     }
                     Err(e) => this.threads_error = Some(e),
                 }
+                // Drafts are coqod's; without them the rest still shows.
+                if let Ok(d) = drafts {
+                    this.threads.update(cx, |s, cx| s.set_drafts(d, cx));
+                }
                 if let Load::Ready(o) = &this.overview {
                     this.threads.update(cx, |s, cx| s.set_overview(o, cx));
                     let (title, urls) = (&o.details.title, &o.details.clone_urls);
                     this.walkthrough
                         .update(cx, |w, _| w.set_change(title, urls));
+                    this.ai_review.update(cx, |a, _| a.set_change(o));
                 }
                 this.diff = None;
                 this.retry_after_rate_limit(cx);
@@ -455,6 +471,9 @@ impl PrView {
             // Looked for the first time it shows, not before.
             self.walkthrough.update(cx, |w, cx| w.shown(cx));
         }
+        if tab == PrTab::AiReview {
+            self.ai_review.update(cx, |a, cx| a.shown(cx));
+        }
         if self.tab == tab {
             return;
         }
@@ -472,6 +491,11 @@ impl PrView {
     #[cfg(test)]
     pub fn walkthrough(&self) -> &Entity<PrWalkthroughPanel> {
         &self.walkthrough
+    }
+
+    #[cfg(test)]
+    pub fn ai_review(&self) -> &Entity<PrAiReviewPanel> {
+        &self.ai_review
     }
 
     /// The chip: the inbox row's local state (the daemon keeps it current),
@@ -565,6 +589,34 @@ impl PrView {
                 }
                 let alive = this.update(cx, |this, cx| {
                     this.on_progress(event, cx);
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Follow coqod's AI drafts of this change request (#110): an agent's
+    /// new drafts show as it proposes them.
+    fn follow_drafts(&mut self, cx: &mut Context<Self>) {
+        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+            return;
+        };
+        let events = daemon
+            .read(cx)
+            .subscribe::<coqo_protocol::methods::ai_review::DraftChanges>(());
+        let id = self.id.clone();
+        self._drafts = Some(cx.spawn(async move |this, cx| {
+            let Ok(mut events) = events.await else {
+                return;
+            };
+            while let Some(Ok(event)) = events.next().await {
+                if event.draft.change != id {
+                    continue;
+                }
+                let alive = this.update(cx, |this, cx| {
+                    this.threads.update(cx, |s, cx| s.draft_changed(event, cx));
                 });
                 if alive.is_err() {
                     return;
@@ -880,6 +932,17 @@ impl PrView {
             }),
             _ => None,
         };
+        // "AI review 3 drafts": the drafts still to accept or discard.
+        let drafts = (tab == PrTab::AiReview)
+            .then(|| self.threads.read(cx).open_draft_count())
+            .filter(|n| *n > 0)
+            .map(|n| {
+                if n == 1 {
+                    "1 draft".to_owned()
+                } else {
+                    format!("{n} drafts")
+                }
+            });
         let label = match tab {
             PrTab::Conversation => "Conversation",
             PrTab::Files => "Files",
@@ -913,6 +976,14 @@ impl PrView {
                     .text_color(p.text_subtle.hsla())
                     .font_weight(FontWeight::NORMAL)
                     .child(n.to_string())
+            }))
+            .children(drafts.map(|n| {
+                div()
+                    .id("pr-tab-ai-review-drafts")
+                    .test_support()
+                    .text_color(p.lavender.hsla())
+                    .font_weight(FontWeight::NORMAL)
+                    .child(n)
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
             .into_any_element()
@@ -1049,60 +1120,6 @@ impl PrView {
             .text_size(t.metrics.text_sm)
             .text_color(t.palette.text_subtle.hsla())
             .child(text)
-            .into_any_element()
-    }
-
-    /// The AI review's tab, until #110.
-    fn render_placeholder(&self, _tab: PrTab, cx: &App) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (&t.palette, &t.metrics);
-        let caps = self.overview.ready().map(|o| o.capabilities);
-        let provider = provider_name(&self.id.repo.provider);
-        let (id, title, text) = (
-            "pr-ai-review-soon",
-            "AI review: coming soon",
-            if caps.is_some_and(|c| c.pending_reviews) {
-                format!(
-                    "A review skill you choose will draft comments, marked AI draft, that you accept, edit or discard. Accepted drafts join your pending review; nothing is posted to {provider} until you submit it."
-                )
-            } else {
-                format!(
-                    "A review skill you choose will draft comments, marked AI draft, that you accept, edit or discard. Nothing is posted to {provider} until you do."
-                )
-            },
-        );
-        div()
-            .flex_1()
-            .p(px(14.))
-            .child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .max_w(px(620.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .px(px(16.))
-                    .py(px(14.))
-                    .rounded(px(14.))
-                    .bg(p.surface.hsla())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text.hsla())
-                            .child(icon(Icon::Sparkles, px(14.), p.lavender.hsla()))
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(m.text_sm)
-                            .text_color(p.text_muted.hsla())
-                            .child(text),
-                    ),
-            )
             .into_any_element()
     }
 
@@ -1369,7 +1386,7 @@ impl Render for PrView {
             (_, PrTab::Files) => self.render_files(cx),
             (_, PrTab::Conversation) => self.render_conversation(cx),
             (_, PrTab::Walkthrough) => self.walkthrough.clone().into_any_element(),
-            (_, tab) => self.render_placeholder(tab, cx),
+            (_, PrTab::AiReview) => self.ai_review.clone().into_any_element(),
         };
         div()
             .id("pr-view")
@@ -1410,6 +1427,14 @@ impl PrView {
         }
         if let Load::Ready(o) = &self.overview {
             self.threads.update(cx, |s, cx| s.set_overview(o, cx));
+            self.ai_review.update(cx, |a, _| a.set_change(o));
+        }
+        let drafts = coqo_protocol::methods::ai_review::DraftsResult {
+            drafts: b.drafts.borrow().clone(),
+            head_sha: b.head_sha.clone(),
+        };
+        if !drafts.drafts.is_empty() {
+            self.threads.update(cx, |s, cx| s.set_drafts(drafts, cx));
         }
         cx.notify();
     }

@@ -24,6 +24,13 @@
 //!   once, and their tooltip says so.
 //! - The gutter has a marker on each placed thread's first line; the file
 //!   list shows each file's open threads.
+//! - **AI drafts** (#110): the comments a review skill proposed, kept by
+//!   coqod and never on the host, show in the diff like threads, as board
+//!   5's dashed "AI DRAFT" card ([`super::drafts`]). **Add to my review**
+//!   makes one pending thread of it (marked "from AI draft"), **Edit**
+//!   opens the composer with its text first, **Discard** throws it away.
+//!   A draft made for an older head says so and can only be discarded.
+//!   Nothing is accepted or posted by itself.
 //!
 //! [`Backend::Host`]: coqo_protocol::methods::threads::Backend::Host
 //! [`HostThread`]: coqo_protocol::methods::threads::HostThread
@@ -31,6 +38,10 @@
 use std::collections::{HashMap, HashSet};
 
 use coqo_protocol::methods::{
+    ai_review::{
+        AcceptDraftParams, AcceptDraftResult, AiDraft, DraftChange, DraftChangeKind, DraftEdit,
+        DraftId, DraftState, DraftsResult,
+    },
     git::FileDiff,
     inbox::{ChangeRef, HostCapabilities},
     prs::{CreateThreadParams, PrOverview, PrVerdict, SubmitReviewParams},
@@ -66,6 +77,8 @@ pub enum Place {
     Composer,
     /// In the review footer.
     Review,
+    /// On an AI draft's card.
+    Draft(DraftId),
 }
 
 /// What the state tells the PR view.
@@ -92,6 +105,8 @@ struct Composer {
     input: Entity<PromptInput>,
     /// The suggested change, while "Suggest a change" is on.
     suggestion: Option<Entity<PromptInput>>,
+    /// The AI draft being edited: the composer adds it, edited.
+    draft: Option<DraftId>,
     _events: Vec<Subscription>,
 }
 
@@ -122,6 +137,10 @@ pub struct PrThreadsState {
     error: Option<(Place, String)>,
     /// "Submitted to GitHub · Approved", after a submit.
     submitted: Option<String>,
+    /// The AI review's drafts (#110), oldest first, and the head coqod
+    /// checked them against.
+    drafts: Vec<AiDraft>,
+    drafts_head: Option<String>,
     _write: Option<Task<()>>,
     _summary: Subscription,
 }
@@ -248,9 +267,147 @@ impl PrThreadsState {
             busy: false,
             error: None,
             submitted: None,
+            drafts: Vec::new(),
+            drafts_head: None,
             _write: None,
             _summary: events,
         }
+    }
+
+    // ---- AI drafts (#110) ----------------------------------------------------------
+
+    /// The drafts as coqod has them.
+    pub fn set_drafts(&mut self, r: DraftsResult, cx: &mut Context<Self>) {
+        self.drafts = r.drafts;
+        self.drafts_head = Some(r.head_sha);
+        cx.notify();
+    }
+
+    /// A draft was added, accepted or discarded (`prs/draftChanges`).
+    pub fn draft_changed(&mut self, change: DraftChange, cx: &mut Context<Self>) {
+        let mut d = change.draft;
+        match change.kind {
+            DraftChangeKind::Added | DraftChangeKind::Accepted => {
+                d.outdated = self.drafts_head.as_ref().is_some_and(|h| *h != d.head_sha);
+                match self.drafts.iter_mut().find(|x| x.id == d.id) {
+                    Some(x) => *x = d,
+                    None => self.drafts.push(d),
+                }
+            }
+            DraftChangeKind::Discarded => self.drafts.retain(|x| x.id != d.id),
+        }
+        cx.notify();
+    }
+
+    pub fn drafts(&self) -> &[AiDraft] {
+        &self.drafts
+    }
+
+    /// The drafts still to accept or discard.
+    pub fn open_drafts(&self) -> impl Iterator<Item = &AiDraft> {
+        self.drafts.iter().filter(|d| d.state == DraftState::Open)
+    }
+
+    pub fn open_draft_count(&self) -> usize {
+        self.open_drafts().count()
+    }
+
+    /// Thread `id` was made from an accepted AI draft.
+    pub fn is_ai_thread(&self, id: ThreadId) -> bool {
+        self.drafts.iter().any(|d| d.thread == Some(id))
+    }
+
+    /// Accepted AI drafts still pending in the user's review.
+    pub fn accepted_draft_count(&self) -> usize {
+        self.threads
+            .iter()
+            .filter(|t| self.is_ai_thread(t.id))
+            .filter(|t| t.comments.first().is_some_and(|c| c.pending))
+            .count()
+    }
+
+    /// The user's own pending comments (not accepted AI drafts).
+    pub fn own_pending_count(&self) -> usize {
+        self.pending_count()
+            .saturating_sub(self.accepted_draft_count())
+    }
+
+    /// Draft `d` can be added to the review (as it is, or edited).
+    pub fn can_accept(&self, d: &AiDraft) -> bool {
+        self.can_write() && !self.busy && d.state == DraftState::Open && !d.outdated
+    }
+
+    /// The draft the composer is editing.
+    pub fn editing_draft(&self) -> Option<DraftId> {
+        self.composer.as_ref().and_then(|c| c.draft)
+    }
+
+    fn draft_accepted(&mut self, done: AcceptDraftResult) {
+        self.upsert(done.thread);
+        let mut d = done.draft;
+        d.outdated = false;
+        match self.drafts.iter_mut().find(|x| x.id == d.id) {
+            Some(x) => *x = d,
+            None => self.drafts.push(d),
+        }
+    }
+
+    /// "Add to my review": the draft as it is becomes a pending thread.
+    /// Only ever on the user's click.
+    pub fn accept_draft(&mut self, id: DraftId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.drafts.iter().find(|d| d.id == id) else {
+            return;
+        };
+        if !self.can_accept(d) {
+            return;
+        }
+        let params = AcceptDraftParams {
+            draft: id,
+            edit: None,
+        };
+        let task = self.backend.accept_draft(&self.id, params, cx);
+        self.run(Place::Draft(id), task, window, cx, |this, done, _, _| {
+            this.draft_accepted(done);
+        });
+    }
+
+    /// "Edit": the composer on the draft's lines, with its text (and its
+    /// suggested change) to change before adding it.
+    pub fn edit_draft(&mut self, id: DraftId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.drafts.iter().find(|d| d.id == id).cloned() else {
+            return;
+        };
+        if !self.can_accept(&d) {
+            return;
+        }
+        self.open_composer_on(
+            d.path.clone(),
+            d.side,
+            d.lines,
+            Some((id, d.comment_body(), d.suggestion.clone())),
+            window,
+            cx,
+        );
+    }
+
+    /// "Discard": coqod forgets the draft. Nothing reaches the host.
+    pub fn discard_draft(&mut self, id: DraftId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let task = self.backend.discard_draft(&self.id, id, cx);
+        self.run(
+            Place::Draft(id),
+            task,
+            window,
+            cx,
+            move |this, (), _, cx| {
+                this.drafts.retain(|d| d.id != id);
+                if this.editing_draft() == Some(id) {
+                    this.close_composer(cx);
+                }
+            },
+        );
     }
 
     pub fn set_threads(&mut self, threads: Vec<Thread>, cx: &mut Context<Self>) {
@@ -607,7 +764,7 @@ impl PrThreadsState {
         cx: &mut Context<Self>,
     ) {
         let (side, lines) = range_lines(range, self.caps.multi_line_threads);
-        self.open_composer_on(range.path.to_string(), side, Some(lines), window, cx);
+        self.open_composer_on(range.path.to_string(), side, Some(lines), None, window, cx);
     }
 
     /// Open the composer on the whole of file `path`.
@@ -620,23 +777,37 @@ impl PrThreadsState {
         if !self.caps.file_threads {
             return;
         }
-        self.open_composer_on(path, ThreadSide::New, None, window, cx);
+        self.open_composer_on(path, ThreadSide::New, None, None, window, cx);
     }
 
+    /// `draft`: the AI draft being edited, with its text and suggested
+    /// change.
     fn open_composer_on(
         &mut self,
         path: String,
         side: ThreadSide,
         lines: Option<ThreadLines>,
+        draft: Option<(DraftId, String, Option<String>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.can_write() {
             return;
         }
+        let (draft, text, suggested) = match draft {
+            Some((id, text, suggestion)) => (Some(id), Some(text), suggestion),
+            None => (None, None, None),
+        };
+        let suggestion = suggested.map(|text| {
+            cx.new(|cx| {
+                let mut i = PromptInput::new("The lines as they should read", 2, 14, window, cx);
+                i.set_text(text, window, cx);
+                i
+            })
+        });
         let (input, events) = self.field(
             "Leave a comment",
-            None,
+            text,
             window,
             cx,
             Self::submit_composer,
@@ -647,7 +818,8 @@ impl PrThreadsState {
             side,
             lines,
             input,
-            suggestion: None,
+            suggestion,
+            draft,
             _events: vec![events],
         });
         self.error = None;
@@ -709,6 +881,18 @@ impl PrThreadsState {
         let body = c.input.read(cx).text(cx);
         let suggestion = c.suggestion.as_ref().map(|s| s.read(cx).text(cx));
         if self.busy || (suggestion.is_none() && body.trim().is_empty()) {
+            return;
+        }
+        if let Some(draft) = c.draft {
+            let params = AcceptDraftParams {
+                draft,
+                edit: Some(DraftEdit { body, suggestion }),
+            };
+            let task = self.backend.accept_draft(&self.id, params, cx);
+            self.run(Place::Composer, task, window, cx, |this, done, _, _| {
+                this.draft_accepted(done);
+                this.composer = None;
+            });
             return;
         }
         let params = CreateThreadParams {
@@ -833,7 +1017,7 @@ pub fn thread_element(id: ThreadId) -> ElementId {
     ElementId::Name(format!("pr-thread-{id}").into())
 }
 
-fn named(id: String) -> ElementId {
+pub(super) fn named(id: String) -> ElementId {
     ElementId::Name(id.into())
 }
 
@@ -842,6 +1026,8 @@ pub struct PrThreadsOverlay {
     state: Entity<PrThreadsState>,
     /// Slot and marker ids → thread index, per render.
     owners: std::cell::RefCell<HashMap<ElementId, usize>>,
+    /// Slot and marker ids → AI draft.
+    drafts: std::cell::RefCell<HashMap<ElementId, DraftId>>,
 }
 
 impl PrThreadsOverlay {
@@ -849,7 +1035,29 @@ impl PrThreadsOverlay {
         Self {
             state,
             owners: Default::default(),
+            drafts: Default::default(),
         }
+    }
+}
+
+/// Where AI draft `d` shows in `diff`: under its last line, or (`None`)
+/// under the file's header when it is on the file, outdated, or its line
+/// is not in the diff.
+pub fn draft_at(d: &AiDraft, diff: &FileDiff) -> Option<(Side, u32, u32)> {
+    let side = diff_side(d.side);
+    d.lines
+        .filter(|_| !d.outdated)
+        .filter(|l| has_line(diff, side, l.end))
+        .map(|l| (side, l.start.min(l.end), l.end))
+}
+
+impl PrThreadsState {
+    /// The open drafts of `path` the diff shows (not the one the composer
+    /// is editing: the composer stands in its place).
+    fn shown_drafts<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a AiDraft> + 'a {
+        let editing = self.editing_draft();
+        self.open_drafts()
+            .filter(move |d| d.path == path && Some(d.id) != editing)
     }
 }
 
@@ -857,7 +1065,7 @@ impl PrThreadsOverlay {
 const COMPOSER_SLOT: &str = "pr-composer-slot";
 
 /// "line 19", "lines 3–4", "file".
-fn lines_label(lines: Option<ThreadLines>) -> String {
+pub(super) fn lines_label(lines: Option<ThreadLines>) -> String {
     match lines {
         None => "file".to_owned(),
         Some(l) if l.start < l.end => format!("lines {}–{}", l.start, l.end),
@@ -957,7 +1165,7 @@ pub(super) fn go_button(
     .child(label.into())
 }
 
-fn error_line(id: ElementId, text: &str, cx: &App) -> AnyElement {
+pub(super) fn error_line(id: ElementId, text: &str, cx: &App) -> AnyElement {
     let p = &cx.tokens().palette;
     div()
         .id(id)
@@ -1130,6 +1338,20 @@ fn render_comment(
                     d.child(div().text_color(p.text_subtle.hsla()).child("· edited"))
                 })
                 .child(div().flex_1())
+                .when(first && state.is_ai_thread(t.id), |d| {
+                    d.child(
+                        div()
+                            .id(named(format!("pr-thread-ai-{}", t.id)))
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .text_size(m.text_label)
+                            .text_color(p.lavender.hsla())
+                            .child(icon(Icon::Sparkles, px(11.), p.lavender.hsla()))
+                            .child("from AI draft"),
+                    )
+                })
                 .when(c.pending, |d| {
                     d.child(
                         div()
@@ -1415,7 +1637,11 @@ fn render_composer(
             div()
                 .text_size(px(12.))
                 .text_color(p.text_subtle.hsla())
-                .child(format!("New comment · {}", lines_label(c.lines))),
+                .child(if c.draft.is_some() {
+                    format!("Editing an AI draft · {}", lines_label(c.lines))
+                } else {
+                    format!("New comment · {}", lines_label(c.lines))
+                }),
         )
         .child(field_box(&c.input, false, cx))
         .children(c.suggestion.as_ref().map(|s| {
@@ -1506,10 +1732,38 @@ impl DiffOverlay for PrThreadsOverlay {
                     label: "Review thread".into(),
                 })
             })
+            .chain({
+                let mut drafts = self.drafts.borrow_mut();
+                state
+                    .shown_drafts(path)
+                    .filter_map(|d| {
+                        let (side, start, _) = draft_at(d, diff)?;
+                        let id: ElementId = named(format!("pr-draft-marker-{}", d.id.0));
+                        drafts.insert(id.clone(), d.id);
+                        Some(GutterMarker {
+                            id,
+                            at: LineRef::new(path.to_owned(), side, start),
+                            label: "AI draft".into(),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
             .collect()
     }
 
     fn render_marker(&self, marker: &GutterMarker, _: &mut Window, cx: &mut App) -> AnyElement {
+        if self.drafts.borrow().contains_key(&marker.id) {
+            let p = cx.tokens().palette.clone();
+            return div()
+                .id(marker.id.clone())
+                .test_support()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::Sparkles, px(12.), p.lavender.hsla()))
+                .into_any_element();
+        }
         let Some(ix) = self.owners.borrow().get(&marker.id).copied() else {
             return div().into_any_element();
         };
@@ -1565,6 +1819,20 @@ impl DiffOverlay for PrThreadsOverlay {
                 }
             })
             .collect();
+        let mut drafts = self.drafts.borrow_mut();
+        for d in state.shown_drafts(path) {
+            let id = named(format!("pr-draft-slot-{}", d.id.0));
+            drafts.insert(id.clone(), d.id);
+            slots.push(Slot {
+                id,
+                at: match draft_at(d, diff) {
+                    Some((side, _, end)) => {
+                        SlotTarget::Line(LineRef::new(path.to_owned(), side, end))
+                    }
+                    None => SlotTarget::File(SharedString::from(path.to_owned())),
+                },
+            });
+        }
         if let Some(c) = state.composer.as_ref().filter(|c| c.path == path) {
             slots.push(Slot {
                 id: COMPOSER_SLOT.into(),
@@ -1584,6 +1852,12 @@ impl DiffOverlay for PrThreadsOverlay {
         if slot.id == ElementId::from(COMPOSER_SLOT) {
             return match &state.composer {
                 Some(c) => render_composer(c, state, self.state.downgrade(), cx),
+                None => div().into_any_element(),
+            };
+        }
+        if let Some(id) = self.drafts.borrow().get(&slot.id).copied() {
+            return match state.drafts.iter().find(|d| d.id == id) {
+                Some(d) => super::drafts::render_draft(d, state, self.state.downgrade(), false, cx),
                 None => div().into_any_element(),
             };
         }
@@ -1660,23 +1934,51 @@ impl DiffOverlay for PrThreadsOverlay {
     }
 
     fn file_badge(&self, path: &str, cx: &App) -> Option<AnyElement> {
-        let open = self
-            .state
-            .read(cx)
+        let state = self.state.read(cx);
+        let open = state
             .threads
             .iter()
             .filter(|t| t.anchor.path == path && !resolved(t))
             .count();
-        (open > 0).then(|| {
+        let drafts = state.open_drafts().filter(|d| d.path == path).count();
+        (open > 0 || drafts > 0).then(|| {
             let p = &cx.tokens().palette;
             div()
                 .flex()
                 .items_center()
-                .gap(px(3.))
-                .text_color(p.blue.hsla())
-                .child(icon(Icon::MessageCircle, px(11.), p.blue.hsla()))
-                .child(open.to_string())
+                .gap(px(6.))
+                .when(open > 0, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.))
+                            .text_color(p.blue.hsla())
+                            .child(icon(Icon::MessageCircle, px(11.), p.blue.hsla()))
+                            .child(open.to_string()),
+                    )
+                })
+                .when(drafts > 0, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.))
+                            .text_color(p.lavender.hsla())
+                            .child(icon(Icon::Sparkles, px(11.), p.lavender.hsla()))
+                            .child(drafts.to_string()),
+                    )
+                })
                 .into_any_element()
         })
     }
+}
+
+/// The composer's card, wherever it is open (the AI review tab shows it in
+/// place of the draft it edits).
+pub(super) fn composer_card(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElement> {
+    let s = state.read(cx);
+    s.composer
+        .as_ref()
+        .map(|c| render_composer(c, s, state.downgrade(), cx))
 }
