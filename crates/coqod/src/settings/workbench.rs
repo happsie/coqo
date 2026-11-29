@@ -162,6 +162,31 @@ impl Mod for WorkbenchSettings {
                     ),
                 ],
             )?;
+            // Read by the language servers before each start (#47, ADR 0042).
+            // User-only: a repository's settings must not choose a program
+            // to run.
+            let mut servers = Vec::new();
+            for def in coqo_lsp_client::Registry::builtin().all() {
+                servers.push(
+                    Setting::string(
+                        coqo_lsp_client::registry::setting_key(&def.id).parse()?,
+                        format!("{} command", def.name),
+                        "",
+                    )
+                    .with_description(format!(
+                        "The program, and its arguments, that runs {}. Empty: found on your \
+                         PATH, or installed by Coqo.",
+                        def.name
+                    ))
+                    .user_only(),
+                );
+            }
+            cx.register_settings(
+                SettingsSection::new("lsp".parse()?, "Language servers")
+                    .with_description("The servers behind navigation, completion and diagnostics.")
+                    .with_order(38),
+                servers,
+            )?;
             // Read by the updater itself before every check (ADR 0031);
             // registered here so the page shows and checks them.
             cx.register_settings(

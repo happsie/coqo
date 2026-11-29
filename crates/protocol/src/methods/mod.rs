@@ -18,6 +18,9 @@
 //! - [`terminal`]: `terminal/*`, daemon-owned PTYs.
 //! - [`syntax`]: `syntax/*`, symbols, outline and folding of open buffers
 //!   (tree-sitter, always on).
+//! - [`lsp`]: `lsp/*`, language intelligence from the language servers the
+//!   daemon runs: navigation, hierarchies, completion, hover, rename, code
+//!   actions, formatting, diagnostics (ADR 0042).
 //! - [`editor`]: `editor/*`, what the user's editor windows show (open tabs,
 //!   selections, visible lines) and reveal requests, for agents.
 //! - [`mcp`]: `mcp/*`, the MCP tools mods contribute, for `coqod mcp`.
@@ -64,6 +67,7 @@ pub mod editor;
 pub mod fs;
 pub mod git;
 pub mod inbox;
+pub mod lsp;
 pub mod mcp;
 pub mod pr_walkthrough;
 pub mod pr_worktree;
@@ -152,6 +156,9 @@ pub mod codes {
     /// The file changed on disk since it was read. The change was merged
     /// into the buffer; review it and save again, or save with `force`.
     pub const SAVE_CONFLICT: i64 = 1205;
+    /// Edits computed against a revision the buffer has moved past (a
+    /// language server's rename while you typed): compute them again.
+    pub const STALE_EDIT: i64 = 1206;
 
     /// No terminal has the given id.
     pub const NO_SUCH_TERMINAL: i64 = 1301;
@@ -325,4 +332,29 @@ pub mod codes {
     /// The host refused the request, or answered with more than Coqo
     /// accepts; the message says why.
     pub const CODE_HOST_REJECTED: i64 = 2515;
+
+    /// No running language server serves the file: its servers are not
+    /// started in the workspace (the bolt is off). `data` is
+    /// `{"servers": [ids]}`, the servers that could ([`lsp/start`] one).
+    ///
+    /// [`lsp/start`]: super::lsp::Start
+    pub const LSP_NOT_RUNNING: i64 = 2601;
+    /// No language server Coqo knows serves this kind of file.
+    pub const LSP_NO_SERVER: i64 = 2602;
+    /// The language server failed the request, crashed meanwhile, or did not
+    /// answer in time; the message says which.
+    pub const LSP_SERVER_ERROR: i64 = 2603;
+    /// A newer request of the same kind from the same connection superseded
+    /// this one (the user moved on); the server was told to cancel it.
+    pub const LSP_CANCELLED: i64 = 2604;
+    /// The handle (a hierarchy item, a completion, a code action) is no
+    /// longer known: its server restarted, or it was evicted. Ask again.
+    pub const LSP_STALE_HANDLE: i64 = 2605;
+    /// The server's command was not found (not on `PATH`, not installed by
+    /// Coqo, no `lsp.<server>.command` setting). `data` is
+    /// `{"server": id, "tried": [..]}`.
+    pub const LSP_SERVER_MISSING: i64 = 2606;
+    /// The server can't do this (it has no such capability), or there is
+    /// nothing to apply.
+    pub const LSP_UNSUPPORTED: i64 = 2607;
 }

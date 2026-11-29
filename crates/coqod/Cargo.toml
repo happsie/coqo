@@ -25,6 +25,13 @@ path = "src/bin/fake_acp_agent.rs"
 test = false
 doc = false
 
+# The scripted language server `tests/lsp.rs` runs (`coqo_lsp_client::mock`).
+[[bin]]
+name = "coqod-fake-lsp-server"
+path = "src/bin/fake_lsp_server.rs"
+test = false
+doc = false
+
 [dependencies]
 # Terminal emulation (grid, scrollback, escape sequences). Apache-2.0; the
 # crate Alacritty and Zed use.
@@ -45,6 +52,8 @@ coqo-host-auth = { path = "../host-auth" }
 # `codehosts/*`; the PR Inbox polls them.
 coqo-githost = { path = "../githost" }
 coqo-kernel = { path = "../kernel" }
+# Language servers (#47, ADR 0042).
+coqo-lsp-client = { path = "../lsp-client" }
 # `coqod mcp`: the coqo-editor MCP server.
 coqo-mcp = { path = "../mcp" }
 coqo-mod-api = { path = "../mod-api" }
@@ -91,6 +100,7 @@ trash = "5"
 nix = { version = "0.30", default-features = false, features = ["fs", "process", "signal"] }
 proptest = "1"
 tempfile = "3"
+url = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 # Captures a daemon's logs at trace (tests/secrets_logs.rs).
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

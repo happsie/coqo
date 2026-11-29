@@ -1232,6 +1232,71 @@
       ],
       "type": "object"
     },
+    "Applied": {
+      "description": "What applying an edit did.",
+      "properties": {
+        "buffers": {
+          "description": "Open buffers edited (the change is unsaved, and undoable there).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "description": "Files left alone.",
+          "items": {
+            "$ref": "#/$defs/ApplyFailure"
+          },
+          "type": "array"
+        },
+        "files": {
+          "description": "Files written on disk (none was open).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "buffers",
+        "files"
+      ],
+      "type": "object"
+    },
+    "ApplyCodeActionParams": {
+      "description": "Params of [`ApplyCodeAction`].",
+      "properties": {
+        "handle": {
+          "description": "[`CodeAction::handle`].",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "handle"
+      ],
+      "type": "object"
+    },
+    "ApplyFailure": {
+      "description": "A file an edit could not be applied to.",
+      "properties": {
+        "message": {
+          "description": "Why.",
+          "type": "string"
+        },
+        "uri": {
+          "description": "The server's URI for the file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri",
+        "message"
+      ],
+      "type": "object"
+    },
     "ApproveSkeletonParams": {
       "description": "Params of [`Approve`].",
       "properties": {
@@ -1294,6 +1359,43 @@
         "session",
         "body",
         "anchors"
+      ],
+      "type": "object"
+    },
+    "AtParams": {
+      "description": "Params of the routes about a position in a document.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Pos",
+          "description": "The position."
+        },
+        "path": {
+          "description": "`/`-separated path of the file, relative to the root.",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The buffer revision `at` refers to, if the caller has one.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "at"
       ],
       "type": "object"
     },
@@ -1802,6 +1904,22 @@
       },
       "required": [
         "text"
+      ],
+      "type": "object"
+    },
+    "CallsResult": {
+      "description": "Result of [`IncomingCalls`] and [`OutgoingCalls`].",
+      "properties": {
+        "calls": {
+          "description": "The calls.",
+          "items": {
+            "$ref": "#/$defs/HierarchyCall"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "calls"
       ],
       "type": "object"
     },
@@ -2375,6 +2493,121 @@
       ],
       "type": "object"
     },
+    "CodeAction": {
+      "description": "A fix or refactoring a server offers.",
+      "properties": {
+        "disabled": {
+          "description": "Why it can't be applied now, if it can't.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handle": {
+          "description": "Pass to [`ApplyCodeAction`].",
+          "type": "string"
+        },
+        "kind": {
+          "description": "Its kind (`quickfix`, `refactor.extract.method`, `source.organizeImports`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preferred": {
+          "description": "The server's preferred fix.",
+          "type": "boolean"
+        },
+        "server": {
+          "description": "The server.",
+          "type": "string"
+        },
+        "title": {
+          "description": "What it does.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "handle",
+        "title",
+        "server"
+      ],
+      "type": "object"
+    },
+    "CodeActionsParams": {
+      "description": "Params of [`CodeActions`].",
+      "properties": {
+        "only": {
+          "description": "Only actions of these kinds (`quickfix`, `refactor.extract`, …).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "`/`-separated path of the file, relative to the root.",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/TextRange",
+          "description": "The selection (or the cursor, as an empty range)."
+        },
+        "rev": {
+          "description": "The buffer revision `range` refers to.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "range"
+      ],
+      "type": "object"
+    },
+    "CodeActionsResult": {
+      "description": "Result of [`CodeActions`].",
+      "properties": {
+        "actions": {
+          "description": "The actions, merged across servers.",
+          "items": {
+            "$ref": "#/$defs/CodeAction"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev",
+        "actions"
+      ],
+      "type": "object"
+    },
     "CodeAnchor": {
       "description": "Code a question is pinned to, as it was when the agent asked: where,\nand a fingerprint to find it again (ADR 0013).",
       "properties": {
@@ -2551,6 +2784,44 @@
       ]
     },
     "CommandInfo": {
+      "description": "How the daemon would run a server.",
+      "properties": {
+        "path": {
+          "description": "The program, if found.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommandSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where it was found; `None`: missing."
+        },
+        "tried": {
+          "description": "What was tried, in order, when it is missing.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "version": {
+          "description": "Its version, when known (a managed install's, or what the program\nprinted).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "CommandInfo2": {
       "description": "A mod-contributed command.",
       "properties": {
         "category": {
@@ -2613,6 +2884,26 @@
         "key"
       ],
       "type": "object"
+    },
+    "CommandSource": {
+      "description": "Where a server's command was found.",
+      "oneOf": [
+        {
+          "const": "user",
+          "description": "The user's `lsp.<server>.command` setting.",
+          "type": "string"
+        },
+        {
+          "const": "path",
+          "description": "On `PATH`.",
+          "type": "string"
+        },
+        {
+          "const": "managed",
+          "description": "A Coqo-managed install under the data directory (#452).",
+          "type": "string"
+        }
+      ]
     },
     "Comment": {
       "description": "One comment of a thread.",
@@ -2840,6 +3131,236 @@
       "required": [
         "oid",
         "summary"
+      ],
+      "type": "object"
+    },
+    "CompletionItem": {
+      "description": "One completion.",
+      "properties": {
+        "additionalEdits": {
+          "description": "More edits elsewhere in the document (an import).",
+          "items": {
+            "$ref": "#/$defs/RangeEdit"
+          },
+          "type": "array"
+        },
+        "commitCharacters": {
+          "description": "Characters that accept it when typed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "deprecated": {
+          "description": "Marked deprecated.",
+          "type": "boolean"
+        },
+        "detail": {
+          "description": "A signature or type.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "documentation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Markup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Documentation."
+        },
+        "filterText": {
+          "description": "Filter by this (else the label).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "$ref": "#/$defs/InsertFormat",
+          "default": "plain",
+          "description": "Plain or snippet."
+        },
+        "handle": {
+          "description": "Pass to [`ResolveCompletion`] for documentation and extra edits the\nserver computes lazily; `None` when there is nothing to resolve.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "insert": {
+          "description": "What to insert.",
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CompletionKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it is."
+        },
+        "label": {
+          "description": "What the list shows.",
+          "type": "string"
+        },
+        "preselect": {
+          "description": "Select it first.",
+          "type": "boolean"
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The range `insert` replaces; `None`: the word before the cursor."
+        },
+        "server": {
+          "description": "The server.",
+          "type": "string"
+        },
+        "sortText": {
+          "description": "Sort by this (else the label).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "insert",
+        "server"
+      ],
+      "type": "object"
+    },
+    "CompletionKind": {
+      "description": "What a completion inserts (LSP's completion item kinds).",
+      "oneOf": [
+        {
+          "enum": [
+            "text",
+            "method",
+            "function",
+            "constructor",
+            "field",
+            "variable",
+            "class",
+            "interface",
+            "module",
+            "property",
+            "unit",
+            "value",
+            "enum",
+            "keyword",
+            "snippet",
+            "color",
+            "file",
+            "reference",
+            "folder",
+            "enumMember",
+            "constant",
+            "struct",
+            "event",
+            "operator",
+            "typeParameter"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "A kind this version of Coqo does not know.",
+          "type": "string"
+        }
+      ]
+    },
+    "CompletionParams": {
+      "description": "Params of [`Completion`].",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Pos",
+          "description": "The cursor."
+        },
+        "path": {
+          "description": "`/`-separated path of the file, relative to the root.",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The buffer revision `at` refers to.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "trigger": {
+          "description": "The character typed that asked for completion (`.`), if any;\notherwise completion was invoked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "at"
+      ],
+      "type": "object"
+    },
+    "CompletionResult": {
+      "description": "Result of [`Completion`].",
+      "properties": {
+        "incomplete": {
+          "description": "Typing more should ask again rather than filter this list.",
+          "type": "boolean"
+        },
+        "items": {
+          "description": "The items, merged across servers.",
+          "items": {
+            "$ref": "#/$defs/CompletionItem"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev",
+        "items",
+        "incomplete"
       ],
       "type": "object"
     },
@@ -3879,6 +4400,113 @@
       ],
       "type": "object"
     },
+    "Diagnostic": {
+      "description": "A problem a server found in a document.",
+      "properties": {
+        "code": {
+          "description": "The server's code for it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "description": "The message.",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/TextRange",
+          "description": "Where."
+        },
+        "related": {
+          "description": "Related places.",
+          "items": {
+            "$ref": "#/$defs/RelatedInfo"
+          },
+          "type": "array"
+        },
+        "server": {
+          "description": "The server.",
+          "type": "string"
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Severity2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How bad (`None`: the server didn't say; show it as an error)."
+        },
+        "source": {
+          "description": "Who found it (`javac`, `ts`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "description": "Tags.",
+          "items": {
+            "$ref": "#/$defs/DiagnosticTag"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "range",
+        "message",
+        "server"
+      ],
+      "type": "object"
+    },
+    "DiagnosticTag": {
+      "description": "A tag on a diagnostic.",
+      "oneOf": [
+        {
+          "const": "unnecessary",
+          "description": "Unused code (fade it).",
+          "type": "string"
+        },
+        {
+          "const": "deprecated",
+          "description": "Deprecated (strike it through).",
+          "type": "string"
+        }
+      ]
+    },
+    "DiagnosticsResult": {
+      "description": "Result of [`Diagnostics`].",
+      "properties": {
+        "diagnostics": {
+          "description": "The diagnostics of every server for the file: pulled from servers\nthat support it, the last pushed set from the others.",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev",
+        "diagnostics"
+      ],
+      "type": "object"
+    },
     "DiffFilesParams": {
       "description": "Params of [`DiffFiles`].",
       "properties": {
@@ -4182,6 +4810,121 @@
       ],
       "type": "object"
     },
+    "DocParams": {
+      "description": "Params of the routes about a whole document.",
+      "properties": {
+        "path": {
+          "description": "`/`-separated path of the file, relative to the root.",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The buffer revision the request is about, if the caller has one.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
+    "DocumentSymbol": {
+      "description": "A symbol of a document, with the symbols inside it.",
+      "properties": {
+        "children": {
+          "description": "The symbols inside it.",
+          "items": {
+            "$ref": "#/$defs/DocumentSymbol"
+          },
+          "type": "array"
+        },
+        "deprecated": {
+          "description": "Marked deprecated.",
+          "type": "boolean"
+        },
+        "detail": {
+          "description": "More about it (a signature).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SymbolKind2",
+          "description": "What it is."
+        },
+        "name": {
+          "description": "The name.",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/TextRange",
+          "description": "Its whole extent."
+        },
+        "selection": {
+          "$ref": "#/$defs/TextRange",
+          "description": "Its name."
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "range",
+        "selection"
+      ],
+      "type": "object"
+    },
+    "DocumentSymbolsResult": {
+      "description": "Result of [`DocumentSymbols`].",
+      "properties": {
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "server": {
+          "description": "The server that answered (the first that can).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "symbols": {
+          "description": "The outline.",
+          "items": {
+            "$ref": "#/$defs/DocumentSymbol"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rev",
+        "symbols"
+      ],
+      "type": "object"
+    },
     "DraftChange": {
       "description": "The event of [`DraftChanges`].",
       "properties": {
@@ -4476,6 +5219,40 @@
         "replica",
         "clientSeq",
         "error"
+      ],
+      "type": "object"
+    },
+    "EditResult": {
+      "description": "An edit across files: what [`Rename`] and [`ApplyCodeAction`] return.",
+      "properties": {
+        "applied": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Applied"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What applying them did; `None` if they were not applied."
+        },
+        "files": {
+          "description": "The edits, file by file.",
+          "items": {
+            "$ref": "#/$defs/FileEdits"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
       ],
       "type": "object"
     },
@@ -4806,6 +5583,19 @@
       },
       "type": "object"
     },
+    "EventsParams2": {
+      "description": "Params of [`Events`].",
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
     "FetchParams": {
       "description": "Params of [`Fetch`].",
       "properties": {
@@ -4988,6 +5778,46 @@
         }
       ]
     },
+    "FileDiagnostics": {
+      "description": "Every diagnostic one server has for one file.",
+      "properties": {
+        "diagnostics": {
+          "description": "The diagnostics; empty clears the file's.",
+          "items": {
+            "$ref": "#/$defs/Diagnostic"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The buffer revision they are for, when the server said.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "server": {
+          "description": "The server.",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/Target",
+          "description": "The file."
+        },
+        "uri": {
+          "description": "The server's URI for it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "uri",
+        "server",
+        "diagnostics"
+      ],
+      "type": "object"
+    },
     "FileDiff": {
       "description": "Result of [`Diff`].",
       "properties": {
@@ -5054,6 +5884,32 @@
         "hunks",
         "additions",
         "deletions"
+      ],
+      "type": "object"
+    },
+    "FileEdits": {
+      "description": "The edits to one file.",
+      "properties": {
+        "edits": {
+          "description": "The edits, in the file's coordinates before any of them.",
+          "items": {
+            "$ref": "#/$defs/RangeEdit"
+          },
+          "type": "array"
+        },
+        "target": {
+          "$ref": "#/$defs/Target",
+          "description": "The file."
+        },
+        "uri": {
+          "description": "The server's URI for it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "uri",
+        "edits"
       ],
       "type": "object"
     },
@@ -5660,6 +6516,114 @@
       ],
       "type": "object"
     },
+    "FormatParams": {
+      "description": "Params of [`Format`].",
+      "properties": {
+        "apply": {
+          "default": false,
+          "description": "Apply the edits to the open buffer (a `format` change) or the file.",
+          "type": "boolean"
+        },
+        "insertSpaces": {
+          "description": "Indent with spaces.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "`/`-separated path of the file, relative to the root.",
+          "type": "string"
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only this range; the whole document otherwise."
+        },
+        "rev": {
+          "description": "The buffer revision `range` refers to.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "tabSize": {
+          "description": "Indent width.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "tabSize",
+        "insertSpaces"
+      ],
+      "type": "object"
+    },
+    "FormatResult": {
+      "description": "Result of [`Format`].",
+      "properties": {
+        "applied": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Applied"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What applying them did, if asked."
+        },
+        "edits": {
+          "description": "The edits.",
+          "items": {
+            "$ref": "#/$defs/RangeEdit"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision the edits are against.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "server": {
+          "description": "The server that formatted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "rev",
+        "edits"
+      ],
+      "type": "object"
+    },
     "Frame": {
       "description": "What changed on screen since the previous frame.",
       "properties": {
@@ -6012,6 +6976,168 @@
       ],
       "type": "object"
     },
+    "HierarchyCall": {
+      "description": "One call edge of a call hierarchy.",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/HierarchyItem",
+          "description": "The caller ([`IncomingCalls`]) or the callee ([`OutgoingCalls`])."
+        },
+        "ranges": {
+          "description": "The call sites: in the caller's file for incoming calls, in the\nexpanded item's file for outgoing calls.",
+          "items": {
+            "$ref": "#/$defs/TextRange"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "item",
+        "ranges"
+      ],
+      "type": "object"
+    },
+    "HierarchyItem": {
+      "description": "An item of a type or call hierarchy.",
+      "properties": {
+        "detail": {
+          "description": "More about it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handle": {
+          "description": "Pass it to the expanding routes ([`Supertypes`], [`IncomingCalls`],\n…). It names the item to the server that made it; it is gone when\nthat server restarts ([`LSP_STALE_HANDLE`](super::codes::LSP_STALE_HANDLE)).",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SymbolKind2",
+          "description": "What it is."
+        },
+        "name": {
+          "description": "The name.",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/TextRange",
+          "description": "Its whole extent."
+        },
+        "selection": {
+          "$ref": "#/$defs/TextRange",
+          "description": "Its name."
+        },
+        "server": {
+          "description": "The server that made it.",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/Target",
+          "description": "Where it is."
+        },
+        "uri": {
+          "description": "The server's URI for it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "handle",
+        "name",
+        "kind",
+        "target",
+        "uri",
+        "range",
+        "selection",
+        "server"
+      ],
+      "type": "object"
+    },
+    "HierarchyParams": {
+      "description": "Params of the hierarchy expansions.",
+      "properties": {
+        "item": {
+          "description": "[`HierarchyItem::handle`].",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "item"
+      ],
+      "type": "object"
+    },
+    "Highlight": {
+      "description": "One occurrence of the symbol at a position, in the same document.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/HighlightKind",
+          "description": "Read, write or text."
+        },
+        "range": {
+          "$ref": "#/$defs/TextRange",
+          "description": "Where."
+        }
+      },
+      "required": [
+        "range",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "HighlightKind": {
+      "description": "How a highlighted occurrence uses its symbol.",
+      "oneOf": [
+        {
+          "const": "text",
+          "description": "A textual occurrence.",
+          "type": "string"
+        },
+        {
+          "const": "read",
+          "description": "A read.",
+          "type": "string"
+        },
+        {
+          "const": "write",
+          "description": "A write.",
+          "type": "string"
+        }
+      ]
+    },
+    "HighlightsResult": {
+      "description": "Result of [`Highlights`].",
+      "properties": {
+        "highlights": {
+          "description": "The occurrences.",
+          "items": {
+            "$ref": "#/$defs/Highlight"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev",
+        "highlights"
+      ],
+      "type": "object"
+    },
     "HostCapabilities": {
       "description": "What a code host can do, as `coqo-githost`'s `Capabilities` (the same\nJSON, snake_case). The UI hides what a host cannot do.",
       "properties": {
@@ -6256,6 +7382,65 @@
       "required": [
         "change",
         "id"
+      ],
+      "type": "object"
+    },
+    "Hover": {
+      "description": "What a server says about the symbol at a position.",
+      "properties": {
+        "contents": {
+          "$ref": "#/$defs/Markup",
+          "description": "The text."
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The span it is about."
+        },
+        "server": {
+          "description": "The server.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contents",
+        "server"
+      ],
+      "type": "object"
+    },
+    "HoverResult": {
+      "description": "Result of [`HoverInfo`].",
+      "properties": {
+        "hovers": {
+          "description": "One per server that had something to say.",
+          "items": {
+            "$ref": "#/$defs/Hover"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev",
+        "hovers"
       ],
       "type": "object"
     },
@@ -6661,6 +7846,100 @@
       ],
       "type": "object"
     },
+    "InlayHint": {
+      "description": "Text shown inline that is not in the document.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Pos",
+          "description": "Where."
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlayHintKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What it shows."
+        },
+        "label": {
+          "description": "The text.",
+          "type": "string"
+        },
+        "paddingLeft": {
+          "description": "Pad before.",
+          "type": "boolean"
+        },
+        "paddingRight": {
+          "description": "Pad after.",
+          "type": "boolean"
+        },
+        "server": {
+          "description": "The server.",
+          "type": "string"
+        },
+        "tooltip": {
+          "description": "A tooltip.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "at",
+        "label",
+        "server"
+      ],
+      "type": "object"
+    },
+    "InlayHintKind": {
+      "description": "What an inlay hint shows.",
+      "oneOf": [
+        {
+          "const": "type",
+          "description": "An inferred type.",
+          "type": "string"
+        },
+        {
+          "const": "parameter",
+          "description": "A parameter name.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlayHintsResult": {
+      "description": "Result of [`InlayHints`].",
+      "properties": {
+        "hints": {
+          "description": "The hints, merged across servers.",
+          "items": {
+            "$ref": "#/$defs/InlayHint"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev",
+        "hints"
+      ],
+      "type": "object"
+    },
     "InputParams": {
       "description": "Params of [`Input`].",
       "properties": {
@@ -6678,6 +7957,51 @@
       ],
       "type": "object"
     },
+    "InsertFormat": {
+      "description": "How [`CompletionItem::insert`] is written.",
+      "oneOf": [
+        {
+          "const": "plain",
+          "description": "Literal text.",
+          "type": "string"
+        },
+        {
+          "const": "snippet",
+          "description": "An LSP snippet (`$1`, `${2:name}`, `$0`).",
+          "type": "string"
+        }
+      ]
+    },
+    "InstallInfo": {
+      "description": "How Coqo can install a missing server (#452).",
+      "properties": {
+        "method": {
+          "description": "`npm`, `archive` or `goInstall`.",
+          "type": "string"
+        },
+        "package": {
+          "description": "The package, archive or module.",
+          "type": "string"
+        },
+        "runtime": {
+          "description": "What it needs to run (`node`, `java >= 21`, `go`), if anything.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "The pinned version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "package",
+        "version"
+      ],
+      "type": "object"
+    },
     "InstallParams": {
       "description": "Params of `update/install`.",
       "properties": {
@@ -6688,6 +8012,63 @@
       },
       "required": [
         "install"
+      ],
+      "type": "object"
+    },
+    "InstanceInfo": {
+      "description": "One server process for one project root.",
+      "properties": {
+        "message": {
+          "description": "The last crash or error, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "description": "Its process id, while running.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "progress": {
+          "description": "Work in progress.",
+          "items": {
+            "$ref": "#/$defs/Progress"
+          },
+          "type": "array"
+        },
+        "restarts": {
+          "description": "Restarts after crashes so far.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "root": {
+          "description": "The project root it serves (absolute; the workspace root or a folder\nin it with the server's root marker).",
+          "type": "string"
+        },
+        "rssBytes": {
+          "description": "Its resident memory (with its children), while running.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ServerState",
+          "description": "Its state."
+        }
+      },
+      "required": [
+        "root",
+        "state",
+        "restarts"
       ],
       "type": "object"
     },
@@ -6999,7 +8380,7 @@
         "commands": {
           "description": "The commands, by id.",
           "items": {
-            "$ref": "#/$defs/CommandInfo"
+            "$ref": "#/$defs/CommandInfo2"
           },
           "type": "array"
         }
@@ -7194,6 +8575,56 @@
       ],
       "type": "object"
     },
+    "Location": {
+      "description": "A place a server pointed at.",
+      "properties": {
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The span at the request's position the result is for (the word under\nthe cursor), when the server gave one."
+        },
+        "range": {
+          "$ref": "#/$defs/TextRange",
+          "description": "The whole range (a definition's full extent, a reference's word)."
+        },
+        "selection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The part to select and reveal (a definition's name), when the server\ngave one."
+        },
+        "server": {
+          "description": "The id of the server that answered.",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/Target",
+          "description": "Where."
+        },
+        "uri": {
+          "description": "The server's URI for it, verbatim (for [`VirtualDocument`] and for\nstitching results of several servers).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "uri",
+        "range",
+        "server"
+      ],
+      "type": "object"
+    },
     "LogCommit": {
       "description": "One commit of [`LogResult`].",
       "properties": {
@@ -7383,6 +8814,133 @@
         }
       ]
     },
+    "LspEvent": {
+      "description": "One event of [`Events`].",
+      "oneOf": [
+        {
+          "description": "A server instance's state changed.",
+          "properties": {
+            "message": {
+              "description": "Why (the crash, the missing command), if anything.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "restarts": {
+              "description": "Restarts so far.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "root": {
+              "description": "The project root.",
+              "type": "string"
+            },
+            "server": {
+              "description": "The server.",
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/$defs/ServerState",
+              "description": "The new state."
+            },
+            "type": {
+              "const": "state",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "root",
+            "state",
+            "restarts"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Work in progress began, moved on, or ended (`done`).",
+          "properties": {
+            "done": {
+              "description": "It ended.",
+              "type": "boolean"
+            },
+            "progress": {
+              "$ref": "#/$defs/Progress",
+              "description": "The work."
+            },
+            "root": {
+              "description": "The project root.",
+              "type": "string"
+            },
+            "server": {
+              "description": "The server.",
+              "type": "string"
+            },
+            "type": {
+              "const": "progress",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "root",
+            "progress",
+            "done"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A server's `window/showMessage`.",
+          "properties": {
+            "level": {
+              "$ref": "#/$defs/MessageLevel",
+              "description": "How loud."
+            },
+            "root": {
+              "description": "The project root.",
+              "type": "string"
+            },
+            "server": {
+              "description": "The server.",
+              "type": "string"
+            },
+            "text": {
+              "description": "The text.",
+              "type": "string"
+            },
+            "type": {
+              "const": "message",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "server",
+            "root",
+            "level",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/FileDiagnostics",
+          "description": "A server pushed a file's diagnostics.",
+          "properties": {
+            "type": {
+              "const": "diagnostics",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "MarkReadParams": {
       "description": "Params of [`MarkRead`].",
       "properties": {
@@ -7447,6 +9005,39 @@
         "elements"
       ],
       "type": "object"
+    },
+    "Markup": {
+      "description": "Documentation text.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/MarkupKind",
+          "description": "The format."
+        },
+        "value": {
+          "description": "The text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "value"
+      ],
+      "type": "object"
+    },
+    "MarkupKind": {
+      "description": "How [`Markup::value`] is written.",
+      "oneOf": [
+        {
+          "const": "plaintext",
+          "description": "Plain text.",
+          "type": "string"
+        },
+        {
+          "const": "markdown",
+          "description": "Markdown (code blocks fenced with their language).",
+          "type": "string"
+        }
+      ]
     },
     "MatchAt": {
       "description": "Where a match is: its line and character columns, as\n[`SearchMatch`] gives them.",
@@ -7519,6 +9110,31 @@
         }
       ]
     },
+    "MessageLevel": {
+      "description": "How loud a server's message is.",
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "An error.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "A warning.",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "Information.",
+          "type": "string"
+        },
+        {
+          "const": "log",
+          "description": "A log line.",
+          "type": "string"
+        }
+      ]
+    },
     "Modes": {
       "description": "Terminal modes that change how a client encodes input.",
       "properties": {
@@ -7543,6 +9159,36 @@
           "type": "boolean"
         }
       },
+      "type": "object"
+    },
+    "NavResult": {
+      "description": "Result of the go-to routes and [`References`].",
+      "properties": {
+        "locations": {
+          "description": "Every location, merged across servers, without duplicates.",
+          "items": {
+            "$ref": "#/$defs/Location"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The buffer revision the request's position was read at.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev",
+        "locations"
+      ],
       "type": "object"
     },
     "NewAnchor": {
@@ -8331,6 +9977,28 @@
           "type": "string"
         }
       ]
+    },
+    "Pos": {
+      "description": "A position: 0-based line, and column in UTF-8 bytes within the line.",
+      "properties": {
+        "col": {
+          "description": "UTF-8 byte offset within the line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "description": "0-based line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "line",
+        "col"
+      ],
+      "type": "object"
     },
     "Position": {
       "description": "A place in a text: 0-based line and character (Unicode scalar values).",
@@ -9434,6 +11102,117 @@
       ],
       "type": "object"
     },
+    "PrepareHierarchyResult": {
+      "description": "Result of [`PrepareTypeHierarchy`] and [`PrepareCallHierarchy`].",
+      "properties": {
+        "items": {
+          "description": "The items at the position (usually one per server).",
+          "items": {
+            "$ref": "#/$defs/HierarchyItem"
+          },
+          "type": "array"
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev",
+        "items"
+      ],
+      "type": "object"
+    },
+    "PrepareRenameResult": {
+      "description": "Result of [`PrepareRename`].",
+      "properties": {
+        "placeholder": {
+          "description": "The current name to start from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The span that would be renamed; `None` if nothing can be renamed\nhere."
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "server": {
+          "description": "The server that would rename.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "rev"
+      ],
+      "type": "object"
+    },
+    "Progress": {
+      "description": "Work a server reports as in progress.",
+      "properties": {
+        "message": {
+          "description": "The current step.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "percentage": {
+          "description": "0–100, when the server knows.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "description": "What (`Importing Maven projects`).",
+          "type": "string"
+        },
+        "token": {
+          "description": "The server's token for it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "title"
+      ],
+      "type": "object"
+    },
     "ProgressEvent": {
       "description": "The event of [`Progress`].",
       "properties": {
@@ -10370,6 +12149,61 @@
       ],
       "type": "object"
     },
+    "RangeEdit": {
+      "description": "An edit of a document: replace `range` with `text`.",
+      "properties": {
+        "range": {
+          "$ref": "#/$defs/TextRange",
+          "description": "What to replace."
+        },
+        "text": {
+          "description": "The replacement.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "range",
+        "text"
+      ],
+      "type": "object"
+    },
+    "RangeParams": {
+      "description": "Params of the routes about a range of a document.",
+      "properties": {
+        "path": {
+          "description": "`/`-separated path of the file, relative to the root.",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/TextRange",
+          "description": "The range."
+        },
+        "rev": {
+          "description": "The buffer revision `range` refers to, if the caller has one.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "range"
+      ],
+      "type": "object"
+    },
     "RateLimited": {
       "description": "The `data` of a\n[`CODE_HOST_RATE_LIMITED`](super::codes::CODE_HOST_RATE_LIMITED) error.",
       "properties": {
@@ -10451,6 +12285,48 @@
       ],
       "type": "object"
     },
+    "ReferencesParams": {
+      "description": "Params of [`References`].",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Pos",
+          "description": "The position."
+        },
+        "includeDeclaration": {
+          "default": false,
+          "description": "Include the declaration itself.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "`/`-separated path of the file, relative to the root.",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The buffer revision `at` refers to.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "at"
+      ],
+      "type": "object"
+    },
     "RefreshParams": {
       "description": "Params of [`Refresh`]: one account, or every one.",
       "properties": {
@@ -10488,6 +12364,34 @@
       "required": [
         "index",
         "reason"
+      ],
+      "type": "object"
+    },
+    "RelatedInfo": {
+      "description": "Another place a diagnostic refers to.",
+      "properties": {
+        "message": {
+          "description": "What about it.",
+          "type": "string"
+        },
+        "range": {
+          "$ref": "#/$defs/TextRange",
+          "description": "The range."
+        },
+        "target": {
+          "$ref": "#/$defs/Target",
+          "description": "Where."
+        },
+        "uri": {
+          "description": "The server's URI.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "uri",
+        "range",
+        "message"
       ],
       "type": "object"
     },
@@ -10669,6 +12573,53 @@
       "required": [
         "session",
         "title"
+      ],
+      "type": "object"
+    },
+    "RenameParams4": {
+      "description": "Params of [`Rename`].",
+      "properties": {
+        "apply": {
+          "default": false,
+          "description": "Apply the edit through the daemon's write path (open buffers are\nedited, other files written); otherwise only return it.",
+          "type": "boolean"
+        },
+        "at": {
+          "$ref": "#/$defs/Pos",
+          "description": "The symbol's position."
+        },
+        "newName": {
+          "description": "The new name.",
+          "type": "string"
+        },
+        "path": {
+          "description": "`/`-separated path of the file, relative to the root.",
+          "type": "string"
+        },
+        "rev": {
+          "description": "The buffer revision `at` refers to.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "at",
+        "newName"
       ],
       "type": "object"
     },
@@ -10912,6 +12863,24 @@
       "required": [
         "id",
         "size"
+      ],
+      "type": "object"
+    },
+    "ResolveParams": {
+      "description": "Params of [`ResolveCompletion`].",
+      "properties": {
+        "handle": {
+          "description": "[`CompletionItem::handle`].",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "handle"
       ],
       "type": "object"
     },
@@ -12005,6 +13974,127 @@
       ],
       "type": "object"
     },
+    "SemanticToken": {
+      "description": "One classified span of a line.",
+      "properties": {
+        "col": {
+          "description": "Column (UTF-8 bytes).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "description": "Token type (`class`, `parameter`, `function`, …, or the server's own).",
+          "type": "string"
+        },
+        "len": {
+          "description": "Length in UTF-8 bytes.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "description": "Line.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "modifiers": {
+          "description": "Modifiers (`declaration`, `static`, `deprecated`, …).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "line",
+        "col",
+        "len",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "SemanticTokensParams": {
+      "description": "Params of [`SemanticTokens`].",
+      "properties": {
+        "path": {
+          "description": "`/`-separated path of the file, relative to the root.",
+          "type": "string"
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only this range (the visible lines); the whole document otherwise."
+        },
+        "rev": {
+          "description": "The buffer revision `range` refers to.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
+    "SemanticTokensResult": {
+      "description": "Result of [`SemanticTokens`].",
+      "properties": {
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "server": {
+          "description": "The server that classified (the first that can).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "description": "The tokens, in document order.",
+          "items": {
+            "$ref": "#/$defs/SemanticToken"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rev",
+        "tokens"
+      ],
+      "type": "object"
+    },
     "SendBackSkeletonParams": {
       "description": "Params of [`SendBack`].",
       "properties": {
@@ -12096,6 +14186,166 @@
         "turn",
         "count",
         "threads"
+      ],
+      "type": "object"
+    },
+    "ServerInfo": {
+      "description": "A language server Coqo knows.",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/CommandInfo",
+          "description": "How it would run."
+        },
+        "enabled": {
+          "description": "Started in this workspace ([`Start`]).",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Its id (`vtsls`, `jdtls`, `kotlin-lsp`).",
+          "type": "string"
+        },
+        "install": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstallInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How Coqo can install it, if it can."
+        },
+        "instances": {
+          "description": "Its processes in this workspace.",
+          "items": {
+            "$ref": "#/$defs/InstanceInfo"
+          },
+          "type": "array"
+        },
+        "languages": {
+          "description": "The language ids it serves.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "description": "Its name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "languages",
+        "command",
+        "enabled",
+        "instances"
+      ],
+      "type": "object"
+    },
+    "ServerParams": {
+      "description": "Params of [`Start`] and [`Stop`].",
+      "properties": {
+        "server": {
+          "description": "The server's id.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "server"
+      ],
+      "type": "object"
+    },
+    "ServerProblem": {
+      "description": "A server that could not answer its part of a request. The others' answers\nare still in the result.",
+      "properties": {
+        "message": {
+          "description": "What went wrong.",
+          "type": "string"
+        },
+        "server": {
+          "description": "The server's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ServerState": {
+      "description": "The state of one running (or wanted) server.",
+      "oneOf": [
+        {
+          "const": "missing",
+          "description": "Wanted, but its command is not found: install it, or set\n`lsp.<server>.command`.",
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Spawned, initializing.",
+          "type": "string"
+        },
+        {
+          "const": "indexing",
+          "description": "Running, with work in progress (importing a project, indexing).",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "Running and idle.",
+          "type": "string"
+        },
+        {
+          "const": "restarting",
+          "description": "It exited; restarting after a backoff.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It kept crashing; the daemon gave up. Start it again.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Stopped.",
+          "type": "string"
+        }
+      ]
+    },
+    "ServersParams": {
+      "description": "Params of [`Servers`].",
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "ServersResult": {
+      "description": "Result of [`Servers`].",
+      "properties": {
+        "servers": {
+          "description": "Every known server, in registry order.",
+          "items": {
+            "$ref": "#/$defs/ServerInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
       ],
       "type": "object"
     },
@@ -13394,6 +15644,31 @@
         }
       ]
     },
+    "Severity2": {
+      "description": "How bad a diagnostic is.",
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "An error.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "A warning.",
+          "type": "string"
+        },
+        {
+          "const": "information",
+          "description": "Information.",
+          "type": "string"
+        },
+        {
+          "const": "hint",
+          "description": "A hint.",
+          "type": "string"
+        }
+      ]
+    },
     "Shape": {
       "description": "A shape element's file and stub, as stored.",
       "properties": {
@@ -13536,6 +15811,162 @@
       "required": [
         "stopping",
         "busy"
+      ],
+      "type": "object"
+    },
+    "Signature": {
+      "description": "One signature of a callable.",
+      "properties": {
+        "activeParameter": {
+          "description": "The parameter being typed, if it differs from the help's.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "documentation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Markup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its documentation."
+        },
+        "label": {
+          "description": "The signature's text.",
+          "type": "string"
+        },
+        "parameters": {
+          "description": "Its parameters.",
+          "items": {
+            "$ref": "#/$defs/SignatureParameter"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "label",
+        "parameters"
+      ],
+      "type": "object"
+    },
+    "SignatureHelp": {
+      "description": "Help with the call being typed.",
+      "properties": {
+        "activeParameter": {
+          "description": "The parameter being typed.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "activeSignature": {
+          "description": "The one to show.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "server": {
+          "description": "The server.",
+          "type": "string"
+        },
+        "signatures": {
+          "description": "The overloads.",
+          "items": {
+            "$ref": "#/$defs/Signature"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "signatures",
+        "activeSignature",
+        "server"
+      ],
+      "type": "object"
+    },
+    "SignatureHelpResult": {
+      "description": "Result of [`SignatureHelpInfo`].",
+      "properties": {
+        "help": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SignatureHelp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The help, from the first server that had any."
+        },
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "rev": {
+          "description": "The revision.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rev"
+      ],
+      "type": "object"
+    },
+    "SignatureParameter": {
+      "description": "One parameter of a [`Signature`].",
+      "properties": {
+        "documentation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Markup"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its documentation."
+        },
+        "label": {
+          "description": "Its text.",
+          "type": "string"
+        },
+        "span": {
+          "description": "Its UTF-8 byte span in the signature's label, when it is found there.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label"
       ],
       "type": "object"
     },
@@ -15277,6 +17708,47 @@
         }
       ]
     },
+    "SymbolKind2": {
+      "description": "What a symbol is (LSP's symbol kinds).",
+      "oneOf": [
+        {
+          "enum": [
+            "file",
+            "module",
+            "namespace",
+            "package",
+            "class",
+            "method",
+            "property",
+            "field",
+            "constructor",
+            "enum",
+            "interface",
+            "function",
+            "variable",
+            "constant",
+            "string",
+            "number",
+            "boolean",
+            "array",
+            "object",
+            "key",
+            "null",
+            "enumMember",
+            "struct",
+            "event",
+            "operator",
+            "typeParameter"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "A kind this version of Coqo does not know.",
+          "type": "string"
+        }
+      ]
+    },
     "SymbolsResult": {
       "description": "Result of [`Symbols`].",
       "properties": {
@@ -15319,6 +17791,94 @@
         "buffer"
       ],
       "type": "object"
+    },
+    "Target": {
+      "description": "Where a location is.",
+      "oneOf": [
+        {
+          "description": "A file in one of the workspace's roots.",
+          "properties": {
+            "kind": {
+              "const": "workspace",
+              "type": "string"
+            },
+            "path": {
+              "description": "`/`-separated path relative to the root.",
+              "type": "string"
+            },
+            "root": {
+              "$ref": "#/$defs/RootId",
+              "description": "The root."
+            }
+          },
+          "required": [
+            "kind",
+            "root",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A file on disk outside the workspace (a JDK's sources, a dependency\nchecked out elsewhere). Open it read-only.",
+          "properties": {
+            "kind": {
+              "const": "external",
+              "type": "string"
+            },
+            "path": {
+              "description": "Absolute path.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A document only its server can show: a class inside a jar, decompiled\nsources, a generated file. Fetch its read-only text with\n[`VirtualDocument`].",
+          "properties": {
+            "archive": {
+              "description": "The archive it is in, when the URI says (an absolute jar path).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "binaryName": {
+              "description": "The fully qualified name of the class it shows, when the URI says\n(`java.lang.String`): the key to map it back to a source file in\nanother language (#83).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fetchable": {
+              "description": "Whether the daemon can fetch its text (the server, or Coqo, can\nread this scheme).",
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "virtual",
+              "type": "string"
+            },
+            "name": {
+              "description": "A short display name (`String.class`, `List.kt`).",
+              "type": "string"
+            },
+            "scheme": {
+              "description": "The URI scheme (`jdt`, `jar`, …).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "scheme",
+            "name",
+            "fetchable"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "TermSize": {
       "description": "A terminal's size in cells.",
@@ -15624,6 +18184,24 @@
           "type": "string"
         }
       ]
+    },
+    "TextRange": {
+      "description": "A range between two positions (`end` exclusive).",
+      "properties": {
+        "end": {
+          "$ref": "#/$defs/Pos",
+          "description": "One past the last position."
+        },
+        "start": {
+          "$ref": "#/$defs/Pos",
+          "description": "First position."
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
     },
     "Thread": {
       "description": "A comment thread.",
@@ -16505,6 +19083,22 @@
       ],
       "type": "object"
     },
+    "TypeHierarchyResult": {
+      "description": "Result of [`Supertypes`] and [`Subtypes`].",
+      "properties": {
+        "items": {
+          "description": "The super- or subtypes.",
+          "items": {
+            "$ref": "#/$defs/HierarchyItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "type": "object"
+    },
     "UncoveredHunk": {
       "description": "A changed hunk no step covers and no trivial hunk lists.",
       "properties": {
@@ -16844,6 +19438,54 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "VirtualDocumentParams": {
+      "description": "Params of [`VirtualDocument`].",
+      "properties": {
+        "server": {
+          "description": "The server that produced it ([`Location::server`]).",
+          "type": "string"
+        },
+        "uri": {
+          "description": "[`Location::uri`] of a [`Target::Virtual`].",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "uri",
+        "server"
+      ],
+      "type": "object"
+    },
+    "VirtualDocumentResult": {
+      "description": "Result of [`VirtualDocument`]: read-only text.",
+      "properties": {
+        "language": {
+          "description": "The language id, when known (`java`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The text. Positions of locations into it are in this text.",
+          "type": "string"
+        },
+        "uri": {
+          "description": "The URI.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uri",
+        "text"
+      ],
       "type": "object"
     },
     "Walkthrough": {
@@ -17849,6 +20491,107 @@
       "required": [
         "entries",
         "seq"
+      ],
+      "type": "object"
+    },
+    "WorkspaceSymbol": {
+      "description": "A symbol somewhere in the workspace (or its dependencies).",
+      "properties": {
+        "container": {
+          "description": "The symbol containing it (a class, a package).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SymbolKind2",
+          "description": "What it is."
+        },
+        "name": {
+          "description": "The name.",
+          "type": "string"
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its range, unless the server left it for later."
+        },
+        "server": {
+          "description": "The server that found it.",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/Target",
+          "description": "Where it is."
+        },
+        "uri": {
+          "description": "The server's URI for it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "target",
+        "uri",
+        "server"
+      ],
+      "type": "object"
+    },
+    "WorkspaceSymbolsParams": {
+      "description": "Params of [`WorkspaceSymbols`].",
+      "properties": {
+        "limit": {
+          "description": "At most this many symbols (default 200).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "What to look for (servers match fuzzily).",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace: every running server of it is asked."
+        }
+      },
+      "required": [
+        "workspace",
+        "query"
+      ],
+      "type": "object"
+    },
+    "WorkspaceSymbolsResult": {
+      "description": "Result of [`WorkspaceSymbols`].",
+      "properties": {
+        "problems": {
+          "description": "Servers that failed.",
+          "items": {
+            "$ref": "#/$defs/ServerProblem"
+          },
+          "type": "array"
+        },
+        "symbols": {
+          "description": "The symbols, merged across servers.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceSymbol"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "symbols"
       ],
       "type": "object"
     },
@@ -18979,6 +21722,347 @@
       },
       "result": {
         "$ref": "#/$defs/InboxSnapshot"
+      }
+    },
+    "lsp/applyCodeAction": {
+      "description": "Apply a code action: its edit, then its command.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ApplyCodeActionParams"
+      },
+      "result": {
+        "$ref": "#/$defs/EditResult"
+      }
+    },
+    "lsp/codeActions": {
+      "description": "Fixes and refactorings for a range.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CodeActionsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CodeActionsResult"
+      }
+    },
+    "lsp/completion": {
+      "description": "Completions at the cursor.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CompletionParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CompletionResult"
+      }
+    },
+    "lsp/declaration": {
+      "description": "Where the symbol at a position is declared.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NavResult"
+      }
+    },
+    "lsp/definition": {
+      "description": "Where the symbol at a position is defined.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NavResult"
+      }
+    },
+    "lsp/diagnostics": {
+      "description": "A document's diagnostics now.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/DocParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DiagnosticsResult"
+      }
+    },
+    "lsp/documentSymbols": {
+      "description": "A document's outline, from its language servers.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/DocParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DocumentSymbolsResult"
+      }
+    },
+    "lsp/events": {
+      "description": "Language servers' state, progress, messages and pushed diagnostics in a workspace.",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/LspEvent"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/EventsParams2"
+      }
+    },
+    "lsp/format": {
+      "description": "Format a document or range, optionally applying it.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FormatParams"
+      },
+      "result": {
+        "$ref": "#/$defs/FormatResult"
+      }
+    },
+    "lsp/highlights": {
+      "description": "The symbol's occurrences in its document.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HighlightsResult"
+      }
+    },
+    "lsp/hover": {
+      "description": "What the servers say about the symbol at a position.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/HoverResult"
+      }
+    },
+    "lsp/implementation": {
+      "description": "Implementations and overrides of the symbol at a position.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NavResult"
+      }
+    },
+    "lsp/incomingCalls": {
+      "description": "Who calls a hierarchy item.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/HierarchyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CallsResult"
+      }
+    },
+    "lsp/inlayHints": {
+      "description": "Inline hints for a range.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RangeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/InlayHintsResult"
+      }
+    },
+    "lsp/outgoingCalls": {
+      "description": "What a hierarchy item calls.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/HierarchyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CallsResult"
+      }
+    },
+    "lsp/prepareCallHierarchy": {
+      "description": "The callable at a position, to expand into a call hierarchy.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PrepareHierarchyResult"
+      }
+    },
+    "lsp/prepareRename": {
+      "description": "Whether, and what, can be renamed at a position.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PrepareRenameResult"
+      }
+    },
+    "lsp/prepareTypeHierarchy": {
+      "description": "The type at a position, to expand into a type hierarchy.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PrepareHierarchyResult"
+      }
+    },
+    "lsp/references": {
+      "description": "Every use of the symbol at a position.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ReferencesParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NavResult"
+      }
+    },
+    "lsp/rename": {
+      "description": "Rename a symbol everywhere, optionally applying the edit through the buffers.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RenameParams4"
+      },
+      "result": {
+        "$ref": "#/$defs/EditResult"
+      }
+    },
+    "lsp/resolveCompletion": {
+      "description": "A completion's lazily computed details.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ResolveParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CompletionItem"
+      }
+    },
+    "lsp/semanticTokens": {
+      "description": "Semantic classification of a document or range.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SemanticTokensParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SemanticTokensResult"
+      }
+    },
+    "lsp/servers": {
+      "description": "Every language server Coqo knows, how it would run, and its instances in the workspace.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ServersParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ServersResult"
+      }
+    },
+    "lsp/signatureHelp": {
+      "description": "The signature of the call being typed.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SignatureHelpResult"
+      }
+    },
+    "lsp/start": {
+      "description": "Run a language server in the workspace (the bolt switched on).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ServerParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ServerInfo"
+      }
+    },
+    "lsp/stop": {
+      "description": "Shut a language server down in the workspace (the bolt switched off).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ServerParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ServerInfo"
+      }
+    },
+    "lsp/subtypes": {
+      "description": "The types extending or implementing a hierarchy item.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/HierarchyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TypeHierarchyResult"
+      }
+    },
+    "lsp/supertypes": {
+      "description": "The types a hierarchy item extends or implements.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/HierarchyParams"
+      },
+      "result": {
+        "$ref": "#/$defs/TypeHierarchyResult"
+      }
+    },
+    "lsp/typeDefinition": {
+      "description": "Where the type of the symbol at a position is defined.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NavResult"
+      }
+    },
+    "lsp/virtualDocument": {
+      "description": "The read-only text of a virtual location (a class in a jar, decompiled sources).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/VirtualDocumentParams"
+      },
+      "result": {
+        "$ref": "#/$defs/VirtualDocumentResult"
+      }
+    },
+    "lsp/workspaceSymbols": {
+      "description": "Symbols matching a query, from every running server of the workspace.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/WorkspaceSymbolsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/WorkspaceSymbolsResult"
       }
     },
     "mcp/call": {

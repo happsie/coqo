@@ -1,12 +1,45 @@
 [package]
 name = "coqo-lsp-client"
-description = "Language Server Protocol client used by the lsp mod."
+description = "Language Server Protocol client of the daemon: server registry, supervision, buffer sync, provider-neutral results (ADR 0042)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+
+# The scripted language server the tests run (`coqo_lsp_client::mock`).
+[[bin]]
+name = "coqo-mock-lsp"
+path = "src/bin/mock_lsp.rs"
+test = false
+doc = false
+
+[dependencies]
+coqo-kernel = { path = "../kernel" }
+coqo-protocol = { path = "../protocol" }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# File patterns of server definitions and of `didChangeWatchedFiles`
+# registrations (MIT/Unlicense; already used through `ignore`).
+globset = "0.4"
+# LSP's types (MIT); the same version gpui-component uses.
+lsp-types = "0.97"
+# The document mirrors: the rope `coqo-buffers` uses (MIT).
+ropey = { version = "=2.0.0-beta.1", default-features = false, features = ["metric_lines_lf", "metric_lines_lf_cr"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util = "0.7"
+tracing = "0.1"
+# file:// URIs and paths (MIT/Apache-2.0).
+url = "2"
+# Finding server commands on PATH (MIT).
+which = "8"
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 
 [lints]
 workspace = true

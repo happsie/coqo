@@ -71,7 +71,7 @@ use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
 use coqo_protocol::{Access, ErrorObject, EventFeed, Peer, RequestContext, Router, Scope, SeqLog};
 use coqo_storage::DataDirs;
 use futures_util::StreamExt;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 
 use self::agent::AgentWrites;
 use self::journal::Journal;
@@ -268,6 +268,44 @@ pub struct BufferService {
     /// Files `buffer/save` wrote lately (canonical path, when), newest
     /// last: the user's saves, which no agent made (#286).
     saves: Mutex<VecDeque<(PathBuf, Instant)>>,
+    /// Buffers loaded, moved and unloaded ([`BufferService::lifecycle`]).
+    lifecycle: broadcast::Sender<BufferLifecycle>,
+}
+
+/// An open buffer appearing, moving or going, for services that mirror the
+/// open files (the language servers, #47). Its edits and saves are on
+/// [`BufferService::follow_changes`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BufferLifecycle {
+    /// A file was loaded into a buffer.
+    Loaded {
+        /// The buffer.
+        buffer: BufferId,
+        /// Its workspace.
+        workspace: WorkspaceId,
+        /// The file's canonical path.
+        real: PathBuf,
+    },
+    /// Its file was moved (`fs/rename`).
+    Moved {
+        /// The buffer.
+        buffer: BufferId,
+        /// Its workspace.
+        workspace: WorkspaceId,
+        /// The old canonical path.
+        from: PathBuf,
+        /// The new one.
+        to: PathBuf,
+    },
+    /// It was unloaded.
+    Unloaded {
+        /// The buffer.
+        buffer: BufferId,
+        /// Its workspace.
+        workspace: WorkspaceId,
+        /// The file's canonical path.
+        real: PathBuf,
+    },
 }
 
 /// Saves remembered for [`BufferService::saved_recently`] at most.
@@ -361,7 +399,25 @@ impl BufferService {
             agent_writes: Mutex::default(),
             sessions: Mutex::default(),
             saves: Mutex::default(),
+            lifecycle: broadcast::channel(1024).0,
         })
+    }
+
+    /// Buffers loaded, moved and unloaded from now on. After a lag, read
+    /// [`open_buffers`](Self::open_buffers) again.
+    pub fn lifecycle(&self) -> broadcast::Receiver<BufferLifecycle> {
+        self.lifecycle.subscribe()
+    }
+
+    /// Every open buffer: id, workspace, canonical path.
+    pub fn open_buffers(&self) -> Vec<(BufferId, WorkspaceId, PathBuf)> {
+        let open: Vec<Arc<OpenBuffer>> = self.registry().buffers.values().cloned().collect();
+        let mut out: Vec<_> = open
+            .into_iter()
+            .map(|b| (b.id, b.workspace.clone(), b.real()))
+            .collect();
+        out.sort_by_key(|(id, ..)| *id);
+        out
     }
 
     fn registry(&self) -> MutexGuard<'_, Registry> {
@@ -654,6 +710,11 @@ impl BufferService {
             reg.by_path.insert((workspace.clone(), b.real()), id);
             reg.buffers.insert(id, Arc::clone(&b));
         }
+        let _ = self.lifecycle.send(BufferLifecycle::Loaded {
+            buffer: id,
+            workspace: workspace.clone(),
+            real: b.real(),
+        });
         self.ensure_watch(workspace);
         Ok(b)
     }
@@ -693,6 +754,11 @@ impl BufferService {
         }
         drop(st);
         b.closed.send_replace(true);
+        let _ = self.lifecycle.send(BufferLifecycle::Unloaded {
+            buffer: b.id,
+            workspace: b.workspace.clone(),
+            real: b.real(),
+        });
         tracing::debug!(buffer = %b.id, path = %b.real().display(), "buffer unloaded");
     }
 
@@ -1374,6 +1440,12 @@ impl BufferService {
             reg.by_path.remove(&(b.workspace.clone(), old_real.clone()));
             reg.by_path
                 .insert((b.workspace.clone(), real.clone()), b.id);
+            let _ = self.lifecycle.send(BufferLifecycle::Moved {
+                buffer: b.id,
+                workspace: b.workspace.clone(),
+                from: old_real.clone(),
+                to: real.clone(),
+            });
         }
         drop(reg);
         tracing::debug!(buffer = %b.id, from = %old_real.display(), to = %real.display(), "an open file was moved");
@@ -1455,15 +1527,41 @@ impl BufferService {
         buffer: BufferId,
         compute: impl FnOnce(&str) -> Vec<bufm::TextEdit>,
     ) -> Result<Option<(u64, usize)>, ErrorObject> {
+        self.replace_as(buffer, OriginKind::Replace, None, compute)
+    }
+
+    /// [`replace_with`](Self::replace_with) as a change of `origin`
+    /// (`replace`, or `format`), refused with `STALE_EDIT` if the buffer is
+    /// no longer at `expected_rev`: what a language server's edits need.
+    pub fn replace_as(
+        &self,
+        buffer: BufferId,
+        origin: OriginKind,
+        expected_rev: Option<u64>,
+        compute: impl FnOnce(&str) -> Vec<bufm::TextEdit>,
+    ) -> Result<Option<(u64, usize)>, ErrorObject> {
         let b = self.get(buffer)?;
         let mut st = b.lock();
+        if let Some(expected) = expected_rev
+            && st.buf.rev() != expected
+        {
+            return Err(ErrorObject::new(
+                codes::STALE_EDIT,
+                format!(
+                    "{} changed (revision {} is now {}): compute the edits again",
+                    b.real().display(),
+                    expected,
+                    st.buf.rev()
+                ),
+            ));
+        }
         let edits = compute(&st.buf.text().to_string());
         if edits.is_empty() {
             return Ok(None);
         }
         let c = st
             .buf
-            .apply_head(Origin::of(OriginKind::Replace), &edits)
+            .apply_head(Origin::of(origin), &edits)
             .map_err(|e| buffer_error(&e))?;
         let rev = c.rev;
         self.commit(&b, &mut st, c, false);
@@ -1485,9 +1583,28 @@ impl BufferService {
     where
         F: FnOnce(&str) -> Vec<bufm::TextEdit> + Send + 'static,
     {
+        self.replace_in_file_as(workspace, real, OriginKind::Replace, None, compute)
+            .await
+    }
+
+    /// [`replace_in_file`](Self::replace_in_file) with an open buffer's
+    /// change of `origin`, refused if it is not at `expected_rev`
+    /// ([`replace_as`](Self::replace_as)). `expected_rev` is ignored for a
+    /// file that is not open.
+    pub async fn replace_in_file_as<F>(
+        &self,
+        workspace: &WorkspaceId,
+        real: PathBuf,
+        origin: OriginKind,
+        expected_rev: Option<u64>,
+        compute: F,
+    ) -> Result<FileReplace, ErrorObject>
+    where
+        F: FnOnce(&str) -> Vec<bufm::TextEdit> + Send + 'static,
+    {
         let _loading = self.open_lock.lock().await;
         if let Some(id) = self.buffer_at(workspace, &real) {
-            return Ok(match self.replace_with(id, compute)? {
+            return Ok(match self.replace_as(id, origin, expected_rev, compute)? {
                 Some((rev, n)) => FileReplace::Buffer {
                     buffer: id,
                     rev,

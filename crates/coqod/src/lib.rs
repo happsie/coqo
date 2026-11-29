@@ -44,6 +44,8 @@
 //!   disk changes and the unsaved-edit journal.
 //! - [`syntax`]: symbols, outline and folding of open buffers
 //!   (`syntax/*`, tree-sitter via `coqo-syntax`).
+//! - [`lsp`]: language servers (`lsp/*`, `coqo-lsp-client`): navigation,
+//!   completion, diagnostics and refactorings, fed by the open buffers.
 //! - [`workspace`]: workspaces (folder roots), their persisted state, and
 //!   file-system access with live change events.
 //! - [`file_ops`]: the file tree's create, rename and delete (`fs/create`,
@@ -72,6 +74,7 @@ pub mod file_ops;
 pub mod git;
 pub mod inbox;
 pub mod lifecycle;
+pub mod lsp;
 pub mod mcp_tools;
 pub mod methods;
 pub mod mods;

@@ -1,0 +1,906 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The manager against the scripted mock server (`coqo-mock-lsp`): every
+//! capability, crash and restart, incremental sync, routing between
+//! servers, cancellation, and the latency it adds.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use coqo_kernel::supervisor::{Backoff, RestartMode, RestartPolicy};
+use coqo_lsp_client::registry::{DocumentFilter, RootMode};
+use coqo_lsp_client::{Caller, DiskHost, DocRef, LspManager, ManagerConfig, Registry, ServerDef};
+use coqo_protocol::methods::buffer::TextEdit;
+use coqo_protocol::methods::codes;
+use coqo_protocol::methods::lsp::{
+    CommandSource, HighlightKind, InlayHintKind, InsertFormat, LspEvent, MessageLevel, Pos,
+    ServerState, Severity, SymbolKind, Target, TextRange,
+};
+use coqo_protocol::methods::workspace::RootId;
+use futures_util::StreamExt as _;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const MOCK: &str = env!("CARGO_BIN_EXE_coqo-mock-lsp");
+const WS: &str = "ws-1";
+
+const A: &str = "class Greeter\nfn greet\n// ✓ greet here\nlet héllo = greet\ngreet TODO   \n";
+const B: &str = "fn caller\ngreet\n";
+
+fn mock_def(id: &str, ext: &str, extra: &[&str]) -> ServerDef {
+    let mut args = vec!["--name", id];
+    args.extend_from_slice(extra);
+    ServerDef::new(
+        id,
+        id,
+        "coqo-mock-lsp",
+        vec![DocumentFilter::new("mock", &[&format!("*.{ext}")])],
+    )
+    .args(&args)
+    .roots(RootMode::Nearest, &["mock.root"])
+    .settings(json!({"mock": {"x": 1, "nested": {"y": 2}}}))
+    .virtual_docs(&["jdt"], Some("java/classFileContents"))
+}
+
+struct Fixture {
+    _dir: TempDir,
+    root: PathBuf,
+    mgr: Arc<LspManager>,
+}
+
+fn config(defs: Vec<ServerDef>) -> ManagerConfig {
+    let mut registry = Registry::empty();
+    for d in defs {
+        registry.add(d);
+    }
+    ManagerConfig {
+        registry,
+        restart: RestartPolicy {
+            mode: RestartMode::Always,
+            backoff: Backoff {
+                initial: Duration::from_millis(50),
+                max: Duration::from_millis(400),
+                multiplier: 2,
+            },
+            max_restarts: Some(5),
+            reset_after: Duration::from_secs(30),
+        },
+        request_timeout: Duration::from_secs(10),
+        start_timeout: Duration::from_secs(20),
+        sync_wait: Duration::from_millis(500),
+        shutdown_timeout: Duration::from_secs(2),
+        managed_dir: None,
+        path_env: Some(Path::new(MOCK).parent().unwrap().as_os_str().to_owned()),
+        probe: false,
+        idle_after: None,
+    }
+}
+
+impl Fixture {
+    fn new(defs: Vec<ServerDef>, files: &[(&str, &str)]) -> Self {
+        Self::with(config(defs), files)
+    }
+
+    fn with(config: ManagerConfig, files: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        for (name, text) in files {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let mgr = LspManager::new(config, DiskHost::new());
+        mgr.set_workspace(WS, vec![(RootId(0), root.clone())]);
+        Self {
+            _dir: dir,
+            root,
+            mgr,
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    fn doc(&self, name: &str) -> DocRef {
+        DocRef {
+            workspace: WS.into(),
+            path: self.path(name),
+            rev: None,
+        }
+    }
+
+    fn open(&self, name: &str, text: &str) {
+        self.mgr.open_doc(WS, &self.path(name), text, 0);
+    }
+
+    async fn start(&self, server: &str) {
+        self.mgr.start(WS, server).await.unwrap();
+        self.wait_state(server, ServerState::Ready).await;
+    }
+
+    async fn wait_state(&self, server: &str, state: ServerState) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let infos = self.mgr.servers(WS).await;
+            let info = infos.iter().find(|s| s.id == server).unwrap();
+            if info.instances.iter().any(|i| i.state == state) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{server} never got {state:?}: {info:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn raw(&self, server: &str, method: &str, params: Value) -> Value {
+        let s = self
+            .mgr
+            .server_for(WS, server, &self.root)
+            .expect("server up");
+        s.request(method, params).await.unwrap()
+    }
+
+    async fn mock_text(&self, server: &str, name: &str) -> Value {
+        let uri = url::Url::from_file_path(self.path(name))
+            .unwrap()
+            .to_string();
+        self.raw(server, "mock/documentText", json!({"uri": uri}))
+            .await
+    }
+
+    async fn mock_log(&self, server: &str) -> Vec<Value> {
+        let state = self.raw(server, "mock/state", Value::Null).await;
+        state["log"].as_array().cloned().unwrap_or_default()
+    }
+
+    async fn wait_log(&self, server: &str, method: &str) -> Vec<Value> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = self.mock_log(server).await;
+            if log.iter().any(|m| m["method"] == method) {
+                return log;
+            }
+            assert!(Instant::now() < deadline, "{server} never got {method}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+fn ws_target(path: &str) -> Target {
+    Target::Workspace {
+        root: RootId(0),
+        path: path.into(),
+    }
+}
+
+fn r(l1: u32, c1: u32, l2: u32, c2: u32) -> TextRange {
+    TextRange::new(Pos::new(l1, c1), Pos::new(l2, c2))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_capability_through_the_manager() {
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &[])],
+        &[("a.ma", A), ("b.ma", B), ("mock.root", "")],
+    );
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+    f.open("a.ma", A);
+    f.open("b.ma", B);
+    f.start("mock-a").await;
+    let a = f.doc("a.ma");
+    let caller = Some(Caller(1));
+    // `greet` after the ✓ on line 2: the mock speaks UTF-16, so its columns
+    // differ from Coqo's UTF-8 ones there.
+    let at = Pos::new(2, 7);
+
+    // Navigation.
+    let def = f.mgr.definition(caller, &a, at).await.unwrap();
+    assert_eq!(def.locations.len(), 1, "{def:?}");
+    let l = &def.locations[0];
+    assert_eq!(l.target, ws_target("a.ma"));
+    assert_eq!(l.range, r(1, 3, 1, 8));
+    assert_eq!(l.selection, Some(r(1, 3, 1, 8)));
+    assert_eq!(l.origin, Some(r(2, 7, 2, 12)));
+    assert_eq!(l.server, "mock-a");
+
+    let decl = f.mgr.declaration(caller, &a, at).await.unwrap();
+    assert_eq!(decl.locations[0].range, r(1, 3, 1, 8));
+    assert_eq!(decl.locations[0].selection, None);
+
+    let ty = f.mgr.type_definition(caller, &a, at).await.unwrap();
+    let Target::Virtual {
+        scheme,
+        binary_name,
+        fetchable,
+        ..
+    } = &ty.locations[0].target
+    else {
+        panic!("{ty:?}");
+    };
+    assert_eq!(scheme, "jdt");
+    assert_eq!(binary_name.as_deref(), Some("com.acme.greet"));
+    assert!(fetchable);
+    let virt = f
+        .mgr
+        .virtual_document(WS, "mock-a", &ty.locations[0].uri)
+        .await
+        .unwrap();
+    assert!(virt.text.starts_with("// decompiled by mock-a"), "{virt:?}");
+
+    let imp = f.mgr.implementation(caller, &a, at).await.unwrap();
+    assert_eq!(imp.locations.len(), 2);
+    assert!(matches!(
+        &imp.locations[0].target,
+        Target::Virtual { scheme, binary_name: Some(b), archive: Some(j), fetchable: false, .. }
+            if scheme == "jar" && b == "com.acme.greetImpl" && j == "/deps/lib.jar"
+    ));
+    assert_eq!(imp.locations[1].range, r(2, 7, 2, 12));
+
+    let refs = f.mgr.references(caller, &a, at, true).await.unwrap();
+    // a.ma: lines 1, 2, 3 and 4; b.ma: line 1.
+    assert_eq!(refs.locations.len(), 5, "{refs:?}");
+    assert!(refs.locations.iter().any(|l| l.target == ws_target("b.ma")));
+    let refs = f.mgr.references(caller, &a, at, false).await.unwrap();
+    assert_eq!(refs.locations.len(), 4);
+
+    let hl = f.mgr.highlights(caller, &a, at).await.unwrap();
+    assert_eq!(hl.highlights.len(), 4);
+    assert_eq!(hl.highlights[0].kind, HighlightKind::Write);
+    assert_eq!(hl.highlights[1].kind, HighlightKind::Read);
+
+    let syms = f.mgr.document_symbols(&a).await.unwrap();
+    assert_eq!(syms.symbols.len(), 1);
+    assert_eq!(syms.symbols[0].name, "Greeter");
+    assert_eq!(syms.symbols[0].kind, SymbolKind::Class);
+    assert_eq!(syms.symbols[0].children[0].name, "greet");
+
+    let ws = f
+        .mgr
+        .workspace_symbols(caller, WS, "gre", 100)
+        .await
+        .unwrap();
+    let names: Vec<&str> = ws.symbols.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Greeter", "greet"]);
+
+    // Type hierarchy.
+    let th = f
+        .mgr
+        .prepare_type_hierarchy(&a, Pos::new(0, 8))
+        .await
+        .unwrap();
+    assert_eq!(th.items[0].name, "Greeter");
+    let item = th.items[0].handle.clone();
+    let sup = f.mgr.supertypes(WS, &item).await.unwrap();
+    assert_eq!(sup.items[0].name, "Base");
+    assert_eq!(sup.items[0].kind, SymbolKind::Interface);
+    let sub = f.mgr.subtypes(WS, &item).await.unwrap();
+    assert_eq!(sub.items[0].name, "Child");
+    // Expanding again works off the new item's handle.
+    assert_eq!(
+        f.mgr
+            .supertypes(WS, &sub.items[0].handle)
+            .await
+            .unwrap()
+            .items[0]
+            .name,
+        "Base"
+    );
+    // A type item is not a call item.
+    let e = f.mgr.incoming_calls(WS, &item).await.unwrap_err();
+    assert_eq!(e.code, codes::LSP_STALE_HANDLE);
+
+    // Call hierarchy.
+    let ch = f.mgr.prepare_call_hierarchy(&a, at).await.unwrap();
+    assert_eq!(ch.items[0].name, "greet");
+    assert_eq!(ch.items[0].selection, r(2, 7, 2, 12));
+    let inc = f.mgr.incoming_calls(WS, &ch.items[0].handle).await.unwrap();
+    assert_eq!(inc.calls[0].item.name, "caller");
+    assert_eq!(inc.calls[0].ranges, vec![r(0, 0, 0, 2)]);
+    let out = f.mgr.outgoing_calls(WS, &ch.items[0].handle).await.unwrap();
+    assert_eq!(out.calls[0].item.name, "callee");
+
+    // Hover, signature help, completion.
+    let hover = f.mgr.hover(caller, &a, at).await.unwrap();
+    assert_eq!(hover.hovers[0].contents.value, "**greet** (mock-a)");
+    assert_eq!(hover.hovers[0].range, Some(r(2, 7, 2, 12)));
+    let sig = f.mgr.signature_help(caller, &a, at).await.unwrap();
+    let help = sig.help.unwrap();
+    assert_eq!(help.active_parameter, Some(1));
+    let p = &help.signatures[0].parameters;
+    assert_eq!(p[0].label, "a: i32");
+    assert_eq!(p[0].span, Some((7, 13)));
+    assert_eq!(p[1].span, Some((15, 21)));
+
+    let comp = f.mgr.completion(caller, &a, at, None).await.unwrap();
+    assert_eq!(comp.items.len(), 3);
+    let beta = comp.items.iter().find(|i| i.label == "beta").unwrap();
+    assert_eq!(beta.format, InsertFormat::Snippet);
+    assert_eq!(beta.insert, "beta(${1:x})");
+    assert_eq!(beta.range, Some(r(2, 7, 2, 12)));
+    assert!(
+        comp.items
+            .iter()
+            .find(|i| i.label == "gamma")
+            .unwrap()
+            .deprecated
+    );
+    let alpha = comp.items.iter().find(|i| i.label == "alpha").unwrap();
+    let resolved = f
+        .mgr
+        .resolve_completion(WS, alpha.handle.as_deref().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resolved.documentation.unwrap().value, "alpha docs");
+    assert_eq!(resolved.detail.as_deref(), Some("resolved"));
+
+    // Inlay hints, semantic tokens, diagnostics.
+    let hints = f.mgr.inlay_hints(caller, &a, r(0, 0, 5, 0)).await.unwrap();
+    assert_eq!(hints.hints.len(), 1);
+    assert_eq!(hints.hints[0].label, ": i32");
+    assert_eq!(hints.hints[0].kind, Some(InlayHintKind::Type));
+    assert_eq!(hints.hints[0].at, Pos::new(3, 10)); // after `héllo`
+
+    let tokens = f.mgr.semantic_tokens(caller, &a, None).await.unwrap();
+    let after_tick = tokens
+        .tokens
+        .iter()
+        .find(|t| t.line == 2 && t.kind == "variable" && t.col == 7)
+        .expect("greet after the ✓, in UTF-8 columns");
+    assert_eq!(after_tick.len, 5);
+    let decl_tok = tokens
+        .tokens
+        .iter()
+        .find(|t| t.line == 1 && t.col == 3)
+        .unwrap();
+    assert_eq!(decl_tok.kind, "function");
+    assert_eq!(decl_tok.modifiers, ["declaration"]);
+    let ranged = f
+        .mgr
+        .semantic_tokens(caller, &a, Some(r(3, 0, 3, 5)))
+        .await
+        .unwrap();
+    assert!(ranged.tokens.iter().all(|t| t.line == 3));
+
+    let diags = f.mgr.diagnostics(&a).await.unwrap();
+    assert_eq!(diags.diagnostics.len(), 1);
+    assert_eq!(diags.diagnostics[0].severity, Some(Severity::Warning));
+    assert_eq!(diags.diagnostics[0].range, r(4, 6, 4, 10));
+
+    // Formatting (not applied).
+    let fmt = f.mgr.format(&a, None, 4, true, false).await.unwrap();
+    assert_eq!(fmt.edits.len(), 1);
+    assert_eq!(fmt.edits[0].range, r(4, 10, 4, 13));
+    assert!(fmt.applied.is_none());
+
+    // Code actions: the quick fix gets the pushed diagnostic back.
+    let actions = f
+        .mgr
+        .code_actions(caller, &a, r(4, 6, 4, 10), &[])
+        .await
+        .unwrap();
+    let titles: Vec<&str> = actions.actions.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(titles, ["Uppercase word", "Run mock command", "Fix TODO"]);
+    assert!(actions.actions[2].preferred);
+    let fix = f
+        .mgr
+        .apply_code_action(WS, &actions.actions[2].handle)
+        .await
+        .unwrap();
+    assert_eq!(fix.applied.as_ref().unwrap().files, 1);
+    assert!(
+        std::fs::read_to_string(f.path("a.ma"))
+            .unwrap()
+            .contains("greet DONE")
+    );
+    let upper = f
+        .mgr
+        .apply_code_action(WS, &actions.actions[0].handle)
+        .await
+        .unwrap();
+    assert_eq!(upper.files[0].edits[0].text, "TODO");
+    let cmd = f
+        .mgr
+        .apply_code_action(WS, &actions.actions[1].handle)
+        .await
+        .unwrap();
+    assert_eq!(cmd.applied.as_ref().unwrap().files, 1, "{cmd:?}");
+    assert!(
+        std::fs::read_to_string(f.path("a.ma"))
+            .unwrap()
+            .starts_with("// applied\n")
+    );
+
+    // Rename, applied through the host.
+    let prep = f.mgr.prepare_rename(&a, at).await.unwrap();
+    assert_eq!(prep.placeholder.as_deref(), Some("greet"));
+    assert_eq!(prep.range, Some(r(2, 7, 2, 12)));
+    let renamed = f.mgr.rename(&a, at, "welcome", true).await.unwrap();
+    assert_eq!(renamed.files.len(), 2);
+    let applied = renamed.applied.unwrap();
+    assert_eq!(applied.files, 2, "{applied:?}");
+    assert_eq!(
+        std::fs::read_to_string(f.path("b.ma")).unwrap(),
+        "fn caller\nwelcome\n"
+    );
+
+    // workspace/configuration came from the definition's settings.
+    let state = f.raw("mock-a", "mock/state", Value::Null).await;
+    assert_eq!(
+        state["config"],
+        json!([{"x": 1, "nested": {"y": 2}}, {"y": 2}])
+    );
+
+    // Watched files: the mock registered `**/*.conf`.
+    f.wait_log("mock-a", "initialized").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        f.mgr.files_changed(
+            WS,
+            &[(f.path("app.conf"), true), (f.path("ignored.txt"), true)],
+        );
+        let log = f.mock_log("mock-a").await;
+        if let Some(m) = log
+            .iter()
+            .find(|m| m["method"] == "workspace/didChangeWatchedFiles")
+        {
+            let changes = m["params"]["changes"].as_array().unwrap();
+            assert_eq!(changes.len(), 1);
+            assert!(changes[0]["uri"].as_str().unwrap().ends_with("app.conf"));
+            break;
+        }
+        assert!(Instant::now() < deadline, "no didChangeWatchedFiles");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Events: state, progress, the message, diagnostics.
+    let mut seen = (false, false, false, false);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while seen != (true, true, true, true) {
+        let ev = tokio::time::timeout_at(deadline.into(), events.next())
+            .await
+            .expect("events")
+            .unwrap()
+            .unwrap()
+            .event;
+        match ev {
+            LspEvent::State {
+                state: ServerState::Ready,
+                ..
+            } => seen.0 = true,
+            LspEvent::Progress {
+                done: true,
+                progress,
+                ..
+            } if progress.title == "Indexing" => {
+                seen.1 = true;
+            }
+            LspEvent::Message {
+                level: MessageLevel::Info,
+                text,
+                ..
+            } if text == "mock-a ready" => {
+                seen.2 = true;
+            }
+            LspEvent::Diagnostics(d) if !d.diagnostics.is_empty() => {
+                assert_eq!(d.target, ws_target("a.ma"));
+                seen.3 = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crashed_server_restarts_with_backoff_and_gets_the_buffers_again() {
+    let f = Fixture::new(vec![mock_def("mock-a", "ma", &[])], &[("a.ma", "one\n")]);
+    f.open("a.ma", "one\n");
+    f.start("mock-a").await;
+    let first = f.mgr.pid_of(WS, "mock-a", &f.root).unwrap();
+    f.mgr
+        .change_doc(WS, &f.path("a.ma"), &[TextEdit::insert(4, "two\n")], 1)
+        .unwrap();
+    assert_eq!(f.mock_text("mock-a", "a.ma").await["text"], "one\ntwo\n");
+
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+    // Unsaved edits, then the edit that crashes it.
+    f.mgr
+        .change_doc(WS, &f.path("a.ma"), &[TextEdit::insert(0, "é ")], 2)
+        .unwrap();
+    f.mgr
+        .change_doc(WS, &f.path("a.ma"), &[TextEdit::insert(0, "CRASH_NOW ")], 3)
+        .unwrap();
+    let crashed_at = Instant::now();
+    let mut restarting = false;
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .expect("a restart")
+            .unwrap()
+            .unwrap()
+            .event;
+        if let LspEvent::State {
+            state,
+            restarts,
+            message,
+            ..
+        } = ev
+        {
+            if state == ServerState::Restarting {
+                restarting = true;
+                assert!(message.unwrap().contains("exit code 3"));
+            }
+            if state == ServerState::Ready && restarting {
+                assert_eq!(restarts, 1);
+                break;
+            }
+        }
+    }
+    let waited = crashed_at.elapsed();
+    assert!(waited >= Duration::from_millis(50), "backoff: {waited:?}");
+    let second = f.mgr.pid_of(WS, "mock-a", &f.root).unwrap();
+    assert_ne!(first, second);
+    // The new process has the live text, unsaved edits included.
+    let text = f.mock_text("mock-a", "a.ma").await;
+    assert_eq!(text["text"], "CRASH_NOW é one\ntwo\n");
+    assert_eq!(
+        f.mgr.doc_text(WS, &f.path("a.ma")).unwrap(),
+        "CRASH_NOW é one\ntwo\n"
+    );
+    // And it keeps syncing.
+    f.mgr
+        .change_doc(WS, &f.path("a.ma"), &[TextEdit::delete(0..10)], 4)
+        .unwrap();
+    assert_eq!(f.mock_text("mock-a", "a.ma").await["text"], "é one\ntwo\n");
+    let info = f.mgr.servers(WS).await;
+    assert_eq!(info[0].instances[0].restarts, 1);
+}
+
+/// A small deterministic generator.
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as usize) % n.max(1)
+    }
+}
+
+fn boundary(text: &str, mut i: usize) -> usize {
+    while !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn incremental_sync_stays_exact_after_many_edits() {
+    let start = "fn main() {\n    let x = \"héllo wörld 𝄞\";\n}\n";
+    let f = Fixture::new(
+        vec![
+            mock_def("utf16", "ma", &[]),
+            mock_def("utf8", "mb", &["--encoding", "utf-8"]),
+            mock_def("full", "mc", &["--sync", "full"]),
+        ],
+        &[
+            ("a.ma", start),
+            ("b.mb", start),
+            ("c.mc", start),
+            ("mock.root", ""),
+        ],
+    );
+    for n in ["a.ma", "b.mb", "c.mc"] {
+        f.open(n, start);
+    }
+    for s in ["utf16", "utf8", "full"] {
+        f.start(s).await;
+    }
+    let pieces = ["a", "é", "𝄞", "\n", "\r\n", "  ", "ünï", "✓x", ""];
+    let mut text = start.to_owned();
+    let mut rng = Lcg(47);
+    for rev in 1..=400u64 {
+        // One change of up to three sorted, non-overlapping edits.
+        let mut cuts: Vec<usize> = (0..rng.next(3) + 1)
+            .map(|_| boundary(&text, rng.next(text.len() + 1)))
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut edits = Vec::new();
+        let mut prev = 0;
+        for c in cuts {
+            if c < prev {
+                continue;
+            }
+            let end = boundary(&text, (c + rng.next(4)).min(text.len()));
+            let end = end.max(c);
+            edits.push(TextEdit::new(c..end, pieces[rng.next(pieces.len())]));
+            prev = end;
+        }
+        for e in edits.iter().rev() {
+            text.replace_range(e.start..e.end, &e.text);
+        }
+        for n in ["a.ma", "b.mb", "c.mc"] {
+            f.mgr.change_doc(WS, &f.path(n), &edits, rev).unwrap();
+        }
+    }
+    for (server, n) in [("utf16", "a.ma"), ("utf8", "b.mb"), ("full", "c.mc")] {
+        assert_eq!(f.mgr.doc_text(WS, &f.path(n)).unwrap(), text);
+        let got = f.mock_text(server, n).await;
+        assert_eq!(got["text"], text, "{server} drifted");
+        assert_eq!(got["version"], 401, "{server}");
+    }
+    // Incremental servers got ranged changes, the full one whole texts.
+    let log = f.mock_log("utf16").await;
+    let change = log
+        .iter()
+        .find(|m| m["method"] == "textDocument/didChange")
+        .unwrap();
+    assert!(change["params"]["contentChanges"][0].get("range").is_some());
+    let log = f.mock_log("full").await;
+    let change = log
+        .iter()
+        .find(|m| m["method"] == "textDocument/didChange")
+        .unwrap();
+    assert!(change["params"]["contentChanges"][0].get("range").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_servers_in_one_workspace_are_routed_by_file_pattern() {
+    let f = Fixture::new(
+        vec![
+            mock_def("java-ish", "ma", &[]),
+            mock_def("kotlin-ish", "mb", &["--encoding", "utf-8"]),
+            // A second server for `.ma` files too: answers are merged.
+            mock_def("lint-ish", "ma", &[]),
+        ],
+        &[
+            ("A.ma", "greet\n"),
+            ("B.mb", "greet ✓ greet\n"),
+            ("mock.root", ""),
+        ],
+    );
+    f.open("A.ma", "greet\n");
+    f.open("B.mb", "greet ✓ greet\n");
+    for s in ["java-ish", "kotlin-ish", "lint-ish"] {
+        f.start(s).await;
+    }
+    let caller = Some(Caller(9));
+    let ha = f
+        .mgr
+        .hover(caller, &f.doc("A.ma"), Pos::new(0, 1))
+        .await
+        .unwrap();
+    let mut servers: Vec<&str> = ha.hovers.iter().map(|h| h.server.as_str()).collect();
+    servers.sort_unstable();
+    assert_eq!(servers, ["java-ish", "lint-ish"]);
+    let hb = f
+        .mgr
+        .hover(caller, &f.doc("B.mb"), Pos::new(0, 11))
+        .await
+        .unwrap();
+    assert_eq!(hb.hovers.len(), 1);
+    assert_eq!(hb.hovers[0].server, "kotlin-ish");
+    // UTF-8 server: no conversion, and the column is right.
+    assert_eq!(hb.hovers[0].range, Some(r(0, 10, 0, 15)));
+
+    // Each server only ever saw its own files.
+    let opened = |log: Vec<Value>| -> Vec<String> {
+        log.iter()
+            .filter(|m| m["method"] == "textDocument/didOpen")
+            .map(|m| {
+                let uri = m["params"]["textDocument"]["uri"].as_str().unwrap();
+                uri.rsplit('/').next().unwrap().to_owned()
+            })
+            .collect()
+    };
+    assert_eq!(opened(f.mock_log("java-ish").await), ["A.ma"]);
+    assert_eq!(opened(f.mock_log("lint-ish").await), ["A.ma"]);
+    assert_eq!(opened(f.mock_log("kotlin-ish").await), ["B.mb"]);
+
+    // Both `.ma` servers answer the same definition: merged to one.
+    let def = f
+        .mgr
+        .definition(caller, &f.doc("A.ma"), Pos::new(0, 1))
+        .await
+        .unwrap();
+    assert_eq!(def.locations.len(), 1, "{def:?}");
+    // Workspace symbols ask every server.
+    let syms = f.mgr.workspace_symbols(caller, WS, "", 100).await;
+    assert!(syms.unwrap().problems.is_empty());
+
+    // A server stopped is no longer asked; the other still is.
+    f.mgr.stop(WS, "lint-ish").await.unwrap();
+    let ha = f
+        .mgr
+        .hover(caller, &f.doc("A.ma"), Pos::new(0, 1))
+        .await
+        .unwrap();
+    assert_eq!(ha.hovers.len(), 1);
+    f.mgr.stop(WS, "java-ish").await.unwrap();
+    let e = f
+        .mgr
+        .hover(caller, &f.doc("A.ma"), Pos::new(0, 1))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, codes::LSP_NOT_RUNNING);
+    assert_eq!(e.data.unwrap()["servers"], json!(["java-ish", "lint-ish"]));
+    // A file no server knows.
+    let e = f
+        .mgr
+        .hover(caller, &f.doc("mock.root"), Pos::new(0, 0))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, codes::LSP_NO_SERVER);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_newer_request_cancels_the_stale_one() {
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &[])],
+        &[("a.ma", "slow greet\n"), ("mock.root", "")],
+    );
+    f.open("a.ma", "slow greet\n");
+    f.start("mock-a").await;
+    let mgr = Arc::clone(&f.mgr);
+    let doc = f.doc("a.ma");
+    let stale = tokio::spawn(async move { mgr.hover(Some(Caller(1)), &doc, Pos::new(0, 1)).await });
+    // The slow hover is in flight in the server.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !f
+        .mock_log("mock-a")
+        .await
+        .iter()
+        .any(|m| m["method"] == "textDocument/hover")
+    {
+        assert!(Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Another caller's request does not cancel it; the same caller's does.
+    let other = f
+        .mgr
+        .hover(Some(Caller(2)), &f.doc("a.ma"), Pos::new(0, 7))
+        .await
+        .unwrap();
+    assert_eq!(other.hovers.len(), 1);
+    assert!(!stale.is_finished());
+    let fresh = f
+        .mgr
+        .hover(Some(Caller(1)), &f.doc("a.ma"), Pos::new(0, 7))
+        .await
+        .unwrap();
+    assert_eq!(fresh.hovers[0].contents.value, "**greet** (mock-a)");
+    let e = stale.await.unwrap().unwrap_err();
+    assert_eq!(e.code, codes::LSP_CANCELLED);
+    // The server was told.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let state = f.raw("mock-a", "mock/state", Value::Null).await;
+        let hover_id = state["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["method"] == "textDocument/hover")
+            .unwrap()["id"]
+            .clone();
+        if state["cancelled"].as_array().unwrap().contains(&hover_id) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no $/cancelRequest: {state}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn definition_adds_under_five_milliseconds_to_the_server() {
+    let text = "fn greet\ngreet\n".repeat(200);
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &[])],
+        &[("a.ma", &text), ("mock.root", "")],
+    );
+    f.open("a.ma", &text);
+    f.start("mock-a").await;
+    let doc = f.doc("a.ma");
+    let at = Pos::new(301, 2);
+    let server = f.mgr.server_for(WS, "mock-a", &f.root).unwrap();
+    let uri = url::Url::from_file_path(f.path("a.ma"))
+        .unwrap()
+        .to_string();
+    let params = json!({"textDocument": {"uri": uri}, "position": {"line": 301, "character": 2}});
+    for _ in 0..20 {
+        f.mgr.definition(Some(Caller(1)), &doc, at).await.unwrap();
+        server
+            .request("textDocument/definition", params.clone())
+            .await
+            .unwrap();
+    }
+    let n = 200;
+    let mut raw = Vec::with_capacity(n);
+    let mut full = Vec::with_capacity(n);
+    for _ in 0..n {
+        let t = Instant::now();
+        server
+            .request("textDocument/definition", params.clone())
+            .await
+            .unwrap();
+        raw.push(t.elapsed());
+        let t = Instant::now();
+        let r = f.mgr.definition(Some(Caller(1)), &doc, at).await.unwrap();
+        full.push(t.elapsed());
+        assert_eq!(r.locations.len(), 1);
+    }
+    raw.sort();
+    full.sort();
+    let (raw_p50, full_p50) = (raw[n / 2], full[n / 2]);
+    let (raw_p95, full_p95) = (raw[n * 95 / 100], full[n * 95 / 100]);
+    println!(
+        "definition: server p50 {raw_p50:?} p95 {raw_p95:?}; through the manager p50 {full_p50:?} p95 {full_p95:?}; overhead p50 {:?}",
+        full_p50.saturating_sub(raw_p50)
+    );
+    assert!(
+        full_p50.saturating_sub(raw_p50) < Duration::from_millis(5),
+        "overhead p50 {:?}",
+        full_p50.saturating_sub(raw_p50)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_command_is_a_state_not_a_crash() {
+    let def = ServerDef::new(
+        "ghost",
+        "Ghost",
+        "coqo-no-such-server",
+        vec![DocumentFilter::new("mock", &["*.ma"])],
+    );
+    let f = Fixture::new(vec![def], &[("a.ma", "x\n")]);
+    let e = f.mgr.start(WS, "ghost").await.unwrap_err();
+    assert_eq!(e.code, codes::LSP_SERVER_MISSING);
+    assert_eq!(e.data.as_ref().unwrap()["server"], "ghost");
+    let info = f.mgr.servers(WS).await;
+    assert_eq!(info[0].command.source, None);
+    assert_eq!(info[0].command.tried, ["coqo-no-such-server on PATH"]);
+
+    // Found on PATH, it reports where it came from.
+    let f = Fixture::new(vec![mock_def("mock-a", "ma", &[])], &[("a.ma", "x\n")]);
+    let info = f.mgr.servers(WS).await;
+    assert_eq!(info[0].command.source, Some(CommandSource::Path));
+    assert!(!info[0].enabled);
+    f.start("mock-a").await;
+    let info = f.mgr.mgr_info().await;
+    assert!(info.enabled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_server_shuts_down_and_starts_again_for_a_file() {
+    let mut cfg = config(vec![mock_def("mock-a", "ma", &[])]);
+    cfg.idle_after = Some(Duration::from_millis(200));
+    let f = Fixture::with(cfg, &[("a.ma", "x\n"), ("mock.root", "")]);
+    f.open("a.ma", "x\n");
+    f.start("mock-a").await;
+    // Busy while the buffer is open.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(f.mgr.pid_of(WS, "mock-a", &f.root).is_some());
+    f.mgr.close_doc(WS, &f.path("a.ma"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !f.mgr.mgr_info().await.instances.is_empty() {
+        assert!(Instant::now() < deadline, "never shut down");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let info = f.mgr.mgr_info().await;
+    assert!(info.enabled, "idle is not off");
+    f.open("a.ma", "y\n");
+    f.wait_state("mock-a", ServerState::Ready).await;
+    assert_eq!(f.mock_text("mock-a", "a.ma").await["text"], "y\n");
+}
+
+trait InfoExt {
+    async fn mgr_info(&self) -> coqo_protocol::methods::lsp::ServerInfo;
+}
+
+impl InfoExt for Arc<LspManager> {
+    async fn mgr_info(&self) -> coqo_protocol::methods::lsp::ServerInfo {
+        self.servers(WS).await.remove(0)
+    }
+}

@@ -1,0 +1,3212 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The LSP manager: every language server of every workspace (ADR 0042).
+//!
+//! - **Instances.** One server process per `(workspace, server, project
+//!   root)`, run by the kernel's process supervisor (its own process group,
+//!   restarted with exponential backoff after a crash, RSS reported). A
+//!   server is *enabled* per workspace with [`LspManager::start`] (the bolt
+//!   switched on); its instances start at once for the project roots in
+//!   sight, and later for files in other project roots as they are opened.
+//! - **Documents.** The manager mirrors every document a server could serve
+//!   ([`LspManager::open_doc`] and friends, fed by the daemon's buffers),
+//!   with a version counter. Each instance is told about the documents of its
+//!   root with `didOpen`, incremental `didChange` (or the whole text, if the
+//!   server wants that), `didSave` and `didClose`; after a restart every
+//!   document is opened again, so the new process sees the live text,
+//!   unsaved edits included. All notifications to a server are queued under
+//!   one lock, so a request sent after a change always sees it.
+//! - **Requests** are routed by file: to every running instance whose
+//!   server serves the file and whose root holds it. List answers are
+//!   merged; single answers (formatting, semantic tokens, …) come from the
+//!   first server in registry order that can. A server that fails is
+//!   reported in the result's `problems`; the others' answers stand.
+//! - **Stale requests.** A newer request of the same kind from the same
+//!   caller cancels the older one ([`Caller`]); the server gets
+//!   `$/cancelRequest`.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
+
+use coqo_kernel::supervisor::{
+    ChildSpec, ChildState, ChildStdio, RestartMode, RestartPolicy, Supervisor,
+};
+use coqo_protocol::methods::buffer::TextEdit;
+use coqo_protocol::methods::codes;
+use coqo_protocol::methods::lsp::{
+    Applied, ApplyFailure, CallsResult, CodeAction, CodeActionsResult, CommandInfo, CompletionItem,
+    CompletionResult, DiagnosticsResult, DocumentSymbolsResult, EditResult, FileDiagnostics,
+    FileEdits, FormatResult, HierarchyCall, HighlightsResult, Hover, HoverResult, InlayHintsResult,
+    InstanceInfo, LspEvent, MessageLevel, NavResult, Pos, PrepareHierarchyResult,
+    PrepareRenameResult, Progress, RangeEdit, SemanticTokensResult, ServerInfo, ServerProblem,
+    ServerState, SignatureHelpResult, Target, TextRange, TypeHierarchyResult,
+    VirtualDocumentResult, WorkspaceSymbolsResult,
+};
+use coqo_protocol::methods::workspace::RootId;
+use coqo_protocol::{ErrorObject, SeqLog};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::convert::{Converter, file_uri, target, uri_path};
+use crate::registry::{Lookup, Registry, Resolution, ServerDef, probe_version, resolve};
+use crate::rpc::{CallError, Connection};
+use crate::server::{BoxFuture, Server, ServerSink, SyncKind};
+use crate::text::{Encoding, Text};
+
+/// Events kept per workspace for `lsp/events` resumes.
+const EVENT_LOG: usize = 4096;
+/// Completion lists kept for resolves.
+const COMPLETION_LISTS: usize = 4;
+/// Other handles (hierarchy items, code actions) kept.
+const HANDLES: usize = 8192;
+/// Fetched virtual documents kept.
+const VIRTUAL_DOCS: usize = 64;
+/// How long a document opened from disk for a request stays open.
+const DISK_DOC_TTL: Duration = Duration::from_secs(60);
+
+/// Manager tuning.
+#[derive(Clone, Debug)]
+pub struct ManagerConfig {
+    /// The servers.
+    pub registry: Registry,
+    /// Restarts after a crash.
+    pub restart: RestartPolicy,
+    /// How long one server may take to answer a request.
+    pub request_timeout: Duration,
+    /// How long a request waits for a starting server.
+    pub start_timeout: Duration,
+    /// How long a request with a `rev` waits for the mirror to reach it.
+    pub sync_wait: Duration,
+    /// How long `shutdown` may take before the process is stopped.
+    pub shutdown_timeout: Duration,
+    /// `<data>/language-servers` (#452).
+    pub managed_dir: Option<PathBuf>,
+    /// `PATH` to look for commands on (the daemon's when `None`).
+    pub path_env: Option<OsString>,
+    /// Run servers' probe commands (`rustup which`).
+    pub probe: bool,
+    /// An instance with no open buffer in its project root for this long is
+    /// shut down (it starts again when one is opened); `None`: never.
+    pub idle_after: Option<Duration>,
+}
+
+impl Default for ManagerConfig {
+    fn default() -> Self {
+        Self {
+            registry: Registry::builtin(),
+            restart: RestartPolicy {
+                mode: RestartMode::Always,
+                max_restarts: Some(5),
+                reset_after: Duration::from_secs(60),
+                ..RestartPolicy::default()
+            },
+            request_timeout: Duration::from_secs(30),
+            start_timeout: Duration::from_secs(120),
+            sync_wait: Duration::from_millis(250),
+            shutdown_timeout: Duration::from_secs(3),
+            managed_dir: None,
+            path_env: None,
+            probe: true,
+            idle_after: Some(Duration::from_secs(30 * 60)),
+        }
+    }
+}
+
+/// Why an edit is applied: names the buffer change's origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditOrigin {
+    /// A rename or code action.
+    Refactor,
+    /// Formatting.
+    Format,
+}
+
+/// Edits to one file, for the host to apply.
+#[derive(Clone, Debug)]
+pub struct HostEdit {
+    /// The file (absolute).
+    pub path: PathBuf,
+    /// The server's URI for it.
+    pub uri: String,
+    /// The buffer revision the edits are against, if the file is open: the
+    /// host must refuse them if the buffer has moved on.
+    pub expected_rev: Option<u64>,
+    /// The edits (UTF-8 columns), in the coordinates before any of them.
+    pub edits: Vec<RangeEdit>,
+    /// Why.
+    pub origin: EditOrigin,
+}
+
+/// What the manager needs of the daemon.
+pub trait LspHost: Send + Sync + 'static {
+    /// The user's `lsp.<server>.command`, if set.
+    fn command_override(&self, server: &str) -> Option<String>;
+    /// Apply edits through the normal write path: open buffers are edited,
+    /// other files written.
+    fn apply_edits(&self, workspace: &str, edits: Vec<HostEdit>) -> BoxFuture<Applied>;
+}
+
+/// Who is asking, for superseding stale requests: a connection id, say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Caller(pub u64);
+
+/// A document address the host resolved: workspace and absolute path.
+#[derive(Clone, Debug)]
+pub struct DocRef {
+    /// The workspace id.
+    pub workspace: String,
+    /// The file's canonical absolute path.
+    pub path: PathBuf,
+    /// The buffer revision the request is about.
+    pub rev: Option<u64>,
+}
+
+type InstanceKey = (String, String, PathBuf);
+/// An edit a server applied while a command ran, and what applying it did.
+type Collected = (Vec<FileEdits>, Applied);
+type DocKey = (String, PathBuf);
+
+/// Where a mirrored document's text comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// An open buffer.
+    Buffer,
+    /// Read from disk for a request.
+    Disk,
+}
+
+#[derive(Debug)]
+struct Doc {
+    uri: String,
+    text: Text,
+    version: i32,
+    rev: u64,
+    source: Source,
+    used: Instant,
+    open_in: HashSet<InstanceKey>,
+}
+
+#[derive(Debug, Default)]
+struct Status {
+    state: Option<ServerState>,
+    message: Option<String>,
+    restarts: u32,
+    pid: Option<u32>,
+    progress: BTreeMap<String, Progress>,
+}
+
+#[derive(Clone, Debug)]
+enum Phase {
+    Waiting,
+    Up(Arc<Server>),
+    Down(String),
+}
+
+#[derive(Debug)]
+struct Instance {
+    key: InstanceKey,
+    def: Arc<ServerDef>,
+    status: Mutex<Status>,
+    phase: watch::Sender<Phase>,
+    generation: AtomicU64,
+    stop: CancellationToken,
+    /// Edits a command applied (`workspace/applyEdit` while
+    /// `workspace/executeCommand` runs).
+    collected: Mutex<Option<Vec<Collected>>>,
+    /// Since when it has had no open buffer.
+    idle_since: Mutex<Option<Instant>>,
+}
+
+impl Instance {
+    fn status(&self) -> MutexGuard<'_, Status> {
+        self.status.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn server(&self) -> Option<Arc<Server>> {
+        match &*self.phase.borrow() {
+            Phase::Up(s) => Some(Arc::clone(s)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HandleKind {
+    TypeItem,
+    CallItem,
+    CodeAction,
+}
+
+#[derive(Debug)]
+struct Handle {
+    instance: InstanceKey,
+    generation: u64,
+    kind: HandleKind,
+    raw: Value,
+}
+
+#[derive(Debug, Default)]
+struct Handles {
+    map: HashMap<String, Handle>,
+    order: VecDeque<String>,
+    next: u64,
+    completions: VecDeque<(u64, InstanceKey, u64, String, Vec<Value>)>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    workspaces: HashMap<String, Vec<(RootId, PathBuf)>>,
+    enabled: HashSet<(String, String)>,
+    instances: HashMap<InstanceKey, Arc<Instance>>,
+    docs: HashMap<DocKey, Doc>,
+    diagnostics: HashMap<(String, String, String), FileDiagnostics>,
+    /// The same, as the server sent them (code actions get them back).
+    raw_diagnostics: HashMap<(String, String, String), Vec<Value>>,
+    virtual_texts: VecDeque<(String, Text)>,
+    supersede: HashMap<(Caller, &'static str, Option<PathBuf>), (u64, CancellationToken)>,
+    resolved: HashMap<String, (Option<String>, Resolution)>,
+    versions: HashMap<PathBuf, Option<String>>,
+}
+
+/// Every language server of every workspace.
+#[derive(Debug)]
+pub struct LspManager {
+    config: ManagerConfig,
+    host: Arc<dyn LspHostDebug>,
+    supervisor: Supervisor,
+    state: Mutex<State>,
+    handles: Mutex<Handles>,
+    events: Mutex<HashMap<String, Arc<SeqLog<LspEvent>>>>,
+    synced: Notify,
+    seq: AtomicU64,
+    me: Weak<LspManager>,
+}
+
+/// [`LspHost`] plus `Debug`, so the manager can derive it.
+pub trait LspHostDebug: LspHost + std::fmt::Debug {}
+impl<T: LspHost + std::fmt::Debug> LspHostDebug for T {}
+
+fn err(code: i64, message: impl Into<String>) -> ErrorObject {
+    ErrorObject::new(code, message)
+}
+
+fn call_problem(server: &str, e: &CallError) -> ServerProblem {
+    ServerProblem {
+        server: server.to_owned(),
+        message: e.to_string(),
+    }
+}
+
+/// A request's outcome per server.
+type PerServer<T> = Vec<(Arc<Server>, Result<T, String>)>;
+
+impl LspManager {
+    /// A manager with `config`, applying edits through `host`. Needs a Tokio
+    /// runtime.
+    pub fn new<H: LspHost + std::fmt::Debug>(config: ManagerConfig, host: Arc<H>) -> Arc<Self> {
+        let idle = config.idle_after;
+        let mgr = Arc::new_cyclic(|me| Self {
+            config,
+            host,
+            supervisor: Supervisor::new(),
+            state: Mutex::default(),
+            handles: Mutex::default(),
+            events: Mutex::default(),
+            synced: Notify::new(),
+            seq: AtomicU64::new(1),
+            me: me.clone(),
+        });
+        if let Some(after) = idle {
+            let me = Arc::downgrade(&mgr);
+            let tick = (after / 4).clamp(Duration::from_millis(10), Duration::from_secs(30));
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(tick).await;
+                    let Some(mgr) = me.upgrade() else { return };
+                    mgr.reap_idle(after).await;
+                }
+            });
+        }
+        mgr
+    }
+
+    /// Shut down the instances that have had no open buffer for `after`.
+    async fn reap_idle(&self, after: Duration) {
+        let now = Instant::now();
+        let idle: Vec<Arc<Instance>> = {
+            let mut st = self.state();
+            let mut idle = Vec::new();
+            for (key, inst) in &st.instances {
+                let (w, _, root) = key;
+                let used = st.docs.iter().any(|((dw, path), d)| {
+                    d.source == Source::Buffer
+                        && dw == w
+                        && path.starts_with(root)
+                        && inst.def.language_of(path).is_some()
+                });
+                let mut since = inst.idle_since.lock().unwrap_or_else(|e| e.into_inner());
+                match (used, *since) {
+                    (true, _) => *since = None,
+                    (false, None) => *since = Some(now),
+                    (false, Some(t)) if now.duration_since(t) >= after => {
+                        idle.push(Arc::clone(inst))
+                    }
+                    (false, Some(_)) => {}
+                }
+            }
+            for inst in &idle {
+                st.instances.remove(&inst.key);
+                for doc in st.docs.values_mut() {
+                    doc.open_in.remove(&inst.key);
+                }
+            }
+            idle
+        };
+        for inst in idle {
+            tracing::info!(server = %inst.def.id, root = %inst.key.2.display(), "shutting down an idle language server");
+            inst.status().message = Some("idle".into());
+            inst.stop.cancel();
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn handles(&self) -> MutexGuard<'_, Handles> {
+        self.handles.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The registry.
+    pub fn registry(&self) -> &Registry {
+        &self.config.registry
+    }
+
+    /// The event log of `workspace` (`lsp/events`).
+    pub fn events(&self, workspace: &str) -> Arc<SeqLog<LspEvent>> {
+        let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            events
+                .entry(workspace.to_owned())
+                .or_insert_with(|| Arc::new(SeqLog::new(EVENT_LOG))),
+        )
+    }
+
+    fn emit(&self, workspace: &str, event: LspEvent) {
+        self.events(workspace).publish(event);
+    }
+
+    // ---- workspaces ------------------------------------------------------------
+
+    /// Tell the manager a workspace's roots (canonical folders).
+    pub fn set_workspace(&self, workspace: &str, roots: Vec<(RootId, PathBuf)>) {
+        self.state().workspaces.insert(workspace.to_owned(), roots);
+    }
+
+    fn roots(&self, workspace: &str) -> Vec<(RootId, PathBuf)> {
+        self.state()
+            .workspaces
+            .get(workspace)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The workspace root holding `path`.
+    fn top_of(&self, workspace: &str, path: &Path) -> Option<PathBuf> {
+        self.roots(workspace)
+            .into_iter()
+            .map(|(_, p)| p)
+            .filter(|r| path.starts_with(r))
+            .max_by_key(|r| r.components().count())
+    }
+
+    /// Stop every server of `workspace` and forget it (the workspace closed).
+    pub async fn close_workspace(&self, workspace: &str) {
+        let servers: Vec<String> = {
+            let mut st = self.state();
+            st.workspaces.remove(workspace);
+            let ids = st
+                .enabled
+                .iter()
+                .filter(|(w, _)| w == workspace)
+                .map(|(_, s)| s.clone())
+                .collect();
+            st.docs.retain(|(w, _), _| w != workspace);
+            ids
+        };
+        for s in servers {
+            let _ = self.stop(workspace, &s).await;
+        }
+    }
+
+    // ---- lifecycle ---------------------------------------------------------------
+
+    /// How `def`'s command resolves now (cached until the override changes).
+    async fn resolution(&self, def: &Arc<ServerDef>) -> Resolution {
+        let user = self.host.command_override(&def.id);
+        if let Some((cached_user, r)) = self.state().resolved.get(&def.id)
+            && *cached_user == user
+            && !r.is_missing()
+        {
+            return r.clone();
+        }
+        let lookup = Lookup {
+            user: user.clone(),
+            path: self.config.path_env.clone(),
+            managed: self.config.managed_dir.clone(),
+            probe: self.config.probe,
+        };
+        let d = Arc::clone(def);
+        let r = tokio::task::spawn_blocking(move || resolve(&d, &lookup))
+            .await
+            .unwrap_or_default();
+        self.state()
+            .resolved
+            .insert(def.id.clone(), (user, r.clone()));
+        r
+    }
+
+    /// `lsp/start`: enable `server` in `workspace` and start its instances.
+    pub async fn start(&self, workspace: &str, server: &str) -> Result<ServerInfo, ErrorObject> {
+        let def = self.registry().get(server).cloned().ok_or_else(|| {
+            err(
+                codes::LSP_NO_SERVER,
+                format!("no language server `{server}`"),
+            )
+        })?;
+        let resolution = self.resolution(&def).await;
+        if resolution.is_missing() {
+            let mut e = err(
+                codes::LSP_SERVER_MISSING,
+                format!(
+                    "{} is not installed: tried {}",
+                    def.name,
+                    resolution.tried.join(", ")
+                ),
+            );
+            e.data = Some(json!({"server": def.id, "tried": resolution.tried}));
+            return Err(e);
+        }
+        let roots = self.roots(workspace);
+        if roots.is_empty() {
+            return Err(err(
+                codes::UNKNOWN_WORKSPACE,
+                format!("workspace {workspace} has no roots"),
+            ));
+        }
+        let projects: Vec<PathBuf> = {
+            let mut st = self.state();
+            st.enabled.insert((workspace.to_owned(), def.id.clone()));
+            // Instances that are down (missing, failed) start afresh.
+            st.instances.retain(|k, i| {
+                !(k.0 == workspace && k.1 == def.id && matches!(&*i.phase.borrow(), Phase::Down(_)))
+            });
+            let mut projects: Vec<PathBuf> = st
+                .docs
+                .iter()
+                .filter(|((w, p), _)| w == workspace && def.language_of(p).is_some())
+                .filter_map(|((_, p), _)| {
+                    let top = roots.iter().map(|(_, r)| r).find(|r| p.starts_with(r))?;
+                    Some(def.project_root(p, top))
+                })
+                .collect();
+            for (_, r) in &roots {
+                if def.root_markers.iter().any(|m| r.join(m).exists()) {
+                    projects.push(r.clone());
+                }
+            }
+            if projects.is_empty() {
+                projects.push(roots[0].1.clone());
+            }
+            projects.sort();
+            projects.dedup();
+            projects
+        };
+        for p in projects {
+            self.ensure_instance(workspace, &def, p);
+        }
+        Ok(self.server_info(workspace, &def).await)
+    }
+
+    /// `lsp/stop`: disable `server` in `workspace`, shutting its instances
+    /// down cleanly.
+    pub async fn stop(&self, workspace: &str, server: &str) -> Result<ServerInfo, ErrorObject> {
+        let def = self.registry().get(server).cloned().ok_or_else(|| {
+            err(
+                codes::LSP_NO_SERVER,
+                format!("no language server `{server}`"),
+            )
+        })?;
+        let instances: Vec<Arc<Instance>> = {
+            let mut st = self.state();
+            st.enabled.remove(&(workspace.to_owned(), def.id.clone()));
+            let keys: Vec<InstanceKey> = st
+                .instances
+                .keys()
+                .filter(|(w, s, _)| w == workspace && *s == def.id)
+                .cloned()
+                .collect();
+            keys.iter().filter_map(|k| st.instances.remove(k)).collect()
+        };
+        for inst in &instances {
+            inst.stop.cancel();
+        }
+        for inst in &instances {
+            let mut phase = inst.phase.subscribe();
+            let _ = tokio::time::timeout(
+                self.config.shutdown_timeout * 3,
+                phase.wait_for(|p| matches!(p, Phase::Down(_))),
+            )
+            .await;
+        }
+        {
+            let mut st = self.state();
+            for inst in &instances {
+                for doc in st.docs.values_mut() {
+                    doc.open_in.remove(&inst.key);
+                }
+            }
+        }
+        Ok(self.server_info(workspace, &def).await)
+    }
+
+    /// Stop everything (the daemon is exiting).
+    pub async fn shutdown(&self) {
+        let pairs: Vec<(String, String)> = self.state().enabled.iter().cloned().collect();
+        for (w, s) in pairs {
+            let _ = self.stop(&w, &s).await;
+        }
+        self.supervisor.shutdown().await;
+    }
+
+    /// Whether `server` is enabled in `workspace`.
+    pub fn is_enabled(&self, workspace: &str, server: &str) -> bool {
+        self.state()
+            .enabled
+            .contains(&(workspace.to_owned(), server.to_owned()))
+    }
+
+    fn ensure_instance(
+        &self,
+        workspace: &str,
+        def: &Arc<ServerDef>,
+        root: PathBuf,
+    ) -> Arc<Instance> {
+        let key: InstanceKey = (workspace.to_owned(), def.id.clone(), root);
+        let mut st = self.state();
+        if let Some(i) = st.instances.get(&key) {
+            return Arc::clone(i);
+        }
+        let (phase, _) = watch::channel(Phase::Waiting);
+        let inst = Arc::new(Instance {
+            key: key.clone(),
+            def: Arc::clone(def),
+            status: Mutex::default(),
+            phase,
+            generation: AtomicU64::new(0),
+            stop: CancellationToken::new(),
+            collected: Mutex::default(),
+            idle_since: Mutex::default(),
+        });
+        st.instances.insert(key, Arc::clone(&inst));
+        drop(st);
+        if let Some(me) = self.me.upgrade() {
+            tokio::spawn(drive(me, Arc::clone(&inst)));
+        }
+        inst
+    }
+
+    fn set_state(&self, inst: &Instance, state: ServerState, message: Option<String>) {
+        let restarts = {
+            let mut s = inst.status();
+            if s.state == Some(state) && message.is_none() {
+                return;
+            }
+            s.state = Some(state);
+            if message.is_some() {
+                s.message.clone_from(&message);
+            }
+            s.restarts
+        };
+        self.emit(
+            &inst.key.0,
+            LspEvent::State {
+                server: inst.def.id.clone(),
+                root: inst.key.2.display().to_string(),
+                state,
+                message,
+                restarts,
+            },
+        );
+    }
+
+    /// `lsp/servers`.
+    pub async fn servers(&self, workspace: &str) -> Vec<ServerInfo> {
+        let defs: Vec<Arc<ServerDef>> = self.registry().all().to_vec();
+        let mut out = Vec::with_capacity(defs.len());
+        for def in defs {
+            out.push(self.server_info(workspace, &def).await);
+        }
+        out
+    }
+
+    async fn server_info(&self, workspace: &str, def: &Arc<ServerDef>) -> ServerInfo {
+        let r = self.resolution(def).await;
+        let version = match (&r.version, &r.program) {
+            (Some(v), _) => Some(v.clone()),
+            (None, Some(p)) => {
+                let cached = self.state().versions.get(p).cloned();
+                match cached {
+                    Some(v) => v,
+                    None => {
+                        let (d, p2) = (Arc::clone(def), p.clone());
+                        let v = tokio::task::spawn_blocking(move || probe_version(&d, &p2))
+                            .await
+                            .ok()
+                            .flatten();
+                        self.state().versions.insert(p.clone(), v.clone());
+                        v
+                    }
+                }
+            }
+            _ => None,
+        };
+        let (enabled, instances): (bool, Vec<Arc<Instance>>) = {
+            let st = self.state();
+            (
+                st.enabled.contains(&(workspace.to_owned(), def.id.clone())),
+                st.instances
+                    .values()
+                    .filter(|i| i.key.0 == workspace && i.key.1 == def.id)
+                    .cloned()
+                    .collect(),
+            )
+        };
+        let mut infos = Vec::with_capacity(instances.len());
+        for inst in instances {
+            let pid = inst.status().pid;
+            let rss = match pid {
+                Some(pid) => coqo_kernel::supervisor::tree_usage(pid)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|u| u.rss_bytes),
+                None => None,
+            };
+            let s = inst.status();
+            infos.push(InstanceInfo {
+                root: inst.key.2.display().to_string(),
+                state: s.state.unwrap_or(ServerState::Starting),
+                pid: s.pid,
+                rss_bytes: rss,
+                restarts: s.restarts,
+                message: s.message.clone(),
+                progress: s.progress.values().cloned().collect(),
+            });
+        }
+        infos.sort_by(|a, b| a.root.cmp(&b.root));
+        ServerInfo {
+            id: def.id.clone(),
+            name: def.name.clone(),
+            languages: def.languages(),
+            command: CommandInfo {
+                path: r.program.as_ref().map(|p| p.display().to_string()),
+                source: r.source,
+                version,
+                tried: if r.is_missing() {
+                    r.tried.clone()
+                } else {
+                    Vec::new()
+                },
+            },
+            install: def.install_info(),
+            enabled,
+            instances: infos,
+        }
+    }
+
+    // ---- documents ---------------------------------------------------------------
+
+    /// A document is open (a buffer was loaded): mirror it if a server could
+    /// serve it, and open it in the running instances that do. Opening a
+    /// document already mirrored (from disk for a request) replaces its text.
+    pub fn open_doc(&self, workspace: &str, path: &Path, text: &str, rev: u64) {
+        if self.registry().for_file(path).is_empty() {
+            return;
+        }
+        let key: DocKey = (workspace.to_owned(), path.to_path_buf());
+        {
+            let mut guard = self.state();
+            let st = &mut *guard;
+            match st.docs.get_mut(&key) {
+                Some(doc) => {
+                    doc.source = Source::Buffer;
+                    doc.rev = rev;
+                    if doc.text.to_string_lossless() != text {
+                        doc.text = Text::new(text);
+                        doc.version += 1;
+                        for k in &doc.open_in {
+                            if let Some(server) = st.instances.get(k).and_then(|i| i.server())
+                                && server.sync_kind() != SyncKind::None
+                            {
+                                server.notify(
+                                    "textDocument/didChange",
+                                    json!({
+                                        "textDocument": {"uri": doc.uri, "version": doc.version},
+                                        "contentChanges": [{"text": text}],
+                                    }),
+                                );
+                            }
+                        }
+                    }
+                }
+                None => {
+                    st.docs.insert(
+                        key.clone(),
+                        Doc {
+                            uri: file_uri(path),
+                            text: Text::new(text),
+                            version: 1,
+                            rev,
+                            source: Source::Buffer,
+                            used: Instant::now(),
+                            open_in: HashSet::new(),
+                        },
+                    );
+                }
+            }
+        }
+        self.attach(&key);
+        self.synced.notify_waiters();
+    }
+
+    /// Open `key` in every enabled instance that serves it, starting
+    /// instances for new project roots.
+    fn attach(&self, key: &DocKey) {
+        let (workspace, path) = key;
+        let Some(top) = self.top_of(workspace, path) else {
+            return;
+        };
+        let defs: Vec<Arc<ServerDef>> = self
+            .registry()
+            .for_file(path)
+            .into_iter()
+            .map(|(d, _)| d)
+            .filter(|d| self.is_enabled(workspace, &d.id))
+            .collect();
+        for def in defs {
+            let root = def.project_root(path, &top);
+            let inst = self.ensure_instance(workspace, &def, root);
+            if let Some(server) = inst.server() {
+                let mut st = self.state();
+                open_in(&mut st, key, &inst, &server);
+            }
+        }
+    }
+
+    /// A buffer changed: `edits` against the text at `rev - 1`.
+    ///
+    /// # Errors
+    ///
+    /// If the edits do not apply to the mirror (it missed a change): call
+    /// [`reset_doc`](Self::reset_doc) with the buffer's text.
+    pub fn change_doc(
+        &self,
+        workspace: &str,
+        path: &Path,
+        edits: &[TextEdit],
+        rev: u64,
+    ) -> Result<(), crate::text::TextError> {
+        let key: DocKey = (workspace.to_owned(), path.to_path_buf());
+        let mut guard = self.state();
+        let st = &mut *guard;
+        let Some(doc) = st.docs.get_mut(&key) else {
+            return Ok(());
+        };
+        if edits.is_empty() {
+            // A save, say: nothing for the servers.
+            doc.rev = rev;
+            drop(guard);
+            self.synced.notify_waiters();
+            return Ok(());
+        }
+        let servers: Vec<Arc<Server>> = doc
+            .open_in
+            .iter()
+            .filter_map(|k| st.instances.get(k).and_then(|i| i.server()))
+            .collect();
+        let mut encodings: Vec<Encoding> = servers
+            .iter()
+            .filter(|s| s.sync_kind() == SyncKind::Incremental)
+            .map(|s| s.encoding())
+            .collect();
+        encodings.sort_by_key(|e| *e as u8);
+        encodings.dedup();
+        let changes = doc.text.apply(edits, &encodings)?;
+        doc.version += 1;
+        doc.rev = rev;
+        let mut full = None;
+        for s in servers {
+            let content = match s.sync_kind() {
+                SyncKind::None => continue,
+                SyncKind::Full => json!([{"text": full
+                    .get_or_insert_with(|| doc.text.to_string_lossless())
+                    .clone()}]),
+                SyncKind::Incremental => {
+                    let i = encodings
+                        .iter()
+                        .position(|e| *e == s.encoding())
+                        .unwrap_or(0);
+                    serde_json::to_value(&changes[i]).unwrap_or_default()
+                }
+            };
+            s.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": {"uri": doc.uri, "version": doc.version},
+                    "contentChanges": content,
+                }),
+            );
+        }
+        drop(guard);
+        self.synced.notify_waiters();
+        Ok(())
+    }
+
+    /// Replace a mirrored document's text (after [`change_doc`](Self::change_doc)
+    /// failed, or a reload): a full-text `didChange`.
+    pub fn reset_doc(&self, workspace: &str, path: &Path, text: &str, rev: u64) {
+        self.open_doc(workspace, path, text, rev);
+        if let Some(doc) = self
+            .state()
+            .docs
+            .get_mut(&(workspace.to_owned(), path.to_path_buf()))
+        {
+            doc.rev = rev;
+        }
+    }
+
+    /// A buffer was saved.
+    pub fn save_doc(&self, workspace: &str, path: &Path) {
+        let st = self.state();
+        let Some(doc) = st.docs.get(&(workspace.to_owned(), path.to_path_buf())) else {
+            return;
+        };
+        for k in &doc.open_in {
+            if let Some(s) = st.instances.get(k).and_then(|i| i.server()) {
+                match s.wants_save() {
+                    Some(true) => s.notify(
+                        "textDocument/didSave",
+                        json!({"textDocument": {"uri": doc.uri}, "text": doc.text.to_string_lossless()}),
+                    ),
+                    Some(false) => {
+                        s.notify("textDocument/didSave", json!({"textDocument": {"uri": doc.uri}}));
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// A buffer was closed (unloaded): `didClose` and forget it.
+    pub fn close_doc(&self, workspace: &str, path: &Path) {
+        let mut st = self.state();
+        let Some(doc) = st.docs.remove(&(workspace.to_owned(), path.to_path_buf())) else {
+            return;
+        };
+        close_in(&st, &doc);
+    }
+
+    /// The buffer revision the mirror of a document is at.
+    pub fn doc_rev(&self, workspace: &str, path: &Path) -> Option<u64> {
+        self.state()
+            .docs
+            .get(&(workspace.to_owned(), path.to_path_buf()))
+            .map(|d| d.rev)
+    }
+
+    /// The mirror's text of a document. For tests.
+    pub fn doc_text(&self, workspace: &str, path: &Path) -> Option<String> {
+        self.state()
+            .docs
+            .get(&(workspace.to_owned(), path.to_path_buf()))
+            .map(|d| d.text.to_string_lossless())
+    }
+
+    /// Files changed on disk (the workspace watcher): tell the instances
+    /// that registered a watcher matching them. `exists` says whether each
+    /// path is there now.
+    pub fn files_changed(&self, workspace: &str, changes: &[(PathBuf, bool)]) {
+        let servers: Vec<Arc<Server>> = {
+            let st = self.state();
+            st.instances
+                .values()
+                .filter(|i| i.key.0 == workspace)
+                .filter_map(|i| i.server())
+                .collect()
+        };
+        for s in servers {
+            let events: Vec<Value> = changes
+                .iter()
+                .filter(|(p, _)| s.watches(p))
+                .map(|(p, exists)| {
+                    // 1 created, 2 changed, 3 deleted. A file that is there
+                    // is reported changed: servers treat an unknown file's
+                    // change as its creation.
+                    json!({"uri": file_uri(p), "type": if *exists { 2 } else { 3 }})
+                })
+                .collect();
+            if !events.is_empty() {
+                s.notify(
+                    "workspace/didChangeWatchedFiles",
+                    json!({"changes": events}),
+                );
+            }
+        }
+        // Documents opened from disk for a request are stale now.
+        let mut st = self.state();
+        let stale: Vec<DocKey> = changes
+            .iter()
+            .map(|(p, _)| (workspace.to_owned(), p.clone()))
+            .filter(|k| st.docs.get(k).is_some_and(|d| d.source == Source::Disk))
+            .collect();
+        for k in stale {
+            if let Some(doc) = st.docs.remove(&k) {
+                close_in(&st, &doc);
+            }
+        }
+    }
+
+    // ---- requests: plumbing --------------------------------------------------------
+
+    /// Make sure `doc` is mirrored (reading it from disk if no buffer has
+    /// it), wait for its `rev`, and return the servers to ask with the text
+    /// they see.
+    async fn prepare(
+        &self,
+        doc: &DocRef,
+        capability: &str,
+    ) -> Result<(Vec<Arc<Server>>, Text, String, u64), ErrorObject> {
+        let key: DocKey = (doc.workspace.clone(), doc.path.clone());
+        let defs = self.registry().for_file(&doc.path);
+        if defs.is_empty() {
+            return Err(err(
+                codes::LSP_NO_SERVER,
+                format!("no language server serves {}", doc.path.display()),
+            ));
+        }
+        let enabled: Vec<Arc<ServerDef>> = defs
+            .iter()
+            .filter(|(d, _)| self.is_enabled(&doc.workspace, &d.id))
+            .map(|(d, _)| Arc::clone(d))
+            .collect();
+        if enabled.is_empty() {
+            let ids: Vec<String> = defs.iter().map(|(d, _)| d.id.clone()).collect();
+            let mut e = err(
+                codes::LSP_NOT_RUNNING,
+                format!(
+                    "intelligence is off for {}: start {}",
+                    doc.path.display(),
+                    ids.join(" or ")
+                ),
+            );
+            e.data = Some(json!({"servers": ids}));
+            return Err(e);
+        }
+        self.evict_disk_docs();
+        let known = self.state().docs.contains_key(&key);
+        if !known {
+            let path = doc.path.clone();
+            let text = tokio::task::spawn_blocking(move || std::fs::read_to_string(&path))
+                .await
+                .map_err(|e| ErrorObject::internal(e.to_string()))?
+                .map_err(|e| {
+                    err(
+                        codes::NOT_FOUND,
+                        format!("cannot read {}: {e}", doc.path.display()),
+                    )
+                })?;
+            let mut st = self.state();
+            st.docs.entry(key.clone()).or_insert_with(|| Doc {
+                uri: file_uri(&doc.path),
+                text: Text::new(&text),
+                version: 1,
+                rev: 0,
+                source: Source::Disk,
+                used: Instant::now(),
+                open_in: HashSet::new(),
+            });
+        }
+        if let Some(want) = doc.rev {
+            let deadline = tokio::time::Instant::now() + self.config.sync_wait;
+            loop {
+                let notified = self.synced.notified();
+                let at = self.state().docs.get(&key).map(|d| d.rev);
+                if at.is_none_or(|r| r >= want) || tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                let _ = tokio::time::timeout_at(deadline, notified).await;
+            }
+        }
+        let top = self.top_of(&doc.workspace, &doc.path).ok_or_else(|| {
+            err(
+                codes::PATH_OUTSIDE_WORKSPACE,
+                format!("{} is in no root of the workspace", doc.path.display()),
+            )
+        })?;
+        let mut servers = Vec::new();
+        let mut down = Vec::new();
+        for def in enabled {
+            let root = def.project_root(&doc.path, &top);
+            let inst = self.ensure_instance(&doc.workspace, &def, root);
+            let mut phase = inst.phase.subscribe();
+            let waited = tokio::time::timeout(
+                self.config.start_timeout,
+                phase.wait_for(|p| !matches!(p, Phase::Waiting)),
+            )
+            .await
+            .map(|r| r.is_ok());
+            let current = phase.borrow().clone();
+            match (waited, current) {
+                (Ok(_), Phase::Up(server)) => {
+                    let mut st = self.state();
+                    open_in(&mut st, &key, &inst, &server);
+                    servers.push(server);
+                }
+                (_, Phase::Down(why)) => down.push(format!("{}: {why}", def.id)),
+                _ => down.push(format!("{}: still starting", def.id)),
+            }
+        }
+        if servers.is_empty() {
+            return Err(err(
+                codes::LSP_SERVER_ERROR,
+                format!("no server is up: {}", down.join("; ")),
+            ));
+        }
+        let capable: Vec<Arc<Server>> = servers.into_iter().filter(|s| s.has(capability)).collect();
+        if capable.is_empty() {
+            return Err(err(
+                codes::LSP_UNSUPPORTED,
+                format!(
+                    "no running server of {} offers {capability}",
+                    doc.path.display()
+                ),
+            ));
+        }
+        let st = self.state();
+        let d = st
+            .docs
+            .get(&key)
+            .ok_or_else(|| ErrorObject::internal("the document went away"))?;
+        Ok((capable, d.text.clone(), d.uri.clone(), d.rev))
+    }
+
+    fn evict_disk_docs(&self) {
+        let mut st = self.state();
+        let now = Instant::now();
+        let old: Vec<DocKey> = st
+            .docs
+            .iter()
+            .filter(|(_, d)| d.source == Source::Disk && now.duration_since(d.used) > DISK_DOC_TTL)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in old {
+            if let Some(doc) = st.docs.remove(&k) {
+                close_in(&st, &doc);
+            }
+        }
+    }
+
+    /// A converter for `server`'s answers in `workspace`.
+    fn converter(&self, server: &Server, workspace: &str) -> Converter {
+        let st = self.state();
+        let roots = st.workspaces.get(workspace).cloned().unwrap_or_default();
+        let known = if server.encoding() == Encoding::Utf8 {
+            HashMap::new()
+        } else {
+            st.docs
+                .iter()
+                .filter(|((w, _), _)| w == workspace)
+                .map(|(_, d)| (d.uri.clone(), d.text.clone()))
+                .chain(st.virtual_texts.iter().map(|(u, t)| (u.clone(), t.clone())))
+                .collect()
+        };
+        Converter::new(
+            server.id(),
+            server.encoding(),
+            roots,
+            server.def().virtual_schemes.clone(),
+            known,
+        )
+    }
+
+    /// Run `f` on each server concurrently, each bounded by the request
+    /// timeout, superseding an older request of `kind` from `caller`.
+    async fn each<T, F, Fut>(
+        &self,
+        caller: Option<Caller>,
+        kind: &'static str,
+        scope: Option<PathBuf>,
+        servers: Vec<Arc<Server>>,
+        f: F,
+    ) -> Result<PerServer<T>, ErrorObject>
+    where
+        F: Fn(Arc<Server>) -> Fut,
+        Fut: Future<Output = Result<T, String>>,
+    {
+        let token = caller.map(|c| self.supersede(c, kind, scope.clone()));
+        let timeout = self.config.request_timeout;
+        let all = futures_util::future::join_all(servers.into_iter().map(|s| {
+            let fut = f(Arc::clone(&s));
+            async move {
+                let r = match tokio::time::timeout(timeout, fut).await {
+                    Ok(r) => r,
+                    Err(_) => Err(format!("no answer within {timeout:?}")),
+                };
+                (s, r)
+            }
+        }));
+        let out = match &token {
+            Some((_, t)) => tokio::select! {
+                r = all => r,
+                () = t.cancelled() => {
+                    return Err(err(codes::LSP_CANCELLED, format!("a newer {kind} request superseded this one")));
+                }
+            },
+            None => all.await,
+        };
+        if let (Some(c), Some((seq, _))) = (caller, token) {
+            let mut st = self.state();
+            if st
+                .supersede
+                .get(&(c, kind, scope.clone()))
+                .is_some_and(|(s, _)| *s == seq)
+            {
+                st.supersede.remove(&(c, kind, scope));
+            }
+        }
+        Ok(out)
+    }
+
+    fn supersede(
+        &self,
+        caller: Caller,
+        kind: &'static str,
+        scope: Option<PathBuf>,
+    ) -> (u64, CancellationToken) {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+        let token = CancellationToken::new();
+        if let Some((_, old)) = self
+            .state()
+            .supersede
+            .insert((caller, kind, scope), (seq, token.clone()))
+        {
+            old.cancel();
+        }
+        (seq, token)
+    }
+
+    fn store_handle(
+        &self,
+        server: &Server,
+        instance: InstanceKey,
+        kind: HandleKind,
+        raw: Value,
+    ) -> String {
+        let mut h = self.handles();
+        h.next += 1;
+        let id = format!("h{}", h.next);
+        h.map.insert(
+            id.clone(),
+            Handle {
+                instance,
+                generation: server.generation(),
+                kind,
+                raw,
+            },
+        );
+        h.order.push_back(id.clone());
+        while h.order.len() > HANDLES {
+            if let Some(old) = h.order.pop_front() {
+                h.map.remove(&old);
+            }
+        }
+        id
+    }
+
+    fn instance_key(&self, workspace: &str, server: &Server) -> InstanceKey {
+        (
+            workspace.to_owned(),
+            server.id().to_owned(),
+            server.root().to_path_buf(),
+        )
+    }
+
+    /// The live server and raw value of a handle.
+    fn handle(
+        &self,
+        workspace: &str,
+        id: &str,
+        kind: HandleKind,
+    ) -> Result<(Arc<Server>, Value, InstanceKey), ErrorObject> {
+        let stale = || {
+            err(
+                codes::LSP_STALE_HANDLE,
+                format!("{id} is no longer known; ask again"),
+            )
+        };
+        let (key, generation, raw) = {
+            let h = self.handles();
+            let e = h.map.get(id).filter(|e| e.kind == kind).ok_or_else(stale)?;
+            (e.instance.clone(), e.generation, e.raw.clone())
+        };
+        if key.0 != workspace {
+            return Err(stale());
+        }
+        let server = self
+            .state()
+            .instances
+            .get(&key)
+            .and_then(|i| i.server())
+            .filter(|s| s.generation() == generation)
+            .ok_or_else(stale)?;
+        Ok((server, raw, key))
+    }
+
+    fn position_params(text: &Text, uri: &str, at: Pos, server: &Server) -> Value {
+        let p = text.to_lsp(at, server.encoding());
+        json!({"textDocument": {"uri": uri}, "position": p})
+    }
+
+    // ---- requests: navigation --------------------------------------------------------
+
+    async fn goto(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+        method: &'static str,
+        capability: &str,
+        extra: Value,
+    ) -> Result<NavResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, capability).await?;
+        let kind = if method == "textDocument/references" {
+            "references"
+        } else {
+            "goto"
+        };
+        let ws = doc.workspace.clone();
+        let results = self
+            .each(caller, kind, None, servers, |s| {
+                let mut params = Self::position_params(&text, &uri, at, &s);
+                if let (Value::Object(p), Value::Object(e)) = (&mut params, &extra) {
+                    p.extend(e.clone());
+                }
+                let mut conv = self.converter(&s, &ws);
+                let uri = uri.clone();
+                async move {
+                    let v = s.request(method, params).await.map_err(|e| e.to_string())?;
+                    tokio::task::spawn_blocking(move || conv.locations(v, &uri))
+                        .await
+                        .map_err(|e| e.to_string())?
+                }
+            })
+            .await?;
+        let mut out = NavResult {
+            rev,
+            ..NavResult::default()
+        };
+        for (s, r) in results {
+            match r {
+                Ok(locs) => {
+                    for l in locs {
+                        if !out
+                            .locations
+                            .iter()
+                            .any(|o| o.uri == l.uri && o.range == l.range)
+                        {
+                            out.locations.push(l);
+                        }
+                    }
+                }
+                Err(message) => out.problems.push(ServerProblem {
+                    server: s.id().to_owned(),
+                    message,
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/definition`.
+    pub async fn definition(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<NavResult, ErrorObject> {
+        self.goto(
+            caller,
+            doc,
+            at,
+            "textDocument/definition",
+            "definitionProvider",
+            json!({}),
+        )
+        .await
+    }
+
+    /// `lsp/declaration`: servers without declarations are asked for the
+    /// definition.
+    pub async fn declaration(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<NavResult, ErrorObject> {
+        match self
+            .goto(
+                caller,
+                doc,
+                at,
+                "textDocument/declaration",
+                "declarationProvider",
+                json!({}),
+            )
+            .await
+        {
+            Err(e) if e.code == codes::LSP_UNSUPPORTED => self.definition(caller, doc, at).await,
+            r => r,
+        }
+    }
+
+    /// `lsp/typeDefinition`.
+    pub async fn type_definition(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<NavResult, ErrorObject> {
+        self.goto(
+            caller,
+            doc,
+            at,
+            "textDocument/typeDefinition",
+            "typeDefinitionProvider",
+            json!({}),
+        )
+        .await
+    }
+
+    /// `lsp/implementation`.
+    pub async fn implementation(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<NavResult, ErrorObject> {
+        self.goto(
+            caller,
+            doc,
+            at,
+            "textDocument/implementation",
+            "implementationProvider",
+            json!({}),
+        )
+        .await
+    }
+
+    /// `lsp/references`.
+    pub async fn references(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+        include_declaration: bool,
+    ) -> Result<NavResult, ErrorObject> {
+        self.goto(
+            caller,
+            doc,
+            at,
+            "textDocument/references",
+            "referencesProvider",
+            json!({"context": {"includeDeclaration": include_declaration}}),
+        )
+        .await
+    }
+
+    /// `lsp/highlights`.
+    pub async fn highlights(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<HighlightsResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, "documentHighlightProvider").await?;
+        let ws = doc.workspace.clone();
+        let results = self
+            .each(caller, "highlights", None, servers, |s| {
+                let params = Self::position_params(&text, &uri, at, &s);
+                let mut conv = self.converter(&s, &ws);
+                let uri = uri.clone();
+                async move {
+                    let v = s
+                        .request("textDocument/documentHighlight", params)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    conv.highlights(v, &uri)
+                }
+            })
+            .await?;
+        let mut out = HighlightsResult {
+            rev,
+            ..HighlightsResult::default()
+        };
+        for (s, r) in results {
+            match r {
+                Ok(h) => out.highlights.extend(h),
+                Err(message) => out.problems.push(problem(&s, message)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/documentSymbols`: from the first server that has them.
+    pub async fn document_symbols(
+        &self,
+        doc: &DocRef,
+    ) -> Result<DocumentSymbolsResult, ErrorObject> {
+        let (servers, _text, uri, rev) = self.prepare(doc, "documentSymbolProvider").await?;
+        let mut out = DocumentSymbolsResult {
+            rev,
+            ..DocumentSymbolsResult::default()
+        };
+        for s in servers {
+            let r = tokio::time::timeout(
+                self.config.request_timeout,
+                s.request(
+                    "textDocument/documentSymbol",
+                    json!({"textDocument": {"uri": uri}}),
+                ),
+            )
+            .await;
+            let mut conv = self.converter(&s, &doc.workspace);
+            match r {
+                Ok(Ok(v)) => match conv.document_symbols(v, &uri) {
+                    Ok(symbols) => {
+                        out.server = Some(s.id().to_owned());
+                        out.symbols = symbols;
+                        return Ok(out);
+                    }
+                    Err(m) => out.problems.push(problem(&s, m)),
+                },
+                Ok(Err(e)) => out.problems.push(call_problem(s.id(), &e)),
+                Err(_) => out.problems.push(problem(&s, "timed out".into())),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/workspaceSymbols`: every running instance of the workspace.
+    pub async fn workspace_symbols(
+        &self,
+        caller: Option<Caller>,
+        workspace: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<WorkspaceSymbolsResult, ErrorObject> {
+        let servers: Vec<Arc<Server>> = {
+            let st = self.state();
+            st.instances
+                .values()
+                .filter(|i| i.key.0 == workspace)
+                .filter_map(|i| i.server())
+                .filter(|s| s.has("workspaceSymbolProvider"))
+                .collect()
+        };
+        if servers.is_empty() {
+            return Err(err(
+                codes::LSP_NOT_RUNNING,
+                "no running language server in this workspace offers symbols",
+            ));
+        }
+        let results = self
+            .each(caller, "workspaceSymbols", None, servers, |s| {
+                let mut conv = self.converter(&s, workspace);
+                let query = query.to_owned();
+                async move {
+                    let v = s
+                        .request("workspace/symbol", json!({"query": query}))
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    tokio::task::spawn_blocking(move || conv.workspace_symbols(v))
+                        .await
+                        .map_err(|e| e.to_string())?
+                }
+            })
+            .await?;
+        let mut out = WorkspaceSymbolsResult::default();
+        for (s, r) in results {
+            match r {
+                Ok(syms) => {
+                    for sym in syms {
+                        if !out
+                            .symbols
+                            .iter()
+                            .any(|o| o.name == sym.name && o.uri == sym.uri && o.range == sym.range)
+                        {
+                            out.symbols.push(sym);
+                        }
+                    }
+                }
+                Err(m) => out.problems.push(problem(&s, m)),
+            }
+        }
+        out.symbols.truncate(limit);
+        Ok(out)
+    }
+
+    async fn prepare_hierarchy(
+        &self,
+        doc: &DocRef,
+        at: Pos,
+        method: &'static str,
+        capability: &str,
+        kind: fn() -> HandleKind,
+    ) -> Result<PrepareHierarchyResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, capability).await?;
+        let results = self
+            .each(None, method, None, servers, |s| {
+                let params = Self::position_params(&text, &uri, at, &s);
+                async move { s.request(method, params).await.map_err(|e| e.to_string()) }
+            })
+            .await?;
+        let mut out = PrepareHierarchyResult {
+            rev,
+            ..PrepareHierarchyResult::default()
+        };
+        for (s, r) in results {
+            match r {
+                Ok(v) => {
+                    let mut conv = self.converter(&s, &doc.workspace);
+                    let key = self.instance_key(&doc.workspace, &s);
+                    for raw in v.as_array().cloned().unwrap_or_default() {
+                        let handle = self.store_handle(&s, key.clone(), kind(), raw.clone());
+                        if let Some(item) = conv.hierarchy_item(&raw, handle) {
+                            out.items.push(item);
+                        }
+                    }
+                }
+                Err(m) => out.problems.push(problem(&s, m)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/prepareTypeHierarchy`.
+    pub async fn prepare_type_hierarchy(
+        &self,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<PrepareHierarchyResult, ErrorObject> {
+        self.prepare_hierarchy(
+            doc,
+            at,
+            "textDocument/prepareTypeHierarchy",
+            "typeHierarchyProvider",
+            || HandleKind::TypeItem,
+        )
+        .await
+    }
+
+    /// `lsp/prepareCallHierarchy`.
+    pub async fn prepare_call_hierarchy(
+        &self,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<PrepareHierarchyResult, ErrorObject> {
+        self.prepare_hierarchy(
+            doc,
+            at,
+            "textDocument/prepareCallHierarchy",
+            "callHierarchyProvider",
+            || HandleKind::CallItem,
+        )
+        .await
+    }
+
+    async fn expand(
+        &self,
+        workspace: &str,
+        item: &str,
+        method: &str,
+        kind: HandleKind,
+    ) -> Result<(Arc<Server>, InstanceKey, Value), ErrorObject> {
+        let (server, raw, key) = self.handle(workspace, item, kind)?;
+        let v = tokio::time::timeout(
+            self.config.request_timeout,
+            server.request(method, json!({"item": raw})),
+        )
+        .await
+        .map_err(|_| {
+            err(
+                codes::LSP_SERVER_ERROR,
+                format!("{} did not answer in time", server.id()),
+            )
+        })?
+        .map_err(|e| err(codes::LSP_SERVER_ERROR, e.to_string()))?;
+        Ok((server, key, v))
+    }
+
+    async fn type_items(
+        &self,
+        workspace: &str,
+        item: &str,
+        method: &str,
+    ) -> Result<TypeHierarchyResult, ErrorObject> {
+        let (server, key, v) = self
+            .expand(workspace, item, method, HandleKind::TypeItem)
+            .await?;
+        let mut conv = self.converter(&server, workspace);
+        let mut out = TypeHierarchyResult::default();
+        for raw in v.as_array().cloned().unwrap_or_default() {
+            let handle = self.store_handle(&server, key.clone(), HandleKind::TypeItem, raw.clone());
+            out.items.extend(conv.hierarchy_item(&raw, handle));
+        }
+        Ok(out)
+    }
+
+    /// `lsp/supertypes`.
+    pub async fn supertypes(
+        &self,
+        workspace: &str,
+        item: &str,
+    ) -> Result<TypeHierarchyResult, ErrorObject> {
+        self.type_items(workspace, item, "typeHierarchy/supertypes")
+            .await
+    }
+
+    /// `lsp/subtypes`.
+    pub async fn subtypes(
+        &self,
+        workspace: &str,
+        item: &str,
+    ) -> Result<TypeHierarchyResult, ErrorObject> {
+        self.type_items(workspace, item, "typeHierarchy/subtypes")
+            .await
+    }
+
+    async fn calls(
+        &self,
+        workspace: &str,
+        item: &str,
+        incoming: bool,
+    ) -> Result<CallsResult, ErrorObject> {
+        let method = if incoming {
+            "callHierarchy/incomingCalls"
+        } else {
+            "callHierarchy/outgoingCalls"
+        };
+        let source_uri = {
+            let h = self.handles();
+            h.map
+                .get(item)
+                .and_then(|e| e.raw.get("uri"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_default()
+        };
+        let (server, key, v) = self
+            .expand(workspace, item, method, HandleKind::CallItem)
+            .await?;
+        let mut conv = self.converter(&server, workspace);
+        let mut out = CallsResult::default();
+        for call in v.as_array().cloned().unwrap_or_default() {
+            let Some(raw) = call.get(if incoming { "from" } else { "to" }).cloned() else {
+                continue;
+            };
+            let in_uri = if incoming {
+                raw.get("uri")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned()
+            } else {
+                source_uri.clone()
+            };
+            let ranges = conv.ranges(call.get("fromRanges"), &in_uri);
+            let handle = self.store_handle(&server, key.clone(), HandleKind::CallItem, raw.clone());
+            if let Some(item) = conv.hierarchy_item(&raw, handle) {
+                out.calls.push(HierarchyCall { item, ranges });
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/incomingCalls`.
+    pub async fn incoming_calls(
+        &self,
+        workspace: &str,
+        item: &str,
+    ) -> Result<CallsResult, ErrorObject> {
+        self.calls(workspace, item, true).await
+    }
+
+    /// `lsp/outgoingCalls`.
+    pub async fn outgoing_calls(
+        &self,
+        workspace: &str,
+        item: &str,
+    ) -> Result<CallsResult, ErrorObject> {
+        self.calls(workspace, item, false).await
+    }
+
+    /// `lsp/virtualDocument`: ask `server` (running in `workspace`) for a
+    /// virtual document's text, with its own request or LSP's generic one.
+    pub async fn virtual_document(
+        &self,
+        workspace: &str,
+        server: &str,
+        uri: &str,
+    ) -> Result<VirtualDocumentResult, ErrorObject> {
+        let s = {
+            let st = self.state();
+            st.instances
+                .values()
+                .filter(|i| i.key.0 == workspace && i.key.1 == server)
+                .find_map(|i| i.server())
+        }
+        .ok_or_else(|| {
+            err(
+                codes::LSP_NOT_RUNNING,
+                format!("{server} is not running in this workspace"),
+            )
+        })?;
+        let (method, params) = match &s.def().content_request {
+            Some(m) => (m.clone(), json!({"uri": uri})),
+            None => (
+                "workspace/textDocumentContent".to_owned(),
+                json!({"uri": uri}),
+            ),
+        };
+        let v = tokio::time::timeout(self.config.request_timeout, s.request(&method, params))
+            .await
+            .map_err(|_| {
+                err(
+                    codes::LSP_SERVER_ERROR,
+                    format!("{server} did not answer in time"),
+                )
+            })?
+            .map_err(|e| match e {
+                CallError::Rpc(r) if r.code == crate::rpc::METHOD_NOT_FOUND => err(
+                    codes::LSP_UNSUPPORTED,
+                    format!("{server} cannot show {uri}"),
+                ),
+                e => err(codes::LSP_SERVER_ERROR, e.to_string()),
+            })?;
+        let text = match &v {
+            Value::String(s) => s.clone(),
+            Value::Object(o) => o
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            _ => {
+                return Err(err(
+                    codes::LSP_UNSUPPORTED,
+                    format!("{server} has no text for {uri}"),
+                ));
+            }
+        };
+        let mut st = self.state();
+        st.virtual_texts.retain(|(u, _)| u != uri);
+        st.virtual_texts
+            .push_back((uri.to_owned(), Text::new(&text)));
+        while st.virtual_texts.len() > VIRTUAL_DOCS {
+            st.virtual_texts.pop_front();
+        }
+        let language = s.def().documents.first().map(|d| d.language_id.clone());
+        Ok(VirtualDocumentResult {
+            uri: uri.to_owned(),
+            text,
+            language,
+        })
+    }
+
+    // ---- requests: editing ----------------------------------------------------------
+
+    /// `lsp/hover`.
+    pub async fn hover(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<HoverResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, "hoverProvider").await?;
+        let ws = doc.workspace.clone();
+        let results = self
+            .each(caller, "hover", None, servers, |s| {
+                let params = Self::position_params(&text, &uri, at, &s);
+                let mut conv = self.converter(&s, &ws);
+                let uri = uri.clone();
+                async move {
+                    let v = s
+                        .request("textDocument/hover", params)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    conv.hover(v, &uri)
+                }
+            })
+            .await?;
+        let mut out = HoverResult {
+            rev,
+            ..HoverResult::default()
+        };
+        for (s, r) in results {
+            match r {
+                Ok(Some((contents, range))) => out.hovers.push(Hover {
+                    contents,
+                    range,
+                    server: s.id().to_owned(),
+                }),
+                Ok(None) => {}
+                Err(m) => out.problems.push(problem(&s, m)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/signatureHelp`.
+    pub async fn signature_help(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<SignatureHelpResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, "signatureHelpProvider").await?;
+        let ws = doc.workspace.clone();
+        let results = self
+            .each(caller, "signatureHelp", None, servers, |s| {
+                let params = Self::position_params(&text, &uri, at, &s);
+                let mut conv = self.converter(&s, &ws);
+                async move {
+                    let v = s
+                        .request("textDocument/signatureHelp", params)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    conv.signature_help(v)
+                }
+            })
+            .await?;
+        let mut out = SignatureHelpResult {
+            rev,
+            ..SignatureHelpResult::default()
+        };
+        for (s, r) in results {
+            match r {
+                Ok(Some(h)) if out.help.is_none() => out.help = Some(h),
+                Ok(_) => {}
+                Err(m) => out.problems.push(problem(&s, m)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/completion`.
+    pub async fn completion(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        at: Pos,
+        trigger: Option<&str>,
+    ) -> Result<CompletionResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, "completionProvider").await?;
+        let context = match trigger {
+            Some(c) => json!({"triggerKind": 2, "triggerCharacter": c}),
+            None => json!({"triggerKind": 1}),
+        };
+        let results = self
+            .each(caller, "completion", None, servers, |s| {
+                let mut params = Self::position_params(&text, &uri, at, &s);
+                params["context"] = context.clone();
+                async move {
+                    s.request("textDocument/completion", params)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            })
+            .await?;
+        let mut out = CompletionResult {
+            rev,
+            ..CompletionResult::default()
+        };
+        for (s, r) in results {
+            let v = match r {
+                Ok(v) => v,
+                Err(m) => {
+                    out.problems.push(problem(&s, m));
+                    continue;
+                }
+            };
+            let (items, defaults, incomplete) = match v {
+                Value::Array(items) => (items, None, false),
+                Value::Object(mut o) => (
+                    o.remove("items")
+                        .and_then(|i| i.as_array().cloned())
+                        .unwrap_or_default(),
+                    o.remove("itemDefaults"),
+                    o.get("isIncomplete")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                ),
+                _ => continue,
+            };
+            out.incomplete |= incomplete;
+            let resolvable = s.has_option("completionProvider", "resolveProvider");
+            let mut items = items;
+            if let Some(data) = defaults.as_ref().and_then(|d| d.get("data")) {
+                for i in &mut items {
+                    if i.get("data").is_none() {
+                        i["data"] = data.clone();
+                    }
+                }
+            }
+            let list = if resolvable {
+                let mut h = self.handles();
+                h.next += 1;
+                let seq = h.next;
+                h.completions.push_back((
+                    seq,
+                    self.instance_key(&doc.workspace, &s),
+                    s.generation(),
+                    uri.clone(),
+                    items.clone(),
+                ));
+                while h.completions.len() > COMPLETION_LISTS {
+                    h.completions.pop_front();
+                }
+                Some(seq)
+            } else {
+                None
+            };
+            let mut conv = self.converter(&s, &doc.workspace);
+            for (i, item) in items.iter().enumerate() {
+                let handle = list.map(|seq| format!("c{seq}.{i}"));
+                out.items
+                    .extend(conv.completion(item, defaults.as_ref(), &uri, handle));
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/resolveCompletion`.
+    pub async fn resolve_completion(
+        &self,
+        workspace: &str,
+        handle: &str,
+    ) -> Result<CompletionItem, ErrorObject> {
+        let stale = || {
+            err(
+                codes::LSP_STALE_HANDLE,
+                format!("{handle} is no longer known"),
+            )
+        };
+        let (seq, index) = handle
+            .strip_prefix('c')
+            .and_then(|r| r.split_once('.'))
+            .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<usize>().ok()?)))
+            .ok_or_else(stale)?;
+        let (key, generation, uri, raw) = {
+            let h = self.handles();
+            let (_, key, generation, uri, items) = h
+                .completions
+                .iter()
+                .find(|(s, ..)| *s == seq)
+                .ok_or_else(stale)?;
+            (
+                key.clone(),
+                *generation,
+                uri.clone(),
+                items.get(index).cloned().ok_or_else(stale)?,
+            )
+        };
+        if key.0 != workspace {
+            return Err(stale());
+        }
+        let server = self
+            .state()
+            .instances
+            .get(&key)
+            .and_then(|i| i.server())
+            .filter(|s| s.generation() == generation)
+            .ok_or_else(stale)?;
+        let v = tokio::time::timeout(
+            self.config.request_timeout,
+            server.request("completionItem/resolve", raw),
+        )
+        .await
+        .map_err(|_| err(codes::LSP_SERVER_ERROR, "the server did not answer in time"))?
+        .map_err(|e| err(codes::LSP_SERVER_ERROR, e.to_string()))?;
+        let mut conv = self.converter(&server, workspace);
+        conv.completion(&v, None, &uri, Some(handle.to_owned()))
+            .ok_or_else(|| {
+                err(
+                    codes::LSP_SERVER_ERROR,
+                    "the resolved completion did not parse",
+                )
+            })
+    }
+
+    /// `lsp/prepareRename`.
+    pub async fn prepare_rename(
+        &self,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<PrepareRenameResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, "renameProvider").await?;
+        let mut out = PrepareRenameResult {
+            rev,
+            ..PrepareRenameResult::default()
+        };
+        let Some(s) = servers.into_iter().next() else {
+            return Ok(out);
+        };
+        out.server = Some(s.id().to_owned());
+        if !s.has_option("renameProvider", "prepareProvider") {
+            // No prepare step: the word at the position.
+            let line = text.line(at.line);
+            let (a, b) = word_at(&line, at.col as usize);
+            if a < b {
+                out.range = Some(TextRange::new(
+                    Pos::new(at.line, a as u32),
+                    Pos::new(at.line, b as u32),
+                ));
+                out.placeholder = Some(line[a..b].to_owned());
+            }
+            return Ok(out);
+        }
+        let params = Self::position_params(&text, &uri, at, &s);
+        match tokio::time::timeout(
+            self.config.request_timeout,
+            s.request("textDocument/prepareRename", params),
+        )
+        .await
+        {
+            Ok(Ok(v)) => {
+                let enc = s.encoding();
+                let range = v
+                    .get("range")
+                    .cloned()
+                    .or_else(|| v.get("start").map(|_| v.clone()))
+                    .and_then(|r| serde_json::from_value::<lsp_types::Range>(r).ok());
+                if let Some(r) = range {
+                    let r = text.range_from_lsp(r, enc);
+                    out.placeholder = v
+                        .get("placeholder")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            (r.start.line == r.end.line).then(|| {
+                                let line = text.line(r.start.line);
+                                line.get(r.start.col as usize..r.end.col as usize)
+                                    .unwrap_or("")
+                                    .to_owned()
+                            })
+                        });
+                    out.range = Some(r);
+                } else if v.get("defaultBehavior").and_then(Value::as_bool) == Some(true) {
+                    let line = text.line(at.line);
+                    let (a, b) = word_at(&line, at.col as usize);
+                    out.range = Some(TextRange::new(
+                        Pos::new(at.line, a as u32),
+                        Pos::new(at.line, b as u32),
+                    ));
+                    out.placeholder = Some(line[a..b].to_owned());
+                }
+            }
+            Ok(Err(e)) => out.problems.push(call_problem(s.id(), &e)),
+            Err(_) => out.problems.push(problem(&s, "timed out".into())),
+        }
+        Ok(out)
+    }
+
+    /// `lsp/rename`.
+    pub async fn rename(
+        &self,
+        doc: &DocRef,
+        at: Pos,
+        new_name: &str,
+        apply: bool,
+    ) -> Result<EditResult, ErrorObject> {
+        let (servers, text, uri, _rev) = self.prepare(doc, "renameProvider").await?;
+        let s = servers
+            .into_iter()
+            .next()
+            .ok_or_else(|| err(codes::LSP_UNSUPPORTED, "no server can rename"))?;
+        let mut params = Self::position_params(&text, &uri, at, &s);
+        params["newName"] = json!(new_name);
+        let v = tokio::time::timeout(
+            self.config.request_timeout,
+            s.request("textDocument/rename", params),
+        )
+        .await
+        .map_err(|_| {
+            err(
+                codes::LSP_SERVER_ERROR,
+                format!("{} did not answer in time", s.id()),
+            )
+        })?
+        .map_err(|e| err(codes::LSP_SERVER_ERROR, e.to_string()))?;
+        let (files, host, failed) =
+            self.workspace_edit(&doc.workspace, &s, &v, EditOrigin::Refactor);
+        let mut out = EditResult {
+            files,
+            ..EditResult::default()
+        };
+        if apply {
+            let mut applied = self.host.apply_edits(&doc.workspace, host).await;
+            applied.failed.extend(failed);
+            out.applied = Some(applied);
+        }
+        Ok(out)
+    }
+
+    /// Turn a `WorkspaceEdit` into the protocol's file edits and the host's,
+    /// plus failures (resource operations, version mismatches).
+    fn workspace_edit(
+        &self,
+        workspace: &str,
+        server: &Server,
+        edit: &Value,
+        origin: EditOrigin,
+    ) -> (Vec<FileEdits>, Vec<HostEdit>, Vec<ApplyFailure>) {
+        let mut per_uri: Vec<(String, Option<i64>, Vec<Value>)> = Vec::new();
+        let mut failed = Vec::new();
+        if let Some(changes) = edit.get("documentChanges").and_then(Value::as_array) {
+            for c in changes {
+                if let Some(kind) = c.get("kind").and_then(Value::as_str) {
+                    failed.push(ApplyFailure {
+                        uri: c
+                            .get("uri")
+                            .or_else(|| c.get("oldUri"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned(),
+                        message: format!("file operations ({kind}) are not supported yet"),
+                    });
+                    continue;
+                }
+                let Some(uri) = c.pointer("/textDocument/uri").and_then(Value::as_str) else {
+                    continue;
+                };
+                let version = c.pointer("/textDocument/version").and_then(Value::as_i64);
+                let edits = c
+                    .get("edits")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                per_uri.push((uri.to_owned(), version, edits));
+            }
+        } else if let Some(changes) = edit.get("changes").and_then(Value::as_object) {
+            for (uri, edits) in changes {
+                per_uri.push((
+                    uri.clone(),
+                    None,
+                    edits.as_array().cloned().unwrap_or_default(),
+                ));
+            }
+        }
+        let mut conv = self.converter(server, workspace);
+        let mut files = Vec::new();
+        let mut host = Vec::new();
+        for (uri, version, edits) in per_uri {
+            let range_edits = conv.edits(&edits, &uri);
+            let target = conv.target(&uri);
+            let in_workspace = matches!(target, Target::Workspace { .. });
+            files.push(FileEdits {
+                target,
+                uri: uri.clone(),
+                edits: range_edits.clone(),
+            });
+            if !in_workspace {
+                // Library sources, decompiled classes: read-only.
+                failed.push(ApplyFailure {
+                    uri,
+                    message: "outside the workspace (read-only)".into(),
+                });
+                continue;
+            }
+            let Some(path) = uri_path(&uri) else {
+                failed.push(ApplyFailure {
+                    uri,
+                    message: "not a file".into(),
+                });
+                continue;
+            };
+            let (expected_rev, mismatch) = {
+                let st = self.state();
+                match st.docs.get(&(workspace.to_owned(), path.clone())) {
+                    Some(d) if d.source == Source::Buffer => (
+                        Some(d.rev),
+                        version.is_some_and(|v| v != i64::from(d.version)),
+                    ),
+                    _ => (None, false),
+                }
+            };
+            if mismatch {
+                failed.push(ApplyFailure {
+                    uri,
+                    message: "the file changed since the server computed the edit".into(),
+                });
+                continue;
+            }
+            host.push(HostEdit {
+                path,
+                uri,
+                expected_rev,
+                edits: range_edits,
+                origin,
+            });
+        }
+        (files, host, failed)
+    }
+
+    /// `lsp/codeActions`.
+    pub async fn code_actions(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        range: TextRange,
+        only: &[String],
+    ) -> Result<CodeActionsResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, "codeActionProvider").await?;
+        let pushed: HashMap<String, Vec<Value>> = {
+            let st = self.state();
+            servers
+                .iter()
+                .map(|s| {
+                    let raw = st
+                        .raw_diagnostics
+                        .get(&(doc.workspace.clone(), uri.clone(), s.id().to_owned()))
+                        .cloned()
+                        .unwrap_or_default();
+                    (s.id().to_owned(), raw)
+                })
+                .collect()
+        };
+        let results = self
+            .each(caller, "codeActions", None, servers, |s| {
+                // The server's diagnostics on the range's lines.
+                let (from, to) = (range.start.line, range.end.line);
+                let diagnostics: Vec<Value> = pushed
+                    .get(s.id())
+                    .into_iter()
+                    .flatten()
+                    .filter(|d| {
+                        let a = d
+                            .pointer("/range/start/line")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as u32;
+                        let b = d
+                            .pointer("/range/end/line")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as u32;
+                        a <= to && b >= from
+                    })
+                    .cloned()
+                    .collect();
+                let mut context = json!({"diagnostics": diagnostics, "triggerKind": 1});
+                if !only.is_empty() {
+                    context["only"] = json!(only);
+                }
+                let params = json!({
+                    "textDocument": {"uri": uri},
+                    "range": text.range_to_lsp(range, s.encoding()),
+                    "context": context,
+                });
+                async move {
+                    s.request("textDocument/codeAction", params)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            })
+            .await?;
+        let mut out = CodeActionsResult {
+            rev,
+            ..CodeActionsResult::default()
+        };
+        for (s, r) in results {
+            match r {
+                Ok(v) => {
+                    let key = self.instance_key(&doc.workspace, &s);
+                    for raw in v.as_array().cloned().unwrap_or_default() {
+                        let title = raw
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let is_command = raw.get("command").is_some_and(Value::is_string);
+                        let handle =
+                            self.store_handle(&s, key.clone(), HandleKind::CodeAction, raw.clone());
+                        out.actions.push(CodeAction {
+                            handle,
+                            title,
+                            kind: (!is_command)
+                                .then(|| raw.get("kind").and_then(Value::as_str).map(str::to_owned))
+                                .flatten(),
+                            preferred: raw
+                                .get("isPreferred")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            disabled: raw
+                                .pointer("/disabled/reason")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                            server: s.id().to_owned(),
+                        });
+                    }
+                }
+                Err(m) => out.problems.push(problem(&s, m)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/applyCodeAction`: resolve it if needed, apply its edit, run its
+    /// command (applying the edits the server sends back meanwhile).
+    pub async fn apply_code_action(
+        &self,
+        workspace: &str,
+        handle: &str,
+    ) -> Result<EditResult, ErrorObject> {
+        let (server, mut raw, key) = self.handle(workspace, handle, HandleKind::CodeAction)?;
+        let timeout = self.config.request_timeout;
+        let is_command = raw.get("command").is_some_and(Value::is_string);
+        if !is_command
+            && raw.get("edit").is_none()
+            && server.has_option("codeActionProvider", "resolveProvider")
+        {
+            raw = tokio::time::timeout(timeout, server.request("codeAction/resolve", raw.clone()))
+                .await
+                .map_err(|_| err(codes::LSP_SERVER_ERROR, "the server did not answer in time"))?
+                .map_err(|e| err(codes::LSP_SERVER_ERROR, e.to_string()))?;
+        }
+        let mut out = EditResult::default();
+        if let Some(edit) = raw.get("edit") {
+            let (files, host, failed) =
+                self.workspace_edit(workspace, &server, edit, EditOrigin::Refactor);
+            let mut applied = self.host.apply_edits(workspace, host).await;
+            applied.failed.extend(failed);
+            out.files = files;
+            out.applied = Some(applied);
+        }
+        let command = if is_command {
+            Some(raw.clone())
+        } else {
+            raw.get("command").cloned()
+        };
+        if let Some(cmd) = command {
+            let inst = self.state().instances.get(&key).cloned();
+            if let Some(inst) = &inst {
+                *inst.collected.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+            }
+            let r = tokio::time::timeout(
+                timeout,
+                server.request(
+                    "workspace/executeCommand",
+                    json!({"command": cmd.get("command"), "arguments": cmd.get("arguments").cloned().unwrap_or(json!([]))}),
+                ),
+            )
+            .await;
+            let collected = inst
+                .and_then(|i| i.collected.lock().unwrap_or_else(|e| e.into_inner()).take())
+                .unwrap_or_default();
+            for (files, applied) in collected {
+                out.files.extend(files);
+                let total = out.applied.get_or_insert_with(Applied::default);
+                total.buffers += applied.buffers;
+                total.files += applied.files;
+                total.failed.extend(applied.failed);
+            }
+            match r {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => out.problems.push(call_problem(server.id(), &e)),
+                Err(_) => out
+                    .problems
+                    .push(problem(&server, "the command timed out".into())),
+            }
+        }
+        if out.applied.is_none() && out.problems.is_empty() {
+            out.applied = Some(Applied::default());
+        }
+        Ok(out)
+    }
+
+    /// `lsp/format`.
+    pub async fn format(
+        &self,
+        doc: &DocRef,
+        range: Option<TextRange>,
+        tab_size: u32,
+        insert_spaces: bool,
+        apply: bool,
+    ) -> Result<FormatResult, ErrorObject> {
+        let capability = if range.is_some() {
+            "documentRangeFormattingProvider"
+        } else {
+            "documentFormattingProvider"
+        };
+        let (servers, text, uri, rev) = self.prepare(doc, capability).await?;
+        let s = servers
+            .into_iter()
+            .next()
+            .ok_or_else(|| err(codes::LSP_UNSUPPORTED, "no server can format"))?;
+        let options = json!({"tabSize": tab_size, "insertSpaces": insert_spaces, "trimTrailingWhitespace": true});
+        let (method, params) = match range {
+            Some(r) => (
+                "textDocument/rangeFormatting",
+                json!({"textDocument": {"uri": uri}, "range": text.range_to_lsp(r, s.encoding()), "options": options}),
+            ),
+            None => (
+                "textDocument/formatting",
+                json!({"textDocument": {"uri": uri}, "options": options}),
+            ),
+        };
+        let v = tokio::time::timeout(self.config.request_timeout, s.request(method, params))
+            .await
+            .map_err(|_| {
+                err(
+                    codes::LSP_SERVER_ERROR,
+                    format!("{} did not answer in time", s.id()),
+                )
+            })?
+            .map_err(|e| err(codes::LSP_SERVER_ERROR, e.to_string()))?;
+        let raw = v.as_array().cloned().unwrap_or_default();
+        let mut conv = self.converter(&s, &doc.workspace);
+        let edits = conv.edits(&raw, &uri);
+        let mut out = FormatResult {
+            rev,
+            edits: edits.clone(),
+            server: Some(s.id().to_owned()),
+            ..FormatResult::default()
+        };
+        if apply && !edits.is_empty() {
+            let expected_rev = {
+                let st = self.state();
+                st.docs
+                    .get(&(doc.workspace.clone(), doc.path.clone()))
+                    .filter(|d| d.source == Source::Buffer)
+                    .map(|_| rev)
+            };
+            out.applied = Some(
+                self.host
+                    .apply_edits(
+                        &doc.workspace,
+                        vec![HostEdit {
+                            path: doc.path.clone(),
+                            uri,
+                            expected_rev,
+                            edits,
+                            origin: EditOrigin::Format,
+                        }],
+                    )
+                    .await,
+            );
+        }
+        Ok(out)
+    }
+
+    /// `lsp/inlayHints`.
+    pub async fn inlay_hints(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        range: TextRange,
+    ) -> Result<InlayHintsResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, "inlayHintProvider").await?;
+        let ws = doc.workspace.clone();
+        let results = self
+            .each(caller, "inlayHints", Some(doc.path.clone()), servers, |s| {
+                let params = json!({"textDocument": {"uri": uri}, "range": text.range_to_lsp(range, s.encoding())});
+                let mut conv = self.converter(&s, &ws);
+                let uri = uri.clone();
+                async move {
+                    let v = s
+                        .request("textDocument/inlayHint", params)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let hints: Option<Vec<lsp_types::InlayHint>> =
+                        serde_json::from_value(v).map_err(|e| e.to_string())?;
+                    Ok(hints
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|h| conv.inlay_hint(h, &uri))
+                        .collect::<Vec<_>>())
+                }
+            })
+            .await?;
+        let mut out = InlayHintsResult {
+            rev,
+            ..InlayHintsResult::default()
+        };
+        for (s, r) in results {
+            match r {
+                Ok(h) => out.hints.extend(h),
+                Err(m) => out.problems.push(problem(&s, m)),
+            }
+        }
+        out.hints.sort_by_key(|h| h.at);
+        Ok(out)
+    }
+
+    /// `lsp/semanticTokens`: from the first server that classifies.
+    pub async fn semantic_tokens(
+        &self,
+        caller: Option<Caller>,
+        doc: &DocRef,
+        range: Option<TextRange>,
+    ) -> Result<SemanticTokensResult, ErrorObject> {
+        let (servers, text, uri, rev) = self.prepare(doc, "semanticTokensProvider").await?;
+        let s = servers
+            .into_iter()
+            .next()
+            .ok_or_else(|| err(codes::LSP_UNSUPPORTED, "no server classifies"))?;
+        let ranged = range.is_some() && s.has_option("semanticTokensProvider", "range");
+        let (method, params) = match range.filter(|_| ranged) {
+            Some(r) => (
+                "textDocument/semanticTokens/range",
+                json!({"textDocument": {"uri": uri}, "range": text.range_to_lsp(r, s.encoding())}),
+            ),
+            None => (
+                "textDocument/semanticTokens/full",
+                json!({"textDocument": {"uri": uri}}),
+            ),
+        };
+        let legend = s.token_legend();
+        let mut conv = self.converter(&s, &doc.workspace);
+        let uri2 = uri.clone();
+        let results = self
+            .each(
+                caller,
+                "semanticTokens",
+                Some(doc.path.clone()),
+                vec![Arc::clone(&s)],
+                |s| {
+                    let params = params.clone();
+                    async move { s.request(method, params).await.map_err(|e| e.to_string()) }
+                },
+            )
+            .await?;
+        let mut out = SemanticTokensResult {
+            rev,
+            server: Some(s.id().to_owned()),
+            ..SemanticTokensResult::default()
+        };
+        for (s, r) in results {
+            match r {
+                Ok(v) => {
+                    let data: Vec<u32> = v
+                        .get("data")
+                        .and_then(|d| serde_json::from_value(d.clone()).ok())
+                        .unwrap_or_default();
+                    out.tokens = conv.semantic_tokens(&data, &uri2, &legend);
+                }
+                Err(m) => out.problems.push(problem(&s, m)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// `lsp/diagnostics`: pulled from servers that support it, the pushed
+    /// set from the others.
+    pub async fn diagnostics(&self, doc: &DocRef) -> Result<DiagnosticsResult, ErrorObject> {
+        let (servers, _text, uri, rev) = match self.prepare(doc, "textDocumentSync").await {
+            Ok(x) => x,
+            Err(e) if e.code == codes::LSP_UNSUPPORTED => {
+                return Ok(DiagnosticsResult::default());
+            }
+            Err(e) => return Err(e),
+        };
+        let mut out = DiagnosticsResult {
+            rev,
+            ..DiagnosticsResult::default()
+        };
+        for s in servers {
+            if s.has("diagnosticProvider") {
+                let r = tokio::time::timeout(
+                    self.config.request_timeout,
+                    s.request(
+                        "textDocument/diagnostic",
+                        json!({"textDocument": {"uri": uri}}),
+                    ),
+                )
+                .await;
+                match r {
+                    Ok(Ok(v)) if v.get("kind").and_then(Value::as_str) == Some("full") => {
+                        let items: Vec<lsp_types::Diagnostic> = v
+                            .get("items")
+                            .and_then(|i| serde_json::from_value(i.clone()).ok())
+                            .unwrap_or_default();
+                        let mut conv = self.converter(&s, &doc.workspace);
+                        out.diagnostics
+                            .extend(items.into_iter().map(|d| conv.diagnostic(d, &uri)));
+                        continue;
+                    }
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => out.problems.push(call_problem(s.id(), &e)),
+                    Err(_) => out.problems.push(problem(&s, "timed out".into())),
+                }
+            }
+            let pushed = self
+                .state()
+                .diagnostics
+                .get(&(doc.workspace.clone(), uri.clone(), s.id().to_owned()))
+                .map(|d| d.diagnostics.clone())
+                .unwrap_or_default();
+            out.diagnostics.extend(pushed);
+        }
+        Ok(out)
+    }
+
+    /// Every pushed diagnostic set of `workspace` (to resume `lsp/events`).
+    pub fn pushed_diagnostics(&self, workspace: &str) -> Vec<FileDiagnostics> {
+        self.state()
+            .diagnostics
+            .iter()
+            .filter(|((w, ..), _)| w == workspace)
+            .map(|(_, d)| d.clone())
+            .collect()
+    }
+
+    /// The running server of an instance, for language integrations' own
+    /// requests (`java/…`) and tests.
+    pub fn server_for(&self, workspace: &str, server: &str, root: &Path) -> Option<Arc<Server>> {
+        self.state()
+            .instances
+            .get(&(workspace.to_owned(), server.to_owned(), root.to_path_buf()))
+            .and_then(|i| i.server())
+    }
+
+    /// The process id of an instance, for tests.
+    pub fn pid_of(&self, workspace: &str, server: &str, root: &Path) -> Option<u32> {
+        self.state()
+            .instances
+            .get(&(workspace.to_owned(), server.to_owned(), root.to_path_buf()))
+            .and_then(|i| i.status().pid)
+    }
+
+    // ---- notifications from servers -----------------------------------------------
+
+    async fn on_notification(
+        &self,
+        inst: &Arc<Instance>,
+        server: &Arc<Server>,
+        method: &str,
+        params: Value,
+    ) {
+        let ws = inst.key.0.clone();
+        let root = inst.key.2.display().to_string();
+        match method {
+            "textDocument/publishDiagnostics" => {
+                let Some(uri) = params.get("uri").and_then(Value::as_str).map(str::to_owned) else {
+                    return;
+                };
+                let raw: Vec<Value> = params
+                    .get("diagnostics")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let items: Vec<lsp_types::Diagnostic> = raw
+                    .iter()
+                    .filter_map(|d| serde_json::from_value(d.clone()).ok())
+                    .collect();
+                let version = params.get("version").and_then(Value::as_i64);
+                let mut conv = self.converter(server, &ws);
+                let u = uri.clone();
+                let diagnostics = tokio::task::spawn_blocking(move || {
+                    items
+                        .into_iter()
+                        .map(|d| conv.diagnostic(d, &u))
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+                let rev = {
+                    let st = self.state();
+                    uri_path(&uri)
+                        .and_then(|p| st.docs.get(&(ws.clone(), p)))
+                        .filter(|d| version.is_some_and(|v| v == i64::from(d.version)))
+                        .map(|d| d.rev)
+                };
+                let fd = FileDiagnostics {
+                    target: target(&uri, &self.roots(&ws), &server.def().virtual_schemes),
+                    uri: uri.clone(),
+                    server: server.id().to_owned(),
+                    rev,
+                    diagnostics,
+                };
+                let key = (ws.clone(), uri, server.id().to_owned());
+                {
+                    let mut st = self.state();
+                    if fd.diagnostics.is_empty() {
+                        st.diagnostics.remove(&key);
+                        st.raw_diagnostics.remove(&key);
+                    } else {
+                        st.diagnostics.insert(key.clone(), fd.clone());
+                        st.raw_diagnostics.insert(key, raw);
+                    }
+                }
+                self.emit(&ws, LspEvent::Diagnostics(fd));
+            }
+            "$/progress" => {
+                let token = match params.get("token") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(v) => v.to_string(),
+                    None => return,
+                };
+                let value = params.get("value").cloned().unwrap_or_default();
+                let kind = value.get("kind").and_then(Value::as_str).unwrap_or("");
+                let (progress, done, now_busy) = {
+                    let mut s = inst.status();
+                    let entry = s.progress.entry(token.clone()).or_insert_with(|| Progress {
+                        token: token.clone(),
+                        title: String::new(),
+                        message: None,
+                        percentage: None,
+                    });
+                    if let Some(t) = value.get("title").and_then(Value::as_str) {
+                        entry.title = t.to_owned();
+                    }
+                    if let Some(m) = value.get("message").and_then(Value::as_str) {
+                        entry.message = Some(m.to_owned());
+                    }
+                    if let Some(p) = value.get("percentage").and_then(Value::as_u64) {
+                        entry.percentage = Some(p as u32);
+                    }
+                    let progress = entry.clone();
+                    let done = kind == "end";
+                    if done {
+                        s.progress.remove(&token);
+                    }
+                    (progress, done, !s.progress.is_empty())
+                };
+                self.emit(
+                    &ws,
+                    LspEvent::Progress {
+                        server: inst.def.id.clone(),
+                        root,
+                        progress,
+                        done,
+                    },
+                );
+                let state = inst.status().state;
+                if now_busy && state == Some(ServerState::Ready) {
+                    self.set_state(inst, ServerState::Indexing, None);
+                } else if !now_busy && state == Some(ServerState::Indexing) {
+                    self.set_state(inst, ServerState::Ready, None);
+                }
+            }
+            "window/showMessage" => {
+                let level = match params.get("type").and_then(Value::as_u64) {
+                    Some(1) => MessageLevel::Error,
+                    Some(2) => MessageLevel::Warning,
+                    Some(3) => MessageLevel::Info,
+                    _ => MessageLevel::Log,
+                };
+                let text = params
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                self.emit(
+                    &ws,
+                    LspEvent::Message {
+                        server: inst.def.id.clone(),
+                        root,
+                        level,
+                        text,
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    async fn on_apply_edit(
+        &self,
+        inst: &Arc<Instance>,
+        server: &Arc<Server>,
+        params: Value,
+    ) -> Value {
+        let ws = inst.key.0.clone();
+        let Some(edit) = params.get("edit") else {
+            return json!({"applied": false, "failureReason": "no edit"});
+        };
+        let (files, host, failed) = self.workspace_edit(&ws, server, edit, EditOrigin::Refactor);
+        let mut applied = self.host.apply_edits(&ws, host).await;
+        applied.failed.extend(failed);
+        let ok = applied.failed.is_empty();
+        let reason = applied.failed.first().map(|f| f.message.clone());
+        if let Some(c) = inst
+            .collected
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            c.push((files, applied));
+        }
+        match reason {
+            None if ok => json!({"applied": true}),
+            reason => json!({"applied": false, "failureReason": reason}),
+        }
+    }
+}
+
+fn problem(s: &Server, message: String) -> ServerProblem {
+    ServerProblem {
+        server: s.id().to_owned(),
+        message,
+    }
+}
+
+/// The word around byte `col` of `line`.
+fn word_at(line: &str, col: usize) -> (usize, usize) {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut col = col.min(line.len());
+    while !line.is_char_boundary(col) {
+        col -= 1;
+    }
+    let start = line[..col]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_word(*c))
+        .last()
+        .map_or(col, |(i, _)| i);
+    let end = line[col..]
+        .char_indices()
+        .find(|(_, c)| !is_word(*c))
+        .map_or(line.len(), |(i, _)| col + i);
+    (start, end)
+}
+
+/// `didOpen` `key` in `inst` unless it is open there already.
+fn open_in(st: &mut State, key: &DocKey, inst: &Instance, server: &Server) {
+    let Some(doc) = st.docs.get_mut(key) else {
+        return;
+    };
+    doc.used = Instant::now();
+    if doc.open_in.contains(&inst.key) || !key.1.starts_with(&inst.key.2) {
+        return;
+    }
+    doc.open_in.insert(inst.key.clone());
+    if !server.wants_open_close() {
+        return;
+    }
+    let language = inst.def.language_of(&key.1).unwrap_or("plaintext");
+    server.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {
+            "uri": doc.uri,
+            "languageId": language,
+            "version": doc.version,
+            "text": doc.text.to_string_lossless(),
+        }}),
+    );
+}
+
+fn close_in(st: &State, doc: &Doc) {
+    for k in &doc.open_in {
+        if let Some(s) = st.instances.get(k).and_then(|i| i.server())
+            && s.wants_open_close()
+        {
+            s.notify(
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": doc.uri}}),
+            );
+        }
+    }
+}
+
+/// The sink of one instance's sessions: notifications are handled in order
+/// by one task per session.
+struct Sink {
+    manager: Weak<LspManager>,
+    instance: Arc<Instance>,
+    queue: mpsc::UnboundedSender<(Arc<Server>, String, Value)>,
+}
+
+impl ServerSink for Sink {
+    fn notification(&self, server: &Arc<Server>, method: &str, params: Value) {
+        let _ = self
+            .queue
+            .send((Arc::clone(server), method.to_owned(), params));
+    }
+
+    fn apply_edit(&self, server: Arc<Server>, params: Value) -> BoxFuture<Value> {
+        let manager = self.manager.clone();
+        let inst = Arc::clone(&self.instance);
+        Box::pin(async move {
+            match manager.upgrade() {
+                Some(m) => m.on_apply_edit(&inst, &server, params).await,
+                None => json!({"applied": false, "failureReason": "shutting down"}),
+            }
+        })
+    }
+}
+
+/// Run one instance: resolve its command, spawn it under the supervisor,
+/// and run a session on each process instance until it is stopped or the
+/// supervisor gives up.
+async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
+    let weak = Arc::downgrade(&mgr);
+    mgr.set_state(&inst, ServerState::Starting, None);
+    let resolution = mgr.resolution(&inst.def).await;
+    let Some(program) = resolution.program.clone() else {
+        let why = format!("not installed: tried {}", resolution.tried.join(", "));
+        mgr.set_state(&inst, ServerState::Missing, Some(why.clone()));
+        inst.phase.send_replace(Phase::Down(why));
+        return;
+    };
+    let def = Arc::clone(&inst.def);
+    let mut spec = ChildSpec::new(def.id.clone(), program.into_os_string())
+        .args(def.args.iter().cloned())
+        .current_dir(inst.key.2.clone())
+        .stdio(ChildStdio::Protocol)
+        .restart(mgr.config.restart)
+        .stop_timeout(mgr.config.shutdown_timeout);
+    for (k, v) in &def.env {
+        spec = spec.env(k.clone(), v.clone());
+    }
+    let mut handle = match mgr.supervisor.spawn(spec) {
+        Ok(h) => h,
+        Err(e) => {
+            let why = format!("cannot start: {e}");
+            mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
+            inst.phase.send_replace(Phase::Down(why));
+            return;
+        }
+    };
+    let status = handle.watch_status();
+    // Cancelled once the server was asked to shut down (or is to be
+    // stopped before it started): then the process group is stopped.
+    let kill = CancellationToken::new();
+    let mut io_rx = {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let stop = kill.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    io = handle.next_io() => match io {
+                        Some(io) => { if tx.send(io).is_err() { break; } }
+                        None => break,
+                    },
+                    () = stop.cancelled() => {
+                        handle.stop().await;
+                        break;
+                    }
+                }
+            }
+        });
+        rx
+    };
+    loop {
+        let io = tokio::select! {
+            io = io_rx.recv() => io,
+            () = inst.stop.cancelled() => None,
+        };
+        let Some(io) = io else { break };
+        let generation = inst.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        {
+            let st = status.borrow().clone();
+            let mut s = inst.status();
+            s.pid = st.pid();
+            s.restarts = st.restarts;
+            s.progress.clear();
+        }
+        mgr.set_state(&inst, ServerState::Starting, None);
+        let (conn, incoming) = Connection::start(io.stdout, io.stdin);
+        let (queue, mut notes) = mpsc::unbounded_channel::<(Arc<Server>, String, Value)>();
+        let sink = Arc::new(Sink {
+            manager: weak.clone(),
+            instance: Arc::clone(&inst),
+            queue,
+        });
+        {
+            let weak = weak.clone();
+            let inst = Arc::clone(&inst);
+            tokio::spawn(async move {
+                while let Some((server, method, params)) = notes.recv().await {
+                    let Some(m) = weak.upgrade() else { return };
+                    m.on_notification(&inst, &server, &method, params).await;
+                }
+            });
+        }
+        let folders: Vec<PathBuf> = mgr.roots(&inst.key.0).into_iter().map(|(_, p)| p).collect();
+        let started = Server::start(
+            Arc::clone(&def),
+            inst.key.2.clone(),
+            folders,
+            generation,
+            Arc::clone(&conn),
+            incoming,
+            sink,
+        );
+        let server = tokio::select! {
+            r = started => r,
+            () = inst.stop.cancelled() => break,
+        };
+        let server = match server {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(server = %def.id, error = %e, "a language server did not initialize");
+                inst.status().message = Some(e.to_string());
+                // Wait for the process to go; the supervisor restarts it.
+                conn.closed().await;
+                continue;
+            }
+        };
+        // Open every document of its root: the live text, unsaved edits
+        // included (a restart resyncs here).
+        {
+            let mut st = mgr.state();
+            let keys: Vec<DocKey> = st
+                .docs
+                .keys()
+                .filter(|(w, p)| {
+                    *w == inst.key.0 && p.starts_with(&inst.key.2) && def.language_of(p).is_some()
+                })
+                .cloned()
+                .collect();
+            for d in st.docs.values_mut() {
+                d.open_in.remove(&inst.key);
+            }
+            inst.phase.send_replace(Phase::Up(Arc::clone(&server)));
+            for k in keys {
+                open_in(&mut st, &k, &inst, &server);
+            }
+        }
+        let busy = !inst.status().progress.is_empty();
+        mgr.set_state(
+            &inst,
+            if busy {
+                ServerState::Indexing
+            } else {
+                ServerState::Ready
+            },
+            None,
+        );
+        tokio::select! {
+            () = server.closed() => {}
+            () = inst.stop.cancelled() => {
+                server.shutdown(mgr.config.shutdown_timeout).await;
+                break;
+            }
+        }
+        if inst.stop.is_cancelled() {
+            break;
+        }
+        // It exited on its own.
+        inst.phase.send_replace(Phase::Waiting);
+        clear_diagnostics(&mgr, &inst);
+        // Its pipes close before the supervisor reaps it: wait for that, for
+        // the exit status.
+        let mut reaped = status.clone();
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            reaped.wait_for(|s| !matches!(s.state, ChildState::Running { .. })),
+        )
+        .await;
+        let exit = status.borrow().last_exit.map(|e| e.to_string());
+        let restarts = status.borrow().restarts;
+        {
+            let mut s = inst.status();
+            s.pid = None;
+            s.restarts = restarts + 1;
+            s.progress.clear();
+        }
+        tracing::warn!(server = %def.id, root = %inst.key.2.display(), exit = ?exit, "a language server exited; restarting");
+        mgr.set_state(
+            &inst,
+            ServerState::Restarting,
+            Some(format!(
+                "exited ({})",
+                exit.unwrap_or_else(|| "unknown".into())
+            )),
+        );
+    }
+    kill.cancel();
+    clear_diagnostics(&mgr, &inst);
+    inst.status().pid = None;
+    if inst.stop.is_cancelled() {
+        let mut st = status.clone();
+        let _ = tokio::time::timeout(
+            mgr.config.shutdown_timeout * 2,
+            st.wait_for(|s| s.state.is_terminal()),
+        )
+        .await;
+        mgr.set_state(&inst, ServerState::Stopped, None);
+        inst.phase.send_replace(Phase::Down("stopped".into()));
+    } else {
+        let gave_up = matches!(status.borrow().state, ChildState::Failed);
+        let why = if gave_up {
+            "it kept crashing; start it again".to_owned()
+        } else {
+            "it exited".to_owned()
+        };
+        mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
+        inst.phase.send_replace(Phase::Down(why));
+        // A failed instance can be started again: forget it.
+        let mut st = mgr.state();
+        if st
+            .instances
+            .get(&inst.key)
+            .is_some_and(|i| Arc::ptr_eq(i, &inst))
+        {
+            st.instances.remove(&inst.key);
+        }
+    }
+}
+
+fn clear_diagnostics(mgr: &LspManager, inst: &Instance) {
+    let gone: Vec<FileDiagnostics> = {
+        let mut st = mgr.state();
+        let keys: Vec<_> = st
+            .diagnostics
+            .keys()
+            .filter(|(w, uri, s)| {
+                *w == inst.key.0
+                    && *s == inst.def.id
+                    && uri_path(uri).is_some_and(|p| p.starts_with(&inst.key.2))
+            })
+            .cloned()
+            .collect();
+        for k in &keys {
+            st.raw_diagnostics.remove(k);
+        }
+        keys.iter()
+            .filter_map(|k| st.diagnostics.remove(k))
+            .collect()
+    };
+    for mut d in gone {
+        d.diagnostics.clear();
+        d.rev = None;
+        mgr.emit(&inst.key.0, LspEvent::Diagnostics(d));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::word_at;
+
+    #[test]
+    fn words_around_a_column() {
+        assert_eq!(word_at("let fooBar = 1", 6), (4, 10));
+        assert_eq!(word_at("let fooBar = 1", 10), (4, 10));
+        assert_eq!(word_at("x", 0), (0, 1));
+        assert_eq!(word_at("  ", 1), (1, 1));
+    }
+}
