@@ -27,8 +27,9 @@
 //! Scripted behaviour: hovering the word `slow` takes five seconds unless
 //! cancelled; a change inserting `CRASH_NOW` makes it exit with code 3.
 //! Test-only requests: `mock/documentText {uri}` → `{text, version}`,
-//! `mock/state` → `{config, init_options, cancelled, log}` (every method
-//! received).
+//! `mock/state` → `{config, init_options, cancelled, log, args}` (every
+//! method received, and its command-line arguments), `mock/notify {method,
+//! params}` → it sends that notification.
 //!
 //! Flags: `--name <id>`, `--encoding utf-8|utf-16` (it picks it if the
 //! client offers it), `--sync incremental|full`.
@@ -419,7 +420,13 @@ impl Mock {
                 "cancelled": *self.cancelled.lock().unwrap_or_else(|e| e.into_inner()),
                 "log": *self.log.lock().unwrap_or_else(|e| e.into_inner()),
                 "pid": std::process::id(),
+                "args": std::env::args().skip(1).collect::<Vec<_>>(),
             }),
+            "mock/notify" => {
+                let method = params.get("method").and_then(Value::as_str).unwrap_or("");
+                self.notify(method, params.get("params").cloned().unwrap_or_default());
+                Value::Null
+            }
             "textDocument/definition" => {
                 let (uri, word, l, a, b) = word!(self, params);
                 let origin = {
