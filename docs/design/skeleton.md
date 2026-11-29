@@ -218,7 +218,7 @@ How it differs from board 9, and why:
 - **No "Clear answer".** `skeletons/answer` cannot clear an answer, so the popover has only **Done**. A new option or new words replace the answer.
 - **No "Add to this thread"** on pending comments: each comment is one card, with **Edit** and **Discard**. Resolved threads from the previous revision are not shown yet.
 - **Unchanged elements are not folded** into one outline row in r2; they keep their rows with the sage disc. Unchanged code runs fold in the diff as in r1.
-- **Editing is #279.** The hover controls on a step (move, **Edit**, **Delete**) and "+ Add a step here" are drawn but do nothing yet, and stubs are not editable in place.
+- **Editing** is in the section below (#279).
 - **Send back** opens a note field in the footer (pre-filled by the size banner's **Suggest a split**), then sends the note, the comments and the answers.
 - **Approve refusals** show in a rose notice above the panes: 2304 (not reviewed) and 2305 (a file in the way, named, with the advice to send it back).
 - **Large skeletons** (over 300 changed stub lines or 8 files) get a sand banner with the size and **Suggest a split**. It never blocks Approve.
@@ -226,3 +226,25 @@ How it differs from board 9, and why:
 ## As built (#420)
 
 The chat card and the waiting state came ahead of the stage line and drift banner (#282). The card follows the workspace's skeletons (`skeleton_status`: `skeletons/list` and `skeletons/changes`), so the counts move while the review is open, and falls back to the transcript's record. `SkeletonSummary` gained `written` for "n files written". The card is blue under review, with a **Review** button, and plain once the revision ended (an "Open rN" link when approved or sent back). The agents overview and the welcome-back banner lead a session that waits for its skeleton to the review (`AgentTarget::Skeleton`), with "Waiting for your skeleton approval" as the link.
+
+## As built (#279): editing in the review
+
+Each change is one `skeletons/edit`. The daemon keeps the change as the revision's draft (ADR 0035 Q6), never in a file buffer, so nothing can be saved early. The review re-renders from the revision the daemon returns, with the draft applied. The daemon marks an edited element seen and lists it in `review.edited`. Edits never touch answers; only a new revision clears answers, on the elements it changes.
+
+Offscreen renders of the editing state, a step reworded and a stub open in the editor, come from the same screenshot test as `coqo-skeleton-edit-{dark,light}.png`. They are not committed, because the board has no editing state to compare them with.
+
+- **Stubs.** A shape file's header has a raised **Edit stub** button. A removed file has none. The button swaps the file's rows for the code editor (`coqo_ui::editor::CodeEditor`, with syntax highlighting) holding the whole stub, in a `blue` 60 % hairline box. Under the box are a `text_subtle` note, a flat **Cancel** and a primary **Save**. Save sends the new stub. Saving the proposal's own text drops the edit, because the daemon compares with the proposal. The rows come back from the new stub.
+- **Steps.** On hover, a ghost step shows:
+  - its comment `+`;
+  - **move up** and **move down** arrows. They replace the board's drag handle, because one line at a time is exact and testable. Past a step on the same line, a move swaps the two steps. Otherwise the step moves to the next line of the flow's anchored code. Lines the stub removes are skipped, because a step there would show at the line above. An arrow is hidden at either end of the code;
+  - a raised **Edit**, which turns the text into a one-line field with **Cancel** and **Save**;
+  - a flat **Delete**, hidden on a flow's last step. A flow keeps at least one step; to drop the whole element, say so in a comment.
+- **Adding steps.** "+ Add a step here" under a flow's last step adds a step after it, on the same line. Every code line inside a flow's anchor also gets a hover "+ Step" (dashed `blue`, beside the comment `+`), which adds a step after that line, below the steps already there. The new step's field sits where the step will go, with its number badge.
+- **What is sent.** `steps` is the flow's whole list in order. A moved or added step carries `afterLine`: the 1-based line of the file as it is now, inside the anchor. Every other step keeps its pinned line.
+- **"Edited by you"** is 11 px `text_subtle` text in three places:
+  - in the outline, after an edited element's role;
+  - in the diff, on a shape's file header, or on the row after a flow's last step;
+  - after each step the user reworded, moved or added in this tab. The protocol has only the draft, not the proposal's steps, so this per-step mark is kept in the tab and resets when the tab reopens.
+- **Revert to proposal** is a flat button with the `undo` icon next to "edited by you". It drops the element's edit (a `skeletons/edit` with neither `stub` nor `steps`).
+- **Footer.** It counts the edits: "Your changes so far: 1 comment · 2 elements edited", or "no changes yet". The send-back form says "with 1 comment, 2 edited elements and your answers". Approve writes the draft. Send back carries the draft as the outcome's `edits`, as unified diffs against the proposal.
+- **Not built:** moving or renaming a proposed file needs a `path` in `skeletons/edit` (#422). Undo inside the stub editor is the editor's own; once a change is saved, **Revert to proposal** is the way back.
