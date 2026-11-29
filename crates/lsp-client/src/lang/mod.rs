@@ -31,6 +31,7 @@
 //! Nothing here starts a server: the ⚡ bolt (#48) does, per language.
 
 pub mod go;
+pub mod php;
 pub mod rust;
 pub mod web;
 
