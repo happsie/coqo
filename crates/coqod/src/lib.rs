@@ -44,6 +44,8 @@
 //!   disk changes and the unsaved-edit journal.
 //! - [`syntax`]: symbols, outline and folding of open buffers
 //!   (`syntax/*`, tree-sitter via `coqo-syntax`).
+//! - [`intellisense`]: the ⚡ bolt (`intellisense/*`): which languages'
+//!   servers run per workspace, and the agent policy for waking them.
 //! - [`lsp`]: language servers (`lsp/*`, `coqo-lsp-client`): navigation,
 //!   completion, diagnostics and refactorings, fed by the open buffers.
 //! - [`workspace`]: workspaces (folder roots), their persisted state, and
@@ -73,6 +75,7 @@ pub mod editor_mcp;
 pub mod file_ops;
 pub mod git;
 pub mod inbox;
+pub mod intellisense;
 pub mod lifecycle;
 pub mod lsp;
 pub mod mcp_tools;

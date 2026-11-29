@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `intellisense/*`: the ⚡ bolt (PLAN §7.1.1, issue #48), the
+//! `coqo.intellisense@1` service.
+//!
+//! Syntax highlighting is always on. Language servers run only when the
+//! user switches a language on in the bolt, or an agent's language tool
+//! wakes one (when the user lets agents do that). This service decides,
+//! per workspace and language, and drives [`lsp/start`](super::lsp::Start)
+//! and [`lsp/stop`](super::lsp::Stop).
+//!
+//! **A language** is one switch: the languages of a server Coqo knows
+//! (Kotlin, Java, TypeScript, …), keyed by the server's first language id
+//! (`kotlin`). Mixed Java and Kotlin are two languages with two servers
+//! (JDT LS and kotlin-lsp, ADR 0041), each with its own switch and memory.
+//! A language with several servers (PHP) runs the first one installed.
+//!
+//! **On or off** comes from, in order: the bolt's switch for the workspace
+//! (persisted with the workspace), `intellisense.<language>` in the
+//! workspace's `.coqo/settings.toml`, the same key in the user's
+//! `settings.toml`, and off.
+//!
+//! **Access:** daemon token only. Agents reach a server through their
+//! language tools, which ask the service first (the agent policy).
+
+use serde::{Deserialize, Serialize};
+
+use super::lsp::{InstallInfo, Progress};
+use super::workspace::WorkspaceId;
+use crate::method::{Method, Topic};
+
+/// What a language's server is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum LanguageState {
+    /// Not running: off, or on and stopped while idle. Syntax only.
+    Sleeping,
+    /// Spawned, initializing (or restarting after a crash).
+    Starting,
+    /// Running, importing or indexing the project.
+    Indexing,
+    /// Running and idle: full intellisense.
+    Ready,
+    /// It kept crashing; switch it off and on again.
+    Failed,
+    /// Its server is not installed.
+    Missing,
+    /// Its server is being installed.
+    Installing,
+}
+
+/// Why a language is on or off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum OnSource {
+    /// Nothing sets it: off.
+    Default,
+    /// `intellisense.<language>` in the user's settings.
+    User,
+    /// `intellisense.<language>` in the workspace's `.coqo/settings.toml`.
+    Repository,
+    /// The bolt's switch, for this workspace.
+    Workspace,
+}
+
+/// One language of the bolt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LanguageInfo {
+    /// Its key (`kotlin`): the server's first language id.
+    pub id: String,
+    /// Its name (`Kotlin`).
+    pub name: String,
+    /// File extensions it covers, without the dot (`kt`, `kts`).
+    pub extensions: Vec<String>,
+    /// The server that runs for it (`kotlin-lsp`).
+    pub server: String,
+    /// Its short name for the bolt (`kotlin-lsp`, `jdtls`).
+    pub server_label: String,
+    /// The user wants it on.
+    pub on: bool,
+    /// Where `on` comes from.
+    pub source: OnSource,
+    /// Running only because an agent's tool woke it; it sleeps again after
+    /// the agents' idle time.
+    pub woken_by_agent: bool,
+    /// What it is doing.
+    pub state: LanguageState,
+    /// Resident memory of its processes now, while running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<u64>,
+    /// About how much memory it takes when on: the most it took in this
+    /// workspace before, else a typical figure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_bytes: Option<u64>,
+    /// Files of the language in the workspace (0 when it is on without
+    /// any).
+    pub files: u64,
+    /// Work in progress (importing, indexing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<Progress>,
+    /// The last error (a crash, a failed install), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// How Coqo could install its server, when it is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<InstallInfo>,
+}
+
+/// Params of [`List`] and the [`Changes`] topic.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ListParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+}
+
+/// Result of [`List`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ListResult {
+    /// The languages found in the workspace (by its files' extensions),
+    /// and any language that is on or awake without files, in the
+    /// registry's order.
+    pub languages: Vec<LanguageInfo>,
+    /// Agents' language tools may wake a sleeping server
+    /// (`intellisense.agents_wake`).
+    pub agents_wake: bool,
+    /// Minutes an agent-woken server stays up after the agents' last call
+    /// (`intellisense.agent_idle_minutes`).
+    pub agent_idle_minutes: u32,
+    /// The file index was still being built: more languages may come.
+    pub indexing: bool,
+}
+
+/// Params of [`Set`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SetParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The language's key (`kotlin`).
+    pub language: String,
+    /// On (start its server) or off (stop it and free its memory).
+    pub on: bool,
+}
+
+/// Params of [`Install`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct InstallParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The language whose server to install.
+    pub language: String,
+}
+
+/// An event of [`Changes`]: something about the workspace's languages
+/// changed; list them again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct LanguagesChanged {
+    /// The language that changed, when it is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+macro_rules! method {
+    ($(#[$doc:meta])* $ty:ident, $name:literal, $params:ty, $result:ty) => {
+        $(#[$doc])*
+        #[derive(Debug)]
+        pub enum $ty {}
+        impl Method for $ty {
+            const NAME: &'static str = $name;
+            type Params = $params;
+            type Result = $result;
+        }
+    };
+}
+
+method!(
+    /// `intellisense/list`: the bolt's languages for a workspace, their
+    /// state and memory. The first call for a workspace also starts the
+    /// languages that should be on.
+    List,
+    "intellisense/list",
+    ListParams,
+    ListResult
+);
+method!(
+    /// `intellisense/set`: switch a language on or off for the workspace,
+    /// and remember it. Off stops its server cleanly (its index caches on
+    /// disk stay). On starts it, installing it first when it is missing and
+    /// Coqo can (#452).
+    Set,
+    "intellisense/set",
+    SetParams,
+    LanguageInfo
+);
+method!(
+    /// `intellisense/install`: install a missing language server. Fails with
+    /// [`UNSUPPORTED`](super::codes::UNSUPPORTED) until Coqo can install
+    /// servers (#452).
+    Install,
+    "intellisense/install",
+    InstallParams,
+    LanguageInfo
+);
+
+/// `intellisense/changes`: a workspace's languages changed (a switch, a
+/// server's state, an install); list them again. Live only.
+#[derive(Debug)]
+pub enum Changes {}
+impl Topic for Changes {
+    const NAME: &'static str = "intellisense/changes";
+    type Params = ListParams;
+    type Event = LanguagesChanged;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn language_wire_shape() {
+        let l = LanguageInfo {
+            id: "kotlin".into(),
+            name: "Kotlin".into(),
+            extensions: vec!["kt".into()],
+            server: "kotlin-lsp".into(),
+            server_label: "kotlin-lsp".into(),
+            on: true,
+            source: OnSource::Workspace,
+            woken_by_agent: false,
+            state: LanguageState::Ready,
+            rss_bytes: Some(1),
+            estimate_bytes: None,
+            files: 3,
+            progress: None,
+            message: None,
+            install: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&l).unwrap(),
+            json!({"id": "kotlin", "name": "Kotlin", "extensions": ["kt"],
+                   "server": "kotlin-lsp", "serverLabel": "kotlin-lsp", "on": true,
+                   "source": "workspace", "wokenByAgent": false, "state": "ready",
+                   "rssBytes": 1, "files": 3})
+        );
+    }
+}

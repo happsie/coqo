@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The ⚡ bolt as the daemon wires it (issue #48): `intellisense/*` over the
+//! language servers of #47, with the scripted server
+//! (`coqod-fake-lsp-server`) standing in for kotlin-lsp and JDT LS, and the
+//! real settings service and workspace state. No network.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use coqo_kernel::mods::BuiltinMods;
+use coqo_lsp_client::registry::{DocumentFilter, InstallRecipe, RootMode};
+use coqo_lsp_client::{BoxFuture, ManagerConfig, Registry, ServerDef};
+use coqo_protocol::methods::codes;
+use coqo_protocol::methods::intellisense::{
+    self as ism, LanguageInfo, LanguageState, ListParams, OnSource, SetParams,
+};
+use coqo_protocol::methods::lsp::Progress;
+use coqo_protocol::methods::workspace::{OpenParams, WorkspaceId};
+use coqo_protocol::server::{Server, ServerConfig};
+use coqo_protocol::{Client, ClientConfig, ErrorObject, Router};
+use coqo_storage::DataDirs;
+use coqod::buffers::{BufferConfig, BufferService};
+use coqod::intellisense::{
+    self, AgentAccess, InstallProgress, IntellisenseConfig, IntellisenseService, NoInstaller,
+    RefusalReason, ServerInstaller,
+};
+use coqod::lsp::LspService;
+use coqod::mods::Mods;
+use coqod::settings::SettingsService;
+use coqod::workspace::WorkspaceService;
+use tokio_util::sync::CancellationToken;
+
+const FAKE: &str = env!("CARGO_BIN_EXE_coqod-fake-lsp-server");
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The test servers, under the built-in languages' ids so the settings
+/// schema has their `intellisense.<language>` keys: kotlin-lsp and JDT LS
+/// are the scripted server; Go's is a command found only once "installed".
+fn registry() -> Registry {
+    let mut r = Registry::empty();
+    r.add(
+        ServerDef::new(
+            "kotlin-lsp",
+            "Kotlin (fake)",
+            "coqod-fake-lsp-server",
+            vec![DocumentFilter::new("kotlin", &["*.kt", "*.kts"])],
+        )
+        .args(&["--name", "kotlin-lsp"])
+        .roots(RootMode::Outermost, &["pom.xml"]),
+    );
+    r.add(
+        ServerDef::new(
+            "jdtls",
+            "Java (fake)",
+            "coqod-fake-lsp-server",
+            vec![DocumentFilter::new("java", &["*.java"])],
+        )
+        .args(&["--name", "jdtls"])
+        .roots(RootMode::Outermost, &["pom.xml"]),
+    );
+    r.add(
+        ServerDef::new(
+            "gopls",
+            "Go (fake)",
+            "coqo-test-gopls",
+            vec![DocumentFilter::new("go", &["*.go"])],
+        )
+        .install(
+            InstallRecipe::GoInstall {
+                module: "golang.org/x/tools/gopls".into(),
+                version: "v0.0.0".into(),
+                bin: "gopls".into(),
+            },
+            None,
+        ),
+    );
+    r
+}
+
+/// "Installs" Go's server by linking the scripted one into the managed bin
+/// folder on the manager's `PATH`.
+#[derive(Debug)]
+struct LinkInstaller {
+    bin: PathBuf,
+}
+
+impl ServerInstaller for LinkInstaller {
+    fn can_install(&self, def: &ServerDef) -> bool {
+        def.install.is_some()
+    }
+
+    fn install(
+        &self,
+        def: Arc<ServerDef>,
+        progress: InstallProgress,
+    ) -> BoxFuture<Result<(), ErrorObject>> {
+        let target = self.bin.join(&def.commands[0]);
+        Box::pin(async move {
+            progress(Progress {
+                token: "install".into(),
+                title: "Installing".into(),
+                message: None,
+                percentage: Some(50),
+            });
+            std::os::unix::fs::symlink(FAKE, &target)
+                .map_err(|e| ErrorObject::internal(e.to_string()))
+        })
+    }
+}
+
+struct Env {
+    dir: Arc<tempfile::TempDir>,
+    root: PathBuf,
+    workspace: WorkspaceId,
+    lsp: Arc<LspService>,
+    svc: Arc<IntellisenseService>,
+    client: Client,
+    shutdown: CancellationToken,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+struct Options {
+    installer: Option<Arc<dyn ServerInstaller>>,
+    agent_idle: Option<Duration>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            installer: None,
+            agent_idle: Some(Duration::from_secs(3600)),
+        }
+    }
+}
+
+impl Env {
+    /// A workspace with Kotlin, Java and Go files, its settings files as
+    /// given.
+    async fn new(user: Option<&str>, repo: Option<&str>, options: Options) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap().join("ws");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        std::fs::write(root.join("src/Discount.kt"), "class Discount\n").unwrap();
+        std::fs::write(root.join("src/Money.kt"), "class Money\n").unwrap();
+        std::fs::write(root.join("src/Checkout.java"), "class Checkout\n").unwrap();
+        std::fs::write(root.join("tool.go"), "package main\n").unwrap();
+        std::fs::write(root.join("README.md"), "# ws\n").unwrap();
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        if let Some(text) = user {
+            std::fs::write(config.join("settings.toml"), text).unwrap();
+        }
+        if let Some(text) = repo {
+            std::fs::create_dir_all(root.join(".coqo")).unwrap();
+            std::fs::write(root.join(".coqo/settings.toml"), text).unwrap();
+        }
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        Self::start(Arc::new(dir), root, None, options).await
+    }
+
+    /// The services over `dir` (again, after a restart).
+    async fn start(
+        dir: Arc<tempfile::TempDir>,
+        root: PathBuf,
+        workspace: Option<WorkspaceId>,
+        options: Options,
+    ) -> Self {
+        let data = DataDirs::at(dir.path().join("data"));
+        let workspaces = Arc::new(WorkspaceService::open(data.clone()).unwrap());
+        let workspace = match workspace {
+            Some(id) => id,
+            None => {
+                workspaces
+                    .open_workspace(OpenParams {
+                        path: Some(root.to_string_lossy().into_owned()),
+                        ..OpenParams::default()
+                    })
+                    .await
+                    .unwrap()
+                    .id
+            }
+        };
+        let shutdown = CancellationToken::new();
+        let mods = Mods::load(BuiltinMods::new().with(
+            coqod::settings::workbench::MANIFEST,
+            coqod::settings::workbench::WorkbenchSettings,
+        ));
+        mods.start().await;
+        let settings = SettingsService::open(
+            &dir.path().join("config"),
+            Some(mods),
+            Some(Arc::clone(&workspaces)),
+            Duration::from_millis(20),
+            shutdown.clone(),
+        );
+        let buffers = BufferService::new(
+            Arc::clone(&workspaces),
+            data.clone(),
+            BufferConfig::default(),
+        );
+        let path = std::env::join_paths([
+            Path::new(FAKE).parent().unwrap().to_path_buf(),
+            dir.path().join("bin"),
+        ])
+        .unwrap();
+        let lsp = LspService::new(
+            ManagerConfig {
+                registry: registry(),
+                path_env: Some(path),
+                probe: false,
+                idle_after: None,
+                ..ManagerConfig::default()
+            },
+            Arc::clone(&buffers),
+            Arc::clone(&workspaces),
+            None,
+            None,
+            shutdown.clone(),
+        );
+        let svc = IntellisenseService::new(
+            Arc::clone(&lsp),
+            Arc::clone(&workspaces),
+            Some(settings),
+            options.installer.unwrap_or_else(|| Arc::new(NoInstaller)),
+            IntellisenseConfig {
+                sweep_every: Duration::from_secs(3600),
+                agent_idle: options.agent_idle,
+            },
+            shutdown.clone(),
+        );
+        let router = intellisense::register(Router::new(), Arc::clone(&svc));
+        let server = Server::new(router, ServerConfig::new("coqod", "test"));
+        let (client_io, server_io) = tokio::io::duplex(1 << 20);
+        tokio::spawn(async move { server.serve(server_io).await });
+        let (client, _notes) = Client::connect(client_io, ClientConfig::new("test", "test"))
+            .await
+            .unwrap();
+        Self {
+            dir,
+            root,
+            workspace,
+            lsp,
+            svc,
+            client,
+            shutdown,
+        }
+    }
+
+    /// Stop the daemon's services cleanly and start them again over the
+    /// same data and workspace.
+    async fn restart(self) -> Self {
+        let (dir, root, ws) = (
+            Arc::clone(&self.dir),
+            self.root.clone(),
+            self.workspace.clone(),
+        );
+        self.shutdown.cancel();
+        // Every server stopped: the manager's shutdown ran to the end.
+        let lsp = Arc::clone(&self.lsp);
+        drop(self);
+        let deadline = Instant::now() + TIMEOUT;
+        while lsp.manager().is_enabled(&ws.0, "kotlin-lsp") {
+            assert!(Instant::now() < deadline, "the servers did not stop");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(lsp);
+        Self::start(dir, root, Some(ws), Options::default()).await
+    }
+
+    async fn list(&self) -> ism::ListResult {
+        self.client
+            .request::<ism::List>(ListParams {
+                workspace: self.workspace.clone(),
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn row(&self, language: &str) -> Option<LanguageInfo> {
+        self.list()
+            .await
+            .languages
+            .into_iter()
+            .find(|l| l.id == language)
+    }
+
+    async fn set(&self, language: &str, on: bool) -> LanguageInfo {
+        self.client
+            .request::<ism::Set>(SetParams {
+                workspace: self.workspace.clone(),
+                language: language.into(),
+                on,
+            })
+            .await
+            .unwrap()
+    }
+
+    /// Wait until `language`'s row passes `check`; return it.
+    async fn wait_row(
+        &self,
+        language: &str,
+        what: &str,
+        check: impl Fn(&LanguageInfo) -> bool,
+    ) -> LanguageInfo {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let row = self.row(language).await;
+            if let Some(row) = row.as_ref().filter(|r| check(r)) {
+                return row.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{language}: {what}; last {row:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    fn pid(&self, server: &str) -> Option<u32> {
+        self.lsp
+            .manager()
+            .pid_of(&self.workspace.0, server, &self.root)
+    }
+}
+
+/// Whether process `pid` still runs (a zombie counts as gone).
+fn alive(pid: u32) -> bool {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok();
+    match status {
+        Some(s) => !s
+            .lines()
+            .any(|l| l.starts_with("State:") && l.contains('Z')),
+        // No procfs (macOS): ask the kernel.
+        None => {
+            let pid = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap());
+            nix::sys::signal::kill(pid, None).is_ok()
+        }
+    }
+}
+
+async fn wait_gone(pid: u32) {
+    let deadline = Instant::now() + TIMEOUT;
+    while alive(pid) {
+        assert!(Instant::now() < deadline, "process {pid} still runs");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bolt_lists_the_workspace_languages_off_by_default() {
+    let env = Env::new(None, None, Options::default()).await;
+    let list = env.list().await;
+    let ids: Vec<&str> = list.languages.iter().map(|l| l.id.as_str()).collect();
+    // Two rows for mixed Java and Kotlin (ADR 0041), in the registry's
+    // order; Markdown has no server.
+    assert_eq!(ids, ["kotlin", "java", "go"]);
+    let kotlin = &list.languages[0];
+    assert_eq!(kotlin.name, "Kotlin");
+    assert_eq!(kotlin.files, 2);
+    assert!(!kotlin.on);
+    assert_eq!(kotlin.source, OnSource::Default);
+    assert_eq!(kotlin.state, LanguageState::Sleeping);
+    assert!(list.agents_wake, "agents may wake servers by default");
+    assert_eq!(list.agent_idle_minutes, 10);
+    assert!(!env.lsp.manager().is_enabled(&env.workspace.0, "kotlin-lsp"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn toggling_a_language_off_stops_its_server_and_on_restarts_it() {
+    let env = Env::new(None, None, Options::default()).await;
+    let on = env.set("kotlin", true).await;
+    assert!(on.on);
+    assert_eq!(on.source, OnSource::Workspace);
+    let ready = env
+        .wait_row("kotlin", "ready with memory", |r| {
+            r.state == LanguageState::Ready && r.rss_bytes.is_some()
+        })
+        .await;
+    assert_eq!(ready.server_label, "kotlin-lsp");
+    let pid = env.pid("kotlin-lsp").expect("kotlin-lsp runs");
+    assert!(alive(pid));
+    // Java stays asleep.
+    assert!(!env.lsp.manager().is_enabled(&env.workspace.0, "jdtls"));
+
+    let off = env.set("kotlin", false).await;
+    assert!(!off.on);
+    assert_eq!(off.state, LanguageState::Sleeping);
+    assert_eq!(off.rss_bytes, None);
+    // Its process is gone: the memory is free.
+    wait_gone(pid).await;
+    assert_eq!(env.pid("kotlin-lsp"), None);
+
+    env.set("kotlin", true).await;
+    env.wait_row("kotlin", "ready again", |r| r.state == LanguageState::Ready)
+        .await;
+    let again = env.pid("kotlin-lsp").expect("kotlin-lsp runs again");
+    assert_ne!(again, pid);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_switches_survive_a_restart() {
+    let env = Env::new(None, None, Options::default()).await;
+    env.set("java", true).await;
+    env.wait_row("java", "ready", |r| r.state == LanguageState::Ready)
+        .await;
+
+    let env = env.restart().await;
+    assert!(!env.lsp.manager().is_enabled(&env.workspace.0, "jdtls"));
+    let java = env.row("java").await.unwrap();
+    assert!(java.on);
+    assert_eq!(java.source, OnSource::Workspace);
+    // Listing the workspace started it again.
+    assert!(env.lsp.manager().is_enabled(&env.workspace.0, "jdtls"));
+    env.wait_row("java", "ready after the restart", |r| {
+        r.state == LanguageState::Ready
+    })
+    .await;
+    // "~… when on": the memory it took here before (the scripted server's
+    // few megabytes), not the typical figure for JDT LS.
+    assert!(java.estimate_bytes.unwrap() < 200 * 1024 * 1024, "{java:?}");
+    let kotlin = env.row("kotlin").await.unwrap();
+    assert!(!kotlin.on);
+    // Never ran here: the typical figure.
+    assert_eq!(kotlin.estimate_bytes, Some(1400 * 1024 * 1024));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_repository_and_user_settings_turn_languages_on() {
+    let env = Env::new(
+        Some("[intellisense]\nkotlin = true\n"),
+        Some("[intellisense]\njava = true\n"),
+        Options::default(),
+    )
+    .await;
+    let list = env.list().await;
+    let kotlin = list.languages.iter().find(|l| l.id == "kotlin").unwrap();
+    let java = list.languages.iter().find(|l| l.id == "java").unwrap();
+    assert!(kotlin.on);
+    assert_eq!(kotlin.source, OnSource::User);
+    assert!(java.on);
+    assert_eq!(java.source, OnSource::Repository);
+    assert!(env.lsp.manager().is_enabled(&env.workspace.0, "jdtls"));
+    assert!(env.lsp.manager().is_enabled(&env.workspace.0, "kotlin-lsp"));
+
+    // The bolt's switch wins over the repository's.
+    let java = env.set("java", false).await;
+    assert!(!java.on);
+    assert_eq!(java.source, OnSource::Workspace);
+    assert!(!env.lsp.manager().is_enabled(&env.workspace.0, "jdtls"));
+
+    // A repository file edited by hand applies at once.
+    std::fs::write(
+        env.root.join(".coqo/settings.toml"),
+        "[intellisense]\njava = true\nkotlin = false\n",
+    )
+    .unwrap();
+    let kotlin = env
+        .wait_row("kotlin", "off by the repository, and asleep", |r| {
+            !r.on && r.state == LanguageState::Sleeping
+        })
+        .await;
+    assert_eq!(kotlin.source, OnSource::Repository);
+    // Java's switch still says off.
+    assert!(!env.row("java").await.unwrap().on);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agents_wake_a_sleeping_server_only_when_allowed() {
+    let env = Env::new(
+        None,
+        None,
+        Options {
+            agent_idle: Some(Duration::ZERO),
+            ..Options::default()
+        },
+    )
+    .await;
+    let kt = env.root.join("src/Discount.kt");
+
+    // Allowed (the default): the call wakes kotlin-lsp.
+    let access = env.svc.agent_access(&env.workspace, &kt).await.unwrap();
+    assert_eq!(
+        access,
+        AgentAccess::Woken {
+            language: "kotlin".into(),
+            server: "kotlin-lsp".into()
+        }
+    );
+    assert!(env.lsp.manager().is_enabled(&env.workspace.0, "kotlin-lsp"));
+    let row = env.row("kotlin").await.unwrap();
+    assert!(row.woken_by_agent);
+    assert!(!row.on, "the user's switch stays off");
+    // Idle past the agents' idle time: it sleeps again.
+    env.svc.sweep_once().await;
+    assert!(!env.lsp.manager().is_enabled(&env.workspace.0, "kotlin-lsp"));
+    assert!(!env.row("kotlin").await.unwrap().woken_by_agent);
+
+    // A language that is on is served, and not put to sleep.
+    env.set("java", true).await;
+    let access = env
+        .svc
+        .agent_access(&env.workspace, &env.root.join("src/Checkout.java"))
+        .await
+        .unwrap();
+    assert!(matches!(access, AgentAccess::On { .. }), "{access:?}");
+    env.svc.sweep_once().await;
+    assert!(env.lsp.manager().is_enabled(&env.workspace.0, "jdtls"));
+
+    // Not installed: refused, nothing woken.
+    let e = env
+        .svc
+        .agent_access(&env.workspace, &env.root.join("tool.go"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.reason, RefusalReason::NotInstalled);
+    assert!(!env.row("go").await.unwrap().woken_by_agent);
+
+    // Not allowed: a clear refusal, and the server stays asleep.
+    std::fs::write(
+        env.dir.path().join("config/settings.toml"),
+        "[intellisense]\nagents_wake = false\n",
+    )
+    .unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while env.svc.agents_wake() {
+        assert!(Instant::now() < deadline, "the setting did not apply");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!env.list().await.agents_wake);
+    let e = env.svc.agent_access(&env.workspace, &kt).await.unwrap_err();
+    assert_eq!(e.reason, RefusalReason::Off);
+    assert_eq!(e.language.as_deref(), Some("kotlin"));
+    assert!(
+        e.message.starts_with("intellisense is off for Kotlin"),
+        "{}",
+        e.message
+    );
+    assert!(!env.lsp.manager().is_enabled(&env.workspace.0, "kotlin-lsp"));
+
+    // A file no server serves.
+    let e = env
+        .svc
+        .agent_access(&env.workspace, &env.root.join("README.md"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.reason, RefusalReason::NoLanguage);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_server_shows_not_installed_and_install_is_a_seam() {
+    let env = Env::new(None, None, Options::default()).await;
+    let go = env.row("go").await.unwrap();
+    assert_eq!(go.state, LanguageState::Missing);
+    assert_eq!(go.install.as_ref().unwrap().method, "goInstall");
+
+    // No installer yet (#452): UNSUPPORTED, with what to do instead.
+    let e = env
+        .client
+        .request::<ism::Install>(ism::InstallParams {
+            workspace: env.workspace.clone(),
+            language: "go".into(),
+        })
+        .await
+        .unwrap_err();
+    let e = e.rpc().unwrap();
+    assert_eq!(e.code, codes::UNSUPPORTED);
+    assert!(e.message.contains("coqo-test-gopls"), "{}", e.message);
+
+    // On, but missing: still "Not installed".
+    let go = env.set("go", true).await;
+    assert!(go.on);
+    assert_eq!(go.state, LanguageState::Missing);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn switching_a_missing_language_on_installs_then_starts_it() {
+    let env = Env::new(None, None, Options::default()).await;
+    let installer = Arc::new(LinkInstaller {
+        bin: env.dir.path().join("bin"),
+    });
+    // The same workspace with an installer.
+    let (dir, root, ws) = (
+        Arc::clone(&env.dir),
+        env.root.clone(),
+        env.workspace.clone(),
+    );
+    drop(env);
+    let env = Env::start(
+        dir,
+        root,
+        Some(ws),
+        Options {
+            installer: Some(installer),
+            ..Options::default()
+        },
+    )
+    .await;
+    assert_eq!(env.row("go").await.unwrap().state, LanguageState::Missing);
+    env.set("go", true).await;
+    env.wait_row("go", "installed and ready", |r| {
+        r.state == LanguageState::Ready
+    })
+    .await;
+    assert!(env.lsp.manager().is_enabled(&env.workspace.0, "gopls"));
+}

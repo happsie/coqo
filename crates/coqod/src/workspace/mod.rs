@@ -912,6 +912,43 @@ impl WorkspaceService {
         self.blocking(move |s| s.roots_of(&workspace)).await
     }
 
+    /// How many files of each extension (lowercase, without the dot) the
+    /// workspace's file index holds, and whether the index was complete
+    /// (started if it isn't running, and waited for a little while it is
+    /// built). For the ⚡ bolt's languages (#48).
+    pub(crate) async fn extension_counts(
+        self: &Arc<Self>,
+        workspace: WorkspaceId,
+    ) -> Result<(HashMap<String, u64>, bool), ErrorObject> {
+        let info = {
+            let id = workspace.clone();
+            self.blocking(move |s| Self::load(s.db().connection(), &id))
+                .await?
+        };
+        if !info.open {
+            return Err(error::closed(&info.id));
+        }
+        let existing = self.indexes().get(&info.id).cloned();
+        let index = existing.unwrap_or_else(|| self.start_index(&info));
+        let ready = index.is_ready() || index.wait_ready(FIND_WAIT).await;
+        tokio::task::spawn_blocking(move || {
+            let mut counts: HashMap<String, u64> = HashMap::new();
+            for (_, files) in index.snapshot() {
+                for f in files.iter() {
+                    let name = f.rsplit('/').next().unwrap_or(f);
+                    if let Some((stem, ext)) = name.rsplit_once('.')
+                        && !stem.is_empty()
+                    {
+                        *counts.entry(ext.to_ascii_lowercase()).or_default() += 1;
+                    }
+                }
+            }
+            (counts, ready)
+        })
+        .await
+        .map_err(error::join)
+    }
+
     /// `fs/find`: the best matches in the workspace's file index (started
     /// if it isn't running, and waited for a little while it is built).
     pub async fn find(
