@@ -146,6 +146,9 @@ pub const HIGHLIGHT_FOR: Duration = Duration::from_millis(2_500);
 const UNDO_GROUP_WINDOW: Duration = Duration::from_millis(800);
 /// How often held remote changes check whether a composition ended.
 const COMPOSITION_POLL: Duration = Duration::from_millis(30);
+/// How long typing pauses before the language server's outline is asked
+/// again.
+const OUTLINE_QUIET: Duration = Duration::from_millis(300);
 
 pub(crate) const KEY_CONTEXT: &str = "FileEditor";
 
@@ -308,6 +311,10 @@ pub struct FileEditor {
     pending_reveal: Option<Option<coqo_protocol::methods::editor::Range>>,
     /// A navigation target to reveal once the file opens (#451).
     pending_nav: Option<coqo_protocol::methods::lsp::TextRange>,
+    /// The language server's outline being asked for (#451).
+    outline_request: Task<()>,
+    /// Whether the file's language was on at the last look.
+    language_on: bool,
     /// The workspace's questions.
     questions: Option<Entity<WorkspaceQuestions>>,
     /// The open question popover.
@@ -480,6 +487,8 @@ impl FileEditor {
             held_open: None,
             pending_reveal: None,
             pending_nav: None,
+            outline_request: Task::ready(()),
+            language_on: false,
             questions,
             popover: None,
             ask: None,
@@ -977,6 +986,12 @@ impl FileEditor {
                         this.navigate_at(e.offset, crate::codenav::NavKind::Definition, window, cx)
                     },
                 ));
+                // The server's outline once the file's language is turned on.
+                if let Some(bolt) = crate::intellisense::Bolt::global(cx) {
+                    self._subscriptions.push(cx.observe(&bolt, |this, _, cx| {
+                        this.bolt_changed(cx)
+                    }));
+                }
                 let markers = cx.subscribe_in(
                     &editor,
                     window,
@@ -1064,6 +1079,7 @@ impl FileEditor {
             self.reveal(range, window, cx);
         }
         self.reveal_pending_nav(window, cx);
+        self.ask_outline(Duration::ZERO, cx);
         // The ranges of a list taken before the buffer opened are of the
         // file on disk; list this file again for the open buffer's.
         self.sync_markers(cx);
@@ -1355,6 +1371,7 @@ impl FileEditor {
 
     fn editor_edited(&mut self, event: &EditorEdits, window: &mut Window, cx: &mut Context<Self>) {
         self.follow_ask(cx);
+        self.ask_outline(OUTLINE_QUIET, cx);
         if event.origin != EditOrigin::Local {
             return;
         }

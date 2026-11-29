@@ -566,6 +566,56 @@ fn the_last_edit_location_is_remembered() {
     });
 }
 
+/// Turn Kotlin on with the bolt, as the user would.
+fn turn_kotlin_on(ui: &mut Ui) {
+    use coqo_protocol::methods::intellisense as ism;
+    let (workspace, _) = ui.workspace().unwrap();
+    ui.fixture.daemon.with_client(async |client| {
+        client
+            .request::<ism::Set>(ism::SetParams {
+                workspace,
+                language: "kotlin".into(),
+                on: true,
+            })
+            .await
+            .unwrap();
+    });
+}
+
+/// With Kotlin on (the bolt), the outline and breadcrumbs are the language
+/// server's (#194's views read them through `CodeEditor::outline`).
+#[test]
+fn the_outline_comes_from_the_language_server_when_it_is_on() {
+    let mut ui = open_ui();
+    turn_kotlin_on(&mut ui);
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let editor = ui.code(&cart).unwrap();
+    // The mock nests `fn total` in `class Cart`.
+    ui.wait_for("the server's outline", |ui| {
+        ui.cx.read(|cx| {
+            let outline = editor.read(cx).outline(cx);
+            outline.len() == 1
+                && outline[0].symbol.name == "Cart"
+                && outline[0]
+                    .children
+                    .iter()
+                    .map(|c| c.symbol.name.as_str())
+                    .eq(["total"])
+        })
+    });
+    // The breadcrumbs too (the mock's ranges cover a symbol's name only).
+    let at = CART.find("total").unwrap() + 1;
+    let crumbs: Vec<(String, Vec<String>)> = ui.cx.read(|cx| {
+        editor
+            .read(cx)
+            .symbols_at(at, cx)
+            .into_iter()
+            .map(|s| (s.name, s.container))
+            .collect()
+    });
+    assert_eq!(crumbs, [("total".to_owned(), vec!["Cart".to_owned()])]);
+}
+
 /// Renders the picker and the references tab offscreen to PNGs for
 /// docs/design/navigation.md. Needs a GPU:
 /// `cargo test -p coqo -- --ignored navigation_screenshots`. Writes to
