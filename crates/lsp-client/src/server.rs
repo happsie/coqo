@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::capabilities::client_capabilities;
-use crate::registry::ServerDef;
+use crate::registry::{Configured, ServerDef};
 use crate::rpc::{CallError, Connection, Incoming, METHOD_NOT_FOUND, RpcError};
 use crate::text::Encoding;
 
@@ -59,6 +59,7 @@ struct Watch {
 #[derive(Debug)]
 pub struct Server {
     def: Arc<ServerDef>,
+    config: Configured,
     root: PathBuf,
     folders: Vec<PathBuf>,
     generation: u64,
@@ -87,10 +88,13 @@ fn file_uri(p: &Path) -> String {
 
 impl Server {
     /// Initialize a server over `conn` for project `root` of a workspace
-    /// whose folders are `folders`. `generation` numbers the instance
+    /// whose folders are `folders`, configured with `config` (its
+    /// definition's, for this root). `generation` numbers the instance
     /// (handles of an older one are stale).
+    #[allow(clippy::too_many_arguments)]
     pub async fn start(
         def: Arc<ServerDef>,
+        config: Configured,
         root: PathBuf,
         folders: Vec<PathBuf>,
         generation: u64,
@@ -100,6 +104,7 @@ impl Server {
     ) -> Result<Arc<Self>, StartError> {
         let server = Arc::new(Self {
             def,
+            config,
             root,
             folders,
             generation,
@@ -123,7 +128,7 @@ impl Server {
             "locale": "en",
             "rootPath": server.root.display().to_string(),
             "rootUri": file_uri(&server.root),
-            "initializationOptions": server.def.init_options.clone().unwrap_or(Value::Null),
+            "initializationOptions": server.config.init_options.clone().unwrap_or(Value::Null),
             "capabilities": client_capabilities(),
             "trace": "off",
             "workspaceFolders": folders,
@@ -138,10 +143,10 @@ impl Server {
         let _ = server.caps.set(caps);
         let _ = server.encoding.set(encoding);
         server.conn.notify("initialized", json!({}));
-        if !server.def.settings.is_null() {
+        if !server.config.settings.is_null() {
             server.conn.notify(
                 "workspace/didChangeConfiguration",
-                json!({"settings": server.def.settings}),
+                json!({"settings": server.config.settings}),
             );
         }
         Ok(server)
@@ -150,6 +155,11 @@ impl Server {
     /// Its definition.
     pub fn def(&self) -> &Arc<ServerDef> {
         &self.def
+    }
+
+    /// Its configuration for this root.
+    pub fn config(&self) -> &Configured {
+        &self.config
     }
 
     /// Its id.
@@ -408,7 +418,7 @@ async fn serve_incoming(
                         Ok(Value::Array(
                             items
                                 .iter()
-                                .map(|i| s.def.setting(i.get("section").and_then(Value::as_str)))
+                                .map(|i| s.config.section(i.get("section").and_then(Value::as_str)))
                                 .collect(),
                         ))
                     }

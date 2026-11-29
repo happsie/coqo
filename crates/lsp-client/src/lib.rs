@@ -25,6 +25,7 @@
 
 pub mod capabilities;
 pub mod convert;
+pub mod lang;
 pub mod manager;
 pub mod mock;
 pub mod registry;
@@ -32,7 +33,7 @@ pub mod rpc;
 pub mod server;
 pub mod text;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use coqo_protocol::methods::lsp::{Applied, ApplyFailure};
@@ -46,6 +47,7 @@ pub use server::BoxFuture;
 #[derive(Debug, Default)]
 pub struct DiskHost {
     overrides: Mutex<HashMap<String, String>>,
+    options: Mutex<HashMap<String, BTreeMap<String, serde_json::Value>>>,
 }
 
 impl DiskHost {
@@ -60,6 +62,16 @@ impl DiskHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(server.to_owned(), command.to_owned());
+    }
+
+    /// Set `server`'s option `key` (`lsp.<server>.<key>`).
+    pub fn set_option(&self, server: &str, key: &str, value: serde_json::Value) {
+        self.options
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(server.to_owned())
+            .or_default()
+            .insert(key.to_owned(), value);
     }
 }
 
@@ -112,6 +124,19 @@ impl LspHost for DiskHost {
             .unwrap_or_else(|e| e.into_inner())
             .get(server)
             .cloned()
+    }
+
+    fn server_options(
+        &self,
+        _workspace: &str,
+        def: &ServerDef,
+    ) -> BTreeMap<String, serde_json::Value> {
+        self.options
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&def.id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn apply_edits(&self, _workspace: &str, edits: Vec<HostEdit>) -> BoxFuture<Applied> {

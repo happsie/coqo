@@ -221,7 +221,11 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     // Language servers (#47): they mirror the open buffers and write
     // through them.
     let lsp_service = lsp::LspService::new(
-        coqo_lsp_client::ManagerConfig::default(),
+        coqo_lsp_client::ManagerConfig {
+            // rust-analyzer's target dirs live here (#453).
+            data_dir: Some(ctx.data.root().to_path_buf()),
+            ..coqo_lsp_client::ManagerConfig::default()
+        },
         Arc::clone(&buffers),
         Arc::clone(&workspaces),
         Some(Arc::clone(&settings_service)),

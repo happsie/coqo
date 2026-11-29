@@ -15,7 +15,15 @@
 //! (#452). [`Resolution`] says which won (`user`, `path`, `managed`) or what
 //! was tried when none did: the "missing" state the bolt and the installer
 //! act on.
+//!
+//! **Per-language integrations** live in [`crate::lang`]: one module per
+//! language (`lang::rust`) builds its [`ServerDef`]s with what is specific
+//! to it: a root finder ([`ServerDef::root_finder`]), the options users set
+//! (`lsp.<id>.<option>`, [`ServerOption`]), and a configure function that
+//! turns them into the server's `initializationOptions` and settings for one
+//! project root ([`ServerDef::configure`]).
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,6 +36,144 @@ use serde_json::{Value, json};
 /// The settings key of a server's command override.
 pub fn setting_key(server: &str) -> String {
     format!("lsp.{server}.command")
+}
+
+/// The settings key of a server's option `option`: `lsp.<id>.<option>`.
+pub fn option_key(server: &str, option: &str) -> String {
+    format!("lsp.{server}.{option}")
+}
+
+/// The type and default of a [`ServerOption`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum OptionKind {
+    /// On or off.
+    Boolean(bool),
+    /// Text.
+    String(String),
+    /// One of `values`.
+    Enum {
+        /// The choices.
+        values: Vec<String>,
+        /// The default choice.
+        default: String,
+    },
+    /// A list of strings, empty by default.
+    StringList,
+}
+
+/// A setting a server definition declares, `lsp.<id>.<key>`: the settings
+/// page shows it, and the server's [`ServerDef::configure`] reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerOption {
+    /// Its key under `lsp.<id>.` (`check_command`).
+    pub key: String,
+    /// Its title on the settings page.
+    pub title: String,
+    /// What it does.
+    pub description: String,
+    /// Its type and default.
+    pub kind: OptionKind,
+    /// Only the user's settings may set it, not a repository's: anything
+    /// that picks a path or a program.
+    pub user_only: bool,
+}
+
+impl ServerOption {
+    /// An option `key` of kind `kind`.
+    pub fn new(key: &str, title: &str, kind: OptionKind, description: &str) -> Self {
+        Self {
+            key: key.to_owned(),
+            title: title.to_owned(),
+            description: description.to_owned(),
+            kind,
+            user_only: false,
+        }
+    }
+
+    /// Only the user's settings may set it.
+    pub fn user_only(mut self) -> Self {
+        self.user_only = true;
+        self
+    }
+}
+
+/// What a server's configuration for one instance is computed from.
+#[derive(Clone, Copy, Debug)]
+pub struct ConfigContext<'a> {
+    /// The instance's project root.
+    pub root: &'a Path,
+    /// Coqo's data folder, where a server may keep per-project state that
+    /// does not belong in the repository (rust-analyzer's target dir).
+    pub data_dir: Option<&'a Path>,
+    /// The server's [`ServerOption`]s as set (the user's, or the
+    /// workspace's for options a repository may set), by option key.
+    /// Options not set are missing: their default applies.
+    pub options: &'a BTreeMap<String, Value>,
+}
+
+impl ConfigContext<'_> {
+    /// Option `key` as a string, if set to one.
+    pub fn str(&self, key: &str) -> Option<&str> {
+        self.options.get(key).and_then(Value::as_str)
+    }
+
+    /// Option `key` as a bool, if set to one.
+    pub fn bool(&self, key: &str) -> Option<bool> {
+        self.options.get(key).and_then(Value::as_bool)
+    }
+
+    /// Option `key` as a list of strings (empty if not set).
+    pub fn strings(&self, key: &str) -> Vec<String> {
+        self.options
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// One instance's configuration: sent as `initializationOptions`, answered
+/// to `workspace/configuration`, and pushed with
+/// `workspace/didChangeConfiguration`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Configured {
+    /// `initializationOptions`.
+    pub init_options: Option<Value>,
+    /// The settings, by section.
+    pub settings: Value,
+}
+
+impl Configured {
+    /// Its settings section `section` (`java.format`), or all of them.
+    pub fn section(&self, section: Option<&str>) -> Value {
+        settings_section(&self.settings, section)
+    }
+}
+
+/// Computes a server's [`Configured`] for one instance.
+pub type ConfigureFn = fn(&ServerDef, &ConfigContext<'_>) -> Configured;
+
+/// Finds a file's project root within workspace root `top` when root
+/// markers are not enough (a Cargo workspace). `None`: use the markers.
+pub type RootFinder = fn(file: &Path, top: &Path) -> Option<PathBuf>;
+
+fn settings_section(settings: &Value, section: Option<&str>) -> Value {
+    let Some(section) = section.filter(|s| !s.is_empty()) else {
+        return settings.clone();
+    };
+    let mut v = settings;
+    for part in section.split('.') {
+        match v.get(part) {
+            Some(next) => v = next,
+            None => return Value::Null,
+        }
+    }
+    v.clone()
 }
 
 /// Files a server serves, as one language id.
@@ -223,6 +369,19 @@ pub struct ServerDef {
     pub runtime: Option<Runtime>,
     /// How long `initialize` may take (JDT LS imports a Maven build first).
     pub init_timeout: Duration,
+    /// Launchers that are not the server: a `PATH` hit that is one of these
+    /// programs (followed through symlinks) is skipped. rustup's proxy
+    /// `~/.cargo/bin/rust-analyzer` is a link to `rustup` and fails when the
+    /// component is not installed; the probe asks rustup instead.
+    pub launchers: Vec<String>,
+    /// Its own project-root rule, tried before the markers.
+    pub root_finder: Option<RootFinder>,
+    /// Settings it declares (`lsp.<id>.<key>`).
+    pub options: Vec<ServerOption>,
+    /// Computes an instance's configuration from its root and options;
+    /// without one, [`ServerDef::init_options`] and [`ServerDef::settings`]
+    /// are used as they are.
+    pub configure: Option<ConfigureFn>,
     globs: Arc<Vec<(String, GlobSet)>>,
 }
 
@@ -247,6 +406,10 @@ impl ServerDef {
             install: None,
             runtime: None,
             init_timeout: Duration::from_secs(120),
+            launchers: Vec::new(),
+            root_finder: None,
+            options: Vec::new(),
+            configure: None,
             globs: Arc::default(),
         };
         def.compile();
@@ -338,6 +501,42 @@ impl ServerDef {
         self
     }
 
+    /// `PATH` hits that are one of `launchers` are not the server.
+    pub fn launchers(mut self, launchers: &[&str]) -> Self {
+        self.launchers = launchers.iter().map(|l| (*l).to_owned()).collect();
+        self
+    }
+
+    /// With its own project-root rule.
+    pub fn root_finder(mut self, finder: RootFinder) -> Self {
+        self.root_finder = Some(finder);
+        self
+    }
+
+    /// With options users set.
+    pub fn options(mut self, options: Vec<ServerOption>) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// With a configure function.
+    pub fn configure(mut self, configure: ConfigureFn) -> Self {
+        self.configure = Some(configure);
+        self
+    }
+
+    /// Its configuration for one instance: [`ServerDef::configure`]'s, else
+    /// the static options and settings.
+    pub fn configured(&self, cx: &ConfigContext<'_>) -> Configured {
+        match self.configure {
+            Some(f) => f(self, cx),
+            None => Configured {
+                init_options: self.init_options.clone(),
+                settings: self.settings.clone(),
+            },
+        }
+    }
+
     /// The language id of `path` if this server serves it.
     pub fn language_of(&self, path: &Path) -> Option<&str> {
         let name = path.file_name()?;
@@ -369,6 +568,9 @@ impl ServerDef {
     /// outermost folder from the file's up to `top` holding a root marker,
     /// else `top`.
     pub fn project_root(&self, file: &Path, top: &Path) -> PathBuf {
+        if let Some(root) = self.root_finder.and_then(|f| f(file, top)) {
+            return root;
+        }
         let mut found = None;
         let mut dir = file.parent();
         while let Some(d) = dir {
@@ -391,17 +593,7 @@ impl ServerDef {
 
     /// Its settings section `section` (`java.format`), or all of them.
     pub fn setting(&self, section: Option<&str>) -> Value {
-        let Some(section) = section.filter(|s| !s.is_empty()) else {
-            return self.settings.clone();
-        };
-        let mut v = &self.settings;
-        for part in section.split('.') {
-            match v.get(part) {
-                Some(next) => v = next,
-                None => return Value::Null,
-            }
-        }
-        v.clone()
+        settings_section(&self.settings, section)
     }
 }
 
@@ -606,39 +798,7 @@ fn builtin_defs() -> Vec<ServerDef> {
             },
             Some(Runtime::new("go", Some(1))),
         ),
-        ServerDef::new(
-            "rust-analyzer",
-            "Rust (rust-analyzer)",
-            "rust-analyzer",
-            vec![DocumentFilter::new("rust", &["*.rs"])],
-        )
-        .probe(&["rustup", "which", "rust-analyzer"])
-        .roots(RootMode::Outermost, &["Cargo.toml", "rust-project.json"])
-        .version_args(&["--version"])
-        .install(
-            InstallRecipe::Archive {
-                url_template:
-                    "https://github.com/rust-lang/rust-analyzer/releases/download/{version}/{asset}"
-                        .into(),
-                version: "2025-08-25".into(),
-                format: ArchiveFormat::Gz,
-                assets: [
-                    ("linux-x64", "rust-analyzer-x86_64-unknown-linux-gnu.gz"),
-                    ("linux-arm64", "rust-analyzer-aarch64-unknown-linux-gnu.gz"),
-                    ("darwin-x64", "rust-analyzer-x86_64-apple-darwin.gz"),
-                    ("darwin-arm64", "rust-analyzer-aarch64-apple-darwin.gz"),
-                ]
-                .into_iter()
-                .map(|(platform, asset)| ArchiveAsset {
-                    platform: platform.into(),
-                    asset: asset.into(),
-                    sha256: None,
-                })
-                .collect(),
-                entry: "rust-analyzer".into(),
-            },
-            None,
-        ),
+        crate::lang::rust::server(),
     ]
 }
 
@@ -688,6 +848,19 @@ fn is_executable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// Which of `def`'s launchers `program` is, following symlinks.
+fn launcher_of<'a>(def: &'a ServerDef, program: &Path) -> Option<&'a str> {
+    if def.launchers.is_empty() {
+        return None;
+    }
+    let real = std::fs::canonicalize(program).ok()?;
+    let name = real.file_name()?.to_str()?;
+    def.launchers
+        .iter()
+        .find(|l| name == l.as_str())
+        .map(String::as_str)
+}
+
 /// Resolve `def`'s command: the user's override, then `PATH` (and its
 /// probe), then the managed install folder. Blocking (it may stat files and
 /// run the probe): call it off the async workers.
@@ -716,6 +889,11 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
     for name in &def.commands {
         r.tried.push(format!("{name} on PATH"));
         if let Some(p) = on_path(name, lookup.path.as_ref()) {
+            if let Some(launcher) = launcher_of(def, &p) {
+                r.tried
+                    .push(format!("{} is {launcher}'s proxy: skipped", p.display()));
+                continue;
+            }
             r.program = Some(p);
             r.source = Some(CommandSource::Path);
             return r;

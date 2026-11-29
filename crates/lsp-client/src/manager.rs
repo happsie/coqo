@@ -53,7 +53,9 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::convert::{Converter, file_uri, target, uri_path};
-use crate::registry::{Lookup, Registry, Resolution, ServerDef, probe_version, resolve};
+use crate::registry::{
+    ConfigContext, Lookup, Registry, Resolution, ServerDef, probe_version, resolve,
+};
 use crate::rpc::{CallError, Connection};
 use crate::server::{BoxFuture, Server, ServerSink, SyncKind};
 use crate::text::{Encoding, Text};
@@ -86,6 +88,9 @@ pub struct ManagerConfig {
     pub shutdown_timeout: Duration,
     /// `<data>/language-servers` (#452).
     pub managed_dir: Option<PathBuf>,
+    /// Coqo's data folder, for servers' per-project state outside the
+    /// repository (rust-analyzer's target dir); `None` in tests and tools.
+    pub data_dir: Option<PathBuf>,
     /// `PATH` to look for commands on (the daemon's when `None`).
     pub path_env: Option<OsString>,
     /// Run servers' probe commands (`rustup which`).
@@ -110,6 +115,7 @@ impl Default for ManagerConfig {
             sync_wait: Duration::from_millis(250),
             shutdown_timeout: Duration::from_secs(3),
             managed_dir: None,
+            data_dir: None,
             path_env: None,
             probe: true,
             idle_after: Some(Duration::from_secs(30 * 60)),
@@ -146,6 +152,13 @@ pub struct HostEdit {
 pub trait LspHost: Send + Sync + 'static {
     /// The user's `lsp.<server>.command`, if set.
     fn command_override(&self, server: &str) -> Option<String>;
+    /// `def`'s options ([`ServerDef::options`], `lsp.<server>.<key>`) as set
+    /// for `workspace`, by option key; read before each (re)start. None set
+    /// by default.
+    fn server_options(&self, workspace: &str, def: &ServerDef) -> BTreeMap<String, Value> {
+        let _ = (workspace, def);
+        BTreeMap::new()
+    }
     /// Apply edits through the normal write path: open buffers are edited,
     /// other files written.
     fn apply_edits(&self, workspace: &str, edits: Vec<HostEdit>) -> BoxFuture<Applied>;
@@ -2621,8 +2634,10 @@ impl LspManager {
         Ok(out)
     }
 
-    /// `lsp/diagnostics`: pulled from servers that support it, the pushed
-    /// set from the others.
+    /// `lsp/diagnostics`: pulled from servers that support it, plus what
+    /// every server pushed. Servers may do both: rust-analyzer's own
+    /// diagnostics are pulled while flycheck's (`cargo check` on save) are
+    /// only pushed.
     pub async fn diagnostics(&self, doc: &DocRef) -> Result<DiagnosticsResult, ErrorObject> {
         let (servers, _text, uri, rev) = match self.prepare(doc, "textDocumentSync").await {
             Ok(x) => x,
@@ -2654,7 +2669,6 @@ impl LspManager {
                         let mut conv = self.converter(&s, &doc.workspace);
                         out.diagnostics
                             .extend(items.into_iter().map(|d| conv.diagnostic(d, &uri)));
-                        continue;
                     }
                     Ok(Ok(_)) => {}
                     Ok(Err(e)) => out.problems.push(call_problem(s.id(), &e)),
@@ -2667,7 +2681,11 @@ impl LspManager {
                 .get(&(doc.workspace.clone(), uri.clone(), s.id().to_owned()))
                 .map(|d| d.diagnostics.clone())
                 .unwrap_or_default();
-            out.diagnostics.extend(pushed);
+            for d in pushed {
+                if !out.diagnostics.contains(&d) {
+                    out.diagnostics.push(d);
+                }
+            }
         }
         Ok(out)
     }
@@ -3046,8 +3064,17 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             });
         }
         let folders: Vec<PathBuf> = mgr.roots(&inst.key.0).into_iter().map(|(_, p)| p).collect();
+        // Its configuration for this root, from the options as set now: a
+        // settings change applies when the server (re)starts.
+        let options = mgr.host.server_options(&inst.key.0, &def);
+        let configured = def.configured(&ConfigContext {
+            root: &inst.key.2,
+            data_dir: mgr.config.data_dir.as_deref(),
+            options: &options,
+        });
         let started = Server::start(
             Arc::clone(&def),
+            configured,
             inst.key.2.clone(),
             folders,
             generation,
