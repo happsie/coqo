@@ -6,6 +6,14 @@
 //! The tab follows `skeletons/changes` for its skeleton: a new revision
 //! replaces the one shown (pending comments went back with the last one),
 //! and the review state (answers, seen marks) refreshes in place.
+//!
+//! **Editing** (#279): a shape's stub is edited whole in a code editor in
+//! place of its rows (**Edit stub**, then **Save** or **Cancel**); a flow's
+//! steps are reworded, added, deleted and moved a line up or down from
+//! their ghost rows. Each change is one `skeletons/edit`, and the review
+//! re-renders from the revision it returns, the draft applied. The daemon
+//! keeps the draft and marks the element seen; **Revert to proposal** drops
+//! an element's edit. Answers are never touched.
 
 // Accessors serve the tests and #279/#282.
 #![cfg_attr(not(test), allow(dead_code))]
@@ -22,19 +30,21 @@ use coqo_protocol::methods::{
     editor::LineRange,
     git::LineKind,
     skeletons::{
-        self as skm, AnswerDecisionParams, ApproveSkeletonParams, Decision, MarkSeenParams,
-        ReviewGaps, SendBackSkeletonParams, Skeleton, SkeletonChangeKind, SkeletonChangesParams,
-        SkeletonComment, SkeletonConflicts, SkeletonId, SkeletonParams, SkeletonState,
+        self as skm, AnswerDecisionParams, ApproveSkeletonParams, Decision, EditSkeletonParams,
+        MarkSeenParams, ReviewGaps, SendBackSkeletonParams, Skeleton, SkeletonChangeKind,
+        SkeletonChangesParams, SkeletonComment, SkeletonConflicts, SkeletonId, SkeletonParams,
+        SkeletonState, StepEdit,
     },
 };
 use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, TabItem},
+    editor::CodeEditor,
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-        HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-        ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
-        Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+        AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+        FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+        Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+        StyledText, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
@@ -43,7 +53,7 @@ use coqo_ui::{
 
 use super::{
     OpenSkeletonChat,
-    model::{self, CommentAt, Ghost, PendingComment, RowKind, Rows, StepChange},
+    model::{self, CommentAt, Ghost, NewStepAt, PendingComment, RowKind, Rows, StepChange},
     source::{Compare, SkeletonDiffSource, StubFile},
 };
 use crate::{
@@ -99,6 +109,31 @@ struct Composer {
     _events: Subscription,
 }
 
+/// The stub being edited, in place of its file's rows.
+struct StubEdit {
+    file: usize,
+    element: String,
+    editor: Entity<CodeEditor>,
+}
+
+/// What the step field does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepTarget {
+    /// Reword step `id`.
+    Reword(String),
+    /// Add a step at `index` of the flow's steps, after the file's line
+    /// `after` (1-based, as it is now).
+    Add { index: usize, after: u32 },
+}
+
+/// The field of a step being reworded or added.
+struct StepField {
+    element: String,
+    target: StepTarget,
+    input: Entity<PromptInput>,
+    _events: Subscription,
+}
+
 /// A request in flight from the footer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Busy {
@@ -132,6 +167,14 @@ pub struct SkeletonReview {
     own_words: Option<Entity<PromptInput>>,
     /// The send-back field, while it is open.
     note: Option<Entity<PromptInput>>,
+    stub_edit: Option<StubEdit>,
+    step_field: Option<StepField>,
+    /// Steps the user reworded, moved or added here (ids): marked "edited
+    /// by you" while their flow is edited.
+    touched: HashSet<String>,
+    /// Bumped by each edit sent and each one applied: a `skeletons/get`
+    /// started before is out of date.
+    edit_seq: u64,
     error: Option<String>,
     /// A request's failure, or the daemon's refusal to approve.
     notice: Option<String>,
@@ -155,6 +198,7 @@ pub struct SkeletonReview {
     _changes: Option<Task<()>>,
     _tick: Option<Task<()>>,
     _request: Option<Task<()>>,
+    _edit: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -186,6 +230,10 @@ impl SkeletonReview {
             open_decision: None,
             own_words: None,
             note: None,
+            stub_edit: None,
+            step_field: None,
+            touched: HashSet::new(),
+            edit_seq: 0,
             error: None,
             notice: None,
             busy: None,
@@ -203,6 +251,7 @@ impl SkeletonReview {
             _changes: None,
             _tick: None,
             _request: None,
+            _edit: None,
             _subscriptions: subscriptions,
         };
         this.follow(window, cx);
@@ -248,6 +297,31 @@ impl SkeletonReview {
 
     pub fn note_input(&self) -> Option<&Entity<PromptInput>> {
         self.note.as_ref()
+    }
+
+    /// The stub editor, while a stub is being edited.
+    pub fn stub_editor(&self) -> Option<&Entity<CodeEditor>> {
+        self.stub_edit.as_ref().map(|e| &e.editor)
+    }
+
+    /// The step field, while a step is being reworded or added: its flow,
+    /// what it does and its input.
+    pub fn step_field(&self) -> Option<(&str, &StepTarget, &Entity<PromptInput>)> {
+        self.step_field
+            .as_ref()
+            .map(|f| (f.element.as_str(), &f.target, &f.input))
+    }
+
+    /// Whether element `id` has the user's edit.
+    pub fn is_edited(&self, id: &str) -> bool {
+        self.skeleton
+            .as_ref()
+            .is_some_and(|s| s.review.edited.iter().any(|e| e == id))
+    }
+
+    /// Whether step `id` shows "edited by you".
+    pub fn step_edited(&self, element: &str, step: &str) -> bool {
+        self.touched.contains(step) && self.is_edited(element)
     }
 
     pub fn notice(&self) -> Option<&str> {
@@ -356,6 +430,37 @@ impl SkeletonReview {
             .unwrap_or_else(|| "Every decision answered and every element seen".to_owned())
     }
 
+    /// The footer's changes so far: "1 comment · 2 elements edited", or
+    /// "no changes yet".
+    pub fn changes_text(&self) -> String {
+        let comments = self.comments.len();
+        let edited = self.skeleton.as_ref().map_or(0, |s| s.review.edited.len());
+        let mut parts = Vec::new();
+        if comments > 0 {
+            parts.push(super::count(comments, "comment", "comments"));
+        }
+        if edited > 0 {
+            parts.push(super::count(edited, "element edited", "elements edited"));
+        }
+        if parts.is_empty() {
+            "no changes yet".to_owned()
+        } else {
+            parts.join(" · ")
+        }
+    }
+
+    /// What Send back sends besides the answers: "2 comments, 1 edited
+    /// element".
+    fn sent_back_text(&self) -> String {
+        let comments = self.comments.len();
+        let edited = self.skeleton.as_ref().map_or(0, |s| s.review.edited.len());
+        let mut parts = vec![super::count(comments, "comment", "comments")];
+        if edited > 0 {
+            parts.push(super::count(edited, "edited element", "edited elements"));
+        }
+        parts.join(", ")
+    }
+
     /// The size banner's headline, when it shows.
     pub fn size_text(&self) -> Option<String> {
         let s = self.skeleton.as_ref()?;
@@ -457,6 +562,7 @@ impl SkeletonReview {
             revision: None,
         });
         let id = self.id.clone();
+        let seq = self.edit_seq;
         self._load = Some(cx.spawn_in(window, async move |this, cx| {
             let s = match get.await {
                 Ok(s) => s,
@@ -480,8 +586,17 @@ impl SkeletonReview {
             } else {
                 None
             };
-            this.update_in(cx, |this, window, cx| this.loaded(s, previous, window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                let same = this
+                    .skeleton
+                    .as_ref()
+                    .is_some_and(|old| old.revision == s.revision);
+                // An edit since: its own result is newer.
+                if !(same && this.edit_seq != seq) {
+                    this.loaded(s, previous, window, cx)
+                }
+            })
+            .ok();
         }));
     }
 
@@ -497,15 +612,22 @@ impl SkeletonReview {
             id: self.id.clone(),
             revision: Some(revision),
         });
+        let seq = self.edit_seq;
         self._refresh = Some(cx.spawn_in(window, async move |this, cx| {
             if let Ok(s) = get.await {
-                this.update(cx, |this, cx| {
-                    if this
-                        .skeleton
-                        .as_ref()
-                        .is_some_and(|old| old.revision == s.revision)
-                    {
-                        this.skeleton = Some(Rc::new(s));
+                this.update_in(cx, |this, window, cx| {
+                    let Some(old) = this.skeleton.clone() else {
+                        return;
+                    };
+                    if old.revision != s.revision || this.edit_seq != seq {
+                        return;
+                    }
+                    // Edited elsewhere: the stubs or steps are new.
+                    let reload = old.elements != s.elements;
+                    this.skeleton = Some(Rc::new(s));
+                    if reload {
+                        this.load_files(window, cx);
+                    } else {
                         this.rebuild(cx);
                     }
                 })
@@ -533,6 +655,9 @@ impl SkeletonReview {
             self.own_words = None;
             self.note = None;
             self.notice = None;
+            self.stub_edit = None;
+            self.step_field = None;
+            self.touched.clear();
             self.seen_time.clear();
             self.reported.clear();
             self.expanded.clear();
@@ -594,8 +719,23 @@ impl SkeletonReview {
             comments: &self.comments,
             composer: self.composer.as_ref().map(|c| &c.at),
             open_decision: self.open_decision.as_deref(),
+            editing_stub: self.stub_edit.as_ref().map(|e| e.file),
+            new_step: self.new_step_at(&s),
         });
         cx.notify();
+    }
+
+    /// Where the step being added goes, as the rows take it.
+    fn new_step_at(&self, s: &Skeleton) -> Option<NewStepAt> {
+        let f = self.step_field.as_ref()?;
+        let StepTarget::Add { index, after } = f.target else {
+            return None;
+        };
+        Some(NewStepAt {
+            element: s.elements.iter().position(|e| e.id == f.element)?,
+            index,
+            after: after.saturating_sub(1),
+        })
     }
 
     /// Compare a later revision with the one before, or with the working
@@ -873,7 +1013,7 @@ impl SkeletonReview {
     }
 
     /// **Done**: the words typed answer the decision; close the popover.
-    pub fn close_decision(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_decision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(id), Some(input)) = (self.open_decision.take(), self.own_words.take()) else {
             return;
         };
@@ -887,7 +1027,7 @@ impl SkeletonReview {
             .and_then(|a| a.text.clone())
             .unwrap_or_default();
         if !text.is_empty() && text != current {
-            self.answer(&id, None, Some(text), cx);
+            self.answer(&id, None, Some(text), window, cx);
         }
         self.focus_tab_later(cx);
         self.rebuild(cx);
@@ -899,6 +1039,7 @@ impl SkeletonReview {
         id: &str,
         option: Option<String>,
         text: Option<String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(s) = self.skeleton.clone() else {
@@ -924,10 +1065,10 @@ impl SkeletonReview {
         {
             self.current = Some(element.clone());
         }
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = answer.await;
-            this.update(cx, |this, cx| match result {
-                Ok(_) => this.refresh_now(cx),
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(_) => this.refresh(window, cx),
                 Err(e) => {
                     this.notice = Some(message(e));
                     cx.notify();
@@ -946,36 +1087,7 @@ impl SkeletonReview {
         if let Some(input) = &self.own_words {
             input.update(cx, |i, cx| i.set_text("", window, cx));
         }
-        self.answer(&id, Some(option), None, cx);
-    }
-
-    /// Get the review state again, outside a window update.
-    fn refresh_now(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Daemon::global(cx) else {
-            return;
-        };
-        let Some(revision) = self.skeleton.as_ref().map(|s| s.revision) else {
-            return;
-        };
-        let get = daemon.read(cx).request::<skm::Get>(SkeletonParams {
-            id: self.id.clone(),
-            revision: Some(revision),
-        });
-        self._refresh = Some(cx.spawn(async move |this, cx| {
-            if let Ok(s) = get.await {
-                this.update(cx, |this, cx| {
-                    if this
-                        .skeleton
-                        .as_ref()
-                        .is_some_and(|old| old.revision == s.revision)
-                    {
-                        this.skeleton = Some(Rc::new(s));
-                        this.rebuild(cx);
-                    }
-                })
-                .ok();
-            }
-        }));
+        self.answer(&id, Some(option), None, window, cx);
     }
 
     fn focus_tab_later(&self, cx: &mut Context<Self>) {
@@ -1122,6 +1234,553 @@ impl SkeletonReview {
             .collect()
     }
 
+    // ---- editing ----------------------------------------------------------------
+
+    /// Whether the user can edit now: the revision is under review and
+    /// nothing is being approved or sent back.
+    pub fn can_edit(&self) -> bool {
+        self.busy.is_none()
+            && self
+                .skeleton
+                .as_ref()
+                .is_some_and(|s| s.state == SkeletonState::Proposed)
+    }
+
+    /// Send the user's edit of one element. The review re-renders from the
+    /// revision the daemon returns, the draft applied (and the element
+    /// seen).
+    fn send_edit(
+        &mut self,
+        element: &str,
+        stub: Option<String>,
+        steps: Option<Vec<StepEdit>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.skeleton.clone() else {
+            return;
+        };
+        if !self.can_edit() {
+            return;
+        }
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        let call = daemon.read(cx).request::<skm::Edit>(EditSkeletonParams {
+            id: s.id.clone(),
+            revision: s.revision,
+            element: element.to_owned(),
+            stub,
+            steps,
+        });
+        self.edit_seq += 1;
+        self.notice = None;
+        self.current = Some(element.to_owned());
+        let element = element.to_owned();
+        let before: HashSet<String> = s
+            .elements
+            .iter()
+            .filter_map(|e| e.flow.as_ref())
+            .flat_map(|f| f.steps.iter().map(|st| st.id.clone()))
+            .collect();
+        self._edit = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(s) => {
+                        if this
+                            .skeleton
+                            .as_ref()
+                            .is_none_or(|old| old.revision != s.revision)
+                        {
+                            return;
+                        }
+                        this.edit_seq += 1;
+                        // A step added here is the user's.
+                        if let Some(flow) = s
+                            .elements
+                            .iter()
+                            .find(|e| e.id == element)
+                            .and_then(|e| e.flow.as_ref())
+                        {
+                            this.touched.extend(
+                                flow.steps
+                                    .iter()
+                                    .filter(|st| !before.contains(&st.id))
+                                    .map(|st| st.id.clone()),
+                            );
+                        }
+                        if this
+                            .stub_edit
+                            .as_ref()
+                            .is_some_and(|e| e.element == element)
+                        {
+                            this.stub_edit = None;
+                            this.focus_tab_later(cx);
+                        }
+                        if this
+                            .step_field
+                            .as_ref()
+                            .is_some_and(|f| f.element == element)
+                        {
+                            this.step_field = None;
+                            this.focus_tab_later(cx);
+                        }
+                        this.skeleton = Some(Rc::new(s));
+                        this.load_files(window, cx);
+                    }
+                    Err(e) => this.notice = Some(message(e)),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// **Revert to proposal**: drop the user's edit of element `id`.
+    pub fn revert(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(flow) = self
+            .skeleton
+            .as_ref()
+            .and_then(|s| s.elements.iter().find(|e| e.id == id))
+            .and_then(|e| e.flow.as_ref())
+        {
+            for st in &flow.steps {
+                self.touched.remove(&st.id);
+            }
+        }
+        if self.stub_edit.as_ref().is_some_and(|e| e.element == id) {
+            self.stub_edit = None;
+        }
+        self.send_edit(id, None, None, window, cx);
+    }
+
+    // ---- editing a stub ---------------------------------------------------------
+
+    /// The stub of shape element `id` as the review has it (the draft
+    /// applied): its new side.
+    pub fn stub_text(&self, id: &str) -> Option<String> {
+        let s = self.skeleton.as_ref()?;
+        let ix = s.elements.iter().position(|e| e.id == id)?;
+        let shape = s.elements[ix].shape.as_ref()?;
+        if shape.change == skm::ShapeChange::Remove {
+            return None;
+        }
+        if let Some(stub) = &shape.stub {
+            return Some(stub.clone());
+        }
+        // A move without a stub: the file it moves.
+        let f = self.files.iter().find(|f| f.shape == Some(ix))?;
+        Some(
+            f.lines()
+                .iter()
+                .filter(|l| l.new_line.is_some())
+                .map(|l| {
+                    if l.newline {
+                        format!("{}\n", l.text)
+                    } else {
+                        l.text.clone()
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// **Edit stub**: shape element `id`'s stub, whole, in a code editor in
+    /// place of its file's rows.
+    pub fn start_stub_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_edit() {
+            return;
+        }
+        let Some(s) = self.skeleton.clone() else {
+            return;
+        };
+        let Some(ix) = s.elements.iter().position(|e| e.id == id) else {
+            return;
+        };
+        let Some(file) = self.files.iter().position(|f| f.shape == Some(ix)) else {
+            return;
+        };
+        let Some(text) = self.stub_text(id) else {
+            return;
+        };
+        let language = coqo_ui::editor::language_for_path(&self.files[file].path);
+        let editor = cx.new(|cx| {
+            let mut editor = CodeEditor::new(text, window, cx);
+            editor.set_language(language, cx);
+            editor
+        });
+        editor.update(cx, |e, cx| e.focus(window, cx));
+        self.step_field = None;
+        self.stub_edit = Some(StubEdit {
+            file,
+            element: id.to_owned(),
+            editor,
+        });
+        self.current = Some(id.to_owned());
+        self.rebuild(cx);
+        if let Some(ix) = self
+            .rows
+            .rows
+            .iter()
+            .position(|r| matches!(r.kind, RowKind::StubEditor(_)))
+        {
+            self.reveal = Some((ix, false));
+        }
+    }
+
+    /// **Cancel**: close the stub editor; nothing changes.
+    pub fn cancel_stub_edit(&mut self, cx: &mut Context<Self>) {
+        self.stub_edit = None;
+        self.focus_tab_later(cx);
+        self.rebuild(cx);
+    }
+
+    /// **Save**: the editor's text is the stub. The proposal's own text
+    /// drops the edit (the daemon compares).
+    pub fn save_stub_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = &self.stub_edit else {
+            return;
+        };
+        let text = edit.editor.read(cx).text(cx);
+        let element = edit.element.clone();
+        if self.stub_text(&element).as_deref() == Some(text.as_str()) {
+            self.cancel_stub_edit(cx);
+            return;
+        }
+        self.send_edit(&element, Some(text), None, window, cx);
+    }
+
+    // ---- editing steps ------------------------------------------------------------
+
+    /// Flow element `id`'s steps as (id, text, the 1-based line of the file
+    /// as it is now that the step goes after).
+    pub fn step_lines(&self, id: &str) -> Vec<(String, String, u32)> {
+        self.skeleton
+            .as_ref()
+            .and_then(|s| s.elements.iter().find(|e| e.id == id))
+            .and_then(|e| e.flow.as_ref())
+            .map(|f| {
+                f.steps
+                    .iter()
+                    .map(|st| {
+                        (
+                            st.id.clone(),
+                            st.text.clone(),
+                            model::after_line(&st.after) + 1,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The lines of flow element `id`'s anchored code a step can go after
+    /// (1-based, of the file as it is now), leaving out lines the stub
+    /// removes (a step there would show at the line before).
+    pub fn anchor_lines(&self, id: &str) -> Vec<u32> {
+        let Some(s) = &self.skeleton else {
+            return Vec::new();
+        };
+        let Some(ix) = s.elements.iter().position(|e| e.id == id) else {
+            return Vec::new();
+        };
+        let Some(flow) = &s.elements[ix].flow else {
+            return Vec::new();
+        };
+        let span = flow
+            .anchor
+            .resolution
+            .and_then(|r| r.range)
+            .unwrap_or(flow.anchor.anchor.range);
+        let span = crate::questions::span_lines(&span);
+        let file = self.files.iter().find(|f| f.flows.contains(&ix));
+        // The daemon's range: from the anchor's first line to its last.
+        (span.start + 1..=span.end)
+            .filter(|&l| {
+                file.is_none_or(|f| {
+                    f.worktree_to_new
+                        .get((l - 1) as usize)
+                        .is_none_or(|n| n.is_some())
+                })
+            })
+            .collect()
+    }
+
+    /// The steps as they are, as `skeletons/edit` takes them: each keeps
+    /// its line.
+    fn step_edits(steps: &[(String, String, u32)]) -> Vec<StepEdit> {
+        steps
+            .iter()
+            .map(|(id, text, _)| StepEdit {
+                id: Some(id.clone()),
+                text: text.clone(),
+                after_line: None,
+            })
+            .collect()
+    }
+
+    /// Open the step field on flow element `element` (`target` says what it
+    /// does).
+    fn open_step_field(
+        &mut self,
+        element: &str,
+        target: StepTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_edit() {
+            return;
+        }
+        let text = match &target {
+            StepTarget::Reword(step) => self
+                .step_lines(element)
+                .into_iter()
+                .find(|(id, _, _)| id == step)
+                .map(|(_, text, _)| text)
+                .unwrap_or_default(),
+            StepTarget::Add { .. } => String::new(),
+        };
+        let input = cx.new(|cx| {
+            let mut input = PromptInput::new("What happens here, in one line", 1, 3, window, cx);
+            input.set_text(text, window, cx);
+            input
+        });
+        let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
+            PromptInputEvent::Submit => this.save_step_field(window, cx),
+            PromptInputEvent::Cancel => this.close_step_field(cx),
+            _ => {}
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.stub_edit = None;
+        self.step_field = Some(StepField {
+            element: element.to_owned(),
+            target: target.clone(),
+            input,
+            _events: events,
+        });
+        self.current = Some(element.to_owned());
+        self.rebuild(cx);
+        let row = self
+            .rows
+            .rows
+            .iter()
+            .position(|r| match (&r.kind, &target) {
+                (RowKind::NewStep { .. }, StepTarget::Add { .. }) => true,
+                (RowKind::Ghost(g), StepTarget::Reword(step)) => &g.step == step && g.is_current(),
+                _ => false,
+            });
+        if let Some(ix) = row {
+            self.reveal = Some((ix, false));
+        }
+    }
+
+    /// **Edit** on a step: reword it in place.
+    pub fn start_reword(
+        &mut self,
+        element: &str,
+        step: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_step_field(element, StepTarget::Reword(step.to_owned()), window, cx);
+    }
+
+    /// A new step at `index` of the flow's steps, after line `after` of the
+    /// file (1-based).
+    pub fn start_add_step(
+        &mut self,
+        element: &str,
+        index: usize,
+        after: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_step_field(element, StepTarget::Add { index, after }, window, cx);
+    }
+
+    /// "+ Add a step here" under a flow's last step: after it, on its line.
+    pub fn add_step_at_end(&mut self, element: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let steps = self.step_lines(element);
+        let Some((_, _, line)) = steps.last() else {
+            return;
+        };
+        let (index, line) = (steps.len(), *line);
+        self.start_add_step(element, index, line, window, cx);
+    }
+
+    /// "+ Step" on a line of the anchored code: a step after line `line`
+    /// (1-based), after the steps already at or above it.
+    pub fn add_step_after_line(
+        &mut self,
+        element: &str,
+        line: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let steps = self.step_lines(element);
+        let index = steps
+            .iter()
+            .rposition(|(_, _, l)| *l <= line)
+            .map_or(0, |k| k + 1);
+        self.start_add_step(element, index, line, window, cx);
+    }
+
+    pub fn close_step_field(&mut self, cx: &mut Context<Self>) {
+        self.step_field = None;
+        self.focus_tab_later(cx);
+        self.rebuild(cx);
+    }
+
+    /// **Save** in the step field: the reworded or the added step.
+    pub fn save_step_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = &self.step_field else {
+            return;
+        };
+        let text = field.input.read(cx).text(cx).trim().to_owned();
+        let element = field.element.clone();
+        let target = field.target.clone();
+        if text.is_empty() {
+            return;
+        }
+        let steps = self.step_lines(&element);
+        let mut edits = Self::step_edits(&steps);
+        match target {
+            StepTarget::Reword(step) => {
+                let Some(k) = steps.iter().position(|(id, _, _)| *id == step) else {
+                    return;
+                };
+                if steps[k].1 == text {
+                    self.close_step_field(cx);
+                    return;
+                }
+                edits[k].text = text;
+                self.touched.insert(step);
+            }
+            StepTarget::Add { index, after } => {
+                edits.insert(
+                    index.min(edits.len()),
+                    StepEdit {
+                        id: None,
+                        text,
+                        after_line: Some(after),
+                    },
+                );
+            }
+        }
+        self.send_edit(&element, None, Some(edits), window, cx);
+    }
+
+    /// **Delete** a step. A flow keeps one at least: the whole element goes
+    /// in a comment instead.
+    pub fn delete_step(
+        &mut self,
+        element: &str,
+        step: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let steps = self.step_lines(element);
+        if steps.len() < 2 {
+            return;
+        }
+        let edits: Vec<StepEdit> = Self::step_edits(&steps)
+            .into_iter()
+            .filter(|e| e.id.as_deref() != Some(step))
+            .collect();
+        if edits.len() == steps.len() {
+            return;
+        }
+        self.touched.remove(step);
+        self.send_edit(element, None, Some(edits), window, cx);
+    }
+
+    /// Where moving step `step` one place up or down takes it: (its new
+    /// index, the line it goes after). Past a step on the same line it
+    /// swaps with it; otherwise it goes to the next line of the anchored
+    /// code. `None` at either end of the code.
+    pub fn move_target(&self, element: &str, step: &str, down: bool) -> Option<(usize, u32)> {
+        let steps = self.step_lines(element);
+        let k = steps.iter().position(|(id, _, _)| id == step)?;
+        let line = steps[k].2;
+        // The other steps, with their places now.
+        let rest: Vec<(usize, u32)> = steps
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != k)
+            .map(|(j, (_, _, l))| (j, *l))
+            .collect();
+        if down {
+            if steps.get(k + 1).is_some_and(|(_, _, l)| *l == line) {
+                return Some((k + 1, line));
+            }
+            let to = self.anchor_lines(element).into_iter().find(|l| *l > line)?;
+            // Before the steps already after that line.
+            let index = rest
+                .iter()
+                .position(|(j, l)| *j > k && *l >= to)
+                .unwrap_or(rest.len());
+            Some((index, to))
+        } else {
+            if k > 0 && steps[k - 1].2 == line {
+                return Some((k - 1, line));
+            }
+            let to = self
+                .anchor_lines(element)
+                .into_iter()
+                .rev()
+                .find(|l| *l < line)?;
+            // After the steps already after that line.
+            let index = rest
+                .iter()
+                .rposition(|(j, l)| *j < k && *l <= to)
+                .map_or(0, |p| p + 1);
+            Some((index, to))
+        }
+    }
+
+    /// Move step `step` one place up or down ([`Self::move_target`]).
+    pub fn move_step(
+        &mut self,
+        element: &str,
+        step: &str,
+        down: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((index, line)) = self.move_target(element, step, down) else {
+            return;
+        };
+        let steps = self.step_lines(element);
+        let mut edits = Self::step_edits(&steps);
+        let Some(k) = edits.iter().position(|e| e.id.as_deref() == Some(step)) else {
+            return;
+        };
+        let mut moved = edits.remove(k);
+        moved.after_line = Some(line);
+        edits.insert(index.min(edits.len()), moved);
+        self.touched.insert(step.to_owned());
+        self.send_edit(element, None, Some(edits), window, cx);
+    }
+
+    /// The flow whose anchored code holds row `ix` (a code line), and the
+    /// line of the file as it is now (1-based): where "+ Step" adds one.
+    pub fn line_step_place(&self, ix: usize) -> Option<(String, u32)> {
+        let s = self.skeleton.as_ref()?;
+        let RowKind::Line { file, line } = self.rows.rows.get(ix)?.kind else {
+            return None;
+        };
+        let f = self.files.get(file)?;
+        let n = f.lines().get(line)?.new_line?;
+        let w = f.worktree_to_new.iter().position(|m| *m == Some(n))? as u32 + 1;
+        f.flows.iter().find_map(|&e| {
+            let id = &s.elements[e].id;
+            self.anchor_lines(id).contains(&w).then(|| (id.clone(), w))
+        })
+    }
+
     // ---- approve / send back ----------------------------------------------------
 
     /// **Approve and build**. The daemon checks the gate again.
@@ -1160,7 +1819,7 @@ impl SkeletonReview {
                     Ok(_) => this.load(window, cx),
                     Err(e) if e.code() == Some(codes::SKELETON_NOT_REVIEWED) => {
                         this.notice = Some(format!("Coqo didn't approve it: {}", message(e)));
-                        this.refresh_now(cx);
+                        this.refresh(window, cx);
                     }
                     Err(e) if e.code() == Some(codes::SKELETON_CONFLICT) => {
                         this.notice = Some(conflict_notice(&e));
@@ -1796,6 +2455,7 @@ impl SkeletonReview {
         let (label, glyph) = self.label(e);
         let seen = self.is_seen(&e.id);
         let changed = super::is_changed(s, &e.id);
+        let edited = self.is_edited(&e.id);
         let current = self.current.as_deref() == Some(e.id.as_str());
         let open = s
             .decisions
@@ -1853,10 +2513,30 @@ impl SkeletonReview {
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
-                            .text_color(p.text_muted.hsla())
-                            .truncate()
-                            .child(e.role.clone()),
+                            .flex()
+                            .items_baseline()
+                            .gap(px(4.))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(11.5))
+                                    .text_color(p.text_muted.hsla())
+                                    .truncate()
+                                    .child(e.role.clone()),
+                            )
+                            .when(edited, |d| {
+                                d.child(
+                                    div()
+                                        .id(("skeleton-outline-edited", ix))
+                                        .test_support()
+                                        .flex_none()
+                                        .text_size(px(11.))
+                                        .text_color(p.text_subtle.hsla())
+                                        .child("· edited by you"),
+                                )
+                            }),
                     ),
             )
             .when(changed, |d| {
@@ -2061,29 +2741,11 @@ impl SkeletonReview {
                         .into_any_element()
                 }
                 RowKind::Ghost(g) => self.render_ghost(ix, s, g, &row.decisions, body_bg, cx),
-                RowKind::AddStep { .. } => div()
-                    .id(("skeleton-add-step", ix))
-                    .test_support()
-                    .bg(body_bg)
-                    .min_h(px(26.))
-                    .flex()
-                    .items_center()
-                    .pl(px(160.))
-                    .child(
-                        div()
-                            .px(px(10.))
-                            .py(px(2.))
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_dashed()
-                            .border_color(p.blue.alpha(0.5))
-                            .text_size(px(11.5))
-                            .text_color(p.blue.hsla())
-                            .cursor_pointer()
-                            // TODO(#279): add a step here.
-                            .child("+ Add a step here"),
-                    )
-                    .into_any_element(),
+                RowKind::AddStep { element, .. } => {
+                    self.render_add_step(ix, s, *element, body_bg, cx)
+                }
+                RowKind::NewStep { element, .. } => self.render_new_step(s, *element, body_bg, cx),
+                RowKind::StubEditor(_) => self.render_stub_editor(body_bg, cx),
                 RowKind::Comment(id) => self.render_comment(*id, body_bg, cx),
                 RowKind::Composer => self.render_composer(body_bg, cx),
                 RowKind::Decision(id) => self.render_popover(s, id, body_bg, window, cx),
@@ -2117,6 +2779,7 @@ impl SkeletonReview {
             Compare::Previous => format!("r{} vs r{}", s.revision, s.revision.saturating_sub(1)),
             Compare::WorkingTree => "stubs vs working tree".to_owned(),
         };
+        let edit = self.render_stub_controls(s, fi, cx);
         div()
             .id(("skeleton-file", fi))
             .test_support()
@@ -2180,6 +2843,7 @@ impl SkeletonReview {
                         .child("Not seen yet"),
                 )
             })
+            .children(edit)
             .child(
                 div()
                     .text_size(px(12.))
@@ -2251,7 +2915,53 @@ impl SkeletonReview {
             )
             .child(div().flex_1())
             .children(decisions.iter().map(|d| self.render_chip(s, d, cx)))
+            .children(self.render_stub_controls(s, fi, cx))
             .into_any_element()
+    }
+
+    /// A shape file header's editing controls: **Edit stub**, and once the
+    /// stub is edited, "edited by you" and **Revert to proposal**.
+    fn render_stub_controls(
+        &self,
+        s: &Skeleton,
+        fi: usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let f = &self.files[fi];
+        let Some(ix) = f.shape else {
+            return Vec::new();
+        };
+        let id = s.elements[ix].id.clone();
+        let editable = self.can_edit();
+        let mut out = Vec::new();
+        if self.is_edited(&id) {
+            out.push(self.edited_mark(("skeleton-edited", ix), cx));
+            if editable {
+                out.push(self.revert_button(s, ix, cx));
+            }
+        }
+        let editing = self.stub_edit.as_ref().is_some_and(|e| e.file == fi);
+        if editable && !editing && f.change != Some(skm::ShapeChange::Remove) {
+            out.push(
+                raised(div(), cx)
+                    .id(("skeleton-stub-edit", ix))
+                    .test_support()
+                    .flex_none()
+                    .px(px(10.))
+                    .py(px(3.))
+                    .rounded(px(8.))
+                    .text_size(px(11.5))
+                    .cursor_pointer()
+                    .child("Edit stub")
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.start_stub_edit(&id, window, cx)
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        out
     }
 
     fn render_line(
@@ -2308,6 +3018,9 @@ impl SkeletonReview {
             line: n,
         });
         let group: SharedString = format!("skeleton-line-{ix}").into();
+        let step_place = (self.can_edit() && !f.flows.is_empty())
+            .then(|| self.line_step_place(ix))
+            .flatten();
         div()
             .id(("skeleton-row", ix))
             .test_support()
@@ -2388,6 +3101,36 @@ impl SkeletonReview {
                         .child(icon(Icon::Plus, px(12.), p.panel.hsla()))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_composer(at.clone(), None, window, cx)
+                        })),
+                )
+            })
+            .when_some(step_place, |d, (element, line)| {
+                d.child(
+                    div()
+                        .id(("skeleton-line-add-step", ix))
+                        .test_support()
+                        .absolute()
+                        .right(px(30.))
+                        .top(px(3.))
+                        .h(px(17.))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(p.blue.alpha(0.5))
+                        .bg(p.panel.hsla())
+                        .flex()
+                        .items_center()
+                        .font_family(m.font_ui.clone())
+                        .text_size(px(11.))
+                        .line_height(px(15.))
+                        .text_color(p.blue.hsla())
+                        .cursor_pointer()
+                        .invisible()
+                        .group_hover(group.clone(), |s| s.visible())
+                        .child("+ Step")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add_step_after_line(&element, line, window, cx)
                         })),
                 )
             })
@@ -2485,24 +3228,133 @@ impl SkeletonReview {
             step: g.step.clone(),
         };
         let commented = self.comments.iter().any(|c| c.at == at);
-        let control =
-            |id: &'static str, label: &'static str, raised_style: bool, cx: &mut Context<Self>| {
-                let base = div()
+        let element = s.elements[g.element].id.clone();
+        let rewording = g.is_current()
+            && self.step_field.as_ref().is_some_and(|f| {
+                f.element == element && f.target == StepTarget::Reword(g.step.clone())
+            });
+        let edited = g.is_current() && self.step_edited(&element, &g.step);
+        let editable = self.can_edit() && g.is_current() && !rewording;
+        let steps = self.step_lines(&element).len();
+        let text = if rewording {
+            self.render_step_input(false, cx)
+        } else {
+            div()
+                .id(("skeleton-step-text", ix))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap(px(6.))
+                .border_l_1()
+                .border_dashed()
+                .border_color(p.blue.alpha(0.6))
+                .py(px(4.))
+                .pl(px(10.))
+                .font_family(m.font_ui.clone())
+                .text_size(px(12.5))
+                .line_height(px(20.))
+                .text_color(if struck {
+                    p.text_muted.hsla()
+                } else {
+                    p.text.hsla()
+                })
+                .when(struck, |d| d.line_through())
+                .child(g.text.clone())
+                .when(edited, |d| {
+                    d.child(
+                        div()
+                            .id(("skeleton-step-edited", ix))
+                            .test_support()
+                            .text_size(px(11.))
+                            .text_color(p.text_subtle.hsla())
+                            .child("· edited by you"),
+                    )
+                })
+                .into_any_element()
+        };
+        let mut controls = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .mr(px(12.))
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible());
+        if open && g.is_current() && !rewording {
+            let at = at.clone();
+            controls = controls.child(
+                div()
+                    .id(("skeleton-step-comment", ix))
+                    .test_support()
+                    .size(px(17.))
+                    .rounded(px(6.))
+                    .bg(p.blue.hsla())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .child(icon(Icon::Plus, px(12.), p.panel.hsla()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_composer(at.clone(), None, window, cx)
+                    })),
+            );
+        }
+        if editable {
+            for (down, name, glyph) in [
+                (false, "skeleton-step-up", Icon::ArrowUp),
+                (true, "skeleton-step-down", Icon::ArrowDown),
+            ] {
+                if self.move_target(&element, &g.step, down).is_none() {
+                    continue;
+                }
+                let (element, step) = (element.clone(), g.step.clone());
+                controls = controls.child(
+                    div()
+                        .id((name, ix))
+                        .test_support()
+                        .size(px(22.))
+                        .rounded(px(7.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|d| d.bg(p.surface.hsla()))
+                        .child(icon(glyph, px(13.), p.text_muted.hsla()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.move_step(&element, &step, down, window, cx)
+                        })),
+                );
+            }
+            let (e1, s1) = (element.clone(), g.step.clone());
+            controls = controls.child(
+                raised(div(), cx)
+                    .id(("skeleton-step-edit", ix))
+                    .test_support()
                     .px(px(10.))
                     .py(px(3.))
                     .rounded(px(8.))
                     .text_size(px(11.5))
-                    .cursor_pointer();
-                let base = if raised_style {
-                    raised(base, cx)
-                } else {
-                    base.border_1()
-                        .border_color(p.border.hsla())
-                        .text_color(p.text_muted.hsla())
-                };
-                // TODO(#279): edit, delete and move steps in the review.
-                base.id((id, ix)).test_support().child(label)
-            };
+                    .cursor_pointer()
+                    .child("Edit")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_reword(&e1, &s1, window, cx)
+                    })),
+            );
+            if steps > 1 {
+                let (e2, s2) = (element.clone(), g.step.clone());
+                controls = controls.child(
+                    flat_button(cx)
+                        .id(("skeleton-step-delete", ix))
+                        .test_support()
+                        .child("Delete")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.delete_step(&e2, &s2, window, cx)
+                        })),
+                );
+            }
+        }
         div()
             .id(("skeleton-row", ix))
             .test_support()
@@ -2533,81 +3385,10 @@ impl SkeletonReview {
                             .items_center()
                             .gap(px(10.))
                             .pl(px(indent as f32 * CHAR_WIDTH))
-                            .child(
-                                div()
-                                    .id(("skeleton-step-text", ix))
-                                    .test_support()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .border_l_1()
-                                    .border_dashed()
-                                    .border_color(p.blue.alpha(0.6))
-                                    .py(px(4.))
-                                    .pl(px(10.))
-                                    .font_family(m.font_ui.clone())
-                                    .text_size(px(12.5))
-                                    .line_height(px(20.))
-                                    .text_color(if struck {
-                                        p.text_muted.hsla()
-                                    } else {
-                                        p.text.hsla()
-                                    })
-                                    .when(struck, |d| d.line_through())
-                                    .child(g.text.clone()),
-                            )
+                            .pr(px(if rewording { 12. } else { 0. }))
+                            .child(text)
                             .children(decisions.iter().map(|d| self.render_chip(s, d, cx)))
-                            .when(open && g.is_current(), |d| {
-                                let at = at.clone();
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .mr(px(12.))
-                                        .invisible()
-                                        .group_hover(group.clone(), |s| s.visible())
-                                        .child(
-                                            div()
-                                                .id(("skeleton-step-comment", ix))
-                                                .test_support()
-                                                .size(px(17.))
-                                                .rounded(px(6.))
-                                                .bg(p.blue.hsla())
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .cursor_pointer()
-                                                .child(icon(Icon::Plus, px(12.), p.panel.hsla()))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.open_composer(
-                                                            at.clone(),
-                                                            None,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    },
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .id(("skeleton-step-move", ix))
-                                                .test_support()
-                                                .px(px(4.))
-                                                .text_color(p.text_muted.hsla())
-                                                .cursor_pointer()
-                                                // TODO(#279): drag to reorder or move the step.
-                                                .child("⠿"),
-                                        )
-                                        .child(control("skeleton-step-edit", "Edit", true, cx))
-                                        .child(control(
-                                            "skeleton-step-delete",
-                                            "Delete",
-                                            false,
-                                            cx,
-                                        )),
-                                )
-                            }),
+                            .child(controls),
                     ),
             )
             .into_any_element()
@@ -2616,6 +3397,252 @@ impl SkeletonReview {
     /// A card under a row, inset to the code column (board 4).
     fn inset(&self, body_bg: Hsla) -> coqo_ui::gpui::Div {
         div().bg(body_bg).pl(px(GUTTER)).pr(px(16.)).py(px(8.))
+    }
+
+    /// "edited by you", in 11 px `text_subtle`.
+    fn edited_mark(&self, id: impl Into<ElementId>, cx: &App) -> AnyElement {
+        div()
+            .id(id.into())
+            .test_support()
+            .flex_none()
+            .text_size(px(11.))
+            .text_color(cx.tokens().palette.text_subtle.hsla())
+            .child("edited by you")
+            .into_any_element()
+    }
+
+    /// **Revert to proposal** on element `ix`: a flat button.
+    fn revert_button(&self, s: &Skeleton, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let id = s.elements[ix].id.clone();
+        let muted = cx.tokens().palette.text_muted.hsla();
+        flat_button(cx)
+            .id(("skeleton-revert", ix))
+            .test_support()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(icon(Icon::Undo, px(12.), muted))
+            .child("Revert to proposal")
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.revert(&id, window, cx)
+            }))
+            .into_any_element()
+    }
+
+    /// The row after a flow's last step: "+ Add a step here", and once the
+    /// flow is edited, "edited by you" and **Revert to proposal**.
+    fn render_add_step(
+        &self,
+        ix: usize,
+        s: &Skeleton,
+        element: usize,
+        body_bg: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let id = s.elements[element].id.clone();
+        let edited = self.is_edited(&id);
+        let editable = self.can_edit();
+        if !editable && !edited {
+            return div().h(px(4.)).bg(body_bg).into_any_element();
+        }
+        let add = editable.then(|| {
+            let id = id.clone();
+            div()
+                .id(("skeleton-add-step", element))
+                .test_support()
+                .px(px(10.))
+                .py(px(2.))
+                .rounded(px(8.))
+                .border_1()
+                .border_dashed()
+                .border_color(p.blue.alpha(0.5))
+                .text_size(px(11.5))
+                .text_color(p.blue.hsla())
+                .cursor_pointer()
+                .child("+ Add a step here")
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.add_step_at_end(&id, window, cx)),
+                )
+        });
+        let mark = edited.then(|| self.edited_mark(("skeleton-edited", element), cx));
+        let revert = (edited && editable).then(|| self.revert_button(s, element, cx));
+        div()
+            .id(("skeleton-add-step-row", ix))
+            .bg(body_bg)
+            .min_h(px(28.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .pl(px(160.))
+            .pr(px(12.))
+            .children(add)
+            .child(div().flex_1())
+            .children(mark)
+            .children(revert)
+            .into_any_element()
+    }
+
+    /// The one-line field of a step being reworded or added, with **Cancel**
+    /// and **Save**.
+    fn render_step_input(&self, adding: bool, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let Some(field) = &self.step_field else {
+            return div().into_any_element();
+        };
+        div()
+            .id("skeleton-step-field")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .py(px(4.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(9.))
+                    .bg(p.panel.hsla())
+                    .border_1()
+                    .border_color(p.blue.alpha(0.6))
+                    .font_family(m.font_ui.clone())
+                    .text_size(px(12.5))
+                    .child(field.input.clone()),
+            )
+            .child(
+                flat_button(cx)
+                    .id("skeleton-step-cancel")
+                    .test_support()
+                    .child("Cancel")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_step_field(cx))),
+            )
+            .child(
+                primary(div(), cx)
+                    .id("skeleton-step-save")
+                    .test_support()
+                    .px(px(12.))
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .text_size(px(11.5))
+                    .cursor_pointer()
+                    .child(if adding { "Add step" } else { "Save" })
+                    .on_click(cx.listener(|this, _, window, cx| this.save_step_field(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// The step being added, at the place it goes.
+    fn render_new_step(
+        &self,
+        s: &Skeleton,
+        element: usize,
+        body_bg: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let number = self
+            .new_step_at(s)
+            .filter(|n| n.element == element)
+            .map_or(1, |n| n.index + 1);
+        let input = self.render_step_input(true, cx);
+        div()
+            .id("skeleton-new-step")
+            .test_support()
+            .bg(body_bg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_h(px(36.))
+                    .bg(p.blue.alpha(0.12))
+                    .pr(px(12.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(GUTTER))
+                            .pr(px(8.))
+                            .flex()
+                            .justify_end()
+                            .child(badge(number, p.blue.hsla(), cx)),
+                    )
+                    .child(input),
+            )
+            .into_any_element()
+    }
+
+    /// The stub editor: the whole stub, with **Cancel** and **Save**.
+    fn render_stub_editor(&self, body_bg: Hsla, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let Some(edit) = &self.stub_edit else {
+            return div().into_any_element();
+        };
+        let lines = edit.editor.read(cx).text(cx).lines().count();
+        // A line to spare, so the last one is never cut.
+        let height = (lines + 1).clamp(6, 24) as f32 * LINE_HEIGHT + 24.;
+        div()
+            .id("skeleton-stub-editor")
+            .test_support()
+            .bg(body_bg)
+            .px(px(12.))
+            .py(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .h(px(height))
+                    .rounded(px(10.))
+                    .bg(p.panel.hsla())
+                    .border_1()
+                    .border_color(p.blue.alpha(0.6))
+                    .overflow_hidden()
+                    .py(px(8.))
+                    .child(edit.editor.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .text_color(p.text_subtle.hsla())
+                            .child(
+                                "Your stub replaces the proposal's. Nothing is written until you approve.",
+                            ),
+                    )
+                    .child(
+                        flat_button(cx)
+                            .id("skeleton-stub-cancel")
+                            .test_support()
+                            .child("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_stub_edit(cx))),
+                    )
+                    .child(
+                        primary(div(), cx)
+                            .id("skeleton-stub-save")
+                            .test_support()
+                            .px(px(14.))
+                            .py(px(6.))
+                            .rounded(px(9.))
+                            .text_size(px(12.))
+                            .cursor_pointer()
+                            .child("Save")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_stub_edit(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_comment(&self, id: u64, body_bg: Hsla, cx: &mut Context<Self>) -> AnyElement {
@@ -3041,17 +4068,12 @@ impl SkeletonReview {
         let p = t.palette.clone();
         let blocked = self.approve_blocked();
         let open = s.state == SkeletonState::Proposed;
-        let n = self.comments.len();
         let summary: AnyElement = match s.state {
             SkeletonState::Proposed if blocked.is_none() => div()
                 .child("Approving writes the stubs, with your edits, to the working tree.")
                 .into_any_element(),
             SkeletonState::Proposed => {
-                let changes = if n == 0 {
-                    "no comments yet".to_owned()
-                } else {
-                    super::count(n, "comment", "comments")
-                };
+                let changes = self.changes_text();
                 div()
                     .child(format!(
                         "Your changes so far: {changes}. Sending back gives them to {} with your answers, and {} proposes r{}.",
@@ -3133,7 +4155,7 @@ impl SkeletonReview {
                                 "Send r{} back to {} with {} and your answers.",
                                 s.revision,
                                 super::agent_name(s),
-                                super::count(n, "comment", "comments")
+                                self.sent_back_text()
                             )),
                     )
                     .child(
@@ -3247,6 +4269,20 @@ impl SkeletonReview {
             )
             .into_any_element()
     }
+}
+
+/// A small flat button: a hairline, `text_muted`.
+fn flat_button(cx: &App) -> coqo_ui::gpui::Div {
+    let p = &cx.tokens().palette;
+    div()
+        .px(px(10.))
+        .py(px(3.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(p.border.hsla())
+        .text_size(px(11.5))
+        .text_color(p.text_muted.hsla())
+        .cursor_pointer()
 }
 
 /// A decision mark: `◆` sand while unanswered, `✓` sage once answered.

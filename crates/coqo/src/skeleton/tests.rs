@@ -25,7 +25,7 @@ use coqo_ui::{
     Appearance,
     dock::store::MemoryLayoutStore,
     gpui::{
-        AnyWindowHandle, App, Bounds, ElementId, Entity, Focusable as _, Point, Window,
+        AnyWindowHandle, App, Bounds, Context, ElementId, Entity, Focusable as _, Point, Window,
         WindowBounds, WindowOptions, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
@@ -1058,10 +1058,596 @@ fn the_review_survives_a_layout_restore() {
     assert!(restored);
 }
 
+// ---- editing (#279) -----------------------------------------------------------------
+
+/// Run `f` on the review inside a window update.
+fn act(
+    ui: &mut Ui,
+    review: &Entity<SkeletonReview>,
+    f: impl FnOnce(&mut SkeletonReview, &mut Window, &mut Context<SkeletonReview>),
+) {
+    let window = ui.window;
+    ui.cx.update(|cx| {
+        cx.update_window(window, |_, window, cx| {
+            review.update(cx, |r, cx| f(r, window, cx))
+        })
+        .unwrap()
+    });
+}
+
+/// The stub editor's text replaced by `text`, as the user types it.
+fn type_stub(ui: &mut Ui, review: &Entity<SkeletonReview>, text: &str) {
+    let editor = ui.cx.read(|cx| {
+        review
+            .read(cx)
+            .stub_editor()
+            .cloned()
+            .expect("the stub editor")
+    });
+    ui.frame(|window, cx| {
+        editor.update(cx, |e, cx| {
+            let len = e.text(cx).len();
+            let all = std::iter::once(0..len).collect::<Vec<_>>();
+            e.set_selections(&all, cx);
+            e.type_text(text, window, cx);
+        })
+    });
+}
+
+/// Edit shape `element`'s stub to `text` and save, as the user does.
+fn edit_stub(ui: &mut Ui, review: &Entity<SkeletonReview>, element: &str, text: &str) {
+    let id = element.to_owned();
+    act(ui, review, |r, window, cx| {
+        r.start_stub_edit(&id, window, cx)
+    });
+    ui.wait_for("the stub editor", |ui| ui.exists("skeleton-stub-editor"));
+    type_stub(ui, review, text);
+    ui.click("skeleton-stub-save");
+    ui.wait_for("the stub saved", |ui| {
+        ui.cx.read(|cx| {
+            let r = review.read(cx);
+            r.stub_editor().is_none() && r.stub_text(element).as_deref() == Some(text)
+        })
+    });
+    // The rows follow the stub's new files.
+    let want = text.to_owned();
+    ui.wait_for("the new stub in the diff", |ui| {
+        ui.cx.read(|cx| {
+            let r = review.read(cx);
+            let ix = r
+                .skeleton()
+                .unwrap()
+                .elements
+                .iter()
+                .position(|e| e.id == element);
+            r.files().iter().any(|f| {
+                f.shape == ix
+                    && f.lines()
+                        .iter()
+                        .filter(|l| l.new_line.is_some())
+                        .map(|l| format!("{}\n", l.text))
+                        .collect::<String>()
+                        == want
+            })
+        })
+    });
+}
+
+/// Type `text` in the step field and save it.
+fn save_step(ui: &mut Ui, review: &Entity<SkeletonReview>, text: &str) {
+    ui.wait_for("the step field", |ui| ui.exists("skeleton-step-field"));
+    let input = ui.cx.read(|cx| {
+        review
+            .read(cx)
+            .step_field()
+            .map(|(_, _, i)| i.clone())
+            .unwrap()
+    });
+    ui.frame(|window, cx| input.update(cx, |i, cx| i.set_text(text, window, cx)));
+    ui.click("skeleton-step-save");
+    ui.wait_for("the step saved", |ui| {
+        ui.cx.read(|cx| review.read(cx).step_field().is_none())
+    });
+}
+
+/// The flow's steps, as the review shows them: (id, text, line).
+fn steps(ui: &mut Ui, review: &Entity<SkeletonReview>) -> Vec<(String, String, u32)> {
+    ui.cx.read(|cx| review.read(cx).step_lines("checks"))
+}
+
+/// The flow's steps in the daemon's draft: (id, text, 1-based line).
+fn daemon_steps(daemon: &AgentDaemon, id: &SkeletonId) -> Vec<(String, String, u32)> {
+    let s = get(daemon, id, None);
+    s.elements[3]
+        .flow
+        .as_ref()
+        .unwrap()
+        .steps
+        .iter()
+        .map(|st| {
+            (
+                st.id.clone(),
+                st.text.clone(),
+                model::after_line(&st.after) + 1,
+            )
+        })
+        .collect()
+}
+
+fn answer(
+    daemon: &AgentDaemon,
+    id: &SkeletonId,
+    d: &str,
+    option: Option<&str>,
+    text: Option<&str>,
+) {
+    let params = skm::AnswerDecisionParams {
+        id: id.clone(),
+        revision: 1,
+        decision: d.into(),
+        option: option.map(str::to_owned),
+        text: text.map(str::to_owned),
+    };
+    daemon.with_client(async move |client| client.request::<skm::Answer>(params).await.unwrap());
+}
+
+/// `ORDERS_STUB` with the amount optional.
+fn optional_amount() -> String {
+    ORDERS_STUB.replace("amount: u64", "amount: Option<u64>")
+}
+
+#[test]
+fn an_edited_stub_shows_in_the_diff_is_seen_and_edited_and_approve_writes_it() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    ui.dismiss_toast();
+    answer(&daemon, &id, "d1", Some("Settled only"), None);
+    ui.wait_for("d1 answered", |ui| {
+        ui.cx.read(|cx| {
+            review
+                .read(cx)
+                .skeleton()
+                .is_some_and(|s| s.decisions[0].answer.is_some())
+        })
+    });
+    assert!(!ui.seen(&review, "refund-api"));
+    assert_eq!(
+        ui.cx.read(|cx| review.read(cx).changes_text()),
+        "no changes yet"
+    );
+
+    // **Edit stub** on the file's header swaps its rows for the editor.
+    assert!(ui.exists(("skeleton-stub-edit", 0usize)));
+    ui.click(("skeleton-stub-edit", 0usize));
+    ui.wait_for("the stub editor", |ui| ui.exists("skeleton-stub-editor"));
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        assert_eq!(r.stub_text("refund-api").as_deref(), Some(ORDERS_STUB));
+        assert!(
+            r.rows()
+                .rows
+                .iter()
+                .all(|row| !matches!(row.kind, RowKind::Line { file: 0, .. })),
+            "the editor stands in for the file's rows"
+        );
+    });
+    assert!(
+        !ui.cx.read(|cx| review.read(cx).is_edited("refund-api")),
+        "nothing is sent before Save"
+    );
+    let stub = optional_amount();
+    type_stub(&mut ui, &review, &stub);
+    ui.click("skeleton-stub-save");
+    ui.wait_for("the edit", |ui| {
+        ui.cx.read(|cx| review.read(cx).is_edited("refund-api"))
+    });
+    ui.wait_for("the edited stub in the diff", |ui| {
+        ui.cx.read(|cx| {
+            review.read(cx).files()[0].lines().iter().any(|l| {
+                l.kind == LineKind::Added
+                    && l.text == "pub fn process_refund(order: &Order, amount: Option<u64>) -> Result<(), String> {"
+            })
+        })
+    });
+
+    // Edited by the user, and seen by editing it: in the daemon and the tab.
+    let s = get(&daemon, &id, None);
+    assert_eq!(s.review.edited, ["refund-api"]);
+    assert!(s.review.seen.contains(&"refund-api".to_owned()));
+    assert!(ui.seen(&review, "refund-api"));
+    assert_eq!(
+        s.elements[0].shape.as_ref().unwrap().stub.as_deref(),
+        Some(stub.as_str())
+    );
+    assert!(ui.exists(("skeleton-edited", 0usize)), "the diff's mark");
+    assert!(
+        ui.exists(("skeleton-outline-edited", 0usize)),
+        "the outline's"
+    );
+    assert!(ui.exists(("skeleton-revert", 0usize)));
+    assert_eq!(
+        ui.cx.read(|cx| review.read(cx).changes_text()),
+        "1 element edited"
+    );
+    assert!(
+        s.decisions[0].answer.is_some(),
+        "an edit never clears an answer"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
+        ORDERS,
+        "nothing is written before approval"
+    );
+
+    // Approve writes the edited stub, and the agent gets the edit.
+    let mark = skm::MarkSeenParams {
+        id: id.clone(),
+        revision: 1,
+        elements: vec!["policy".into(), "old".into(), "checks".into()],
+    };
+    daemon.with_client(async move |client| client.request::<skm::MarkSeen>(mark).await.unwrap());
+    answer(&daemon, &id, "d2", None, Some("Per shop"));
+    ui.wait_for("ready", |ui| ui.blocked(&review).is_none());
+    ui.click("skeleton-approve");
+    ui.wait_for("approved", |ui| {
+        ui.cx.read(|cx| {
+            review
+                .read(cx)
+                .skeleton()
+                .is_some_and(|s| s.state == SkeletonState::Approved)
+        })
+    });
+    assert_eq!(
+        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
+        stub
+    );
+    let edits = get(&daemon, &id, None).outcome.unwrap().edits;
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].element, "refund-api");
+    assert!(
+        edits[0]
+            .diff
+            .contains("+pub fn process_refund(order: &Order, amount: Option<u64>)"),
+        "{}",
+        edits[0].diff
+    );
+}
+
+#[test]
+fn revert_to_proposal_drops_the_edit() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+
+    // **Revert to proposal**.
+    edit_stub(&mut ui, &review, "refund-api", &optional_amount());
+    assert_eq!(get(&daemon, &id, None).review.edited, ["refund-api"]);
+    ui.click(("skeleton-revert", 0usize));
+    ui.wait_for("the edit dropped", |ui| {
+        ui.cx.read(|cx| !review.read(cx).is_edited("refund-api"))
+    });
+    assert!(get(&daemon, &id, None).review.edited.is_empty());
+    ui.wait_for("the proposal's stub", |ui| {
+        ui.cx
+            .read(|cx| review.read(cx).stub_text("refund-api").as_deref() == Some(ORDERS_STUB))
+    });
+    assert!(!ui.exists(("skeleton-edited", 0usize)));
+    assert!(!ui.exists(("skeleton-revert", 0usize)));
+    assert_eq!(
+        ui.cx.read(|cx| review.read(cx).changes_text()),
+        "no changes yet"
+    );
+
+    // Editing it back to the proposal's text drops it too.
+    edit_stub(&mut ui, &review, "refund-api", &optional_amount());
+    edit_stub(&mut ui, &review, "refund-api", ORDERS_STUB);
+    ui.wait_for("the edit dropped", |ui| {
+        ui.cx.read(|cx| !review.read(cx).is_edited("refund-api"))
+    });
+    assert!(get(&daemon, &id, None).review.edited.is_empty());
+
+    // Cancel changes nothing.
+    act(&mut ui, &review, |r, window, cx| {
+        r.start_stub_edit("refund-api", window, cx)
+    });
+    ui.wait_for("the stub editor", |ui| ui.exists("skeleton-stub-editor"));
+    type_stub(&mut ui, &review, "pub struct Nothing;\n");
+    ui.click("skeleton-stub-cancel");
+    ui.wait_for("the editor closed", |ui| !ui.exists("skeleton-stub-editor"));
+    assert_eq!(
+        ui.cx.read(|cx| review.read(cx).stub_text("refund-api")),
+        Some(ORDERS_STUB.to_owned())
+    );
+    assert!(get(&daemon, &id, None).review.edited.is_empty());
+}
+
+#[test]
+fn steps_are_reworded_added_moved_and_deleted() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    let first = |text: &str| -> (String, String, u32) { ("s1".into(), text.into(), 6) };
+    assert_eq!(
+        steps(&mut ui, &review),
+        [
+            first("Reject an amount above what is left to refund"),
+            (
+                "s2".into(),
+                "Record the partial refund with the order's currency".into(),
+                7
+            ),
+        ]
+    );
+    // The flow's code is lines 5 to 9; the stub replaces line 5 (the
+    // signature), so a step cannot go after it.
+    assert_eq!(
+        ui.cx.read(|cx| review.read(cx).anchor_lines("checks")),
+        [6, 7, 8, 9]
+    );
+
+    // Reword s1 in place.
+    act(&mut ui, &review, |r, window, cx| {
+        r.start_reword("checks", "s1", window, cx)
+    });
+    ui.wait_for("the field on s1", |ui| {
+        ui.cx.read(|cx| {
+            review.read(cx).step_field().is_some_and(|(e, t, _)| {
+                e == "checks" && *t == review::StepTarget::Reword("s1".into())
+            })
+        })
+    });
+    save_step(&mut ui, &review, "Reject an amount above what is left");
+    ui.wait_for("s1 reworded", |ui| {
+        steps(ui, &review)[0].1 == "Reject an amount above what is left"
+    });
+    assert_eq!(
+        daemon_steps(&daemon, &id)[0],
+        first("Reject an amount above what is left"),
+        "the step keeps its line"
+    );
+    let s = get(&daemon, &id, None);
+    assert_eq!(s.review.edited, ["checks"]);
+    assert!(
+        s.review.seen.contains(&"checks".to_owned()),
+        "editing a step is seeing its flow"
+    );
+    assert!(ui.seen(&review, "checks"));
+    let s1 = ui.cx.read(|cx| ghost_row(review.read(cx), "s1"));
+    assert!(ui.exists(("skeleton-step-edited", s1)), "edited by you");
+    assert!(ui.exists(("skeleton-edited", 3usize)));
+    assert!(ui.exists(("skeleton-outline-edited", 3usize)));
+
+    // "+ Add a step here" opens the field after the last step.
+    ui.click(("skeleton-add-step", 3usize));
+    ui.wait_for("the new step's field", |ui| ui.exists("skeleton-new-step"));
+    assert_eq!(
+        ui.cx
+            .read(|cx| review.read(cx).step_field().map(|(_, t, _)| t.clone())),
+        Some(review::StepTarget::Add { index: 2, after: 7 })
+    );
+    ui.click("skeleton-step-cancel");
+    ui.wait_for("no field", |ui| !ui.exists("skeleton-new-step"));
+    assert_eq!(daemon_steps(&daemon, &id).len(), 2, "Cancel adds nothing");
+
+    // Add a step after line 8 (`Ok(())`): third, after s2.
+    act(&mut ui, &review, |r, window, cx| {
+        r.add_step_after_line("checks", 8, window, cx)
+    });
+    ui.wait_for("the new step's field", |ui| ui.exists("skeleton-new-step"));
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let ix = r
+            .rows()
+            .rows
+            .iter()
+            .position(|row| matches!(row.kind, RowKind::NewStep { .. }))
+            .unwrap();
+        assert_eq!(line_text(r, ix - 1).as_deref(), Some("    Ok(())"));
+    });
+    save_step(&mut ui, &review, "Return what is left");
+    ui.wait_for("three steps", |ui| steps(ui, &review).len() == 3);
+    let added = daemon_steps(&daemon, &id)[2].clone();
+    assert_eq!((added.1.as_str(), added.2), ("Return what is left", 8));
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let row = ghost_row(r, &added.0);
+        assert_eq!(line_text(r, row - 1).as_deref(), Some("    Ok(())"));
+        let RowKind::Ghost(g) = &r.rows().rows[row].kind else {
+            panic!("a ghost row");
+        };
+        assert_eq!(g.number, 3);
+        assert!(r.step_edited("checks", &added.0));
+    });
+
+    // "+ Step" on a line of the flow's code goes there; not outside it.
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let s2 = ghost_row(r, "s2");
+        assert_eq!(
+            r.line_step_place(s2 - 1),
+            Some(("checks".to_owned(), 7)),
+            "record(paid)?;"
+        );
+        let struct_line = (0..r.rows().rows.len())
+            .find(|&ix| line_text(r, ix).as_deref() == Some("pub struct Order {"))
+            .unwrap();
+        assert_eq!(r.line_step_place(struct_line), None, "line 1 is outside");
+    });
+
+    // Move s1 down a line: after line 7, still first. Up, it has nowhere
+    // to go.
+    assert_eq!(
+        ui.cx
+            .read(|cx| review.read(cx).move_target("checks", "s1", false)),
+        None
+    );
+    act(&mut ui, &review, |r, window, cx| {
+        r.move_step("checks", "s1", true, window, cx)
+    });
+    ui.wait_for("s1 moved", |ui| steps(ui, &review)[0].2 == 7);
+    let ids = |v: Vec<(String, String, u32)>| -> Vec<(String, u32)> {
+        v.into_iter().map(|(id, _, l)| (id, l)).collect()
+    };
+    assert_eq!(
+        ids(daemon_steps(&daemon, &id)),
+        [
+            ("s1".to_owned(), 7),
+            ("s2".to_owned(), 7),
+            (added.0.clone(), 8)
+        ]
+    );
+    // Again: past s2 on the same line, so they swap.
+    act(&mut ui, &review, |r, window, cx| {
+        r.move_step("checks", "s1", true, window, cx)
+    });
+    ui.wait_for("s1 after s2", |ui| steps(ui, &review)[0].0 == "s2");
+    assert_eq!(
+        ids(daemon_steps(&daemon, &id)),
+        [
+            ("s2".to_owned(), 7),
+            ("s1".to_owned(), 7),
+            (added.0.clone(), 8)
+        ]
+    );
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        assert!(
+            ghost_row(r, "s2") < ghost_row(r, "s1"),
+            "the rows follow the order"
+        );
+        let RowKind::Ghost(g) = &r.rows().rows[ghost_row(r, "s1")].kind else {
+            panic!("a ghost row");
+        };
+        assert_eq!(g.number, 2);
+    });
+    // The last step cannot go past the flow's last line.
+    act(&mut ui, &review, |r, window, cx| {
+        r.move_step("checks", &added.0, true, window, cx)
+    });
+    ui.wait_for("moved to the last line", |ui| steps(ui, &review)[2].2 == 9);
+    assert_eq!(
+        ui.cx
+            .read(|cx| review.read(cx).move_target("checks", &added.0, true)),
+        None
+    );
+
+    // Delete s2.
+    act(&mut ui, &review, |r, window, cx| {
+        r.delete_step("checks", "s2", window, cx)
+    });
+    ui.wait_for("s2 deleted", |ui| steps(ui, &review).len() == 2);
+    assert_eq!(
+        ids(daemon_steps(&daemon, &id)),
+        [("s1".to_owned(), 7), (added.0.clone(), 9)]
+    );
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        assert!(!r.rows().steps.contains_key("s2"));
+        assert!(r.rows().steps.contains_key("s1"));
+    });
+    assert!(ui.exists("skeleton-outline-step-checks-1"));
+    assert!(
+        !ui.exists("skeleton-outline-step-checks-2"),
+        "the outline follows"
+    );
+
+    // Reverting the flow brings the proposal's steps back.
+    ui.click(("skeleton-revert", 3usize));
+    ui.wait_for("the proposal's steps", |ui| {
+        ids(steps(ui, &review)) == [("s1".to_owned(), 6), ("s2".to_owned(), 7)]
+    });
+    assert!(get(&daemon, &id, None).review.edited.is_empty());
+    let s1 = ui.cx.read(|cx| ghost_row(review.read(cx), "s1"));
+    assert!(!ui.exists(("skeleton-step-edited", s1)));
+}
+
+#[test]
+fn send_back_carries_the_edits_and_keeps_the_answers() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    ui.dismiss_toast();
+    answer(&daemon, &id, "d1", Some("Count pending and settled"), None);
+
+    edit_stub(&mut ui, &review, "refund-api", &optional_amount());
+    act(&mut ui, &review, |r, window, cx| {
+        r.start_reword("checks", "s2", window, cx)
+    });
+    save_step(&mut ui, &review, "Record the partial refund");
+    ui.wait_for("s2 reworded", |ui| {
+        steps(ui, &review)[1].1 == "Record the partial refund"
+    });
+    comment(
+        &mut ui,
+        &review,
+        CommentAt::Step {
+            element: "checks".into(),
+            step: "s1".into(),
+        },
+        "Say how much is left",
+    );
+    assert_eq!(
+        ui.cx.read(|cx| review.read(cx).changes_text()),
+        "1 comment · 2 elements edited"
+    );
+    let s = get(&daemon, &id, None);
+    assert_eq!(
+        s.decisions[0]
+            .answer
+            .as_ref()
+            .and_then(|a| a.option.as_deref()),
+        Some("Count pending and settled"),
+        "edits never clear answers"
+    );
+
+    ui.click("skeleton-send-back");
+    ui.wait_for("the send-back field", |ui| {
+        ui.exists("skeleton-send-back-form")
+    });
+    ui.click("skeleton-send-back-confirm");
+    ui.wait_for("sent back", |ui| {
+        ui.cx.read(|cx| {
+            review
+                .read(cx)
+                .skeleton()
+                .is_some_and(|s| s.state == SkeletonState::ChangesRequested)
+        })
+    });
+    let s = get(&daemon, &id, None);
+    let outcome = s.outcome.clone().expect("an outcome");
+    let edited: Vec<&str> = outcome.edits.iter().map(|e| e.element.as_str()).collect();
+    assert_eq!(edited, ["refund-api", "checks"]);
+    assert!(outcome.edits[0].diff.contains("amount: Option<u64>"));
+    assert!(
+        outcome.edits[1]
+            .diff
+            .contains("+Record the partial refund (after line 7)"),
+        "{}",
+        outcome.edits[1].diff
+    );
+    assert_eq!(outcome.comments.len(), 1);
+    assert!(s.decisions[0].answer.is_some());
+    assert!(
+        !ui.exists(("skeleton-stub-edit", 0usize)),
+        "a closed revision"
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
+        ORDERS
+    );
+}
+
 /// Offscreen screenshots of the review (board 9): r1 with a pending
 /// comment and decision d1's popover open, as `coqo-skeleton-{dark,light}.png`,
 /// and its ready state, every decision answered and every element seen, as
-/// `coqo-skeleton-ready-{dark,light}.png`, in `$COQO_SHOT_DIR` (default:
+/// `coqo-skeleton-ready-{dark,light}.png`, and between them the editing
+/// state (#279: a step reworded, a stub in the editor) as
+/// `coqo-skeleton-edit-{dark,light}.png`, in `$COQO_SHOT_DIR` (default:
 /// the system temp dir).
 #[test]
 #[ignore = "needs a GPU; run manually"]
@@ -1217,6 +1803,38 @@ fn skeleton_screenshots() {
         .unwrap();
         settle(&mut cx, &|cx| r.read(cx).comments().len() == 1);
         shoot(&mut cx, format!("coqo-skeleton-{name}.png"));
+
+        // Editing (#279): a step reworded, and the policy's stub open in
+        // the editor.
+        cx.update_window(handle, |_, window, cx| {
+            r.update(cx, |r, cx| {
+                r.close_decision(window, cx);
+                r.start_reword("checks", "s1", window, cx);
+                if let Some((_, _, input)) = r.step_field() {
+                    let input = input.clone();
+                    input.update(cx, |i, cx| {
+                        i.set_text("Reject an amount above what is left", window, cx)
+                    });
+                }
+                r.save_step_field(window, cx);
+            })
+        })
+        .unwrap();
+        settle(&mut cx, &|cx| r.read(cx).is_edited("checks"));
+        cx.update_window(handle, |_, window, cx| {
+            r.update(cx, |r, cx| r.start_stub_edit("policy", window, cx))
+        })
+        .unwrap();
+        settle(&mut cx, &|cx| r.read(cx).stub_editor().is_some());
+        shoot(&mut cx, format!("coqo-skeleton-edit-{name}.png"));
+        cx.update_window(handle, |_, window, cx| {
+            r.update(cx, |r, cx| {
+                r.cancel_stub_edit(cx);
+                r.revert("checks", window, cx);
+            })
+        })
+        .unwrap();
+        settle(&mut cx, &|cx| !r.read(cx).is_edited("checks"));
 
         // Ready: everything seen and answered.
         let (id2, id3) = (id.clone(), id.clone());

@@ -38,10 +38,17 @@
 //! - **A large skeleton** (over [`SPLIT_LINES`] changed stub lines or
 //!   [`SPLIT_FILES`] files) gets a banner with its size and a suggestion to
 //!   send it back to be split. It never blocks Approve.
+//! - **Editing** (#279): **Edit stub** swaps a file's rows for a code
+//!   editor with the whole stub; a step is reworded, deleted, moved a line
+//!   up or down, or added after any line of its flow's code. Each change is
+//!   a `skeletons/edit`: the daemon keeps the draft (ADR 0035 Q6), marks the
+//!   element seen and lists it in `review.edited`, which the outline, the
+//!   diff and the footer show as "edited by you". **Revert to proposal**
+//!   drops an element's edit. Approve writes the draft; Send back carries it
+//!   as the outcome's `edits`. Answers stay.
 //!
 //! [`OpenSkeletonReview`] opens the review: the skeleton alert and the
-//! chat's skeleton card (#282) dispatch it. Inline editing of stubs and
-//! steps is #279; its controls are drawn and do nothing yet.
+//! chat's skeleton card (#282) dispatch it.
 
 pub mod model;
 pub mod review;

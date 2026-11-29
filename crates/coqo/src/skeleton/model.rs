@@ -10,6 +10,11 @@
 //! the open decision popover are rows of their own under the row they are
 //! on.
 //!
+//! The user's edits (#279) have rows too: a file whose stub is being edited
+//! shows its header, then the stub editor ([`RowKind::StubEditor`]) in place
+//! of its code rows, and a step being added is a field ([`RowKind::NewStep`])
+//! at the place it goes, among the ghost rows.
+//!
 //! Each row that must be seen carries a stable key: an element is seen
 //! once every one of its keyed rows has been on screen long enough.
 //! A shape's keyed rows are its file's added and removed lines (or its
@@ -24,6 +29,21 @@ use coqo_protocol::methods::{
 };
 
 use super::source::{Compare, StubFile};
+
+/// The step id of the step being added ([`Input::new_step`]): never a real
+/// one (step ids are letters, digits, `.`, `_` and `-`).
+pub const NEW_STEP: &str = "+new";
+
+/// Where a step being added goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewStepAt {
+    /// The flow element (index into the skeleton's elements).
+    pub element: usize,
+    /// Its place in the flow's steps.
+    pub index: usize,
+    /// The 0-based worktree line it goes after.
+    pub after: u32,
+}
 
 /// Unchanged lines kept around each change, step and comment.
 pub const CONTEXT: usize = 3;
@@ -103,11 +123,19 @@ pub enum RowKind {
         to: usize,
     },
     Ghost(Ghost),
-    /// "+ Add a step here", after a flow's last step (#279).
+    /// "+ Add a step here", after a flow's last step, with the flow's
+    /// "edited by you" and **Revert to proposal** once edited.
     AddStep {
         file: usize,
         element: usize,
     },
+    /// The field of a step being added to flow `element`.
+    NewStep {
+        file: usize,
+        element: usize,
+    },
+    /// The stub editor of file `file`, in place of its code rows.
+    StubEditor(usize),
     /// Pending comment `id`.
     Comment(u64),
     /// The comment field.
@@ -167,6 +195,10 @@ pub struct Input<'a> {
     pub comments: &'a [PendingComment],
     pub composer: Option<&'a CommentAt>,
     pub open_decision: Option<&'a str>,
+    /// The file whose stub is being edited.
+    pub editing_stub: Option<usize>,
+    /// The step being added.
+    pub new_step: Option<NewStepAt>,
 }
 
 /// The 0-based worktree line a step goes after.
@@ -272,6 +304,28 @@ fn ghosts(input: &Input, fi: usize) -> Vec<(usize, Ghost)> {
                     .map_or(0, |p| p + 1);
                 placed.insert(pos, (at, ghost));
             }
+        }
+        if let Some(new) = input.new_step.filter(|n| n.element == ix) {
+            let pos = flow
+                .steps
+                .get(new.index)
+                .and_then(|st| placed.iter().position(|(_, g)| g.step == st.id))
+                .unwrap_or(placed.len());
+            let at = insertion(file, to_new(file, new.after));
+            placed.insert(
+                pos,
+                (
+                    at,
+                    Ghost {
+                        file: fi,
+                        element: ix,
+                        step: NEW_STEP.to_owned(),
+                        number: new.index + 1,
+                        text: String::new(),
+                        change: StepChange::Same,
+                    },
+                ),
+            );
         }
         out.extend(placed);
     }
@@ -387,7 +441,7 @@ pub fn rows(input: &Input) -> Rows {
         let shape = file.shape;
         let shape_id = shape.map(|ix| s.elements[ix].id.clone());
         let header_decisions = header_hosts.remove(&fi).unwrap_or_default();
-        if file.moved_only() {
+        if file.moved_only() && input.editing_stub != Some(fi) {
             let mut row = Row::new(RowKind::Moved(fi), shape);
             row.probe = shape_id.as_ref().map(|id| format!("moved:{id}"));
             row.decisions = header_decisions.clone();
@@ -419,6 +473,11 @@ pub fn rows(input: &Input) -> Rows {
         header.decisions = header_decisions.clone();
         out.rows.push(header);
         attach(&mut out, None, &header_decisions, shape);
+        if input.editing_stub == Some(fi) {
+            out.rows.push(Row::new(RowKind::StubEditor(fi), shape));
+            out.rows.push(Row::new(RowKind::End(fi), None));
+            continue;
+        }
         // Which lines show.
         let ghosts = ghosts(input, fi);
         let mut keep = vec![false; lines.len()];
@@ -480,13 +539,22 @@ pub fn rows(input: &Input) -> Rows {
         let last_ghost: HashMap<usize, usize> = ghosts
             .iter()
             .enumerate()
-            .filter(|(_, (_, gh))| gh.is_current())
+            .filter(|(_, (_, gh))| gh.is_current() && gh.step != NEW_STEP)
             .map(|(k, (_, gh))| (gh.element, k))
             .collect();
+        let adding = input.new_step.map(|n| n.element);
         loop {
             while g < ghosts.len() && ghosts[g].0 == i {
                 let ghost = ghosts[g].1.clone();
                 let element = ghost.element;
+                if ghost.step == NEW_STEP {
+                    out.rows.push(Row::new(
+                        RowKind::NewStep { file: fi, element },
+                        Some(element),
+                    ));
+                    g += 1;
+                    continue;
+                }
                 let eid = s.elements[element].id.clone();
                 let mut row = Row::new(RowKind::Ghost(ghost.clone()), Some(element));
                 row.probe = Some(ghost_key(input.compare, s, &ghost));
@@ -509,7 +577,7 @@ pub fn rows(input: &Input) -> Rows {
                     step: ghost.step.clone(),
                 });
                 attach(&mut out, at, &decisions, Some(element));
-                if input.compare == Compare::WorkingTree && last_ghost.get(&element) == Some(&g) {
+                if last_ghost.get(&element) == Some(&g) && adding != Some(element) {
                     out.rows.push(Row::new(
                         RowKind::AddStep { file: fi, element },
                         Some(element),
