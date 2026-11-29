@@ -20,8 +20,8 @@ The vendored crate is not a workspace member (`exclude = ["third_party"]`), so C
 
 ## The patch
 
-Five changes, all additive. No upstream line is modified, so the patch carries over to a new
-release by copying three files and three `mod` lines.
+Seven changes. The first five are additive; 6 and 7 edit a few upstream lines, marked "Coqo patch".
+A new release takes the three new files and their `mod` lines, then the edits of 6 and 7.
 
 1. **New file `src/input/base/remote_edits.rs`.** An extra `impl<M: InputModeKind>
    InputBaseState<M>` block with three public methods:
@@ -69,6 +69,16 @@ release by copying three files and three `mod` lines.
    `mod overlay_geometry;`. One read-only method, `document_revision(&self) -> u64`: the counter
    upstream already bumps on every text change, so `coqo_ui::editor::CodeEditor` re-parses its
    `coqo-syntax` document only when the text changed (and not on a cursor blink).
+   Issue #195 (folding by `coqo-syntax`'s fold queries) adds to the same file:
+   `use_external_folds(bool, cx)`, `set_external_fold_candidates(Vec<FoldRange>, cx)` and
+   `folded_start_lines()`.
+6. **`src/input/base/state.rs`** (#195): a field `external_folds` (default `false`). While it is
+   set, `apply_highlighter_fold_candidates`, `update_fold_candidates` and
+   `update_fold_candidates_incremental` do nothing, so the highlighter's generic fold ranges
+   (every multi-line named node) don't replace the owner's.
+7. **`src/input/editor/display_map/fold_map.rs`** (#195): `set_candidates` gives a fold that stays
+   (same start line) its candidate's new end line and marks the projection for a rebuild, instead
+   of keeping the old end.
 
 Coqo code reaches these only through `coqo_ui::editor::CodeEditor`.
 

@@ -38,7 +38,7 @@ use gpui_kit::component::input::{
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, Window, div, hsla, px,
 };
 
 use crate::theme::ActiveTokens as _;
@@ -47,7 +47,7 @@ mod markers;
 mod syntax;
 
 pub use markers::{AskClicked, CodeMarker, MarkerClicked, OverlayAnchor};
-pub use syntax::{OutlineItem, Symbol, SymbolKind};
+pub use syntax::{FoldKind, OutlineItem, Symbol, SymbolKind};
 
 /// Code font size and line height, as on design board 2.
 const CODE_TEXT_SIZE: f32 = 13.;
@@ -224,6 +224,23 @@ impl CodeEditor {
                 .soft_wrap(false)
                 .default_value(text)
         });
+        // A folded block ends in a small chip; a click opens it. Neutral
+        // grey, so it reads on both appearances (the renderer has no theme).
+        state.update(cx, |state, cx| {
+            state.set_fold_placeholder_renderer(
+                Some(Rc::new(|_| {
+                    div()
+                        .ml(px(6.))
+                        .px(px(6.))
+                        .rounded(px(4.))
+                        .bg(hsla(0., 0., 0.5, 0.22))
+                        .text_color(hsla(0., 0., 0.5, 1.))
+                        .child("…")
+                        .into_any_element()
+                })),
+                cx,
+            )
+        });
         let edits = cx.subscribe(&state, |this, _, event: &InputEditsEvent, cx| {
             let edits = event
                 .edits()
@@ -234,6 +251,7 @@ impl CodeEditor {
                 })
                 .collect();
             this.follow_edits(cx);
+            this.sync_folds(cx);
             cx.emit(EditorEdits {
                 origin: EditOrigin::Local,
                 edits,
@@ -264,6 +282,12 @@ impl CodeEditor {
         let language = language.unwrap_or("text").to_owned();
         self.state
             .update(cx, |state, cx| state.set_highlighter(language, cx));
+        // Languages `coqo-syntax` knows fold by its queries, others by the
+        // highlighter's generic ones.
+        let external = self.has_symbols();
+        self.state
+            .update(cx, |state, cx| state.use_external_folds(external, cx));
+        self.sync_folds(cx);
     }
 
     /// The highlighted language, `"text"` for none.
@@ -364,6 +388,7 @@ impl CodeEditor {
         self.state
             .update(cx, |state, cx| state.apply_remote_edits(edits, window, cx));
         self.follow_edits(cx);
+        self.sync_folds(cx);
         cx.emit(EditorEdits {
             origin: EditOrigin::Remote,
             edits: edits.to_vec(),
@@ -558,6 +583,8 @@ impl Focusable for CodeEditor {
 
 impl Render for CodeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Folds follow any change to the text, however it came about.
+        self.sync_folds(cx);
         let overlays = self.render_overlays(window, cx);
         let p = &cx.tokens().palette;
         let gutter = GutterStyle::default()
@@ -615,3 +642,6 @@ impl Render for CodeEditor {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fold_tests;

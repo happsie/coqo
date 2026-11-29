@@ -36,23 +36,43 @@ coqo_ui::gpui::actions!(
     ]
 );
 
+coqo_ui::gpui::actions!(
+    folding,
+    [
+        /// Fold every region of the focused file tab.
+        FoldAll,
+        /// Open every fold of the focused file tab.
+        UnfoldAll,
+        /// Fold the runs of imports of the focused file tab.
+        FoldImports,
+    ]
+);
+
 /// The outline panel's width.
 pub const OUTLINE_WIDTH: f32 = 260.;
 /// How many sibling rows a crumb's dropdown shows before it scrolls.
 const DROPDOWN_ROWS: f32 = 12.;
 const ROW_HEIGHT: f32 = 24.;
 
-/// Register the outline command.
+/// Register the outline and folding commands.
 pub fn init(cx: &mut App) {
+    use crate::commands::Command;
+    let context = super::editor::KEY_CONTEXT;
     crate::commands::register(
         cx,
-        [crate::commands::Command::new(
-            "files.toggle_outline",
-            "Toggle outline",
-            "File",
-            ToggleOutline,
-        )
-        .context(super::editor::KEY_CONTEXT)],
+        [
+            Command::new(
+                "files.toggle_outline",
+                "Toggle outline",
+                "File",
+                ToggleOutline,
+            )
+            .context(context),
+            Command::new("files.fold_all", "Fold all", "File", FoldAll).context(context),
+            Command::new("files.unfold_all", "Unfold all", "File", UnfoldAll).context(context),
+            Command::new("files.fold_imports", "Fold imports", "File", FoldImports)
+                .context(context),
+        ],
     );
 }
 

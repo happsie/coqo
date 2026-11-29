@@ -2367,3 +2367,18 @@ fn a_file_tab_has_breadcrumbs_and_an_outline_toggle() {
     ui.frame(|window, cx| window.click("outline-toggle", cx));
     ui.frame(|window, _| assert!(window.try_find("outline-panel").is_none()));
 }
+
+#[test]
+fn the_fold_commands_act_on_the_focused_file_tab() {
+    use super::navigation::{FoldAll, FoldImports, UnfoldAll};
+    let fixture = Fixture::new();
+    let (mut ui, tab) = open_main(&fixture);
+    let editor = ui.code(&tab).unwrap();
+    let folded = |ui: &mut Ui| ui.cx.read(|cx| editor.read(cx).folded_lines(cx));
+    ui.frame(|window, cx| window.dispatch_action(Box::new(FoldAll), cx));
+    assert_eq!(folded(&mut ui), [0], "`fn main` folds");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(UnfoldAll), cx));
+    assert!(folded(&mut ui).is_empty());
+    ui.frame(|window, cx| window.dispatch_action(Box::new(FoldImports), cx));
+    assert!(folded(&mut ui).is_empty(), "no imports to fold");
+}
