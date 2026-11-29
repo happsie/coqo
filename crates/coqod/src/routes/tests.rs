@@ -140,6 +140,7 @@ pub(crate) fn context_with(dir: &Path, agent: ScriptedProvider) -> DaemonContext
             coqo_secrets::Secrets::memory(),
             crate::code_hosts::in_process_config(&dir.join("config")),
         ),
+        git_hosts: Default::default(),
     }
 }
 

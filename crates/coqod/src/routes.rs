@@ -47,6 +47,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = methods::register(router, ctx);
     let router = updates::register(router, ctx);
     let router = secrets::register(router, ctx.secrets.clone());
+    code_hosts::keep_git_hosts(&ctx.code_hosts, ctx.git_hosts.clone(), ctx.shutdown.clone());
     let router = code_hosts::register(router, ctx.code_hosts.clone(), ctx.shutdown.clone());
     let router = commands::register(router, ctx.mods.clone());
     let router = mcp_tools::register(

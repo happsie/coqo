@@ -8,13 +8,18 @@
 //! Settings → Code hosts calls; all take the daemon token only, and none
 //! returns a token.
 //!
+//! [`keep_git_hosts`] keeps [`DaemonContext::git_hosts`] in step: one
+//! [`GitHost`](coqo_githost::GitHost) per signed-in host, for the inbox.
+//!
 //! [`DaemonContext::code_hosts`]: crate::DaemonContext::code_hosts
+//! [`DaemonContext::git_hosts`]: crate::DaemonContext::git_hosts
 
 use std::path::Path;
 use std::sync::Arc;
 
+use coqo_githost::registry::HostRegistry;
 use coqo_host_auth::github::gh::Gh;
-use coqo_host_auth::{CodeHostError, CodeHosts, CodeHostsConfig};
+use coqo_host_auth::{CodeHostError, CodeHosts, CodeHostsConfig, TokenSource};
 use coqo_protocol::methods::codehosts::{
     self as chm, AddParams, CodeHostsChanged, HostParams, ListParams, SetTokenParams,
 };
@@ -87,6 +92,41 @@ fn forward_changes(
     });
 }
 
+/// The `User-Agent` of Coqo's requests to code hosts.
+pub fn user_agent() -> String {
+    format!("coqo/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Open the signed-in hosts in `registry` once, and again on every change
+/// of `hosts` (a sign-in, a sign-out, a host added or removed, a token
+/// rejected), until `shutdown`.
+pub fn keep_git_hosts(hosts: &CodeHosts, registry: Arc<HostRegistry>, shutdown: CancellationToken) {
+    let mut changes = hosts.subscribe();
+    let tokens: Arc<dyn TokenSource> = Arc::new(hosts.clone());
+    tokio::spawn(async move {
+        let agent = user_agent();
+        loop {
+            match registry.sync(tokens.clone(), &agent).await {
+                Ok(failed) => {
+                    for (info, e) in failed {
+                        tracing::debug!(host = %info.host, error = %e, "code host not opened");
+                    }
+                }
+                Err(e) => tracing::debug!(error = %e, "cannot list the code hosts"),
+            }
+            tokio::select! {
+                () = shutdown.cancelled() => break,
+                changed = changes.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    changes.borrow_and_update();
+                }
+            }
+        }
+    });
+}
+
 /// Register `codehosts/*`. Every route takes the daemon token only.
 pub fn register(router: Router, hosts: CodeHosts, shutdown: CancellationToken) -> Router {
     let log = Arc::new(SeqLog::new(CHANGE_LOG));
@@ -135,3 +175,6 @@ pub fn register(router: Router, hosts: CodeHosts, shutdown: CancellationToken) -
             std::future::ready(log.subscribe(None))
         })
 }
+
+#[cfg(test)]
+mod tests;

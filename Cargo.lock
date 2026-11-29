@@ -1365,6 +1365,7 @@ name = "coqo-githost"
 version = "0.1.1"
 dependencies = [
  "bytes",
+ "coqo-host-auth",
  "futures-util",
  "http",
  "http-body-util",
@@ -1599,6 +1600,7 @@ dependencies = [
  "coqo-anchors",
  "coqo-buffers",
  "coqo-client",
+ "coqo-githost",
  "coqo-host-auth",
  "coqo-kernel",
  "coqo-mcp",
