@@ -38,6 +38,9 @@ pub const AUTO_REVEAL: &str = "files.auto_reveal";
 pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 /// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
 pub const SKELETON_MODE: &str = "skeleton.mode";
+/// `inbox.poll_interval_s`: seconds between the PR Inbox's polls of each
+/// code-host account (#104).
+pub const INBOX_POLL_INTERVAL: &str = crate::inbox::POLL_INTERVAL;
 /// `updates.check`: the daemon checks GitHub Releases (ADR 0031).
 pub const UPDATES_CHECK: &str = "updates.check";
 /// `updates.channel`: `stable`, or `pre` for pre-releases too.
@@ -106,6 +109,21 @@ impl Mod for WorkbenchSettings {
                      approval. Auto: the agent decides by the size of the change. Never: \
                      agents are not offered skeletons. Each chat can choose its own.",
                 )],
+            )?;
+            // Read by the inbox's poller before every poll (#104).
+            cx.register_settings(
+                SettingsSection::new("inbox".parse()?, "PR Inbox")
+                    .with_description("Pull requests you are involved in, on your code hosts.")
+                    .with_order(35),
+                [
+                    Setting::integer(INBOX_POLL_INTERVAL.parse()?, "Check every (seconds)", 60)
+                        .with_bounds(Some(15.0), Some(3600.0))
+                        .with_description(
+                            "How often Coqo asks each signed-in code host for your pull requests. \
+                     Faster while the inbox is on screen; slower when Coqo is idle.",
+                        )
+                        .user_only(),
+                ],
             )?;
             // Read by the updater itself before every check (ADR 0031);
             // registered here so the page shows and checks them.

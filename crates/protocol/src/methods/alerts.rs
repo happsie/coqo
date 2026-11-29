@@ -41,6 +41,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::agents::SessionId;
+use super::inbox::ChangeRef;
 use super::questions::QuestionId;
 use super::skeletons::SkeletonId;
 use super::workspace::{RootId, WorkspaceId};
@@ -134,6 +135,12 @@ pub enum AlertTarget {
         /// The revision under review.
         revision: u32,
     },
+    /// A change request in the PR Inbox (a pull request): its PR view, or
+    /// its page on the host until there is one.
+    ChangeRequest {
+        /// The change request.
+        id: ChangeRef,
+    },
 }
 
 impl AlertTarget {
@@ -143,7 +150,7 @@ impl AlertTarget {
             Self::Session { session }
             | Self::Question { session, .. }
             | Self::Skeleton { session, .. } => Some(session),
-            Self::File { .. } => None,
+            Self::File { .. } | Self::ChangeRequest { .. } => None,
         }
     }
 }

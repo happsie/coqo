@@ -26,8 +26,9 @@ use crate::handshake::{IncompatibleProtocol, PROTOCOL_VERSION};
 use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
-    self, agents, alerts, buffer, codehosts, commands, editor, fs, git, mcp, questions, search,
-    secrets, settings, skeletons, syntax, terminal, threads, update, walkthroughs, workspace,
+    self, agents, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, questions,
+    search, secrets, settings, skeletons, syntax, terminal, threads, update, walkthroughs,
+    workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -717,6 +718,27 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "Forget Coqo's token for a host and stop using gh's; gh stays logged in.",
         ),
         topic::<codehosts::Changes>(g, "Code hosts or sign-ins changed; list again (live only)."),
+        request::<inbox::Get>(
+            g,
+            "client→server",
+            "The PR Inbox as last polled: each code-host account's state and the sections' rows.",
+        ),
+        request::<inbox::Refresh>(
+            g,
+            "client→server",
+            "Poll the code-host accounts now (one, or every one) and return the inbox.",
+        ),
+        request::<inbox::Focus>(
+            g,
+            "client→server",
+            "The inbox is on screen (poll faster) or not.",
+        ),
+        request::<inbox::MarkRead>(
+            g,
+            "client→server",
+            "The user opened a change request: its row is read until it changes again.",
+        ),
+        topic::<inbox::Changes>(g, "The whole inbox each time it changes (live, resumable)."),
         request::<secrets::Status>(
             g,
             "client→server",
@@ -1347,10 +1369,18 @@ fn schema_covers_the_application_methods() {
         codehosts::SetToken::NAME,
         codehosts::UseGh::NAME,
         codehosts::SignOut::NAME,
+        inbox::Get::NAME,
+        inbox::Refresh::NAME,
+        inbox::Focus::NAME,
+        inbox::MarkRead::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }
-    for name in [workspace::Events::NAME, fs::Changes::NAME] {
+    for name in [
+        workspace::Events::NAME,
+        fs::Changes::NAME,
+        inbox::Changes::NAME,
+    ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");
     }

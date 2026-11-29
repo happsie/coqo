@@ -55,7 +55,41 @@
             "sshUrl": "git@github.com:acme-example/payments-gateway.git"
           },
           "author": null,
-          "commits": { "nodes": [ { "commit": { "statusCheckRollup": { "state": "FAILURE" } } } ] },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "statusCheckRollup": {
+                    "state": "FAILURE",
+                    "contexts": {
+                      "checkRunCount": 12,
+                      "checkRunCountsByState": [
+                        { "state": "SUCCESS", "count": 9 },
+                        { "state": "FAILURE", "count": 1 },
+                        { "state": "TIMED_OUT", "count": 1 },
+                        { "state": "IN_PROGRESS", "count": 1 }
+                      ],
+                      "statusContextCount": 2,
+                      "statusContextCountsByState": [
+                        { "state": "SUCCESS", "count": 1 },
+                        { "state": "ERROR", "count": 1 }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "comments": {
+            "totalCount": 4,
+            "nodes": [ { "author": { "__typename": "User", "login": "bob-example" } } ]
+          },
+          "reviews": {
+            "totalCount": 2,
+            "nodes": [
+              { "state": "CHANGES_REQUESTED", "author": { "__typename": "User", "login": "carol-example" } }
+            ]
+          },
           "reviewRequests": {
             "nodes": [
               {
