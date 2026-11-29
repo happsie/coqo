@@ -52,6 +52,8 @@ impl Env {
             .env(RUNTIME_DIR_ENV, &self.run)
             .env(DATA_DIR_ENV, &self.data)
             .env("COQO_LOG", "debug")
+            // Not the developer's login shell (issue #505).
+            .env(coqo_kernel::shell_env::SHELL_ENV_VAR, "0")
             .stdin(Stdio::null())
             .stdout(Stdio::null());
         cmd
@@ -93,7 +95,10 @@ impl Env {
         let mut options = ConnectOptions::new(config());
         let mut spawn = SpawnOptions::new(COQOD);
         spawn.args = vec!["--idle-exit".into(), idle_exit.into()];
-        spawn.env = vec![(OsString::from(DATA_DIR_ENV), self.data.clone().into())];
+        spawn.env = vec![
+            (OsString::from(DATA_DIR_ENV), self.data.clone().into()),
+            (coqo_kernel::shell_env::SHELL_ENV_VAR.into(), "0".into()),
+        ];
         options.spawn = spawn;
         options.ready_timeout = TIMEOUT;
         options
