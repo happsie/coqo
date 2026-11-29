@@ -277,3 +277,128 @@ async fn mod_tools_are_listed_called_and_announced() {
     let list = agent.request::<mcpm::Tools>(params).await.unwrap();
     assert!(list.tools.iter().all(|t| t.provider != "acme.build"));
 }
+
+/// A built-in daemon tool named like the probe mod's tool.
+#[derive(Debug)]
+struct Builtin;
+
+impl crate::mcp_tools::DaemonTool for Builtin {
+    fn info(&self) -> mcpm::ToolInfo {
+        mcpm::ToolInfo {
+            name: PROBE_TOOL.into(),
+            title: None,
+            description: "A built-in.".into(),
+            input_schema: args(json!({
+                "type": "object",
+                "required": ["n"],
+                "properties": {"n": {"type": "integer", "minimum": 1}},
+            })),
+            read_only: true,
+            provider: "coqod".into(),
+        }
+    }
+
+    fn call(
+        &self,
+        workspace: String,
+        session: String,
+        arguments: Map<String, Value>,
+    ) -> crate::mcp_tools::ToolFuture<'_> {
+        Box::pin(async move {
+            Ok((
+                format!("{workspace}/{session}"),
+                Some(json!({ "n": arguments["n"] })),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn built_in_daemon_tools_are_listed_called_and_win_over_mod_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = routes::tests::context(dir.path());
+    let svc = crate::mcp_tools::McpToolService::new(ctx.mods.clone(), ctx.shutdown.clone());
+    let mut changes = svc.follow().unwrap().events;
+    let ws = WorkspaceId("ws-a".into());
+    let list = |svc: &crate::mcp_tools::McpToolService| {
+        svc.tools(&ToolsParams {
+            workspace: ws.clone(),
+        })
+        .tools
+    };
+    assert!(
+        list(&svc)
+            .iter()
+            .any(|t| t.name == PROBE_TOOL && t.provider == "coqo.probe")
+    );
+
+    svc.add_builtin(Arc::new(Builtin));
+    let tools = list(&svc);
+    let tool = tools.iter().find(|t| t.name == PROBE_TOOL).unwrap();
+    assert_eq!(tool.provider, "coqod");
+    assert_eq!(tools.iter().filter(|t| t.name == PROBE_TOOL).count(), 1);
+    // Bridges are told the list changed.
+    let event = tokio::time::timeout(TIMEOUT, changes.next())
+        .await
+        .expect("a change in time")
+        .unwrap()
+        .unwrap();
+    assert!(event.event.generation >= 1);
+
+    let call = |arguments: Value| CallParams {
+        workspace: ws.clone(),
+        session: "s-1".into(),
+        name: PROBE_TOOL.into(),
+        arguments: args(arguments),
+    };
+    let r = svc.call(call(json!({ "n": 3 }))).await.unwrap();
+    assert!(!r.is_error, "{r:?}");
+    assert_eq!(r.text, "ws-a/s-1");
+    assert_eq!(r.structured, Some(json!({ "n": 3 })));
+    // Arguments are checked against its schema.
+    let r = svc.call(call(json!({ "n": 0 }))).await.unwrap();
+    assert!(r.is_error);
+    assert!(r.text.starts_with("invalid arguments: "), "{}", r.text);
+    ctx.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn the_lsp_tools_are_offered_to_agents_and_checked() {
+    let h = Harness::start();
+    let ws = WorkspaceId("ws-a".into());
+    let agent = h
+        .connect(h.ctx.auth.mint_session(ws.0.clone(), "s-1").unwrap())
+        .await;
+    let list = agent
+        .request::<mcpm::Tools>(ToolsParams {
+            workspace: ws.clone(),
+        })
+        .await
+        .unwrap();
+    for name in [
+        "lsp_definition",
+        "lsp_references",
+        "lsp_implementations",
+        "lsp_type_hierarchy",
+        "lsp_call_hierarchy",
+        "lsp_workspace_symbols",
+    ] {
+        let tool = list
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("no {name}"));
+        assert!(tool.read_only, "{name}");
+    }
+    let r = agent
+        .request::<mcpm::Call>(CallParams {
+            workspace: ws,
+            session: "s-1".into(),
+            name: "lsp_definition".into(),
+            arguments: args(json!({ "path": "a.rs", "line": 0, "column": 1 })),
+        })
+        .await
+        .unwrap();
+    assert!(r.is_error);
+    assert!(r.text.starts_with("invalid arguments: "), "{}", r.text);
+}
