@@ -426,7 +426,7 @@ impl Repo {
     /// Every remote's name and fetch URL as configured (before any
     /// `insteadOf` rewrite), in `git config` order. The URLs may hold
     /// credentials: [`redact`] them before showing one.
-    pub fn remote_urls(&self) -> Result<Vec<(String, String)>> {
+    pub fn remotes_with_urls(&self) -> Result<Vec<(String, String)>> {
         // Exit 1 is "no match": no remotes.
         let Ok(out) = self.git(["config", "--get-regexp", r"^remote\..+\.url$"], None) else {
             return Ok(Vec::new());

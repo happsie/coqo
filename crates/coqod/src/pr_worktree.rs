@@ -325,7 +325,7 @@ fn workspace_label(number: u64, title: &str) -> String {
 
 /// The remote of `repo` that is a clone of `repo_ref`'s repository.
 fn remote_of(repo: &Repo, wanted: &RemoteKey) -> Result<Option<String>, GitError> {
-    let urls = repo.remote_urls()?;
+    let urls = repo.remotes_with_urls()?;
     let matching: Vec<&String> = urls
         .iter()
         .filter(|(_, url)| RemoteKey::parse(url).as_ref() == Some(wanted))
