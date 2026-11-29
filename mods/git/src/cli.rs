@@ -79,40 +79,7 @@ impl Repo {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let mut cmd = Command::new(&self.options.program);
-        cmd.args(args)
-            .current_dir(dir)
-            .env("LC_ALL", "C")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_EDITOR", ":")
-            .env("GIT_SEQUENCE_EDITOR", ":")
-            .stdin(if stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for var in REPO_ENV {
-            cmd.env_remove(var);
-        }
-        for (var, value) in env {
-            match value {
-                Some(v) => cmd.env(var, v),
-                None => cmd.env_remove(var),
-            };
-        }
-        let mut child = cmd.spawn().map_err(|e| {
-            GitError::new(
-                ErrorKind::Command,
-                format!("cannot run {}: {e}", self.options.program.display()),
-            )
-        })?;
-        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            // A git that exits early closes the pipe; its status says why.
-            let _ = pipe.write_all(input);
-        }
-        child.wait_with_output().map_err(GitError::other)
+        run(&self.options.program, dir, args, stdin, env)
     }
 
     /// Stage whole files: `git add -A -- paths` (new, changed and deleted
@@ -293,6 +260,57 @@ impl Repo {
         self.git(["stash", op, "-q", stash.as_str()], None)
             .map(drop)
     }
+}
+
+/// Run `program` (the user's `git`) with `args` in `dir`, with `env` set on
+/// top of the usual environment (`None` removes a variable); what it
+/// printed, whether it failed or not. Only a `git` that cannot start is an
+/// error.
+pub(crate) fn run<I, S>(
+    program: &Path,
+    dir: &Path,
+    args: I,
+    stdin: Option<&[u8]>,
+    env: &[(&str, Option<&OsStr>)],
+) -> Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(dir)
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_EDITOR", ":")
+        .env("GIT_SEQUENCE_EDITOR", ":")
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for var in REPO_ENV {
+        cmd.env_remove(var);
+    }
+    for (var, value) in env {
+        match value {
+            Some(v) => cmd.env(var, v),
+            None => cmd.env_remove(var),
+        };
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        GitError::new(
+            ErrorKind::Command,
+            format!("cannot run {}: {e}", program.display()),
+        )
+    })?;
+    if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
+        // A git that exits early closes the pipe; its status says why.
+        let _ = pipe.write_all(input);
+    }
+    child.wait_with_output().map_err(GitError::other)
 }
 
 /// What a failed `git` said: its stderr, else its stdout, else its exit

@@ -2007,6 +2007,56 @@
       ],
       "type": "object"
     },
+    "CloneParams": {
+      "description": "Params of [`CloneRepo`].",
+      "properties": {
+        "dest": {
+          "description": "The new clone's folder, absolute. Its parent must exist, and it\nmust not exist yet (or be empty).",
+          "type": "string"
+        },
+        "name": {
+          "description": "The repository as errors name it (`owner/repo`), never by its URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sshUrl": {
+          "description": "Its ssh URL, if it has one. The daemon clones from it instead of\n`url` when most of the remotes of the repositories Coqo knows use\nssh; https is the default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Where to clone from: the repository's https URL (or any URL `git`\ntakes, a local path included).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "dest"
+      ],
+      "type": "object"
+    },
+    "CloneResult": {
+      "description": "Result of [`CloneRepo`].",
+      "properties": {
+        "path": {
+          "description": "The clone's top folder (canonical). Open it with `workspace/open`.",
+          "type": "string"
+        },
+        "ssh": {
+          "description": "Cloned over ssh (`sshUrl`) rather than `url`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "ssh"
+      ],
+      "type": "object"
+    },
     "CloneUrls": {
       "description": "Where a repository clones from.",
       "properties": {
@@ -16354,6 +16404,17 @@
       "kind": "topic",
       "params": {
         "$ref": "#/$defs/ChangesParams5"
+      }
+    },
+    "git/clone": {
+      "description": "Clone a repository into a new folder with the user's git; never prompts.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CloneParams"
+      },
+      "result": {
+        "$ref": "#/$defs/CloneResult"
       }
     },
     "git/commit": {

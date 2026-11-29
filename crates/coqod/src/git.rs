@@ -630,6 +630,68 @@ impl GitService {
         })
     }
 
+    /// `git/clone`: the user's own `git`, prompts off (ADR 0034). Over ssh
+    /// when an ssh URL is given and most known repositories' remotes use
+    /// ssh; https otherwise.
+    pub async fn clone_repo(&self, p: gm::CloneParams) -> Result<gm::CloneResult, ErrorObject> {
+        let git = self.git()?;
+        let ssh = match &p.ssh_url {
+            Some(url) if !url.trim().is_empty() => self.prefer_ssh().await,
+            _ => false,
+        };
+        let url = match (ssh, p.ssh_url) {
+            (true, Some(url)) => url,
+            _ => p.url,
+        };
+        let dest = PathBuf::from(&p.dest);
+        let name = p.name.unwrap_or_else(|| "the repository".to_owned());
+        let cloned = tokio::task::spawn_blocking(move || git.clone_repo(&url, &dest, &name))
+            .await
+            .map_err(|e| ErrorObject::internal(format!("git task failed: {e}")))?
+            .map_err(error)?;
+        Ok(gm::CloneResult {
+            path: cloned.path.to_string_lossy().into_owned(),
+            ssh,
+        })
+    }
+
+    /// Whether most remotes of the repositories of the known workspaces use
+    /// ssh (each repository counted once). No remote at all: no.
+    async fn prefer_ssh(&self) -> bool {
+        let Ok(git) = self.git() else {
+            return false;
+        };
+        let Ok(list) = self.workspaces.list().await else {
+            return false;
+        };
+        let dirs: Vec<PathBuf> = list
+            .workspaces
+            .iter()
+            .flat_map(|w| w.roots.iter().map(|r| PathBuf::from(&r.path)))
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            let mut seen = BTreeSet::new();
+            let (mut ssh, mut other) = (0usize, 0usize);
+            for dir in dirs {
+                let Ok(repo) = git.open(&dir) else { continue };
+                let common = repo.common_dir().to_path_buf();
+                if !seen.insert(common) {
+                    continue;
+                }
+                for url in repo.remote_urls().unwrap_or_default() {
+                    if mg::is_ssh_url(&url) {
+                        ssh += 1;
+                    } else {
+                        other += 1;
+                    }
+                }
+            }
+            ssh > other
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     /// `git/stashPush`.
     pub async fn stash_push(
         &self,
@@ -1247,6 +1309,7 @@ pub fn register(router: Router, svc: Arc<GitService>) -> Router {
     let router = route!(router, svc, gm::Fetch, |s, p| s.fetch(p));
     let router = route!(router, svc, gm::Pull, |s, p| s.pull(p));
     let router = route!(router, svc, gm::Push, |s, p| s.push(p));
+    let router = route!(router, svc, gm::CloneRepo, |s, p| s.clone_repo(p));
     let router = route!(router, svc, gm::Worktrees, |s, p| s.worktrees(p));
     let router = route!(router, svc, gm::AddWorktree, |s, p| s.add_worktree(p));
     let router = route!(router, svc, gm::RemoveWorktree, |s, p| s.remove_worktree(p));

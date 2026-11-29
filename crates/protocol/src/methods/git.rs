@@ -1088,6 +1088,52 @@ impl Method for Push {
     type Result = PushResult;
 }
 
+// ---- clone (#105, ADR 0034) ----------------------------------------------------
+
+/// Params of [`CloneRepo`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CloneParams {
+    /// Where to clone from: the repository's https URL (or any URL `git`
+    /// takes, a local path included).
+    pub url: String,
+    /// Its ssh URL, if it has one. The daemon clones from it instead of
+    /// `url` when most of the remotes of the repositories Coqo knows use
+    /// ssh; https is the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_url: Option<String>,
+    /// The new clone's folder, absolute. Its parent must exist, and it
+    /// must not exist yet (or be empty).
+    pub dest: String,
+    /// The repository as errors name it (`owner/repo`), never by its URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Result of [`CloneRepo`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct CloneResult {
+    /// The clone's top folder (canonical). Open it with `workspace/open`.
+    pub path: String,
+    /// Cloned over ssh (`sshUrl`) rather than `url`.
+    pub ssh: bool,
+}
+
+/// `git/clone`: `git clone` with the user's own `git` and prompts off
+/// (ADR 0034), for "Clone owner/repo…" in the PR inbox. Errors name the
+/// repository, never its URL: `GIT_AUTH_FAILED` when git couldn't sign in,
+/// `GIT_FAILED` otherwise, `INVALID_PARAMS` for a destination that exists
+/// or a URL that is an option or a command transport (`ext::`).
+#[derive(Debug)]
+pub enum CloneRepo {}
+impl Method for CloneRepo {
+    const NAME: &'static str = "git/clone";
+    type Params = CloneParams;
+    type Result = CloneResult;
+}
+
 // ---- worktrees (#92, ADR 0028) -----------------------------------------------
 
 /// One worktree of a root's repository ([`Worktrees`]).
