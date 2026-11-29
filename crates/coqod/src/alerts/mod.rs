@@ -52,6 +52,7 @@ use tokio::sync::broadcast::error::RecvError;
 use self::store::{Store, StoreError};
 use crate::daemon::DaemonContext;
 use crate::questions::QuestionService;
+use crate::skeletons::SkeletonService;
 
 /// Live changes buffered before a slow subscriber falls back to the store.
 const CHANGE_CHANNEL: usize = 256;
@@ -85,6 +86,11 @@ pub const CORE_SOURCES: &[CoreSource] = &[
         id: agents::PERMISSION,
         name: "Permission requests",
         description: "An agent asks before it runs a command or edits a file.",
+    },
+    CoreSource {
+        id: agents::SKELETON,
+        name: "Skeleton reviews",
+        description: "An agent proposed a skeleton of its change and waits for your review.",
     },
     CoreSource {
         id: agents::QUESTION,
@@ -659,18 +665,21 @@ impl Alerts for ModAlerts {
 pub const PROVIDER: &str = "coqo.alerts";
 
 /// The daemon's alert engine on its global database: follows `sessions`
-/// (with `questions` for the question a session waits on) and provides
+/// (with `questions` and `skeletons` for the question or skeleton a session
+/// waits on) and provides
 /// `coqo.alerts@1` to mods.
 pub fn open(
     ctx: &DaemonContext,
     sessions: SessionManager,
     questions: Arc<QuestionService>,
+    skeletons: Arc<SkeletonService>,
 ) -> anyhow::Result<Arc<AlertService>> {
     let svc = AlertService::open(
         &ctx.data.global_db(),
         Some(Arc::clone(&ctx.mods.contributions)),
     )?;
     agents::AgentSource::new(Arc::clone(&svc), sessions, Some(questions))
+        .with_skeletons(skeletons)
         .spawn(ctx.shutdown.clone());
     let provider: ProviderId = PROVIDER.parse()?;
     let sink: Arc<dyn Alerts> = Arc::new(ModAlerts::new(&svc));

@@ -484,7 +484,9 @@ impl Shell {
             chat::open_session(this.dock.downgrade(), session.clone(), window, cx);
         };
         match &alert.target {
+            // The skeleton's review is #278's; until then, its chat.
             Some(AlertTarget::Session { session })
+            | Some(AlertTarget::Skeleton { session, .. })
             | Some(AlertTarget::Question {
                 session,
                 location: None,

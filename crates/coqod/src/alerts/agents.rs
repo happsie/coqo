@@ -8,6 +8,7 @@
 //! | State | Source | Kind | Opens |
 //! |---|---|---|---|
 //! | `needs_permission` | `agents.permission` | needs you | the chat |
+//! | `needs_input`, a skeleton under review | `agents.skeleton` | needs you | the skeleton |
 //! | `needs_input` | `agents.question` | needs you | the open question, else the chat |
 //! | `blocked` | `agents.blocked` | needs you | the chat |
 //! | `error` | `agents.error` | error | the chat |
@@ -33,11 +34,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::{AlertService, NewAlert};
 use crate::questions::{OpenQuestion, QuestionService};
+use crate::skeletons::{OpenSkeleton, SkeletonService};
 
 /// A permission request waits.
 pub const PERMISSION: &str = "agents.permission";
 /// A question waits for its answer.
 pub const QUESTION: &str = "agents.question";
+/// A skeleton waits for the user's review (ADR 0036).
+pub const SKELETON: &str = "agents.skeleton";
 /// The agent says it is blocked.
 pub const BLOCKED: &str = "agents.blocked";
 /// A turn or the provider failed.
@@ -46,7 +50,7 @@ pub const ERROR: &str = "agents.error";
 pub const DONE: &str = "agents.done";
 
 /// Every agent source.
-pub const SOURCES: [&str; 5] = [PERMISSION, QUESTION, BLOCKED, ERROR, DONE];
+pub const SOURCES: [&str; 6] = [PERMISSION, SKELETON, QUESTION, BLOCKED, ERROR, DONE];
 
 /// Where the last handled `sessions/changes` seq is kept.
 const CURSOR: &str = "agents.cursor";
@@ -65,6 +69,46 @@ pub trait OpenQuestions: Send + Sync {
 impl OpenQuestions for QuestionService {
     fn first_open(&self, session: &SessionId) -> Option<OpenQuestion> {
         self.open_questions_of(session).into_iter().next()
+    }
+}
+
+/// A session's skeleton under review, for the alert of a session that
+/// waits on it.
+pub trait OpenSkeletons: Send + Sync {
+    /// The revision the session waits on the user for, if any.
+    fn first_open(&self, session: &SessionId) -> Option<OpenSkeleton>;
+}
+
+impl OpenSkeletons for SkeletonService {
+    fn first_open(&self, session: &SessionId) -> Option<OpenSkeleton> {
+        SkeletonService::first_open(self, session)
+    }
+}
+
+/// The alert of `info`, which waits on `skeleton` (a skeleton under
+/// review comes before a question: it is the plan the agent waits on).
+pub fn skeleton_alert(info: &SessionInfo, agent: &str, skeleton: &OpenSkeleton) -> NewAlert {
+    let headline = if skeleton.revision > 1 {
+        format!(
+            "{agent} proposed revision {} of a skeleton",
+            skeleton.revision
+        )
+    } else {
+        format!("{agent} proposed a skeleton")
+    };
+    NewAlert {
+        source: SKELETON.to_owned(),
+        key: info.id.0.clone(),
+        workspace: info.workspace.clone().map(WorkspaceId),
+        session: Some(info.id.clone()),
+        kind: AlertKind::NeedsYou,
+        title: headline,
+        body: Some(first_line(&skeleton.title)),
+        target: Some(AlertTarget::Skeleton {
+            session: info.id.clone(),
+            skeleton: skeleton.id.clone(),
+            revision: skeleton.revision,
+        }),
     }
 }
 
@@ -175,6 +219,7 @@ pub struct AgentSource {
     alerts: Arc<AlertService>,
     sessions: SessionManager,
     questions: Option<Arc<dyn OpenQuestions>>,
+    skeletons: Option<Arc<dyn OpenSkeletons>>,
 }
 
 impl std::fmt::Debug for AgentSource {
@@ -195,7 +240,15 @@ impl AgentSource {
             alerts,
             sessions,
             questions,
+            skeletons: None,
         }
+    }
+
+    /// The source, with the skeletons under review from `skeletons`.
+    #[must_use]
+    pub fn with_skeletons(mut self, skeletons: Arc<dyn OpenSkeletons>) -> Self {
+        self.skeletons = Some(skeletons);
+        self
     }
 
     fn agent_name(&self, provider: &str) -> String {
@@ -218,11 +271,18 @@ impl AgentSource {
                     .find(|p| !p.is_question())
                     .map(|p| p.title.clone())
             });
-        let question = (info.state == AgentState::NeedsInput)
+        let waits = info.state == AgentState::NeedsInput && !info.closed;
+        let skeleton = waits
+            .then(|| self.skeletons.as_ref()?.first_open(&info.id))
+            .flatten();
+        let question = (waits && skeleton.is_none())
             .then(|| self.questions.as_ref()?.first_open(&info.id))
             .flatten();
         let agent = self.agent_name(&info.provider);
-        let want = session_alert(info, &agent, permission.as_deref(), question.as_ref());
+        let want = match &skeleton {
+            Some(s) => Some(skeleton_alert(info, &agent, s)),
+            None => session_alert(info, &agent, permission.as_deref(), question.as_ref()),
+        };
         let mut changed = false;
         for source in SOURCES {
             let result = match &want {

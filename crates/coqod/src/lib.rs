@@ -21,6 +21,8 @@
 //!   (`questions/*`), their anchors kept on the code, and the answers.
 //! - [`walkthroughs`]: code walkthroughs agents publish (`walkthroughs/*`):
 //!   checked, anchored, stored locally or committed to the repository.
+//! - [`skeletons`]: the skeletons agents propose before they write a
+//!   change (`skeletons/*`): checked, revised, reviewed and resolved.
 //! - [`threads`]: comment threads on diff lines and the pending review
 //!   (`threads/*`, `review/*`), anchored to the file version a diff shows.
 //! - [`terminal`]: daemon-owned PTYs (`terminal/*`).
@@ -69,6 +71,7 @@ pub mod questions;
 pub mod routes;
 pub mod search;
 pub mod settings;
+pub mod skeletons;
 pub mod syntax;
 pub mod terminal;
 pub mod threads;

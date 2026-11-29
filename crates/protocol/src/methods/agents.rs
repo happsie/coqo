@@ -1360,6 +1360,10 @@ pub enum SessionUpdate {
     /// The agent published a code walkthrough (`walkthroughs/*`): the chat
     /// shows a card that opens it where it starts.
     Walkthrough(Box<super::walkthroughs::WalkthroughSummary>),
+    /// The agent proposed a skeleton revision (`skeletons/*`), and again
+    /// when it ended (approved, sent back, superseded, abandoned): the chat
+    /// shows a card that opens its review.
+    Skeleton(Box<super::skeletons::SkeletonSummary>),
     /// The session was closed. Nothing follows, unless it is reopened.
     Closed,
     /// A closed session was reopened (`sessions/reopen`): prompts are taken

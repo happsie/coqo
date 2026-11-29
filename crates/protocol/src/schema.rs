@@ -9,6 +9,8 @@
 //!   derived from that schema, a stub for tooling and future clients.
 //! - `protocol/schema/walkthrough.schema.json`: JSON Schema of a walkthrough
 //!   draft, what agents publish (`publish_walkthrough`, PLAN §7.6).
+//! - `protocol/schema/skeleton.schema.json`: JSON Schema of a skeleton draft,
+//!   what agents propose (`propose_skeleton`, PLAN §7.11).
 //!
 //! Regenerate with `COQO_BLESS=1 cargo test -p coqo-protocol schema`.
 
@@ -25,7 +27,7 @@ use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
     self, agents, alerts, buffer, commands, editor, fs, git, mcp, questions, search, settings,
-    syntax, terminal, threads, update, walkthroughs, workspace,
+    skeletons, syntax, terminal, threads, update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -93,6 +95,8 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
     g.subschema_for::<ResumeGap>();
     g.subschema_for::<fs::FileTooLarge>();
     g.subschema_for::<walkthroughs::WalkthroughProblems>();
+    g.subschema_for::<skeletons::SkeletonProblems>();
+    g.subschema_for::<skeletons::ReviewGaps>();
     vec![
         request::<builtin::Hello>(
             g,
@@ -684,6 +688,39 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             g,
             "The settings changed (a file, a write, the schema); get them again (live only).",
         ),
+        request::<skeletons::List>(
+            g,
+            "client→server",
+            "A workspace's skeletons, newest first: each one's latest revision, or every revision.",
+        ),
+        request::<skeletons::Get>(
+            g,
+            "client→server",
+            "One skeleton revision, flow anchors resolved against the files as they are now.",
+        ),
+        request::<skeletons::MarkSeen>(
+            g,
+            "client→server",
+            "The user opened elements of a skeleton under review.",
+        ),
+        request::<skeletons::Answer>(
+            g,
+            "client→server",
+            "The user answered a decision of a skeleton under review.",
+        ),
+        request::<skeletons::Create>(
+            g,
+            "client→server",
+            "An agent proposes a skeleton (its next revision); every problem of a bad draft is reported at once.",
+        ),
+        topic::<skeletons::Watch>(
+            g,
+            "An agent waits for its proposal: the revision now, then each change until it ends.",
+        ),
+        topic::<skeletons::Changes>(
+            g,
+            "Skeleton revisions proposed, reviewed or resolved (live only).",
+        ),
     ]
 }
 
@@ -759,6 +796,13 @@ fn error_codes() -> Value {
         (
             "SETTINGS_FILE_INVALID",
             methods::codes::SETTINGS_FILE_INVALID,
+        ),
+        ("UNKNOWN_SKELETON", methods::codes::UNKNOWN_SKELETON),
+        ("INVALID_SKELETON", methods::codes::INVALID_SKELETON),
+        ("SKELETON_CLOSED", methods::codes::SKELETON_CLOSED),
+        (
+            "SKELETON_NOT_REVIEWED",
+            methods::codes::SKELETON_NOT_REVIEWED,
         ),
     ];
     Value::Object(
@@ -1031,6 +1075,51 @@ fn schema_files_are_up_to_date() {
     check_or_bless("protocol/ts/coqo-protocol.ts", &typescript(&doc, &entries));
     let walkthrough = serde_json::to_string_pretty(&walkthrough_schema()).unwrap() + "\n";
     check_or_bless("protocol/schema/walkthrough.schema.json", &walkthrough);
+    let skeleton = serde_json::to_string_pretty(&skeleton_schema()).unwrap() + "\n";
+    check_or_bless("protocol/schema/skeleton.schema.json", &skeleton);
+}
+
+/// The schema of what agents propose (`propose_skeleton`, served as the MCP
+/// resource `coqo://schemas/skeleton.json`): self-contained, with its own
+/// `$defs`.
+fn skeleton_schema() -> Value {
+    let g = SchemaSettings::draft2020_12().into_generator();
+    let mut schema = g
+        .into_root_schema_for::<skeletons::SkeletonDraft>()
+        .to_value();
+    let obj = schema.as_object_mut().unwrap();
+    obj.insert("$id".into(), json!(skeletons::SCHEMA_URI));
+    obj.insert(
+        "$comment".into(),
+        json!("Generated from crates/protocol (SkeletonDraft) by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit."),
+    );
+    canonical(schema)
+}
+
+#[test]
+fn the_skeleton_schema_describes_the_draft() {
+    let schema = skeleton_schema();
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], false);
+    let required = schema["required"].as_array().unwrap();
+    for field in ["title", "summary", "elements"] {
+        assert!(required.contains(&json!(field)), "{field}");
+    }
+    let element = &schema["$defs"]["ElementDraft"];
+    assert!(element["properties"]["shape"].is_object(), "{element}");
+    assert!(element["properties"]["flow"].is_object(), "{element}");
+    assert_eq!(element["additionalProperties"], false);
+    let decision = &schema["$defs"]["DecisionDraft"];
+    assert!(
+        decision["properties"]["element_refs"].is_object(),
+        "{decision}"
+    );
+    // The committed copy the bridge serves is this schema.
+    let committed: Value = serde_json::from_str(skeletons::SCHEMA_JSON).unwrap();
+    assert_eq!(
+        committed, schema,
+        "skeleton.schema.json is out of date; regenerate with `COQO_BLESS=1 cargo test -p coqo-protocol schema`"
+    );
 }
 
 /// The schema of what agents publish (`publish_walkthrough`, served as the

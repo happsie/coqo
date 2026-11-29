@@ -47,6 +47,7 @@ use coqo_protocol::methods::agents::{
     SetStatusParams, StartFrom, StatusProgress, StopReason, ToolCallUpdate, WorktreeActivity,
 };
 use coqo_protocol::methods::questions::Question;
+use coqo_protocol::methods::skeletons::SkeletonSummary;
 use coqo_protocol::methods::walkthroughs::WalkthroughSummary;
 use coqo_protocol::{ErrorObject, EventFeed, Sequenced};
 use coqo_storage::Timestamp;
@@ -1464,6 +1465,20 @@ impl SessionManager {
             return Ok(());
         }
         inner.record(&s, &mut st, SessionUpdate::Walkthrough(Box::new(summary)))?;
+        Ok(())
+    }
+
+    /// Records a skeleton revision the agent proposed (`skeletons/*`) in
+    /// the session's transcript: when it is proposed, and again when it
+    /// ends. Nothing is recorded for a closed session.
+    pub fn record_skeleton(&self, id: &SessionId, summary: SkeletonSummary) -> Result<()> {
+        let inner = &self.inner;
+        let s = inner.session(id)?;
+        let mut st = lock(&s.state);
+        if st.info().closed {
+            return Ok(());
+        }
+        inner.record(&s, &mut st, SessionUpdate::Skeleton(Box::new(summary)))?;
         Ok(())
     }
 

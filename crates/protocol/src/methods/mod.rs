@@ -29,6 +29,8 @@
 //!   blame and log of a root's repository (the `coqo.git` mod).
 //! - [`walkthroughs`]: `walkthroughs/*`, code walkthroughs agents publish
 //!   after a change, and the reader's progress.
+//! - [`skeletons`]: `skeletons/*`, the skeleton an agent proposes before it
+//!   writes a change (Coqo's plan mode), its revisions and review.
 //! - [`threads`]: `threads/*` and `review/*`, comment threads on diff lines
 //!   and the user's pending review.
 //! - [`commands`]: `commands/*`, the commands mods contribute, for the
@@ -50,6 +52,7 @@ pub mod mcp;
 pub mod questions;
 pub mod search;
 pub mod settings;
+pub mod skeletons;
 pub mod syntax;
 pub mod terminal;
 pub mod threads;
@@ -205,4 +208,19 @@ pub mod codes {
     /// The settings file is not valid TOML, so it was not written over: fix
     /// it by hand first. The message names the line.
     pub const SETTINGS_FILE_INVALID: i64 = 2203;
+
+    /// No skeleton has the given id, or no such revision, or it is not this
+    /// agent session's.
+    pub const UNKNOWN_SKELETON: i64 = 2301;
+    /// The skeleton draft has problems; `data` is
+    /// [`SkeletonProblems`](super::skeletons::SkeletonProblems), every
+    /// problem with its JSON path. Nothing was stored.
+    pub const INVALID_SKELETON: i64 = 2302;
+    /// The skeleton revision is no longer under review: it was approved,
+    /// sent back, superseded or abandoned (the message says which).
+    pub const SKELETON_CLOSED: i64 = 2303;
+    /// The skeleton revision cannot be approved yet: a decision is not
+    /// answered or an element not seen. `data` is
+    /// [`ReviewGaps`](super::skeletons::ReviewGaps).
+    pub const SKELETON_NOT_REVIEWED: i64 = 2304;
 }

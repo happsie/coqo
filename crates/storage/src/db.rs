@@ -364,6 +364,32 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ALTER TABLE questions ADD COLUMN origin TEXT;
         ",
     },
+    Migration {
+        version: 17,
+        name: "skeletons",
+        // Skeletons agents propose before they write a change (#274,
+        // `skeletons/*`, ADR 0036): one row per revision, every revision
+        // kept. `document` is the JSON `Skeleton` (anchors as made, no
+        // resolutions) with its review state and outcome; `state` repeats
+        // its state for the open-proposal lookups. `workspace` and
+        // `session` are ids, not foreign keys, as for questions.
+        // Timestamps are Unix milliseconds.
+        sql: "
+            CREATE TABLE skeletons (
+                id         TEXT    NOT NULL,
+                revision   INTEGER NOT NULL,
+                workspace  TEXT    NOT NULL,
+                session    TEXT    NOT NULL,
+                state      TEXT    NOT NULL,
+                document   TEXT    NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (id, revision)
+            ) WITHOUT ROWID;
+            CREATE INDEX skeletons_workspace ON skeletons (workspace, created_at);
+            CREATE INDEX skeletons_session ON skeletons (session, state);
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

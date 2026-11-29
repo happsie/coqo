@@ -199,13 +199,22 @@ impl Agent {
     }
 }
 
+fn propose_annotations(tools: &[Value]) -> &Value {
+    &tools
+        .iter()
+        .find(|t| t["name"] == "propose_skeleton")
+        .unwrap()["annotations"]
+}
+
 /// The core tools, in the order `tools/list` gives them.
-const CORE_TOOLS: [&str; 9] = [
+const CORE_TOOLS: [&str; 11] = [
     "annotate",
     "ask_question",
     "await_answer",
+    "await_skeleton",
     "editor_context",
     "editor_reveal",
+    "propose_skeleton",
     "publish_walkthrough",
     "reply_to_review",
     "set_acceptance_criteria",
@@ -295,6 +304,27 @@ async fn initialize_list_and_call() {
         .unwrap();
     assert_eq!(context["inputSchema"]["type"], "object");
     assert_eq!(context["annotations"]["readOnlyHint"], true);
+    // Proposing a skeleton writes nothing, so a harness's read-only plan
+    // mode lets it run: the review is the plan's approval (spike S8).
+    for name in ["propose_skeleton", "await_skeleton"] {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{name}: {tool}");
+    }
+    assert_eq!(propose_annotations(tools)["openWorldHint"], false);
+    let propose = tools
+        .iter()
+        .find(|t| t["name"] == "propose_skeleton")
+        .unwrap();
+    assert!(
+        propose["description"]
+            .as_str()
+            .unwrap()
+            .contains(tools::skeleton::PLAN_MODE)
+    );
+    assert!(
+        instructions
+            .contains("in plan mode, call this instead of writing a plan or calling ExitPlanMode")
+    );
     let reveal = tools.iter().find(|t| t["name"] == "editor_reveal").unwrap();
     assert_eq!(reveal["inputSchema"]["required"], json!(["path"]));
     assert!(

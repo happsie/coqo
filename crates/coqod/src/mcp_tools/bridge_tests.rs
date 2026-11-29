@@ -236,6 +236,29 @@ impl Agent {
         text(&r).to_owned()
     }
 
+    /// Start calling `name` without waiting: the request id.
+    async fn start_call(&mut self, name: &str, arguments: Value) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        }))
+        .await;
+        id
+    }
+
+    /// The result of the call started as `id`.
+    async fn result_of(&mut self, id: u64) -> Value {
+        loop {
+            let message = self.next().await;
+            if message.get("id") == Some(&json!(id)) {
+                return message["result"].clone();
+            }
+            self.notifications.push(message);
+        }
+    }
+
     async fn call(&mut self, name: &str, arguments: Value) -> Value {
         let r = self
             .request(
@@ -272,9 +295,11 @@ async fn core_tools_end_to_end() {
             "annotate",
             "ask_question",
             "await_answer",
+            "await_skeleton",
             "editor_context",
             "editor_reveal",
             PROBE_TOOL,
+            "propose_skeleton",
             "publish_walkthrough",
             "reply_to_review",
             "set_acceptance_criteria",
@@ -1346,4 +1371,251 @@ async fn publish_walkthrough_lists_uncovered_hunks() {
             .is_complete()
     );
     drop(dir);
+}
+
+/// `propose_skeleton` and `await_skeleton` end to end: a refused draft
+/// with every problem, `wait: false` then `await_skeleton` for an
+/// approval, a blocking proposal sent back, and a wait that runs out. The
+/// user's side is the daemon token and the test resolve hook (#275 builds
+/// approving and sending back).
+#[tokio::test]
+async fn propose_and_await_a_skeleton_end_to_end() {
+    use coqo_protocol::methods::skeletons::{
+        self as skm, AnswerDecisionParams, MarkSeenParams, ShapeChange, SkeletonComment,
+        SkeletonId, SkeletonListParams, SkeletonOutcome, SkeletonState, SkeletonVerdict,
+        WrittenFile,
+    };
+
+    use crate::skeletons::test_hook::{TestResolve, TestResolveParams};
+
+    let h = Harness::start();
+    h.ctx.mods.start().await;
+    let ui = h.ui().await;
+    let (a_dir, a) = project(&ui).await;
+    let session = ui
+        .request::<agm::Create>(CreateSessionParams {
+            provider: "fake".into(),
+            cwd: a_dir.path().to_str().unwrap().to_owned(),
+            workspace: Some(a.id.0.clone()),
+            title: Some("Shapes".into()),
+            mode: None,
+            from: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let token = h
+        .ctx
+        .auth
+        .mint_session(a.id.0.clone(), session.0.clone())
+        .unwrap();
+    let mut agent = Agent::start_as(h.connect(token).await, &a, &session.0).await;
+
+    // The schema as a resource.
+    let read = agent
+        .request("resources/read", json!({ "uri": skm::SCHEMA_URI }))
+        .await;
+    let schema: Value =
+        serde_json::from_str(read["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(schema["$id"], skm::SCHEMA_URI);
+
+    let draft = json!({
+        "title": "Squares",
+        "summary": "Squares next to circles.",
+        "elements": [{
+            "id": "area", "role": "Circle area", "kind": "flow",
+            "flow": {
+                "anchor": { "path": "src/main.rs", "start_line": 4, "end_line": 6, "text": "fn area" },
+                "steps": [{ "id": "s1", "text": "Use PI, not 3.14" }],
+            },
+        }, {
+            "id": "square", "role": "The square", "kind": "shape",
+            "shape": { "path": "src/square.rs", "change": "add", "stub": "/// A square.\npub struct Square;\n" },
+        }],
+        "decisions": [{ "id": "d1", "question": "f32 or f64?", "options": ["f32", "f64"], "element_refs": ["area"] }],
+    });
+
+    // A bad draft: every problem at once, nothing proposed. The bridge
+    // does not cut the list short with its own schema check.
+    let mut bad = draft.clone();
+    bad["elements"][0]["flow"]["anchor"]["text"] = json!("fn perimeter");
+    bad["elements"][1]["shape"]["change"] = json!("create");
+    bad["decisions"][0]["element_refs"] = json!(["nope"]);
+    let e = agent.error("propose_skeleton", bad).await;
+    assert!(
+        e.starts_with("the skeleton was not proposed: 3 problems."),
+        "{e}"
+    );
+    let list = |all_revisions| SkeletonListParams {
+        workspace: a.id.clone(),
+        session: Some(session.clone()),
+        all_revisions,
+    };
+    assert!(
+        ui.request::<skm::List>(list(true))
+            .await
+            .unwrap()
+            .skeletons
+            .is_empty()
+    );
+
+    // `wait: false`: the id at once, the session waiting on the user.
+    let mut args = draft.clone();
+    args["wait"] = json!(false);
+    let r = agent.ok("propose_skeleton", args).await;
+    assert!(text(&r).starts_with("Proposed skeleton `squares-"), "{r}");
+    assert_eq!(r["structuredContent"]["revision"], 1);
+    let id = SkeletonId(r["structuredContent"]["id"].as_str().unwrap().to_owned());
+    let state = ui
+        .request::<agm::Get>(SessionParams {
+            session: session.clone(),
+        })
+        .await
+        .unwrap()
+        .info
+        .state;
+    assert_eq!(state, AgentState::NeedsInput);
+
+    // The user reviews and approves while await_skeleton waits.
+    let call = agent
+        .start_call("await_skeleton", json!({ "id": id.0 }))
+        .await;
+    for element in ["area", "square"] {
+        ui.request::<skm::MarkSeen>(MarkSeenParams {
+            id: id.clone(),
+            revision: 1,
+            elements: vec![element.into()],
+        })
+        .await
+        .unwrap();
+    }
+    ui.request::<skm::Answer>(AnswerDecisionParams {
+        id: id.clone(),
+        revision: 1,
+        decision: "d1".into(),
+        option: Some("f64".into()),
+        text: Some("as today".into()),
+    })
+    .await
+    .unwrap();
+    let mut approved = SkeletonOutcome::new(SkeletonVerdict::Approved, 1);
+    approved.comments.push(SkeletonComment {
+        element: Some("square".into()),
+        step: None,
+        lines: Some(LineRange { start: 1, end: 1 }),
+        text: "Derive Debug".into(),
+    });
+    approved.written.push(WrittenFile {
+        root: a.roots[0].id,
+        path: "src/square.rs".into(),
+        change: ShapeChange::Add,
+    });
+    ui.request::<TestResolve>(TestResolveParams {
+        id: id.clone(),
+        revision: 1,
+        outcome: approved,
+    })
+    .await
+    .unwrap();
+    let r = agent.result_of(call).await;
+    assert_eq!(r["isError"], false, "{r}");
+    let t = text(&r);
+    assert!(
+        t.starts_with(&format!("The user approved skeleton `{id}` revision 1.")),
+        "{t}"
+    );
+    let written = format!(
+        "- {} (add)",
+        std::path::Path::new(root(&a))
+            .join("src/square.rs")
+            .display()
+    );
+    for part in [
+        "Decisions:\n- d1 (f32 or f64?): f64 (as today)",
+        "Comments:\n- on element square, lines 2-2: Derive Debug",
+        written.as_str(),
+    ] {
+        assert!(t.contains(part), "{part:?} in {t}");
+    }
+    assert_eq!(r["structuredContent"]["state"], "approved");
+    assert_eq!(r["structuredContent"]["outcome"]["verdict"], "approved");
+
+    // Blocking: proposing again waits until the user sends it back.
+    let call = agent.start_call("propose_skeleton", draft.clone()).await;
+    let summary = until_revision(&ui, list(false), 2).await;
+    assert_eq!(summary.state, SkeletonState::Proposed);
+    let mut back = SkeletonOutcome::new(SkeletonVerdict::ChangesRequested, 2);
+    back.note = Some("Use a trait for shapes".into());
+    ui.request::<TestResolve>(TestResolveParams {
+        id: id.clone(),
+        revision: 2,
+        outcome: back,
+    })
+    .await
+    .unwrap();
+    let r = agent.result_of(call).await;
+    let t = text(&r);
+    assert!(
+        t.starts_with(&format!("The user sent skeleton `{id}` revision 2 back")),
+        "{t}"
+    );
+    assert!(t.contains("(it becomes revision 3)"), "{t}");
+    assert!(
+        t.contains("The user's note:\nUse a trait for shapes"),
+        "{t}"
+    );
+    // The approved revision 1 was superseded by revision 2, its approval
+    // kept on record.
+    let one = ui
+        .request::<skm::Get>(skm::SkeletonParams {
+            id: id.clone(),
+            revision: Some(1),
+        })
+        .await
+        .unwrap();
+    assert_eq!(one.state, SkeletonState::Superseded);
+    assert_eq!(one.outcome.unwrap().verdict, SkeletonVerdict::Approved);
+
+    // A wait that runs out: still under review, and what is left. The
+    // shape is as the user saw it in revision 2, so it stays seen; the
+    // flow changed, so it and the decision on it are reviewed again.
+    let mut args = draft;
+    args["elements"][0]["flow"]["steps"][0]["text"] = json!("Use std::f64::consts::PI");
+    args["timeout_s"] = json!(1);
+    let r = agent.ok("propose_skeleton", args).await;
+    let t = text(&r);
+    assert!(
+        t.starts_with(&format!(
+            "No review yet after 1 s: skeleton `{id}` revision 3 is still under review in Coqo (1 decision not answered (d1); 1 element not seen (area))."
+        )),
+        "{t}"
+    );
+    assert_eq!(
+        r["structuredContent"]["reviewGaps"]["unseen"],
+        json!(["area"])
+    );
+    drop(a_dir);
+}
+
+/// The summary of revision `revision`, once it is there.
+async fn until_revision(
+    ui: &Client,
+    params: coqo_protocol::methods::skeletons::SkeletonListParams,
+    revision: u32,
+) -> coqo_protocol::methods::skeletons::SkeletonSummary {
+    let deadline = tokio::time::Instant::now() + TIMEOUT;
+    loop {
+        let list = ui
+            .request::<coqo_protocol::methods::skeletons::List>(params.clone())
+            .await
+            .unwrap();
+        if let Some(s) = list.skeletons.into_iter().find(|s| s.revision == revision) {
+            return s;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "revision {revision} in time"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }

@@ -464,6 +464,8 @@ impl Transcript {
                     self.push(Entry::Question(question), changes);
                 }
             },
+            // The skeleton card is #282's; the review opens from the alert.
+            SessionUpdate::Skeleton(_) => {}
             SessionUpdate::Walkthrough(w) => {
                 changes.meta = true;
                 self.walkthroughs.retain(|o| o.id != w.id);

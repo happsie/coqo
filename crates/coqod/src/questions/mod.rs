@@ -43,7 +43,7 @@ mod tests;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::RangeInclusive;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use coqo_agents::SessionManager;
@@ -127,6 +127,14 @@ struct Live {
     watchers: HashMap<QuestionId, usize>,
 }
 
+/// Something else a session waits on the user for (a skeleton under
+/// review), so that answering its last question does not end
+/// `needs_input` while that still waits.
+pub trait InputHold: Send + Sync + std::fmt::Debug {
+    /// Why `session` waits on the user, if it does.
+    fn waits(&self, session: &SessionId) -> Option<String>;
+}
+
 /// The daemon's question store and anchors service.
 #[derive(Debug)]
 pub struct QuestionService {
@@ -136,6 +144,8 @@ pub struct QuestionService {
     buffers: Arc<BufferService>,
     sessions: Option<SessionManager>,
     live: Mutex<Live>,
+    /// What else holds a session in `needs_input` (the skeletons).
+    hold: OnceLock<Weak<dyn InputHold>>,
 }
 
 /// An open question, for alerts ([`QuestionService::open_questions_of`]).
@@ -174,7 +184,29 @@ impl QuestionService {
             buffers,
             sessions,
             live: Mutex::default(),
+            hold: OnceLock::new(),
         }))
+    }
+
+    /// Ask `hold` too whether a session still waits on the user once its
+    /// last question is closed. Set once, at startup.
+    pub fn hold_with(&self, hold: Weak<dyn InputHold>) {
+        if self.hold.set(hold).is_err() {
+            tracing::warn!("the questions' input hold is set already");
+        }
+    }
+
+    /// Why `session` waits for an answer: its oldest open question, if it
+    /// has one (not counting what [`Self::hold_with`] adds).
+    pub fn waiting_reason_of(&self, session: &SessionId) -> Option<String> {
+        let open = lock(&self.inner).store.open_questions_of(session);
+        match open {
+            Ok(open) => open.first().map(|r| waiting_reason(&r.body)),
+            Err(e) => {
+                tracing::warn!(%session, error = %e, "cannot count open questions");
+                None
+            }
+        }
     }
 
     fn record(&self, id: QuestionId) -> Result<Record, ErrorObject> {
@@ -584,8 +616,14 @@ impl QuestionService {
             return;
         }
         let open = lock(&self.inner).store.open_questions_of(&q.session);
+        let held = || {
+            self.hold
+                .get()
+                .and_then(Weak::upgrade)
+                .and_then(|h| h.waits(&q.session))
+        };
         let reason = match open {
-            Ok(open) => open.first().map(|r| waiting_reason(&r.body)),
+            Ok(open) => open.first().map(|r| waiting_reason(&r.body)).or_else(held),
             Err(e) => {
                 tracing::warn!(session = %q.session, error = %e, "cannot count open questions");
                 return;

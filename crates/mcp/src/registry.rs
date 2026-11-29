@@ -71,6 +71,9 @@ pub struct ToolDefinition {
     pub input_schema: Map<String, Value>,
     /// Whether it only reads (MCP `readOnlyHint`).
     pub read_only: bool,
+    /// Whether it reaches nothing outside Coqo (MCP `openWorldHint:
+    /// false`).
+    pub closed_world: bool,
     /// Whether the tool checks its arguments itself, so the server does not
     /// check them against `input_schema` first (a tool that reports every
     /// problem at once, which the schema check would cut short).
@@ -86,6 +89,7 @@ impl ToolDefinition {
             description: description.into(),
             input_schema: no_arguments(),
             read_only: false,
+            closed_world: false,
             checks_own_arguments: false,
         }
     }
@@ -109,6 +113,12 @@ impl ToolDefinition {
     /// Mark it as read-only.
     pub fn read_only(mut self) -> Self {
         self.read_only = true;
+        self
+    }
+
+    /// Mark it as reaching nothing outside Coqo.
+    pub fn closed_world(mut self) -> Self {
+        self.closed_world = true;
         self
     }
 
