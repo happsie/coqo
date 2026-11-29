@@ -78,6 +78,7 @@ pub mod logging;
 pub mod points;
 mod registries;
 pub mod service;
+pub mod shell_env;
 pub mod supervisor;
 mod typed_service;
 pub mod workspace;

@@ -11,6 +11,7 @@ use coqo_client::{
     STDERR_FILE, SpawnOptions, connect_or_spawn, stderr_prefix,
 };
 use coqo_kernel::logging::{self, LogConfig, LogTarget};
+use coqo_kernel::shell_env;
 use coqo_protocol::ClientConfig;
 
 use coqod::cli::{self, Args, Mode};
@@ -91,6 +92,9 @@ fn run(args: &Args) -> Result<ExitCode> {
         // a process group (started from a shell), which is detached enough.
         let _ = nix::unistd::setsid();
     }
+    // Started from the desktop, we have its minimal PATH: take the user's
+    // login shell's before anything (logging, the runtime) starts a thread.
+    let resolved = detached.then(adopt_user_path);
     let paths = DaemonPaths::from_env()?;
     let data = daemon::data_dirs()?;
     let logs = data.root().join(LOG_DIR);
@@ -109,6 +113,25 @@ fn run(args: &Args) -> Result<ExitCode> {
     .context("cannot set up logging")?;
     if let Some(Err(e)) = redirected {
         tracing::warn!(error = %e, "cannot send stderr to {STDERR_FILE}");
+    }
+    if let Some(resolved) = &resolved {
+        // Directories and the source only: never other variables.
+        let dirs: Vec<String> = resolved
+            .dirs()
+            .iter()
+            .map(|d| d.display().to_string())
+            .collect();
+        match &resolved.reason {
+            None => tracing::info!(source = resolved.source.as_str(), ?dirs, "tool PATH"),
+            Some(reason) => {
+                tracing::warn!(
+                    source = resolved.source.as_str(),
+                    reason,
+                    ?dirs,
+                    "tool PATH"
+                );
+            }
+        }
     }
 
     let lock = match daemon::acquire(&paths) {
@@ -137,6 +160,20 @@ fn run(args: &Args) -> Result<ExitCode> {
         daemon::serve(paths, data, args.idle, lock, listener).await
     })?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Set this process's `PATH` to the user's (issue #505), so every lookup
+/// and spawn (`claude`, `node`, language servers, git, terminals) sees it.
+/// Must run while the process has one thread.
+#[allow(unsafe_code)]
+fn adopt_user_path() -> shell_env::Resolved {
+    let resolved = shell_env::resolve(&shell_env::Options::from_process());
+    // SAFETY: called from `run` before logging or the runtime start any
+    // thread (the resolver's reader thread has finished or is blocked on
+    // a pipe and never reads the environment), so nothing reads the
+    // environment concurrently.
+    unsafe { std::env::set_var("PATH", &resolved.path) };
+    resolved
 }
 
 /// `coqod mcp`: the coqo-editor MCP server on stdin and stdout. stdout is

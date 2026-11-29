@@ -33,7 +33,10 @@ async fn sixteen_concurrent_spawns_start_one_daemon_every_round() {
         let mut options = ConnectOptions::new(ClientConfig::new("coqod-tests", "test"));
         let mut spawn = SpawnOptions::new(COQOD);
         spawn.args = vec!["--idle-exit".into(), "30s".into()];
-        spawn.env = vec![(OsString::from(DATA_DIR_ENV), data.clone().into())];
+        spawn.env = vec![
+            (OsString::from(DATA_DIR_ENV), data.clone().into()),
+            (coqo_kernel::shell_env::SHELL_ENV_VAR.into(), "0".into()),
+        ];
         options.spawn = spawn;
         options.ready_timeout = Duration::from_secs(30);
 
