@@ -37,11 +37,12 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, hsla, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    Styled as _, Subscription, Window, div, hsla, px,
 };
 
 use crate::theme::ActiveTokens as _;
+use gpui_kit::component::RopeExt as _;
 
 mod markers;
 mod navigation;
@@ -394,14 +395,58 @@ impl CodeEditor {
             return;
         }
         debug_assert!(disjoint(edits), "remote edits must not overlap: {edits:?}");
+        let anchor = self.viewport_anchor(cx);
         self.state
             .update(cx, |state, cx| state.apply_remote_edits(edits, window, cx));
+        self.keep_viewport(anchor, edits, cx);
         self.follow_edits(cx);
         self.sync_folds(cx);
         cx.emit(EditorEdits {
             origin: EditOrigin::Remote,
             edits: edits.to_vec(),
         });
+    }
+
+    /// The first visible line's start, and where it is on screen, so edits
+    /// above it can be undone in the scroll position. `None` at the top of
+    /// the file (new lines there are meant to be seen), before the first
+    /// layout, and when that line is folded.
+    fn viewport_anchor(&self, cx: &App) -> Option<(usize, Pixels)> {
+        let state = self.state.read(cx);
+        if state.scroll_y_f64() > -1.0 {
+            return None;
+        }
+        let first = state.visible_row_range()?.start;
+        let top = state.line_top(first)?;
+        Some((state.text().line_start_offset(first), top))
+    }
+
+    /// Scroll so the anchored line is where it was on screen, after `edits`
+    /// moved it: the user keeps seeing the same text when someone edits above.
+    fn keep_viewport(
+        &mut self,
+        anchor: Option<(usize, Pixels)>,
+        edits: &[TextEdit],
+        cx: &mut Context<Self>,
+    ) {
+        let Some((offset, top)) = anchor else {
+            return;
+        };
+        let moved = map_offset(offset, edits);
+        let (scroll, now) = {
+            let state = self.state.read(cx);
+            let text = state.text();
+            let line = text.offset_to_point(moved.min(text.len())).row;
+            (state.scroll_y_f64(), state.line_top(line))
+        };
+        let Some(now) = now else {
+            return;
+        };
+        let delta = f64::from(f32::from(now - top));
+        if delta.abs() >= 0.5 {
+            self.state
+                .update(cx, |state, cx| state.set_scroll_y_f64(scroll - delta, cx));
+        }
     }
 
     /// Tint `ranges` (UTF-8 byte ranges of the current text) in `color` and
@@ -596,6 +641,25 @@ fn menu_entries(read_only: bool, selection: bool, extra: &[MenuItem]) -> Vec<Men
     entries
 }
 
+/// Where `offset` goes when `edits` (disjoint, in the coordinates of the
+/// old text) are applied: text at an insert point moves right with the
+/// insert, and an offset inside replaced text goes to the replacement's start.
+fn map_offset(offset: usize, edits: &[TextEdit]) -> usize {
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|(range, _)| (range.start, range.end));
+    let mut shift = 0isize;
+    for (range, text) in sorted {
+        if range.end <= offset {
+            shift += text.len() as isize - range.len() as isize;
+        } else if range.start < offset {
+            return (range.start as isize + shift) as usize;
+        } else {
+            break;
+        }
+    }
+    (offset as isize + shift) as usize
+}
+
 /// Whether the edits' ranges don't overlap (touching inserts are fine).
 fn disjoint(edits: &[TextEdit]) -> bool {
     let mut ranges: Vec<&Range<usize>> = edits.iter().map(|(range, _)| range).collect();
@@ -676,3 +740,6 @@ mod fold_tests;
 
 #[cfg(test)]
 mod word_tests;
+
+#[cfg(test)]
+mod viewport_tests;

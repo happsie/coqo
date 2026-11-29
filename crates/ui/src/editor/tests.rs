@@ -104,7 +104,7 @@ impl Harness {
         result
     }
 
-    fn frame(&mut self) {
+    pub(super) fn frame(&mut self) {
         self.cx
             .update_window(self.window, |_, window, cx| window.render_frame(cx))
             .unwrap();
@@ -129,7 +129,7 @@ impl Harness {
         });
     }
 
-    fn text(&mut self) -> String {
+    pub(super) fn text(&mut self) -> String {
         self.cx.read(|cx| self.editor.read(cx).text(cx))
     }
 
@@ -137,7 +137,7 @@ impl Harness {
         self.cx.read(|cx| self.editor.read(cx).selections(cx))
     }
 
-    fn remote(&mut self, edits: &[(Range<usize>, &str)]) {
+    pub(super) fn remote(&mut self, edits: &[(Range<usize>, &str)]) {
         let edits: Vec<TextEdit> = edits
             .iter()
             .map(|(range, text)| (range.clone(), (*text).to_owned()))
