@@ -174,17 +174,11 @@ mod tests {
         assert!(MANIFEST.contains(GUIDE_SETTING));
         let text = guide();
         assert!(!text.contains("<!--"), "{text}");
-        // It costs context on every turn.
+        // It costs context on every turn. v6 (#281) grew it by the
+        // skeleton rule; anything new must earn its words.
         let words = text.split_whitespace().count();
-        assert!(words <= 260, "{words} words");
-        // The skeleton tools come with their guide rule and skill (#281,
-        // ADR 0035); until then their descriptions and the server's
-        // instructions say when to call them.
-        let pending = ["propose_skeleton", "await_skeleton"];
+        assert!(words <= 400, "{words} words");
         for tool in coqo_protocol::methods::mcp::CORE_TOOLS {
-            if pending.contains(tool) {
-                continue;
-            }
             assert!(text.contains(tool), "the guide does not mention {tool}");
         }
     }
@@ -208,5 +202,39 @@ mod tests {
         assert!(rules.contains("AskUserQuestion"), "{rules}");
         assert!(!rules.contains("do not ask in chat"), "{rules}");
         assert!(rules.contains("mcp__coqo-editor__"), "{rules}");
+    }
+
+    #[test]
+    fn the_guide_has_the_skeleton_rule_of_plan_7_11() {
+        // v6 (#281, ADR 0035): the `auto` threshold, its two S8 sentences
+        // and the plan-mode sentence, in the rules before the tool list.
+        assert!(guide_version() >= 6, "{GUIDE_SOURCE}");
+        let text = guide();
+        let list = text.find("\n- **").expect("a tool list");
+        let (rules, tools) = text.split_at(list);
+        assert!(rules.contains("Three rules:"), "{rules}");
+        for words in [
+            "propose_skeleton",
+            "coqo-skeleton",
+            "more than one file",
+            "adds files or public symbols",
+            "changes a signature",
+            "more than one decision point",
+            "write nothing until it returns approved",
+            // Plan mode: the tool is the plan approval (S8 P1 against P2).
+            "In plan mode it is the plan approval",
+            "ExitPlanMode",
+            "plan file",
+            // The skip list, and what S8 saw the threshold do to fixes.
+            "bug fix inside one function",
+            "a rename or formatting",
+            "its tests (a regression test for a fix) are not a second file",
+            "never leave work out to stay under this rule",
+            "Speed is never a reason to skip it",
+            "A skeleton of one step is an ask_question",
+        ] {
+            assert!(rules.contains(words), "{words}: {rules}");
+        }
+        assert!(tools.contains("- **propose_skeleton**"), "{tools}");
     }
 }

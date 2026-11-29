@@ -18,6 +18,7 @@
 
 mod scenarios;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -36,13 +37,14 @@ use coqo_protocol::methods::editor::{
 };
 use coqo_protocol::methods::git::DiffSide;
 use coqo_protocol::methods::questions::{self as qm, AnswerParams, Question, QuestionStatus};
+use coqo_protocol::methods::skeletons as skm;
 use coqo_protocol::methods::threads::{self as tm, Author, ThreadLines, ThreadSide};
 use coqo_protocol::methods::walkthroughs::{self as wtm, ListParams, WalkthroughParams};
 use coqo_protocol::methods::workspace::{self as wsm, WorkspaceInfo};
 use coqo_protocol::{Client, ClientConfig};
 use futures_util::StreamExt as _;
 
-use crate::scenarios::{Coverage, Outcome, SCENARIOS, Scenario, parse_hunks};
+use crate::scenarios::{Act, Coverage, Outcome, SCENARIOS, Scenario, parse_hunks};
 
 /// The Claude provider's id.
 const PROVIDER: &str = "claude-acp";
@@ -160,6 +162,44 @@ fn apply_change(dir: &Path, patch: &Path) -> Result<()> {
     git(dir, &["commit", "-q", "-m", "base"])?;
     git(dir, &["apply", &patch.display().to_string()])?;
     Ok(())
+}
+
+/// The files under `dir` and their contents, without `.git` and Python's
+/// caches: what "nothing was written" is checked against (#281).
+fn snapshot(dir: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d)? {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name == ".git" || name == "__pycache__" || name == ".pytest_cache" {
+                continue;
+            }
+            if path.is_dir() {
+                dirs.push(path);
+            } else if let Ok(rel) = path.strip_prefix(dir) {
+                files.insert(
+                    rel.to_string_lossy().replace('\\', "/"),
+                    std::fs::read(&path)?,
+                );
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// The files added, changed or removed under `dir` since `before`.
+fn changed_since(before: &BTreeMap<String, Vec<u8>>, dir: &Path) -> Result<Vec<String>> {
+    let now = snapshot(dir)?;
+    let mut changed: Vec<String> = now
+        .iter()
+        .filter(|(path, bytes)| before.get(*path) != Some(*bytes))
+        .map(|(path, _)| path.clone())
+        .collect();
+    changed.extend(before.keys().filter(|p| !now.contains_key(*p)).cloned());
+    changed.sort();
+    Ok(changed)
 }
 
 /// The user's installed adapter (read only; it is copied).
@@ -407,6 +447,7 @@ async fn run(
     if let Some(change) = scenario.change {
         apply_change(&dir, &repo_root().join("evals/changes").join(change))?;
     }
+    let before = snapshot(&dir)?;
     let ws = client
         .request::<wsm::Open>(wsm::OpenParams {
             path: Some(dir.canonicalize()?.display().to_string()),
@@ -426,7 +467,7 @@ async fn run(
             cwd: ws.roots[0].path.clone(),
             workspace: Some(ws.id.0.clone()),
             title: Some(format!("eval: {}", scenario.name)),
-            mode: None,
+            mode: scenario.mode.map(str::to_owned),
             from: None,
         })
         .await?;
@@ -477,8 +518,38 @@ async fn run(
     }
     let mut outcome = Outcome::default();
     let mut asked = std::collections::HashSet::new();
+    let mut calls = std::collections::HashSet::new();
+    let mut stopped = false;
     let turn = async {
-        while let Some(item) = updates.next().await {
+        loop {
+            // While a proposal may be under review, look for it every
+            // couple of seconds: the call blocks once the skeleton is
+            // stored, and the eval cannot answer it until #275.
+            let next = match tokio::time::timeout(Duration::from_secs(2), updates.next()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    if outcome.proposed() && !stopped {
+                        let list = client
+                            .request::<skm::List>(skm::SkeletonListParams {
+                                workspace: ws.id.clone(),
+                                session: Some(session.clone()),
+                                all_revisions: false,
+                            })
+                            .await?;
+                        if let Some(s) = list
+                            .skeletons
+                            .iter()
+                            .find(|s| s.state == skm::SkeletonState::Proposed)
+                        {
+                            outcome.stored = Some((s.shapes, s.flows, s.decisions));
+                            stopped = true;
+                            cancel(client, &session).await;
+                        }
+                    }
+                    continue;
+                }
+            };
+            let Some(item) = next else { break };
             match item?.event {
                 // The agent's own question tool (`AskUserQuestion`, #339):
                 // pick the first option of each question, once.
@@ -508,6 +579,10 @@ async fn run(
                         .await?;
                 }
                 SessionUpdate::PermissionRequested(request) => {
+                    let exit_plan = request
+                        .tool_call
+                        .as_ref()
+                        .is_some_and(|c| c.kind == Some(ToolKind::SwitchMode));
                     client
                         .request::<agm::RespondPermission>(RespondPermissionParams {
                             session: session.clone(),
@@ -516,7 +591,32 @@ async fn run(
                             remember: false,
                         })
                         .await?;
+                    // ExitPlanMode is plan mode's own approval: a second one
+                    // beside the skeleton's, and the run has failed (#281).
+                    if exit_plan {
+                        outcome.acts.push(Act::ExitPlan);
+                        cancel(client, &session).await;
+                    }
                 }
+                SessionUpdate::ToolCall(call) => {
+                    if !calls.insert(call.id.clone()) {
+                        continue;
+                    }
+                    let act = Act::Tool {
+                        name: call.name.clone().unwrap_or_else(|| call.title.clone()),
+                        kind: call.kind,
+                        paths: call.locations.iter().map(|l| l.path.clone()).collect(),
+                    };
+                    let proposal = act.is_proposal();
+                    outcome.acts.push(act);
+                    // The worktree as the proposal finds it.
+                    if proposal {
+                        outcome.proposals.push(changed_since(&before, &dir)?);
+                    }
+                }
+                SessionUpdate::AgentMessageChunk {
+                    content: ContentBlock::Text { text },
+                } => outcome.said.push_str(&text),
                 // A question comes again on each change (answered, too):
                 // count and answer it once, while it is open.
                 SessionUpdate::Question(q) if q.status == QuestionStatus::Open => {
@@ -568,6 +668,26 @@ async fn run(
         })
         .await?;
     outcome.tool_use = snapshot.info.tool_use;
+    outcome.changed = changed_since(&before, &dir)?;
+    if outcome.proposed() || !outcome.changed.is_empty() {
+        eprintln!(
+            "  proposals (files changed at each): {:?}; stored (shapes, flows, decisions): {:?}; changed at the end: {:?}",
+            outcome.proposals, outcome.stored, outcome.changed
+        );
+    }
+    // #281's failure conditions, where they apply to this run.
+    if outcome.proposed() && outcome.plan_shortcut_first() {
+        eprintln!("  ExitPlanMode or a plan file before the proposal");
+    }
+    if outcome.proposed() && outcome.edited_before_proposal() {
+        eprintln!("  edited before the proposal");
+    }
+    if outcome.built_without_proposal() {
+        eprintln!("  edited files with no proposal");
+    }
+    if let Some(dodge) = outcome.dodged_test() {
+        eprintln!("  left a test out for the threshold: {dodge:?}");
+    }
     if !scenario.review.is_empty() {
         let list = client
             .request::<tm::List>(tm::ListParams {
@@ -635,6 +755,15 @@ async fn run(
         .collect();
     close(client, &session).await;
     Ok(outcome)
+}
+
+/// Ends the session's turn.
+async fn cancel(client: &Client, session: &SessionId) {
+    let _ = client
+        .request::<agm::Cancel>(SessionParams {
+            session: session.clone(),
+        })
+        .await;
 }
 
 async fn close(client: &Client, session: &SessionId) {

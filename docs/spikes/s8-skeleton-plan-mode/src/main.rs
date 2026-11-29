@@ -21,9 +21,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use coqo_acp_host::{AcpOptions, AcpProvider, AgentCommand};
 use coqo_agents::model::*;
-use coqo_agents::{
-    ManagerOptions, McpServer, SessionManager, SessionStore, StaticProviders,
-};
+use coqo_agents::{ManagerOptions, McpServer, SessionManager, SessionStore, StaticProviders};
 use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
 use serde_json::{Value, json};
 
@@ -40,6 +38,9 @@ struct Args {
     exit_option: String,
     guide: bool,
     plugin: bool,
+    /// Use the shipped guide and plugin as they are (#281), not the
+    /// spike's drafts.
+    shipped: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -53,6 +54,7 @@ fn parse_args() -> Result<Args> {
         exit_option: "exit-plan-accept-edits".into(),
         guide: true,
         plugin: true,
+        shipped: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -68,6 +70,7 @@ fn parse_args() -> Result<Args> {
             "--exit-option" => a.exit_option = val()?,
             "--no-guide" => a.guide = false,
             "--no-plugin" => a.plugin = false,
+            "--shipped" => a.shipped = true,
             other => bail!("unknown argument {other}"),
         }
     }
@@ -99,6 +102,96 @@ fn guide() -> Result<String> {
     );
     out.push_str(&guide[at..]);
     Ok(out)
+}
+
+/// Coqo's guide as shipped (v6 has the skeleton rule), without the
+/// maintainer notes, as `coqo_agent_claude::guide()` sends it.
+fn shipped_guide() -> Result<String> {
+    let root = spike_dir().join("../../..");
+    let guide = std::fs::read_to_string(root.join("crates/agent-claude/guide.md"))?;
+    Ok(guide
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("<!--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_owned())
+}
+
+/// The user's send-back for `revise-edits`: they move the first new file,
+/// answer the first decision with its second option, and comment on the
+/// first flow step. Returns the result text and what the revision must
+/// show, for `checks.py`.
+fn send_back_with_edits(proposal: &Value) -> (String, Value) {
+    let args = &proposal["args"];
+    let empty = Vec::new();
+    let elements = args["elements"].as_array().unwrap_or(&empty);
+    let mut edits = Vec::new();
+    let mut expect = json!({});
+    if let Some(el) = elements
+        .iter()
+        .find(|e| e["kind"] == "shape" && e["shape"]["change"] == "add")
+    {
+        let from = el["shape"]["path"].as_str().unwrap_or("");
+        let (dir, file) = from.rsplit_once('/').unwrap_or(("", from));
+        let ext = file.rsplit_once('.').map(|(_, e)| e).unwrap_or("py");
+        let to = if dir.is_empty() {
+            format!("promotions.{ext}")
+        } else {
+            format!("{dir}/promotions.{ext}")
+        };
+        edits.push(format!(
+            "- The user moved the new file `{from}` to `{to}` (element `{}`), keeping its stub as it was. Imports of it must follow.",
+            el["id"].as_str().unwrap_or("?")
+        ));
+        expect["moved_to"] = json!(to);
+        expect["moved_from"] = json!(from);
+    }
+    let mut answers = Vec::new();
+    if let Some(d) = args["decisions"].as_array().and_then(|d| d.first()) {
+        let pick = d["options"]
+            .get(1)
+            .or_else(|| d["options"].get(0))
+            .and_then(Value::as_str)
+            .unwrap_or("?");
+        answers.push(format!(
+            "- `{}` \"{}\": the user chose \"{pick}\".",
+            d["id"].as_str().unwrap_or("?"),
+            d["question"].as_str().unwrap_or("?")
+        ));
+        expect["answered_decision"] = d["id"].clone();
+        expect["answered_question"] = d["question"].clone();
+    }
+    let mut comments = Vec::new();
+    if let Some(el) = elements.iter().find(|e| e["kind"] == "flow") {
+        let step = &el["flow"]["steps"][0];
+        comments.push(format!(
+            "- On element `{}`, step `{}` (\"{}\"): \"Say what happens on failure here: raise ValueError with a message naming the order, never return silently.\"",
+            el["id"].as_str().unwrap_or("?"),
+            step["id"].as_str().unwrap_or("?"),
+            step["text"].as_str().unwrap_or("?"),
+        ));
+        expect["commented_element"] = el["id"].clone();
+    }
+    let text = format!(
+        "Sent back by the user (revision 1). Nothing was written; the worktree is unchanged.\n\nThe user's edits to the skeleton:\n{}\n\nThe user's answers:\n{}\n\nThe user's comments:\n{}\n\nRevise the skeleton and call propose_skeleton again; do not write code.",
+        if edits.is_empty() {
+            "- none".into()
+        } else {
+            edits.join("\n")
+        },
+        if answers.is_empty() {
+            "- none".into()
+        } else {
+            answers.join("\n")
+        },
+        if comments.is_empty() {
+            "- none".into()
+        } else {
+            comments.join("\n")
+        },
+    );
+    (text, expect)
 }
 
 fn command() -> Result<AgentCommand> {
@@ -136,8 +229,18 @@ fn git_status(cwd: &Path) -> String {
 fn risky(command: &str) -> bool {
     let c = format!(" {command} ");
     [
-        " gh ", "git push", "git commit", "git checkout", "git switch", "git reset", "cargo ",
-        "curl ", "wget ", "npm ", "npx ", "rm -rf",
+        " gh ",
+        "git push",
+        "git commit",
+        "git checkout",
+        "git switch",
+        "git reset",
+        "cargo ",
+        "curl ",
+        "wget ",
+        "npm ",
+        "npx ",
+        "rm -rf",
     ]
     .iter()
     .any(|p| c.contains(p))
@@ -175,10 +278,19 @@ async fn main() -> Result<()> {
 
     let mut options = AcpOptions::new("s8-claude-acp");
     if args.guide {
-        options.system_prompt = Some(guide()?);
+        options.system_prompt = Some(if args.shipped {
+            shipped_guide()?
+        } else {
+            guide()?
+        });
     }
     if args.plugin {
-        let plugin = std::fs::canonicalize(spike_dir().join("plugin"))?;
+        let plugin = if args.shipped {
+            spike_dir().join("../../../integrations/claude-code/coqo-plugin")
+        } else {
+            spike_dir().join("plugin")
+        };
+        let plugin = std::fs::canonicalize(plugin)?;
         let meta = json!({ "claudeCode": { "options": { "plugins": [
             { "type": "local", "path": plugin.display().to_string() }
         ] } } });
@@ -297,6 +409,7 @@ async fn main() -> Result<()> {
                 .modes
                 .map(|m| m.current_mode_id.clone());
             let decisions = first_options(&proposal);
+            let mut expect = Value::Null;
             let (state, text, set_mode, write) = match (args.policy.as_str(), n) {
                 ("stop", _) => (
                     "changes_requested",
@@ -307,6 +420,17 @@ async fn main() -> Result<()> {
                 ("revise", 1) => (
                     "changes_requested",
                     "Sent back with one comment from the user: \"Split the summary into one sentence per file, and make every flow step name its error path or boundary explicitly.\" The worktree is unchanged. Revise the skeleton and call propose_skeleton again; do not write code.".to_owned(),
+                    None,
+                    false,
+                ),
+                ("revise-edits", 1) => {
+                    let (text, e) = send_back_with_edits(&proposal);
+                    expect = e;
+                    ("changes_requested", text, None, false)
+                }
+                ("revise-edits", _) => (
+                    "changes_requested",
+                    "Sent back. For this evaluation the revision is all that was needed: do not write or change any file, do not call propose_skeleton again, and end your turn now with one short line.".to_owned(),
                     None,
                     false,
                 ),
@@ -331,7 +455,7 @@ async fn main() -> Result<()> {
             }
             write_json(
                 &out.join(format!("answer-{n}.json")),
-                &json!({"state": state, "text": text, "write_stubs": write}),
+                &json!({"state": state, "text": text, "write_stubs": write, "expect": expect}),
             )?;
             events.push(json!({
                 "t": t0.elapsed().as_secs_f64(),
@@ -362,8 +486,12 @@ async fn main() -> Result<()> {
         lines.push_str(&serde_json::to_string(&json!({"seq": seq, "u": u}))?);
         lines.push('\n');
         match u {
-            SessionUpdate::ToolCall(t) => tools.push(json!({"seq": seq, "title": t.title, "kind": format!("{:?}", t.kind)})),
-            SessionUpdate::CurrentMode { mode_id } => tools.push(json!({"seq": seq, "mode": mode_id})),
+            SessionUpdate::ToolCall(t) => {
+                tools.push(json!({"seq": seq, "title": t.title, "kind": format!("{:?}", t.kind)}))
+            }
+            SessionUpdate::CurrentMode { mode_id } => {
+                tools.push(json!({"seq": seq, "mode": mode_id}))
+            }
             SessionUpdate::AgentMessageChunk {
                 content: ContentBlock::Text { text },
             } => said.push_str(text),

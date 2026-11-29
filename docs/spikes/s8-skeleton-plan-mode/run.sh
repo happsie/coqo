@@ -24,7 +24,7 @@ export S8_CLAUDE="${S8_CLAUDE:-$(realpath "$(command -v claude)")}"
 # anything Coqo-shaped away from the real ones.
 export COQO_RUNTIME_DIR="$work/run" COQO_DATA_DIR="$work/data" COQO_CONFIG_DIR="$work/config"
 mkdir -p "$COQO_RUNTIME_DIR" "$COQO_DATA_DIR" "$COQO_CONFIG_DIR"
-"$here/target/release/spike-s8-skeleton-plan-mode" \
+"${S8_DRIVER:-$here/target/release/spike-s8-skeleton-plan-mode}" \
   --cwd "$work/repo" --out "$work/out" --prompt-file "$scenario" "$@" \
   > "$work/summary.stdout" 2> "$work/driver.log"
 python3 -I "$here/report.py" "$work"

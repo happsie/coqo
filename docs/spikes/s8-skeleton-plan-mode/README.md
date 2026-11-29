@@ -14,7 +14,9 @@ This directory is its own Cargo workspace, so the Coqo workspace and CI don't bu
 | `run.sh` | One run: copies a fixture into a fresh git repository, uses temporary Coqo directories, runs the driver, and prints `report.py`'s summary. |
 | `report.py` | The proposal's elements, steps and decisions, the edits before and after it, the modes and the permission requests. |
 
-Policies: `stop` (send back and tell the agent to end the turn: the auto-threshold and quality runs), `revise` (send back once with a comment, then approve), `approve-setmode` (call `session/set_mode` to `--edit-mode` while the tool call is pending, then approve), `approve-exitplan` (approve without changing the mode, and answer the ExitPlanMode request when it comes).
+Policies: `stop` (send back and tell the agent to end the turn: the auto-threshold and quality runs), `revise` (send back once with a comment, then approve), `approve-setmode` (call `session/set_mode` to `--edit-mode` while the tool call is pending, then approve), `approve-exitplan` (approve without changing the mode, and answer the ExitPlanMode request when it comes), `revise-edits` (#281: send back once with the user's edits, an answer and a comment, then stop at the revision).
+
+**#281's runs** reuse this driver until coqod's own `propose_skeleton` can be approved and sent back (#275). `--shipped` uses the guide and the plugin as they ship (`crates/agent-claude/guide.md`, `integrations/claude-code/coqo-plugin`) instead of the drafts. `S8_DRIVER` points `run.sh` at a driver built elsewhere (a `CARGO_TARGET_DIR`). `checks.py <work dir> <propose|skip|skip-test|plan|revise>` prints #281's pass or fail and its failure conditions. The results are in [`docs/evals.md`](../../evals.md#skeleton-281).
 
 ```sh
 export PATH=$HOME/.cargo/bin:$PATH
