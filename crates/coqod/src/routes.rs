@@ -37,8 +37,8 @@ use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
-    agents, ai_review, alerts, code_hosts, commands, file_ops, inbox, methods, path_moves, pr_view,
-    pr_walkthrough, pr_worktree, secrets, terminal, updates,
+    agents, ai_review, alerts, code_hosts, commands, file_ops, inbox, lsp, methods, path_moves,
+    pr_view, pr_walkthrough, pr_worktree, secrets, terminal, updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -219,6 +219,17 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
             ctx.mods.clone(),
         ),
     );
+    // Language servers (#47): they mirror the open buffers and write
+    // through them.
+    let lsp_service = lsp::LspService::new(
+        coqo_lsp_client::ManagerConfig::default(),
+        Arc::clone(&buffers),
+        Arc::clone(&workspaces),
+        Some(Arc::clone(&settings_service)),
+        Some(ctx.data.root().join("language-servers")),
+        ctx.shutdown.clone(),
+    );
+    let router = lsp::register(router, lsp_service);
     path_moves::follow_outside_renames(&workspaces, Arc::clone(&moves));
     let router = file_ops::register(router, workspaces, Arc::clone(&buffers), moves);
     let router = syntax::register(router, SyntaxService::new(Arc::clone(&buffers)));

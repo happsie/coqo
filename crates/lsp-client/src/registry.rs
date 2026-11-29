@@ -1,0 +1,898 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Language server definitions: which server serves which files, how to run
+//! it, where its projects start, and how Coqo could install it.
+//!
+//! "Language server definitions are a contribution point" (PLAN §7.1.1):
+//! for now the point is this plain registry ([`Registry::builtin`]), which
+//! a language's issue extends with its server's details (#49, #81, #82,
+//! #448, #449, #453). The user overrides a server's command with the
+//! `lsp.<id>.command` setting ([`setting_key`]).
+//!
+//! **Command resolution** ([`resolve`]): the user's setting, then `PATH`
+//! (and a server's probe command, `rustup which rust-analyzer`), then the
+//! Coqo-managed install under `<data>/language-servers/<id>/<version>/`
+//! (#452). [`Resolution`] says which won (`user`, `path`, `managed`) or what
+//! was tried when none did: the "missing" state the bolt and the installer
+//! act on.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use coqo_protocol::methods::lsp::{CommandSource, InstallInfo};
+use globset::{Glob, GlobSet, GlobSetBuilder};
+use serde_json::{Value, json};
+
+/// The settings key of a server's command override.
+pub fn setting_key(server: &str) -> String {
+    format!("lsp.{server}.command")
+}
+
+/// Files a server serves, as one language id.
+#[derive(Clone, Debug)]
+pub struct DocumentFilter {
+    /// The LSP language id it opens them as (`typescriptreact`).
+    pub language_id: String,
+    /// File-name globs (`*.tsx`).
+    pub patterns: Vec<String>,
+}
+
+impl DocumentFilter {
+    /// Files matching `patterns`, as `language_id`.
+    pub fn new(language_id: &str, patterns: &[&str]) -> Self {
+        Self {
+            language_id: language_id.to_owned(),
+            patterns: patterns.iter().map(|p| (*p).to_owned()).collect(),
+        }
+    }
+}
+
+/// Which directory with a root marker is a file's project root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RootMode {
+    /// The nearest one above the file.
+    Nearest,
+    /// The outermost one inside the workspace root (a multi-module build's
+    /// top `pom.xml`, a Cargo workspace's `Cargo.toml`).
+    #[default]
+    Outermost,
+}
+
+/// An archive's format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveFormat {
+    /// One gzipped file (rust-analyzer's releases).
+    Gz,
+    /// A gzipped tarball.
+    TarGz,
+    /// A zip file.
+    Zip,
+    /// The file itself (a `.phar`).
+    Plain,
+}
+
+/// One platform's download of an [`InstallRecipe::Archive`].
+#[derive(Clone, Debug)]
+pub struct ArchiveAsset {
+    /// `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`, or `any`.
+    pub platform: String,
+    /// The file name, substituted for `{asset}` in the URL template.
+    pub asset: String,
+    /// Its SHA-256, hex. `None` until #452 pins it; the installer refuses an
+    /// asset without one.
+    pub sha256: Option<String>,
+}
+
+/// How Coqo can install a server it doesn't find (#452). Installs go to
+/// `<data>/language-servers/<id>/<version>/`; [`InstallRecipe::entry`] is the
+/// program inside that folder.
+#[derive(Clone, Debug)]
+pub enum InstallRecipe {
+    /// `npm install <package>@<version>` into the folder.
+    Npm {
+        /// The package.
+        package: String,
+        /// The pinned version.
+        version: String,
+        /// Its binary (`node_modules/.bin/<bin>`).
+        bin: String,
+    },
+    /// A release download, verified by its SHA-256 and unpacked.
+    Archive {
+        /// The URL, with `{version}` and `{asset}`.
+        url_template: String,
+        /// The pinned version.
+        version: String,
+        /// How it is packed.
+        format: ArchiveFormat,
+        /// Per platform.
+        assets: Vec<ArchiveAsset>,
+        /// The program inside the unpacked folder.
+        entry: String,
+    },
+    /// `GOBIN=<folder> go install <module>@<version>`.
+    GoInstall {
+        /// The module.
+        module: String,
+        /// The pinned version.
+        version: String,
+        /// The binary it builds.
+        bin: String,
+    },
+}
+
+impl InstallRecipe {
+    /// The pinned version.
+    pub fn version(&self) -> &str {
+        match self {
+            Self::Npm { version, .. }
+            | Self::Archive { version, .. }
+            | Self::GoInstall { version, .. } => version,
+        }
+    }
+
+    /// The program, relative to the install folder.
+    pub fn entry(&self) -> PathBuf {
+        match self {
+            Self::Npm { bin, .. } => Path::new("node_modules").join(".bin").join(bin),
+            Self::Archive { entry, .. } => PathBuf::from(entry),
+            Self::GoInstall { bin, .. } => PathBuf::from(bin),
+        }
+    }
+
+    fn summary(&self, runtime: Option<&Runtime>) -> InstallInfo {
+        let (method, package) = match self {
+            Self::Npm { package, .. } => ("npm", package.clone()),
+            Self::Archive { url_template, .. } => ("archive", url_template.clone()),
+            Self::GoInstall { module, .. } => ("goInstall", module.clone()),
+        };
+        InstallInfo {
+            method: method.to_owned(),
+            package,
+            version: self.version().to_owned(),
+            runtime: runtime.map(Runtime::describe),
+        }
+    }
+}
+
+/// What a server needs to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Runtime {
+    /// `node`, `java`, `go`, `php`.
+    pub name: String,
+    /// The lowest major version it works with.
+    pub min_major: Option<u32>,
+}
+
+impl Runtime {
+    fn new(name: &str, min_major: Option<u32>) -> Self {
+        Self {
+            name: name.to_owned(),
+            min_major,
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self.min_major {
+            Some(m) => format!("{} >= {m}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// A language server Coqo knows how to run.
+#[derive(Clone, Debug)]
+pub struct ServerDef {
+    /// Its id (`jdtls`).
+    pub id: String,
+    /// Its name (`Eclipse JDT Language Server`).
+    pub name: String,
+    /// Program names to look for on `PATH`, in order.
+    pub commands: Vec<String>,
+    /// A command that prints the program's path (`rustup which
+    /// rust-analyzer`), tried after `PATH`.
+    pub probe: Option<Vec<String>>,
+    /// Arguments.
+    pub args: Vec<String>,
+    /// Extra environment.
+    pub env: Vec<(String, String)>,
+    /// The files it serves.
+    pub documents: Vec<DocumentFilter>,
+    /// Files or folders marking a project root (`pom.xml`).
+    pub root_markers: Vec<String>,
+    /// Which marked folder is the root.
+    pub root_mode: RootMode,
+    /// `initializationOptions`.
+    pub init_options: Option<Value>,
+    /// Its settings: answered to `workspace/configuration` (by section) and
+    /// sent with `workspace/didChangeConfiguration` after `initialized`.
+    pub settings: Value,
+    /// URI schemes of its virtual documents (`jdt`).
+    pub virtual_schemes: Vec<String>,
+    /// Its own request for a virtual document's text (JDT LS's
+    /// `java/classFileContents`); without one, LSP 3.18's
+    /// `workspace/textDocumentContent` is tried.
+    pub content_request: Option<String>,
+    /// Arguments that make it print its version.
+    pub version_args: Option<Vec<String>>,
+    /// How Coqo could install it.
+    pub install: Option<InstallRecipe>,
+    /// What it needs to run.
+    pub runtime: Option<Runtime>,
+    /// How long `initialize` may take (JDT LS imports a Maven build first).
+    pub init_timeout: Duration,
+    globs: Arc<Vec<(String, GlobSet)>>,
+}
+
+impl ServerDef {
+    /// A server `id` named `name`, run as `command`, serving `documents`.
+    pub fn new(id: &str, name: &str, command: &str, documents: Vec<DocumentFilter>) -> Self {
+        let mut def = Self {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            commands: vec![command.to_owned()],
+            probe: None,
+            args: Vec::new(),
+            env: Vec::new(),
+            documents,
+            root_markers: Vec::new(),
+            root_mode: RootMode::Outermost,
+            init_options: None,
+            settings: Value::Null,
+            virtual_schemes: Vec::new(),
+            content_request: None,
+            version_args: None,
+            install: None,
+            runtime: None,
+            init_timeout: Duration::from_secs(120),
+            globs: Arc::default(),
+        };
+        def.compile();
+        def
+    }
+
+    fn compile(&mut self) {
+        let globs = self
+            .documents
+            .iter()
+            .map(|d| {
+                let mut b = GlobSetBuilder::new();
+                for p in &d.patterns {
+                    match Glob::new(p) {
+                        Ok(g) => {
+                            b.add(g);
+                        }
+                        Err(e) => tracing::warn!(server = %self.id, pattern = %p, error = %e, "a bad file pattern"),
+                    }
+                }
+                (d.language_id.clone(), b.build().unwrap_or_else(|_| GlobSet::empty()))
+            })
+            .collect();
+        self.globs = Arc::new(globs);
+    }
+
+    /// With `args`.
+    pub fn args(mut self, args: &[&str]) -> Self {
+        self.args = args.iter().map(|a| (*a).to_owned()).collect();
+        self
+    }
+
+    /// Also look for these program names.
+    pub fn also(mut self, commands: &[&str]) -> Self {
+        self.commands
+            .extend(commands.iter().map(|c| (*c).to_owned()));
+        self
+    }
+
+    /// With root markers.
+    pub fn roots(mut self, mode: RootMode, markers: &[&str]) -> Self {
+        self.root_mode = mode;
+        self.root_markers = markers.iter().map(|m| (*m).to_owned()).collect();
+        self
+    }
+
+    /// With `initializationOptions`.
+    pub fn init_options(mut self, options: Value) -> Self {
+        self.init_options = Some(options);
+        self
+    }
+
+    /// With settings.
+    pub fn settings(mut self, settings: Value) -> Self {
+        self.settings = settings;
+        self
+    }
+
+    /// With an environment variable.
+    pub fn env(mut self, key: &str, value: &str) -> Self {
+        self.env.push((key.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// With virtual document schemes, fetched with `request` (or LSP's
+    /// generic one when `None`).
+    pub fn virtual_docs(mut self, schemes: &[&str], request: Option<&str>) -> Self {
+        self.virtual_schemes = schemes.iter().map(|s| (*s).to_owned()).collect();
+        self.content_request = request.map(str::to_owned);
+        self
+    }
+
+    /// With a version flag.
+    pub fn version_args(mut self, args: &[&str]) -> Self {
+        self.version_args = Some(args.iter().map(|a| (*a).to_owned()).collect());
+        self
+    }
+
+    /// With a probe command.
+    pub fn probe(mut self, command: &[&str]) -> Self {
+        self.probe = Some(command.iter().map(|a| (*a).to_owned()).collect());
+        self
+    }
+
+    /// With an install recipe and the runtime it needs.
+    pub fn install(mut self, recipe: InstallRecipe, runtime: Option<Runtime>) -> Self {
+        self.install = Some(recipe);
+        self.runtime = runtime;
+        self
+    }
+
+    /// The language id of `path` if this server serves it.
+    pub fn language_of(&self, path: &Path) -> Option<&str> {
+        let name = path.file_name()?;
+        self.globs
+            .iter()
+            .find(|(_, set)| set.is_match(name))
+            .map(|(lang, _)| lang.as_str())
+    }
+
+    /// Every language id it serves.
+    pub fn languages(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .documents
+            .iter()
+            .map(|d| d.language_id.clone())
+            .collect();
+        out.dedup();
+        out
+    }
+
+    /// What [`InstallInfo`] the protocol shows.
+    pub fn install_info(&self) -> Option<InstallInfo> {
+        self.install
+            .as_ref()
+            .map(|r| r.summary(self.runtime.as_ref()))
+    }
+
+    /// The project root of `file` in workspace root `top`: the nearest or
+    /// outermost folder from the file's up to `top` holding a root marker,
+    /// else `top`.
+    pub fn project_root(&self, file: &Path, top: &Path) -> PathBuf {
+        let mut found = None;
+        let mut dir = file.parent();
+        while let Some(d) = dir {
+            if !d.starts_with(top) {
+                break;
+            }
+            if self.root_markers.iter().any(|m| d.join(m).exists()) {
+                found = Some(d.to_path_buf());
+                if self.root_mode == RootMode::Nearest {
+                    break;
+                }
+            }
+            if d == top {
+                break;
+            }
+            dir = d.parent();
+        }
+        found.unwrap_or_else(|| top.to_path_buf())
+    }
+
+    /// Its settings section `section` (`java.format`), or all of them.
+    pub fn setting(&self, section: Option<&str>) -> Value {
+        let Some(section) = section.filter(|s| !s.is_empty()) else {
+            return self.settings.clone();
+        };
+        let mut v = &self.settings;
+        for part in section.split('.') {
+            match v.get(part) {
+                Some(next) => v = next,
+                None => return Value::Null,
+            }
+        }
+        v.clone()
+    }
+}
+
+/// The servers Coqo knows, in priority order: for single answers (hover,
+/// formatting) the first that serves a file wins.
+#[derive(Clone, Debug, Default)]
+pub struct Registry {
+    servers: Vec<Arc<ServerDef>>,
+}
+
+impl Registry {
+    /// No servers.
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// The built-in definitions.
+    pub fn builtin() -> Self {
+        let mut r = Self::empty();
+        for def in builtin_defs() {
+            r.add(def);
+        }
+        r
+    }
+
+    /// Add `def` (replacing a server with its id).
+    pub fn add(&mut self, def: ServerDef) {
+        let def = Arc::new(def);
+        match self.servers.iter_mut().find(|d| d.id == def.id) {
+            Some(slot) => *slot = def,
+            None => self.servers.push(def),
+        }
+    }
+
+    /// Every server, in order.
+    pub fn all(&self) -> &[Arc<ServerDef>] {
+        &self.servers
+    }
+
+    /// The server `id`.
+    pub fn get(&self, id: &str) -> Option<&Arc<ServerDef>> {
+        self.servers.iter().find(|d| d.id == id)
+    }
+
+    /// The servers that serve `path`, with its language id for each.
+    pub fn for_file(&self, path: &Path) -> Vec<(Arc<ServerDef>, String)> {
+        self.servers
+            .iter()
+            .filter_map(|d| Some((Arc::clone(d), d.language_of(path)?.to_owned())))
+            .collect()
+    }
+}
+
+const JVM_ROOTS: &[&str] = &[
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+];
+
+fn builtin_defs() -> Vec<ServerDef> {
+    vec![
+        ServerDef::new(
+            "vtsls",
+            "TypeScript (vtsls)",
+            "vtsls",
+            vec![
+                DocumentFilter::new("typescript", &["*.ts", "*.mts", "*.cts"]),
+                DocumentFilter::new("typescriptreact", &["*.tsx"]),
+                DocumentFilter::new("javascript", &["*.js", "*.mjs", "*.cjs"]),
+                DocumentFilter::new("javascriptreact", &["*.jsx"]),
+            ],
+        )
+        .args(&["--stdio"])
+        .roots(
+            RootMode::Outermost,
+            &["package.json", "tsconfig.json", "jsconfig.json"],
+        )
+        .version_args(&["--version"])
+        .install(
+            InstallRecipe::Npm {
+                package: "@vtsls/language-server".into(),
+                version: "0.2.9".into(),
+                bin: "vtsls".into(),
+            },
+            Some(Runtime::new("node", Some(18))),
+        ),
+        ServerDef::new(
+            "jdtls",
+            "Eclipse JDT Language Server",
+            "jdtls",
+            vec![DocumentFilter::new("java", &["*.java"])],
+        )
+        .roots(RootMode::Outermost, JVM_ROOTS)
+        // `jdt://` class files and decompiled sources (#81, #83).
+        .init_options(json!({
+            "extendedClientCapabilities": {
+                "classFileContentsSupport": true,
+                "progressReportProvider": false,
+            },
+        }))
+        .settings(json!({"java": {}}))
+        .virtual_docs(&["jdt"], Some("java/classFileContents"))
+        .install(
+            InstallRecipe::Archive {
+                url_template: "https://download.eclipse.org/jdtls/milestones/{version}/{asset}"
+                    .into(),
+                version: "1.50.0".into(),
+                format: ArchiveFormat::TarGz,
+                assets: vec![ArchiveAsset {
+                    platform: "any".into(),
+                    asset: "jdt-language-server-{version}.tar.gz".into(),
+                    sha256: None,
+                }],
+                entry: "bin/jdtls".into(),
+            },
+            Some(Runtime::new("java", Some(21))),
+        ),
+        ServerDef::new(
+            "kotlin-lsp",
+            "Kotlin (JetBrains kotlin-lsp)",
+            "kotlin-lsp",
+            vec![DocumentFilter::new("kotlin", &["*.kt", "*.kts"])],
+        )
+        .also(&["kotlin-lsp.sh"])
+        .args(&["--stdio"])
+        .roots(RootMode::Outermost, JVM_ROOTS)
+        // Library classes and the JDK; fetched with LSP's generic request
+        // until #82 knows better.
+        .virtual_docs(&["jar", "jrt"], None)
+        .install(
+            InstallRecipe::Archive {
+                url_template: "https://download-cdn.jetbrains.com/kotlin-lsp/{version}/{asset}"
+                    .into(),
+                version: "0.253.10629".into(),
+                format: ArchiveFormat::Zip,
+                assets: vec![ArchiveAsset {
+                    platform: "any".into(),
+                    asset: "kotlin-{version}.zip".into(),
+                    sha256: None,
+                }],
+                entry: "kotlin-lsp.sh".into(),
+            },
+            Some(Runtime::new("java", Some(17))),
+        ),
+        ServerDef::new(
+            "phpactor",
+            "PHP (Phpactor)",
+            "phpactor",
+            vec![DocumentFilter::new("php", &["*.php", "*.phtml"])],
+        )
+        .args(&["language-server"])
+        .roots(RootMode::Outermost, &["composer.json"])
+        .version_args(&["--version"])
+        .install(
+            InstallRecipe::Archive {
+                url_template:
+                    "https://github.com/phpactor/phpactor/releases/download/{version}/{asset}"
+                        .into(),
+                version: "2025.07.25.0".into(),
+                format: ArchiveFormat::Plain,
+                assets: vec![ArchiveAsset {
+                    platform: "any".into(),
+                    asset: "phpactor.phar".into(),
+                    sha256: None,
+                }],
+                entry: "phpactor.phar".into(),
+            },
+            Some(Runtime::new("php", Some(8))),
+        ),
+        ServerDef::new(
+            "intelephense",
+            "PHP (Intelephense)",
+            "intelephense",
+            vec![DocumentFilter::new("php", &["*.php", "*.phtml"])],
+        )
+        .args(&["--stdio"])
+        .roots(RootMode::Outermost, &["composer.json"])
+        .version_args(&["--version"])
+        .install(
+            InstallRecipe::Npm {
+                package: "intelephense".into(),
+                version: "1.14.4".into(),
+                bin: "intelephense".into(),
+            },
+            Some(Runtime::new("node", Some(18))),
+        ),
+        ServerDef::new(
+            "gopls",
+            "Go (gopls)",
+            "gopls",
+            vec![DocumentFilter::new("go", &["*.go"])],
+        )
+        .roots(RootMode::Outermost, &["go.work", "go.mod"])
+        .version_args(&["version"])
+        .install(
+            InstallRecipe::GoInstall {
+                module: "golang.org/x/tools/gopls".into(),
+                version: "v0.20.0".into(),
+                bin: "gopls".into(),
+            },
+            Some(Runtime::new("go", Some(1))),
+        ),
+        ServerDef::new(
+            "rust-analyzer",
+            "Rust (rust-analyzer)",
+            "rust-analyzer",
+            vec![DocumentFilter::new("rust", &["*.rs"])],
+        )
+        .probe(&["rustup", "which", "rust-analyzer"])
+        .roots(RootMode::Outermost, &["Cargo.toml", "rust-project.json"])
+        .version_args(&["--version"])
+        .install(
+            InstallRecipe::Archive {
+                url_template:
+                    "https://github.com/rust-lang/rust-analyzer/releases/download/{version}/{asset}"
+                        .into(),
+                version: "2025-08-25".into(),
+                format: ArchiveFormat::Gz,
+                assets: [
+                    ("linux-x64", "rust-analyzer-x86_64-unknown-linux-gnu.gz"),
+                    ("linux-arm64", "rust-analyzer-aarch64-unknown-linux-gnu.gz"),
+                    ("darwin-x64", "rust-analyzer-x86_64-apple-darwin.gz"),
+                    ("darwin-arm64", "rust-analyzer-aarch64-apple-darwin.gz"),
+                ]
+                .into_iter()
+                .map(|(platform, asset)| ArchiveAsset {
+                    platform: platform.into(),
+                    asset: asset.into(),
+                    sha256: None,
+                })
+                .collect(),
+                entry: "rust-analyzer".into(),
+            },
+            None,
+        ),
+    ]
+}
+
+/// How a server's command resolved.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Resolution {
+    /// The program, if found.
+    pub program: Option<PathBuf>,
+    /// Where it was found.
+    pub source: Option<CommandSource>,
+    /// A managed install's version.
+    pub version: Option<String>,
+    /// What was tried, in order.
+    pub tried: Vec<String>,
+}
+
+impl Resolution {
+    /// Whether nothing was found.
+    pub fn is_missing(&self) -> bool {
+        self.program.is_none()
+    }
+}
+
+/// Where to look for a server's command.
+#[derive(Clone, Debug, Default)]
+pub struct Lookup {
+    /// The user's `lsp.<id>.command`, if set.
+    pub user: Option<String>,
+    /// `PATH` to search (the daemon's when `None`).
+    pub path: Option<OsString>,
+    /// `<data>/language-servers`, where Coqo installs servers (#452).
+    pub managed: Option<PathBuf>,
+    /// Run the server's probe command (off in tests).
+    pub probe: bool,
+}
+
+fn on_path(name: &str, path: Option<&OsString>) -> Option<PathBuf> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    match path {
+        Some(p) => which::which_in(name, Some(p), cwd).ok(),
+        None => which::which(name).ok(),
+    }
+}
+
+fn is_executable(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Resolve `def`'s command: the user's override, then `PATH` (and its
+/// probe), then the managed install folder. Blocking (it may stat files and
+/// run the probe): call it off the async workers.
+pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
+    let mut r = Resolution::default();
+    if let Some(user) = lookup
+        .user
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        let found = if user.contains('/') {
+            let p = PathBuf::from(user);
+            is_executable(&p).then_some(p)
+        } else {
+            on_path(user, lookup.path.as_ref())
+        };
+        r.tried
+            .push(format!("setting {} = {user}", setting_key(&def.id)));
+        if let Some(p) = found {
+            r.program = Some(p);
+            r.source = Some(CommandSource::User);
+            return r;
+        }
+    }
+    for name in &def.commands {
+        r.tried.push(format!("{name} on PATH"));
+        if let Some(p) = on_path(name, lookup.path.as_ref()) {
+            r.program = Some(p);
+            r.source = Some(CommandSource::Path);
+            return r;
+        }
+    }
+    if lookup.probe
+        && let Some(probe) = &def.probe
+        && let Some((program, args)) = probe.split_first()
+    {
+        r.tried.push(probe.join(" "));
+        let out = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        if let Ok(out) = out
+            && out.status.success()
+        {
+            let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if is_executable(&p) {
+                r.program = Some(p);
+                r.source = Some(CommandSource::Path);
+                return r;
+            }
+        }
+    }
+    if let (Some(managed), Some(recipe)) = (&lookup.managed, &def.install) {
+        let dir = managed.join(&def.id);
+        let pinned = dir.join(recipe.version()).join(recipe.entry());
+        r.tried.push(pinned.display().to_string());
+        let mut found = is_executable(&pinned).then(|| (recipe.version().to_owned(), pinned));
+        if found.is_none() {
+            // An older install that is still there.
+            let mut versions: Vec<String> = std::fs::read_dir(&dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect();
+            versions.sort();
+            found = versions.into_iter().rev().find_map(|v| {
+                let p = dir.join(&v).join(recipe.entry());
+                is_executable(&p).then_some((v, p))
+            });
+        }
+        if let Some((version, p)) = found {
+            r.program = Some(p);
+            r.source = Some(CommandSource::Managed);
+            r.version = Some(version);
+            return r;
+        }
+    }
+    r
+}
+
+/// Run `program` with `def`'s version arguments and return the first line
+/// it prints, waiting at most two seconds. Blocking.
+pub fn probe_version(def: &ServerDef, program: &Path) -> Option<String> {
+    let args = def.version_args.as_ref()?;
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn files_route_to_their_servers() {
+        let r = Registry::builtin();
+        let ids = |p: &str| -> Vec<String> {
+            r.for_file(Path::new(p))
+                .into_iter()
+                .map(|(d, lang)| format!("{}:{lang}", d.id))
+                .collect()
+        };
+        assert_eq!(ids("/w/src/App.tsx"), ["vtsls:typescriptreact"]);
+        assert_eq!(ids("/w/src/Main.java"), ["jdtls:java"]);
+        assert_eq!(ids("/w/src/Main.kt"), ["kotlin-lsp:kotlin"]);
+        assert_eq!(ids("/w/a.php"), ["phpactor:php", "intelephense:php"]);
+        assert_eq!(ids("/w/main.go"), ["gopls:go"]);
+        assert_eq!(ids("/w/src/lib.rs"), ["rust-analyzer:rust"]);
+        assert!(ids("/w/README.md").is_empty());
+    }
+
+    #[test]
+    fn project_roots_follow_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path();
+        std::fs::create_dir_all(top.join("svc/src/main/java")).unwrap();
+        std::fs::write(top.join("pom.xml"), "").unwrap();
+        std::fs::write(top.join("svc/pom.xml"), "").unwrap();
+        let file = top.join("svc/src/main/java/A.java");
+        let jdt = Registry::builtin().get("jdtls").unwrap().as_ref().clone();
+        assert_eq!(jdt.project_root(&file, top), top);
+        let nearest = jdt.roots(RootMode::Nearest, &["pom.xml"]);
+        assert_eq!(nearest.project_root(&file, top), top.join("svc"));
+        let none = ServerDef::new("x", "x", "x", vec![]).roots(RootMode::Nearest, &["nope"]);
+        assert_eq!(none.project_root(&file, top), top);
+    }
+
+    #[test]
+    fn commands_resolve_user_then_path_then_managed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let managed = dir.path().join("language-servers");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let def = Registry::builtin().get("gopls").unwrap().as_ref().clone();
+        let mut lookup = Lookup {
+            user: None,
+            path: Some(bin.clone().into_os_string()),
+            managed: Some(managed.clone()),
+            probe: false,
+        };
+        let r = resolve(&def, &lookup);
+        assert!(r.is_missing());
+        assert_eq!(r.tried.len(), 2, "{:?}", r.tried);
+
+        exe(&managed.join("gopls/v0.20.0/gopls"));
+        let r = resolve(&def, &lookup);
+        assert_eq!(r.source, Some(CommandSource::Managed));
+        assert_eq!(r.version.as_deref(), Some("v0.20.0"));
+
+        exe(&bin.join("gopls"));
+        assert_eq!(resolve(&def, &lookup).source, Some(CommandSource::Path));
+
+        let mine = dir.path().join("my-gopls");
+        exe(&mine);
+        lookup.user = Some(mine.display().to_string());
+        let r = resolve(&def, &lookup);
+        assert_eq!(r.source, Some(CommandSource::User));
+        assert_eq!(r.program.as_deref(), Some(mine.as_path()));
+
+        // A user command that is not there falls through, and says so.
+        lookup.user = Some("/nope/gopls".into());
+        let r = resolve(&def, &lookup);
+        assert_eq!(r.source, Some(CommandSource::Path));
+        assert!(r.tried[0].contains("lsp.gopls.command"));
+    }
+
+    #[test]
+    fn settings_sections_resolve() {
+        let def = ServerDef::new("x", "x", "x", vec![])
+            .settings(json!({"java": {"format": {"on": true}}}));
+        assert_eq!(def.setting(Some("java.format")), json!({"on": true}));
+        assert_eq!(def.setting(Some("java.nope")), Value::Null);
+        assert_eq!(def.setting(None), def.settings);
+    }
+}

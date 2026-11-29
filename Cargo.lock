@@ -1421,6 +1421,23 @@ dependencies = [
 [[package]]
 name = "coqo-lsp-client"
 version = "0.2.0"
+dependencies = [
+ "coqo-kernel",
+ "coqo-protocol",
+ "futures-util",
+ "globset",
+ "lsp-types",
+ "ropey",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "which",
+]
 
 [[package]]
 name = "coqo-mcp"
@@ -1606,6 +1623,7 @@ dependencies = [
  "coqo-githost",
  "coqo-host-auth",
  "coqo-kernel",
+ "coqo-lsp-client",
  "coqo-mcp",
  "coqo-mod-api",
  "coqo-mod-git",
@@ -1636,6 +1654,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "trash",
+ "url",
 ]
 
 [[package]]
