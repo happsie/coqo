@@ -155,7 +155,7 @@ fn open_ui(project: &Path, paths: &DaemonPaths, appearance: Appearance) -> Ui {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::default(),
-                size: size(px(1440.), px(900.)),
+                size: size(px(1440.), px(1000.)),
             })),
             ..Default::default()
         };
@@ -1352,7 +1352,7 @@ fn walkthrough_screenshots() {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Point::default(),
-                            size: size(px(1440.), px(900.)),
+                            size: size(px(1440.), px(1000.)),
                         })),
                         focus: false,
                         show: false,
@@ -1497,7 +1497,7 @@ fn file_steps_screenshots() {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Point::default(),
-                            size: size(px(1440.), px(900.)),
+                            size: size(px(1440.), px(1000.)),
                         })),
                         focus: false,
                         show: false,
