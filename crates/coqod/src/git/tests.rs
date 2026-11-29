@@ -100,6 +100,22 @@ fn repo(ws: &WorkspaceInfo) -> RepoParams {
     }
 }
 
+fn status_of(ws: &WorkspaceInfo) -> gm::StatusParams {
+    gm::StatusParams {
+        workspace: ws.id.clone(),
+        root: ws.roots[0].id,
+        collapse_untracked: false,
+    }
+}
+
+fn folder(ws: &WorkspaceInfo, path: &str) -> gm::FolderParams {
+    gm::FolderParams {
+        workspace: ws.id.clone(),
+        root: ws.roots[0].id,
+        path: path.into(),
+    }
+}
+
 fn stage(ws: &WorkspaceInfo, paths: &[&str], lines: Option<LineSelection>) -> gm::StageParams {
     gm::StageParams {
         workspace: ws.id.clone(),
@@ -126,7 +142,7 @@ async fn status_stage_and_commit_over_the_protocol() {
 
     f.write("a.txt", "a changed\n");
     f.write("new.txt", "new\n");
-    let status = h.call::<gm::Status>(repo(&ws)).await;
+    let status = h.call::<gm::Status>(status_of(&ws)).await;
     assert_eq!(status.repo.prefix, "");
     assert_eq!(status.head.branch.as_deref(), Some("main"));
     let summary: Vec<_> = status
@@ -151,7 +167,7 @@ async fn status_stage_and_commit_over_the_protocol() {
     assert_eq!((diff.additions, diff.deletions), (1, 1));
     h.call::<gm::Stage>(stage(&ws, &["a.txt", "new.txt"], None))
         .await;
-    let status = h.call::<gm::Status>(repo(&ws)).await;
+    let status = h.call::<gm::Status>(status_of(&ws)).await;
     assert!(
         status
             .entries
@@ -179,7 +195,7 @@ async fn status_stage_and_commit_over_the_protocol() {
         })
         .await;
     assert_eq!(commit.oid, f.git(&["rev-parse", "HEAD"]).trim());
-    assert!(h.call::<gm::Status>(repo(&ws)).await.entries.is_empty());
+    assert!(h.call::<gm::Status>(status_of(&ws)).await.entries.is_empty());
     let log = h
         .call::<gm::Log>(gm::LogParams {
             workspace: ws.id.clone(),
@@ -404,7 +420,7 @@ async fn renames_over_the_protocol() {
     let h = harness(true).await;
     let ws = h.open(f.path()).await;
     f.git(&["mv", "src/lib.rs", "src/core.rs"]);
-    let status = h.call::<gm::Status>(repo(&ws)).await;
+    let status = h.call::<gm::Status>(status_of(&ws)).await;
     let entry = status
         .entries
         .iter()
@@ -674,13 +690,13 @@ async fn not_a_repository_and_a_disabled_mod() {
     let plain = tempfile::tempdir().unwrap();
     let h = harness(true).await;
     let ws = h.open(plain.path()).await;
-    let err = h.fail::<gm::Status>(repo(&ws)).await;
+    let err = h.fail::<gm::Status>(status_of(&ws)).await;
     assert_eq!(err.code, codes::NOT_A_REPOSITORY);
 
     let (_tmp, f) = repo_fixture();
     let h = harness(false).await;
     let ws = h.open(f.path()).await;
-    let err = h.fail::<gm::Status>(repo(&ws)).await;
+    let err = h.fail::<gm::Status>(status_of(&ws)).await;
     assert_eq!(err.code, codes::NOT_A_REPOSITORY);
     assert!(err.message.contains("coqo.git"), "{}", err.message);
 }
@@ -982,3 +998,104 @@ async fn changes_topic_reports_worktrees_made_outside_coqo() {
 }
 
 mod network;
+
+/// #457: an untracked folder is one entry with its file count, expanding
+/// lists its files, and it can be ignored.
+#[tokio::test]
+async fn an_untracked_folder_is_one_entry_that_expands_on_demand() {
+    let (_tmp, f) = repo_fixture();
+    let h = harness(true).await;
+    let ws = h.open(f.path()).await;
+    for i in 0..6000 {
+        f.write(&format!("spikes/target/deep/f{i:05}.o"), "x\n");
+    }
+    f.write("new.txt", "new\n");
+
+    let collapsed = |ws: &WorkspaceInfo| gm::StatusParams {
+        collapse_untracked: true,
+        ..status_of(ws)
+    };
+    let status = h.call::<gm::Status>(collapsed(&ws)).await;
+    let rows: Vec<_> = status
+        .entries
+        .iter()
+        .map(|e| (e.path.as_str(), e.files))
+        .collect();
+    assert_eq!(rows, [("new.txt", None), ("spikes/", Some(6000))]);
+    // The file-level status still lists every file.
+    let all = h.call::<gm::Status>(status_of(&ws)).await;
+    assert_eq!(all.entries.len(), 6001);
+
+    let listed = h.call::<gm::Untracked>(folder(&ws, "spikes/")).await;
+    assert_eq!(listed.files.len(), gm::UNTRACKED_LIST_CAP);
+    assert!(listed.truncated);
+
+    h.call::<gm::Ignore>(folder(&ws, "spikes/")).await;
+    h.call::<gm::Ignore>(folder(&ws, "spikes")).await;
+    assert_eq!(
+        std::fs::read_to_string(f.path().join(".gitignore")).unwrap(),
+        "/spikes/\n"
+    );
+    let status = h.call::<gm::Status>(collapsed(&ws)).await;
+    let paths: Vec<_> = status.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, [".gitignore", "new.txt"]);
+}
+
+/// #457: a whole untracked folder is staged by its path.
+#[tokio::test]
+async fn staging_an_untracked_folder_stages_its_files() {
+    let (_tmp, f) = repo_fixture();
+    let h = harness(true).await;
+    let ws = h.open(f.path()).await;
+    f.write("out/a.txt", "a\n");
+    f.write("out/sub/b.txt", "b\n");
+    let status = h
+        .call::<gm::Status>(gm::StatusParams {
+            collapse_untracked: true,
+            ..status_of(&ws)
+        })
+        .await;
+    assert_eq!(status.entries[0].files, Some(2));
+    h.call::<gm::Stage>(stage(&ws, &["out/"], None)).await;
+    let status = h.call::<gm::Status>(status_of(&ws)).await;
+    let staged: Vec<_> = status
+        .entries
+        .iter()
+        .map(|e| (e.path.as_str(), e.staged))
+        .collect();
+    assert_eq!(
+        staged,
+        [
+            ("out/a.txt", Some(FileChange::Added)),
+            ("out/sub/b.txt", Some(FileChange::Added))
+        ]
+    );
+}
+
+/// #457: 100k untracked files stay fast: the collapsed status never looks
+/// at them one by one. Run with `--ignored`.
+#[tokio::test]
+#[ignore = "creates 100k files"]
+async fn a_hundred_thousand_untracked_files_stay_fast() {
+    let (_tmp, f) = repo_fixture();
+    let h = harness(true).await;
+    let ws = h.open(f.path()).await;
+    for d in 0..100 {
+        let dir = f.path().join(format!("target/d{d}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..1000 {
+            std::fs::write(dir.join(format!("f{i}.o")), "x").unwrap();
+        }
+    }
+    let started = std::time::Instant::now();
+    let status = h
+        .call::<gm::Status>(gm::StatusParams {
+            collapse_untracked: true,
+            ..status_of(&ws)
+        })
+        .await;
+    let took = started.elapsed();
+    assert_eq!(status.entries.len(), 1);
+    assert_eq!(status.entries[0].files, Some(100_000));
+    assert!(took < Duration::from_secs(2), "took {took:?}");
+}

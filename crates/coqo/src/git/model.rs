@@ -249,6 +249,15 @@ pub struct RemoteNotice {
     pub offers: Vec<Offer>,
 }
 
+/// The status the pane shows: an untracked folder is one row (#457).
+fn status_params(p: gm::RepoParams) -> gm::StatusParams {
+    gm::StatusParams {
+        workspace: p.workspace,
+        root: p.root,
+        collapse_untracked: true,
+    }
+}
+
 /// "Pulled n commits" or "Already up to date".
 pub fn pulled_text(commits: u32) -> String {
     match commits {
@@ -628,7 +637,7 @@ impl GitModel {
         let daemon = daemon.read(cx);
         let task = match part {
             Part::Status => {
-                let call = daemon.request::<gm::Status>(params);
+                let call = daemon.request::<gm::Status>(status_params(params));
                 cx.spawn(async move |this, cx| {
                     let result = call.await;
                     this.update(cx, |this, cx| {
@@ -1117,7 +1126,8 @@ impl GitModel {
                 Ok(Done::Fetched(remotes)) => {
                     let status = this
                         .update(cx, |_, cx| {
-                            Daemon::global(cx).map(|d| d.read(cx).request::<gm::Status>(params))
+                            Daemon::global(cx)
+                                .map(|d| d.read(cx).request::<gm::Status>(status_params(params)))
                         })
                         .ok()
                         .flatten();

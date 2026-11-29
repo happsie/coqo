@@ -187,19 +187,72 @@ impl GitService {
     // ---- reads ---------------------------------------------------------------
 
     /// `git/status`.
-    pub async fn status(&self, p: gm::RepoParams) -> Result<gm::StatusResult, ErrorObject> {
-        self.with_repo(&p.workspace, p.root, |repo| {
-            let status = repo.status()?;
+    pub async fn status(&self, p: gm::StatusParams) -> Result<gm::StatusResult, ErrorObject> {
+        let collapse = p.collapse_untracked;
+        self.with_repo(&p.workspace, p.root, move |repo| {
+            let status = if collapse {
+                repo.status_collapsed()?
+            } else {
+                repo.status()?
+            };
+            let workdir = repo.workdir().to_path_buf();
+            let mut entries: Vec<gm::StatusEntry> =
+                status.entries.into_iter().map(status_entry).collect();
+            if collapse {
+                for e in &mut entries {
+                    if e.unstaged == Some(gm::FileChange::Untracked) && e.path.ends_with('/') {
+                        e.files = count_files(&workdir.join(e.path.trim_end_matches('/')));
+                    }
+                }
+            }
             Ok(gm::StatusResult {
                 repo: gm::RepoInfo {
-                    workdir: repo.workdir().to_string_lossy().into_owned(),
+                    workdir: workdir.to_string_lossy().into_owned(),
                     prefix: repo.prefix().to_owned(),
                 },
                 head: head(status.head),
-                entries: status.entries.into_iter().map(status_entry).collect(),
+                entries,
             })
         })
         .await
+    }
+
+    /// `git/untracked`: the files of one untracked folder, on demand.
+    pub async fn untracked(&self, p: gm::FolderParams) -> Result<gm::UntrackedFiles, ErrorObject> {
+        let folder = p.path.trim_end_matches('/').to_owned();
+        self.with_repo(&p.workspace, p.root, move |repo| {
+            mg::check_path(&folder)?;
+            let workdir = repo.workdir().to_path_buf();
+            Ok(list_files(&workdir, &folder))
+        })
+        .await
+    }
+
+    /// `git/ignore`: add the folder to the work tree's top `.gitignore`.
+    pub async fn ignore(&self, p: gm::FolderParams) -> Result<(), ErrorObject> {
+        let folder = p.path.trim_end_matches('/').to_owned();
+        self.with_repo(&p.workspace, p.root, move |repo| {
+            mg::check_path(&folder)?;
+            let file = repo.workdir().join(".gitignore");
+            let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+            let line = format!("/{folder}/");
+            if text.lines().any(|l| l.trim() == line) {
+                return Ok(());
+            }
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&line);
+            text.push('\n');
+            std::fs::write(&file, text)
+                .map_err(|e| GitError {
+                    kind: mg::ErrorKind::Other,
+                    message: format!("cannot write .gitignore: {e}"),
+                })
+        })
+        .await?;
+        self.changed(&p.workspace, p.root, &[GitChangeKind::Worktree]);
+        Ok(())
     }
 
     /// `git/diff`.
@@ -1268,7 +1321,64 @@ fn status_entry(e: mg::StatusEntry) -> gm::StatusEntry {
         unstaged: e.unstaged.map(change),
         conflict: e.conflict.map(conflict),
         orig_path: e.orig_path,
+        files: None,
     }
+}
+
+/// How many files are under `dir` (no `stat` per file: the directory
+/// entries say what they are), at most [`gm::UNTRACKED_COUNT_CAP`]. `None`
+/// for a nested repository.
+fn count_files(dir: &std::path::Path) -> Option<u32> {
+    if dir.join(".git").exists() {
+        return None;
+    }
+    let mut count = 0u32;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => stack.push(entry.path()),
+                Ok(_) => {
+                    count += 1;
+                    if count >= gm::UNTRACKED_COUNT_CAP {
+                        return Some(count);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    Some(count)
+}
+
+/// The files under `workdir/folder`, repository-relative and sorted, at most
+/// [`gm::UNTRACKED_LIST_CAP`] of them.
+fn list_files(workdir: &std::path::Path, folder: &str) -> gm::UntrackedFiles {
+    let mut files = Vec::new();
+    let mut truncated = false;
+    let mut stack = vec![workdir.join(folder)];
+    'walk: while let Some(d) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let Ok(t) = entry.file_type() else { continue };
+            if t.is_dir() {
+                stack.push(entry.path());
+            } else if let Ok(rel) = entry.path().strip_prefix(workdir) {
+                if files.len() >= gm::UNTRACKED_LIST_CAP {
+                    truncated = true;
+                    break 'walk;
+                }
+                files.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    files.sort();
+    gm::UntrackedFiles { files, truncated }
 }
 
 fn head(h: mg::Head) -> gm::Head {
@@ -1373,6 +1483,8 @@ pub fn register(router: Router, svc: Arc<GitService>) -> Router {
     let router = route!(router, svc, gm::DiffFiles, |s, p| s.diff_files(p));
     let router = route!(router, svc, gm::Stage, |s, p| s.stage(p));
     let router = route!(router, svc, gm::Unstage, |s, p| s.unstage(p));
+    let router = route!(router, svc, gm::Untracked, |s, p| s.untracked(p));
+    let router = route!(router, svc, gm::Ignore, |s, p| s.ignore(p));
     let router = route!(router, svc, gm::Discard, |s, p| s.discard(p));
     let router = route!(router, svc, gm::Commit, |s, p| s.commit(p));
     let router = route!(router, svc, gm::Branches, |s, p| s.branches(p));

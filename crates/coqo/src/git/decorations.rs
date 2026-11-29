@@ -152,6 +152,7 @@ mod tests {
             staged,
             unstaged,
             conflict: None,
+            files: None,
         }
     }
 

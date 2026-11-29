@@ -74,7 +74,7 @@ impl Remote {
 }
 
 async fn head(h: &Harness, ws: &WorkspaceInfo) -> gm::Head {
-    h.call::<gm::Status>(repo(ws)).await.head
+    h.call::<gm::Status>(status_of(ws)).await.head
 }
 
 fn pull(ws: &WorkspaceInfo, mode: Option<PullMode>) -> gm::PullParams {

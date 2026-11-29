@@ -710,6 +710,7 @@ fn sample_status() -> StatusResult {
         staged,
         unstaged,
         conflict: None,
+        files: None,
     };
     StatusResult {
         repo: RepoInfo {
@@ -1202,3 +1203,124 @@ fn discard_a_hunk_and_a_line_from_the_review() {
 }
 
 mod network;
+
+// ---- untracked folders (#457) ---------------------------------------------
+
+fn untracked_ui(folders: &[(&str, usize)]) -> (Ui, Repo) {
+    let (tmp, repo) = fixture_repo();
+    for (dir, count) in folders {
+        for i in 0..*count {
+            repo.write(&format!("{dir}/f{i:05}.o"), "x\n");
+        }
+    }
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.click("sidebar-git");
+    (ui, repo)
+}
+
+#[test]
+fn a_6000_file_untracked_folder_is_one_row_with_a_build_output_hint() {
+    let (mut ui, repo) = untracked_ui(&[("spikes/s4/target", 6000)]);
+    ui.wait_for("the one row", |ui| {
+        ui.rows(Group::Unstaged) == [("spikes/".to_owned(), Some(FileChange::Untracked))]
+    });
+    let pane = ui.pane();
+    ui.cx.read(|cx| {
+        let rows = pane.read(cx).rows(Group::Unstaged, cx);
+        assert_eq!(rows[0].files, Some(6000));
+        assert_eq!(
+            super::folders::summary(&rows).as_deref(),
+            Some("1 untracked folder · 6000 files")
+        );
+    });
+    // The hint offers .gitignore; taking it ignores the folder.
+    ui.click(("git-folder-hint-ignore", 0usize));
+    ui.wait_for("the ignore", |ui| {
+        ui.rows(Group::Unstaged) == [(".gitignore".to_owned(), Some(FileChange::Untracked))]
+    });
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".gitignore")).unwrap(),
+        "/spikes/\n"
+    );
+}
+
+#[test]
+fn expanding_a_folder_lists_its_files_and_the_ignore_button_works() {
+    let (mut ui, repo) = untracked_ui(&[("out", 3)]);
+    ui.wait_for("the folder", |ui| ui.rows(Group::Unstaged).len() == 1);
+    let pane = ui.pane();
+    // Nothing is listed until it is opened, and a small folder has no hint.
+    ui.cx.read(|cx| {
+        assert!(
+            pane.read(cx)
+                .folders
+                .listed(pane.read(cx).root(cx).unwrap(), "out/")
+                .is_none()
+        )
+    });
+    ui.frame(|window, _| assert!(window.try_find(("git-folder-hint", 0usize)).is_none()));
+    ui.click(("git-folder-row", 0usize));
+    ui.wait_for("the files", |ui| {
+        ui.cx.read(|cx| {
+            pane.read(cx)
+                .folders
+                .listed(pane.read(cx).root(cx).unwrap(), "out/")
+                .map(|l| l.files.len())
+        }) == Some(3)
+    });
+    ui.frame(|window, _| {
+        for j in 0..3usize {
+            assert!(
+                window
+                    .try_find(("git-unstaged-row", 100_000 + j))
+                    .is_some()
+            );
+        }
+    });
+    ui.click(("git-folder-ignore", 0usize));
+    ui.wait_for("the ignore", |ui| {
+        ui.rows(Group::Unstaged) == [(".gitignore".to_owned(), Some(FileChange::Untracked))]
+    });
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join(".gitignore")).unwrap(),
+        "/out/\n"
+    );
+}
+
+#[test]
+fn deleting_a_folder_asks_first_and_moves_it_to_the_trash() {
+    let (mut ui, repo) = untracked_ui(&[("out", 3)]);
+    ui.wait_for("the folder", |ui| ui.rows(Group::Unstaged).len() == 1);
+    let pane = ui.pane();
+    ui.click(("git-folder-trash", 0usize));
+    ui.frame(|_, _| ());
+    assert!(
+        repo.path().join("out").exists(),
+        "nothing is deleted before the yes"
+    );
+    ui.cx
+        .read(|cx| assert!(pane.read(cx).folders.pending_delete().is_some()));
+    // Cancel keeps it.
+    ui.click("git-folder-cancel");
+    ui.frame(|_, _| ());
+    ui.cx
+        .read(|cx| assert!(pane.read(cx).folders.pending_delete().is_none()));
+    assert!(repo.path().join("out").exists());
+    ui.click(("git-folder-trash", 0usize));
+    ui.frame(|_, _| ());
+    ui.click("git-folder-confirm-ok");
+    let out = repo.path().join("out");
+    ui.wait_for("the trash", |ui| {
+        !out.exists() && ui.rows(Group::Unstaged).is_empty()
+    });
+}
+
+#[test]
+fn staging_a_folder_stages_its_files() {
+    let (mut ui, _repo) = untracked_ui(&[("out", 3)]);
+    ui.wait_for("the folder", |ui| ui.rows(Group::Unstaged).len() == 1);
+    ui.click(("git-folder-stage", 0usize));
+    ui.wait_for("the staged files", |ui| {
+        ui.rows(Group::Staged).len() == 3 && ui.rows(Group::Unstaged).is_empty()
+    });
+}

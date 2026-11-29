@@ -149,6 +149,8 @@ pub struct GitPane {
     /// When a click outside last closed the picker.
     picker_closed_at: Option<Instant>,
     pending_discard: Option<PendingDiscard>,
+    /// Untracked folders: which are open, a trash waiting for a yes (#457).
+    pub(super) folders: super::folders::Folders,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -207,6 +209,7 @@ impl GitPane {
             picker_open: false,
             picker_closed_at: None,
             pending_discard: None,
+            folders: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -1032,10 +1035,16 @@ impl GitPane {
             .as_ref()
             .filter(|p| group == Group::Unstaged && p.root == root)
             .map(|pending| self.render_discard(pending, cx));
-        let rows = entries
-            .into_iter()
-            .enumerate()
-            .map(|(ix, entry)| self.render_row(group, ix, entry, cx));
+        let summary = (group == Group::Unstaged)
+            .then(|| super::folders::summary(&entries))
+            .flatten();
+        let rows = entries.into_iter().enumerate().flat_map(|(ix, entry)| {
+            if group == Group::Unstaged && super::folders::is_folder(&entry) {
+                self.render_folder(root, ix, &entry, cx)
+            } else {
+                vec![self.render_row(group, ix, entry, cx)]
+            }
+        });
         let empty = (group != Group::Conflicts).then(|| {
             div()
                 .px_2()
@@ -1052,6 +1061,15 @@ impl GitPane {
                 .flex()
                 .flex_col()
                 .child(header)
+                .children(summary.map(|text| {
+                    div()
+                        .id("git-untracked-summary")
+                        .test_support()
+                        .px_2()
+                        .text_size(m.text_xs)
+                        .text_color(p.text_subtle.hsla())
+                        .child(text)
+                }))
                 .children(confirm)
                 .when(rows.is_empty(), |d| d.children(empty))
                 .children(rows)
@@ -1059,7 +1077,7 @@ impl GitPane {
         )
     }
 
-    fn render_row(
+    pub(super) fn render_row(
         &self,
         group: Group,
         ix: usize,
