@@ -411,6 +411,28 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ALTER TABLE skeletons ADD COLUMN draft TEXT;
         ",
     },
+    Migration {
+        version: 20,
+        name: "pr inbox",
+        // The PR Inbox (#104): the last snapshot of each code-host account
+        // (JSON: its rows, deduplicated, with their sections and details),
+        // so the inbox shows at once after a restart and alerts compare
+        // against it; and when the user last opened each change request in
+        // Coqo (`read_at`: the `updated_at` they saw), keyed by
+        // `provider:host/owner/name#number`.
+        sql: "
+            CREATE TABLE inbox_accounts (
+                provider TEXT NOT NULL,
+                host     TEXT NOT NULL,
+                snapshot TEXT NOT NULL,
+                PRIMARY KEY (provider, host)
+            ) WITHOUT ROWID;
+            CREATE TABLE inbox_read (
+                change  TEXT    PRIMARY KEY NOT NULL,
+                read_at INTEGER NOT NULL
+            ) WITHOUT ROWID;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.
