@@ -59,6 +59,7 @@ use coqo_protocol::methods::{
     },
     codes,
     fs::{self, EntryKind, FileTooLarge, PathParams, ReadParams},
+    lsp as lspm,
     workspace::{RootId, WorkspaceId},
 };
 use coqo_protocol::{ErrorObject, Sequenced, codes as ProtocolCodes};
@@ -295,6 +296,9 @@ pub struct FileEditor {
     /// force).
     pending_save: Option<bool>,
     saving: bool,
+    /// The pending save's format-on-save step ran (#50).
+    formatted: bool,
+    formatting: bool,
     notice: Option<Notice>,
     /// The buffer must be reopened and resynced (after a reconnect, a
     /// rejected edit, …) and that hasn't succeeded yet.
@@ -355,6 +359,7 @@ pub struct FileEditor {
     _opening: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _saving: Option<Task<()>>,
+    _formatting: Option<Task<()>>,
     _reloading: Option<Task<()>>,
     _flushing: Option<Task<()>>,
     _unhighlight: Option<Task<()>>,
@@ -479,6 +484,8 @@ impl FileEditor {
             last_typed: None,
             pending_save: None,
             saving: false,
+            formatted: false,
+            formatting: false,
             notice: None,
             resync_pending: false,
             open_queued: false,
@@ -513,6 +520,7 @@ impl FileEditor {
             _opening: None,
             _changes: None,
             _saving: None,
+            _formatting: None,
             _reloading: None,
             _flushing: None,
             _unhighlight: None,
@@ -1489,12 +1497,17 @@ impl FileEditor {
         let Some(session) = &self.session else {
             return;
         };
-        if self.saving || !session.replica.is_synced() {
+        if self.saving || self.formatting || !session.replica.is_synced() {
             return;
         }
         let Some(daemon) = Self::daemon(cx) else {
             return;
         };
+        if !self.formatted && self.format_on_save(cx) {
+            self.format_then_save(&daemon, cx);
+            return;
+        }
+        self.formatted = false;
         self.pending_save = None;
         self.saving = true;
         let save = daemon.read(cx).request::<buffer::Save>(SaveParams {
@@ -1504,6 +1517,41 @@ impl FileEditor {
         self._saving = Some(cx.spawn(async move |this, cx| {
             let result = save.await;
             this.update(cx, |this, cx| this.saved(result, cx)).ok();
+        }));
+    }
+
+    /// `editor.format_on_save` is on here and the file's language server runs.
+    fn format_on_save(&self, cx: &App) -> bool {
+        let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+        crate::settings::get(cx).bool(crate::settings::FORMAT_ON_SAVE, Some(&self.workspace))
+            && crate::intellisense::on_for_file(cx, &self.workspace, name)
+    }
+
+    /// Format the buffer through its language server, then go on saving. A
+    /// formatter that fails or has nothing to say never blocks the save.
+    fn format_then_save(&mut self, daemon: &Entity<Daemon>, cx: &mut Context<Self>) {
+        self.formatting = true;
+        let call = daemon.read(cx).request::<lspm::Format>(lspm::FormatParams {
+            workspace: self.workspace.clone(),
+            root: self.root,
+            path: self.path.clone(),
+            range: None,
+            rev: None,
+            tab_size: 4,
+            insert_spaces: true,
+            apply: true,
+        });
+        self._formatting = Some(cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                if let Err(e) = result {
+                    eprintln!("coqo: format on save of {} skipped: {e}", this.path);
+                }
+                this.formatting = false;
+                this.formatted = true;
+                this.maybe_save(cx);
+            })
+            .ok();
         }));
     }
 

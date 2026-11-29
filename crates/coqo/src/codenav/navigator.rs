@@ -147,6 +147,11 @@ impl Navigator {
             .and_then(|(_, n)| n.upgrade())
     }
 
+    /// The dock this navigator opens tabs in.
+    pub fn dock(&self) -> Option<Entity<Dock>> {
+        self.dock.upgrade()
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn history(&self) -> &NavHistory {
         &self.history

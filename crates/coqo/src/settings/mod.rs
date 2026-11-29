@@ -60,6 +60,10 @@ pub const AUTO_REVEAL: &str = "files.auto_reveal";
 /// chat message (ADR 0030). On by default.
 pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 
+/// `editor.format_on_save`: saving formats the file with its language
+/// server first (#50). Off by default.
+pub const FORMAT_ON_SAVE: &str = "editor.format_on_save";
+
 /// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
 pub const SKELETON_MODE: &str = "skeleton.mode";
 
@@ -78,6 +82,7 @@ fn ui_default(key: &str) -> Option<Value> {
         THEME => Value::String("system".into()),
         AUTO_REVEAL => Value::Bool(false),
         FINDINGS_IN_GUTTER => Value::Bool(true),
+        FORMAT_ON_SAVE => Value::Bool(false),
         SKELETON_MODE => Value::String("auto".into()),
         PULL_MODE => Value::String("ff-only".into()),
         AUTO_FETCH_MINUTES => Value::from(0),

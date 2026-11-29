@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The status bar's problems count and the Problems tab (#50). The tab is
+//! built like the references results (`codenav::results`): a file row
+//! (chevron, glyph, name, folder, count) with its problems indented under
+//! it, each with a severity dot, its message, its source and its line.
+
+use std::collections::BTreeSet;
+
+use coqo_protocol::methods::lsp::{Diagnostic, Location, Target};
+use coqo_protocol::methods::workspace::WorkspaceId;
+use coqo_ui::{
+    ActiveTokens as _,
+    dock::{AnyTab, TabItem},
+    gpui::{
+        AnyElement, AnyWindowHandle, App, AppContext as _, Context, Empty, Entity, FocusHandle,
+        Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+        prelude::FluentBuilder as _, px,
+    },
+    serde_json::Value,
+    widgets::{Icon, TestSupportExt as _, icon, section_label, status_dot},
+};
+
+use super::{Counts, Level, Problems};
+use crate::codenav::{Navigator, display_parts, line_label};
+use crate::workspace::{Workspaces, WorkspacesEvent};
+
+/// The tab kind.
+pub const KIND: &str = "problems";
+
+pub fn init(cx: &mut App) {
+    coqo_ui::dock::register_tab_kind(cx, KIND, |_, _, _| None);
+}
+
+/// The dot and text colour of a level.
+fn tint(level: Level, cx: &App) -> coqo_ui::Rgb {
+    let p = &cx.tokens().palette;
+    match level {
+        Level::Error => p.rose,
+        Level::Warning => p.sand,
+        Level::Info => p.text_muted,
+    }
+}
+
+// ---- the status bar --------------------------------------------------------
+
+/// The status bar's count in one window.
+struct StatusItem {
+    problems: Entity<Problems>,
+    window: AnyWindowHandle,
+    workspaces: Option<Entity<Workspaces>>,
+    _observe: Vec<Subscription>,
+}
+
+#[derive(Default)]
+struct StatusViews(Vec<(AnyWindowHandle, Entity<StatusItem>)>);
+
+impl Global for StatusViews {}
+
+pub fn status_item(window: &mut Window, cx: &mut App) -> AnyElement {
+    let Some(problems) = Problems::global(cx) else {
+        return Empty.into_any_element();
+    };
+    let handle = window.window_handle();
+    let open = cx.windows();
+    let views = cx.default_global::<StatusViews>();
+    views.0.retain(|(h, _)| *h == handle || open.contains(h));
+    if let Some((_, view)) = views.0.iter().find(|(h, _)| *h == handle) {
+        return view.clone().into_any_element();
+    }
+    let workspaces = Workspaces::for_window(window, cx);
+    let view = cx.new(|cx| {
+        let mut observe = vec![cx.observe(&problems, |_, _, cx| cx.notify())];
+        if let Some(workspaces) = &workspaces {
+            observe.push(
+                cx.subscribe(workspaces, |this: &mut StatusItem, _, event, cx| {
+                    if *event == WorkspacesEvent::CurrentChanged {
+                        this.watch(cx);
+                        cx.notify();
+                    }
+                }),
+            );
+        }
+        let this = StatusItem {
+            problems,
+            window: handle,
+            workspaces,
+            _observe: observe,
+        };
+        this.watch(cx);
+        this
+    });
+    cx.default_global::<StatusViews>()
+        .0
+        .push((handle, view.clone()));
+    view.into_any_element()
+}
+
+impl StatusItem {
+    fn workspace(&self, cx: &App) -> Option<WorkspaceId> {
+        Some(self.workspaces.as_ref()?.read(cx).current()?.id.clone())
+    }
+
+    fn watch(&self, cx: &mut Context<Self>) {
+        if let Some(ws) = self.workspace(cx) {
+            self.problems.update(cx, |p, cx| p.watch(ws, cx));
+        }
+    }
+}
+
+impl Render for StatusItem {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let workspace = self.workspace(cx);
+        let counts = workspace
+            .as_ref()
+            .map(|w| self.problems.read(cx).counts(w))
+            .unwrap_or_default();
+        let p = cx.tokens().palette.clone();
+        let colour = if counts.errors > 0 {
+            p.rose
+        } else if counts.warnings > 0 {
+            p.sand
+        } else {
+            p.sage
+        };
+        let window = self.window;
+        div()
+            .id("status-problems")
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                let (Some(ws), true) = (workspace.clone(), true) else {
+                    return;
+                };
+                window
+                    .update(cx, |_, window, cx| open_tab(&ws, window, cx))
+                    .ok();
+            })
+            .child(status_dot(colour, false))
+            .child(SharedString::from(counts.label()))
+    }
+}
+
+/// Open the Problems tab of `workspace` in `window`, or show the open one.
+pub fn open_tab(workspace: &WorkspaceId, window: &mut Window, cx: &mut App) {
+    let Some(dock) = Navigator::for_window(window, cx).and_then(|n| n.read(cx).dock()) else {
+        return;
+    };
+    let key = SharedString::from(workspace.to_string());
+    if let Some(id) = dock.read(cx).find_tab(KIND, &key, cx) {
+        dock.update(cx, |dock, cx| dock.activate_tab(id, window, cx));
+        return;
+    }
+    let workspace = workspace.clone();
+    let tab = cx.new(|cx| ProblemsTab::new(workspace, cx));
+    dock.update(cx, |dock, cx| dock.open_tab(AnyTab::new(tab), window, cx));
+}
+
+// ---- the tab ---------------------------------------------------------------
+
+/// The Problems tab of one workspace.
+pub struct ProblemsTab {
+    workspace: WorkspaceId,
+    problems: Entity<Problems>,
+    /// Levels filtered out.
+    hidden: BTreeSet<Level>,
+    folded: BTreeSet<String>,
+    focus: FocusHandle,
+    _observe: Subscription,
+}
+
+impl std::fmt::Debug for ProblemsTab {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProblemsTab")
+            .field("workspace", &self.workspace)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProblemsTab {
+    pub fn new(workspace: WorkspaceId, cx: &mut Context<Self>) -> Self {
+        let problems = Problems::global(cx).expect("problems are initialised");
+        let observe = cx.observe(&problems, |_, _, cx| cx.notify());
+        Self {
+            workspace,
+            problems,
+            hidden: BTreeSet::new(),
+            folded: BTreeSet::new(),
+            focus: cx.focus_handle(),
+            _observe: observe,
+        }
+    }
+
+    pub fn toggle_level(&mut self, level: Level, cx: &mut Context<Self>) {
+        if !self.hidden.remove(&level) {
+            self.hidden.insert(level);
+        }
+        cx.notify();
+    }
+
+    /// Whether `level` is shown.
+    pub fn shows(&self, level: Level) -> bool {
+        !self.hidden.contains(&level)
+    }
+
+    /// Jump to a problem.
+    fn open(&mut self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |window, cx| {
+            if let Some(nav) = Navigator::for_window(window, cx) {
+                nav.update(cx, |nav, cx| {
+                    nav.jump(&workspace, &location, None, window, cx)
+                });
+            }
+        });
+    }
+
+    fn render_problem(
+        &self,
+        ix: usize,
+        target: &Target,
+        uri: &str,
+        d: &Diagnostic,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let level = Level::of(d);
+        let location = Location {
+            target: target.clone(),
+            uri: uri.to_owned(),
+            range: d.range,
+            selection: None,
+            origin: None,
+            server: d.server.clone(),
+        };
+        let line = line_label(&d.range);
+        let source = d
+            .source
+            .clone()
+            .into_iter()
+            .chain(d.code.clone())
+            .collect::<Vec<_>>();
+        div()
+            .id(("problem", ix))
+            .test_support()
+            .min_h(px(24.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(26.))
+            .pr(px(10.))
+            .rounded(px(9.))
+            .cursor_pointer()
+            .hover(|el| el.bg(p.surface.hsla()))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open(location.clone(), window, cx)),
+            )
+            .child(status_dot(tint(level, cx), false))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(m.text_sm)
+                    .text_color(p.text.hsla())
+                    .child(SharedString::from(
+                        d.message.lines().next().unwrap_or_default().to_owned(),
+                    )),
+            )
+            .when(!source.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_size(m.text_xs)
+                        .text_color(p.text_subtle.hsla())
+                        .child(SharedString::from(source.join(" "))),
+                )
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(m.text_xs)
+                    .text_color(p.text_subtle.hsla())
+                    .child(SharedString::from(line)),
+            )
+            .into_any_element()
+    }
+}
+
+impl TabItem for ProblemsTab {
+    fn kind(&self) -> SharedString {
+        KIND.into()
+    }
+
+    fn title(&self, _: &App) -> SharedString {
+        "Problems".into()
+    }
+
+    fn key(&self, _: &App) -> Option<SharedString> {
+        Some(self.workspace.to_string().into())
+    }
+
+    fn save(&self, _: &App) -> Value {
+        Value::Null
+    }
+
+    fn render_label(&self, _: bool, _: &mut Window, cx: &App) -> Option<AnyElement> {
+        let p = &cx.tokens().palette;
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(icon(Icon::Search, px(12.), p.text_muted.hsla()))
+                .child("Problems")
+                .into_any_element(),
+        )
+    }
+
+    fn focus_handle(&self, _: &App) -> Option<FocusHandle> {
+        Some(self.focus.clone())
+    }
+}
+
+impl Render for ProblemsTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let files: Vec<_> = self
+            .problems
+            .read(cx)
+            .files(&self.workspace)
+            .into_iter()
+            .cloned()
+            .collect();
+        let counts: Counts = self.problems.read(cx).counts(&self.workspace);
+
+        let mut filters = Vec::new();
+        for (i, level) in Level::ALL.into_iter().enumerate() {
+            let on = self.shows(level);
+            filters.push(
+                div()
+                    .id(("problems-filter", i))
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .text_size(m.text_xs)
+                    .when(on, |el| el.bg(p.surface_strong.hsla()))
+                    .text_color(if on {
+                        p.text.hsla()
+                    } else {
+                        p.text_subtle.hsla()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_level(level, cx)))
+                    .child(status_dot(tint(level, cx), false))
+                    .child(SharedString::from(format!(
+                        "{} {}",
+                        level.label(),
+                        counts.of(level)
+                    )))
+                    .into_any_element(),
+            );
+        }
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let mut ix = 0;
+        for (fix, f) in files.iter().enumerate() {
+            let shown: Vec<&Diagnostic> = f
+                .diagnostics
+                .iter()
+                .filter(|d| self.shows(Level::of(d)))
+                .collect();
+            if shown.is_empty() {
+                continue;
+            }
+            let location = Location {
+                target: f.target.clone(),
+                uri: f.uri.clone(),
+                range: shown[0].range,
+                selection: None,
+                origin: None,
+                server: f.server.clone(),
+            };
+            let (name, folder) = display_parts(&location);
+            let id = format!("{}/{}", f.server, f.uri);
+            let folded = self.folded.contains(&id);
+            let toggle = id.clone();
+            rows.push(
+                div()
+                    .id(("problems-file", fix))
+                    .test_support()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(6.))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .hover(|el| el.bg(p.surface.hsla()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.folded.remove(&toggle) {
+                            this.folded.insert(toggle.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(icon(
+                        if folded {
+                            Icon::ChevronRight
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        px(12.),
+                        p.text_subtle.hsla(),
+                    ))
+                    .child(crate::files::glyph::render(&name, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(m.text_sm)
+                            .text_color(p.text.hsla())
+                            .child(SharedString::from(name.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(m.text_xs)
+                            .text_color(p.text_subtle.hsla())
+                            .child(SharedString::from(folder)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(6.))
+                            .rounded(px(7.))
+                            .bg(p.surface_strong.hsla())
+                            .text_size(m.text_xs)
+                            .text_color(p.text_muted.hsla())
+                            .child(SharedString::from(shown.len().to_string())),
+                    )
+                    .into_any_element(),
+            );
+            if !folded {
+                let mut sorted = shown.clone();
+                sorted.sort_by_key(|d| (d.range.start.line, d.range.start.col));
+                for d in sorted {
+                    rows.push(self.render_problem(ix, &f.target, &f.uri, d, cx));
+                    ix += 1;
+                }
+            }
+        }
+        let empty = rows.is_empty();
+
+        div()
+            .id("problems")
+            .test_support()
+            .track_focus(&self.focus)
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(12.))
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(section_label(counts.label().to_uppercase(), cx))
+                    .children(filters),
+            )
+            .when(empty, |el| {
+                el.child(
+                    div()
+                        .id("problems-empty")
+                        .test_support()
+                        .text_size(m.text_sm)
+                        .text_color(p.text_muted.hsla())
+                        .child("No problems found by the language servers."),
+                )
+            })
+            .child(
+                div()
+                    .id("problems-rows")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+    }
+}
