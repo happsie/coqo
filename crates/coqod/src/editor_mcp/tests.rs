@@ -110,6 +110,7 @@ impl Harness {
                 keep_alive: None,
                 mcp_servers: Some(source),
                 observer: None,
+                skeleton_default: None,
             },
         )
         .unwrap();
@@ -577,6 +578,7 @@ async fn the_daemon_injects_the_server_by_default() {
         criteria: Vec::new(),
         tool_use: Vec::new(),
         worktrees: Vec::new(),
+        skeleton_mode: None,
         mode: None,
         closed: false,
         created_at: 0,

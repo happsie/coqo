@@ -36,6 +36,8 @@ pub const AUTO_REVEAL: &str = "files.auto_reveal";
 /// `questions.findings_in_gutter`: an agent's `file:line` findings become
 /// gutter notes (ADR 0030).
 pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
+/// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
+pub const SKELETON_MODE: &str = "skeleton.mode";
 /// `updates.check`: the daemon checks GitHub Releases (ADR 0031).
 pub const UPDATES_CHECK: &str = "updates.check";
 /// `updates.channel`: `stable`, or `pre` for pre-releases too.
@@ -87,6 +89,22 @@ impl Mod for WorkbenchSettings {
                 .with_description(
                     "Findings an agent writes in a message (file:line, then the issue) become \
                      notes in the gutter of that line, linked to the message.",
+                )],
+            )?;
+            cx.register_settings(
+                SettingsSection::new("skeleton".parse()?, "Skeleton")
+                    .with_description("The structure an agent proposes before it writes a change.")
+                    .with_order(30),
+                [Setting::enumeration(
+                    SKELETON_MODE.parse()?,
+                    "When agents propose a skeleton",
+                    ["always", "auto", "never"],
+                    "auto",
+                )
+                .with_description(
+                    "Always: every change starts with a skeleton, and edits wait for its \
+                     approval. Auto: the agent decides by the size of the change. Never: \
+                     agents are not offered skeletons. Each chat can choose its own.",
                 )],
             )?;
             // Read by the updater itself before every check (ADR 0031);

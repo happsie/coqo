@@ -30,6 +30,7 @@ use crate::provenance::{self, Provenance};
 use crate::questions::{self, QuestionService};
 use crate::search::{self, SearchService};
 use crate::settings::{self, SettingsService};
+use crate::skeleton_mode::{self, SkeletonModes};
 use crate::skeletons::{self, SkeletonService};
 use crate::syntax::{self, SyntaxService};
 use crate::threads::{self, ThreadService};
@@ -52,16 +53,14 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let workspaces =
         Arc::new(WorkspaceService::open(ctx.data.clone())?.with_trash(ctx.trash.clone()));
     let router = workspace::register(router, Arc::clone(&workspaces));
-    let router = settings::register(
-        router,
-        SettingsService::open(
-            &ctx.config_dir,
-            Some(ctx.mods.clone()),
-            Some(Arc::clone(&workspaces)),
-            settings::POLL,
-            ctx.shutdown.clone(),
-        ),
+    let settings_service = SettingsService::open(
+        &ctx.config_dir,
+        Some(ctx.mods.clone()),
+        Some(Arc::clone(&workspaces)),
+        settings::POLL,
+        ctx.shutdown.clone(),
     );
+    let router = settings::register(router, Arc::clone(&settings_service));
     // Everything keyed by a path follows a rename (issue #288).
     let moves = PathMoves::new();
     let editor_service = EditorService::new(Arc::clone(&workspaces));
@@ -70,8 +69,16 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     // Who changed which file (#286): fed by the sessions and the agents'
     // file writes, served once the buffers exist.
     let (signals, signal_rx) = provenance::channel();
-    let sessions = agents::open(ctx, &signals)?;
+    let sessions = agents::open(
+        ctx,
+        &signals,
+        skeleton_mode::default_source(Arc::clone(&settings_service)),
+    )?;
     let router = agents::register(router, sessions.clone());
+    let router = skeleton_mode::register(
+        router,
+        SkeletonModes::new(sessions.clone(), &settings_service, ctx.shutdown.clone()),
+    );
     let git_service = GitService::new(Arc::clone(&workspaces), ctx.mods.clone());
     let router = git::register(router, Arc::clone(&git_service));
     let buffers = BufferService::new(

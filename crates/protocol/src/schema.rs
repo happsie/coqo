@@ -269,6 +269,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "Answer a pending permission request.",
         ),
         request::<agents::SetMode>(g, "client→server", "Switch a session's mode."),
+        request::<agents::SetSkeletonMode>(
+            g,
+            "client→server",
+            "Set (or clear) a session's own skeleton mode: always, auto or never.",
+        ),
         request::<agents::SetConfigOption>(
             g,
             "client→server",
@@ -720,6 +725,15 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         topic::<skeletons::Changes>(
             g,
             "Skeleton revisions proposed, reviewed or resolved (live only).",
+        ),
+        request::<skeletons::GetMode>(
+            g,
+            "client→server",
+            "The skeleton mode in effect for a session: its own choice, else the skeleton.mode setting.",
+        ),
+        topic::<skeletons::ModeChanged>(
+            g,
+            "A session's skeleton mode or the setting changed; ask again (live only).",
         ),
     ]
 }

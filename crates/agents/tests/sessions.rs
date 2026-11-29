@@ -56,6 +56,14 @@ struct Daemon {
 }
 
 fn daemon(store: SessionStore, provider: &ScriptedProvider) -> Daemon {
+    daemon_with(store, provider, None)
+}
+
+fn daemon_with(
+    store: SessionStore,
+    provider: &ScriptedProvider,
+    skeleton_default: Option<coqo_agents::SkeletonDefault>,
+) -> Daemon {
     let info = AgentProviderInfo {
         id: "fake".parse().unwrap(),
         name: "Fake".into(),
@@ -67,6 +75,7 @@ fn daemon(store: SessionStore, provider: &ScriptedProvider) -> Daemon {
     let options = ManagerOptions {
         keep_alive: Some(Arc::clone(&busy) as Arc<dyn KeepAlive>),
         observer: None,
+        skeleton_default,
         mcp_servers: Some(Arc::new(|_: &SessionInfo| {
             vec![McpServer {
                 name: "coqo-editor".into(),
@@ -2408,4 +2417,247 @@ fn a_question_cut_off_by_a_restart_is_cancelled() {
             }
         )));
     });
+}
+
+// ---- skeleton.mode (#280) ---------------------------------------------------
+
+mod skeleton_mode {
+    use super::*;
+    use coqo_protocol::methods::skeletons::{
+        SkeletonId, SkeletonMode, SkeletonState, SkeletonSummary,
+    };
+
+    fn setting(mode: SkeletonMode) -> Option<coqo_agents::SkeletonDefault> {
+        Some(Arc::new(move |_| mode))
+    }
+
+    fn memory() -> SessionStore {
+        SessionStore::open_in_memory().unwrap()
+    }
+
+    /// A permission request to change a file, as Claude Code sends it.
+    fn edit(id: &str, kind: ToolKind) -> Step {
+        Step::Permission(PermissionAsk {
+            title: "Edit src/lib.rs".into(),
+            tool_call: Some(ToolCallUpdate {
+                id: ToolCallId(id.into()),
+                kind: Some(kind),
+                ..ToolCallUpdate::default()
+            }),
+            options: ask("").options,
+            questions: Vec::new(),
+        })
+    }
+
+    fn summary(session: &SessionId, state: SkeletonState) -> SkeletonSummary {
+        SkeletonSummary {
+            id: SkeletonId("sk-1".into()),
+            revision: 1,
+            workspace: coqo_protocol::methods::workspace::WorkspaceId("ws-1".into()),
+            session: session.clone(),
+            title: "A change".into(),
+            state,
+            shapes: 1,
+            flows: 0,
+            decisions: 0,
+            answered: 0,
+            seen: 0,
+            verdict: None,
+            created_at: 1,
+            resolved_at: None,
+        }
+    }
+
+    fn set_modes(provider: &ScriptedProvider) -> Vec<String> {
+        provider
+            .calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::SetMode(m) => Some(m),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn always_starts_a_session_in_plan_mode_and_the_setting_decides() {
+        let provider = ScriptedProvider::new();
+        let d = daemon_with(memory(), &provider, setting(SkeletonMode::Always));
+        let client = d.connect().await;
+        let info = create(&client).await;
+        assert_eq!(set_modes(&provider), ["plan"]);
+        assert_eq!(info.mode.as_deref(), Some("plan"));
+
+        // `auto` and `never` leave the mode alone.
+        for mode in [SkeletonMode::Auto, SkeletonMode::Never] {
+            let provider = ScriptedProvider::new();
+            let d = daemon_with(memory(), &provider, setting(mode));
+            create(&d.connect().await).await;
+            assert!(set_modes(&provider).is_empty(), "{mode:?}");
+        }
+
+        // An explicit starting mode wins.
+        let provider = ScriptedProvider::new();
+        let d = daemon_with(memory(), &provider, setting(SkeletonMode::Always));
+        d.connect()
+            .await
+            .request::<Create>(CreateSessionParams {
+                provider: "fake".into(),
+                cwd: "/work/app".into(),
+                workspace: Some("ws-1".into()),
+                title: None,
+                mode: Some("default".into()),
+                from: None,
+            })
+            .await
+            .unwrap();
+        assert!(set_modes(&provider).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_sessions_own_choice_beats_the_setting_and_is_stored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("coqo.db");
+        let provider = ScriptedProvider::new();
+        let id = {
+            let d = daemon_with(
+                SessionStore::open(&db).unwrap(),
+                &provider,
+                setting(SkeletonMode::Auto),
+            );
+            let client = d.connect().await;
+            let id = create(&client).await.id;
+            assert_eq!(d.manager.skeleton_mode(&id).unwrap(), SkeletonMode::Auto);
+            assert!(set_modes(&provider).is_empty());
+
+            // Not begun yet: switching to always starts it in plan mode.
+            d.manager
+                .set_skeleton_mode(&id, Some(SkeletonMode::Always))
+                .await
+                .unwrap();
+            assert_eq!(d.manager.skeleton_mode(&id).unwrap(), SkeletonMode::Always);
+            assert_eq!(set_modes(&provider), ["plan"]);
+            let info = snapshot(&client, &id).await.info;
+            assert_eq!(info.skeleton_mode, Some(SkeletonMode::Always));
+
+            d.manager
+                .set_skeleton_mode(&id, Some(SkeletonMode::Never))
+                .await
+                .unwrap();
+            id
+        };
+        // After a restart, with a different setting.
+        let d = daemon_with(
+            SessionStore::open(&db).unwrap(),
+            &provider,
+            setting(SkeletonMode::Auto),
+        );
+        assert_eq!(d.manager.skeleton_mode(&id).unwrap(), SkeletonMode::Never);
+        d.manager.set_skeleton_mode(&id, None).await.unwrap();
+        assert_eq!(d.manager.skeleton_mode(&id).unwrap(), SkeletonMode::Auto);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn always_denies_edits_until_a_skeleton_is_approved() {
+        let provider = ScriptedProvider::new();
+        let stop = || Step::Stop(StopReason::EndTurn);
+        provider.push_turn([edit("e1", ToolKind::Edit), stop()]);
+        let d = daemon_with(memory(), &provider, setting(SkeletonMode::Always));
+        let client = d.connect().await;
+        let id = create(&client).await.id;
+        let mut sub = subscribe(&client, &id, Some(0)).await;
+
+        // Refused at once with a plain deny: the turn goes on and ends.
+        prompt(&client, &id, "edit").await.unwrap();
+        let events = until(&mut sub, turn_ended).await;
+        assert_eq!(provider.outcomes(), [reject()]);
+        let titles: Vec<_> = events
+            .iter()
+            .filter_map(|e| match &e.event {
+                SessionUpdate::PermissionRequested(r) => Some(r.title.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(titles.len(), 1);
+        assert!(titles[0].contains("Propose a skeleton first"), "{titles:?}");
+        assert!(
+            !events.iter().any(|e| matches!(
+                e.event,
+                SessionUpdate::State {
+                    state: AgentState::NeedsPermission,
+                    ..
+                }
+            )),
+            "the user is not asked"
+        );
+
+        // A proposal that is still open does not lift it.
+        d.manager
+            .record_skeleton(&id, summary(&id, SkeletonState::Proposed))
+            .unwrap();
+        provider.push_turn([edit("e2", ToolKind::Edit), stop()]);
+        prompt(&client, &id, "edit").await.unwrap();
+        until(&mut sub, turn_ended).await;
+        assert_eq!(provider.outcomes(), [reject(), reject()]);
+
+        // Approved: the request goes to the user as usual.
+        d.manager
+            .record_skeleton(&id, summary(&id, SkeletonState::Approved))
+            .unwrap();
+        provider.push_turn([edit("e3", ToolKind::Edit), stop()]);
+        prompt(&client, &id, "edit").await.unwrap();
+        let waiting = wait_for(&client, &id, |s| {
+            s.info.state == AgentState::NeedsPermission
+        })
+        .await;
+        assert_eq!(waiting.pending_permissions.len(), 1);
+        client
+            .request::<RespondPermission>(RespondPermissionParams {
+                session: id.clone(),
+                request_id: waiting.pending_permissions[0].id,
+                outcome: allow_once(),
+                remember: false,
+            })
+            .await
+            .unwrap();
+        until(&mut sub, turn_ended).await;
+        assert_eq!(provider.outcomes().last(), Some(&allow_once()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_and_never_deny_nothing() {
+        for mode in [SkeletonMode::Auto, SkeletonMode::Never] {
+            let provider = ScriptedProvider::new();
+            provider.push_turn([edit("e1", ToolKind::Edit), Step::Stop(StopReason::EndTurn)]);
+            let d = daemon_with(memory(), &provider, setting(mode));
+            let client = d.connect().await;
+            let id = create(&client).await.id;
+            prompt(&client, &id, "edit").await.unwrap();
+            wait_for(&client, &id, |s| {
+                s.info.state == AgentState::NeedsPermission
+            })
+            .await;
+            assert!(provider.outcomes().is_empty(), "{mode:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exit_plan_mode_is_left_to_the_user() {
+        let provider = ScriptedProvider::new();
+        provider.push_turn([
+            edit("plan1", ToolKind::SwitchMode),
+            Step::Stop(StopReason::EndTurn),
+        ]);
+        let d = daemon_with(memory(), &provider, setting(SkeletonMode::Always));
+        let client = d.connect().await;
+        let id = create(&client).await.id;
+        prompt(&client, &id, "plan").await.unwrap();
+        let waiting = wait_for(&client, &id, |s| {
+            s.info.state == AgentState::NeedsPermission
+        })
+        .await;
+        // Waiting for the user, not answered by Coqo.
+        assert!(provider.outcomes().is_empty());
+        assert_eq!(waiting.pending_permissions.len(), 1);
+    }
 }

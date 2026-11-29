@@ -84,6 +84,9 @@ where
     let follow =
         tools::daemon::sync(daemon.clone(), options.workspace.clone(), registry.clone()).await;
     let follow = AbortOnDrop(tokio::spawn(follow));
+    // `skeleton.mode = never` takes the skeleton tools away.
+    let mode = tools::skeleton_mode::sync(daemon.clone(), &options.session, registry.clone()).await;
+    let mode = AbortOnDrop(tokio::spawn(mode));
     let server = EditorServer::new(
         registry,
         daemon.clone(),
@@ -107,6 +110,7 @@ where
         () = daemon.closed() => Ok(Exit::DaemonGone),
     };
     drop(follow);
+    drop(mode);
     exit
 }
 

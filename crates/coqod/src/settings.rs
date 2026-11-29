@@ -419,6 +419,29 @@ impl SettingsService {
         })
     }
 
+    /// The value `key` is set to for `workspace` (`None`: the user's): the
+    /// workspace file's, if the workspace is followed and the setting may
+    /// be set there, else the user file's. `None` when neither sets it, so
+    /// the setting's default applies. Never waits: for the daemon's own
+    /// reads (`skeleton.mode`).
+    pub fn set_value(&self, workspace: Option<&str>, key: &str) -> Option<Value> {
+        let state = self.lock();
+        let field = state.schema.field(key)?;
+        let own = workspace
+            .filter(|_| field.scope == SettingScope::Workspace)
+            .and_then(|w| state.workspaces.get(&WorkspaceId(w.to_owned())))
+            .and_then(|t| t.view(&state.schema).values.get(key).cloned());
+        own.or_else(|| state.user.view(&state.schema).values.get(key).cloned())
+    }
+
+    /// Follow `workspace`'s settings file, so [`set_value`](Self::set_value)
+    /// sees it.
+    pub async fn follow_workspace(&self, workspace: &WorkspaceId) {
+        if let Err(e) = self.track(workspace).await {
+            tracing::debug!(workspace = %workspace.0, error = %e.message, "no workspace settings");
+        }
+    }
+
     /// `settings/changes`.
     pub fn follow(&self) -> Result<EventFeed<SettingsChanged>, ErrorObject> {
         self.changes.subscribe(None)

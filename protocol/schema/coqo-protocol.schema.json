@@ -8843,6 +8843,17 @@
           "description": "Provider id.",
           "type": "string"
         },
+        "skeletonMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkeletonMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session's own skeleton mode (`sessions/setSkeletonMode`); absent\nmeans the `skeleton.mode` setting applies."
+        },
         "state": {
           "$ref": "#/$defs/AgentState",
           "description": "What it is doing."
@@ -9729,6 +9740,30 @@
       },
       "type": "object"
     },
+    "SetSkeletonModeParams": {
+      "description": "Params of `sessions/setSkeletonMode`.",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkeletonMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its own skeleton mode; absent clears it, so the `skeleton.mode`\nsetting applies again."
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
     "SetStateParams": {
       "description": "Params of [`SetState`].",
       "properties": {
@@ -10360,6 +10395,56 @@
       },
       "required": [
         "workspace"
+      ],
+      "type": "object"
+    },
+    "SkeletonMode": {
+      "description": "The `skeleton.mode` setting and a session's own choice: when the agent\nproposes a skeleton (PLAN §7.11).",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Every change starts with a skeleton. ACP sessions start in the\nagent's plan mode, and file edits are refused until one is approved.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "The agent decides, by the size of the change.",
+          "type": "string"
+        },
+        {
+          "const": "never",
+          "description": "No skeletons: `propose_skeleton` and `await_skeleton` are not offered.",
+          "type": "string"
+        }
+      ]
+    },
+    "SkeletonModeChanged": {
+      "description": "Event of [`ModeChanged`]: some session's mode, or the setting, may have\nchanged; ask again.",
+      "type": "object"
+    },
+    "SkeletonModeParams": {
+      "description": "Params of [`GetMode`].",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The agent session."
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "type": "object"
+    },
+    "SkeletonModeResult": {
+      "description": "Result of [`GetMode`].",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/SkeletonMode",
+          "description": "The mode in effect: the session's own choice, else the setting's."
+        }
+      },
+      "required": [
+        "mode"
       ],
       "type": "object"
     },
@@ -15348,6 +15433,17 @@
         "type": "null"
       }
     },
+    "sessions/setSkeletonMode": {
+      "description": "Set (or clear) a session's own skeleton mode: always, auto or never.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SetSkeletonModeParams"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
     "sessions/setStatus": {
       "description": "The agent's status line, progress and claimed state (session tokens: own session).",
       "direction": "client→server",
@@ -15467,6 +15563,28 @@
       },
       "result": {
         "$ref": "#/$defs/SkeletonSummary"
+      }
+    },
+    "skeletons/mode": {
+      "description": "The skeleton mode in effect for a session: its own choice, else the skeleton.mode setting.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SkeletonModeParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SkeletonModeResult"
+      }
+    },
+    "skeletons/modeChanged": {
+      "description": "A session's skeleton mode or the setting changed; ask again (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/SkeletonModeChanged"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/SkeletonModeParams"
       }
     },
     "skeletons/watch": {

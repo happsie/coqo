@@ -601,6 +601,87 @@ pub struct SkeletonAuthor {
     pub agent: String,
 }
 
+/// The `skeleton.mode` setting and a session's own choice: when the agent
+/// proposes a skeleton (PLAN §7.11).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SkeletonMode {
+    /// Every change starts with a skeleton. ACP sessions start in the
+    /// agent's plan mode, and file edits are refused until one is approved.
+    Always,
+    /// The agent decides, by the size of the change.
+    #[default]
+    Auto,
+    /// No skeletons: `propose_skeleton` and `await_skeleton` are not offered.
+    Never,
+}
+
+impl SkeletonMode {
+    /// Its name on the wire and in `settings.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Always => "always",
+            Self::Auto => "auto",
+            Self::Never => "never",
+        }
+    }
+
+    /// The mode named `s`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "always" => Some(Self::Always),
+            "auto" => Some(Self::Auto),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+}
+
+/// Params of [`GetMode`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SkeletonModeParams {
+    /// The agent session.
+    pub session: SessionId,
+}
+
+/// Result of [`GetMode`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SkeletonModeResult {
+    /// The mode in effect: the session's own choice, else the setting's.
+    pub mode: SkeletonMode,
+}
+
+/// `skeletons/mode`: the skeleton mode in effect for a session. The
+/// `coqod mcp` bridge reads it to leave out the skeleton tools under
+/// `never`.
+#[derive(Debug)]
+pub enum GetMode {}
+impl Method for GetMode {
+    const NAME: &'static str = "skeletons/mode";
+    type Params = SkeletonModeParams;
+    type Result = SkeletonModeResult;
+}
+
+/// Event of [`ModeChanged`]: some session's mode, or the setting, may have
+/// changed; ask again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SkeletonModeChanged {}
+
+/// `skeletons/modeChanged`: a session's skeleton mode or the setting
+/// changed. Live only.
+#[derive(Debug)]
+pub enum ModeChanged {}
+impl Topic for ModeChanged {
+    const NAME: &'static str = "skeletons/modeChanged";
+    type Params = SkeletonModeParams;
+    type Event = SkeletonModeChanged;
+}
+
 /// How a proposal ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

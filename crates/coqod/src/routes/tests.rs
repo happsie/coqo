@@ -62,6 +62,8 @@ const SESSION_ROUTES: &[(&str, AccessKind)] = &[
     ("sessions/setCriteria", AccessKind::Session),
     ("sessions/setStatus", AccessKind::Session),
     ("skeletons/create", AccessKind::Check),
+    ("skeletons/mode", AccessKind::Check),
+    ("skeletons/modeChanged", AccessKind::Check),
     ("skeletons/watch", AccessKind::Check),
     ("syntax/folding", AccessKind::Check),
     ("syntax/outline", AccessKind::Check),
@@ -424,6 +426,16 @@ fn probes(
             "skeletons/watch",
             RouteKind::Topic,
             json!({ "workspace": ws.id, "session": session, "id": skeleton }),
+        ),
+        (
+            "skeletons/mode",
+            RouteKind::Method,
+            json!({ "session": session }),
+        ),
+        (
+            "skeletons/modeChanged",
+            RouteKind::Topic,
+            json!({ "session": session }),
         ),
         (
             "buffer/close",

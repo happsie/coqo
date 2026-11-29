@@ -14,6 +14,7 @@ use coqo_protocol::methods::agents::{
     AcceptanceCriterion, AgentState, AgentStatus, PermissionRule, PermissionRuleId,
     PermissionRuleSpec, RuleDecision, SessionId, SessionInfo, SessionUpdate, ToolKind, ToolUse,
 };
+use coqo_protocol::methods::skeletons::SkeletonMode;
 use coqo_storage::{GlobalDb, StorageError};
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -101,8 +102,8 @@ fn parse_state(s: &str) -> AgentState {
 
 const SELECT: &str = "SELECT id, provider, workspace, cwd, title, state, state_reason, mode, \
                       closed, created_at, updated_at, provider_session, change_seq, \
-                      state_since, status, criteria, tool_use, title_source \
-                      FROM agent_sessions";
+                      state_since, status, criteria, tool_use, title_source, \
+                      skeleton_mode FROM agent_sessions";
 
 /// A stored status; one that no longer parses is dropped (it is only a
 /// hint), not an error.
@@ -154,6 +155,9 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<(StoredSession, u64)> {
                 tool_use: parse_tool_use(row.get(16)?),
                 mode: row.get(7)?,
                 worktrees: Vec::new(),
+                skeleton_mode: row
+                    .get::<_, Option<String>>(18)?
+                    .and_then(|m| SkeletonMode::parse(&m)),
                 closed: row.get(8)?,
                 created_at: row.get(9)?,
                 updated_at: row.get(10)?,
@@ -200,9 +204,10 @@ impl SessionStore {
             .prepare_cached(
                 "INSERT INTO agent_sessions (id, provider, workspace, cwd, title, state,
                      state_reason, mode, closed, provider_session, created_at, updated_at,
-                     change_seq, state_since, status, criteria, tool_use, title_source)
+                     change_seq, state_since, status, criteria, tool_use, title_source,
+                     skeleton_mode)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                     ?16, ?17, ?18)
+                     ?16, ?17, ?18, ?19)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title, state = excluded.state,
                      state_reason = excluded.state_reason, mode = excluded.mode,
@@ -210,7 +215,8 @@ impl SessionStore {
                      updated_at = excluded.updated_at, change_seq = excluded.change_seq,
                      state_since = excluded.state_since, status = excluded.status,
                      criteria = excluded.criteria, tool_use = excluded.tool_use,
-                     title_source = excluded.title_source",
+                     title_source = excluded.title_source,
+                     skeleton_mode = excluded.skeleton_mode",
             )?
             .execute(params![
                 i.id.0,
@@ -231,6 +237,7 @@ impl SessionStore {
                 criteria,
                 tool_use,
                 session.title_source.map(TitleSource::as_str),
+                i.skeleton_mode.map(SkeletonMode::as_str),
             ])?;
         Ok(())
     }
@@ -496,6 +503,7 @@ mod tests {
                 tool_use: Vec::new(),
                 mode: None,
                 worktrees: Vec::new(),
+                skeleton_mode: None,
                 closed: false,
                 created_at: 1,
                 updated_at,

@@ -12,6 +12,8 @@ use coqo_protocol::methods::agents::{
     follow_mode,
 };
 
+use coqo_protocol::methods::skeletons::SkeletonState;
+
 use crate::rules::ToolFacts;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -39,6 +41,9 @@ pub(crate) struct Fold {
     pub ended: Option<String>,
     /// The transcript the session started from.
     pub started_from: Option<SessionOrigin>,
+    /// The session's latest skeleton revision is approved: `always` stops
+    /// refusing edits (#280).
+    pub skeleton_approved: bool,
 }
 
 impl Fold {
@@ -86,13 +91,15 @@ impl Fold {
             SessionUpdate::UserMessage { content } => self.last_prompt = Some(content.clone()),
             SessionUpdate::Ended { reason } => self.ended = Some(reason.clone()),
             SessionUpdate::StartedFrom(origin) => self.started_from = Some(origin.clone()),
+            SessionUpdate::Skeleton(s) => {
+                self.skeleton_approved = s.state == SkeletonState::Approved;
+            }
             SessionUpdate::UserMessageChunk { .. }
             | SessionUpdate::AgentMessageChunk { .. }
             | SessionUpdate::AgentThoughtChunk { .. }
             | SessionUpdate::State { .. }
             | SessionUpdate::Question(_)
             | SessionUpdate::Walkthrough(_)
-            | SessionUpdate::Skeleton(_)
             | SessionUpdate::Closed
             | SessionUpdate::Reopened => {}
         }

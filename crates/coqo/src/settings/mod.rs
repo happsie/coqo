@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use coqo_protocol::methods::settings::{self as setm, ChangesParams, GetParams, GetResult};
+use coqo_protocol::methods::skeletons::SkeletonMode;
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
     ActiveTokens as _, Appearance,
@@ -56,6 +57,9 @@ pub const AUTO_REVEAL: &str = "files.auto_reveal";
 /// chat message (ADR 0030). On by default.
 pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 
+/// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
+pub const SKELETON_MODE: &str = "skeleton.mode";
+
 /// `git.pull_mode`: `ff-only`, `rebase` or `merge` (ADR 0034).
 pub const PULL_MODE: &str = "git.pull_mode";
 /// `git.auto_fetch_minutes`: fetch every n minutes; 0 is off.
@@ -68,6 +72,7 @@ fn ui_default(key: &str) -> Option<Value> {
         THEME => Value::String("system".into()),
         AUTO_REVEAL => Value::Bool(false),
         FINDINGS_IN_GUTTER => Value::Bool(true),
+        SKELETON_MODE => Value::String("auto".into()),
         PULL_MODE => Value::String("ff-only".into()),
         AUTO_FETCH_MINUTES => Value::from(0),
         _ => return None,
@@ -119,6 +124,23 @@ impl Settings {
         self.value(key, workspace)
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
+    }
+
+    /// Whether `workspace`'s own settings file sets `key`.
+    pub fn workspace_sets(&self, key: &str, workspace: &WorkspaceId) -> bool {
+        self.snapshot
+            .as_ref()
+            .and_then(|s| s.workspace(workspace))
+            .is_some_and(|f| f.values.contains_key(key))
+    }
+
+    /// The skeleton mode the settings give `workspace`'s new chats.
+    pub fn skeleton_mode(&self, workspace: Option<&WorkspaceId>) -> SkeletonMode {
+        self.value(SKELETON_MODE, workspace)
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(SkeletonMode::parse)
+            .unwrap_or_default()
     }
 
     /// The theme the user chose.

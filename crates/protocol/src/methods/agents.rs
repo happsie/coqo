@@ -57,6 +57,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::method::{Method, Topic};
+use crate::methods::skeletons::SkeletonMode;
 
 // ---- ids ---------------------------------------------------------------------
 
@@ -1440,6 +1441,10 @@ pub struct SessionInfo {
     /// Current mode id, if the provider has modes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// The session's own skeleton mode (`sessions/setSkeletonMode`); absent
+    /// means the `skeleton.mode` setting applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton_mode: Option<SkeletonMode>,
     /// Other worktrees of its project its tool calls touched lately, the
     /// one it went to last first. Each goes when the turn ends or after a quiet
     /// spell there. Not stored: a restarted daemon starts with none.
@@ -1706,6 +1711,29 @@ pub enum SetMode {}
 impl Method for SetMode {
     const NAME: &'static str = "sessions/setMode";
     type Params = SetModeParams;
+    type Result = ();
+}
+
+/// Params of `sessions/setSkeletonMode`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SetSkeletonModeParams {
+    /// The session.
+    pub session: SessionId,
+    /// Its own skeleton mode; absent clears it, so the `skeleton.mode`
+    /// setting applies again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<SkeletonMode>,
+}
+
+/// `sessions/setSkeletonMode`: the session's own skeleton mode (the
+/// composer's "Skeleton" chip), stored with the session.
+#[derive(Debug)]
+pub enum SetSkeletonMode {}
+impl Method for SetSkeletonMode {
+    const NAME: &'static str = "sessions/setSkeletonMode";
+    type Params = SetSkeletonModeParams;
     type Result = ();
 }
 

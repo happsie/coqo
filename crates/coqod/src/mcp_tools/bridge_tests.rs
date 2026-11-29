@@ -1619,3 +1619,74 @@ async fn until_revision(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// `skeleton.mode = never` for a session takes `propose_skeleton` and
+/// `await_skeleton` out of its `tools/list` (#280), and choosing another
+/// mode brings them back with `tools/list_changed`.
+#[tokio::test]
+async fn never_leaves_the_skeleton_tools_out_of_the_list() {
+    use coqo_protocol::methods::skeletons::SkeletonMode;
+    let h = Harness::start();
+    h.ctx.mods.start().await;
+    let ui = h.ui().await;
+    let (dir, ws) = project(&ui).await;
+    let create = || CreateSessionParams {
+        provider: "fake".into(),
+        cwd: dir.path().to_str().unwrap().to_owned(),
+        workspace: Some(ws.id.0.clone()),
+        title: None,
+        mode: None,
+        from: None,
+    };
+    let session = ui.request::<agm::Create>(create()).await.unwrap().id;
+    let set = |mode: Option<SkeletonMode>| {
+        ui.request::<agm::SetSkeletonMode>(agm::SetSkeletonModeParams {
+            session: session.clone(),
+            mode,
+        })
+    };
+    let skeleton_tools = |names: &[String]| {
+        names
+            .iter()
+            .filter(|n| *n == "propose_skeleton" || *n == "await_skeleton")
+            .count()
+    };
+
+    // The bridge starts after the choice: the tools are never listed.
+    set(Some(SkeletonMode::Never)).await.unwrap();
+    let token = h
+        .ctx
+        .auth
+        .mint_session(ws.id.0.clone(), session.0.clone())
+        .unwrap();
+    let mut agent = Agent::start_as(h.connect(token.clone()).await, &ws, &session.0).await;
+    let names = agent.names().await;
+    assert_eq!(skeleton_tools(&names), 0, "{names:?}");
+    assert!(names.iter().any(|n| n == "ask_question"), "{names:?}");
+
+    // Back to the default (auto): they return, and the agent is told.
+    set(None).await.unwrap();
+    agent.notification("notifications/tools/list_changed").await;
+    let names = agent.names().await;
+    assert_eq!(skeleton_tools(&names), 2, "{names:?}");
+
+    // And away again.
+    set(Some(SkeletonMode::Never)).await.unwrap();
+    agent.notification("notifications/tools/list_changed").await;
+    let names = agent.names().await;
+    assert_eq!(skeleton_tools(&names), 0, "{names:?}");
+
+    // A session token reads only its own session's mode.
+    let other = ui.request::<agm::Create>(create()).await.unwrap().id;
+    let bridge = h.connect(token).await;
+    let err = bridge
+        .request::<coqo_protocol::methods::skeletons::GetMode>(
+            coqo_protocol::methods::skeletons::SkeletonModeParams { session: other },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.rpc().map(|e| e.code),
+        Some(coqo_protocol::codes::FORBIDDEN)
+    );
+}

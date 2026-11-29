@@ -118,6 +118,14 @@ impl Env {
     }
 
     fn manager(&self, provider: AcpProvider) -> SessionManager {
+        self.manager_with(provider, None)
+    }
+
+    fn manager_with(
+        &self,
+        provider: AcpProvider,
+        skeleton_default: Option<coqo_agents::SkeletonDefault>,
+    ) -> SessionManager {
         let store = SessionStore::open(&self.dir.path().join("coqo.db")).unwrap();
         let info = AgentProviderInfo {
             id: "fake".parse().unwrap(),
@@ -129,6 +137,7 @@ impl Env {
         let options = ManagerOptions {
             keep_alive: None,
             observer: None,
+            skeleton_default,
             mcp_servers: Some(Arc::new(|_: &SessionInfo| {
                 vec![McpServer {
                     name: "coqo-editor".into(),
@@ -1205,4 +1214,51 @@ async fn ask_user_question_forms_are_answered_declined_and_cancelled() {
         } if *request_id == request.id
     )));
     assert_eq!(answer_of(&rest)["action"], "cancel");
+}
+
+/// `skeleton.mode = always` over real ACP (#280): the session starts in the
+/// agent's plan mode (`session/set_mode`), and the agent's file edit is
+/// refused with a plain deny, so the turn goes on and ends; nothing is
+/// written and the user is not asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn always_starts_in_plan_and_refuses_edits_until_a_skeleton_is_approved() {
+    use coqo_protocol::methods::skeletons::SkeletonMode;
+    let env = Env::new();
+    let manager = env.manager_with(env.provider(&[]), Some(Arc::new(|_| SkeletonMode::Always)));
+    let info = manager.create(env.params("ws-1")).await.unwrap();
+    let id = info.id;
+    assert_eq!(env.logged("session/set_mode")[0]["modeId"], "plan");
+    assert_eq!(
+        manager.snapshot(&id).unwrap().info.mode.as_deref(),
+        Some("plan")
+    );
+
+    let file = env.root.join("pong.txt");
+    let since = head(&manager, &id);
+    prompt(
+        &manager,
+        &id,
+        &format!("edit {} pong\nsay done", file.display()),
+    )
+    .await;
+    let updates = until(&manager, &id, since, turn_ended).await;
+    assert_eq!(stop_reason(&updates), StopReason::EndTurn);
+    assert_eq!(said(&updates), "done");
+    assert!(!file.exists(), "the edit was refused");
+    assert!(
+        manager
+            .snapshot(&id)
+            .unwrap()
+            .pending_permissions
+            .is_empty()
+    );
+    let asked: Vec<_> = updates
+        .iter()
+        .filter_map(|u| match u {
+            SessionUpdate::PermissionRequested(r) => Some(r.title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("Propose a skeleton first"), "{asked:?}");
 }
