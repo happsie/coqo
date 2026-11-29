@@ -8,6 +8,12 @@ export const PROTOCOL_VERSION = { major: 0, minor: 1 } as const;
 export const ErrorCodes = {
   ALREADY_EXISTS: 1010,
   AUTH_REQUIRED: 1107,
+  CHANGE_REQUEST_NOT_FOUND: 2514,
+  CODE_HOST_AUTH_FAILED: 2511,
+  CODE_HOST_FORBIDDEN: 2512,
+  CODE_HOST_RATE_LIMITED: 2513,
+  CODE_HOST_REJECTED: 2515,
+  CODE_HOST_SIGNED_OUT: 2510,
   CODE_HOST_UNREACHABLE: 2505,
   COMMAND_FAILED: 1902,
   DEVICE_FLOW_UNAVAILABLE: 2504,
@@ -723,6 +729,9 @@ export type ChangesParams8 = {
 
 /** Params of [`Changes`]. */
 export type ChangesParams9 = Record<string, unknown>;
+
+/** How one check stands. */
+export type CheckOutcome = "passed" | "failed" | "pending" | "skipped";
 
 /** Params of [`Checkout`]. */
 export type CheckoutParams = {
@@ -2312,6 +2321,9 @@ export type MemoryUsage = {
   rssBytes: number;
 };
 
+/** Whether a change request merges cleanly. */
+export type Mergeable = "mergeable" | "conflicting" | "unknown";
+
 /** Terminal modes that change how a client encodes input. */
 export type Modes = {
   /** The alternate screen is active (full-screen programs such as `top`); it has no scrollback, so a client turns wheel scrolling into arrow keys. */
@@ -2579,10 +2591,326 @@ export type Position = {
   line: number;
 };
 
+/** A user, bot or other account on the host. */
+export type PrActor = {
+  /** An app or bot account. */
+  bot?: boolean;
+  /** Login, e.g. `sara-l`. */
+  login: string;
+};
+
+/** A check run or a commit status of the head commit. */
+export type PrCheck = {
+  /** Its name (`test (ubuntu-latest)`) or status context (`ci/jenkins`). */
+  name: string;
+  /** How it stands. */
+  outcome: CheckOutcome;
+  /** Branch rules require it. */
+  required?: boolean;
+  /** The workflow or app it belongs to. */
+  suite?: string | null;
+  /** Its page. */
+  url?: string | null;
+};
+
+/** The head commit's checks. */
+export type PrChecks = {
+  /** The checks (the first page: up to 100). */
+  checks: Array<PrCheck>;
+  /** Combined. */
+  state: ChecksState;
+  /** The host has more than `checks`. */
+  truncated?: boolean;
+};
+
+/** Result of [`Conversation`]. */
+export type PrConversation = {
+  /** Oldest first. */
+  items: Array<PrTimelineItem>;
+  /** The host has more than the daemon fetched ([`MAX_PAGES`] pages). */
+  truncated?: boolean;
+};
+
+/** A change request's header and description. */
+export type PrDetails = {
+  /** Lines added. */
+  additions: number;
+  /** Assignees' logins. */
+  assignees?: Array<string>;
+  /** Who opened it (absent for a deleted account). */
+  author?: PrActor | null;
+  /** The branch it merges into (`main`). */
+  baseRef: string;
+  /** The base branch's tip, as the host last saw it. */
+  baseSha: string;
+  /** The description, in markdown. */
+  body: string;
+  /** Files changed. */
+  changedFiles: number;
+  /** Closed, Unix milliseconds. */
+  closedAt?: number | null;
+  /** Opened, Unix milliseconds. */
+  createdAt: number;
+  /** Lines removed. */
+  deletions: number;
+  /** A draft. */
+  draft: boolean;
+  /** The branch it merges from. */
+  headRef: string;
+  /** The repository the head branch is in, for one from a fork. */
+  headRepo?: RepoRef | null;
+  /** The head commit. */
+  headSha: string;
+  /** Its id. */
+  id: ChangeRef;
+  /** Labels. */
+  labels?: Array<PrLabel>;
+  /** The commit the diff is against: the merge base of the base branch and the head. `prs/file` with `side: base` reads files there. */
+  mergeBase: string;
+  /** Whether it merges cleanly. */
+  mergeable: Mergeable;
+  /** Merged, Unix milliseconds. */
+  mergedAt?: number | null;
+  /** The reviews' verdict, where the repository requires reviews. */
+  reviewDecision?: ReviewDecision | null;
+  /** Reviews still requested. */
+  reviewRequests?: Array<ReviewRequest>;
+  /** Open, closed or merged. */
+  state: ChangeState;
+  /** Title. */
+  title: string;
+  /** Last changed, Unix milliseconds. */
+  updatedAt: number;
+  /** The web page. */
+  url: string;
+};
+
+/** Which side of a diff a thread's line is on. */
+export type PrDiffSide = "left" | "right";
+
+/** What happened in a [`PrTimelineItem`]. */
+export type PrEvent = {
+  /** In markdown. */
+  body: string;
+  /** Last edited, Unix milliseconds. */
+  editedAt?: number | null;
+  /** The host's id. */
+  id: string;
+  kind: "comment";
+  /** The web page. */
+  url: string;
+} | {
+  /** Its summary comment (may be empty). */
+  body: string;
+  kind: "reviewed";
+  /** Its verdict. */
+  state: PrReviewState;
+} | {
+  /** Its message's first line. */
+  headline: string;
+  kind: "committed";
+  /** Its sha. */
+  sha: string;
+} | {
+  kind: "force_pushed";
+} | {
+  kind: "review_requested";
+  /** From whom (absent when the reviewer is gone). */
+  reviewer?: ReviewRequest | null;
+} | {
+  kind: "ready_for_review";
+} | {
+  kind: "converted_to_draft";
+} | {
+  kind: "merged";
+} | {
+  kind: "closed";
+} | {
+  kind: "reopened";
+};
+
+/** A file the change request changes, without its contents. */
+export type PrFile = {
+  /** Lines added. */
+  additions: number;
+  /** The host shows no line diff for it and counts no lines: a binary file. */
+  binary?: boolean;
+  /** Lines removed. */
+  deletions: number;
+  /** The path at the head. */
+  path: string;
+  /** The path at the base, for a rename or copy. */
+  previousPath?: string | null;
+  /** How it changed. */
+  status: PrFileStatus;
+};
+
+/** Result of [`File`]: a file's contents at one side. */
+export type PrFileContent = {
+  kind: "missing";
+} | {
+  kind: "text";
+  /** The text. */
+  text: string;
+} | {
+  kind: "binary";
+} | {
+  kind: "too_large";
+  /** Its size in bytes. */
+  sizeBytes: number;
+};
+
+/** Params of [`File`]. */
+export type PrFileParams = {
+  /** The change request. */
+  id: ChangeRef;
+  /** The path on that side (a renamed file's old path at the base). */
+  path: string;
+  /** Which version. */
+  side: PrSide;
+};
+
+/** How a file changed. */
+export type PrFileStatus = "added" | "modified" | "removed" | "renamed" | "copied";
+
+/** Result of [`Files`]. */
+export type PrFiles = {
+  /** The files, in the host's order (by path). */
+  files: Array<PrFile>;
+  /** The host lists no more than these (GitHub: 3000). */
+  truncated?: boolean;
+};
+
+/** A label. */
+export type PrLabel = {
+  /** Colour, `rrggbb`. */
+  color: string;
+  /** Name. */
+  name: string;
+};
+
+/** Result of [`Get`]. */
+export type PrOverview = {
+  /** What the host can do: the UI hides the rest. */
+  capabilities: HostCapabilities;
+  /** The head commit's checks; absent when the host has none (`capabilities.checks`). */
+  checks?: PrChecks | null;
+  /** The header and description. */
+  details: PrDetails;
+  /** The reviews, oldest first. */
+  reviews: Array<PrReview>;
+  /** The signed-in user's login on the host, once known. */
+  viewer?: string | null;
+};
+
 /** Params naming one change request. */
 export type PrParams = {
   /** The change request. */
   id: ChangeRef;
+};
+
+/** Params of [`Get`], [`Files`], [`Threads`] and [`Conversation`]. */
+export type PrParams2 = {
+  /** The change request. */
+  id: ChangeRef;
+};
+
+/** A review. */
+export type PrReview = {
+  /** Who. */
+  author?: PrActor | null;
+  /** The summary comment, in markdown (may be empty). */
+  body: string;
+  /** The host's id. */
+  id: string;
+  /** Its state. */
+  state: PrReviewState;
+  /** Submitted, Unix milliseconds (absent while pending). */
+  submittedAt?: number | null;
+  /** The web page. */
+  url: string;
+};
+
+/** A review's state. */
+export type PrReviewState = "pending" | "commented" | "approved" | "changes_requested" | "dismissed";
+
+/** Which version of a file. */
+export type PrSide = "base" | "head";
+
+/** A review thread: comments on a line, a range of lines or a file.  Lines are 1-based file lines on `side` (the base's at the merge base, the head's at the head). `line` is absent for a file thread, and for an outdated one whose line is gone at the head (`original_line` has it). */
+export type PrThread = {
+  /** The user may reply. */
+  canReply?: boolean;
+  /** The user may resolve or unresolve it. */
+  canResolve?: boolean;
+  /** Its comments, oldest first (the first 100). */
+  comments: Array<PrThreadComment>;
+  /** It has more than `comments`. */
+  commentsTruncated?: boolean;
+  /** The host's id. */
+  id: string;
+  /** The last line. */
+  line?: number | null;
+  /** On the whole file, not on lines. */
+  onFile?: boolean;
+  /** The last line at the commit it was written on. */
+  originalLine?: number | null;
+  /** The first line of a range there. */
+  originalStartLine?: number | null;
+  /** The code it was written on changed since. */
+  outdated?: boolean;
+  /** The file, at the head. */
+  path: string;
+  /** Resolved. */
+  resolved?: boolean;
+  /** Who resolved it. */
+  resolvedBy?: string | null;
+  /** The side of `line`. */
+  side: PrDiffSide;
+  /** The first line of a range. */
+  startLine?: number | null;
+  /** The side of `start_line`. */
+  startSide?: PrDiffSide | null;
+};
+
+/** A comment in a review thread. */
+export type PrThreadComment = {
+  /** Who. */
+  author?: PrActor | null;
+  /** In markdown. */
+  body: string;
+  /** Written, Unix milliseconds. */
+  createdAt: number;
+  /** The diff hunk it was written on, ending at its line, when the host gives it: what an outdated thread shows. */
+  diffHunk?: string | null;
+  /** Last edited, Unix milliseconds. */
+  editedAt?: number | null;
+  /** The host's id. */
+  id: string;
+  /** In the user's pending review: only they can see it. */
+  pending?: boolean;
+  /** The web page. */
+  url: string;
+};
+
+/** Result of [`Threads`]. */
+export type PrThreads = {
+  /** Every thread, in the host's order. */
+  threads: Array<PrThread>;
+  /** The host has more than the daemon fetched ([`MAX_PAGES`] pages). */
+  truncated?: boolean;
+};
+
+/** One entry of the conversation. */
+export type PrTimelineItem = {
+  /** Who (absent when unknown or deleted). */
+  actor?: PrActor | null;
+  /** When, Unix milliseconds. */
+  at: number;
+  /** What. */
+  event: PrEvent;
+  /** The host's id. */
+  id: string;
 };
 
 /** The worktree of a change request. */
@@ -2888,6 +3216,12 @@ export type Range = {
   end: Position;
   /** Where it starts. */
   start: Position;
+};
+
+/** The `data` of a [`CODE_HOST_RATE_LIMITED`](super::codes::CODE_HOST_RATE_LIMITED) error. */
+export type RateLimited = {
+  /** When the host takes requests again, Unix milliseconds. */
+  resetAt: number;
 };
 
 /** Params of [`ReadFile`]. */
@@ -5533,6 +5867,16 @@ export interface Requests {
   "prs/localState": { params: PrParams; result: LocalState };
   /** Fast-forward a change request's worktree to its new head; refused (1609) while it has work in it. (client→server) */
   "prs/updateWorktree": { params: PrParams; result: UpdateResult };
+  /** A change request from its code host: header, description, checks, reviews, merge base and the host's capabilities. (client→server) */
+  "prs/get": { params: PrParams2; result: PrOverview };
+  /** The files a change request changes, without their contents. (client→server) */
+  "prs/files": { params: PrParams2; result: PrFiles };
+  /** One file of a change request at the merge base or the head, as of the last prs/get. (client→server) */
+  "prs/file": { params: PrFileParams; result: PrFileContent };
+  /** A change request's review threads, with their lines, outdated and resolved states. (client→server) */
+  "prs/threads": { params: PrParams2; result: PrThreads };
+  /** A change request's comments and timeline events, oldest first. (client→server) */
+  "prs/conversation": { params: PrParams2; result: PrConversation };
   /** Which keychain the daemon uses, whether it works, and which keys are set (never their values). (client→server) */
   "secrets/status": { params: StatusParams; result: SecretsStatus };
   /** Store a secret in the OS keychain under a namespaced key (daemon token only). (client→server) */

@@ -44,7 +44,7 @@ The tab is one column, at most 760 px wide, padded 14 px, gap 12 px. Board 5 put
 
 ## Opening a row
 
-- Clicking a row selects it, marks it read (`inbox/markRead`, and the dot goes at once) and opens the pull request's page in the browser. #106 replaces the browser with the PR view tab. The hook is `InboxTab::open`.
+- Clicking a row selects it, marks it read (`inbox/markRead`, and the dot goes at once) and opens its [PR view](#the-pr-view) beside the inbox. An inbox alert does the same: it reveals the row and opens the view.
 
 ## The local action
 
@@ -72,7 +72,63 @@ The daemon polls faster while an inbox is on screen. The shell tells the `Inbox`
 
 ## Differences from board 5
 
-- **No PR view yet.** Board 5 shows the selected pull request on the right; that is #106. Until then the list is a single capped column, and opening a row opens the browser.
+- **The PR view is a tab beside the list,** not a fixed right pane (see [The PR view](#the-pr-view)).
 - **Account chips instead of "via gh".** Board 5 names one source. Coqo can have several accounts, so with more than one it shows a switcher, and each account's trouble shows as a note.
 - **Filter chips.** Board 5 has only the text field. The chips add the filters #105 asks for: repository, draft or ready, CI failing, and waiting on me.
 - **Assigned.** Board 5 shows three sections. The daemon also reports pull requests assigned to the user, so they get their own section between *Review requested* and *Yours*.
+
+## The PR view
+
+One pull request, read from its code host (#106). It opens whether or not the repository is cloned, and opening it creates no worktree and changes no branch.
+
+![The PR view, dark](screenshots/pr-view-dark.png)
+
+### Layout
+
+- **A tab per pull request** (kind `pull-request`, keyed `provider:host/owner/name#n`). Opening one that is open shows its tab.
+- **Where it opens:** in the group that already holds a PR view; otherwise in a split to the right of the inbox, when the inbox is open; otherwise in the active group. So the first PR opened from the inbox gives board 5's list-and-view, and the next ones stack as tabs beside it. The split is half and half, and the user can drag it. Keeping the inbox its own tab (capped at 760 px) rather than a fixed 340–380 px column was chosen because the dock already gives a list beside a view, a view can also be opened alone (from an alert, later from a link), and several PRs can be open at once.
+- **Header** on `panel_raised`, radius 16:
+  - `owner/repo · #n` in 12 px `text_muted`;
+  - the title in 18 px semibold, with a *Draft*, *Merged* or *Closed* pill when it applies (draft only when the host has drafts);
+  - "jonas-b wants to merge `head` into `base`", the branches as mono pills on `surface`, then `· all 6 checks passed` in `green` (failing in `rose`, running in `blue`), only when the host has checks;
+  - on the right: the local chip, then **Open walkthrough** (raised).
+  - **Local chip**, from the inbox row's local match: "Local worktree ready" with a `sage` dot when a worktree is on the head branch; **Check out locally** (raised) when there is a clone but no worktree; "Not cloned" in `text_subtle` otherwise. Check out does nothing until #108's `prs/checkout`.
+  - **Tabs** under it, as board 5's pills: the selected one raised, the others plain. *Conversation n* (comments and submitted reviews), *Files n*, *Walkthrough*, *AI review*. It opens on Files.
+- **Body** on `panel`, radius 16.
+
+### Files
+
+- The shared diff (ADR 0021), the same as the Git tab's and the walkthrough's: the file list with viewed boxes, side by side or unified. Base is each file at the merge base, head the file at the head commit. Only the shown file is read; a file's diff appears when its two sides are in.
+- **Threads** sit under their last line on their side: a `left` thread under the base's line, a `right` one under the head's. The card is board 4's: `surface`, radius 14, at most 760 px wide; an avatar letter on `blue` at 18 %, the author, "on GitHub · 1h", "line 10" or "lines 14–16", then the body as markdown. A gutter marker (`blue`; `sand` when outdated, `sage` when resolved) marks the first line.
+- **Outdated** threads, and threads on the whole file, sit under the file's header. An outdated one has a `sand` hairline, "OUTDATED · the code it was on changed since" in `sand`, and the last lines of the hunk it was written on in mono on `panel`.
+- **Resolved** threads fold to one line: a `sage` ✓, `Resolved · "first line…"` and **Show**; open, they have **Hide**.
+- **Read-only:** the reply field and Resolve are drawn at reduced opacity and do nothing (#107).
+- The file list shows a file's open threads (a `blue` speech bubble and count); the summary says "4 threads · 3 open".
+
+### Conversation
+
+- The description first, as a card (author, "opened on GitHub · 3h", the body as markdown, or "No description.").
+- Then the timeline, oldest first: comments as cards; a review with a body as a card ("approved · 1h"); without one, a line with a coloured dot ("sam-r approved"). Pushes, force-pushes, review requests, ready for review, draft, merged, closed and reopened are one-line entries. "Older entries are on GitHub." when the host had more.
+- No comment box and no review footer yet (#107).
+
+### Walkthrough and AI review
+
+Placeholders on `surface`, with a `lavender` sparkle: what each will do. *Open walkthrough* shows the Walkthrough tab until #109 opens the player. The AI review text mentions the pending review only when the host has pending reviews (#110).
+
+### States
+
+- **Loading:** "Loading…" as the title, "Loading files…" in the body.
+- **Signed out** (or the token was rejected): a card with "Not signed in to github.com. Sign in to read this pull request." and **Sign in from Settings**, which opens Settings → Code hosts.
+- **Rate limited:** "github.com is rate limited until 12 min from now. The pull request loads again then." It reloads by itself after the reset; **Try again** reloads now.
+- **Forbidden / SAML:** the host's message, what to do about SAML single sign-on, and a link to Code hosts.
+- **Not found:** "This pull request isn't on github.com, or this account can't see it."
+- A failed file shows its error in the diff; failed threads show a line above the diff, and the diff still shows.
+
+![The PR view, light](screenshots/pr-view-light.png)
+
+### Differences from board 5
+
+- **No review footer, reply box or AI drafts.** Board 5 shows replying, resolving, an AI draft and "Submit to GitHub". Those write to the host: #107 (review) and #110 (AI review). The reply field and Resolve are drawn disabled so the card keeps its shape.
+- **Walkthrough and AI review are placeholders** (#109, #110), and "AI review" has no draft count.
+- **The diff's own header stays** ("Review changes", the counts and the side-by-side switch): it is the shared diff's, and the PR header above it is the PR's.
+- **The view is a tab, beside the inbox,** rather than a fixed pane; see Layout.

@@ -169,6 +169,7 @@ impl DiffSource for WalkthroughDiffSource {
                     additions: f.additions,
                     deletions: f.deletions,
                     binary: f.binary,
+                    hash: None,
                 })
                 .collect();
             for path in untracked {
@@ -180,6 +181,7 @@ impl DiffSource for WalkthroughDiffSource {
                         additions: 0,
                         deletions: 0,
                         binary: false,
+                        hash: None,
                     });
                 }
             }

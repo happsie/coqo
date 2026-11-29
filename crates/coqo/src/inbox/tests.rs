@@ -476,6 +476,17 @@ impl Ui {
         })
     }
 
+    fn pr_view(&mut self) -> Option<Entity<crate::pr_view::view::PrView>> {
+        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
+        self.cx.read(|cx| {
+            let dock = dock.read(cx);
+            dock.tree()
+                .tabs()
+                .into_iter()
+                .find_map(|t| dock.tab(t.id)?.downcast::<crate::pr_view::view::PrView>())
+        })
+    }
+
     fn rows(&mut self, tab: &Entity<InboxTab>) -> Vec<ChangeRef> {
         self.cx.read(|cx| tab.read(cx).listed_rows())
     }
@@ -918,11 +929,14 @@ fn opening_a_row_opens_its_page_and_marks_it_read() {
     ui.wait_for("inbox/markRead", |_| {
         fixture.daemon.fake.read.lock().unwrap().contains(&id)
     });
-    // TODO(#106): the PR view; until then, the PR's page in the browser.
-    assert_eq!(
-        ui.cx.opened_url().as_deref(),
-        Some("https://github.com/acme/checkout-service/pull/482")
-    );
+    // The PR view (#106) opens beside the inbox; no browser.
+    ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
+    let view = ui.pr_view().unwrap();
+    assert_eq!(ui.cx.read(|cx| view.read(cx).id().clone()), id);
+    assert_eq!(ui.cx.opened_url(), None);
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    let groups = ui.cx.read(|cx| dock.read(cx).tree().groups().len());
+    assert_eq!(groups, 2, "the PR view opens in a split beside the inbox");
     ui.wait_for("the dot to go", |ui| !ui.shows(dot.clone()));
     assert_eq!(ui.cx.read(|cx| tab.read(cx).selected().cloned()), Some(id));
 }
@@ -957,7 +971,7 @@ fn the_daemon_hears_inbox_focus_on_show_and_hide() {
 }
 
 #[test]
-fn an_inbox_alert_reveals_its_row() {
+fn an_inbox_alert_reveals_its_row_and_opens_its_pr_view() {
     let rows = board();
     let fixture = Fixture::new(snapshot(
         vec![account("github.com", AccountState::Ok)],
@@ -994,8 +1008,14 @@ fn an_inbox_alert_reveals_its_row() {
     let shell = ui.shell.clone();
     ui.frame(|window, cx| shell.update(cx, |s, cx| s.open_alert(alert, window, cx)));
     ui.wait_for("the row", |ui| ui.shows(row_id(&id)));
-    assert_eq!(ui.cx.read(|cx| tab.read(cx).selected().cloned()), Some(id));
+    assert_eq!(
+        ui.cx.read(|cx| tab.read(cx).selected().cloned()),
+        Some(id.clone())
+    );
     assert!(!ui.cx.read(|cx| tab.read(cx).filters().is_active()));
+    ui.wait_for("the PR view", |ui| ui.pr_view().is_some());
+    let view = ui.pr_view().unwrap();
+    assert_eq!(ui.cx.read(|cx| view.read(cx).id().clone()), id);
 }
 
 #[test]

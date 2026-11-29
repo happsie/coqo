@@ -18,6 +18,7 @@ mod files;
 mod git;
 mod inbox;
 mod layout;
+mod pr_view;
 mod questions;
 mod resume;
 mod search;

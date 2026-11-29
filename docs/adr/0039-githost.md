@@ -194,6 +194,20 @@ Added with #108: a worktree per change request, **on demand** (the maintainer de
 - **Cleanup** runs after every poll. A change request in the open list resets its worktree's clock. One that is not is asked for its details (a few worktrees, so a few calls, once); when not open it is noted as ended at that moment, and after `inbox.worktree_grace_h` (default 24) the worktree is removed with git's own safe removal: never forced, never unlocking, only when clean, with no agent running in it and no unsaved buffers. Otherwise it stays and shows as `dirty`. The grace period runs from when Coqo first saw it ended, not from the host's timestamp, so a worktree made for an old merged PR is not removed straight away.
 - **Not done:** a GitLab `head_refspec`; checking out a PR whose clone is only a fork's; removing the `coqo-pr` refs and leftover `pr/*` branches (a removed worktree keeps its branch, as `git/removeWorktree` does).
 
+## The PR view (#106)
+
+Added with #106. The daemon reads one change request for the UI's PR view; the UI shows it in the shared diff.
+
+- **Routes** (`crates/coqod/src/pr_view`, daemon token, types in `coqo-protocol` `methods::prs`). Each is answered by the host of the account for the `ChangeRef`'s (provider, host), from `DaemonContext::git_hosts`:
+  - `prs/get {id}`: details, checks (when `Capabilities::checks`), submitted reviews (pending ones are left out), the merge base and the host's capabilities. One `change_details` and one `merge_base`, then checks and reviews in parallel.
+  - `prs/files {id}`: the changed files without contents (every page, up to 3000, GitHub's limit).
+  - `prs/file {id, path, side: base|head}`: one side's raw text. `base` is the file at the merge base, `head` at the head commit, both read from the base repository (a fork's head commit is reachable there). It answers `missing`, `text`, `binary` (a NUL byte or invalid UTF-8) or `tooLarge` (over 4 MiB). The commits are remembered from the last `prs/get`; without one they are fetched first. Repeated reads are conditional through githost's ETag cache.
+  - `prs/threads {id}` and `prs/conversation {id}`: every page, up to `MAX_PAGES` (10), with `truncated` past that.
+- **Errors** map to codes: signed out 2510, auth failed 2511, forbidden or SAML 2512 (the host's message is kept), rate limited 2513 with `{resetAt}`, not found 2514, rejected or too large 2515, server or network 2505 (`CODE_HOST_UNREACHABLE`), unsupported 1106.
+- **Lazy, read-only, nothing local:** opening a PR makes no worktree, switches no branch and runs no `git`. File contents are read only for the file the view shows: a 150-file pull request costs one `prs/files` and two `prs/file` per file looked at. Writing (replies, resolving, a pending review) is #107; a worktree per PR is #108.
+- **The diff is computed in the UI**, from the two sides, like the skeleton's: every line of both is there, so a thread on any line of the head or the merge base finds its row and every fold can open. The patch GitHub sends per file is not used: it is missing for large files and has only three lines of context.
+- **Viewed marks** of a lazy source are keyed by a fingerprint of the file's path, counts and the head commit (`SourceFile::hash`), because the content hash is known only after the file is read.
+
 ## Alternatives considered
 
 - **One query per section, or per pull request.** Simpler, but N+1 requests and N times the points. Aliased batches cost the same points in one round trip.
