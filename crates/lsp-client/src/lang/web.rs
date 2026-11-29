@@ -1,8 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The web: TypeScript and JavaScript with
+//! The web, issue #49: TypeScript and JavaScript with
 //! [vtsls](https://github.com/yioneko/vtsls) (MIT), formatted with the
-//! project's own [Prettier](https://prettier.io) (MIT), issue #49.
+//! project's own [Prettier](https://prettier.io) (MIT); and its companions,
+//! which run while the ⚡ bolt is on for TypeScript and have no switch of
+//! their own:
+//!
+//! - **ESLint** (`vscode-eslint-language-server`), with the project's own
+//!   `eslint` and config (flat or legacy): its problems and quick fixes.
+//! - **HTML, CSS (and SCSS, Less), JSON** (`vscode-html-language-server`,
+//!   `vscode-css-language-server`, `vscode-json-language-server`), all from
+//!   [vscode-langservers-extracted](https://github.com/hrsh7th/vscode-langservers-extracted)
+//!   (MIT). JSON schemas are never downloaded.
+//! - **Emmet** ([emmet-language-server](https://github.com/olrtg/emmet-language-server),
+//!   MIT): abbreviations as completions in HTML, CSS and JSX/TSX.
+//!
+//! The companions format with the project's Prettier too, where it has one.
+//!
+//! vtsls:
 //!
 //! - **Command.** The user's `lsp.vtsls.command`, then `vtsls` on `PATH`,
 //!   then Coqo's managed npm install of `@vtsls/language-server` (#452,
@@ -47,15 +62,58 @@ const PRETTIER_FILES: &[&str] = &[
     "*.ts", "*.mts", "*.cts", "*.tsx", "*.js", "*.mjs", "*.cjs", "*.jsx",
 ];
 
-/// The project's Prettier, formatting `{path}` from stdin.
-pub fn prettier() -> ExternalFormatter {
+/// The bolt language the companions run with.
+pub const LANGUAGE: &str = "typescript";
+/// The pinned `vscode-langservers-extracted` (ESLint, HTML, CSS, JSON).
+pub const EXTRACTED_VERSION: &str = "4.10.0";
+/// The pinned `@olrtg/emmet-language-server`.
+pub const EMMET_VERSION: &str = "2.8.0";
+
+/// ESLint's id.
+pub const ESLINT: &str = "eslint";
+/// The HTML server's id.
+pub const HTML: &str = "vscode-html";
+/// The CSS server's id.
+pub const CSS: &str = "vscode-css";
+/// The JSON server's id.
+pub const JSON: &str = "vscode-json";
+/// Emmet's id.
+pub const EMMET: &str = "emmet";
+
+/// The project's Prettier for files matching `patterns`, formatting
+/// `{path}` from stdin; switched off by the server's `prettier` option.
+pub fn prettier(patterns: &[&str]) -> ExternalFormatter {
     ExternalFormatter::new(
         "prettier",
         "node_modules/.bin/prettier",
         &["--stdin-filepath", "{path}"],
-        PRETTIER_FILES,
+        patterns,
     )
     .option(PRETTIER)
+}
+
+fn prettier_option(otherwise: &str) -> ServerOption {
+    ServerOption::new(
+        PRETTIER,
+        "Format with Prettier",
+        OptionKind::Boolean(true),
+        &format!(
+            "Format with the project's own Prettier (node_modules/.bin/prettier and its \
+             config) when it has one. Off, or without one: {otherwise}."
+        ),
+    )
+}
+
+fn extracted(bin: &str) -> InstallRecipe {
+    InstallRecipe::Npm {
+        package: "vscode-langservers-extracted".into(),
+        version: EXTRACTED_VERSION.into(),
+        bin: bin.into(),
+    }
+}
+
+fn node() -> Option<Runtime> {
+    Some(Runtime::new("node", Some(18)))
 }
 
 /// vtsls's definition.
@@ -85,16 +143,10 @@ pub fn vtsls() -> ServerDef {
             "Use the TypeScript in the project's node_modules, so errors match its tsc. Off: \
              the TypeScript bundled with vtsls.",
         ),
-        ServerOption::new(
-            PRETTIER,
-            "Format with Prettier",
-            OptionKind::Boolean(true),
-            "Format with the project's own Prettier (node_modules/.bin/prettier and its \
-             config) when it has one. Off, or without one: TypeScript's formatter.",
-        ),
+        prettier_option("TypeScript's formatter"),
     ])
     .configure(configure_vtsls)
-    .formatter(prettier())
+    .formatter(prettier(PRETTIER_FILES))
     .install(
         InstallRecipe::Npm {
             package: "@vtsls/language-server".into(),
@@ -138,6 +190,180 @@ fn configure_vtsls(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
         init_options: Some(settings.clone()),
         settings,
     }
+}
+
+/// ESLint, a companion of TypeScript: the project's `eslint` (its own
+/// version and config) runs inside the server; without one it reports
+/// nothing.
+pub fn eslint() -> ServerDef {
+    ServerDef::new(
+        ESLINT,
+        "ESLint",
+        "vscode-eslint-language-server",
+        vec![
+            DocumentFilter::new("typescript", &["*.ts", "*.mts", "*.cts"]),
+            DocumentFilter::new("typescriptreact", &["*.tsx"]),
+            DocumentFilter::new("javascript", &["*.js", "*.mjs", "*.cjs"]),
+            DocumentFilter::new("javascriptreact", &["*.jsx"]),
+        ],
+    )
+    .args(&["--stdio"])
+    .roots(
+        RootMode::Outermost,
+        &["tsconfig.json", "jsconfig.json", "package.json"],
+    )
+    .companion_of(&[LANGUAGE])
+    .configure(configure_eslint)
+    // What VS Code's extension answers; Coqo has nothing to show for them.
+    .reply("eslint/confirmESLintExecution", json!(4))
+    .reply("eslint/openDoc", json!({}))
+    .reply("eslint/probeFailed", json!({}))
+    .reply("eslint/noLibrary", json!({}))
+    .reply("eslint/noConfig", json!({}))
+    .install(extracted("vscode-eslint-language-server"), node())
+}
+
+/// The settings the ESLint server asks for (`workspace/configuration`,
+/// section ""), as VS Code's extension sends them.
+fn configure_eslint(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
+    let uri = url::Url::from_directory_path(cx.root)
+        .map(|u| u.to_string())
+        .unwrap_or_default();
+    let name = cx
+        .root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Configured {
+        init_options: None,
+        settings: json!({
+            "validate": "on",
+            "run": "onType",
+            "packageManager": "npm",
+            "useESLintClass": false,
+            "useFlatConfig": null,
+            "experimental": {},
+            "nodePath": null,
+            "onIgnoredFiles": "off",
+            "options": {},
+            "rulesCustomizations": [],
+            "quiet": false,
+            "format": false,
+            "problems": { "shortenToSingleLine": false },
+            "codeAction": {
+                "disableRuleComment": { "enable": true, "location": "separateLine" },
+                "showDocumentation": { "enable": true },
+            },
+            "codeActionOnSave": { "enable": false, "mode": "all" },
+            "workingDirectory": { "mode": "location" },
+            "workspaceFolder": { "uri": uri, "name": name },
+        }),
+    }
+}
+
+/// The HTML server, a companion of TypeScript: HTML with its embedded CSS
+/// and JavaScript.
+pub fn html() -> ServerDef {
+    ServerDef::new(
+        HTML,
+        "HTML (vscode-langservers-extracted)",
+        "vscode-html-language-server",
+        vec![DocumentFilter::new("html", &["*.html", "*.htm"])],
+    )
+    .args(&["--stdio"])
+    .roots(RootMode::Outermost, &["package.json"])
+    .companion_of(&[LANGUAGE])
+    .init_options(json!({
+        "provideFormatter": true,
+        "embeddedLanguages": { "css": true, "javascript": true },
+        "configurationSection": ["html", "css", "javascript"],
+    }))
+    .settings(json!({ "html": {}, "css": {}, "javascript": {} }))
+    .options(vec![prettier_option("the HTML server's formatter")])
+    .formatter(prettier(&["*.html", "*.htm"]))
+    .install(extracted("vscode-html-language-server"), node())
+}
+
+/// The CSS server, a companion of TypeScript: CSS, SCSS and Less.
+pub fn css() -> ServerDef {
+    ServerDef::new(
+        CSS,
+        "CSS (vscode-langservers-extracted)",
+        "vscode-css-language-server",
+        vec![
+            DocumentFilter::new("css", &["*.css"]),
+            DocumentFilter::new("scss", &["*.scss"]),
+            DocumentFilter::new("less", &["*.less"]),
+        ],
+    )
+    .args(&["--stdio"])
+    .roots(RootMode::Outermost, &["package.json"])
+    .companion_of(&[LANGUAGE])
+    .init_options(json!({ "provideFormatter": true }))
+    .settings(json!({
+        "css": { "validate": true },
+        "scss": { "validate": true },
+        "less": { "validate": true },
+    }))
+    .options(vec![prettier_option("the CSS server's formatter")])
+    .formatter(prettier(&["*.css", "*.scss", "*.less"]))
+    .install(extracted("vscode-css-language-server"), node())
+}
+
+/// The JSON server, a companion of TypeScript. Schemas are only read from
+/// disk (`file:`): it never downloads one.
+pub fn json() -> ServerDef {
+    ServerDef::new(
+        JSON,
+        "JSON (vscode-langservers-extracted)",
+        "vscode-json-language-server",
+        vec![
+            // tsconfig files allow comments: first, so they win over `*.json`.
+            DocumentFilter::new("jsonc", &["*.jsonc", "tsconfig*.json", "jsconfig*.json"]),
+            DocumentFilter::new("json", &["*.json"]),
+        ],
+    )
+    .args(&["--stdio"])
+    .roots(RootMode::Outermost, &["package.json"])
+    .companion_of(&[LANGUAGE])
+    .init_options(json!({
+        "provideFormatter": true,
+        "handledSchemaProtocols": ["file"],
+    }))
+    .settings(json!({
+        "json": { "validate": { "enable": true }, "schemaDownload": { "enable": false } },
+    }))
+    .options(vec![prettier_option("the JSON server's formatter")])
+    .formatter(prettier(&["*.json", "*.jsonc"]))
+    .install(extracted("vscode-json-language-server"), node())
+}
+
+/// Emmet, a companion of TypeScript: abbreviations as completions.
+pub fn emmet() -> ServerDef {
+    ServerDef::new(
+        EMMET,
+        "Emmet",
+        "emmet-language-server",
+        vec![
+            DocumentFilter::new("html", &["*.html", "*.htm"]),
+            DocumentFilter::new("css", &["*.css"]),
+            DocumentFilter::new("scss", &["*.scss"]),
+            DocumentFilter::new("less", &["*.less"]),
+            DocumentFilter::new("javascriptreact", &["*.jsx"]),
+            DocumentFilter::new("typescriptreact", &["*.tsx"]),
+        ],
+    )
+    .args(&["--stdio"])
+    .roots(RootMode::Outermost, &["package.json"])
+    .companion_of(&[LANGUAGE])
+    .install(
+        InstallRecipe::Npm {
+            package: "@olrtg/emmet-language-server".into(),
+            version: EMMET_VERSION.into(),
+            bin: "emmet-language-server".into(),
+        },
+        node(),
+    )
 }
 
 #[cfg(test)]
@@ -239,5 +465,75 @@ mod tests {
             ("@vtsls/language-server", VTSLS_VERSION, "vtsls")
         );
         assert_eq!(def.runtime.as_ref().map(|r| r.name.as_str()), Some("node"));
+    }
+}
+
+#[cfg(test)]
+mod companion_tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::Registry;
+
+    #[test]
+    fn files_route_to_the_web_servers() {
+        let r = Registry::builtin();
+        let ids = |p: &str| -> Vec<String> {
+            r.for_file(Path::new(p))
+                .into_iter()
+                .map(|(d, lang)| format!("{}:{lang}", d.id))
+                .collect()
+        };
+        assert_eq!(
+            ids("/w/src/a.ts"),
+            ["vtsls:typescript", "eslint:typescript"]
+        );
+        assert_eq!(
+            ids("/w/src/App.tsx"),
+            [
+                "vtsls:typescriptreact",
+                "eslint:typescriptreact",
+                "emmet:typescriptreact"
+            ]
+        );
+        assert_eq!(ids("/w/index.html"), ["vscode-html:html", "emmet:html"]);
+        assert_eq!(ids("/w/a.scss"), ["vscode-css:scss", "emmet:scss"]);
+        assert_eq!(ids("/w/package.json"), ["vscode-json:json"]);
+        assert_eq!(ids("/w/tsconfig.app.json"), ["vscode-json:jsonc"]);
+    }
+
+    #[test]
+    fn companions_run_with_typescript_and_pin_their_packages() {
+        for def in [eslint(), html(), css(), json(), emmet()] {
+            assert_eq!(def.companion_of, [LANGUAGE], "{}", def.id);
+            let Some(InstallRecipe::Npm {
+                package, version, ..
+            }) = &def.install
+            else {
+                panic!("{}: an npm recipe", def.id);
+            };
+            let want = if def.id == EMMET {
+                EMMET_VERSION
+            } else {
+                EXTRACTED_VERSION
+            };
+            assert_eq!(version, want, "{package}");
+        }
+        assert!(vtsls().companion_of.is_empty());
+    }
+
+    #[test]
+    fn eslint_gets_its_workspace_folder() {
+        let root = Path::new("/w/shop");
+        let options = std::collections::BTreeMap::new();
+        let c = eslint().configured(&ConfigContext {
+            root,
+            data_dir: None,
+            options: &options,
+        });
+        assert_eq!(c.section(Some("")), c.settings);
+        assert_eq!(c.settings["workspaceFolder"]["uri"], "file:///w/shop/");
+        assert_eq!(c.settings["workspaceFolder"]["name"], "shop");
+        assert_eq!(c.settings["validate"], "on");
     }
 }

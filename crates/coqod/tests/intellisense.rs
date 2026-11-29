@@ -50,6 +50,28 @@ fn registry() -> Registry {
         .args(&["--name", "kotlin-lsp"])
         .roots(RootMode::Outermost, &["pom.xml"]),
     );
+    // Companions of Kotlin (as ESLint is one of TypeScript's): no switch of
+    // their own. One is installed, one is not.
+    r.add(
+        ServerDef::new(
+            "kotlin-lint",
+            "Kotlin linter (fake)",
+            "coqod-fake-lsp-server",
+            vec![DocumentFilter::new("kotlin", &["*.kt"])],
+        )
+        .args(&["--name", "kotlin-lint"])
+        .roots(RootMode::Outermost, &["pom.xml"])
+        .companion_of(&["kotlin"]),
+    );
+    r.add(
+        ServerDef::new(
+            "kotlin-missing",
+            "Kotlin helper (fake, not installed)",
+            "coqo-test-not-installed",
+            vec![DocumentFilter::new("kotlin", &["*.kt"])],
+        )
+        .companion_of(&["kotlin"]),
+    );
     r.add(
         ServerDef::new(
             "jdtls",
@@ -610,4 +632,55 @@ async fn switching_a_missing_language_on_installs_then_starts_it() {
     })
     .await;
     assert!(env.lsp.manager().is_enabled(&env.workspace.0, "gopls"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn companions_run_with_their_language() {
+    let env = Env::new(None, None, Options::default()).await;
+    // No row of their own.
+    let ids: Vec<String> = env
+        .list()
+        .await
+        .languages
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert!(!ids.iter().any(|i| i.starts_with("kotlin-")), "{ids:?}");
+    assert!(
+        !env.lsp
+            .manager()
+            .is_enabled(&env.workspace.0, "kotlin-lint")
+    );
+
+    env.set("kotlin", true).await;
+    env.wait_row("kotlin", "ready", |r| r.state == LanguageState::Ready)
+        .await;
+    assert!(
+        env.lsp
+            .manager()
+            .is_enabled(&env.workspace.0, "kotlin-lint")
+    );
+    let deadline = Instant::now() + TIMEOUT;
+    let pid = loop {
+        if let Some(pid) = env.pid("kotlin-lint") {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "kotlin-lint never ran");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // The one not installed is skipped, and the language still runs.
+    assert!(
+        !env.lsp
+            .manager()
+            .is_enabled(&env.workspace.0, "kotlin-missing")
+    );
+    assert!(env.pid("kotlin-lsp").is_some());
+
+    env.set("kotlin", false).await;
+    wait_gone(pid).await;
+    assert!(
+        !env.lsp
+            .manager()
+            .is_enabled(&env.workspace.0, "kotlin-lint")
+    );
 }

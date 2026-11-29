@@ -253,3 +253,161 @@ async fn vtsls_on_the_storefront() {
     s.mgr.stop(WS, web::VTSLS).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A companion's program: `$COQO_TEST_WEB_BIN/<command>` (a folder such as
+/// `node_modules/.bin`), else found like Coqo finds it.
+fn companion(def: &coqo_lsp_client::ServerDef) -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("COQO_TEST_WEB_BIN") {
+        let p = Path::new(&dir).join(&def.commands[0]);
+        return p.is_file().then_some(p);
+    }
+    common::find(def, "COQO_TEST_NONE")
+}
+
+/// ESLint, HTML, CSS, JSON and Emmet on the storefront: the companions of
+/// TypeScript.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn companions_on_the_storefront() {
+    let defs = [
+        web::eslint(),
+        web::html(),
+        web::css(),
+        web::json(),
+        web::emmet(),
+    ];
+    let mut servers = Vec::new();
+    for def in defs {
+        let Some(p) = companion(&def) else {
+            eprintln!(
+                "skipped: {} is not installed (set COQO_TEST_WEB_BIN)",
+                def.id
+            );
+            return;
+        };
+        servers.push((def, p));
+    }
+    let dir = scratch("web-companions");
+    let root = match storefront(&dir) {
+        Ok(r) => r,
+        Err(why) => {
+            eprintln!("skipped: {why}");
+            return;
+        }
+    };
+    std::fs::write(root.join("src/app.css"), ".cart {\n  color: red;\n}\n").unwrap();
+    std::fs::write(root.join("broken.json"), "{ \"a\": }\n").unwrap();
+    std::fs::write(
+        root.join("emmet.html"),
+        "<!doctype html>\n<html>\n  <body>\n    ul>li*2\n  </body>\n</html>\n",
+    )
+    .unwrap();
+    let s = Session::start(servers, root.clone(), dir.join("data"), LOAD).await;
+    const PRICING: &str = "src/lib/pricing.ts";
+    s.open(PRICING);
+    let html = s.open("index.html");
+    let css = s.open("src/app.css");
+    s.open("broken.json");
+    let emmet = s.open("emmet.html");
+    for id in [web::ESLINT, web::HTML, web::CSS, web::JSON, web::EMMET] {
+        s.enable(id).await;
+    }
+
+    // ESLint, with the project's eslint and flat config: an unused variable.
+    let p = s.doc(PRICING);
+    let bad = "const unusedThing = 1;\n";
+    s.mgr
+        .change_doc(WS, &root.join(PRICING), &[TextEdit::new(0..0, bad)], 1)
+        .unwrap();
+    let d = s
+        .until(
+            "eslint diagnostics",
+            || s.mgr.diagnostics(&p),
+            |r| {
+                r.as_ref().is_ok_and(|r| {
+                    r.diagnostics.iter().any(|d| {
+                        d.server == web::ESLINT
+                            && d.code.as_deref() == Some("@typescript-eslint/no-unused-vars")
+                    })
+                })
+            },
+        )
+        .await
+        .unwrap();
+    s.log(&format!(
+        "eslint: {:?}",
+        d.diagnostics
+            .iter()
+            .filter(|d| d.server == web::ESLINT)
+            .map(|d| d.code.clone())
+            .collect::<Vec<_>>()
+    ));
+
+    // HTML: hover on a tag.
+    let h = s.doc("index.html");
+    let at_div = at(&html, "<div", 0, 2);
+    s.until(
+        "html hover",
+        || s.mgr.hover(None, &h, at_div),
+        |r| r.as_ref().is_ok_and(|r| !r.hovers.is_empty()),
+    )
+    .await
+    .unwrap();
+
+    // CSS: hover on a property.
+    let c = s.doc("src/app.css");
+    let at_color = at(&css, "color", 0, 1);
+    s.until(
+        "css hover",
+        || s.mgr.hover(None, &c, at_color),
+        |r| {
+            r.as_ref().is_ok_and(|r| {
+                r.hovers
+                    .iter()
+                    .any(|h| h.server == web::CSS && h.contents.value.contains("color"))
+            })
+        },
+    )
+    .await
+    .unwrap();
+
+    // JSON: a syntax error.
+    let j = s.doc("broken.json");
+    s.until(
+        "json diagnostics",
+        || s.mgr.diagnostics(&j),
+        |r| {
+            r.as_ref()
+                .is_ok_and(|r| r.diagnostics.iter().any(|d| d.server == web::JSON))
+        },
+    )
+    .await
+    .unwrap();
+
+    // Emmet: an abbreviation expands as a completion.
+    let e = s.doc("emmet.html");
+    let at_end = at(&emmet, "ul>li*2", 0, "ul>li*2".len());
+    let items = s
+        .until(
+            "emmet completion",
+            || s.mgr.completion(None, &e, at_end, None),
+            |r| {
+                r.as_ref().is_ok_and(|r| {
+                    r.items
+                        .iter()
+                        .any(|i| i.server == web::EMMET && i.insert.contains("<li>"))
+                })
+            },
+        )
+        .await
+        .unwrap();
+    s.log(&format!("completion items: {}", items.items.len()));
+
+    // The project's Prettier formats CSS too.
+    let fmt = s.mgr.format(&c, None, 2, true, false).await.unwrap();
+    assert_eq!(fmt.server.as_deref(), Some("prettier"));
+
+    for id in [web::ESLINT, web::HTML, web::CSS, web::JSON, web::EMMET] {
+        s.mgr.stop(WS, id).await.unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
