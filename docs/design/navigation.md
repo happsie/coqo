@@ -46,7 +46,7 @@ The text can be selected, searched and copied, not changed.
 Language servers start only from the ⚡ bolt (#48). When the file's server is not running (`LSP_NOT_RUNNING`), or there is none:
 
 - The fallback answers if it can: the tree-sitter symbol index (#301) finds definitions and references by name in the workspace. Its picker and references tab say "approximate" in `sand`.
-- A notice says "Intellisense is off for Kotlin" (": these results are approximate" when the fallback answered), with a ⚡ in `bolt`, a "Turn on intellisense" link in `bolt`, and a close button. It goes away after 8 seconds.
+- A notice says "Intellisense is off for Kotlin" (": these results are approximate" when the fallback answered), with a ⚡ in `bolt`, a "Turn on intellisense" link in `bolt` that opens the bolt's popover, and a close button. It goes away after 8 seconds.
 
 ## History
 
@@ -56,4 +56,4 @@ Language servers start only from the ⚡ bolt (#48). When the file's server is n
 
 ## Agents
 
-Agents navigate with the same servers through the `coqo-editor` tools `lsp_definition`, `lsp_references`, `lsp_implementations`, `lsp_type_hierarchy`, `lsp_call_hierarchy` and `lsp_workspace_symbols` (ADR 0014's amendment). Each result is `file:line` and the line. When intellisense is off, they say so instead of starting a server.
+Agents navigate with the same servers through the `coqo-editor` tools `lsp_definition`, `lsp_references`, `lsp_implementations`, `lsp_type_hierarchy`, `lsp_call_hierarchy` and `lsp_workspace_symbols` (ADR 0014's amendment). Each result is `file:line` and the line. They follow the bolt's agent policy (#48): a sleeping language is woken for the agent only when "Let agents wake a sleeping server" is on, and sleeps again after the agents' idle time; otherwise the tool answers "intellisense is off for Kotlin…" as text. A workspace-wide symbol query wakes nothing.

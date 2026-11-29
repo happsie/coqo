@@ -389,3 +389,41 @@ async fn the_agent_policy_can_refuse_before_any_request() {
         .await;
     assert!(text.contains("None"), "{text}");
 }
+
+/// The bolt's policy (#48): a file no server serves is refused as text; a
+/// sleeping language is woken for the agent (agents may wake by default)
+/// and answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bolt_policy_wakes_a_sleeping_language_and_refuses_others() {
+    let mut env = Env::new().await;
+    std::fs::write(env.root.join("notes.txt"), "greet\n").unwrap();
+    let bolt = coqod::intellisense::IntellisenseService::new(
+        Arc::clone(&env.lsp),
+        Arc::clone(&env.workspaces),
+        None,
+        Arc::new(coqod::intellisense::NoInstaller),
+        coqod::intellisense::IntellisenseConfig::default(),
+        env.shutdown.clone(),
+    );
+    env.tools = lsp_tools::tools(
+        Arc::clone(&env.lsp),
+        Arc::clone(&env.workspaces),
+        Arc::new(lsp_tools::BoltPolicy(bolt)),
+    );
+    let (text, structured) = env
+        .call(
+            "lsp_definition",
+            json!({"path": "notes.txt", "line": 1, "column": 1}),
+        )
+        .await;
+    assert!(text.starts_with("no language server serves"), "{text}");
+    assert_eq!(structured.unwrap()["intellisense"], "off");
+    let _a = env.watch("src/a.ma").await;
+    let (text, _) = env
+        .call(
+            "lsp_definition",
+            json!({"path": "src/b.ma", "line": 1, "column": 7}),
+        )
+        .await;
+    assert!(text.contains("src/a.ma:1"), "{text}");
+}

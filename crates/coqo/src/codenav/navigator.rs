@@ -688,16 +688,17 @@ pub(super) fn language_chip(language: &str, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The ⚡ bolt, where intellisense is turned on.
-// TODO(#48): open the bolt's popover once it has an action; until then the
-// language servers' settings.
+/// Open the ⚡ bolt's popover (#48), where the language is switched on.
 fn open_bolt(window: &mut Window, cx: &mut App) {
-    window.dispatch_action(
-        Box::new(crate::settings::page::OpenSettingsAt {
-            section: "lsp".into(),
-        }),
-        cx,
-    );
+    let Some(bolt) = crate::intellisense::Bolt::global(cx) else {
+        return;
+    };
+    let handle = window.window_handle();
+    bolt.update(cx, |bolt, cx| {
+        if !bolt.is_open_in(handle) {
+            bolt.toggle(handle, cx)
+        }
+    });
 }
 
 impl Render for Navigator {

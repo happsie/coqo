@@ -472,9 +472,13 @@ fn without_a_running_server_a_notice_says_intellisense_is_off() {
     );
     // The cursor stayed.
     assert_eq!(ui.cursor(&cart).map(|p| p.line), Some(2));
-    // It links to turning intellisense on.
-    ui.frame(|window, _| {
-        assert!(window.try_find("nav-notice-bolt").is_some());
+    // Its link opens the ⚡ bolt, where the language is turned on.
+    ui.frame(|window, cx| window.click("nav-notice-bolt", cx));
+    let window = ui.window;
+    ui.wait_for("the bolt", |ui| {
+        ui.cx.read(|cx| {
+            crate::intellisense::Bolt::global(cx).is_some_and(|b| b.read(cx).is_open_in(window))
+        })
     });
 }
 
