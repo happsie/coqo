@@ -217,13 +217,23 @@ impl FileEditor {
     }
 
     /// Whether the file's language has intellisense on (the tab's ⚡).
-    fn language_is_on(&self, cx: &App) -> bool {
+    pub(super) fn language_is_on(&self, cx: &App) -> bool {
         let file_name = self.path.rsplit('/').next().unwrap_or(&self.path);
         crate::intellisense::on_for_file(cx, &self.workspace, file_name)
     }
 
-    /// The bolt changed: ask for the outline when the language came on.
+    /// The bolt changed: switch word completion, and ask for the outline when
+    /// the language came on.
     pub(super) fn bolt_changed(&mut self, cx: &mut Context<Self>) {
+        // Words from the syntax layer only while no server serves the file (#196).
+        let words = !self.language_is_on(cx);
+        if let Some(editor) = self.editor().cloned() {
+            editor.update(cx, |editor, cx| {
+                if editor.has_word_completion() != words {
+                    editor.set_word_completion(words, cx);
+                }
+            });
+        }
         if !self.language_on && self.language_is_on(cx) {
             self.ask_outline(Duration::ZERO, cx);
         }

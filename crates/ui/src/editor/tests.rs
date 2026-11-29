@@ -29,10 +29,10 @@ const REDO: &str = "ctrl-y";
 
 const TEXT: &str = "fn main() {\n    let alpha = 1;\n    let beta = 2;\n    let gamma = 3;\n}\n";
 
-struct Harness {
-    cx: TestAppContext,
-    window: AnyWindowHandle,
-    editor: Entity<CodeEditor>,
+pub(super) struct Harness {
+    pub(super) cx: TestAppContext,
+    pub(super) window: AnyWindowHandle,
+    pub(super) editor: Entity<CodeEditor>,
     /// Every `EditorEdits` the wrapper emitted.
     events: Rc<RefCell<Vec<EditorEdits>>>,
     /// Every raw `InputEditsEvent` gpui-component emitted, as byte ranges.
@@ -40,7 +40,7 @@ struct Harness {
     _subscriptions: Vec<Subscription>,
 }
 
-fn open(text: &str) -> Harness {
+pub(super) fn open(text: &str) -> Harness {
     let cx = TestAppContext::single();
     let text = text.to_owned();
     let (window, editor) = cx.update(|cx| {
@@ -89,7 +89,7 @@ fn open(text: &str) -> Harness {
 
 impl Harness {
     /// Run `f` against the editor, then render a frame and settle.
-    fn with<R>(
+    pub(super) fn with<R>(
         &mut self,
         f: impl FnOnce(&mut CodeEditor, &mut Window, &mut Context<CodeEditor>) -> R,
     ) -> R {
@@ -111,7 +111,7 @@ impl Harness {
         self.cx.run_until_parked();
     }
 
-    fn press(&mut self, keys: &'static str) {
+    pub(super) fn press(&mut self, keys: &'static str) {
         self.cx
             .update_window(self.window, |_, window, cx| {
                 window.dispatch_keystroke(Keystroke::parse(keys).unwrap(), cx);
@@ -121,7 +121,7 @@ impl Harness {
     }
 
     /// Type `text` at every cursor, as a keystroke does.
-    fn type_text(&mut self, text: &str) {
+    pub(super) fn type_text(&mut self, text: &str) {
         self.with(|editor, window, cx| {
             editor.state.update(cx, |state, cx| {
                 state.replace_text_in_range(None, text, window, cx)

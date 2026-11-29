@@ -186,6 +186,37 @@ impl Document {
             .collect()
     }
 
+    /// The distinct identifiers of the code, for word completion: every
+    /// leaf the grammar calls an identifier or a name, in document order.
+    /// Comments and strings hold none (their text is a single leaf of
+    /// another kind), so words in prose never show up.
+    pub fn identifiers(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let mut cursor = self.tree.walk();
+        'walk: loop {
+            let node = cursor.node();
+            if node.child_count() == 0 {
+                let kind = node.kind();
+                if node.is_named()
+                    && (kind == "name" || kind.ends_with("identifier") || kind.ends_with("_name"))
+                    && let Some(word) = self.text.get(node.byte_range())
+                    && seen.insert(word.to_owned())
+                {
+                    out.push(word.to_owned());
+                }
+            } else if cursor.goto_first_child() {
+                continue;
+            }
+            while !cursor.goto_next_sibling() {
+                if !cursor.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+        out
+    }
+
     /// The foldable line ranges, sorted by start line, at most one per line.
     pub fn folding_ranges(&self) -> Vec<FoldingRange> {
         folding::folding_ranges(self)

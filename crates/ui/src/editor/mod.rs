@@ -46,6 +46,7 @@ use crate::theme::ActiveTokens as _;
 mod markers;
 mod navigation;
 mod syntax;
+mod words;
 
 pub use markers::{AskClicked, CodeMarker, MarkerClicked, OverlayAnchor};
 pub use navigation::{NavigateRequested, word_at};
@@ -200,6 +201,8 @@ pub struct CodeEditor {
     menu_items: Rc<Vec<MenuItem>>,
     /// The text parsed by `coqo-syntax` (outline, breadcrumbs).
     syntax: syntax::Syntax,
+    /// Word completion's switch and language, shared with its provider.
+    words: Rc<words::Shared>,
     _edits: Subscription,
 }
 
@@ -268,6 +271,7 @@ impl CodeEditor {
             read_only: false,
             menu_items: Rc::default(),
             syntax: Default::default(),
+            words: Rc::default(),
             _edits: edits,
         }
     }
@@ -282,6 +286,8 @@ impl CodeEditor {
     pub fn set_language(&mut self, language: Option<&str>, cx: &mut Context<Self>) {
         register_languages();
         self.syntax.borrow_mut().set_language(language);
+        self.words
+            .set_language(language.and_then(coqo_syntax::Language::by_id));
         let language = language.unwrap_or("text").to_owned();
         self.state
             .update(cx, |state, cx| state.set_highlighter(language, cx));
@@ -667,3 +673,6 @@ mod tests;
 
 #[cfg(test)]
 mod fold_tests;
+
+#[cfg(test)]
+mod word_tests;

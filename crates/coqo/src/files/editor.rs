@@ -958,6 +958,8 @@ impl FileEditor {
                 let weak = cx.entity().downgrade();
                 editor.update(cx, |editor, cx| {
                     editor.set_navigation(true, cx);
+                    // Words from the syntax layer, until the language's server runs (#196).
+                    editor.set_word_completion(!self.language_is_on(cx), cx);
                     editor.set_menu_items(vec![
                         editor::MenuItem::new("Go to Definition", crate::codenav::GoToDefinition),
                         editor::MenuItem::new(

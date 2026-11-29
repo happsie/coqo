@@ -304,3 +304,12 @@ fn a_10k_line_file_parses_fast() {
         "an incremental edit ({edit:?}) beat a full parse ({parse:?})"
     );
 }
+
+#[test]
+fn identifiers_skip_comments_and_strings() {
+    let doc = Document::new(
+        lang("rust"),
+        "// hidden_in_comment\nfn total(price: u32) -> u32 {\n    let label = \"hidden_in_string\";\n    price + price\n}\n",
+    );
+    assert_eq!(doc.identifiers(), ["total", "price", "label"]);
+}
