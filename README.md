@@ -68,7 +68,7 @@ Your settings and chats stay in Coqo's config and data folders. Delete those too
 
 ## Where things are
 
-- **Plan:** [`docs/PLAN.md`](docs/PLAN.md) covers the vision, architecture, mod system, features and roadmap.
+- **Plan:** [`docs/PLAN.md`](docs/PLAN.md) covers the vision, architecture, features and roadmap.
 - **Architecture decisions:** [`docs/adr/`](docs/adr/) records why the design is the way it is.
 - **Work tracking:** [GitHub issues](https://github.com/happsie/coqo/issues), organised by milestone. [`CLAUDE.md`](CLAUDE.md) describes how to pick up and finish an issue.
 
@@ -78,19 +78,16 @@ Your settings and chats stay in Coqo's config and data folders. Delete those too
 crates/coqod/          daemon binary (incl. `coqod mcp` mode)
 crates/coqo/           UI binary (GPUI) + `coqo` CLI subcommands
 crates/kernel/         registry, services, supervisor, event log
+crates/git/            coqo-git: status, diffs, staging, commit, branches, blame, log
+crates/search/         coqo-search: project search and replace
 crates/protocol/       Coqo Protocol types + schema
-crates/mod-api/        public mod API (coqo-mod-api), the only dependency allowed for mods
-crates/mod-host-wasm/  wasmtime host + WIT world
-crates/mod-host-proc/  Coqo Mod Protocol host
 crates/ui/             coqo-ui facade over GPUI + gpui-component
 crates/anchors/        anchor model + re-anchoring
 crates/syntax/         coqo-syntax: languages, tree-sitter parsing, symbols, folding (no GPUI)
 crates/storage/        SQLite + migrations
 crates/lsp-client/  crates/dap-client/  crates/acp-host/  crates/mcp/
-mods/                  built-in core mods
 skills/                agent skills shipped with Coqo
 integrations/          Coqo for other tools: the Claude Code plugin (walkthrough skill)
-sdk/                   mod SDKs and templates
 fixtures/              sample projects for tests and spikes
 docs/                  plan, ADRs, design and protocol docs
 ```
@@ -127,12 +124,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ### Running CI locally
 
-CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the commands above (on PRs: Linux; on `main`: Linux and macOS), plus two policy checks you can run yourself:
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the commands above (on PRs: Linux; on `main`: Linux and macOS), plus a policy check you can run yourself:
 
 ```sh
 cargo install cargo-deny --locked     # once
 cargo deny check                      # licences (GPL/AGPL/LGPL rejected), advisories, bans, sources; see deny.toml
-scripts/check-mod-boundary.sh         # crates under mods/ may depend only on coqo-mod-api; needs jq
 ```
 
 ## Licence

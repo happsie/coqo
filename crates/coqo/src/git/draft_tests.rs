@@ -15,7 +15,7 @@ use coqo_agents::{
     testing::{Call, ScriptedProvider, Step, test_config_options},
 };
 use coqo_client::DaemonPaths;
-use coqo_mod_git::testing::Fixture as Repo;
+use coqo_git::testing::Fixture as Repo;
 use coqo_protocol::methods::agents::{
     self as agm, ConfigValue, ContentBlock, ListSessionsParams, PermissionOption,
     PermissionOptionKind, PermissionOutcome, ProviderStatus, StopReason,

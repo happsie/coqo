@@ -28,8 +28,8 @@
 //! ```
 //! use std::sync::Arc;
 //! use coqo_agents::{register_provider, testing::ScriptedProvider};
-//! use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
-//! use coqo_mod_api::{BoxFuture, Mod, ModContext, ModError};
+//! use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
+//! use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
 //!
 //! struct FakeAgentMod;
 //!
@@ -48,7 +48,7 @@
 //! }
 //!
 //! # use coqo_agents::ProviderRegistry;
-//! # use coqo_mod_api::testing::{TestHost, block_on};
+//! # use coqo_kernel::testing::{TestHost, block_on};
 //! let host = TestHost::new();
 //! block_on(FakeAgentMod.activate(host.context("fake-agent".parse()?)))?;
 //! assert!(host.provider("fake").is_some());

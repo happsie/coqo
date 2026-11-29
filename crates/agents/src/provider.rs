@@ -29,7 +29,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use coqo_mod_api::BoxFuture;
+use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestion, AgentState, AuthStatus, AvailableCommand, ConfigValue, ContentBlock,
     PermissionOption, PermissionOutcome, PlanEntry, ProviderCapabilities, ProviderStatus,

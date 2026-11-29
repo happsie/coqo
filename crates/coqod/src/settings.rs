@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use coqo_mod_api::contrib::SettingScope;
+use coqo_kernel::contrib::SettingScope;
 use coqo_protocol::methods::codes::{
     INVALID_SETTING, IO_ERROR, SETTINGS_FILE_INVALID, UNKNOWN_SETTING,
 };

@@ -2,7 +2,7 @@
 
 //! Running mods in the kernel (PLAN §5).
 //!
-//! - [`KernelHost`] implements [`coqo_mod_api::ModHost`] over the kernel's
+//! - [`KernelHost`] implements [`coqo_kernel::ModHost`] over the kernel's
 //!   [`ServiceRegistry`](crate::ServiceRegistry) and
 //!   [`ContributionRegistry`](crate::ContributionRegistry), so a mod's
 //!   services and contributions are ordinary typed registry entries: a
@@ -19,8 +19,8 @@
 //! use std::sync::Arc;
 //! use coqo_kernel::mods::{BuiltinMods, ModManager, ModState};
 //! use coqo_kernel::{ContributionRegistry, ServiceRegistry};
-//! use coqo_mod_api::contrib::StatusItem;
-//! use coqo_mod_api::{BoxFuture, Mod, ModContext, ModError, points};
+//! use coqo_kernel::contrib::StatusItem;
+//! use coqo_kernel::{BoxFuture, Mod, ModContext, ModError, points};
 //!
 //! struct Clock;
 //! impl Mod for Clock {

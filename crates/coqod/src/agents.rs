@@ -19,7 +19,7 @@ use coqo_agents::{
     SessionStore, provider_info,
 };
 use coqo_kernel::ContributionRegistry;
-use coqo_mod_api::points;
+use coqo_kernel::points;
 use coqo_protocol::Router;
 
 use crate::buffers::BufferService;
@@ -172,8 +172,8 @@ mod tests {
     use crate::mods::tests::test_builtins;
     use coqo_agents::register_provider;
     use coqo_agents::testing::ScriptedProvider;
-    use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
-    use coqo_mod_api::{BoxFuture, Mod, ModContext, ModError};
+    use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
+    use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
 
     struct FakeAgentMod;
 

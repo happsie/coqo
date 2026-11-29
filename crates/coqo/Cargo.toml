@@ -48,15 +48,14 @@ coqo-lsp-client = { path = "../lsp-client" }
 coqo-agents = { path = "../agents" }
 # The agent tools that read the editor context the UI publishes.
 coqo-mcp = { path = "../mcp" }
-coqo-mod-api = { path = "../mod-api" }
 # The Code hosts page signs in to its mock GitHub.
 coqo-host-auth = { path = "../host-auth" }
 coqo-storage = { path = "../storage" }
 # The PR walkthrough tests script the code host.
 coqo-githost = { path = "../githost" }
 # Git pane tests make fixture repositories with its helpers.
-coqo-mod-git = { path = "../../mods/git" }
-# Review tests run the git mod in a scripted-agent daemon.
+coqo-git = { path = "../git" }
+# Review tests run git in a scripted-agent daemon.
 coqo-kernel = { path = "../kernel" }
 tempfile = "3"
 # Stops the alert tests' agent source.

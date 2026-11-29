@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use coqo_mod_api::BoxFuture;
+use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestionKind, AgentState, AgentStatus, ConfigValue, ContentBlock, CreateSessionParams,
     CriterionAuthor, ListSessionsParams, PermissionOptionKind, PermissionOutcome,

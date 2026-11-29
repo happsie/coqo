@@ -29,7 +29,7 @@
 //! whole file when they give no lines (by its old path too, for a rename).
 //! A step's anchor wins over a trivial entry.
 
-use coqo_mod_git::{self as mg, GitError, Repo, Side};
+use coqo_git::{self as mg, GitError, Repo, Side};
 use coqo_protocol::methods::editor::LineRange;
 use coqo_protocol::methods::walkthroughs::{
     COMMITTED_DIR, MAX_UNCOVERED, TrivialHunk, UncoveredHunk, WalkthroughCoverage, WholeFile,

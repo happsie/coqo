@@ -84,13 +84,12 @@ pub fn builtins(
             crate::settings::workbench::MANIFEST,
             crate::settings::workbench::WorkbenchSettings,
         )
-        .with(coqo_mod_hello::MANIFEST, coqo_mod_hello::Hello::new())
         .with(
             coqo_syntax::builtin::MANIFEST,
             coqo_syntax::builtin::SyntaxMod::new(),
         )
-        .with(coqo_mod_git::MANIFEST, coqo_mod_git::GitMod::default())
-        .with(coqo_mod_search::MANIFEST, coqo_mod_search::SearchMod::new())
+        .with(coqo_git::MANIFEST, coqo_git::GitMod::default())
+        .with(coqo_search::MANIFEST, coqo_search::SearchMod::new())
         .with(
             coqo_agent_claude::MANIFEST,
             coqo_agent_claude::ClaudeMod::new(claude),
@@ -153,12 +152,14 @@ impl Mods {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use coqo_mod_api::points;
-    use coqo_mod_api::serde_json::Value;
+    use coqo_kernel::points;
+    use coqo_kernel::serde_json::Value;
+    use coqo_kernel::testing::hello;
 
     use super::*;
 
-    /// The built-in mods, with data in `dir`.
+    /// The built-in mods, with data in `dir`, plus the kernel's `hello`
+    /// test fixture for a command and a status item.
     pub(crate) fn test_builtins(dir: &std::path::Path) -> BuiltinMods {
         builtins(
             &DataDirs::at(dir),
@@ -166,6 +167,7 @@ pub(crate) mod tests {
             &TerminalHandle::new(),
             &BTreeMap::new(),
         )
+        .with(hello::MANIFEST, hello::Hello::new())
     }
 
     #[tokio::test]
@@ -180,7 +182,7 @@ pub(crate) mod tests {
                 .any(|s| s.id.as_str() == "coqo.hello" && s.state == ModState::Active),
             "{status:?}"
         );
-        let greet = coqo_mod_hello::GREET.parse().unwrap();
+        let greet = hello::GREET.parse().unwrap();
         assert!(
             mods.contributions
                 .get_of::<points::Commands>(&greet)

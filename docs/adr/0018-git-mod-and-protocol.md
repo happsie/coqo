@@ -1,6 +1,6 @@
 # 18. The git mod and `git/*`
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0046](0046-remove-the-mod-system.md) (no mod system)
 - **Date:** 2026-11-27
 - **Issue:** #91 (epic #90; PLAN §7.7)
 

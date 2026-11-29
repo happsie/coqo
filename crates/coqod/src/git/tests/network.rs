@@ -9,7 +9,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use coqo_mod_git::testing::{Fixture, bare};
+use coqo_git::testing::{Fixture, bare};
 use coqo_protocol::methods::git::PullMode;
 
 use super::*;

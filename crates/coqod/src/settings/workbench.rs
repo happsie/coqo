@@ -7,7 +7,7 @@
 //! checks them against the schema, so their sections are contributed here.
 //!
 //! **Adding a core feature's settings** is one
-//! [`register_settings`](coqo_mod_api::ModContext::register_settings) call in
+//! [`register_settings`](coqo_kernel::ModContext::register_settings) call in
 //! [`WorkbenchSettings::activate`]: a section (id = the TOML table, title,
 //! description, order) and its typed fields. A feature that is a mod of its
 //! own makes the same call in its own `activate`, or declares
@@ -15,8 +15,8 @@
 //! `coqo.mod.toml`. The UI reads the values with
 //! `coqo::settings::get(cx).bool(KEY)` and friends.
 
-use coqo_mod_api::contrib::{Setting, SettingsSection};
-use coqo_mod_api::{BoxFuture, Mod, ModContext, ModError};
+use coqo_kernel::contrib::{Setting, SettingsSection};
+use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
 
 /// The mod's manifest.
 pub const MANIFEST: &str = r#"
@@ -74,12 +74,12 @@ fn server_option(
             key,
             title: Some(title),
             description: String::new(),
-            ty: coqo_mod_api::contrib::SettingType::StringList,
+            ty: coqo_kernel::contrib::SettingType::StringList,
             default: Some(serde_json::json!([])),
             values: Vec::new(),
             minimum: None,
             maximum: None,
-            scope: coqo_mod_api::contrib::SettingScope::default(),
+            scope: coqo_kernel::contrib::SettingScope::default(),
         },
     }
     .with_description(option.description.clone());

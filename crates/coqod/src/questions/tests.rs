@@ -15,9 +15,9 @@ use coqo_agents::model::{
 };
 use coqo_agents::register_provider;
 use coqo_agents::testing::{ScriptedProvider, Step};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
 use coqo_mcp::{BridgeError, BridgeOptions, Exit, ToolRegistry};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
-use coqo_mod_api::{BoxFuture, Mod, ModContext, ModError};
 use coqo_protocol::methods::agents as agm;
 use coqo_protocol::methods::buffer::{self as bufm, EditParams, TextEdit};
 use coqo_protocol::methods::codes;

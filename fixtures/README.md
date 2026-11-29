@@ -9,6 +9,5 @@ Sample projects that spikes, language integrations, live trace and end-to-end te
 | [`rust-workspace`](rust-workspace/) | A Cargo workspace of two crates, with a trait implemented across them and some std | rust-analyzer's real-server test (`crates/lsp-client/tests/rust_analyzer.rs`), when rust-analyzer is installed |
 | [`go-service`](go-service/) | A Go module: an interface implemented in two other packages, a method set, a call chain two levels deep | gopls's real-server test (`crates/lsp-client/tests/go.rs`), when gopls and Go are installed |
 | [`php-app`](php-app/) | A Laravel-style Composer project: an interface implemented in another namespace, a service and a controller calling it | Phpactor's real-server test (`crates/lsp-client/tests/php.rs`), when Phpactor and PHP are installed |
-| [`mod-boundary`](mod-boundary/) | A tiny Cargo workspace for the mod-boundary check's self-test | the `policy` job |
 
 The `fixtures` CI job runs on pushes to `main` and on pull requests that change `fixtures/`.

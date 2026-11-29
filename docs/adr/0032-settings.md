@@ -1,6 +1,6 @@
 # 32. Settings: a daemon-side service, a schema contributed through the mod API, and a generic settings page
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0046](0046-remove-the-mod-system.md) (no mod system)
 - **Date:** 2026-11-28
 - **Issue:** #26. First step of the mod audit #353; the keyboard shortcuts editor (#354) builds on the page. Design: board 8, [`docs/design/settings.md`](../design/settings.md).
 

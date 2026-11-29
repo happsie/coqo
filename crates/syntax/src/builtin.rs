@@ -7,8 +7,8 @@
 //! language mods (LSP servers, debuggers) and the UI find them by id. The
 //! grammars are linked into Coqo, so the contributions name no grammar file.
 
-use coqo_mod_api::contrib;
-use coqo_mod_api::{BoxFuture, Manifest, Mod, ModContext, ModError, points};
+use coqo_kernel::contrib;
+use coqo_kernel::{BoxFuture, Manifest, Mod, ModContext, ModError, points};
 
 use crate::language::{Language, languages};
 
@@ -61,8 +61,8 @@ impl Mod for SyntaxMod {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coqo_mod_api::manifest::{ActivationEvent, Tier};
-    use coqo_mod_api::testing::{TestHost, block_on};
+    use coqo_kernel::manifest::{ActivationEvent, Tier};
+    use coqo_kernel::testing::{TestHost, block_on};
 
     #[test]
     fn manifest_is_a_core_mod_activated_at_startup() {
@@ -70,7 +70,7 @@ mod tests {
         assert_eq!(m.id.as_str(), "coqo.syntax");
         assert_eq!(m.tier, Tier::Core);
         assert!(m.activates_on(&ActivationEvent::Startup));
-        assert!(m.supports_api(&coqo_mod_api::api_version()));
+        assert!(m.supports_api(&coqo_kernel::api_version()));
     }
 
     #[test]

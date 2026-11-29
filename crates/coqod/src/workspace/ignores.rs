@@ -12,7 +12,7 @@
 //! with `CACHEDIR.TAG` (Cargo's `target/`, for one) is build output, and so
 //! is `node_modules`. The tree shows them dimmed; the watcher puts no OS
 //! watches inside them (ADR 0027), and the file index (`fs/find`) leaves
-//! them out. The rule itself is `coqo_mod_api::workspace::stands_apart`,
+//! them out. The rule itself is `coqo_kernel::workspace::stands_apart`,
 //! which the search mod uses too.
 //!
 //! Matchers are cached per directory and revalidated against the
@@ -68,9 +68,9 @@ impl IgnoreChain {
 
 // Whether a folder below a root is a world of its own: a nested repository
 // or worktree, a `CACHEDIR.TAG` cache or `node_modules`. The rule lives in
-// `coqo-mod-api` so mods that walk a root (search) share the one copy (ADR
+// `coqo-kernel` so crates that walk a root (search) share the one copy (ADR
 // 0027); callers ask only about folders the ignore files keep.
-pub(crate) use coqo_mod_api::workspace::stands_apart;
+pub(crate) use coqo_kernel::workspace::stands_apart;
 
 fn eval(matchers: &[Arc<Gitignore>], path: &Path, is_dir: bool) -> bool {
     for m in matchers.iter().rev() {

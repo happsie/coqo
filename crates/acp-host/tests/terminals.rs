@@ -19,8 +19,8 @@ use coqo_acp_host::{
 };
 use coqo_agents::model::*;
 use coqo_agents::{ManagerOptions, SessionManager, SessionStore, StaticProviders};
-use coqo_mod_api::BoxFuture;
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::BoxFuture;
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use futures_util::StreamExt;
 use serde_json::Value;
 use tokio::sync::watch;

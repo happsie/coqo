@@ -6,7 +6,7 @@ The bell, the alert center and the toast (PLAN §7.9, design board 6, issue #76)
 
 ## What raises an alert
 
-Agent sessions, one standing alert per session: a permission request, a question, blocked (all **needs you**, sand), a failed turn (**error**, rose) and a finished turn (**done**, sage). The alert goes away by itself (resolved: read, kept as history until dismissed) when the session moves on, and comes back as news when it needs you again. Mods raise their own through `coqo.alerts@1`. Alerts are kept by the daemon, so the ones raised while the UI was closed are there when it opens.
+Agent sessions, one standing alert per session: a permission request, a question, blocked (all **needs you**, sand), a failed turn (**error**, rose) and a finished turn (**done**, sage). The alert goes away by itself (resolved: read, kept as history until dismissed) when the session moves on, and comes back as news when it needs you again. Other features raise their own through `coqo.alerts@1`. Alerts are kept by the daemon, so the ones raised while the UI was closed are there when it opens.
 
 ## Bell
 

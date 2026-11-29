@@ -674,7 +674,7 @@ fn publishing_again_refreshes_the_open_player_and_updates_the_card() {
 /// change and two files no step of [`draft`] explains (`README.md`,
 /// `src/lib.rs`), with the git mod in the daemon so coverage is checked.
 fn git_fixture(provider: &ScriptedProvider) -> (tempfile::TempDir, PathBuf, AgentDaemon) {
-    use coqo_mod_git::testing::Fixture as Repo;
+    use coqo_git::testing::Fixture as Repo;
 
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::init(&tmp.path().join("shop"));
@@ -891,7 +891,7 @@ fn typing_a_question_never_fires_the_player_keys() {
 
 #[test]
 fn diff_mode_shows_the_walkthroughs_change_with_step_markers() {
-    use coqo_mod_git::testing::Fixture as Repo;
+    use coqo_git::testing::Fixture as Repo;
 
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::init(&tmp.path().join("shop"));
@@ -1321,7 +1321,7 @@ fn a_file_tabs_steps_follow_a_rename() {
 fn walkthrough_screenshots() {
     use std::sync::Arc;
 
-    use coqo_mod_git::testing::Fixture as Repo;
+    use coqo_git::testing::Fixture as Repo;
     use coqo_ui::{
         CoqoAssets,
         gpui::{HeadlessAppContext, platform},

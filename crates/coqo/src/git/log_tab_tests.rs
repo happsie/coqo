@@ -342,12 +342,12 @@ fn a_long_log_scrolls_smoothly() {
     let deep = deep.elapsed();
     // The last page on its own: `git/log` walks from `HEAD` to lay out the
     // lanes, so a page costs more the further down it is.
-    let git = coqo_mod_git::Git::new(coqo_mod_git::GitOptions::default());
+    let git = coqo_git::Git::new(coqo_git::GitOptions::default());
     let t = Instant::now();
     let last = git
         .open(repo.path())
         .unwrap()
-        .log(&coqo_mod_git::LogOptions {
+        .log(&coqo_git::LogOptions {
             skip: COMMITS - PAGE as usize,
             limit: PAGE as usize,
             ..Default::default()

@@ -14,8 +14,8 @@ use coqo_agents::{
     AgentError, ManagerOptions, McpServer, ProviderError, SessionManager, SessionStore,
     StaticProviders,
 };
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_kernel::{Backoff, RestartMode, RestartPolicy};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
 use futures_util::StreamExt;
 use serde_json::Value;
 

@@ -40,8 +40,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use coqo_mod_api::Service as _;
-use coqo_mod_git::{self as mg, Git, GitError, Repo};
+use coqo_git::{self as mg, Git, GitError, Repo};
+use coqo_kernel::Service as _;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::fs::{
     ChangesParams as FsChangesParams, DeleteParams as FsDeleteParams,

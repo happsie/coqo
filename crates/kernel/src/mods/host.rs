@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! [`KernelHost`]: `coqo_mod_api::ModHost` over the kernel registries.
+//! [`KernelHost`]: `coqo_kernel::ModHost` over the kernel registries.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use coqo_mod_api::{AnyArc, ModContext, ModError, ModHost, ResolvedService};
+use crate::{AnyArc, ModContext, ModError, ModHost, ResolvedService};
 
 use crate::contribution::ContributionRegistry;
 use crate::id::{ContributionId, ContributionPointId, ProviderId, ServiceId, ServiceRef};
@@ -38,7 +38,7 @@ impl fmt::Debug for KernelHost {
 
 impl KernelHost {
     /// A host over `services` and `contributions`. Declares every mod API
-    /// contribution point ([`coqo_mod_api::points::ALL`]) with its value
+    /// contribution point ([`coqo_kernel::points::ALL`]) with its value
     /// type; crates that own further points declare them on `contributions`
     /// before the mods that use them activate.
     pub fn new(services: Arc<ServiceRegistry>, contributions: Arc<ContributionRegistry>) -> Self {

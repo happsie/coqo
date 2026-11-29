@@ -1,6 +1,6 @@
 # 23. Commands, the command palette and keybindings
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0046](0046-remove-the-mod-system.md) (no mod system)
 - **Date:** 2026-11-28
 - **Issue:** #25 (epic #15; PLAN §5 contribution points, §6 `workbench`, §8 config; board 1)
 

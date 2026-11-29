@@ -29,8 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use coqo_mod_api::Service as _;
-use coqo_mod_search::{self as ms, MatchAt, Matcher, Root, Search, SearchError};
+use coqo_kernel::Service as _;
 use coqo_protocol::methods::buffer::TextEdit;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::search::{
@@ -39,6 +38,7 @@ use coqo_protocol::methods::search::{
 };
 use coqo_protocol::methods::workspace::RootId;
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, Sequenced};
+use coqo_search::{self as ms, MatchAt, Matcher, Root, Search, SearchError};
 use futures_util::StreamExt as _;
 use tokio::sync::mpsc;
 

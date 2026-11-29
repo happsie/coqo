@@ -1,6 +1,6 @@
 # 14. Editor MCP tools: core tools, editor context, and tools from mods
 
-- **Status:** Accepted (amended by #215: editor-only tools; by #451: lsp_* navigation tools; by #205: the workspace symbol index)
+- **Status:** Accepted (amended by #215: editor-only tools; by #451: lsp_* navigation tools; by #205: the workspace symbol index); amended by [0046](0046-remove-the-mod-system.md) (no mod system)
 - **Date:** 2026-11-27
 - **Issue:** #70, #215 (builds on ADR 0012)
 

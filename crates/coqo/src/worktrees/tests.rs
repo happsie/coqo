@@ -19,7 +19,7 @@ use coqo_agents::{
     model::{ContentBlock, Create, CreateSessionParams, Prompt, PromptParams},
     testing::{ScriptedProvider, Step},
 };
-use coqo_mod_git::testing::Fixture as Repo;
+use coqo_git::testing::Fixture as Repo;
 use coqo_protocol::methods::{
     agents::{
         AgentState, StopReason, ToolCall, ToolCallContent, ToolCallId, ToolCallLocation,

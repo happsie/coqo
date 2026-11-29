@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use coqo_agents::testing::{ScriptedProvider, Step};
 use coqo_agents::{AgentUpdate, ManagerOptions, SessionManager, SessionStore, StaticProviders};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
-use coqo_mod_git::testing::Fixture;
+use coqo_git::testing::Fixture;
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_protocol::methods::agents::{
     ContentBlock, CreateSessionParams, SessionId, StopReason, ToolCall, ToolCallId,
     ToolCallLocation, ToolCallStatus, ToolKind,

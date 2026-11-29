@@ -24,7 +24,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use coqo_mod_api::BoxFuture;
+use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentState, ConfigOptionKind, ConfigOptionValue, ConfigValue, ContentBlock, PermissionOutcome,
     ProviderCapabilities, ProviderStatus, SessionConfigOption, SessionMode, SessionModes,

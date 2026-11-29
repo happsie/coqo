@@ -10,7 +10,7 @@ use std::time::Duration;
 use coqo_acp_host::{AcpOptions, AcpProvider, AgentCommand, TerminalHandle};
 use coqo_agents::model::*;
 use coqo_agents::{ManagerOptions, SessionManager, SessionStore, StaticProviders};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_protocol::methods::terminal::{TerminalId, TerminalStatus};
 use coqod::terminal::{AgentTerminalService, SessionTitle, Terminals};
 use futures_util::StreamExt;

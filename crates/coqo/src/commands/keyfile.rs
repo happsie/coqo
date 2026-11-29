@@ -13,7 +13,7 @@
 //! "terminal.new" = []                       # unbound
 //! ```
 //!
-//! Keys use the mod manifest's syntax (`coqo_mod_api::contrib::Keybinding`):
+//! Keys use the mod manifest's syntax (`coqo_kernel::contrib::Keybinding`):
 //! chords separated by spaces, each chord modifiers and a key joined by `+`
 //! (`mod+k mod+s`). `mod` is `cmd` on macOS and `ctrl` elsewhere. GPUI's
 //! own spelling (`ctrl-shift-p`) is accepted too. A command keeps its own

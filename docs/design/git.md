@@ -2,7 +2,7 @@
 
 This page covers the Git sidebar pane (board 1's "Git" tab) and the `git-diff` tab kind, from PLAN §7.7, #91 and #93.
 
-- **Code:** `crates/coqo/src/git/`. It moves into the git mod once the mod API carries UI contributions (#147).
+- **Code:** `crates/coqo/src/git/`.
 - **Data:** the daemon's `git/*` methods and `git/changes` (ADR 0018).
 - **Screenshots:** offscreen renders from `git_screenshots`, `git_discard_screenshots` (#226) and `git_network_screenshots` (#398).
 

@@ -17,26 +17,26 @@ Architecture decisions for Coqo, one file per decision. See [ADR 0001](0001-reco
 | [0011](0011-syntax-layer.md) | Syntax layer: `coqo-syntax`, shared by the daemon and the UI | Accepted |
 | [0012](0012-editor-mcp-bridge.md) | Editor MCP bridge: `coqod mcp`, one-time session tokens and the tool registry | Accepted |
 | [0013](0013-anchors.md) | Anchors: `coqo-anchors`, exact mapping first, fingerprint relocation after a gap | Accepted |
-| [0014](0014-editor-tools-and-mod-tools.md) | Editor MCP tools: core tools, editor context, and tools from mods | Accepted |
+| [0014](0014-editor-tools-and-mod-tools.md) | Editor MCP tools: core tools, editor context, and tools from mods | Accepted ; amended by 0046 |
 | [0015](0015-agent-state-and-status.md) | Agent state machine and the agent's status (`set_status`) | Accepted |
 | [0016](0016-anchored-questions.md) | Anchored questions: the question store, the anchors service and the blocking tools | Accepted |
 | [0017](0017-acceptance-criteria.md) | Acceptance criteria per session (`set_acceptance_criteria`) | Accepted |
-| [0018](0018-git-mod-and-protocol.md) | The git mod and `git/*`: gix reads, CLI writes, line staging and `git/changes` | Accepted |
+| [0018](0018-git-mod-and-protocol.md) | The git mod and `git/*`: gix reads, CLI writes, line staging and `git/changes` | Accepted ; amended by 0046 |
 | [0019](0019-alert-engine.md) | Alert engine: one alert per source and key, auto-resolved, in the daemon | Accepted |
 | [0020](0020-walkthroughs.md) | Walkthroughs: the schema, `publish_walkthrough` and where they are kept | Accepted |
 | [0021](0021-diff-view.md) | The diff view: one review surface over any diff source | Accepted |
 | [0022](0022-review-threads.md) | Review threads: comments on diff lines, the pending review, and backends | Accepted |
-| [0023](0023-commands-and-keybindings.md) | Commands, the command palette and keybindings (`keybindings.toml`, `commands/*`) | Accepted |
+| [0023](0023-commands-and-keybindings.md) | Commands, the command palette and keybindings (`keybindings.toml`, `commands/*`) | Accepted ; amended by 0046 |
 | [0024](0024-agent-drafted-commit-messages.md) | Agent-drafted commit messages: a short-lived session, the staged diff, no tools | Accepted |
-| [0025](0025-search-mod.md) | Project search and replace: the search mod and `search/*` | Accepted |
+| [0025](0025-search-mod.md) | Project search and replace: the search mod and `search/*` | Accepted ; amended by 0046 |
 | [0026](0026-session-resume-and-forks.md) | Session resume: ended sessions, new chats with context, forks, retry and reopen | Accepted |
 | [0027](0027-watcher-ignored-folders.md) | The file watcher skips ignored folders, nested repositories and build caches | Accepted |
 | [0028](0028-worktrees-and-projects.md) | Worktrees are workspaces; the rail shows one icon per project (git common directory) | Accepted |
 | [0029](0029-agent-question-tools.md) | The agent's own question tools (`AskUserQuestion`, forms, plan approval) as chat cards, answered through the request that asked | Accepted |
 | [0030](0030-skill-questions-in-code.md) | Third-party skills' questions and findings, shown in the code without changing the skills | Accepted |
 | [0031](0031-in-app-updater.md) | The in-app updater: GitHub Releases, minisign against a compiled-in key, a two-rename swap, idle daemon handoff and a one-time rollback | Accepted |
-| [0032](0032-settings.md) | Settings: a daemon-side service for `settings.toml`, a schema contributed through the mod API, and a generic settings page | Accepted |
-| [0033](0033-mods-from-github.md) | Mods from GitHub repositories: pinned installs, a dry-run plan, content mods, and Claude plugins in Coqo's sessions | Accepted |
+| [0032](0032-settings.md) | Settings: a daemon-side service for `settings.toml`, a schema contributed through the mod API, and a generic settings page | Accepted ; amended by 0046 |
+| [0033](0033-mods-from-github.md) | Mods from GitHub repositories: pinned installs, a dry-run plan, content mods, and Claude plugins in Coqo's sessions | Superseded by 0046 |
 | [0034](0034-fetch-pull-push.md) | Fetch, pull and push through the user's own `git`: never prompting, redacted URLs, fast-forward-only pulls, never forced | Accepted |
 | [0035](0035-skeleton-plan-mode.md) | The skeleton on Claude Code's plan mode: `propose_skeleton` replaces ExitPlanMode, and approval plus `session/set_mode` is one approval (spike S8) | Accepted |
 | [0036](0036-skeletons.md) | Skeletons: the draft and its schema, checked in full; one skeleton per session with every revision kept; the review state gated in the daemon; `propose_skeleton` waits for an outcome that resolve hooks finish first | Accepted |
@@ -49,3 +49,4 @@ Architecture decisions for Coqo, one file per decision. See [ADR 0001](0001-reco
 | [0043](0043-workspace-symbol-index.md) | The workspace symbol index: tree-sitter definitions per workspace in the daemon (`coqo-symbols`), following the file index and open buffers, saved so a restart is warm, a `WorkspaceSymbolProvider` seam for LSP, and approximate `definitionAt`/`referencesAt` | Accepted |
 | [0044](0044-bolt-intellisense-service.md) | The ⚡ bolt: a daemon `intellisense/*` service over the LSP manager, one switch per language (Java and Kotlin apart) kept per workspace over repo and user settings, an agent wake policy with an idle sleep, and a `ServerInstaller` seam for #452 | Accepted |
 | [0045](0045-language-server-installs.md) | Language server installs: turning a language on is the consent; pinned upstream releases verified by a pinned SHA-256 before a safe unpack, or the user's own npm (`--ignore-scripts`) and Go; atomic staging under `<data>/language-servers/<id>/<version>/`; two versions kept for rollback; the user's own server always wins | Accepted |
+| [0046](0046-remove-the-mod-system.md) | Remove the mod system: built-ins are plain crates, the mod API folds into the kernel, `mods/git` and `mods/search` become `crates/git` and `crates/search` | Accepted |

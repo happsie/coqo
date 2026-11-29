@@ -16,7 +16,7 @@ use coqo_agents::model::{ProviderAction, ProviderActionRun, ProviderCapabilities
 use coqo_agents::{
     AgentProvider, ProviderError, ProviderSession, ResumeRequest, SessionContext, SessionEvents,
 };
-use coqo_mod_api::BoxFuture;
+use coqo_kernel::BoxFuture;
 use tokio::io::AsyncReadExt as _;
 
 use crate::detect::{Detection, Detector, adapter_bin};

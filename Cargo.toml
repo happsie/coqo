@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
-# Built-in core mods live under `mods/` (PLAN §6).
-members = ["crates/*", "mods/*"]
+members = ["crates/*"]
 # Vendored, patched third-party crates keep their own lints and are not members.
 exclude = ["third_party"]
 

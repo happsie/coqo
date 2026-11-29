@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use coqo_git::testing::Fixture;
 use coqo_kernel::mods::BuiltinMods;
-use coqo_mod_git::testing::Fixture;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::git::{
     self as gm, DiffSide, FileChange, GitChangeKind, LineKind, LineSelection, RepoParams,
@@ -49,7 +49,7 @@ async fn harness(with_git: bool) -> Harness {
     let ws_handle = Arc::clone(&workspaces);
     let mut builtins = BuiltinMods::new();
     if with_git {
-        builtins = builtins.with(coqo_mod_git::MANIFEST, coqo_mod_git::GitMod::default());
+        builtins = builtins.with(coqo_git::MANIFEST, coqo_git::GitMod::default());
     }
     let mods = Mods::load(builtins);
     mods.start().await;

@@ -5,7 +5,7 @@
 //! folder as the remote; and the branch picker as an overlay with its
 //! "New branch…" button.
 
-use coqo_mod_git::testing::bare;
+use coqo_git::testing::bare;
 use coqo_protocol::methods::git::Head;
 
 use super::*;

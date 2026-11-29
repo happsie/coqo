@@ -14,22 +14,22 @@
 //! `Send + Sync` type.
 //!
 //! Points with a [`ContributionPoint`] marker type (every point in
-//! [`coqo_mod_api::points`], and any a crate defines the same way) have typed
+//! [`coqo_kernel::points`], and any a crate defines the same way) have typed
 //! shorthands: [`declare`](ContributionRegistry::declare),
 //! [`contributions_of`](ContributionRegistry::contributions_of) and
 //! [`get_of`](ContributionRegistry::get_of).
 //! [`declare_mod_api_points`](ContributionRegistry::declare_mod_api_points)
-//! declares all of `coqo_mod_api::points`. Mods contribute through the
+//! declares all of `coqo_kernel::points`. Mods contribute through the
 //! type-erased [`contribute_any`](ContributionRegistry::contribute_any),
-//! which the kernel's [`ModHost`](coqo_mod_api::ModHost) uses.
+//! which the kernel's [`ModHost`](coqo_kernel::ModHost) uses.
 
 use std::any::{Any, TypeId, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use coqo_mod_api::points::{self, ContributionPoint};
-use coqo_mod_api::{AnyArc, ModError};
+use crate::points::{self, ContributionPoint};
+use crate::{AnyArc, ModError};
 use tokio::sync::watch;
 
 use crate::id::{ContributionId, ContributionPointId, ProviderId};
@@ -212,10 +212,10 @@ impl ContributionRegistry {
     }
 
     /// Declares every contribution point of the mod API
-    /// ([`coqo_mod_api::points::ALL`]) with its value type. The kernel's mod
+    /// ([`coqo_kernel::points::ALL`]) with its value type. The kernel's mod
     /// host does this when it is created. Idempotent.
     pub fn declare_mod_api_points(&self) -> Result<(), ContributionError> {
-        // Keep in step with `coqo_mod_api::points`; a test checks the ids
+        // Keep in step with `crate::points`; a test checks the ids
         // against `points::ALL`.
         self.declare::<points::Commands>()?;
         self.declare::<points::CommandHandlers>()?;
@@ -264,7 +264,7 @@ impl ContributionRegistry {
 
     /// [`contribute`](Self::contribute) with a type-erased value: an
     /// [`AnyArc`] holding an `Arc` of the point's value type, as mods hand it
-    /// to the [`ModHost`](coqo_mod_api::ModHost). The registry keeps that
+    /// to the [`ModHost`](coqo_kernel::ModHost). The registry keeps that
     /// `Arc`, so readers get the mod's own value back.
     pub fn contribute_any(
         &self,
@@ -633,7 +633,7 @@ mod tests {
     fn erased_contributions_keep_the_arc_and_check_the_type() {
         let registry = ContributionRegistry::new();
         registry.declare::<points::Commands>().unwrap();
-        let command = Arc::new(coqo_mod_api::contrib::Command::new(cid("x"), "X"));
+        let command = Arc::new(crate::contrib::Command::new(cid("x"), "X"));
         registry
             .contribute_any(
                 &point("commands"),

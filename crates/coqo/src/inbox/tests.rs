@@ -297,7 +297,7 @@ impl InboxDaemon {
         let workspaces = Arc::new(coqod::workspace::WorkspaceService::open(data).unwrap());
         let mods = coqod::mods::Mods::load(
             coqo_kernel::mods::BuiltinMods::new()
-                .with(coqo_mod_git::MANIFEST, coqo_mod_git::GitMod::default()),
+                .with(coqo_git::MANIFEST, coqo_git::GitMod::default()),
         );
         runtime.block_on(mods.start());
         let (started, stop_mods) = (mods.clone(), stop.clone());
@@ -846,7 +846,7 @@ fn the_local_action_follows_where_the_code_is() {
 
 #[test]
 fn clone_runs_through_the_route_then_opens_the_project() {
-    use coqo_mod_git::testing::{Fixture as Repo, bare};
+    use coqo_git::testing::{Fixture as Repo, bare};
 
     let fixture = Fixture::new(InboxSnapshot::default());
     // A bare repository stands in for the host: no network.

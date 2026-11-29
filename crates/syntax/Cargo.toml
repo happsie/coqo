@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 # The built-in `coqo.syntax` mod contributes the bundled languages.
-coqo-mod-api = { path = "../mod-api" }
+coqo-kernel = { path = "../kernel" }
 # Same tree-sitter and grammar versions as gpui-component (coqo-ui's
 # highlighter), so each grammar's C code is linked once. All MIT.
 tree-sitter = "0.26.13"

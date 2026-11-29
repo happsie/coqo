@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use coqo_acp_host::{AgentTerminal, AgentTerminals, TerminalExit, TerminalRequest, TerminalText};
 use coqo_agents::model::SessionId;
-use coqo_mod_api::BoxFuture;
+use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::terminal::{TermSize, TerminalStatus};
 
 use super::{SpawnSpec, Terminal, Terminals};

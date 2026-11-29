@@ -13,7 +13,7 @@ use coqo_agents::{
     ManagerOptions, SessionManager, SessionStore, StaticProviders, testing::ScriptedProvider,
 };
 use coqo_client::{DaemonPaths, RuntimeDir, connect};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_protocol::{
     Client, ClientConfig, Router, Server, ServerConfig,
     daemon::{Shutdown, ShutdownParams},
@@ -428,7 +428,7 @@ impl AgentDaemon {
         let git = review.then(|| {
             let mods = coqod::mods::Mods::load(
                 coqo_kernel::mods::BuiltinMods::new()
-                    .with(coqo_mod_git::MANIFEST, coqo_mod_git::GitMod::default()),
+                    .with(coqo_git::MANIFEST, coqo_git::GitMod::default()),
             );
             runtime.block_on(mods.start());
             let (started, stop_mods) = (mods.clone(), stop.clone());

@@ -53,10 +53,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use coqo_agents::SessionManager;
+use coqo_git::{ErrorKind as GitErrorKind, Git, GitError, Removal, Repo};
 use coqo_githost::remote::RemoteKey;
 use coqo_githost::{ChangeRef, ChangeState, GitHostError, ProviderKind, RepoRef};
-use coqo_mod_api::Service as _;
-use coqo_mod_git::{ErrorKind as GitErrorKind, Git, GitError, Removal, Repo};
+use coqo_kernel::Service as _;
 use coqo_protocol::methods::agents::{AgentState, ListSessionsParams};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::inbox::{self as im};
