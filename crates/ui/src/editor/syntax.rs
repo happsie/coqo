@@ -10,7 +10,10 @@
 //! undo and a whole-text replacement all follow without a separate path.
 //!
 //! This is the seam for an LSP (`textDocument/documentSymbol`, #47): views
-//! ask the editor for [`OutlineItem`]s and never for a tree.
+//! ask the editor for [`OutlineItem`]s and never for a tree. A language
+//! server's outline ([`CodeEditor::set_server_outline`], #451) replaces the
+//! parsed one for the text revision it was made of; once the text changes,
+//! the parsed one shows again until the server answers anew.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,6 +40,16 @@ pub(super) struct SyntaxDoc {
     /// The text revision the editor's fold candidates are of, and what each
     /// candidate holds (by its start line).
     folds: Option<FoldIndex>,
+    /// A language server's outline, the text revision it is of, and its
+    /// symbols in document order.
+    server: Option<ServerOutline>,
+}
+
+/// A language server's outline of one text revision.
+struct ServerOutline {
+    key: (u64, usize),
+    items: Vec<OutlineItem>,
+    symbols: Rc<Vec<Symbol>>,
 }
 
 impl SyntaxDoc {
@@ -45,6 +58,15 @@ impl SyntaxDoc {
         self.parsed = None;
         self.symbols = None;
         self.folds = None;
+        self.server = None;
+    }
+}
+
+/// `items` and everything inside them.
+fn flatten(items: &[OutlineItem], out: &mut Vec<Symbol>) {
+    for item in items {
+        out.push(item.symbol.clone());
+        flatten(&item.children, out);
     }
 }
 
@@ -75,9 +97,56 @@ impl CodeEditor {
         syntax.parsed.as_ref().map(|(doc, _)| f(doc))
     }
 
+    /// Which text revision the editor shows: pass it back with
+    /// [`set_server_outline`](Self::set_server_outline).
+    pub fn text_key(&self, cx: &App) -> (u64, usize) {
+        let state = self.state.read(cx);
+        (state.document_revision(), state.text().len())
+    }
+
+    /// A language server's outline of the text at `key` (from
+    /// [`text_key`](Self::text_key) when it was asked), in place of the parsed
+    /// one while the text is still that.
+    pub fn set_server_outline(
+        &mut self,
+        key: (u64, usize),
+        items: Vec<OutlineItem>,
+        cx: &mut Context<Self>,
+    ) {
+        if key != self.text_key(cx) {
+            return;
+        }
+        let mut symbols = Vec::new();
+        flatten(&items, &mut symbols);
+        symbols.sort_by_key(|s| (s.range.start, std::cmp::Reverse(s.range.end)));
+        self.syntax.borrow_mut().server = Some(ServerOutline {
+            key,
+            items,
+            symbols: Rc::new(symbols),
+        });
+        cx.notify();
+    }
+
+    /// Whether there is an outline to show: a parsed language's, or a
+    /// language server's.
+    pub fn has_outline(&self, cx: &App) -> bool {
+        self.has_symbols() || self.server_outline(cx).is_some()
+    }
+
+    /// The server's outline, if it is of the current text.
+    fn server_outline(&self, cx: &App) -> Option<(Vec<OutlineItem>, Rc<Vec<Symbol>>)> {
+        let key = self.text_key(cx);
+        let syntax = self.syntax.borrow();
+        let server = syntax.server.as_ref().filter(|s| s.key == key)?;
+        Some((server.items.clone(), server.symbols.clone()))
+    }
+
     /// The symbols of the text as a tree, in document order. Empty for a
     /// language without symbols.
     pub fn outline(&self, cx: &App) -> Vec<OutlineItem> {
+        if let Some((items, _)) = self.server_outline(cx) {
+            return items;
+        }
         self.with_document(cx, Document::outline)
             .unwrap_or_default()
     }
@@ -85,6 +154,9 @@ impl CodeEditor {
     /// Every symbol, in document order. Kept until the text changes, so
     /// asking on every cursor move is cheap.
     pub fn symbols(&self, cx: &App) -> Rc<Vec<Symbol>> {
+        if let Some((_, symbols)) = self.server_outline(cx) {
+            return symbols;
+        }
         if self.with_document(cx, |_| ()).is_none() {
             return Rc::default();
         }

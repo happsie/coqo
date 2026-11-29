@@ -23,13 +23,23 @@
 //!   file's server is not running (`LSP_NOT_RUNNING`), the [`fallback`]
 //!   answers approximately (a tree-sitter index, #301), labelled so, and a
 //!   notice says that intellisense is off, linking to the bolt.
+//! - **Peek:** a definition's lines inline, under the line it was asked
+//!   from ([`peek`]).
+//! - **Hierarchies:** the type hierarchy (subtypes, supertypes) and the
+//!   call hierarchy (callers, callees) open a tab that expands lazily
+//!   ([`hierarchy`]).
+//! - **Outline:** with the file's language on, the language server's
+//!   symbols replace the parsed outline and breadcrumbs
+//!   (`CodeEditor::set_server_outline`).
 //! - **History:** every jump remembers where it came from. Back and forward
 //!   walk that history across files and tabs; "Go to last edit location"
 //!   returns to the last place the user typed ([`history`]).
 
 pub mod fallback;
+pub mod hierarchy;
 pub mod history;
 pub mod navigator;
+pub mod peek;
 pub mod readonly;
 pub mod results;
 
@@ -61,6 +71,12 @@ coqo_ui::gpui::actions!(
         GoToImplementation,
         /// List every reference to the symbol at the cursor.
         FindReferences,
+        /// Show the definition of the symbol at the cursor inline.
+        PeekDefinition,
+        /// Show the subtypes and supertypes of the type at the cursor.
+        ShowTypeHierarchy,
+        /// Show the callers and callees of the function at the cursor.
+        ShowCallHierarchy,
         /// Go back to where you were before the last jump.
         NavigateBack,
         /// Go forward again.
@@ -118,6 +134,8 @@ pub struct Origin {
     pub rev: Option<u64>,
     /// The identifier at `at`, for titles ("References to total").
     pub word: Option<String>,
+    /// The text of `at`'s line, for sources that count characters.
+    pub line: String,
 }
 
 /// The keys. VS Code's: F12 and its modifiers; back and forward on
@@ -181,6 +199,28 @@ pub fn init(cx: &mut App) {
             )
             .key("shift-f12")
             .context(file),
+            Command::new(
+                "navigate.peek_definition",
+                "Peek definition",
+                "Navigate",
+                PeekDefinition,
+            )
+            .key("alt-f12")
+            .context(file),
+            Command::new(
+                "navigate.type_hierarchy",
+                "Show type hierarchy",
+                "Navigate",
+                ShowTypeHierarchy,
+            )
+            .context(file),
+            Command::new(
+                "navigate.call_hierarchy",
+                "Show call hierarchy",
+                "Navigate",
+                ShowCallHierarchy,
+            )
+            .context(file),
             Command::new("navigate.back", "Navigate back", "Navigate", NavigateBack)
                 .key(keys::BACK),
             Command::new(
@@ -202,6 +242,7 @@ pub fn init(cx: &mut App) {
     navigator::init(cx);
     register_tab_kind(cx, readonly::KIND, |_, _, _| None);
     register_tab_kind(cx, results::KIND, |_, _, _| None);
+    register_tab_kind(cx, hierarchy::KIND, |_, _, _| None);
 }
 
 /// The window-level navigation actions, for the shell's root element.
@@ -233,6 +274,34 @@ pub fn go(kind: NavKind, origin: Origin, window: &mut Window, cx: &mut App) {
     if let Some(nav) = Navigator::for_window(window, cx) {
         nav.update(cx, |nav, cx| nav.go(kind, origin, window, cx));
     }
+}
+
+/// Peek at the definition of the symbol at `origin`, under `anchor` (a
+/// point in the window).
+pub fn peek(
+    origin: Origin,
+    anchor: coqo_ui::gpui::Point<coqo_ui::gpui::Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(nav) = Navigator::for_window(window, cx) {
+        nav.update(cx, |nav, cx| nav.peek(origin, anchor, window, cx));
+    }
+}
+
+/// Open `kind`'s hierarchy of the symbol at `origin` in `window`.
+pub fn show_hierarchy(
+    kind: hierarchy::HierarchyKind,
+    origin: Origin,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    // After the asking tab's update: opening a tab reads the active one.
+    window.defer(cx, move |window, cx| {
+        if let Some(nav) = Navigator::for_window(window, cx) {
+            nav.update(cx, |nav, cx| nav.open_hierarchy(kind, origin, window, cx));
+        }
+    });
 }
 
 /// A location's file name and the folder it is in, for rows: `Cart.kt`

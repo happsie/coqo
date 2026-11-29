@@ -44,6 +44,7 @@ use coqo_ui::{
 
 use super::{
     NavKind, Navigator,
+    hierarchy::{HierarchyKind, HierarchyTab, State as HierarchyState},
     readonly::{Body, ReadOnlyDoc},
     results::ResultsTab,
 };
@@ -566,6 +567,56 @@ fn the_last_edit_location_is_remembered() {
     });
 }
 
+/// Turn Kotlin on with the bolt, as the user would.
+fn turn_kotlin_on(ui: &mut Ui) {
+    use coqo_protocol::methods::intellisense as ism;
+    let (workspace, _) = ui.workspace().unwrap();
+    ui.fixture.daemon.with_client(async |client| {
+        client
+            .request::<ism::Set>(ism::SetParams {
+                workspace,
+                language: "kotlin".into(),
+                on: true,
+            })
+            .await
+            .unwrap();
+    });
+}
+
+/// With Kotlin on (the bolt), the outline and breadcrumbs are the language
+/// server's (#194's views read them through `CodeEditor::outline`).
+#[test]
+fn the_outline_comes_from_the_language_server_when_it_is_on() {
+    let mut ui = open_ui();
+    turn_kotlin_on(&mut ui);
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let editor = ui.code(&cart).unwrap();
+    // The mock nests `fn total` in `class Cart`.
+    ui.wait_for("the server's outline", |ui| {
+        ui.cx.read(|cx| {
+            let outline = editor.read(cx).outline(cx);
+            outline.len() == 1
+                && outline[0].symbol.name == "Cart"
+                && outline[0]
+                    .children
+                    .iter()
+                    .map(|c| c.symbol.name.as_str())
+                    .eq(["total"])
+        })
+    });
+    // The breadcrumbs too (the mock's ranges cover a symbol's name only).
+    let at = CART.find("total").unwrap() + 1;
+    let crumbs: Vec<(String, Vec<String>)> = ui.cx.read(|cx| {
+        editor
+            .read(cx)
+            .symbols_at(at, cx)
+            .into_iter()
+            .map(|s| (s.name, s.container))
+            .collect()
+    });
+    assert_eq!(crumbs, [("total".to_owned(), vec!["Cart".to_owned()])]);
+}
+
 /// Renders the picker and the references tab offscreen to PNGs for
 /// docs/design/navigation.md. Needs a GPU:
 /// `cargo test -p coqo -- --ignored navigation_screenshots`. Writes to
@@ -628,6 +679,7 @@ fn navigation_screenshots() {
         at: Pos::new(3, 47),
         rev: None,
         word: Some("total".into()),
+        line: "    fun total(cart: Cart): Money = rules.total(cart.lines)".into(),
     };
     let info = WorkspaceInfo {
         id: ws.clone(),
@@ -642,10 +694,44 @@ fn navigation_screenshots() {
         open: true,
         project: None,
     };
-    for (shot, picker) in [("picker", true), ("references", false)] {
+    let item = |name: &str, detail: &str, path: &str, line: u32| lspm::HierarchyItem {
+        handle: name.into(),
+        name: name.into(),
+        kind: lspm::SymbolKind::Class,
+        detail: Some(detail.into()),
+        target: Target::Workspace {
+            root,
+            path: path.into(),
+        },
+        uri: String::new(),
+        range: TextRange::new(Pos::new(line, 0), Pos::new(line, 5)),
+        selection: TextRange::new(Pos::new(line, 0), Pos::new(line, 5)),
+        server: "jdtls".into(),
+    };
+    let hierarchy = vec![
+        (0, item("PriceRules", "shop", java, 2), Vec::new()),
+        (1, item("DefaultRules", "shop", java, 5), Vec::new()),
+        (
+            1,
+            item("HolidayRules", "shop.seasonal", kotlin, 2),
+            Vec::new(),
+        ),
+        (
+            2,
+            item("BlackFridayRules", "shop.seasonal", kotlin, 9),
+            Vec::new(),
+        ),
+    ];
+    for (shot, picker) in [
+        ("picker", Some(true)),
+        ("references", Some(false)),
+        ("hierarchy", None),
+        ("peek", None),
+    ] {
         for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
             let (origin, info) = (origin.clone(), info.clone());
             let (implementations, references) = (implementations.clone(), references.clone());
+            let hierarchy = hierarchy.clone();
             let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
                 crate::workspace::init(None, cx);
                 crate::shell::init(cx);
@@ -662,18 +748,41 @@ fn navigation_screenshots() {
                     let nav = Navigator::for_window(window, cx).unwrap();
                     cx.spawn_in(window, async move |_, cx| {
                         cx.update(|window, cx| {
-                            nav.update(cx, |nav, cx| {
-                                if picker {
-                                    nav.show_picker(
-                                        NavKind::Implementation,
-                                        origin,
-                                        implementations,
+                            nav.update(cx, |nav, cx| match (shot, picker) {
+                                (_, Some(true)) => nav.show_picker(
+                                    NavKind::Implementation,
+                                    origin,
+                                    implementations,
+                                    false,
+                                    window,
+                                    cx,
+                                ),
+                                (_, Some(false)) => {
+                                    nav.open_results(&origin, references, false, window, cx)
+                                }
+                                ("hierarchy", None) => {
+                                    let mut origin = origin;
+                                    origin.word = Some("PriceRules".into());
+                                    nav.open_prepared_hierarchy(origin, hierarchy, window, cx)
+                                }
+                                _ => {
+                                    nav.open_results(
+                                        &origin,
+                                        references.clone(),
                                         false,
                                         window,
                                         cx,
+                                    );
+                                    nav.show_peek(
+                                        origin,
+                                        vec![
+                                            implementations[0].clone(),
+                                            implementations[2].clone(),
+                                        ],
+                                        coqo_ui::gpui::point(px(760.), px(330.)),
+                                        window,
+                                        cx,
                                     )
-                                } else {
-                                    nav.open_results(&origin, references, false, window, cx)
                                 }
                             })
                         })
@@ -689,4 +798,221 @@ fn navigation_screenshots() {
             println!("wrote {}", path.display());
         }
     }
+}
+
+/// The rows a hierarchy tab shows: (depth, name).
+fn rows(ui: &mut Ui, tab: &Entity<HierarchyTab>) -> Vec<(usize, String)> {
+    ui.cx.read(|cx| {
+        let t = tab.read(cx);
+        t.visible()
+            .into_iter()
+            .map(|ix| (t.nodes()[ix].depth, t.nodes()[ix].item.name.clone()))
+            .collect()
+    })
+}
+
+fn row_ix(ui: &mut Ui, tab: &Entity<HierarchyTab>, name: &str) -> usize {
+    ui.cx.read(|cx| {
+        let t = tab.read(cx);
+        t.visible()
+            .into_iter()
+            .find(|ix| t.nodes()[*ix].item.name == name)
+            .unwrap_or_else(|| panic!("no row {name}"))
+    })
+}
+
+fn show_hierarchy(
+    ui: &mut Ui,
+    file: &Entity<FileEditor>,
+    kind: HierarchyKind,
+) -> Entity<HierarchyTab> {
+    let file = file.clone();
+    ui.frame(|window, cx| file.update(cx, |f, cx| f.show_hierarchy(kind, window, cx)));
+    ui.wait_for("the hierarchy tab", |ui| {
+        ui.active_tab::<HierarchyTab>().is_some()
+    });
+    ui.active_tab::<HierarchyTab>().unwrap()
+}
+
+#[test]
+fn the_type_hierarchy_expands_lazily_both_ways() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "Cart") + 1);
+    let tab = show_hierarchy(&mut ui, &cart, HierarchyKind::Type);
+    assert_eq!(
+        ui.cx
+            .read(|cx| coqo_ui::dock::TabItem::title(tab.read(cx), cx))
+            .as_ref(),
+        "Type hierarchy of Cart"
+    );
+    // Subtypes first: the type, opened one level.
+    ui.wait_for("the subtypes", |ui| {
+        rows(ui, &tab) == [(0, "Cart".to_owned()), (1, "Child".to_owned())]
+    });
+    // Nothing below `Child` is asked for until it is opened.
+    let child = row_ix(&mut ui, &tab, "Child");
+    assert!(
+        ui.cx
+            .read(|cx| tab.read(cx).nodes()[child].children.is_none())
+    );
+    ui.frame(|window, cx| window.click(("nav-hier-toggle", child), cx));
+    ui.wait_for("Child's subtypes", |ui| rows(ui, &tab).len() == 3);
+    // The other way.
+    ui.frame(|window, cx| window.click(("nav-hier-direction", 1usize), cx));
+    ui.wait_for("the supertypes", |ui| {
+        rows(ui, &tab) == [(0, "Cart".to_owned()), (1, "Base".to_owned())]
+    });
+    // A row opens its type.
+    let base = row_ix(&mut ui, &tab, "Base");
+    ui.frame(|window, cx| window.click(("nav-hier-node", base), cx));
+    ui.wait_for("Base's file", |ui| ui.active_tab::<FileEditor>().is_some());
+}
+
+#[test]
+fn the_call_hierarchy_shows_callers_and_callees() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    let tab = show_hierarchy(&mut ui, &cart, HierarchyKind::Call);
+    ui.wait_for("the callers", |ui| {
+        rows(ui, &tab) == [(0, "total".to_owned()), (1, "caller".to_owned())]
+    });
+    let caller = row_ix(&mut ui, &tab, "caller");
+    assert_eq!(ui.cx.read(|cx| tab.read(cx).nodes()[caller].calls.len()), 1);
+    ui.frame(|window, cx| window.click(("nav-hier-direction", 1usize), cx));
+    ui.wait_for("the callees", |ui| {
+        rows(ui, &tab) == [(0, "total".to_owned()), (1, "callee".to_owned())]
+    });
+    // A callee opens too, lazily.
+    let callee = row_ix(&mut ui, &tab, "callee");
+    ui.frame(|window, cx| window.click(("nav-hier-toggle", callee), cx));
+    ui.wait_for("the callee's callees", |ui| rows(ui, &tab).len() == 3);
+}
+
+#[test]
+fn a_hierarchy_without_a_server_says_intellisense_is_off() {
+    let mut ui = open_ui();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "Cart") + 1);
+    let tab = show_hierarchy(&mut ui, &cart, HierarchyKind::Type);
+    ui.wait_for("the notice", |ui| {
+        ui.cx.read(|cx| {
+            *tab.read(cx).state() == HierarchyState::Off("Intellisense is off for Kotlin".into())
+        })
+    });
+    ui.frame(|window, _| assert!(window.try_find("nav-hier-bolt").is_some()));
+}
+
+const SHOP: &str =
+    "package shop\n\nclass Shop {\n    fun größe(): Int = 1\n    fun total(): Int = größe()\n}\n";
+
+/// With intellisense off, the symbol index (#301) answers: a definition
+/// jumps (UTF-8 columns after a non-ASCII name), references open labelled
+/// approximate.
+#[test]
+fn without_a_server_the_symbol_index_answers_approximately() {
+    use coqo_protocol::methods::symbols as symm;
+    let mut ui = open_ui();
+    write(&ui.fixture.project, "src/main/kotlin/Shop.kt", SHOP);
+    let (workspace, _) = ui.workspace().unwrap();
+    let shop = ui.open("src/main/kotlin/Shop.kt");
+    // Wait for the index to know the file.
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let ws = workspace.clone();
+        let found = ui.fixture.daemon.with_client(async |client| {
+            client
+                .request::<symm::Search>(symm::SearchParams {
+                    workspace: ws,
+                    query: "größe".into(),
+                    kinds: None,
+                    path: None,
+                    limit: None,
+                })
+                .await
+                .is_ok_and(|r| !r.symbols.is_empty())
+        });
+        if found {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the index never found größe");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // `größe()` in `total`.
+    ui.put_cursor(&shop, SHOP.rfind("größe").unwrap() + 1);
+    ui.navigate(&shop, NavKind::Definition);
+    let def = SHOP.find("größe").unwrap();
+    let line_start = SHOP[..def].rfind('\n').unwrap() + 1;
+    ui.wait_for("the approximate jump", |ui| {
+        ui.cursor(&shop) == Some(Pos::new(3, (def - line_start) as u32))
+    });
+    assert_eq!(
+        ui.notice().as_deref(),
+        Some("Intellisense is off for Kotlin: these results are approximate")
+    );
+    ui.navigate(&shop, NavKind::References);
+    ui.wait_for("the approximate references", |ui| {
+        ui.active_tab::<ResultsTab>().is_some()
+    });
+    ui.frame(|window, _| assert!(window.try_find("nav-results-approximate").is_some()));
+    let results = ui.active_tab::<ResultsTab>().unwrap();
+    let count: usize = ui.cx.read(|cx| {
+        results
+            .read(cx)
+            .groups()
+            .iter()
+            .map(|g| g.items.len())
+            .sum()
+    });
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn peek_shows_the_definition_inline_and_opens_it() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, rat(CART, "total") + 1);
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::PeekDefinition), cx));
+    let nav = ui.navigator();
+    ui.wait_for("the peek's lines", |ui| {
+        ui.cx.read(|cx| {
+            nav.read(cx)
+                .peek_card()
+                .and_then(|p| p.read(cx).snippet(0).cloned())
+                .is_some()
+        })
+    });
+    let snippet = ui.cx.read(|cx| {
+        nav.read(cx)
+            .peek_card()
+            .unwrap()
+            .read(cx)
+            .snippet(0)
+            .cloned()
+            .unwrap()
+    });
+    assert_eq!(snippet.first, 0);
+    assert_eq!(snippet.lines[1], "fn total");
+    // The cursor has not moved.
+    assert_eq!(ui.cursor(&cart).map(|p| p.line), Some(2));
+    // Escape closes it.
+    let mut vcx = VisualTestContext::from_window(ui.window, &ui.cx);
+    vcx.simulate_keystrokes("escape");
+    ui.wait_for("the peek to close", |ui| {
+        ui.cx.read(|cx| nav.read(cx).peek_card().is_none())
+    });
+    // Open goes there, remembered for back.
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::PeekDefinition), cx));
+    ui.wait_for("the peek", |ui| {
+        ui.cx.read(|cx| nav.read(cx).peek_card().is_some())
+    });
+    ui.frame(|window, cx| window.click("nav-peek-open", cx));
+    ui.wait_for("the definition", |ui| {
+        ui.cursor(&cart) == Some(Pos::new(1, 3))
+    });
+    assert!(ui.cx.read(|cx| nav.read(cx).history().can_back()));
 }

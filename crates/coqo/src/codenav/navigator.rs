@@ -19,7 +19,7 @@ use coqo_ui::{
     gpui::{
         AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
         FocusHandle, Focusable, FontWeight, Global, InteractiveElement as _, IntoElement,
-        KeyDownEvent, ParentElement as _, Render, ScrollHandle, SharedString,
+        KeyDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
         deferred, div, px,
     },
@@ -29,7 +29,9 @@ use coqo_ui::{
 use super::{
     NavKind, Origin, display_parts, fallback,
     history::{Doc, NavHistory, Place},
-    language_of, readonly, results,
+    language_of,
+    peek::{self, Peek, PeekEvent},
+    readonly, results,
 };
 use crate::{
     daemon::{Daemon, DaemonError},
@@ -68,6 +70,12 @@ pub struct NavNotice {
 enum Overlay {
     Picker(Entity<Picker>, #[allow(dead_code)] Subscription),
     Notice(NavNotice),
+    /// A peek, and where its top left goes.
+    Peek(
+        Entity<Peek>,
+        #[allow(dead_code)] Subscription,
+        Point<Pixels>,
+    ),
 }
 
 /// A window's navigation.
@@ -79,6 +87,8 @@ pub struct Navigator {
     generation: u64,
     /// A request slower than [`QUIET_FOR`] is in flight.
     busy: Option<NavKind>,
+    /// A definition request is a peek, shown here.
+    peek_at: Option<Point<Pixels>>,
     overlay: Option<Overlay>,
     _request: Option<Task<()>>,
     _busy_timer: Option<Task<()>>,
@@ -115,6 +125,7 @@ impl Navigator {
             last_edit: None,
             generation: 0,
             busy: None,
+            peek_at: None,
             overlay: None,
             _request: None,
             _busy_timer: None,
@@ -175,6 +186,7 @@ impl Navigator {
         self.generation += 1;
         let generation = self.generation;
         self.overlay = None;
+        self.peek_at = None;
         let Some(daemon) = Daemon::global(cx) else {
             return;
         };
@@ -227,6 +239,19 @@ impl Navigator {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// Ask for the definition at `origin` and show it in a peek under
+    /// `anchor` (a point in the window).
+    pub fn peek(
+        &mut self,
+        origin: Origin,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.go(NavKind::Definition, origin, window, cx);
+        self.peek_at = Some(anchor);
     }
 
     fn answered(
@@ -301,6 +326,12 @@ impl Navigator {
             }
             return;
         }
+        if let Some(anchor) = self.peek_at.take()
+            && !locations.is_empty()
+        {
+            self.show_peek(origin, locations, anchor, window, cx);
+            return;
+        }
         match locations.len() {
             0 => self.show_notice(
                 NavNotice {
@@ -310,7 +341,8 @@ impl Navigator {
                 window,
                 cx,
             ),
-            1 if !approximate => {
+            // One answer: there (an approximate one too; the notice says so).
+            1 => {
                 let location = locations.into_iter().next().expect("one");
                 self.jump(&origin.workspace, &location, Some(from), window, cx);
             }
@@ -362,6 +394,53 @@ impl Navigator {
         cx.notify();
     }
 
+    pub(super) fn show_peek(
+        &mut self,
+        origin: Origin,
+        locations: Vec<Location>,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let roots = roots(&origin.workspace, window, cx);
+        let card = cx.new(|cx| Peek::new(origin, locations, roots, cx));
+        let sub = cx.subscribe_in(&card, window, |this, card, event, window, cx| {
+            let (workspace, from) = {
+                let p = card.read(cx);
+                (
+                    p.origin.workspace.clone(),
+                    Place {
+                        doc: Doc::File {
+                            workspace: p.origin.workspace.clone(),
+                            root: p.origin.root,
+                            path: p.origin.path.clone(),
+                        },
+                        at: p.origin.at,
+                    },
+                )
+            };
+            match event {
+                PeekEvent::Open(location) => {
+                    this.overlay = None;
+                    this.jump(&workspace, location, Some(from), window, cx);
+                }
+                PeekEvent::Dismissed => this.dismiss(window, cx),
+            }
+        });
+        card.update(cx, |p, cx| p.focus.focus(window, cx));
+        self.overlay = Some(Overlay::Peek(card, sub, anchor));
+        cx.notify();
+    }
+
+    /// The peek showing, if any.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn peek_card(&self) -> Option<&Entity<Peek>> {
+        match &self.overlay {
+            Some(Overlay::Peek(card, ..)) => Some(card),
+            _ => None,
+        }
+    }
+
     pub(super) fn open_results(
         &mut self,
         origin: &Origin,
@@ -381,9 +460,52 @@ impl Navigator {
         });
     }
 
+    /// Open a hierarchy tab for the symbol at `origin`.
+    pub fn open_hierarchy(
+        &mut self,
+        kind: super::hierarchy::HierarchyKind,
+        origin: Origin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlay = None;
+        let Some(dock) = self.dock.upgrade() else {
+            return;
+        };
+        let tab = cx.new(|cx| super::hierarchy::HierarchyTab::new(kind, origin, cx));
+        dock.update(cx, |dock, cx| {
+            dock.open_tab(AnyTab::new(tab), window, cx);
+        });
+    }
+
+    /// Open a hierarchy tab already expanded (screenshots).
+    #[cfg(test)]
+    pub fn open_prepared_hierarchy(
+        &mut self,
+        origin: Origin,
+        rows: Vec<(usize, lspm::HierarchyItem, Vec<lspm::TextRange>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(dock) = self.dock.upgrade() else {
+            return;
+        };
+        let tab = cx.new(|cx| {
+            super::hierarchy::HierarchyTab::prepared(
+                super::hierarchy::HierarchyKind::Type,
+                origin,
+                rows,
+                cx,
+            )
+        });
+        dock.update(cx, |dock, cx| {
+            dock.open_tab(AnyTab::new(tab), window, cx);
+        });
+    }
+
     /// Close the picker or the notice, back to where the focus was.
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let had_picker = matches!(self.overlay, Some(Overlay::Picker(..)));
+        let had_picker = matches!(self.overlay, Some(Overlay::Picker(..) | Overlay::Peek(..)));
         self.overlay = None;
         if had_picker && let Some(dock) = self.dock.upgrade() {
             let focus = {
@@ -689,7 +811,7 @@ pub(super) fn language_chip(language: &str, cx: &App) -> AnyElement {
 }
 
 /// Open the ⚡ bolt's popover (#48), where the language is switched on.
-fn open_bolt(window: &mut Window, cx: &mut App) {
+pub(super) fn open_bolt(window: &mut Window, cx: &mut App) {
     let Some(bolt) = crate::intellisense::Bolt::global(cx) else {
         return;
     };
@@ -702,11 +824,27 @@ fn open_bolt(window: &mut Window, cx: &mut App) {
 }
 
 impl Render for Navigator {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
+        if let Some(Overlay::Peek(card, _, anchor)) = &self.overlay {
+            // Under the asking line, kept inside the window.
+            let width = window.viewport_size().width;
+            let left = anchor.x.min(width - px(peek::WIDTH + 16.)).max(px(16.));
+            return deferred(
+                div()
+                    .id("nav-overlay")
+                    .absolute()
+                    .top(anchor.y + px(4.))
+                    .left(left)
+                    .child(card.clone()),
+            )
+            .with_priority(2)
+            .into_any_element();
+        }
         let content: Option<AnyElement> = match &self.overlay {
             Some(Overlay::Picker(picker, _)) => Some(picker.clone().into_any_element()),
+            Some(Overlay::Peek(..)) => None,
             Some(Overlay::Notice(notice)) => Some(
                 popover(cx)
                     .id("nav-notice")

@@ -348,7 +348,7 @@ impl Render for Breadcrumbs {
                     .when(open, |d| d.child(self.render_dropdown(ix, cx))),
             );
         }
-        let has_outline = self.editor.read(cx).has_symbols();
+        let has_outline = self.editor.read(cx).has_outline(cx);
         bar.child(div().flex_1()).when(has_outline, |bar| {
             bar.child(
                 div()
