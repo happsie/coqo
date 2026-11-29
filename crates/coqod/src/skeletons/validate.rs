@@ -395,7 +395,7 @@ fn parse_decision(v: &Value, path: &str, pr: &mut Problems) -> DecisionDraft {
     decision
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     (1..=MAX_ID).contains(&id.chars().count())
         && id
             .bytes()

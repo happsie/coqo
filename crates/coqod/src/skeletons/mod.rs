@@ -26,32 +26,45 @@
 //!   what the user has seen and decided. [`SkeletonService::resolve`] is how
 //!   a proposal ends: approving refuses while a decision is unanswered or
 //!   an element unseen, and awaits every [`ResolveHook`] (the mode switch
-//!   and the stub writes of #275) before the outcome is stored and the
-//!   agent's tool call returns.
+//!   and the stub writes of the [`Approver`], #275) before the outcome is
+//!   stored and the agent's tool call returns.
+//! - **The user's edits** (`skeletons/edit`, #275) are the revision's
+//!   draft, kept in `coqo.db` beside the proposal and never written to a
+//!   file before approval. `skeletons/get` applies it; approving writes the
+//!   proposal with it; the outcome's `edits` are its diffs.
+//! - **Ending it.** `skeletons/approve` (the gate, then the hooks: the
+//!   session's mode, then the stubs, then the result), `skeletons/sendBack`
+//!   (always allowed, nothing written), and abandoning: a revision still
+//!   proposed when its session's turn is cancelled or the session closes is
+//!   `abandoned`, with nothing written.
 //!
 //! **Access:** a session token may only create and watch skeletons of its
 //! own workspace and agent session; everything else takes the daemon token.
 
+mod approve;
 pub(crate) mod store;
 pub(crate) mod validate;
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use coqo_agents::SessionManager;
-use coqo_protocol::methods::agents::{AcceptanceCriterion, AgentState, SessionId};
+use coqo_protocol::methods::agents::{
+    AcceptanceCriterion, AgentState, SessionId, SessionUpdate, StopReason,
+};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::skeletons::{
-    self as skm, AnswerDecisionParams, CreateSkeletonParams, Decision, DecisionAnswer, Element,
-    ElementKind, Flow, FlowStep, MAX_ANSWER, MarkSeenParams, ReviewGaps, Shape, ShapeChange,
-    Skeleton, SkeletonAnchor, SkeletonAuthor, SkeletonChange, SkeletonChangeKind,
-    SkeletonChangesParams, SkeletonDraft, SkeletonId, SkeletonList, SkeletonListParams,
-    SkeletonOutcome, SkeletonParams, SkeletonProblems, SkeletonReview, SkeletonState,
-    SkeletonSummary, SkeletonVerdict, WatchSkeletonParams,
+    self as skm, AnswerDecisionParams, ApproveSkeletonParams, CreateSkeletonParams, Decision,
+    DecisionAnswer, EditSkeletonParams, Element, ElementKind, Flow, FlowStep, MAX_ANSWER,
+    MAX_FLOW_STEPS, MAX_LINE, MAX_STUB, MarkSeenParams, ReviewGaps, SendBackSkeletonParams, Shape,
+    ShapeChange, Skeleton, SkeletonAnchor, SkeletonAuthor, SkeletonChange, SkeletonChangeKind,
+    SkeletonChangesParams, SkeletonComment, SkeletonDraft, SkeletonEdit, SkeletonId, SkeletonList,
+    SkeletonListParams, SkeletonOutcome, SkeletonParams, SkeletonProblems, SkeletonReview,
+    SkeletonState, SkeletonSummary, SkeletonVerdict, StepEdit, WatchSkeletonParams,
 };
 use coqo_protocol::methods::walkthroughs::AnchorDraft;
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceInfo, WorkspaceParams};
@@ -59,9 +72,11 @@ use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog, Sequenced};
 use coqo_storage::Timestamp;
 use futures_util::future::BoxFuture;
 use futures_util::{StreamExt as _, stream};
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
+pub use self::approve::Approver;
 use self::store::{Store, StoreError};
 use self::validate::Broken;
 use crate::buffers::BufferService;
@@ -136,14 +151,107 @@ fn waiting_reason(s: &Skeleton) -> String {
     )
 }
 
+/// The user's edit of one element of a revision under review: its new stub
+/// (a shape) or its steps (a flow), as `skeletons/edit` made them. A
+/// revision's draft is the list of these, stored beside the proposal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct DraftEdit {
+    /// The element (id).
+    pub element: String,
+    /// A shape's stub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stub: Option<String>,
+    /// A flow's steps, their `after` pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<FlowStep>>,
+}
+
+/// `s` with `draft` applied: what the user is looking at, and what an
+/// approval writes.
+fn apply_draft(s: &mut Skeleton, draft: &[DraftEdit]) {
+    for d in draft {
+        let Some(e) = s.elements.iter_mut().find(|e| e.id == d.element) else {
+            continue;
+        };
+        if let (Some(stub), Some(shape)) = (&d.stub, e.shape.as_mut()) {
+            shape.stub = Some(stub.clone());
+        }
+        if let (Some(steps), Some(flow)) = (&d.steps, e.flow.as_mut()) {
+            flow.steps = steps.clone();
+        }
+    }
+}
+
+/// A flow's steps one per line, as their edits are diffed.
+fn step_lines(steps: &[FlowStep]) -> String {
+    steps
+        .iter()
+        .map(|st| {
+            format!(
+                "{} (after line {})\n",
+                st.text,
+                st.after.anchor.range.start.line + 1
+            )
+        })
+        .collect()
+}
+
+/// The user's edits of `s` (as proposed) in `draft`, as unified diffs
+/// against the proposal, in element order.
+fn edits_of(s: &Skeleton, draft: &[DraftEdit]) -> Vec<SkeletonEdit> {
+    let diff = |old: &str, new: &str, a: &str, b: &str| {
+        similar::TextDiff::from_lines(old, new)
+            .unified_diff()
+            .context_radius(3)
+            .header(a, b)
+            .to_string()
+    };
+    s.elements
+        .iter()
+        .filter_map(|e| {
+            let d = draft.iter().find(|d| d.element == e.id)?;
+            let text = match (&e.shape, &e.flow, &d.stub, &d.steps) {
+                (Some(shape), _, Some(stub), _) => diff(
+                    shape.stub.as_deref().unwrap_or(""),
+                    stub,
+                    &format!("a/{}", shape.path),
+                    &format!("b/{}", shape.path),
+                ),
+                (_, Some(flow), _, Some(steps)) => diff(
+                    &step_lines(&flow.steps),
+                    &step_lines(steps),
+                    &format!("a/{} steps", e.id),
+                    &format!("b/{} steps", e.id),
+                ),
+                _ => return None,
+            };
+            (!text.is_empty()).then(|| SkeletonEdit {
+                element: e.id.clone(),
+                diff: text,
+            })
+        })
+        .collect()
+}
+
+/// `text`, trimmed, if it says something; refused above `MAX_ANSWER`.
+fn said(text: Option<String>, what: &str) -> Result<Option<String>, ErrorObject> {
+    let text = text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    if text.as_ref().is_some_and(|t| t.len() > MAX_ANSWER) {
+        return Err(invalid(format!(
+            "the {what} is longer than {MAX_ANSWER} bytes"
+        )));
+    }
+    Ok(text)
+}
+
 /// A daemon-side step that runs when a proposal ends, before its outcome is
 /// stored and the agent's tool call returns: approving (#275) switches the
 /// session out of the provider's read-only mode and writes the approved
 /// stubs here. It may add to the outcome (`written`). An error leaves the
 /// revision proposed and is returned to whoever resolved it.
 pub trait ResolveHook: Send + Sync {
-    /// Runs for `skeleton` (the revision, still proposed) ending with
-    /// `outcome`.
+    /// Runs for `skeleton` (the revision, still proposed, with the user's
+    /// draft edits applied: what is approved) ending with `outcome`.
     fn before_resolve<'a>(
         &'a self,
         skeleton: &'a Skeleton,
@@ -173,6 +281,12 @@ pub struct SkeletonService {
     sessions: Option<SessionManager>,
     questions: Option<Arc<QuestionService>>,
     hooks: Mutex<Vec<Arc<dyn ResolveHook>>>,
+    /// Held while a revision ends (its hooks included) or a new one
+    /// supersedes it, so two endings cannot both run their hooks.
+    ending: tokio::sync::Mutex<()>,
+    /// Sessions followed for a cancelled turn or a close while they have a
+    /// revision under review.
+    followed: Mutex<HashSet<SessionId>>,
 }
 
 impl std::fmt::Debug for SkeletonService {
@@ -211,6 +325,8 @@ impl SkeletonService {
             sessions,
             questions,
             hooks: Mutex::default(),
+            ending: tokio::sync::Mutex::new(()),
+            followed: Mutex::default(),
         });
         if let Some(q) = &svc.questions {
             let hold: Weak<dyn InputHold> = Arc::downgrade(&svc) as Weak<dyn InputHold>;
@@ -230,6 +346,21 @@ impl SkeletonService {
             .get(id, revision)
             .map_err(|e| storage_error(&e))?
             .ok_or_else(|| unknown(id, revision))
+    }
+
+    /// `s`'s draft: the user's edits, if any.
+    fn draft_of(&self, s: &Skeleton) -> Result<Vec<DraftEdit>, ErrorObject> {
+        Ok(lock(&self.store)
+            .draft(&s.id, s.revision)
+            .map_err(|e| storage_error(&e))?
+            .unwrap_or_default())
+    }
+
+    /// `s` with its draft applied.
+    fn drafted(&self, mut s: Skeleton) -> Result<Skeleton, ErrorObject> {
+        let draft = self.draft_of(&s)?;
+        apply_draft(&mut s, &draft);
+        Ok(s)
     }
 
     fn open_of(&self, session: &SessionId) -> Vec<Skeleton> {
@@ -303,19 +434,110 @@ impl SkeletonService {
         }
     }
 
-    /// The proposing session's acceptance criteria, provider and mode.
-    fn session_facts(&self, session: &str) -> (Vec<AcceptanceCriterion>, String, Option<String>) {
+    /// The proposing session's acceptance criteria, provider, mode and the
+    /// seq of its last update.
+    fn session_facts(&self, session: &str) -> SessionFacts {
         let snap = self
             .sessions
             .as_ref()
             .and_then(|s| s.snapshot(&SessionId(session.to_owned())).ok());
         match snap {
-            Some(s) => (
-                s.info.criteria,
-                s.info.provider,
-                s.modes.map(|m| m.current_mode_id),
-            ),
-            None => (Vec::new(), "agent".to_owned(), None),
+            Some(s) => SessionFacts {
+                criteria: s.info.criteria,
+                agent: s.info.provider,
+                mode: s.modes.map(|m| m.current_mode_id),
+                head: Some(s.head),
+            },
+            None => SessionFacts {
+                criteria: Vec::new(),
+                agent: "agent".to_owned(),
+                mode: None,
+                head: None,
+            },
+        }
+    }
+
+    /// Follow `session`'s transcript from `since` while it has a revision
+    /// under review: a cancelled turn or a close abandons it.
+    fn follow(self: &Arc<Self>, session: SessionId, since: Option<u64>) {
+        let Some(sessions) = self.sessions.clone() else {
+            return;
+        };
+        if !lock(&self.followed).insert(session.clone()) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut since = since;
+            loop {
+                let mut events = match sessions.updates(&session, since) {
+                    Ok(feed) => feed.events,
+                    Err(e) => {
+                        tracing::debug!(%session, error = %e.message, "cannot follow a session for its skeleton");
+                        break;
+                    }
+                };
+                let mut lagged = false;
+                while let Some(event) = events.next().await {
+                    let Ok(u) = event else {
+                        lagged = true;
+                        break;
+                    };
+                    since = Some(u.seq);
+                    let why = match &u.event {
+                        SessionUpdate::TurnEnded {
+                            stop_reason: StopReason::Cancelled,
+                            ..
+                        } => Some("The turn was cancelled while the skeleton was under review."),
+                        SessionUpdate::Closed => {
+                            Some("The session was closed while the skeleton was under review.")
+                        }
+                        _ => None,
+                    };
+                    let Some(svc) = weak.upgrade() else {
+                        return;
+                    };
+                    if let Some(why) = why {
+                        svc.abandon(&session, why).await;
+                    }
+                    if svc.unfollow_if_done(&session) {
+                        return;
+                    }
+                }
+                if !lagged {
+                    break;
+                }
+            }
+            if let Some(svc) = weak.upgrade() {
+                lock(&svc.followed).remove(&session);
+            }
+        });
+    }
+
+    /// Stop following `session` if it has nothing under review. Returns
+    /// whether it stopped.
+    fn unfollow_if_done(&self, session: &SessionId) -> bool {
+        let mut followed = lock(&self.followed);
+        if self.open_of(session).is_empty() {
+            followed.remove(session);
+            return true;
+        }
+        false
+    }
+
+    /// End `session`'s revisions under review as abandoned, saying `why`.
+    async fn abandon(&self, session: &SessionId, why: &str) {
+        for s in self.open_of(session) {
+            let mut o = SkeletonOutcome::new(SkeletonVerdict::Abandoned, Timestamp::now().0);
+            o.note = Some(why.to_owned());
+            match self.resolve(&s.id, s.revision, o).await {
+                Ok(_) => {
+                    tracing::debug!(%session, skeleton = %s.id, revision = s.revision, "skeleton abandoned")
+                }
+                Err(e) => {
+                    tracing::debug!(%session, skeleton = %s.id, error = %e.message, "cannot abandon a skeleton")
+                }
+            }
         }
     }
 
@@ -708,7 +930,12 @@ impl SkeletonService {
         let default_root = first.id;
         let mut pr = Problems::default();
         let (draft, broken) = validate::parse(&p.skeleton, &mut pr);
-        let (criteria, agent, mode) = self.session_facts(&p.session);
+        let SessionFacts {
+            criteria,
+            agent,
+            mode,
+            head,
+        } = self.session_facts(&p.session);
         validate::check(&draft, &broken, &criteria, &mut pr);
         let shapes = self
             .shapes(&ws, &draft, &broken, default_root, &mut pr)
@@ -746,6 +973,8 @@ impl SkeletonService {
             .collect();
         let session = SessionId(p.session.clone());
         let now = Timestamp::now().0;
+        // Not while a revision of it is ending.
+        let ending = self.ending.lock().await;
         let (previous, skeleton) = {
             let store = lock(&self.store);
             let previous = store
@@ -799,6 +1028,7 @@ impl SkeletonService {
             store.insert(&skeleton).map_err(|e| storage_error(&e))?;
             (superseded, skeleton)
         };
+        drop(ending);
         if let Some(prev) = &previous {
             self.publish(SkeletonChangeKind::Resolved, prev);
             if let Some(sessions) = &self.sessions
@@ -809,6 +1039,7 @@ impl SkeletonService {
         }
         self.publish(SkeletonChangeKind::Proposed, &skeleton);
         self.tell_session(&skeleton, true);
+        self.follow(session, head);
         tracing::debug!(
             skeleton = %skeleton.id,
             revision = skeleton.revision,
@@ -831,7 +1062,8 @@ impl SkeletonService {
     /// `skeletons/get`: flow anchors resolved against the files as they are
     /// now, one read and parse per file.
     pub async fn get(&self, p: SkeletonParams) -> Result<Skeleton, ErrorObject> {
-        let mut s = self.record(&p.id, p.revision)?;
+        let s = self.record(&p.id, p.revision)?;
+        let mut s = self.drafted(s)?;
         // (element, step or None for the flow's own anchor), by file.
         let mut by_file: BTreeMap<FileKey, Vec<(usize, Option<usize>)>> = BTreeMap::new();
         for (i, e) in s.elements.iter().enumerate() {
@@ -891,6 +1123,16 @@ impl SkeletonService {
         revision: u32,
         change: impl FnOnce(&mut Skeleton) -> Result<(), ErrorObject>,
     ) -> Result<SkeletonSummary, ErrorObject> {
+        self.review_draft(id, revision, |s, _| change(s))
+    }
+
+    /// [`Self::review`], changing the revision's draft too.
+    fn review_draft(
+        &self,
+        id: &SkeletonId,
+        revision: u32,
+        change: impl FnOnce(&mut Skeleton, &mut Vec<DraftEdit>) -> Result<(), ErrorObject>,
+    ) -> Result<SkeletonSummary, ErrorObject> {
         let s = {
             let store = lock(&self.store);
             let mut s = store
@@ -900,12 +1142,313 @@ impl SkeletonService {
             if !s.state.is_open() {
                 return Err(closed(&s));
             }
-            change(&mut s)?;
-            store.update(&s).map_err(|e| storage_error(&e))?;
+            let mut draft: Vec<DraftEdit> = store
+                .draft(id, revision)
+                .map_err(|e| storage_error(&e))?
+                .unwrap_or_default();
+            let before = draft.clone();
+            change(&mut s, &mut draft)?;
+            if draft == before {
+                store.update(&s).map_err(|e| storage_error(&e))?;
+            } else {
+                let kept = (!draft.is_empty()).then_some(&draft);
+                store
+                    .update_with_draft(&s, kept)
+                    .map_err(|e| storage_error(&e))?;
+            }
             s
         };
         self.publish(SkeletonChangeKind::Reviewed, &s);
         Ok(s.summary())
+    }
+
+    /// `skeletons/edit`: the user's edit of one element, kept as the
+    /// revision's draft. It marks the element seen.
+    pub async fn edit(&self, p: EditSkeletonParams) -> Result<Skeleton, ErrorObject> {
+        let s = self.record(&p.id, Some(p.revision))?;
+        if !s.state.is_open() {
+            return Err(closed(&s));
+        }
+        let current = self.drafted(s.clone())?;
+        let Some(i) = s.elements.iter().position(|e| e.id == p.element) else {
+            let ids: Vec<&str> = s.elements.iter().map(|e| e.id.as_str()).collect();
+            return Err(invalid(format!(
+                "skeleton {} has no element `{}` (its elements: {})",
+                s.id,
+                p.element,
+                ids.join(", ")
+            )));
+        };
+        let proposed = &s.elements[i];
+        let edit = match (p.stub, p.steps) {
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    "edit a shape's `stub` or a flow's `steps`, not both",
+                ));
+            }
+            (Some(stub), None) => {
+                let Some(shape) = &proposed.shape else {
+                    return Err(invalid(format!(
+                        "element `{}` is a flow: edit its `steps`, not a stub",
+                        p.element
+                    )));
+                };
+                if shape.change == ShapeChange::Remove {
+                    return Err(invalid(format!(
+                        "element `{}` removes {}: it has no stub to edit",
+                        p.element, shape.path
+                    )));
+                }
+                if stub.len() > MAX_STUB {
+                    return Err(invalid(format!("the stub is longer than {MAX_STUB} bytes")));
+                }
+                (shape.stub.as_ref() != Some(&stub)).then(|| DraftEdit {
+                    element: p.element.clone(),
+                    stub: Some(stub),
+                    steps: None,
+                })
+            }
+            (None, Some(steps)) => {
+                let (Some(flow), Some(now)) = (&proposed.flow, &current.elements[i].flow) else {
+                    return Err(invalid(format!(
+                        "element `{}` is a shape: edit its `stub`, not steps",
+                        p.element
+                    )));
+                };
+                let steps = self.edited_steps(&current, i, flow, now, steps).await?;
+                (steps != flow.steps).then(|| DraftEdit {
+                    element: p.element.clone(),
+                    stub: None,
+                    steps: Some(steps),
+                })
+            }
+            (None, None) => None,
+        };
+        let element = p.element.clone();
+        self.review_draft(&p.id, p.revision, move |s, draft| {
+            draft.retain(|d| d.element != element);
+            if let Some(edit) = edit {
+                draft.push(edit);
+            }
+            let edited: Vec<String> = s
+                .elements
+                .iter()
+                .map(|e| &e.id)
+                .filter(|id| draft.iter().any(|d| &d.element == *id))
+                .cloned()
+                .collect();
+            s.review.edited = edited;
+            // Editing an element is engaging with it: it is seen.
+            let seen: Vec<String> = s
+                .elements
+                .iter()
+                .map(|e| &e.id)
+                .filter(|id| s.review.seen.contains(id) || **id == element)
+                .cloned()
+                .collect();
+            s.review.seen = seen;
+            Ok(())
+        })?;
+        self.get(SkeletonParams {
+            id: p.id,
+            revision: Some(p.revision),
+        })
+        .await
+    }
+
+    /// The steps of flow element `i` of `s` (the draft applied) as the user
+    /// edited them in `edits`, checked and pinned. `proposed` is the flow as
+    /// the agent sent it, `now` as the draft has it.
+    async fn edited_steps(
+        &self,
+        s: &Skeleton,
+        i: usize,
+        proposed: &Flow,
+        now: &Flow,
+        edits: Vec<StepEdit>,
+    ) -> Result<Vec<FlowStep>, ErrorObject> {
+        if edits.is_empty() || edits.len() > MAX_FLOW_STEPS {
+            return Err(invalid(format!(
+                "a flow has 1 to {MAX_FLOW_STEPS} steps; delete the element in a comment instead"
+            )));
+        }
+        // Step ids are unique across the skeleton.
+        let others: HashSet<&str> = s
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .filter_map(|(_, e)| e.flow.as_ref())
+            .flat_map(|f| f.steps.iter().map(|st| st.id.as_str()))
+            .collect();
+        let mut taken: HashSet<String> = HashSet::new();
+        for e in &edits {
+            if let Some(id) = &e.id {
+                if !validate::valid_id(id) {
+                    return Err(invalid(format!(
+                        "`{id}` is not a valid step id: use 1 to 32 letters, digits, `.`, `_` or `-`"
+                    )));
+                }
+                if others.contains(id.as_str()) || !taken.insert(id.clone()) {
+                    return Err(invalid(format!(
+                        "step id `{id}` is taken; give each step its own"
+                    )));
+                }
+            }
+        }
+        let known = |id: &str| -> Option<&FlowStep> {
+            now.steps
+                .iter()
+                .chain(&proposed.steps)
+                .find(|st| st.id == id)
+        };
+        // Lines to pin, of the file as it is now.
+        let anchor = &proposed.anchor.anchor;
+        let lines: Vec<u32> = edits.iter().filter_map(|e| e.after_line).collect();
+        let mut pinned: HashMap<u32, SkeletonAnchor> = HashMap::new();
+        if !lines.is_empty() {
+            let text = self
+                .text_of(&s.workspace, anchor.root, &anchor.path)
+                .await?;
+            let path = anchor.path.clone();
+            let job = Job {
+                original: anchoring::from_wire(anchor),
+                current: None,
+                tracked: None,
+            };
+            let (range, text) = tokio::task::spawn_blocking(move || {
+                let r = anchoring::resolve(&path, &text, &[job]);
+                (r.into_iter().next().and_then(|o| o.resolution.range), text)
+            })
+            .await
+            .map_err(|e| ErrorObject::internal(format!("anchoring failed: {e}")))?;
+            let Some(range) = range else {
+                return Err(invalid(format!(
+                    "the code element `{}` goes into is no longer in {}; send the skeleton back instead",
+                    s.elements[i].id, anchor.path
+                )));
+            };
+            // 1-based; the span ends at the start of the line after it.
+            let first = range.start.line + 1;
+            let last = if range.end.col == 0 && range.end.line > range.start.line {
+                range.end.line
+            } else {
+                range.end.line + 1
+            };
+            if let Some(&bad) = lines.iter().find(|l| !(first..=last).contains(*l)) {
+                return Err(invalid(format!(
+                    "line {bad} is outside the code the logic goes into (lines {first} to {last} of {})",
+                    anchor.path
+                )));
+            }
+            let ranges: Vec<_> = lines
+                .iter()
+                .map(|&l| (l - 1) as usize..=(l - 1) as usize)
+                .collect();
+            let path = anchor.path.clone();
+            let made = tokio::task::spawn_blocking(move || anchoring::make(&path, &text, &ranges))
+                .await
+                .map_err(|e| ErrorObject::internal(format!("anchoring failed: {e}")))?
+                .map_err(|e| invalid(format!("{}: {e}", anchor.path)))?;
+            for (&line, (a, _)) in lines.iter().zip(made) {
+                pinned.insert(
+                    line,
+                    SkeletonAnchor {
+                        anchor: anchoring::code_anchor(anchor.root, &a),
+                        resolution: None,
+                    },
+                );
+            }
+        }
+        let mut out: Vec<FlowStep> = Vec::with_capacity(edits.len());
+        let mut fresh = 0u32;
+        for e in edits {
+            let text = e.text.trim().to_owned();
+            if text.is_empty() || text.contains('\n') || text.chars().count() > MAX_LINE {
+                return Err(invalid(format!(
+                    "a step is one line of 1 to {MAX_LINE} characters"
+                )));
+            }
+            let id = match e.id {
+                Some(id) => id,
+                None => loop {
+                    fresh += 1;
+                    let id = format!("u{fresh}");
+                    if !others.contains(id.as_str()) && !taken.contains(&id) {
+                        taken.insert(id.clone());
+                        break id;
+                    }
+                },
+            };
+            let after = match e.after_line {
+                Some(line) => pinned[&line].clone(),
+                None => match known(&id) {
+                    Some(st) => st.after.clone(),
+                    None => match out.last() {
+                        Some(prev) => prev.after.clone(),
+                        None => proposed.steps[0].after.clone(),
+                    },
+                },
+            };
+            let mut after = after;
+            after.resolution = None;
+            out.push(FlowStep { id, text, after });
+        }
+        Ok(out)
+    }
+
+    /// `skeletons/approve`: the gate, then the hooks (the session's mode,
+    /// then the stubs), then the outcome stored and returned to the agent.
+    pub async fn approve(&self, p: ApproveSkeletonParams) -> Result<Skeleton, ErrorObject> {
+        let mut o = SkeletonOutcome::new(SkeletonVerdict::Approved, Timestamp::now().0);
+        o.note = said(p.note, "note")?;
+        o.mode = p.mode;
+        self.resolve(&p.id, p.revision, o).await
+    }
+
+    /// `skeletons/sendBack`: always allowed; nothing is written.
+    pub async fn send_back(&self, p: SendBackSkeletonParams) -> Result<Skeleton, ErrorObject> {
+        let s = self.record(&p.id, Some(p.revision))?;
+        let mut comments = Vec::with_capacity(p.comments.len());
+        for c in p.comments {
+            let Some(text) = said(Some(c.text), "comment")? else {
+                return Err(invalid("a comment says something"));
+            };
+            let element =
+                match &c.element {
+                    Some(id) => Some(s.elements.iter().find(|e| &e.id == id).ok_or_else(|| {
+                        invalid(format!("skeleton {} has no element `{id}`", s.id))
+                    })?),
+                    None => None,
+                };
+            if let Some(step) = &c.step {
+                let in_flow = |e: &Element| {
+                    e.flow
+                        .as_ref()
+                        .is_some_and(|f| f.steps.iter().any(|st| &st.id == step))
+                };
+                let found = match element {
+                    Some(e) => in_flow(e),
+                    None => s.elements.iter().any(in_flow),
+                };
+                if !found {
+                    return Err(invalid(format!(
+                        "skeleton {} has no step `{step}` there",
+                        s.id
+                    )));
+                }
+            }
+            if let Some(l) = &c.lines
+                && l.start > l.end
+            {
+                return Err(invalid("a comment's lines start before they end"));
+            }
+            comments.push(SkeletonComment { text, ..c });
+        }
+        let mut o = SkeletonOutcome::new(SkeletonVerdict::ChangesRequested, Timestamp::now().0);
+        o.note = said(p.note, "note")?;
+        o.comments = comments;
+        self.resolve(&p.id, p.revision, o).await
     }
 
     /// `skeletons/markSeen`.
@@ -990,6 +1533,7 @@ impl SkeletonService {
                 "a revision is superseded by the agent's next proposal, not resolved as such",
             ));
         }
+        let ending = self.ending.lock().await;
         let s = self.record(id, Some(revision))?;
         if !s.state.is_open() {
             return Err(closed(&s));
@@ -997,9 +1541,17 @@ impl SkeletonService {
         if outcome.verdict == SkeletonVerdict::Approved {
             check_reviewed(&s)?;
         }
+        // What the user edited goes with the outcome, and is what an
+        // approval writes.
+        let draft = self.draft_of(&s)?;
+        if outcome.edits.is_empty() {
+            outcome.edits = edits_of(&s, &draft);
+        }
+        let mut drafted = s.clone();
+        apply_draft(&mut drafted, &draft);
         let hooks: Vec<_> = lock(&self.hooks).clone();
         for hook in hooks {
-            hook.before_resolve(&s, &mut outcome).await?;
+            hook.before_resolve(&drafted, &mut outcome).await?;
         }
         let s = {
             let store = lock(&self.store);
@@ -1018,9 +1570,12 @@ impl SkeletonService {
             store.update(&s).map_err(|e| storage_error(&e))?;
             s
         };
+        drop(ending);
         self.publish(SkeletonChangeKind::Resolved, &s);
         self.tell_session(&s, true);
         tracing::debug!(skeleton = %s.id, revision = s.revision, state = s.state.as_str(), "skeleton resolved");
+        let mut s = s;
+        apply_draft(&mut s, &draft);
         Ok(s)
     }
 
@@ -1099,6 +1654,15 @@ impl SkeletonService {
     }
 }
 
+/// What [`SkeletonService::create`] needs of the proposing session.
+struct SessionFacts {
+    criteria: Vec<AcceptanceCriterion>,
+    agent: String,
+    mode: Option<String>,
+    /// The seq of its last update, to follow it from.
+    head: Option<u64>,
+}
+
 /// Refuses an approval while anything is left to review.
 fn check_reviewed(s: &Skeleton) -> Result<(), ErrorObject> {
     let gaps: ReviewGaps = s.review_gaps();
@@ -1122,6 +1686,9 @@ pub fn register(router: Router, svc: Arc<SkeletonService>) -> Router {
     let seen = Arc::clone(&svc);
     let answer = Arc::clone(&svc);
     let create = Arc::clone(&svc);
+    let edit = Arc::clone(&svc);
+    let approve = Arc::clone(&svc);
+    let send_back = Arc::clone(&svc);
     let watch = Arc::clone(&svc);
     let changes = Arc::clone(&svc);
     let router = router
@@ -1137,6 +1704,18 @@ pub fn register(router: Router, svc: Arc<SkeletonService>) -> Router {
         })
         .method_with::<skm::Answer, _, _>(Access::daemon(), move |_ctx, p| {
             std::future::ready(answer.answer(p))
+        })
+        .method_with::<skm::Edit, _, _>(Access::daemon(), move |_ctx, p| {
+            let s = Arc::clone(&edit);
+            async move { s.edit(p).await }
+        })
+        .method_with::<skm::Approve, _, _>(Access::daemon(), move |_ctx, p| {
+            let s = Arc::clone(&approve);
+            async move { s.approve(p).await }
+        })
+        .method_with::<skm::SendBack, _, _>(Access::daemon(), move |_ctx, p| {
+            let s = Arc::clone(&send_back);
+            async move { s.send_back(p).await }
         })
         .method_with::<skm::Create, _, _>(
             Access::check(|scope, p: &CreateSkeletonParams| {

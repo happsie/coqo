@@ -1093,6 +1093,156 @@ impl BufferService {
         Some(rev)
     }
 
+    /// Whether the open buffer of file `real` (canonical) in `workspace` has
+    /// unsaved edits; `None` if the file is not open.
+    pub fn is_dirty(&self, workspace: &WorkspaceId, real: &Path) -> Option<bool> {
+        let id = self.buffer_at(workspace, real)?;
+        let b = self.get(id).ok()?;
+        Some(b.lock().buf.is_dirty())
+    }
+
+    /// Make `text` the whole of file `real` of `workspace` on agent session
+    /// `session`'s behalf: an approved skeleton's stubs (#275). An open
+    /// buffer gets it as a tracked, revertible `agent` change and is saved
+    /// (a buffer with unsaved edits is refused, as is a file that changed
+    /// on disk since the buffer read it: `SAVE_CONFLICT`, the buffer put
+    /// back). Otherwise the file is written atomically, keeping its
+    /// encoding, with the folders it needs. No buffer is loaded meanwhile.
+    /// Returns what to give [`Self::undo_whole`] to put it back.
+    pub async fn write_whole(
+        &self,
+        workspace: &WorkspaceId,
+        session: &str,
+        real: PathBuf,
+        text: String,
+    ) -> Result<WholeWrite, ErrorObject> {
+        let _loading = self.open_lock.lock().await;
+        if let Some(id) = self.buffer_at(workspace, &real) {
+            let before = {
+                let b = self.get(id)?;
+                let mut st = b.lock();
+                if st.buf.is_dirty() {
+                    return Err(ErrorObject::new(
+                        codes::SAVE_CONFLICT,
+                        format!("{} has unsaved changes in an editor", real.display()),
+                    ));
+                }
+                let before = st.buf.text().to_string();
+                let c = st
+                    .buf
+                    .replace_text(Origin::agent(session), &Rope::from_str(&text));
+                self.commit(&b, &mut st, c, false);
+                before
+            };
+            if let Err(e) = self
+                .save(SaveParams {
+                    buffer: id,
+                    force: false,
+                })
+                .await
+            {
+                self.put_back(id, session, &before);
+                return Err(e);
+            }
+            return Ok(WholeWrite::Buffer { buffer: id, before });
+        }
+        let limit = self.config.max_file_bytes;
+        tokio::task::spawn_blocking(move || {
+            let before = match disk::read(&real, limit) {
+                Ok(bytes) => Some(bytes),
+                Err(disk::ReadError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(disk::ReadError::Io(e)) => return Err(io_error(&real, &e)),
+                Err(disk::ReadError::TooLarge { size }) => {
+                    return Err(ErrorObject::new(
+                        codes::FILE_TOO_LARGE,
+                        format!(
+                            "{} is {size} bytes, more than the limit of {limit}",
+                            real.display()
+                        ),
+                    ));
+                }
+            };
+            let encoding = before
+                .as_ref()
+                .and_then(|b| buftext::decode(b.clone()).ok())
+                .map_or(bufm::TextEncoding::Utf8, |d| d.encoding);
+            // The folders it needs, outermost first, to remove on undo.
+            let mut created = Vec::new();
+            let mut dir = real.parent();
+            while let Some(d) = dir {
+                if d.exists() {
+                    break;
+                }
+                created.push(d.to_path_buf());
+                dir = d.parent();
+            }
+            created.reverse();
+            if let Some(parent) = real.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
+            }
+            let bytes = buftext::encode(&text, encoding);
+            if let Err(e) = disk::write_atomic(&real, &bytes) {
+                remove_dirs(&created);
+                return Err(io_error(&real, &e));
+            }
+            Ok(WholeWrite::Disk { before, created })
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    /// Put file `real` of `workspace` back as it was before
+    /// [`Self::write_whole`] wrote it (an approval that failed later on).
+    pub async fn undo_whole(
+        &self,
+        session: &str,
+        real: PathBuf,
+        write: WholeWrite,
+    ) -> Result<(), ErrorObject> {
+        match write {
+            WholeWrite::Buffer { buffer, before } => {
+                self.put_back(buffer, session, &before);
+                self.save(SaveParams {
+                    buffer,
+                    force: true,
+                })
+                .await
+                .map(drop)
+            }
+            WholeWrite::Disk { before, created } => {
+                // A buffer opened since follows the file through the
+                // watcher, as for any change on disk.
+                let _loading = self.open_lock.lock().await;
+                tokio::task::spawn_blocking(move || {
+                    let done = match &before {
+                        Some(bytes) => disk::write_atomic(&real, bytes),
+                        None => match std::fs::remove_file(&real) {
+                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                            _ => Ok(()),
+                        },
+                    };
+                    remove_dirs(&created);
+                    done.map_err(|e| io_error(&real, &e))
+                })
+                .await
+                .map_err(join_error)?
+            }
+        }
+    }
+
+    /// Replace the text of open buffer `id` with `text`, as `session`'s
+    /// change.
+    fn put_back(&self, id: BufferId, session: &str, text: &str) {
+        let Ok(b) = self.get(id) else {
+            return;
+        };
+        let mut st = b.lock();
+        let c = st
+            .buf
+            .replace_text(Origin::agent(session), &Rope::from_str(text));
+        self.commit(&b, &mut st, c, false);
+    }
+
     /// Track a byte range of an open buffer through later changes.
     pub fn add_anchor(
         &self,
@@ -1409,6 +1559,33 @@ impl BufferService {
         let rev = c.rev;
         self.commit(&b, &mut st, c, false);
         Ok(rev)
+    }
+}
+
+/// What [`BufferService::write_whole`] replaced, to put it back with
+/// [`BufferService::undo_whole`].
+#[derive(Debug)]
+pub enum WholeWrite {
+    /// The file's open buffer got the text and was saved; it had `before`.
+    Buffer {
+        /// The buffer.
+        buffer: BufferId,
+        /// Its text before.
+        before: String,
+    },
+    /// The file was written.
+    Disk {
+        /// Its bytes before; `None` for a new file.
+        before: Option<Vec<u8>>,
+        /// The folders made for it, outermost first.
+        created: Vec<PathBuf>,
+    },
+}
+
+/// Remove the folders `created` (outermost first) if they are empty.
+fn remove_dirs(created: &[PathBuf]) {
+    for d in created.iter().rev() {
+        let _ = std::fs::remove_dir(d);
     }
 }
 

@@ -263,6 +263,12 @@ fn outcome(s: &Skeleton, ws: Option<&WorkspaceInfo>, waited: Option<Duration>) -
                 files.join("\n")
             ));
         }
+        if let Some(mode) = &o.mode {
+            lines.push(format!(
+                "Coqo switched the session to `{mode}` mode for the build; do not call \
+                 ExitPlanMode."
+            ));
+        }
     }
     let text = lines.join("\n\n");
     let mut value = json!({

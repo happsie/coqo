@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Skeletons in the global database (`skeletons`, global migration 17):
-//! one row per revision, every revision kept, the document with its review
-//! state and outcome.
+//! Skeletons in the global database (`skeletons`, global migrations 17
+//! and 19): one row per revision, every revision kept, the document with
+//! its review state and outcome, and the user's draft edits beside it.
 
 use std::path::Path;
 
@@ -11,6 +11,7 @@ use coqo_protocol::methods::skeletons::{Skeleton, SkeletonId, SkeletonState};
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_storage::{GlobalDb, StorageError, Timestamp};
 use rusqlite::{OptionalExtension, params};
+use serde::{Serialize, de::DeserializeOwned};
 
 /// Most revisions a list returns.
 pub(crate) const LIST_LIMIT: usize = 200;
@@ -81,6 +82,42 @@ impl Store {
             ],
         )?;
         Ok(n > 0)
+    }
+
+    /// Replace a revision's document and its draft (`None`: no edits)
+    /// together. Returns whether it exists.
+    pub fn update_with_draft<D: Serialize>(&self, s: &Skeleton, draft: Option<&D>) -> Result<bool> {
+        let draft = draft.map(serde_json::to_string).transpose()?;
+        let n = self.db.connection().execute(
+            "UPDATE skeletons SET state = ?3, document = ?4, draft = ?5, updated_at = ?6
+             WHERE id = ?1 AND revision = ?2",
+            params![
+                s.id.0,
+                s.revision,
+                s.state.as_str(),
+                serde_json::to_string(s)?,
+                draft,
+                Timestamp::now().0,
+            ],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// A revision's draft, if the user edited it.
+    pub fn draft<D: DeserializeOwned>(&self, id: &SkeletonId, revision: u32) -> Result<Option<D>> {
+        let draft: Option<Option<String>> = self
+            .db
+            .connection()
+            .query_row(
+                "SELECT draft FROM skeletons WHERE id = ?1 AND revision = ?2",
+                params![id.0, revision],
+                |r| r.get(0),
+            )
+            .optional()?;
+        draft
+            .flatten()
+            .map(|d| Ok(serde_json::from_str(&d)?))
+            .transpose()
     }
 
     /// A revision, or the latest one.

@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-29
-- **Issue:** #274. Builds on [ADR 0013](0013-anchors.md) (anchors), [ADR 0014](0014-editor-tools-and-mod-tools.md) (core tools), [ADR 0016](0016-anchored-questions.md) (blocking tools and `needs_input`), [ADR 0019](0019-alert-engine.md) (alerts), [ADR 0020](0020-walkthroughs.md) (a draft checked in full) and [ADR 0035](0035-skeleton-plan-mode.md) (spike S8: plan mode). Approving and sending back are #275's, the review UI is #278's, and the chat card is #282's.
+- **Issue:** #274; approving, sending back, the draft edits and abandoning are #275's (the section *Ending a proposal*). Builds on [ADR 0013](0013-anchors.md) (anchors), [ADR 0014](0014-editor-tools-and-mod-tools.md) (core tools), [ADR 0016](0016-anchored-questions.md) (blocking tools and `needs_input`), [ADR 0019](0019-alert-engine.md) (alerts), [ADR 0020](0020-walkthroughs.md) (a draft checked in full) and [ADR 0035](0035-skeleton-plan-mode.md) (spike S8: plan mode). The review UI is #278's, and the chat card is #282's.
 
 ## Context
 
@@ -111,9 +111,9 @@ A refused draft gets `INVALID_SKELETON` (2302). The message lists up to 50 probl
 - **The UI decides what counts as seen.** An element is seen once every changed line of it has been on screen in the stub diff; opening it from the outline only navigates (ADR 0035, Decision 9). The daemon records what the UI reports.
 - **The daemon enforces the gate.** `Skeleton::review_gaps()` lists the decisions not answered and the elements not seen. Approving with any gap left is refused with `SKELETON_NOT_REVIEWED` (2304), the gaps in `data` as `ReviewGaps { unanswered, unseen }`. The UI keeps Approve disabled from the same data.
 
-### How a proposal ends, for #275
+### How a proposal ends
 
-`SkeletonService::resolve(id, revision, outcome)` is the one way a proposal ends; #275 builds `skeletons/approve` and `skeletons/sendBack` on it. The outcome is what #275 must produce:
+`SkeletonService::resolve(id, revision, outcome)` is the one way a proposal ends; `skeletons/approve`, `skeletons/sendBack` and abandoning are built on it (#275, below). The outcome:
 
 ```
 SkeletonOutcome {
@@ -122,6 +122,7 @@ SkeletonOutcome {
   comments:  [{ element?, step?, lines?: { start, end } (0-based, of the stub or the flow's file), text }]
   edits:     [{ element, diff }]   the user's changes, a unified diff of the stub, or of the steps one per line
   written:   [{ root, path, change }]   approving: the files written into the worktree
+  mode?:     approving: the mode the session goes on in, if it was switched
   supersededBy?: revision
   at
 }
@@ -129,13 +130,35 @@ SkeletonOutcome {
 
 The decisions' answers stay on the skeleton itself. `resolve` runs in this order:
 
-1. Check the revision is still `proposed`, and for an approval check the gate.
-2. **Await every `ResolveHook`** (`SkeletonService::on_resolved`), in order. A hook gets the revision and the outcome being made, and may add to it (`written`). For an approval, #275's hook switches the session out of `sessionMode` with `session/set_mode` and writes the stubs (ADR 0035, Decision 3). A hook that fails leaves the revision `proposed` and returns its error to the caller.
+1. Check the revision is still `proposed`, and for an approval check the gate. The user's draft edits become the outcome's `edits`.
+2. **Await every `ResolveHook`** (`SkeletonService::on_resolved`), in order. A hook gets the revision with the user's draft applied (what is approved) and the outcome being made, and may add to it (`written`, `mode`). For an approval, the `Approver` switches the session's mode and writes the stubs (below). A hook that fails leaves the revision `proposed` and returns its error to the caller.
 3. Only then store the outcome and the new state.
 4. Publish to watchers, which ends the agent's tool call, and on `skeletons/changes`.
 5. Record the revision in the transcript and update the session's state.
 
-So the tool result reaches the agent only after the mode switch and the writes. A test build has `skeletons/testResolve`, which calls `resolve` with a given outcome, for the bridge and protocol tests. Nothing is approved without a user in a release build until #275 lands.
+So the tool result reaches the agent only after the mode switch and the writes. One ending runs at a time (a lock the next proposal's supersede also takes), so a cancel during an approval cannot end the revision a second time. A test build has `skeletons/testResolve`, which calls `resolve` with a given outcome, hooks included.
+
+### Ending a proposal (#275)
+
+**Approving** (`skeletons/approve { id, revision, mode?, note? }`, daemon token). The gate first (`SKELETON_NOT_REVIEWED`). Then the `Approver` hook, registered in `routes.rs`, in the order ADR 0035 (Decision 3) fixes, all before the tool result goes out:
+
+1. **Check the worktree.** Every file the approved skeleton changes, removes or moves must still have its `baseHash` (the open buffer's text, else the disk), every file it adds or moves to must still be free, and a file it writes must not have unsaved edits in an editor. Anything in the way refuses the approval with the new `SKELETON_CONFLICT` (2305), every file in `data` as `SkeletonConflicts { files: [{ root, path, reason }] }`. Nothing changes, the mode included, and the revision stays `proposed`, so the user can fix it and approve again. An open buffer with unsaved edits is refused rather than saved, since saving would write the user's unsaved text without asking and could not be undone cleanly.
+2. **Switch the mode** with `sessions.set_mode` (ACP `session/set_mode`) while the agent's tool call is still open: to the mode the user picked (`mode`), else the mode it was proposed in (`sessionMode`), else `acceptEdits` when that was `plan` or unknown. Nothing happens when the session is already in that mode, is closed, or has no modes, or when no editing mode is offered. A failed switch refuses the approval before anything is written. The outcome's `mode` says what the session now runs in, and the tool result tells the agent not to call ExitPlanMode. Coqo never answers Claude Code's ExitPlanMode permission request itself.
+3. **Write the stubs**, with the user's draft, through the daemon's own paths. A file open in a buffer gets the stub as a tracked, revertible `agent` change of the proposing session (`Origin::agent`), and the buffer is saved (`BufferService::write_whole`). A closed file is written atomically, its encoding kept, with the folders it needs. A `remove` goes to the trash like `fs/delete`. A `move` is `fs/rename`'s (`move_files` and `PathMoves`), so open buffers and anchored things follow, then its stub is written. Each file is recorded as the session's write in provenance (#286): the stubs are the agent's proposal, written on the user's approval.
+4. **All or none.** If a write fails, the ones done are put back, last first (the buffer's text and file, the bytes, the trashed file, the move), and the mode is switched back. The error says nothing was written, and the revision stays `proposed`.
+5. Fill in `written`, in element order. Flow elements write nothing.
+
+**Sending back** (`skeletons/sendBack { id, revision, note?, comments[] }`) is always allowed, with no gate. Comments name an element, a step and lines that exist. The outcome is `changes_requested` with the note, the comments and the draft as `edits`. Nothing is written, and the session stays in its mode (`plan`).
+
+**The user's edits** (`skeletons/edit { id, revision, element, stub? | steps? }`) are the revision's **draft**: a JSON list of each edited element's stub or steps, in a `draft` column of the revision's row (global migration 19). The proposal (`document`) stays as the agent sent it, and nothing is written to a file before approval (ADR 0035, Decision 10).
+
+- **What an edit is.** An edit replaces the element's earlier edit. Sending the proposal's own stub or steps, or neither, drops it.
+- **Steps.** A flow's edit is its whole list of steps, `{ id?, text, afterLine? }`, reworded, reordered, added or deleted. An existing step keeps its pinned line unless `afterLine` (a line of the file as it is now, inside the flow's anchored code) moves it. A new step without one goes where the step before it goes, and gets an id (`u1`, `u2`, …). Step ids stay unique across the skeleton.
+- **What an edit does.** It marks the element seen (S8: editing is engaging), and lists it in `review.edited`.
+- **What reads it.** `skeletons/get` and `skeletons/edit` return the revision with the draft applied: the new side of the review's diff source (#278). The agent's `skeletons/watch` sees the proposal. Approving writes the draft. The outcome's `edits` are the draft as unified diffs against the proposal: of the stub, or of the steps one per line (`text (after line n)`).
+- **A new revision starts with no draft.** The agent was told the edits and takes them on.
+
+**Abandoning.** While a session has a revision under review, the service follows its transcript. A turn that ends `cancelled`, or the session closing, ends the revision as `abandoned`, with a note saying which, and writes nothing. A daemon restart interrupts turns without abandoning: the revision stays under review.
 
 ### Protocol
 
@@ -144,8 +167,11 @@ So the tool result reaches the agent only after the mode switch and the writes. 
 | `skeletons/create` | session token (own workspace and session) | Check and store a draft as the next revision; `INVALID_SKELETON` with every problem |
 | `skeletons/watch` (topic) | session token (own workspace and session) | The revision now, then each change to it (full `Skeleton`); how the agent waits |
 | `skeletons/list` | daemon | A workspace's skeletons (one session's), newest first: each one's latest revision, or every revision (`allRevisions`); `SkeletonSummary` |
-| `skeletons/get` | daemon | One revision (default the latest), flow anchors resolved against the files as they are now |
+| `skeletons/get` | daemon | One revision (default the latest), flow anchors resolved against the files as they are now, the user's draft applied (`review.edited`) |
 | `skeletons/markSeen`, `skeletons/answer` | daemon | The review state; return the `SkeletonSummary` |
+| `skeletons/edit` | daemon | A stub or a flow's steps edited in the review: the revision's draft, never on disk; marks the element seen; returns the revision as `get` does |
+| `skeletons/approve` | daemon | The gate, the mode switch, the stubs written (all or none), then the outcome; `SKELETON_NOT_REVIEWED` or `SKELETON_CONFLICT` |
+| `skeletons/sendBack` | daemon | `changes_requested` with the note, comments and edits; always allowed; nothing written |
 | `skeletons/changes` (topic) | daemon | Live: `{ kind: proposed \| reviewed \| resolved, summary }`, filtered by workspace |
 
 A watch for a skeleton that isn't the caller's session's is answered as if it did not exist (`UNKNOWN_SKELETON`, 2301).
@@ -172,13 +198,14 @@ A watch for a skeleton that isn't the caller's session's is answered as if it di
 
 - **Gated in the daemon.** An approval can't skip the review through a different client: the gate is in the daemon, with the gaps in the error's data.
 - **The hook comes first.** Because the resolve hook runs before anything is stored or sent, a failed stub write never tells the agent "approved".
+- **One approval, as S8 found it works.** The mode switch lands while the tool call is pending, so the turn goes on to the build in `acceptEdits` with no further prompt.
+- **Unsaved edits block an approval.** A user typing in a file the skeleton changes saves or reverts first. It is rarer than it sounds: the hash check already refuses a file edited since the proposal.
 - **Revisions stay small to review.** A revision that changes one element asks the user to look at that element only, and answers carry over where nothing they were about changed.
 - **One anchor per flow element.** It keeps the outline simple, and the model doesn't have to choose between granularities.
 - **Not followed on a rename or move.** Skeleton anchors don't follow a path rename (`PathMoves`). A proposal lives minutes to hours, so a rename during review shows the flow as moved or orphaned until the next revision. Following moves can be added like questions do, if it matters.
 - **Follow-ups:**
-  - #275: approving and sending back with their hook;
   - #278: the review, the seen tracking, the diff source and the alert target;
-  - #279: draft edits;
+  - #279: editing in the review UI, on `skeletons/edit`;
   - #280: `skeleton.mode`;
   - #281: the guide and the skill;
   - #282: the chat card.

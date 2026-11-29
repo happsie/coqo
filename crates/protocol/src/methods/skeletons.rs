@@ -37,14 +37,27 @@
 //! Approved, sent back (`changes_requested`), superseded by the next
 //! revision, or abandoned. The [`SkeletonOutcome`] says which and carries
 //! what the user said; it is what `propose_skeleton` returns to the agent.
-//! Approving and sending back are issue #275.
+//! The user ends it with [`Approve`] (which writes the approved stubs into
+//! the worktree, all of them or none, and switches the session out of the
+//! provider's read-only mode before the agent hears of it) or [`SendBack`]
+//! (nothing is written). A cancelled turn or a closed session abandons it.
+//!
+//! # The user's edits
+//!
+//! While a revision is under review the user may edit its stubs and flow
+//! steps ([`Edit`]). The edits are a **draft** the daemon keeps with the
+//! revision, never written to a file before approval: [`Get`] returns the
+//! proposal with the draft applied and lists the edited elements in
+//! [`SkeletonReview::edited`]; the outcome's `edits` are the draft as
+//! diffs against the proposal.
 //!
 //! # For the UI
 //!
 //! [`List`] a workspace's skeletons (the latest revision of each), [`Get`]
 //! one revision with its flow anchors resolved against the files as they
 //! are now, mark elements [`MarkSeen`] and [`Answer`] decisions (the review
-//! state), and follow [`Changes`]. Each proposal and each outcome is also a
+//! state), [`Edit`] stubs and steps, then [`Approve`] or [`SendBack`]; and
+//! follow [`Changes`]. Each proposal and each outcome is also a
 //! `SessionUpdate::Skeleton` in the session's transcript.
 //!
 //! **Access:** a session token may [`Create`] and [`Watch`] skeletons of
@@ -547,6 +560,11 @@ pub struct SkeletonReview {
     /// on it answered again; an unchanged one keeps both.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
+    /// The elements (ids) the user edited in this revision's review
+    /// ([`Edit`]), in element order. [`Get`] returns them with the edits
+    /// applied; the stored proposal stays as the agent sent it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edited: Vec<String>,
 }
 
 /// What stands between a revision and its approval.
@@ -775,6 +793,11 @@ pub struct SkeletonOutcome {
     /// Approved: the files written into the worktree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub written: Vec<WrittenFile>,
+    /// Approved: the mode the session goes on in (its ACP mode id), set
+    /// with `session/set_mode` before the agent heard of the approval;
+    /// absent when the mode was left as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     /// Superseded: the revision that replaced it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub superseded_by: Option<u32>,
@@ -791,6 +814,7 @@ impl SkeletonOutcome {
             comments: Vec::new(),
             edits: Vec::new(),
             written: Vec::new(),
+            mode: None,
             superseded_by: None,
             at,
         }
@@ -1073,6 +1097,109 @@ pub struct AnswerDecisionParams {
     pub text: Option<String>,
 }
 
+/// The mode a session goes on in after its skeleton is approved, when it
+/// was proposed in the provider's read-only mode or in no known mode
+/// (ADR 0035): Claude Code's `acceptEdits`.
+pub const APPROVED_MODE: &str = "acceptEdits";
+/// Claude Code's read-only mode, where a skeleton session runs until its
+/// approval.
+pub const PLAN_MODE: &str = "plan";
+
+/// Params of [`Approve`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ApproveSkeletonParams {
+    /// The skeleton.
+    pub id: SkeletonId,
+    /// The revision under review.
+    pub revision: u32,
+    /// The mode the session goes on in (an ACP mode id it offers).
+    /// Default: the mode it was proposed in, or [`APPROVED_MODE`] if that
+    /// was [`PLAN_MODE`] or unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// What the user says with the approval (markdown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Params of [`SendBack`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SendBackSkeletonParams {
+    /// The skeleton.
+    pub id: SkeletonId,
+    /// The revision under review.
+    pub revision: u32,
+    /// What to change, about the skeleton as a whole (markdown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The user's comments, each on its element, step or lines.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<SkeletonComment>,
+}
+
+/// One flow step as the user edited it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct StepEdit {
+    /// The step it is (id); absent for a step the user added, which gets
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its text, one line.
+    pub text: String,
+    /// The 1-based line of the file as it is now that the step's code goes
+    /// after, inside the flow's anchored code. Default: where the step
+    /// goes now (an existing step), else where the step before it goes
+    /// (for the first, where the proposal's first step goes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_line: Option<u32>,
+}
+
+/// Params of [`Edit`]: the user's edit of one element, which replaces
+/// their earlier edit of it. `stub` for a shape, `steps` for a flow;
+/// neither drops the element's edit (back to the proposal).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct EditSkeletonParams {
+    /// The skeleton.
+    pub id: SkeletonId,
+    /// The revision under review.
+    pub revision: u32,
+    /// The element (id).
+    pub element: String,
+    /// A shape's new stub: the whole file as it will be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stub: Option<String>,
+    /// A flow's steps, all of them, in the order the code runs: reworded,
+    /// reordered, added or deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<StepEdit>>,
+}
+
+/// A file an approval could not write as approved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SkeletonConflict {
+    /// The root.
+    pub root: RootId,
+    /// `/`-separated path relative to the root.
+    pub path: String,
+    /// What is in the way: it changed since the proposal, it is there now
+    /// (or gone), or it has unsaved changes in an editor.
+    pub reason: String,
+}
+
+/// The `data` of [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SkeletonConflicts {
+    /// Every file in the way.
+    pub files: Vec<SkeletonConflict>,
+}
+
 /// One thing wrong with a draft.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -1147,7 +1274,8 @@ impl Method for List {
 }
 
 /// `skeletons/get`: one revision, its flow anchors resolved against the
-/// files as they are now. An unknown id or revision is
+/// files as they are now, with the user's draft edits applied (the edited
+/// elements in `review.edited`). An unknown id or revision is
 /// [`UNKNOWN_SKELETON`](super::codes::UNKNOWN_SKELETON).
 #[derive(Debug)]
 pub enum Get {}
@@ -1175,6 +1303,45 @@ impl Method for Answer {
     const NAME: &'static str = "skeletons/answer";
     type Params = AnswerDecisionParams;
     type Result = SkeletonSummary;
+}
+
+/// `skeletons/approve`: the user approves a revision under review. Refused
+/// with [`SKELETON_NOT_REVIEWED`](super::codes::SKELETON_NOT_REVIEWED)
+/// while a decision is unanswered or an element unseen. Then, before the
+/// agent hears of it, the session leaves the provider's read-only mode
+/// (`session/set_mode`) and the approved stubs, with the user's edits, are
+/// written into the worktree: all of them or none. A file in the way is
+/// [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT), and the revision
+/// stays under review. Result: the revision, approved.
+#[derive(Debug)]
+pub enum Approve {}
+impl Method for Approve {
+    const NAME: &'static str = "skeletons/approve";
+    type Params = ApproveSkeletonParams;
+    type Result = Skeleton;
+}
+
+/// `skeletons/sendBack`: the user sends a revision back with a note and
+/// comments; always allowed. The outcome is `changes_requested`, with the
+/// user's edits as diffs. Nothing is written. Result: the revision.
+#[derive(Debug)]
+pub enum SendBack {}
+impl Method for SendBack {
+    const NAME: &'static str = "skeletons/sendBack";
+    type Params = SendBackSkeletonParams;
+    type Result = Skeleton;
+}
+
+/// `skeletons/edit`: the user edits a stub or a flow's steps in the
+/// review. Kept as the revision's draft in the daemon, never written to a
+/// file before approval; it marks the element seen. Result: the revision
+/// as [`Get`] returns it, the draft applied.
+#[derive(Debug)]
+pub enum Edit {}
+impl Method for Edit {
+    const NAME: &'static str = "skeletons/edit";
+    type Params = EditSkeletonParams;
+    type Result = Skeleton;
 }
 
 /// `skeletons/create`: an agent proposes a skeleton (the bridge's
@@ -1346,7 +1513,7 @@ mod tests {
             state: SkeletonState::Proposed,
             review: SkeletonReview {
                 seen: vec!["api".into()],
-                changed: vec![],
+                ..SkeletonReview::default()
             },
             outcome: None,
             created_by: SkeletonAuthor {

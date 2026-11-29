@@ -399,6 +399,18 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ALTER TABLE agent_sessions ADD COLUMN skeleton_mode TEXT;
         ",
     },
+    Migration {
+        version: 19,
+        name: "skeleton drafts",
+        // The user's edits of a revision under review (#275,
+        // `skeletons/edit`): the JSON list of each edited element's stub or
+        // steps, kept beside the proposal (`document`), which stays as the
+        // agent sent it. NULL while nothing is edited. Never written to a
+        // file before approval.
+        sql: "
+            ALTER TABLE skeletons ADD COLUMN draft TEXT;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

@@ -97,6 +97,7 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
     g.subschema_for::<walkthroughs::WalkthroughProblems>();
     g.subschema_for::<skeletons::SkeletonProblems>();
     g.subschema_for::<skeletons::ReviewGaps>();
+    g.subschema_for::<skeletons::SkeletonConflicts>();
     vec![
         request::<builtin::Hello>(
             g,
@@ -701,7 +702,22 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         request::<skeletons::Get>(
             g,
             "client→server",
-            "One skeleton revision, flow anchors resolved against the files as they are now.",
+            "One skeleton revision, flow anchors resolved against the files as they are now, the user's draft edits applied.",
+        ),
+        request::<skeletons::Edit>(
+            g,
+            "client→server",
+            "The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval.",
+        ),
+        request::<skeletons::Approve>(
+            g,
+            "client→server",
+            "The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it.",
+        ),
+        request::<skeletons::SendBack>(
+            g,
+            "client→server",
+            "The user sends a skeleton back with a note, comments and their edits; nothing is written.",
         ),
         request::<skeletons::MarkSeen>(
             g,
@@ -818,6 +834,7 @@ fn error_codes() -> Value {
             "SKELETON_NOT_REVIEWED",
             methods::codes::SKELETON_NOT_REVIEWED,
         ),
+        ("SKELETON_CONFLICT", methods::codes::SKELETON_CONFLICT),
     ];
     Value::Object(
         all.iter()
