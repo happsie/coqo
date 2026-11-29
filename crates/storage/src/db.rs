@@ -390,6 +390,15 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             CREATE INDEX skeletons_session ON skeletons (session, state);
         ",
     },
+    Migration {
+        version: 18,
+        name: "agent session skeleton mode",
+        // The session's own `skeleton.mode` (#280): `always`, `auto` or
+        // `never`; NULL follows the setting.
+        sql: "
+            ALTER TABLE agent_sessions ADD COLUMN skeleton_mode TEXT;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

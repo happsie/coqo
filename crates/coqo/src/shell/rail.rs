@@ -1134,6 +1134,7 @@ mod screenshots {
             criteria: Vec::new(),
             tool_use: Vec::new(),
             worktrees: Vec::new(),
+            skeleton_mode: None,
             mode: None,
             closed: false,
             created_at: 0,

@@ -41,13 +41,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use coqo_mod_api::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestionKind, AgentState, AgentStatus, ConfigValue, ContentBlock, CreateSessionParams,
-    CriterionAuthor, ListSessionsParams, PermissionOutcome, PermissionRequest, PermissionRequestId,
-    PermissionRule, PermissionRuleId, PromptResult, ProviderInfo, QuestionAnswer, SessionId,
-    SessionInfo, SessionList, SessionOrigin, SessionSnapshot, SessionUpdate, SetCriteriaParams,
-    SetStatusParams, StartFrom, StatusProgress, StopReason, ToolCallUpdate, WorktreeActivity,
+    CriterionAuthor, ListSessionsParams, PermissionOptionKind, PermissionOutcome,
+    PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId, PromptResult,
+    ProviderInfo, QuestionAnswer, SessionId, SessionInfo, SessionList, SessionOrigin,
+    SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams, StartFrom, StatusProgress,
+    StopReason, ToolCallUpdate, ToolKind, WorktreeActivity,
 };
 use coqo_protocol::methods::questions::Question;
-use coqo_protocol::methods::skeletons::SkeletonSummary;
+use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};
 use coqo_protocol::methods::walkthroughs::WalkthroughSummary;
 use coqo_protocol::{ErrorObject, EventFeed, Sequenced};
 use coqo_storage::Timestamp;
@@ -96,7 +97,14 @@ pub struct ManagerOptions {
     pub mcp_servers: Option<McpServerSource>,
     /// Sees every recorded update.
     pub observer: Option<UpdateObserver>,
+    /// The `skeleton.mode` setting in effect for a workspace (`always`
+    /// needs it to start sessions in plan mode and to refuse edits).
+    /// Without it, `auto`.
+    pub skeleton_default: Option<SkeletonDefault>,
 }
+
+/// The `skeleton.mode` setting for a workspace (`None`: the user's).
+pub type SkeletonDefault = Arc<dyn Fn(Option<&str>) -> SkeletonMode + Send + Sync>;
 
 impl fmt::Debug for ManagerOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -104,6 +112,7 @@ impl fmt::Debug for ManagerOptions {
             .field("keep_alive", &self.keep_alive.is_some())
             .field("mcp_servers", &self.mcp_servers.is_some())
             .field("observer", &self.observer.is_some())
+            .field("skeleton_default", &self.skeleton_default.is_some())
             .finish()
     }
 }
@@ -184,6 +193,42 @@ impl SessionState {
 }
 
 impl Inner {
+    /// The skeleton mode in effect for the session: its own choice, else
+    /// the setting's.
+    fn skeleton_mode(&self, st: &SessionState) -> SkeletonMode {
+        st.info().skeleton_mode.unwrap_or_else(|| {
+            self.options
+                .skeleton_default
+                .as_ref()
+                .map_or_else(SkeletonMode::default, |f| f(st.info().workspace.as_deref()))
+        })
+    }
+
+    /// The outcome that refuses `request` under `always`, if it should.
+    fn skeleton_denial(
+        &self,
+        st: &SessionState,
+        request: &PermissionRequest,
+    ) -> Option<PermissionOutcome> {
+        if st.fold.skeleton_approved || self.skeleton_mode(st) != SkeletonMode::Always {
+            return None;
+        }
+        let call = request.tool_call.as_ref()?;
+        let kind = call
+            .kind
+            .or_else(|| st.fold.tools.get(&call.id).and_then(|f| f.kind))?;
+        if kind != ToolKind::Edit {
+            return None;
+        }
+        let reject = request
+            .options
+            .iter()
+            .find(|o| o.kind == PermissionOptionKind::RejectOnce)?;
+        Some(PermissionOutcome::Selected {
+            option_id: reject.id.clone(),
+        })
+    }
+
     // ---- recording ---------------------------------------------------------
 
     /// Persists `update` as the session's next seq, then broadcasts it.
@@ -765,6 +810,35 @@ impl EventSink for Sink {
             questions: ask.questions,
         };
         let id = request.id;
+        // `always`: no file edit before a skeleton is approved. A plain
+        // deny, so the turn goes on and the agent can propose one. Only
+        // file edits: the agent's own plan-mode exit (`switch_mode`) is
+        // the user's to answer, and answering it with a reject would end
+        // the turn (ADR 0035).
+        if let Some(outcome) = inner.skeleton_denial(&st, &request) {
+            let mut request = request;
+            request.title = format!("{}. {SKELETON_FIRST}", request.title);
+            request.suggested_rule = None;
+            let result = inner
+                .record(s, &mut st, SessionUpdate::PermissionRequested(request))
+                .and_then(|_| {
+                    inner.record(
+                        s,
+                        &mut st,
+                        SessionUpdate::PermissionResolved {
+                            request_id: id,
+                            outcome: outcome.clone(),
+                            by_rule: None,
+                            remembered: None,
+                        },
+                    )
+                });
+            if let Err(e) = result {
+                tracing::error!(session = %s.id, error = %e, "cannot record a skeleton denial");
+                return cancelled();
+            }
+            return Box::pin(std::future::ready(outcome));
+        }
         let answer = subject.and_then(|(workspace, subject)| {
             let rules = inner
                 .store
@@ -841,6 +915,12 @@ impl EventSink for Sink {
         }
     }
 }
+
+/// Why Coqo refused an edit under `skeleton.mode = always`.
+pub const SKELETON_FIRST: &str = "Propose a skeleton first: skeleton mode is Always";
+
+/// The agent's plan mode (ACP session mode id; Claude Code's).
+const PLAN_MODE: &str = "plan";
 
 const INTERRUPTED: &str = "interrupted: the daemon stopped during the turn";
 
@@ -1057,6 +1137,7 @@ impl SessionManager {
                 tool_use: Vec::new(),
                 mode: None,
                 worktrees: Vec::new(),
+                skeleton_mode: None,
                 closed: false,
                 created_at: ts,
                 updated_at: ts,
@@ -1087,6 +1168,8 @@ impl SessionManager {
             if current.as_deref() != Some(mode.as_str()) {
                 self.set_mode(&id, mode).await?;
             }
+        } else {
+            self.start_in_plan(&id).await;
         }
         Ok(lock(&s.state).info().clone())
     }
@@ -1490,6 +1573,60 @@ impl SessionManager {
     /// Deletes a permission rule. Returns whether it existed.
     pub fn delete_rule(&self, id: PermissionRuleId) -> Result<bool> {
         Ok(self.inner.store.delete_rule(id)?)
+    }
+
+    /// Under `always`, a session whose agent has a `plan` mode starts in it
+    /// (ACP sessions only: a terminal session has no modes of ours to
+    /// change). A failure is logged: the session still works, and edits
+    /// are refused until a skeleton is approved anyway.
+    async fn start_in_plan(&self, id: &SessionId) {
+        let wanted = {
+            let Ok(s) = self.inner.session(id) else {
+                return;
+            };
+            let st = lock(&s.state);
+            self.inner.skeleton_mode(&st) == SkeletonMode::Always
+                && !st.fold.skeleton_approved
+                && st.fold.turns == 0
+                && st.fold.mode().is_some_and(|m| m != PLAN_MODE)
+                && st
+                    .fold
+                    .modes
+                    .as_ref()
+                    .is_some_and(|m| m.available_modes.iter().any(|m| m.id == PLAN_MODE))
+        };
+        if wanted && let Err(e) = self.set_mode(id, PLAN_MODE.to_owned()).await {
+            tracing::warn!(session = %id, error = %e, "cannot start the session in plan mode");
+        }
+    }
+
+    /// Sets (or clears) the session's own skeleton mode
+    /// (`sessions/setSkeletonMode`). Switching a session that has not begun
+    /// to `always` starts it in plan mode too.
+    pub async fn set_skeleton_mode(
+        &self,
+        id: &SessionId,
+        mode: Option<SkeletonMode>,
+    ) -> Result<()> {
+        let inner = &self.inner;
+        let s = inner.session(id)?;
+        {
+            let mut st = lock(&s.state);
+            if st.info().skeleton_mode == mode {
+                return Ok(());
+            }
+            st.stored.info.skeleton_mode = mode;
+            inner.save_info(&mut st)?;
+        }
+        self.start_in_plan(id).await;
+        Ok(())
+    }
+
+    /// The skeleton mode in effect for the session.
+    pub fn skeleton_mode(&self, id: &SessionId) -> Result<SkeletonMode> {
+        let s = self.inner.session(id)?;
+        let st = lock(&s.state);
+        Ok(self.inner.skeleton_mode(&st))
     }
 
     /// Switches the session's mode.

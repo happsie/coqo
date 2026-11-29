@@ -37,10 +37,11 @@ use coqo_protocol::methods::{
         AvailableCommand, Close, ConfigOptionKind, ConfigOptionValue, ConfigValue, ContentBlock,
         Create, CreateSessionParams, Prompt, PromptParams, ProviderInfo, Reopen, Retry,
         SessionConfigOption, SessionInfo, SessionParams, SetConfigOption, SetConfigOptionParams,
-        SetMode, SetModeParams, config_category,
+        SetMode, SetModeParams, SetSkeletonMode, SetSkeletonModeParams, config_category,
     },
     codes as app_codes,
     fs::{self, EntryKind, PathParams, ReadParams},
+    skeletons::SkeletonMode,
     workspace::{RootId, WorkspaceId, WorkspaceInfo},
 };
 use coqo_ui::{
@@ -140,6 +141,8 @@ pub enum Popover {
     Provider { selected: usize },
     /// The mode dropdown.
     Mode { selected: usize },
+    /// The skeleton mode dropdown (`skeleton.mode`, for this chat).
+    Skeleton { selected: usize },
     /// The dropdown of the select config option `id` (model, effort, …).
     Config { id: String, selected: usize },
 }
@@ -151,6 +154,7 @@ impl Popover {
             | Self::Command { selected, .. }
             | Self::Provider { selected }
             | Self::Mode { selected }
+            | Self::Skeleton { selected }
             | Self::Config { selected, .. } => *selected,
         }
     }
@@ -161,6 +165,7 @@ impl Popover {
             | Self::Command { selected, .. }
             | Self::Provider { selected }
             | Self::Mode { selected }
+            | Self::Skeleton { selected }
             | Self::Config { selected, .. } => *selected = ix,
         }
     }
@@ -168,7 +173,7 @@ impl Popover {
     fn is_menu(&self) -> bool {
         matches!(
             self,
-            Self::Provider { .. } | Self::Mode { .. } | Self::Config { .. }
+            Self::Provider { .. } | Self::Mode { .. } | Self::Skeleton { .. } | Self::Config { .. }
         )
     }
 
@@ -176,11 +181,40 @@ impl Popover {
     fn same_menu(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Provider { .. }, Self::Provider { .. })
-            | (Self::Mode { .. }, Self::Mode { .. }) => true,
+            | (Self::Mode { .. }, Self::Mode { .. })
+            | (Self::Skeleton { .. }, Self::Skeleton { .. }) => true,
             (Self::Config { id: a, .. }, Self::Config { id: b, .. }) => a == b,
             _ => false,
         }
     }
+}
+
+/// The skeleton modes the chip offers, with what each does.
+const SKELETON_MODES: [(SkeletonMode, &str, &str); 3] = [
+    (
+        SkeletonMode::Always,
+        "Always",
+        "Every code change starts with a skeleton. Edits wait until you approve it.",
+    ),
+    (
+        SkeletonMode::Auto,
+        "Auto",
+        "The agent proposes one when the change spans files, adds public symbols or holds \
+         several decisions.",
+    ),
+    (
+        SkeletonMode::Never,
+        "Never",
+        "The skeleton tool isn't offered in this chat.",
+    ),
+];
+
+/// The chip's name for `mode`.
+fn skeleton_name(mode: SkeletonMode) -> &'static str {
+    SKELETON_MODES
+        .iter()
+        .find(|(m, ..)| *m == mode)
+        .map_or("Auto", |(_, name, _)| name)
 }
 
 /// The entries of the select config option `id`, if the session has it.
@@ -794,6 +828,7 @@ impl ChatTab {
                 .modes
                 .as_ref()
                 .map_or(0, |m| m.available_modes.len()),
+            Some(Popover::Skeleton { .. }) => SKELETON_MODES.len(),
             Some(Popover::Config { id, .. }) => {
                 config_entries(&self.transcript.config_options, id).len()
             }
@@ -903,6 +938,11 @@ impl ChatTab {
                     .map(|m| m.id.clone());
                 if let Some(mode) = mode {
                     self.set_mode(mode, cx);
+                }
+            }
+            Popover::Skeleton { .. } => {
+                if let Some((mode, ..)) = SKELETON_MODES.get(ix) {
+                    self.set_skeleton_mode(*mode, cx);
                 }
             }
             Popover::Config { id, .. } => {
@@ -1204,6 +1244,57 @@ impl ChatTab {
         }
     }
 
+    /// Choose the session's own skeleton mode. Choosing the mode the
+    /// settings already give is storing it all the same: the chat then keeps
+    /// it if the setting changes.
+    pub(super) fn set_skeleton_mode(&mut self, mode: SkeletonMode, cx: &mut Context<Self>) {
+        if let Some(daemon) = Self::daemon(cx) {
+            let call = daemon
+                .read(cx)
+                .request::<SetSkeletonMode>(SetSkeletonModeParams {
+                    session: self.session.clone(),
+                    mode: Some(mode),
+                });
+            self.spawn_request(call, "Couldn't change the skeleton mode", cx);
+        }
+    }
+
+    /// The skeleton mode in effect for this chat and whether the chat chose
+    /// it: its own choice, else what the settings give its workspace.
+    pub(super) fn skeleton_mode(&self, cx: &App) -> (SkeletonMode, bool) {
+        let own = self.latest_info(cx).and_then(|i| i.skeleton_mode);
+        let workspace = self
+            .info
+            .as_ref()
+            .and_then(|i| i.workspace.clone())
+            .map(WorkspaceId);
+        let default = crate::settings::get(cx).skeleton_mode(workspace.as_ref());
+        (own.unwrap_or(default), own.is_some())
+    }
+
+    /// Where the settings' skeleton mode comes from, for the dropdown's
+    /// last line.
+    fn skeleton_default_line(&self, cx: &App) -> String {
+        let workspace = self
+            .info
+            .as_ref()
+            .and_then(|i| i.workspace.clone())
+            .map(WorkspaceId);
+        let settings = crate::settings::get(cx);
+        let mode = settings.skeleton_mode(workspace.as_ref());
+        let name = SKELETON_MODES
+            .iter()
+            .find(|(m, ..)| *m == mode)
+            .map_or("Auto", |(_, name, _)| name);
+        let source = match &workspace {
+            Some(w) if settings.workspace_sets(crate::settings::SKELETON_MODE, w) => {
+                "from this workspace"
+            }
+            _ => "from Settings",
+        };
+        format!("Default {name} {source}")
+    }
+
     /// Change one of the session's config options (model, effort, …).
     pub(super) fn set_config_option(
         &mut self,
@@ -1252,6 +1343,7 @@ impl ChatTab {
             .map_or_else(|| provider.clone(), |p| p.name.clone());
         self.switching = true;
         self.error = None;
+        let carry = self.latest_info(cx).and_then(|i| i.skeleton_mode);
         let create = daemon.read(cx).request::<Create>(CreateSessionParams {
             provider,
             cwd: info.cwd,
@@ -1265,7 +1357,13 @@ impl ChatTab {
             this.update_in(cx, |this, window, cx| {
                 this.switching = false;
                 match result {
-                    Ok(info) => this.replace_session(info, window, cx),
+                    Ok(info) => {
+                        this.replace_session(info, window, cx);
+                        // The chat's own skeleton choice goes with it.
+                        if let Some(mode) = carry {
+                            this.set_skeleton_mode(mode, cx);
+                        }
+                    }
                     Err(e) if e.code() == Some(app_codes::AUTH_REQUIRED) => {
                         this.error = Some(format!("{name} needs you to sign in. {SIGN_IN_HELP}"));
                     }
@@ -1395,7 +1493,7 @@ impl ChatTab {
             .on_click(cx.listener(move |this, _, window, cx| this.pick(ix, window, cx)))
     }
 
-    fn render_hint(&self, text: &'static str, cx: &App) -> AnyElement {
+    fn render_hint(&self, text: impl Into<SharedString>, cx: &App) -> AnyElement {
         let t = cx.tokens();
         div()
             .px(px(16.))
@@ -1403,7 +1501,7 @@ impl ChatTab {
             .pb(px(10.))
             .text_size(t.metrics.text_label)
             .text_color(t.palette.text_subtle.hsla())
-            .child(text)
+            .child(text.into())
             .into_any_element()
     }
 
@@ -1647,6 +1745,31 @@ impl ChatTab {
                 }
                 card = card.child(list);
             }
+            Popover::Skeleton { .. } => {
+                let (current, _) = self.skeleton_mode(cx);
+                card = card.w(px(380.)).child(
+                    div()
+                        .px(px(16.))
+                        .pt(px(4.))
+                        .pb(px(4.))
+                        .child(section_label("Skeleton first", cx)),
+                );
+                for (ix, (mode, name, detail)) in SKELETON_MODES.iter().enumerate() {
+                    list = list.child(row(
+                        format!("chat-skeleton-option-{}", mode.as_str()),
+                        ix,
+                        *mode == current,
+                        true,
+                        (*name).to_owned(),
+                        Some((*detail).to_owned()),
+                        self,
+                        cx,
+                    ));
+                }
+                card = card
+                    .child(list)
+                    .child(self.render_hint(self.skeleton_default_line(cx), cx));
+            }
             Popover::Config { id, .. } => {
                 let option = self.transcript.config_options.iter().find(|o| &o.id == id);
                 let current = option.map(SessionConfigOption::value);
@@ -1714,6 +1837,19 @@ impl ChatTab {
         menu: Option<Popover>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.render_chip_tinted(id, label, menu, false, cx)
+    }
+
+    /// [`render_chip`](Self::render_chip); `skeleton` paints it in the
+    /// skeleton's blue, as a toggle chip is in its on-state.
+    fn render_chip_tinted(
+        &self,
+        id: impl Into<SharedString>,
+        label: String,
+        menu: Option<Popover>,
+        skeleton: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id: SharedString = id.into();
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -1722,18 +1858,22 @@ impl ChatTab {
                 .as_ref()
                 .is_some_and(|open| open.same_menu(menu))
         });
-        let chip = raised(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(m.radius_control)
-                .text_size(m.text_sm)
-                .text_color(p.text.hsla()),
-            cx,
-        )
+        let base = div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(m.radius_control)
+            .text_size(m.text_sm);
+        let chip = if skeleton {
+            base.bg(p.blue.alpha(0.14))
+                .border_1()
+                .border_color(p.blue.alpha(0.45))
+                .text_color(p.blue.hsla())
+        } else {
+            raised(base.text_color(p.text.hsla()), cx)
+        }
         .id(id)
         .test_support()
         .child(label);
@@ -1887,6 +2027,19 @@ impl ChatTab {
                 cx,
             ));
         }
+        // The skeleton mode: blue while skeletons are on, muted for `never`.
+        let (skeleton, _) = self.skeleton_mode(cx);
+        let selected = SKELETON_MODES
+            .iter()
+            .position(|(m, ..)| *m == skeleton)
+            .unwrap_or(0);
+        row = row.child(self.render_chip_tinted(
+            "chat-skeleton",
+            format!("Skeleton: {}", skeleton_name(skeleton)),
+            Some(Popover::Skeleton { selected }),
+            skeleton != SkeletonMode::Never,
+            cx,
+        ));
         // Without a model option the model is a label, from usage reports.
         if let (None, Some(model)) = (
             tr.model_option(),

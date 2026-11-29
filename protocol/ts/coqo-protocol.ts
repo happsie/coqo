@@ -3038,6 +3038,8 @@ export type SessionInfo = {
   mode?: string | null;
   /** Provider id. */
   provider: string;
+  /** The session's own skeleton mode (`sessions/setSkeletonMode`); absent means the `skeleton.mode` setting applies. */
+  skeletonMode?: SkeletonMode | null;
   /** What it is doing. */
   state: AgentState;
   /** Why, for `error`, `blocked` and `needs_input`. */
@@ -3254,6 +3256,14 @@ export type SetSettingsParams = {
   unmute?: Array<string>;
 };
 
+/** Params of `sessions/setSkeletonMode`. */
+export type SetSkeletonModeParams = {
+  /** Its own skeleton mode; absent clears it, so the `skeleton.mode` setting applies again. */
+  mode?: SkeletonMode | null;
+  /** The session. */
+  session: SessionId;
+};
+
 /** Params of [`SetState`]. */
 export type SetStateParams = {
   /** The workspace. */
@@ -3468,6 +3478,24 @@ export type SkeletonListParams = {
   session?: SessionId | null;
   /** The workspace. */
   workspace: WorkspaceId;
+};
+
+/** The `skeleton.mode` setting and a session's own choice: when the agent proposes a skeleton (PLAN §7.11). */
+export type SkeletonMode = "always" | "auto" | "never";
+
+/** Event of [`ModeChanged`]: some session's mode, or the setting, may have changed; ask again. */
+export type SkeletonModeChanged = Record<string, unknown>;
+
+/** Params of [`GetMode`]. */
+export type SkeletonModeParams = {
+  /** The agent session. */
+  session: SessionId;
+};
+
+/** Result of [`GetMode`]. */
+export type SkeletonModeResult = {
+  /** The mode in effect: the session's own choice, else the setting's. */
+  mode: SkeletonMode;
 };
 
 /** How a proposal ended, and what the user said: what `propose_skeleton` (and `await_skeleton`) returns to the agent. Approving and sending back (#275) produce it; the daemon also makes one when a revision is superseded. The decisions' answers are on the skeleton itself. */
@@ -4719,6 +4747,8 @@ export interface Requests {
   "sessions/respondPermission": { params: RespondPermissionParams; result: null };
   /** Switch a session's mode. (client→server) */
   "sessions/setMode": { params: SetModeParams; result: null };
+  /** Set (or clear) a session's own skeleton mode: always, auto or never. (client→server) */
+  "sessions/setSkeletonMode": { params: SetSkeletonModeParams; result: null };
   /** Change one of a session's config options (model, effort, a toggle, …). (client→server) */
   "sessions/setConfigOption": { params: SetConfigOptionParams; result: null };
   /** The agent's status line, progress and claimed state (session tokens: own session). (client→server) */
@@ -4903,6 +4933,8 @@ export interface Requests {
   "skeletons/answer": { params: AnswerDecisionParams; result: SkeletonSummary };
   /** An agent proposes a skeleton (its next revision); every problem of a bad draft is reported at once. (client→server) */
   "skeletons/create": { params: CreateSkeletonParams; result: Skeleton };
+  /** The skeleton mode in effect for a session: its own choice, else the skeleton.mode setting. (client→server) */
+  "skeletons/mode": { params: SkeletonModeParams; result: SkeletonModeResult };
 }
 
 /** Notifications: method name → params. */
@@ -4957,6 +4989,8 @@ export interface Topics {
   "skeletons/watch": { params: WatchSkeletonParams; event: Skeleton };
   /** Skeleton revisions proposed, reviewed or resolved (live only). */
   "skeletons/changes": { params: SkeletonChangesParams; event: SkeletonChange };
+  /** A session's skeleton mode or the setting changed; ask again (live only). */
+  "skeletons/modeChanged": { params: SkeletonModeParams; event: SkeletonModeChanged };
 }
 
 /** Encode one frame: u32 big-endian length, then the JSON payload. */

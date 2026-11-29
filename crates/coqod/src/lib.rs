@@ -71,6 +71,7 @@ pub mod questions;
 pub mod routes;
 pub mod search;
 pub mod settings;
+pub mod skeleton_mode;
 pub mod skeletons;
 pub mod syntax;
 pub mod terminal;

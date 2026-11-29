@@ -43,6 +43,7 @@ mod editor;
 pub mod questions;
 mod review;
 pub mod skeleton;
+pub mod skeleton_mode;
 mod status;
 mod walkthrough;
 

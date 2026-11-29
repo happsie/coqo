@@ -131,7 +131,11 @@ impl ProviderRegistry for ModProviders {
 /// Opens the session manager on the daemon's global database, reporting
 /// what sessions do to `provenance`. Running turns are ended as interrupted
 /// when the daemon shuts down (and, after a crash, when it next starts).
-pub fn open(ctx: &DaemonContext, provenance: &Signals) -> Result<SessionManager> {
+pub fn open(
+    ctx: &DaemonContext,
+    provenance: &Signals,
+    skeleton_default: coqo_agents::SkeletonDefault,
+) -> Result<SessionManager> {
     let path = ctx.data.global_db();
     let store = SessionStore::open(&path)
         .with_context(|| format!("cannot open agent sessions in {}", path.display()))?;
@@ -142,6 +146,8 @@ pub fn open(ctx: &DaemonContext, provenance: &Signals) -> Result<SessionManager>
         mcp_servers: editor_mcp::source(ctx)?,
         // Who changed which file (#286).
         observer: Some(provenance.observer()),
+        // `skeleton.mode`, for `always` (#280).
+        skeleton_default: Some(skeleton_default),
     };
     let manager = SessionManager::open(store, providers, options)?;
     editor_mcp::revoke_on_close(&manager, ctx.auth.clone(), ctx.shutdown.clone());

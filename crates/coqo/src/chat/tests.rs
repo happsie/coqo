@@ -1588,6 +1588,7 @@ fn chat_screenshots() {
         criteria: Vec::new(),
         tool_use: Vec::new(),
         worktrees: Vec::new(),
+        skeleton_mode: None,
         mode: Some("default".into()),
         closed: false,
         created_at: at,
@@ -3245,4 +3246,44 @@ fn a_plan_approval_shows_the_plan_and_is_answered_like_a_permission() {
         ui.agent_text(&chat) == "Still planning"
     });
     assert_eq!(fixture.provider.outcomes(), [selected("reject")]);
+}
+
+/// The "Skeleton" chip (#280): a pick is the session's own choice, stored
+/// in the daemon, and `always` starts a fresh chat in the agent's plan mode.
+#[test]
+fn the_skeleton_chip_sets_the_chats_own_mode() {
+    use coqo_protocol::methods::skeletons::SkeletonMode;
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let _chat = ui.new_chat();
+    ui.wait_for("the skeleton chip", |ui| ui.shows("chat-skeleton"));
+    // The setting's default shows until the chat chooses.
+    assert_eq!(ui.listed()[0].skeleton_mode, None);
+    ui.frame(|window, cx| window.click("chat-skeleton", cx));
+    for mode in ["always", "auto", "never"] {
+        assert!(ui.shows(&format!("chat-skeleton-option-{mode}")), "{mode}");
+    }
+    ui.frame(|window, cx| window.click(name("chat-skeleton-option-never"), cx));
+    ui.wait_for("the choice in the daemon", |ui| {
+        ui.listed()[0].skeleton_mode == Some(SkeletonMode::Never)
+    });
+    assert!(!ui.shows("chat-menu"));
+    assert!(
+        !fixture
+            .provider
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::SetMode(_)))
+    );
+
+    // Always, before the first prompt: the agent goes to plan mode.
+    ui.frame(|window, cx| window.click("chat-skeleton", cx));
+    ui.frame(|window, cx| window.click(name("chat-skeleton-option-always"), cx));
+    ui.wait_for("plan mode", |ui| {
+        ui.listed()[0].skeleton_mode == Some(SkeletonMode::Always)
+            && fixture
+                .provider
+                .calls()
+                .contains(&Call::SetMode("plan".into()))
+    });
 }

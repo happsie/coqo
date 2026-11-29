@@ -398,6 +398,7 @@ fn info(state: AgentState) -> SessionInfo {
         criteria: Vec::new(),
         tool_use: Vec::new(),
         worktrees: Vec::new(),
+        skeleton_mode: None,
         created_at: 0,
         updated_at: 0,
     }

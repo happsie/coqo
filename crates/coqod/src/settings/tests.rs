@@ -390,3 +390,50 @@ fn startup_values_need_no_schema() {
     std::fs::write(dir.path().join(FILE_NAME), "[claude\n").unwrap();
     assert!(startup_values(dir.path()).is_empty());
 }
+
+/// `skeleton.mode` (#280): `auto` by default, a global value in the user's
+/// file, and a workspace's own over it.
+#[tokio::test]
+async fn skeleton_mode_defaults_to_auto_and_a_workspace_overrides_the_user() {
+    use coqo_protocol::methods::skeletons::SkeletonMode;
+    let fx = Fixture::start(None).await;
+    let ws = fx.workspace.0.clone();
+    let got = fx.get().await;
+    let field = got.field(workbench::SKELETON_MODE).expect("registered");
+    assert_eq!(field.default, json!("auto"));
+    assert_eq!(field.values, ["always", "auto", "never"]);
+    assert_eq!(
+        field.scope,
+        coqo_protocol::methods::settings::FieldScope::Workspace
+    );
+    let section = got.sections.iter().find(|s| s.id == "skeleton").unwrap();
+    assert_eq!(section.title, "Skeleton");
+    let setting = |w: Option<&str>| crate::skeleton_mode::setting(&fx.svc, w);
+    assert_eq!(setting(None), SkeletonMode::Auto);
+    assert_eq!(setting(Some(&ws)), SkeletonMode::Auto);
+
+    fx.set(workbench::SKELETON_MODE, Some(json!("always")), false)
+        .await
+        .unwrap();
+    assert_eq!(setting(None), SkeletonMode::Always);
+    assert_eq!(setting(Some(&ws)), SkeletonMode::Always);
+
+    fx.set(workbench::SKELETON_MODE, Some(json!("never")), true)
+        .await
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(fx.workspace_path())
+            .unwrap()
+            .contains("mode = \"never\"")
+    );
+    assert_eq!(setting(None), SkeletonMode::Always);
+    assert_eq!(setting(Some(&ws)), SkeletonMode::Never);
+
+    // A value that is not a mode is refused.
+    assert!(
+        fx.set(workbench::SKELETON_MODE, Some(json!("sometimes")), false)
+            .await
+            .is_err()
+    );
+    fx.stop().await;
+}
