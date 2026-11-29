@@ -38,8 +38,7 @@ doc = false
 alacritty_terminal = "0.26"
 anyhow = "1"
 coqo-acp-host = { path = "../acp-host" }
-# Built-in Claude Code provider (a core mod outside `mods/`: it needs the ACP
-# host, which mods may not depend on).
+# Built-in Claude Code provider.
 coqo-agent-claude = { path = "../agent-claude" }
 coqo-agents = { path = "../agents" }
 # Anchors of questions and notes pinned to code (`questions/*`).
@@ -51,19 +50,16 @@ coqo-host-auth = { path = "../host-auth" }
 # The signed-in accounts' git hosts (ADR 0039), kept in step with
 # `codehosts/*`; the PR Inbox polls them.
 coqo-githost = { path = "../githost" }
+# `git/*` runs on its `coqo.git@1` service.
+coqo-git = { path = "../git" }
 coqo-kernel = { path = "../kernel" }
 # Language servers (#47, ADR 0042).
 coqo-lsp-client = { path = "../lsp-client" }
 # `coqod mcp`: the coqo-editor MCP server.
 coqo-mcp = { path = "../mcp" }
-coqo-mod-api = { path = "../mod-api" }
-# Built-in core mods (see src/mods.rs).
-coqo-mod-hello = { path = "../../mods/hello" }
-# `git/*` runs on its `coqo.git@1` service.
-coqo-mod-git = { path = "../../mods/git" }
-# `search/*` runs on its `coqo.search@1` service.
-coqo-mod-search = { path = "../../mods/search" }
 coqo-protocol = { path = "../protocol" }
+# `search/*` runs on its `coqo.search@1` service.
+coqo-search = { path = "../search" }
 # Tokens and keys in the OS keychain (`secrets/*`, ADR 0037).
 coqo-secrets = { path = "../secrets" }
 coqo-storage = { path = "../storage" }

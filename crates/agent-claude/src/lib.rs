@@ -43,10 +43,6 @@
 //!   ACP host: auth status reduced to kind, label and plan (no email or
 //!   organization), session modes, and the available slash commands and
 //!   skills.
-//!
-//! This is a built-in core mod, but it lives in `crates/`, not `mods/`: it
-//! needs the daemon's ACP host and agent runtime, and `mods/` crates may
-//! depend only on `coqo-mod-api`.
 
 pub mod detect;
 pub mod launch;
@@ -56,8 +52,8 @@ mod provider;
 use std::sync::Arc;
 
 use coqo_agents::register_provider;
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
-use coqo_mod_api::{BoxFuture, Manifest, Mod, ModContext, ModError};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::{BoxFuture, Manifest, Mod, ModContext, ModError};
 
 pub use provider::{ClaudeOptions, ClaudeProvider, status};
 
@@ -157,7 +153,7 @@ impl Mod for ClaudeMod {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coqo_mod_api::manifest::Tier;
+    use coqo_kernel::manifest::Tier;
 
     #[test]
     fn the_manifest_is_a_core_mod_with_the_plan_logins_setting() {

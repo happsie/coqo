@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use coqo_mod_api::manifest::{ActivationEvent, Tier};
-use coqo_mod_api::points::{CommandHandlers, McpToolHandlers};
-use coqo_mod_api::serde_json::Value;
-use coqo_mod_api::{
+use crate::manifest::{ActivationEvent, Tier};
+use crate::points::{CommandHandlers, McpToolHandlers};
+use crate::serde_json::Value;
+use crate::{
     BoxFuture, CommandHandler, Manifest, McpToolCall, McpToolHandler, McpToolOutput, Mod, ModError,
     api_version, semver,
 };
@@ -153,7 +153,7 @@ impl Slot {
 ///
 /// 1. [`load`](Self::load) / [`load_builtins`](Self::load_builtins): check
 ///    the manifest (a built-in must be a `core` mod, and its `engine` range
-///    must match [`coqo_mod_api::api_version`]), admit the mod to the host,
+///    must match [`coqo_kernel::api_version`]), admit the mod to the host,
 ///    and register its static `[contributes]`.
 /// 2. [`start`](Self::start) activates every mod with the `startup`
 ///    activation event; [`run_command`](Self::run_command) activates mods

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use coqo_agents::testing::{ScriptedProvider, Step};
 use coqo_agents::{AgentUpdate, ManagerOptions, SessionManager, SessionStore, StaticProviders};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_protocol::methods::agents::{
     ChangeStrength, ChangedByParams, ChangedSinceParams, ChangedSinceResult, ContentBlock,
     CreateSessionParams, SessionChange, SessionId, StopReason, ToolCall, ToolCallContent,

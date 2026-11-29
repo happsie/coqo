@@ -12,7 +12,7 @@ use std::time::Duration;
 use coqo_acp_host::{AcpOptions, AcpProvider, AgentCommand, FsHandle};
 use coqo_agents::model::*;
 use coqo_agents::{ManagerOptions, SessionManager, SessionStore, StaticProviders};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_protocol::methods::workspace::{OpenParams, RootId, WorkspaceId};
 use coqo_storage::DataDirs;
 use coqod::agents::BufferFs;

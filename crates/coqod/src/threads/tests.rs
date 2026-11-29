@@ -10,8 +10,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use coqo_git::testing::Fixture;
 use coqo_kernel::mods::BuiltinMods;
-use coqo_mod_git::testing::Fixture;
 use coqo_protocol::methods::agents::SessionId;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::git::DiffSide;
@@ -50,9 +50,7 @@ struct Harness {
 /// The services over data in `data`, served in-process.
 async fn harness(data: &Path) -> Harness {
     let workspaces = Arc::new(WorkspaceService::open(DataDirs::at(data)).unwrap());
-    let mods = Mods::load(
-        BuiltinMods::new().with(coqo_mod_git::MANIFEST, coqo_mod_git::GitMod::default()),
-    );
+    let mods = Mods::load(BuiltinMods::new().with(coqo_git::MANIFEST, coqo_git::GitMod::default()));
     mods.start().await;
     let git = GitService::new(Arc::clone(&workspaces), mods.clone());
     let svc = ThreadService::open(

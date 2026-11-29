@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use coqo_kernel::id::ContributionId;
-use coqo_mod_api::{ModError, points};
+use coqo_kernel::{ModError, points};
 use coqo_protocol::methods::codes::{COMMAND_FAILED, UNKNOWN_COMMAND};
 use coqo_protocol::methods::commands::{
     self as cmdm, CommandInfo, CommandKeybinding, ListResult, RunParams, RunResult,
@@ -95,7 +95,7 @@ pub fn register(router: Router, mods: Mods) -> Router {
 
 #[cfg(test)]
 mod tests {
-    use coqo_mod_api::serde_json::{Value, json};
+    use coqo_kernel::serde_json::{Value, json};
 
     use super::*;
     use crate::mods::tests::test_builtins;
@@ -110,7 +110,7 @@ mod tests {
         let greet = listed
             .commands
             .iter()
-            .find(|c| c.id == coqo_mod_hello::GREET)
+            .find(|c| c.id == coqo_kernel::testing::hello::GREET)
             .expect("hello.greet is listed");
         assert_eq!(greet.title, "Say hello");
         assert_eq!(greet.category.as_deref(), Some("Hello"));
@@ -119,7 +119,7 @@ mod tests {
         let ran = run(
             &mods,
             RunParams {
-                id: coqo_mod_hello::GREET.into(),
+                id: coqo_kernel::testing::hello::GREET.into(),
                 args: json!({ "name": "Ada" }),
             },
         )

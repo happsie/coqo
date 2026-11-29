@@ -17,9 +17,9 @@ use coqo_agents::model::{
 };
 use coqo_agents::testing::{ScriptedProvider, Step};
 use coqo_kernel::ContributionRegistry;
-use coqo_mod_api::alerts::{AlertLevel, AlertLink, Alerts as _, RaiseAlert};
-use coqo_mod_api::contrib::AlertSource;
-use coqo_mod_api::{ContributionPoint as _, ModError, points};
+use coqo_kernel::alerts::{AlertLevel, AlertLink, Alerts as _, RaiseAlert};
+use coqo_kernel::contrib::AlertSource;
+use coqo_kernel::{ContributionPoint as _, ModError, points};
 use coqo_protocol::methods::agents as agm;
 use coqo_protocol::methods::alerts::{
     self as am, Alert, AlertKind, AlertTarget, ChangesParams, DismissAllParams, DismissParams,

@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Mods running through the kernel's `ModHost`: `mods/hello` and test mods
-//! that provide services, fail, panic or activate lazily.
+//! Mods running through the kernel's `ModHost`: the
+//! `coqo_kernel::testing::hello` fixture and test mods that provide
+//! services, fail, panic or activate lazily.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use coqo_kernel::contrib::{Command, StatusItem};
 use coqo_kernel::mods::{BuiltinMods, ModManager, ModState};
+use coqo_kernel::serde_json::{Value, json};
+use coqo_kernel::testing::hello::{self, GREET, Hello, STATUS};
 use coqo_kernel::{
-    ContributionId, ContributionRegistry, ProviderId, ProviderKind, ServiceRegistry,
-};
-use coqo_mod_api::contrib::{Command, StatusItem};
-use coqo_mod_api::serde_json::{Value, json};
-use coqo_mod_api::{
     BoxFuture, ContributionPoint, Manifest, Mod, ModContext, ModError, Service, ServiceVersion,
     points,
 };
-use coqo_mod_hello::{GREET, Hello, STATUS};
+use coqo_kernel::{
+    ContributionId, ContributionRegistry, ProviderId, ProviderKind, ServiceRegistry,
+};
 
 struct Kernel {
     services: Arc<ServiceRegistry>,
@@ -95,7 +96,7 @@ async fn hello_activates_and_its_contributions_are_typed_registry_entries() {
     let k = kernel();
     let errors = k
         .mods
-        .load_builtins(BuiltinMods::new().with(coqo_mod_hello::MANIFEST, Hello::new()));
+        .load_builtins(BuiltinMods::new().with(hello::MANIFEST, Hello::new()));
     assert!(errors.is_empty(), "{errors:?}");
     assert_eq!(k.state("coqo.hello"), ModState::Loaded);
     assert!(
@@ -147,7 +148,7 @@ async fn hello_activates_and_its_contributions_are_typed_registry_entries() {
 async fn disabling_withdraws_everything_and_enabling_brings_it_back() {
     let k = kernel();
     k.mods
-        .load_builtins(BuiltinMods::new().with(coqo_mod_hello::MANIFEST, Hello::new()));
+        .load_builtins(BuiltinMods::new().with(hello::MANIFEST, Hello::new()));
     k.mods.start().await;
     assert_eq!(k.registrations(), 3, "command, handler and status item");
 
@@ -343,7 +344,7 @@ async fn failing_and_panicking_mods_are_isolated() {
                 Broken::PanicsWhilePolled,
             )
             .with(&manifest("panicky", "\"startup\""), PanickyCommand)
-            .with(coqo_mod_hello::MANIFEST, Hello::new()),
+            .with(hello::MANIFEST, Hello::new()),
     );
     assert!(errors.is_empty(), "{errors:?}");
     k.mods.start().await;
@@ -396,8 +397,8 @@ async fn bad_manifests_are_reported_without_stopping_other_mods() {
         BuiltinMods::new()
             .with("id = \"not valid", Hello::new())
             .with(&too_new, Hello::new())
-            .with(coqo_mod_hello::MANIFEST, Hello::new())
-            .with(coqo_mod_hello::MANIFEST, Hello::new()),
+            .with(hello::MANIFEST, Hello::new())
+            .with(hello::MANIFEST, Hello::new()),
     );
     assert_eq!(errors.len(), 3, "{errors:?}");
     assert!(errors[0].to_string().contains("invalid manifest"));
@@ -529,7 +530,7 @@ async fn shutdown_deactivates_every_mod() {
     k.mods.load_builtins(
         BuiltinMods::new()
             .with(&manifest("test.provider", "\"startup\""), provider)
-            .with(coqo_mod_hello::MANIFEST, Hello::new()),
+            .with(hello::MANIFEST, Hello::new()),
     );
     k.mods.start().await;
     k.mods.shutdown().await;
@@ -561,7 +562,7 @@ async fn a_stuck_mod_times_out_without_holding_up_the_others() {
     mods.load_builtins(
         BuiltinMods::new()
             .with(&manifest("test.stuck", "\"startup\""), Stuck)
-            .with(coqo_mod_hello::MANIFEST, Hello::new()),
+            .with(hello::MANIFEST, Hello::new()),
     );
     mods.start().await;
     let status = mods.status();

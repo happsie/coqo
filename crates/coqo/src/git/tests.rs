@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use coqo_mod_git::testing::Fixture as Repo;
+use coqo_git::testing::Fixture as Repo;
 use coqo_protocol::methods::{
     git::{
         Branch, ChangedFile, DiffLine, FileChange, FileDiff, FileSide, Head, Hunk, LineKind,

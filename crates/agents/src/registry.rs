@@ -20,9 +20,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
-use coqo_mod_api::testing::TestHost;
-use coqo_mod_api::{ContributionPoint, ModContext, ModError, points};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::testing::TestHost;
+use coqo_kernel::{ContributionPoint, ModContext, ModError, points};
 use coqo_protocol::methods::agents::{ProviderInfo, ProviderKind};
 
 use crate::provider::AgentProvider;
@@ -163,7 +163,7 @@ impl ProviderRegistry for TestHost {
     }
 
     fn provider(&self, id: &str) -> Option<Arc<dyn AgentProvider>> {
-        coqo_mod_api::ContributionId::new(id).ok()?;
+        coqo_kernel::ContributionId::new(id).ok()?;
         self.contribution::<AgentProviderImpls>(id)
             .map(|p| Arc::clone(&*p))
     }

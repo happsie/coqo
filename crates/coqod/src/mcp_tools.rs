@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use coqo_kernel::ProviderKind;
 use coqo_kernel::id::{ContributionId, ProviderId};
-use coqo_mod_api::points;
-use coqo_mod_api::{McpToolCall, contrib};
+use coqo_kernel::points;
+use coqo_kernel::{McpToolCall, contrib};
 use coqo_protocol::methods::codes::UNKNOWN_TOOL;
 use coqo_protocol::methods::mcp::{
     self as mcpm, CallParams, CallResult, ToolInfo, ToolsChangedEvent, ToolsParams, ToolsResult,

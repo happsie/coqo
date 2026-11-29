@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use coqo_mod_git::{Removal, Worktree};
+use coqo_git::{Removal, Worktree};
 use coqo_protocol::ErrorObject;
 use coqo_protocol::methods::git::{self as gm, GitChangeKind};
 use coqo_protocol::methods::workspace::{OpenParams, WorkspaceId, WorkspaceParams};

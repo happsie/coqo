@@ -20,8 +20,8 @@ use coqo_agents::{
     AgentProvider, AgentUpdate, ProviderError, ProviderSession, ResumeRequest, SessionContext,
     SessionEvents,
 };
+use coqo_kernel::BoxFuture;
 use coqo_kernel::{RestartPolicy, Supervisor};
-use coqo_mod_api::BoxFuture;
 
 use crate::convert;
 use crate::fs::FsHandle;

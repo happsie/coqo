@@ -15,7 +15,7 @@ use std::time::Duration;
 use coqo_acp_host::{AcpOptions, AcpProvider, AgentCommand};
 use coqo_agents::model::*;
 use coqo_agents::{ManagerOptions, SessionManager, SessionStore, StaticProviders};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs a real ACP agent in COQO_ACP_AGENT"]

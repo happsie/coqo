@@ -4,8 +4,8 @@
 
 use std::fmt;
 
-use coqo_mod_api::manifest::ManifestError;
-use coqo_mod_api::{ContributionPoint, Manifest, Mod};
+use crate::manifest::ManifestError;
+use crate::{ContributionPoint, Manifest, Mod};
 
 use crate::contribution::{ContributionError, ContributionRegistry};
 
@@ -28,7 +28,7 @@ pub(super) struct BuiltinMod {
 ///
 /// ```
 /// use coqo_kernel::mods::BuiltinMods;
-/// # use coqo_mod_api::{BoxFuture, Mod, ModContext, ModError};
+/// # use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
 /// # struct Hello;
 /// # impl Mod for Hello {
 /// #     fn activate(&self, _: ModContext) -> BoxFuture<'_, Result<(), ModError>> {

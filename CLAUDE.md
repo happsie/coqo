@@ -81,7 +81,7 @@ Usage limits are shared by every agent, so match the model to the task, and set 
   gh issue edit <n> -R happsie/coqo --remove-label status:in-progress
   ```
 - If CI fails, fix it on the branch and push again. Never merge a red PR, and never bypass branch protection.
-- Until #392, PR CI is the fast gate only (fmt, clippy, cargo-deny, mod boundary, Linux tests). macOS tests run after merge on `main`. If `main` goes red, CI opens a `main-red` issue: fixing it forward comes before any other work.
+- Until #392, PR CI is the fast gate only (fmt, clippy, cargo-deny, Linux tests). macOS tests run after merge on `main`. If `main` goes red, CI opens a `main-red` issue: fixing it forward comes before any other work.
 - If the merge conflicts with `main`, rebase onto `main`, re-run the checks locally, push, and merge.
 
 ## When you get stuck
@@ -92,7 +92,7 @@ Usage limits are shared by every agent, so match the model to the task, and set 
 
 ## Definition of done (every task)
 
-- CI is green (fmt, clippy `-D warnings`, tests, `cargo-deny`, API-boundary check).
+- CI is green (fmt, clippy `-D warnings`, tests, `cargo-deny`).
 - New behaviour has tests, and UI work matches its design board.
 - Docs, ADR and PLAN.md are updated if the design changed.
 - Tests follow docs/testing.md; a test that fails then passes on rerun gets an issue.
@@ -107,5 +107,4 @@ Usage limits are shared by every agent, so match the model to the task, and set 
   - Never proxy subscription traffic.
   - Coqo only launches the user's own, unmodified Claude Code, and the user signs in there.
 - **Licences:** Apache-2.0 project. Never add GPL/AGPL dependencies. Zed's `editor`, `project` and `language` crates are GPL and off limits; `gpui` and `gpui-component` are Apache-2.0 and fine.
-- **Mod boundary:** crates under `mods/` depend only on `coqo-mod-api`, never on kernel internals.
 - **Secrets:** only in the OS keychain, never in files, logs or test fixtures.

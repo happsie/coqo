@@ -1,6 +1,6 @@
 # 25. Project search and replace: the search mod and `search/*`
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0046](0046-remove-the-mod-system.md) (no mod system)
 - **Date:** 2026-11-28
 - **Issue:** #45 (epic #39; PLAN §6 `search`, M3)
 

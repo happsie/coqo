@@ -17,9 +17,9 @@ use coqo_agents::model::{
     SessionId, SessionInfo, SessionParams, StopReason,
 };
 use coqo_agents::testing::{Call, ScriptedProvider, Step};
+use coqo_kernel::Manifest;
 use coqo_kernel::ProviderKind;
 use coqo_mcp::{BridgeError, BridgeOptions, Exit, ToolRegistry};
-use coqo_mod_api::Manifest;
 use coqo_protocol::methods::editor::{
     self as edm, EditorTab, LineRange, Position, PublishContextParams, Range, RevealsParams,
     Selection, WindowContext,

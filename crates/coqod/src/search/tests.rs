@@ -67,7 +67,7 @@ impl Harness {
         let buffers = BufferService::new(Arc::clone(&workspaces), dirs, BufferConfig::default());
         let mut builtins = BuiltinMods::new();
         if with_search {
-            builtins = builtins.with(coqo_mod_search::MANIFEST, coqo_mod_search::SearchMod::new());
+            builtins = builtins.with(coqo_search::MANIFEST, coqo_search::SearchMod::new());
         }
         let mods = Mods::load(builtins);
         mods.start().await;

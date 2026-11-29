@@ -24,7 +24,7 @@ Teams that work 100% agentically ship faster, but over time they lose their grip
 | "Tests pass", but what actually ran? | **Live trace**: DAP probes record real values while the agent tests acceptance criteria, and you can replay them later |
 
 ### Principles
-1. **Everything is a mod.** The core is a small kernel. The editor, file tree, chat, git, and language support are all mods registered through the same contribution API.
+1. **A small kernel.** The core is a small kernel with typed service and contribution registries. The editor, file tree, chat, git, and language support are built-in features that register with it. There is no mod system ([ADR 0046](adr/0046-remove-the-mod-system.md)).
 2. **Chat sits next to code as an equal.** A chat session is a tab like a file. It can be split, docked, and kept around.
 3. **Any provider, within the rules.** Claude comes first, then OpenAI and any OpenAI-compatible or ACP agent. Coqo never handles Claude subscription credentials (§7.3).
 4. **Anchor everything to code.** Questions, skeleton steps, walkthrough steps, review comments, and trace values all use one anchor model.
@@ -41,10 +41,10 @@ Teams that work 100% agentically ship faster, but over time they lose their grip
 
 **Platforms:** macOS (arm64 + x64) and Linux (x64 + arm64; Wayland + X11). Windows is not in v1, but nothing in the design should rule it out (GPUI supports Windows).
 **Licence:** **Apache-2.0**, open source from day one.
-**Native language support (built-in mods):** Java, Kotlin, mixed Java+Kotlin, TypeScript, JavaScript, React (JSX/TSX), HTML, CSS, JSON, YAML, Markdown.
-**Build systems:** Maven, first-class (multi-module, `mvnw`, surefire/failsafe). Gradle can come later as a mod.
+**Native language support (built in):** Java, Kotlin, mixed Java+Kotlin, TypeScript, JavaScript, React (JSX/TSX), HTML, CSS, JSON, YAML, Markdown.
+**Build systems:** Maven, first-class (multi-module, `mvnw`, surefire/failsafe). Gradle can come later.
 
-**Not in v1:** Windows, real-time collaboration, remote/SSH development (the daemon design makes it possible later, §4.4), VS Code extension compatibility, a public mod marketplace.
+**Not in v1:** Windows, real-time collaboration, remote/SSH development (the daemon design makes it possible later, §4.4), VS Code extension compatibility.
 
 ---
 
@@ -62,7 +62,6 @@ Teams that work 100% agentically ship faster, but over time they lose their grip
 | LSP / DAP | own clients on `lsp-types` / DAP schema types | |
 | MCP | **`rmcp`** (official Rust MCP SDK) | |
 | ACP | **`agent-client-protocol`** crate (official) | |
-| Mod runtime | **wasmtime** + WASM component model (WIT) | §5 |
 | Storage | SQLite (`rusqlite`) + JSON files | |
 | Git | `gix` (gitoxide) for fast reads (status, diff, log); `git` CLI for writes (commit, rebase, worktree) and for blame, histories and log search, to match `git` exactly ([ADR 0040](adr/0040-blame-and-history.md)) | |
 | Terminal | `alacritty_terminal` + `portable-pty` | Same approach as Zed |
@@ -81,8 +80,6 @@ Teams that work 100% agentically ship faster, but over time they lose their grip
 | UI memory | ~100–150 MB | ~400–600 MB | ~400–600 MB |
 | Daemon footprint (runs all day) | ~20–50 MB, single static binary | ~20–50 MB | Node ~80–150 MB |
 | Time to first dogfood | Slowest: more UI to build (diff view, popovers) | Medium | Fastest |
-| Mod authoring | WASM (Rust, TS/JS via `jco`), process mods in any language, declarative UI | Full TS/React UI mods | Full TS/React UI mods |
-| UI mod freedom | Declarative views + editor decorations (no arbitrary UI code) | Anything | Anything |
 | Team skills | Rust required for core | Rust + TS | TS only |
 
 Honest notes:
@@ -92,7 +89,7 @@ Honest notes:
 - GPUI is pre-1.0. We get it as the `gpui-pre` crates.io snapshots of Zed's GPUI that gpui-component builds against, pinned exactly through `gpui-kit` ([ADR 0002](adr/0002-ui-editor-component.md)). We upgrade deliberately and keep our widgets behind our own `coqo-ui` facade. One crate of that stack, `gpui-base` (the editing engine), is vendored with a small additive patch for remote edits ([ADR 0008](adr/0008-editor-remote-edits-patch.md)), so each upgrade re-vendors it.
 
 ### 3.3 Alternatives rejected
-- **Fork Zed:** GPL editor crates, a WASM extension API too narrow for "everything is a mod", and permanent rebasing.
+- **Fork Zed:** GPL editor crates, and permanent rebasing.
 - **Fork Code-OSS:** a huge workbench that is hard to reshape around chat, plus permanent rebasing.
 - **Tauri:** WebKitGTK on Linux is inconsistent for heavy editor UIs, so it gets neither native speed nor Electron's consistency.
 
@@ -105,17 +102,17 @@ Honest notes:
 ```
  ┌──────────────── coqo (UI client, GPUI) ────────────────┐   ┌─ coqo (2nd window / CLI) ─┐
  │ workbench · editor · diff · chat · trace explorer       │   │  attaches to same daemon   │
- │ renders declarative mod views · local buffer replicas   │   └─────────────┬──────────────┘
+ │ local buffer replicas                                   │   └─────────────┬──────────────┘
  └───────────────────────────┬─────────────────────────────┘                 │
                              │  Coqo Protocol (unix socket, 0600 + peer-cred check)
  ┌───────────────────────────┴──────────── coqod (daemon) ─────────────────────────────────┐
- │ Kernel: mod registry · wasmtime host · process supervisor · event log · storage · secrets│
+ │ Kernel: registries · event log · storage · secrets                                       │
  │ Per workspace: buffers (authoritative) · fs watch · git · LSP clients · DAP/trace ·      │
  │                agent sessions · GitHub poller · alert engine · MCP endpoint              │
  └──┬──────────┬───────────┬────────────┬──────────────┬─────────────────┬─────────────────┘
-    │ stdio    │           │            │              │                 │
-  jdtls   kotlin-lsp     vtsls    java-debug/      claude-agent-acp,   process mods
-                                  js-debug         codex, gemini …      (any language)
+    │ stdio    │           │            │              │
+  jdtls   kotlin-lsp     vtsls    java-debug/      claude-agent-acp,
+                                  js-debug         codex, gemini …
                                                         │ stdio MCP
                                                    coqod mcp ──► daemon socket
 ```
@@ -132,7 +129,7 @@ Honest notes:
 | MCP endpoint for agents (`coqod mcp`) | Popovers for questions and walkthroughs |
 | DAP sessions, trace capture, `traces.db` | Trace explorer, inline values |
 | Alert engine + OS notifications | Alert center, badges |
-| Mod logic (WASM, process mods, core mods' host parts) | Rendering mods' declarative views and decorations |
+| Feature logic (git, search, syntax, agents, alerts, …) | Rendering, views and decorations |
 
 ### 4.3 Daemon lifecycle
 - **Start:** the UI connects to `coqod.sock` (`$XDG_RUNTIME_DIR/coqo/` on Linux, `~/Library/Application Support/Coqo/run/` on macOS). If no daemon is running, it spawns one detached (`setsid`). Both sides handshake on protocol version and build. You can also enable *start at login* (systemd `--user` unit or launchd agent).
@@ -153,49 +150,31 @@ Honest notes:
 
 ---
 
-## 5. Mod system ("everything is a mod")
+## 5. Kernel and built-in features
 
-Everything registers through one **contribution registry** with typed, versioned **services** (`coqo.editor@1`, `coqo.git@1`, `coqo.annotations@1`, `coqo.agents@1`, …). Mods `provide` and `consume` services, so any of them can be disabled or replaced.
+Coqo had a mod system, with WASM, process and content mods, a manifest and a mod marketplace. It never had a third-party mod, and every real feature had moved into a normal crate, so it was removed ([ADR 0046](adr/0046-remove-the-mod-system.md), which supersedes [ADR 0033](adr/0033-mods-from-github.md)). There is no mod API, no mod host, no mod boundary and no install-from-GitHub.
 
-There are four tiers, all using the same manifest and contribution model:
+`crates/kernel` (`coqo-kernel`) keeps the registries that built-in features register with:
 
-| Tier | What | Runs in | Use for |
-|---|---|---|---|
-| **Core mods** | Rust crates in the repo, implementing `coqo_mod_api::Mod` | daemon and/or UI | Built-ins that need native speed: editor, diff, LSP client, git, trace |
-| **WASM mods** | WASM components (wasmtime, WIT world `coqo:mod@1`), written in Rust or TS/JS (`jco`/componentize-js) | daemon, sandboxed (WASI p2 capabilities) | Third-party mods: languages, commands, MCP tools, alert sources, views, themes |
-| **Process mods** | Any executable speaking the **Coqo Mod Protocol** (JSON-RPC over stdio) | separate process, supervised by daemon | Heavy or ecosystem-bound mods, e.g. one written in Kotlin or TS/Node |
-| **Content mods** | A manifest and data files, no code (`tier = "content"`, [ADR 0033](adr/0033-mods-from-github.md)) | nothing runs | Themes, keybindings, settings sections, static views, languages without servers |
+- **Services:** typed, versioned services (`coqo.git@1`, `coqo.intellisense@1`, `coqo.annotations@1`, `coqo.agents@1`, …) that one feature provides and another consumes (`coqo_kernel::Service`, `coqo_kernel::ServiceRegistry`).
+- **Contribution points:** commands, keybindings, settings schema (sections and typed fields, [ADR 0032](adr/0032-settings.md)), views, languages, agent providers, alert sources and editor MCP tools (`coqo_kernel::points`). Agents get the MCP tools through `coqod mcp` ([ADR 0014](adr/0014-editor-tools-and-mod-tools.md)).
+- **Alerts service and errors:** the shared alert source API and the kernel error types.
 
-Rules:
-- Core mods may only depend on `coqo-mod-api`, never on kernel internals. `cargo-deny` plus a CI dependency-graph check enforce this, so the public API is dogfooded.
-- **UI contributions are declarative**: a mod returns a view tree (list, tree, table, form, markdown, code snippet, button, badge, split, tabs, progress) that the UI renders natively, plus *editor contributions*: decorations, gutter markers, inline hints, popovers, code lenses. That keeps mods fast and sandboxable. A webview escape hatch is not in v1.
-- **Manifest** `coqo.mod.toml`: id, version, engine range, tier and entry, activation events, provides/consumes, **permissions** (fs scope, network hosts, process spawn, secrets), contributes.
-- **Contribution points:** commands, keybindings, menus, settings schema (sections and typed fields, [ADR 0032](adr/0032-settings.md)), views (sidebar / panel / editor tab / status bar / rail), languages (tree-sitter grammar + LSP server definition), debug adapters, trace probe planners, agent providers, **MCP tools** (exposed to agents through `coqod mcp`), chat slash commands, context providers (@-mentions), annotation renderers, walkthrough sources, alert sources, git hosting providers, themes, icon packs.
-- **Agent-facing contributions:** a mod can contribute editor MCP tools, served to agents through `coqod mcp`. Skills, slash commands and agent plugins belong to the agent harness, not to Coqo mods.
-- **Installing** ([ADR 0033](adr/0033-mods-from-github.md)): from a local folder, or from GitHub as `owner/repo[@ref][#subdir]`. The source can be a mod or a Coqo marketplace (`coqo.marketplace.toml`). Claude Code plugins and marketplaces are not read.
-  - Coqo pins the ref to a commit SHA and shows a dry-run plan before anything is downloaded beyond text files. The plan lists the files, the permissions, the contributions, a trust level and every command that would run.
-  - Nothing runs before the user approves, and nothing is built on install: WASM and process binaries come prebuilt, with sha256 checks and an optional minisign key pinned on first use.
-  - Updates are offered, never applied silently.
-  - Core mods can't be installed. They are compiled in.
-  - A repository can recommend mods in `.coqo/mods.toml`, which never installs anything by itself.
-  - Hot reload in dev mode. `coqo mod new --tier wasm|process` scaffolds one.
-- **UI by tier:**
-  - core mods contribute native GPUI views (the UI-side API is #353's);
-  - WASM and process mods contribute declarative view trees;
-  - content mods contribute settings sections and static view trees.
-  - All of them go through the same contribution points.
+Built-in features register once at startup through a small in-process lifecycle (`Mod`, `ModContext`, `ModManager` and a TOML manifest each one carries). It is internal plumbing, not an extension point, and replacing it with direct registration is a follow-up issue (#490).
+
+Skills, slash commands and agent plugins belong to the agent harness (Claude Code plugins), not to Coqo.
 
 ---
 
-## 6. Built-in mods catalog
+## 6. Built-in features catalog
 
-| Mod | Responsibility |
+| Feature | Responsibility |
 |---|---|
 | `workbench` | Layout/docking, tab groups, command palette, keybindings, settings UI, themes |
 | `editor` | Code editor: multi-cursor, splits, folding, sticky scroll, minimap (optional), vim mode (optional) |
 | `files` | File tree, fuzzy finder, file operations |
-| `search` | Project search/replace ([ADR 0025](adr/0025-search-mod.md)); symbol search is a daemon service for now ([ADR 0043](adr/0043-workspace-symbol-index.md)) |
-| `terminal` | Integrated terminal tabs (daemon-owned PTYs; in `coqod` and `coqo` until the mod API can host it, see [ADR 0009](adr/0009-daemon-terminals.md)) |
+| `search` (`crates/search`, `coqo-search`) | Project search/replace ([ADR 0025](adr/0025-search-mod.md)); symbol search is a daemon service for now ([ADR 0043](adr/0043-workspace-symbol-index.md)) |
+| `terminal` | Integrated terminal tabs (daemon-owned PTYs, in `coqod` and `coqo`, see [ADR 0009](adr/0009-daemon-terminals.md)) |
 | `lsp` | Generic LSP client (diagnostics, completion, hover, nav, rename, code actions, inlay hints, semantic tokens, formatting) + ⚡ bolt lifecycle (`coqo.intellisense@1`) |
 | `syntax` | tree-sitter highlighting, folding, outline, symbol tags, which are always on (§7.1.1) |
 | `lang-web` | TS/JS/React (vtsls), ESLint, Prettier, HTML/CSS/JSON servers, Emmet |
@@ -203,7 +182,7 @@ Rules:
 | `lang-kotlin` | JetBrains `kotlin-lsp` |
 | `jvm-mixed` | Mixed Java+Kotlin: per-language routing, navigation stitched across the two servers, Kotlin classes on JDT LS's classpath, compile-on-save to keep diagnostics clean (§7.2, [ADR 0041](adr/0041-jvm-mixed-navigation.md)) |
 | `maven` | Module tree, goals, run configs, test explorer, dependency tree, agent tools |
-| `git` | Status, hunk staging, commit, branches, **worktrees**, stash, blame, log |
+| `git` (`crates/git`, `coqo-git`) | Status, hunk staging, commit, branches, **worktrees**, stash, blame, log |
 | `diff` | Shared diff component + comment threads |
 | `agents` | Chat UI, AgentProvider API, sessions, @-mentions, permission prompts |
 | `agent-claude` | Claude: ACP (your own Claude Code login), terminal mode, API key, Bedrock/Vertex |
@@ -263,7 +242,7 @@ JDT LS and kotlin-lsp alone can use 1–3 GB, and often you only want to read co
     - a Java name that JDT LS can't resolve yet is matched by kotlin-lsp's references;
     - references, callers and implementations in the other language are found by text, and each hit's own server confirms it;
     - the results of the two servers are merged.
-  - Build: the standard mixed setup, where `kotlin-maven-plugin` compiles first (both `src/main/kotlin` and `src/main/java` as source dirs, execution id `kotlin-compile`, which kotlin-lsp's Maven import recognises), followed by `maven-compiler-plugin`. The `maven` mod includes a **mixed-project doctor** that checks the plugin ordering, the source dirs, and that the IDE metadata JDT LS writes (`.project`, `.classpath`, `.settings/`) is ignored, and offers a fix.
+  - Build: the standard mixed setup, where `kotlin-maven-plugin` compiles first (both `src/main/kotlin` and `src/main/java` as source dirs, execution id `kotlin-compile`, which kotlin-lsp's Maven import recognises), followed by `maven-compiler-plugin`. The `maven` feature includes a **mixed-project doctor** that checks the plugin ordering, the source dirs, and that the IDE metadata JDT LS writes (`.project`, `.classpath`, `.settings/`) is ignored, and offers a fix.
   - No conflicts, and no false errors. As shipped, JDT LS never reads Kotlin classes. Its build also deletes the Kotlin compiler's output from `target/classes`, which then breaks an incremental `mvn compile` (spike S1). `jvm-mixed` therefore:
     - turns the scrub off (`cleanOutputFolder=ignore`);
     - copies the Kotlin output into `target/coqo-kotlin-classes/`, which it adds to each module's `.classpath` as a library;
@@ -271,7 +250,7 @@ JDT LS and kotlin-lsp alone can use 1–3 GB, and often you only want to read co
     - on a `.kt` save, compiles the module (`mvn compile -pl <m> -am`), copies the classes and notifies JDT LS. Java diagnostics were clean about 3 s after the save on the fixture.
   - **Spike S1** ([ADR 0041](adr/0041-jvm-mixed-navigation.md)) measured this on `fixtures/checkout-service`. It passed 36/36 navigation cases, against 14/36 for kotlin-lsp alone and 15/36 for plain routing. Warm definition took 6 ms p50 and 62 ms p95, and the two servers used about 2.2 GB.
 - Language servers live in the **daemon**, so JDT LS and kotlin-lsp **stay indexed across UI restarts**.
-- **Maven mod:** detects `pom.xml`/`mvnw`, shows a module tree with goals and plugins, handles run configs, parses surefire/failsafe reports into a test explorer, and shows the dependency tree. Agent tools: `maven_run`, `maven_test`, `maven_modules`.
+- **Maven:** detects `pom.xml`/`mvnw`, shows a module tree with goals and plugins, handles run configs, parses surefire/failsafe reports into a test explorer, and shows the dependency tree. Agent tools: `maven_run`, `maven_test`, `maven_modules`.
 
 ### 7.3 Agent chat (first-class)
 
@@ -299,16 +278,16 @@ Hard rules, documented in `agent-claude` and in CONTRIBUTING: no claude.ai OAuth
 **Skills, MCP, plugins:**
 - ACP and terminal modes: Claude Code loads the user's own skills, plugins, and MCP servers (`~/.claude`, project `.claude/`, `.mcp.json`) natively. Coqo surfaces them: a slash-command and skill palette (ACP `available_commands`), MCP status, and plugin list.
 - Native loop: an Agent Skills loader (`SKILL.md` + frontmatter, progressive disclosure), an MCP client (stdio + streamable HTTP) that reads `.mcp.json`, and slash commands.
-- Mods can contribute editor MCP tools for every provider. Skills and plugins belong to the harness, not to mods.
+- Built-in features contribute editor MCP tools for every provider. Skills and plugins belong to the harness.
 - The agent's own question tools work in the chat: Claude Code's `AskUserQuestion` and MCP servers' forms (ACP form elicitation, which Coqo advertises), and plan approval (`ExitPlanMode`, a permission request). They show as a question card or a permission card, and the answer goes back through the request that asked, with the question text and labels unchanged ([ADR 0029](adr/0029-agent-question-tools.md)).
 
 **Chat UX:** streaming markdown, collapsible tool calls, inline diffs with accept/reject, the agent's plan/todo view, @-mentions (files, symbols, selection, diagnostics, git diff, terminal output, PR), drag code into chat, provider and model picker per session, a usage/billing-source indicator, stop/retry/fork, and permission prompts that also raise alerts (§7.9).
 
 ### 7.4 Editor MCP
 - An agent launches `coqod mcp --workspace <id> --session <id>` (the same binary in a stdio MCP server mode). It connects to the daemon socket with a one-time session token from its environment, and that token's scope routes calls to the right workspace and agent session ([ADR 0012](adr/0012-editor-mcp-bridge.md)). **This works whether or not a UI is open.**
-- **Tools are contributed by mods** through the registry, so a new mod automatically gives agents new editor powers. Mods register them in the daemon (`ModContext::register_mcp_tool`); the bridge lists them over `mcp/*`, names an installed mod's tools `<mod id>_<tool>`, and checks every call's arguments against the tool's schema. The UI publishes each window's editor context to the daemon, and reveals reach it over a daemon topic ([ADR 0014](adr/0014-editor-tools-and-mod-tools.md)).
+- **Tools are contributed by built-in features** through the registry, so a new feature automatically gives agents new editor powers. Features register them in the daemon (`ModContext::register_mcp_tool`); the bridge lists them over `mcp/*`, and checks every call's arguments against the tool's schema. The UI publishes each window's editor context to the daemon, and reveals reach it over a daemon topic ([ADR 0014](adr/0014-editor-tools-and-mod-tools.md)).
 
-- **Editor-only tools.** A tool exists only for what no harness already offers: the editor's live state, the user (questions, notes, status), and Coqo's own features (criteria, walkthroughs, trace, the workspace symbol index). Reading, listing and searching files, outlines and LSP navigation are left to the agent's own tools (Claude Code's Read, Glob, Grep, LSP); each tool definition costs context on every turn. Every description says when to use the tool, and the server's MCP instructions say when to reach for each ([ADR 0014](adr/0014-editor-tools-and-mod-tools.md)). Mod tools follow the same rule.
+- **Editor-only tools.** A tool exists only for what no harness already offers: the editor's live state, the user (questions, notes, status), and Coqo's own features (criteria, walkthroughs, trace, the workspace symbol index). Reading, listing and searching files, outlines and LSP navigation are left to the agent's own tools (Claude Code's Read, Glob, Grep, LSP); each tool definition costs context on every turn. Every description says when to use the tool, and the server's MCP instructions say when to reach for each ([ADR 0014](adr/0014-editor-tools-and-mod-tools.md)).
 - **Agent guidance (#216).** Claude sessions also get a short, versioned Coqo operating guide appended to Claude Code's system prompt (ACP `systemPrompt`, append mode; setting `claude.guide`). The daemon counts each session's tool calls by tool and group (Coqo core, mod, other MCP, the agent's own) on `SessionInfo.toolUse`, shown in the session panel, and `cargo run -p coqo-evals` measures tool use against the real Claude Code ([docs/evals.md](evals.md)).
 
 | Tool | Purpose |
@@ -361,7 +340,7 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
 - **PR walkthroughs** (#109, [ADR 0020](adr/0020-walkthroughs.md#pr-walkthroughs-109)): generated in the PR's local worktree with scope `pr` from the host's merge base to the head commit, so the coverage guard checks exactly the PR's diff. A walkthrough published there is linked to its change request and head commit; one committed in the PR's `.coqo/walkthroughs/`, or attached to it as a comment, is found through the host without a checkout.
 
 ### 7.7 Git and native diff
-- **Git mod:** status (with git's rename detection and `.gitattributes`), hunk/line staging, discarding files, hunks or lines (it always asks first, and untracked files go to the trash so they can be undone), commit (with an agent-drafted message), branches, worktrees, stash, blame, log/graph ([ADR 0018](adr/0018-git-mod-and-protocol.md)). Blame is a column in the file tab that follows the buffer, with a card per commit and a commit view in the shared diff; a file's history follows renames, a line range's history comes from `git log -L`, and the log graph has a search by message, author or path ([ADR 0040](adr/0040-blame-and-history.md)). Fetch, pull and push run the user's own `git` without ever prompting, so their credential helpers and SSH agent apply and Coqo never handles a credential. Pull is fast-forward only unless `git.pull_mode` says rebase or merge, a diverged branch offers both once, push never forces, and URLs' userinfo is redacted from everything shown or logged. Auto-fetch (`git.auto_fetch_minutes`) is off by default ([ADR 0034](adr/0034-fetch-pull-push.md)).
+- **Git:** status (with git's rename detection and `.gitattributes`), hunk/line staging, discarding files, hunks or lines (it always asks first, and untracked files go to the trash so they can be undone), commit (with an agent-drafted message), branches, worktrees, stash, blame, log/graph ([ADR 0018](adr/0018-git-mod-and-protocol.md)). Blame is a column in the file tab that follows the buffer, with a card per commit and a commit view in the shared diff; a file's history follows renames, a line range's history comes from `git log -L`, and the log graph has a search by message, author or path ([ADR 0040](adr/0040-blame-and-history.md)). Fetch, pull and push run the user's own `git` without ever prompting, so their credential helpers and SSH agent apply and Coqo never handles a credential. Pull is fast-forward only unless `git.pull_mode` says rebase or merge, a diverged branch offers both once, push never forces, and URLs' userinfo is redacted from everything shown or logged. Auto-fetch (`git.auto_fetch_minutes`) is off by default ([ADR 0034](adr/0034-fetch-pull-push.md)).
 - **Diff view** (shared with PR review): side-by-side and unified, word-level highlights, collapsed unchanged regions, a file tree with a "viewed" checkbox per file, keyboard navigation, and walkthrough overlay mode. Any diff source can feed it, and other views add gutter markers, line slots and tints to it ([ADR 0021](adr/0021-diff-view.md)).
 - **Comment threads → agent:** select lines and comment. Comments build up as a *pending review*, and "Send to agent" sends the batch as one structured message (comments plus anchors plus diff context) to the session that made the change (by default; the user can pick another chat or a new one, and a chat mid-turn is refused). Agent replies land in the threads through the `reply_to_review` tool, and threads can be resolved. The thread model is shared with GitHub (§7.8); only the backend differs. Threads are pinned to a file version by anchor and re-resolved as the files change ([ADR 0022](adr/0022-review-threads.md)). A change request's threads are the same threads with the `host` backend, kept in the change request's own scope rather than a workspace, anchored by the host (side and lines; outdated is an orphaned anchor), with the host as the record: writes go to the host first, and the store keeps the host's ids (#257, [ADR 0039](adr/0039-githost.md#review-threads-on-the-host-257)).
 
@@ -376,10 +355,10 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
 
 ### 7.9 Multiple workspaces and alerts
 - **Workspace rail:** a vertical strip at the far left with one icon per **project**: a repository, with every one of its worktrees, or a folder in no repository. Switch projects with `Cmd/Ctrl+1..9`. A project's icon sums the alerts and running agents of all its worktrees. All workspaces live in the daemon, and background workspaces keep their agents running ([ADR 0028](adr/0028-worktrees-and-projects.md)).
-- **Worktrees:** each worktree of a repository is its own workspace (files, chats, terminals, git state), so agents can work on several tasks at once without touching each other's files. A **worktree switcher** at the top of the sidebar, under the project's name, shows the current worktree and branch and lists every worktree (made in Coqo or not) with its branch, change count and agent state; it adds one (**New worktree…**: a branch and a base, by default the current branch, in `<repo>-worktrees/<branch>` beside the repository) and removes one (it warns about uncommitted or unpushed work and never forces, and never removes the main worktree). Palette: "Switch worktree", "New worktree". The daemon runs `git worktree` through the git mod (`git/worktrees`, `git/addWorktree`, `git/removeWorktree`). Worktrees made outside Coqo (an agent's `git worktree add`, Claude Code's subagent worktrees) appear in the list live, without opening anything, and a row shows "Claude working · from <chat>" while a chat's tool calls work in that worktree (#359).
+- **Worktrees:** each worktree of a repository is its own workspace (files, chats, terminals, git state), so agents can work on several tasks at once without touching each other's files. A **worktree switcher** at the top of the sidebar, under the project's name, shows the current worktree and branch and lists every worktree (made in Coqo or not) with its branch, change count and agent state; it adds one (**New worktree…**: a branch and a base, by default the current branch, in `<repo>-worktrees/<branch>` beside the repository) and removes one (it warns about uncommitted or unpushed work and never forces, and never removes the main worktree). Palette: "Switch worktree", "New worktree". The daemon runs `git worktree` through the git crate (`git/worktrees`, `git/addWorktree`, `git/removeWorktree`). Worktrees made outside Coqo (an agent's `git worktree add`, Claude Code's subagent worktrees) appear in the list live, without opening anything, and a row shows "Claude working · from <chat>" while a chat's tool calls work in that worktree (#359).
 - **Agent states:** `idle · working · needs_input · needs_permission · blocked · error · done`, derived from provider events by one state machine, with the agent's own status line (`set_status`) on top and `state_since` for how long it has waited ([ADR 0015](adr/0015-agent-state-and-status.md)).
 - **Alert sources:** permission requests, `ask_question`, the agent's own questions (ADR 0029), `set_status`, a finished turn, agent errors, review requested, CI failed, trace run finished.
-- **Alert engine** (in the daemon, [ADR 0019](adr/0019-alert-engine.md)): one alert per source and key (an agent session has at most one standing alert), resolved by itself when the condition clears, kept in `coqo.db`; `alerts/*` methods and the resumable `alerts/changes` topic for the UI, and the `coqo.alerts@1` service for mods' alert sources.
+- **Alert engine** (in the daemon, [ADR 0019](adr/0019-alert-engine.md)): one alert per source and key (an agent session has at most one standing alert), resolved by itself when the condition clears, kept in `coqo.db`; `alerts/*` methods and the resumable `alerts/changes` topic for the UI, and the `coqo.alerts@1` service for other features' alert sources.
 - **UI:** badges on the rail and tabs, an **Agents overview** panel showing all sessions across workspaces with their state and how long they have waited (plus a "welcome back" summary after the UI was away, [design](design/agents.md)), a notification center, and OS notifications (the daemon sends them, and clicking one opens or focuses the UI at the exact question). Includes do-not-disturb and per-source settings. The CLI shows the same data: `coqo agents`.
 
 ### 7.10 Live trace (DAP)
@@ -405,7 +384,7 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
   1. **kotlin-lsp's built-in DAP server.** JetBrains' kotlin-lsp now ships a DAP server, started through the LSP command `workspace/executeCommand` → `start_debug_server`, which returns a TCP port for the DAP client to connect to. Recent releases cover attach to a running JVM, `launch.json`-style JVM launch, line breakpoints, stepping, threads, stack frames, variables, expression evaluation, coroutine async stack traces, and thread dumps. It is built on the IntelliJ debugger, so it is the best candidate for handling Kotlin *and* Java sources. **Open questions for spike S2:** are DAP logpoints (`logMessage`) and conditions supported (they are documented for JetBrains' sibling "Java and Kotlin by IntelliJ IDEA" extension, not for kotlin-lsp itself); is the suspend policy thread-only or all-threads; do breakpoints in `.java` files resolve; is it stable for Maven-launched apps. It was introduced as experimental and kotlin-lsp is still Alpha and partly closed-source, so Coqo has to tolerate API changes. A known quirk: it returns `source.path` as a `file://` URI even when the client asks for `pathFormat: "path"`.
   2. **microsoft/java-debug** (the JDT LS plugin): mature logpoints, conditions, and hit counts for Java. Whether it resolves breakpoints in `.kt` files is unproven. Good choice for Java-only projects.
   3. **`coqo-jvm-probe`** (fallback, and possibly the long-term answer for tracing): a small DAP-speaking adapter built on JDI/JDWP and designed for non-blocking capture. Probes use `SUSPEND_EVENT_THREAD`, so only the hitting thread pauses. Classes are resolved through `ClassPrepareRequest` with source-name filters plus `locationsOfLine`, which works for both Java and Kotlin because both emit standard line tables. Method-exit events give exact return values. It works without either language server.
-  - **Strategy:** the `dap-jvm` mod hides all three behind one `TraceAdapter` interface and picks one per project (pure Kotlin → kotlin-lsp DAP, pure Java → java-debug, mixed → whichever S2 proves handles both, otherwise `coqo-jvm-probe`). The same adapter also powers normal interactive debugging in Coqo.
+  - **Strategy:** `dap-jvm` hides all three behind one `TraceAdapter` interface and picks one per project (pure Kotlin → kotlin-lsp DAP, pure Java → java-debug, mixed → whichever S2 proves handles both, otherwise `coqo-jvm-probe`). The same adapter also powers normal interactive debugging in Coqo.
   - If an adapter has no logpoints, every probe uses the snapshot strategy (thread-only suspend → read → continue). That requires a thread-only suspend policy. If S2 shows an adapter suspends all threads, it is used for interactive debugging only, and tracing goes through `coqo-jvm-probe`.
 - **Node / TS / React:** vscode-js-debug (DAP; Node plus Chrome via CDP, source maps, logpoints).
 
@@ -487,19 +466,16 @@ The agent writes everything but the fields Coqo fills in (`id`, `revision`, `sta
 
 | Location | Contents |
 |---|---|
-| Daemon data (`~/Library/Application Support/Coqo`, `$XDG_DATA_HOME/coqo`) | `coqo.db` (workspaces and their projects, sessions, transcripts, **event log**, alerts, anchored questions and notes, skeletons, walkthroughs, review threads), per-workspace: `traces.db`, PR worktrees; installed mods in `mods/<id>/<version>-<sha12>/` (read-only) with the lock `mods/installed.toml`, and each mod's private data in `mod-data/<id>/` ([ADR 0033](adr/0033-mods-from-github.md)) |
+| Daemon data (`~/Library/Application Support/Coqo`, `$XDG_DATA_HOME/coqo`) | `coqo.db` (workspaces and their projects, sessions, transcripts, **event log**, alerts, anchored questions and notes, skeletons, walkthroughs, review threads), per-workspace: `traces.db`, PR worktrees |
 | UI data (`<data dir>/ui/`) | Workbench layouts saved while `coqod` was unreachable, and a window's no-workspace layout; the daemon keeps each workspace's layout in its state (`ui.layout`, [ADR 0004](adr/0004-workbench-layout.md)) |
-| Config (`$COQO_CONFIG_DIR`, else `~/.config/coqo`, macOS equivalent) | `settings.toml` (the user's settings, checked against the settings schema mods contribute; the daemon owns it, reloads it live and keeps its comments on writes, [ADR 0032](adr/0032-settings.md)), `keybindings.toml` (key overrides by command id, [ADR 0023](adr/0023-commands-and-keybindings.md)), themes |
+| Config (`$COQO_CONFIG_DIR`, else `~/.config/coqo`, macOS equivalent) | `settings.toml` (the user's settings, checked against the settings schema the built-in features contribute; the daemon owns it, reloads it live and keeps its comments on writes, [ADR 0032](adr/0032-settings.md)), `keybindings.toml` (key overrides by command id, [ADR 0023](adr/0023-commands-and-keybindings.md)), themes |
 | OS keychain | API keys, GitHub token |
-| Repo `.coqo/` | `settings.toml` (workspace overrides of the user's settings, in the workspace's first root, incl. review skill; user-only settings such as the theme are ignored there), `run.toml` (launch/trace configs), `mods.toml` (recommended mods, pinned), `walkthroughs/` (only if opted in) |
+| Repo `.coqo/` | `settings.toml` (workspace overrides of the user's settings, in the workspace's first root, incl. review skill; user-only settings such as the theme are ignored there), `run.toml` (launch/trace configs), `walkthroughs/` (only if opted in) |
 
 ## 9. Security and privacy
 - No telemetry by default. Crash reports are opt-in.
 - Secrets live only in the keychain and never in files or logs: the macOS Keychain, or the Secret Service on Linux (pure Rust over D-Bus). With no keychain, Coqo reports it and never falls back to a file. `secrets/*` takes the daemon token only and never returns a value ([ADR 0037](adr/0037-secrets-in-the-os-keychain.md)).
 - **Daemon socket:** a user-only directory (verified, never adopted: no symlinks, no other owner, no group or other access), 0600 permissions, a peer credential check (`SO_PEERCRED` / `LOCAL_PEERCRED`), a per-start daemon token in `coqod.token` (0600) that every `coqo/hello` must present, and per-session MCP tokens scoped to a workspace (one-time, since agent adapters may put an MCP server's environment on a command line; [ADR 0012](adr/0012-editor-mcp-bridge.md)). The daemon token is an ephemeral capability in a user-only runtime file, not a long-lived secret, so it does not go in the keychain. See [ADR 0007](adr/0007-daemon-lifecycle.md).
-- WASM mods are sandboxed through WASI capabilities. Process mods and core mods are trusted and declare their permissions.
-- Every mod install shows its permission list and one of three trust levels: content only, sandboxed code, or runs programs as you ([ADR 0033](adr/0033-mods-from-github.md)).
-- Installs from GitHub are pinned to a commit, never auto-updated, and re-approved when their permissions or trust level grow ([ADR 0033](adr/0033-mods-from-github.md)).
 - Trace redaction runs before writing, and tracing is never used against production.
 - Agent permission prompts are always shown, and auto-approve rules can be set per workspace. Rules are an allowlist kept by the daemon: they only match simple commands (word-wise prefix) and files inside the workspace's roots (glob), never shell operators, paths outside the workspace or programs such as `rm`, `sudo` or `curl`; everything else is asked ([chat design](design/chat.md#permissions)).
 - Claude credential rules as in §7.3.
@@ -509,12 +485,9 @@ The agent writes everything but the fields Coqo fills in (`id`, `revision`, `sta
 crates/coqod/            daemon binary (incl. `coqod mcp` mode)
 crates/coqo/             UI binary (GPUI) + `coqo` CLI subcommands
 crates/client/           coqo-client: daemon socket paths + connect-or-spawn (UI, CLI, `coqod mcp`)
-crates/kernel/           registry, services, supervisor, event log
+crates/kernel/           registries (services, contribution points), alerts service, supervisor, event log
 crates/protocol/         Coqo Protocol types + schema (generates TS client)
-crates/mod-api/          public mod API (coqo-mod-api) — only dependency allowed for mods
-crates/mod-host-wasm/    wasmtime host + WIT world (wit/coqo-mod.wit)
-crates/mod-host-proc/    Coqo Mod Protocol host
-crates/ui/               coqo-ui facade over GPUI + gpui-component, declarative view renderer
+crates/ui/               coqo-ui facade over GPUI + gpui-component, view renderer
 crates/anchors/          anchor model + re-anchoring
 crates/syntax/           coqo-syntax: languages, tree-sitter parsing, symbols, outline, folding (UI + daemon)
 crates/symbols/          coqo-symbols: the workspace symbol index, fuzzy matcher, approximate navigation (ADR 0043)
@@ -522,10 +495,10 @@ crates/storage/          SQLite + migrations
 crates/secrets/          coqo-secrets: tokens and keys in the OS keychain (ADR 0037)
 crates/host-auth/        coqo-host-auth: code host sign-in (keychain, gh, device flow; ADR 0038)
 crates/lsp-client/ crates/dap-client/ crates/acp-host/ crates/mcp/
-mods/<name>/             built-in core mods (§6)
+crates/git/             coqo-git: git status, staging, commit, branches, worktrees, blame, log (`git/*`)
+crates/search/          coqo-search: project search and replace (`search/*`)
 skills/                  coqo-review-default, … (native-loop skills, #62)
 integrations/claude-code/coqo-plugin/  Coqo's Claude Code plugin: coqo-walkthrough and coqo-skeleton skills, /coqo:walkthrough, /coqo:skeleton
-sdk/                     mod SDKs: Rust (wasm), TS (jco), process-mod templates
 docs/                    PLAN.md, ADRs, protocol docs
 ```
 
@@ -541,10 +514,10 @@ docs/                    PLAN.md, ADRs, protocol docs
 | **S4** | GPUI editor capability | gpui-component editor: 100k-line file, 500 decorations, anchored popovers, inline ghost values, side-by-side diff of a 5k-line file, multi-cursor feel | Own editor element on rope + tree-sitter |
 | **S5** | Packaging and notifications | Notarized `.app` with daemon helper + notifications; AppImage/deb/rpm/Flatpak; Wayland + X11 | Per-platform workarounds |
 | **S6** | UI↔daemon buffer replication | Op-log vs `yrs` CRDT: typing latency under 1 ms locally, concurrent agent + user edits, reattach with unsaved changes. **Decided ([ADR 0006](adr/0006-buffer-replication.md)): daemon-authoritative op-log with optimistic local apply** | `yrs` CRDT replicas behind the same `buffer/*` messages |
-| **S7** | WASM mod API ergonomics | WIT world for commands + MCP tool + declarative view; author one mod in Rust and one in TS via `jco` | Process mods as the primary third-party tier |
+| **S7** | Dropped | The mod system, and with it the WASM mod API, was removed ([ADR 0046](adr/0046-remove-the-mod-system.md)) | |
 | **S8** | The skeleton as plan mode on a provider's read-only mode (§7.11) | Claude Code over ACP in `plan` mode with a blocking `propose_skeleton`: callable there as a read-only tool; skeleton approval plus `session/set_mode` before the tool returns is one approval, and the turn goes on in `acceptEdits`; ExitPlanMode is avoided by the skill (its `reject` would end the turn). In `auto`: 11/11 multi-file features proposed with nothing written, 4/4 single-place fixes skipped. 29 of 30 decisions real; flow steps 96 % decisions on the fixture, 52 % on this repository. Terminal mode stays in the user's mode. **Go** ([ADR 0035](adr/0035-skeleton-plan-mode.md)) | The agent writes the stubs into the worktree in a normal mode and stops (guide and skill), and Coqo restores the files when the skeleton is sent back. Not needed: in every mode the proposal carries the stubs and Coqo writes them on approval. Where signatures can't be extracted (#276), the drift guard compares files and symbol names only |
 | **S9** | Third-party skills' questions and findings shown the Coqo way, without changing the skills (#340) | Pin `AskUserQuestion`, elicitations and permission options with an explicit `path:line`, an option preview or the selection (100 % precise on the samples), and answer through the original request with the labels unchanged; detect `file:line` findings in a message and check them against the workspace (34/35 on samples, 0 false positives; a syntax-only detector shows 18 % bogus references on 156 real reviews); never pin plain-text endings automatically; no hook for ACP. **Go** ([ADR 0030](adr/0030-skill-questions-in-code.md)) | Everything else stays a chat card with "Pin to code". A session-only plugin `PreToolUse` hook is policy-safe, and is kept for terminal mode only |
-| **S10** | Installing mods from GitHub repositories, like Claude Code plugin marketplaces, without running code before the user approves (#355) | Resolve `owner/repo[@ref][#subdir]` to a pinned SHA through the public API (2 calls), validate `coqo.mod.toml` with the real parser, and print a dry-run plan with the files, the permissions and what would run. Revised 2026-11-28: Claude plugins and marketplaces are not Coqo mods. **Go** ([ADR 0033](adr/0033-mods-from-github.md)): content mods first, WASM and process mods after their hosts, core mods never | Content mods only; process mods only as scripts pinned by the commit |
+| **S10** | Dropped | The mod system, and with it installing mods from GitHub, was removed ([ADR 0046](adr/0046-remove-the-mod-system.md)); the prototype lives in git history | |
 
 Other risks:
 - **GPUI churn:** pin the exact `gpui-kit` release (which pins its `gpui-pre` snapshot), keep the `coqo-ui` facade, and keep the vendored `gpui-base` patch additive (ADR 0008).
@@ -560,27 +533,27 @@ Other risks:
 
 Each milestone becomes a GitHub milestone. Each bullet becomes an epic issue with sub-issues. The order is chosen so the team can **use Coqo to build Coqo** as early as possible.
 
-**M0 · Spikes and foundations:** S1–S7. Cargo workspace, CI (fmt, clippy, test, `cargo-deny` licence/deps, API-boundary check, e2e harness), CONTRIBUTING (incl. Claude policy rules), CODE_OF_CONDUCT, ADR folder, Apache-2.0 headers.
+**M0 · Spikes and foundations:** S1–S7. Cargo workspace, CI (fmt, clippy, test, `cargo-deny` licence/deps, e2e harness), CONTRIBUTING (incl. Claude policy rules), CODE_OF_CONDUCT, ADR folder, Apache-2.0 headers.
 
 **M1 · Daemon, protocol, UI shell:** `coqod` lifecycle (spawn/attach/idle/start-at-login), Coqo Protocol + event log + subscriptions, kernel registry/services/supervisor, workspace model, UI shell (window, workbench docking/tabs, command palette, keybindings, settings, themes), `coqo` CLI basics.
 
-**M2 · Mod system:** `coqo-mod-api`, manifest, contribution points, WASM host (WIT), process-mod host, declarative view renderer, editor contribution API, permissions, mod manager UI, `coqo mod` scaffolding + hot reload, SDKs.
+**M2 · Mod system:** removed ([ADR 0046](adr/0046-remove-the-mod-system.md)). The kernel registries it needed stayed in M1.
 
-**M3 · Editing core:** editor mod, replicated buffers, file tree, fuzzy finder, project search, terminal (daemon PTY), `syntax` mod (tree-sitter, always on), LSP client framework + ⚡ bolt (per-language on-demand servers, memory display, agent wake policy), `lang-web`, formatting, diagnostics.
+**M3 · Editing core:** editor, replicated buffers, file tree, fuzzy finder, project search, terminal (daemon PTY), `syntax` (tree-sitter, always on), LSP client framework + ⚡ bolt (per-language on-demand servers, memory display, agent wake policy), `lang-web`, formatting, diagnostics.
 
 **M4 · Agent chat (→ dogfood alpha):** chat UI as tab, AgentProvider API, daemon-owned sessions + reattach, ACP host, `agent-claude` (ACP login mode, terminal mode, API key, Bedrock/Vertex), `agent-openai`, `agent-acp`, `agent-native` + MCP client + skills loader, @-mentions, permission prompts, billing-source indicator.
 
 **M5 · Editor MCP, questions, workspaces, alerts:** `coqod mcp` + tool registry, `coqo-anchors`, anchored questions + panel, `set_status`, workspace rail, alert engine + daemon OS notifications + center, agents overview.
 
-**M6 · JVM:** `lang-java`, `lang-kotlin`, `jvm-mixed` (routing, cross-language navigation stitching, Kotlin classes on JDT LS's classpath, compile-on-save; [ADR 0041](adr/0041-jvm-mixed-navigation.md)), `maven` mod + mixed-project doctor, `dap-jvm` interactive debugging (adapter chosen by S2).
+**M6 · JVM:** `lang-java`, `lang-kotlin`, `jvm-mixed` (routing, cross-language navigation stitching, Kotlin classes on JDT LS's classpath, compile-on-save; [ADR 0041](adr/0041-jvm-mixed-navigation.md)), `maven` + mixed-project doctor, `dap-jvm` interactive debugging (adapter chosen by S2).
 
-**M7 · Git, diff, walkthrough:** git mod, worktrees, diff view, comment threads → agent, walkthrough schema + skill + coverage guard + player + storage modes; skeleton (§7.11, after spike S8): schema + `propose_skeleton` + skill, skeleton review, contract + drift guard, `skeleton.mode`.
+**M7 · Git, diff, walkthrough:** git, worktrees, diff view, comment threads → agent, walkthrough schema + skill + coverage guard + player + storage modes; skeleton (§7.11, after spike S8): schema + `propose_skeleton` + skill, skeleton review, contract + drift guard, `skeleton.mode`.
 
 **M8 · PR Inbox:** GitHub auth (`gh` reuse + device flow), daemon poller, inbox, PR view, threads, review submit, PR worktrees (on demand), PR walkthrough, review-skill drafts.
 
 **M9 · Live trace:** trace service + storage + redaction, DAP client, probe planner (JVM + JS), `dap-jvm` (or `coqo-jvm-probe`), `dap-js`, scenario MCP tools, trace explorer, trace walkthrough with inline values, `trace_query`.
 
-**M10 · Ship v1:** packaging (notarized universal dmg, AppImage/deb/rpm/Flatpak), auto-update (UI + daemon handoff; the GitHub Releases updater landed early with #349, ADR 0031), onboarding (detect `claude`/`gh`/JDK/Node/Maven), docs site, mod SDK docs + example mods, confirming the Claude integration with Anthropic.
+**M10 · Ship v1:** packaging (notarized universal dmg, AppImage/deb/rpm/Flatpak), auto-update (UI + daemon handoff; the GitHub Releases updater landed early with #349, ADR 0031), onboarding (detect `claude`/`gh`/JDK/Node/Maven), docs site, confirming the Claude integration with Anthropic.
 
 Dependencies: M1 → M2 → M3 → M4 → M5 → (M6 ∥ M7) → M8. M9 depends on M5 and M6, and its JS part can start after M3. Spike S2 runs early because trace is the riskiest feature.
 
@@ -612,5 +585,5 @@ Screens:
 5. PR Inbox list + PR review view (AI-draft comments, approve/request changes)
 6. Agents overview + alert center + OS notification (including the "UI was closed" reattach state)
 7. Live trace explorer + trace walkthrough with inline values
-8. Mod manager + settings (providers/auth modes, review skill, daemon settings)
+8. Settings (providers/auth modes, review skill, daemon settings)
 9. Skeleton review: element outline with seen marks · stub diff with flow steps as ghost lines · decisions · review comments · approve / send back · a revision against the last; plus the chat card and `skeleton.mode` (v1), and sketches of the stage line, drift banner and grouped walkthrough (later). See [docs/design/skeleton.md](design/skeleton.md).

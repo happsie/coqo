@@ -28,7 +28,7 @@ use coqo_agents::{
     testing::{Call, ScriptedProvider, Step, test_config_options, test_modes},
 };
 use coqo_client::{DaemonPaths, RuntimeDir};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_protocol::{Router, Server, ServerConfig};
 use coqo_storage::DataDirs;
 use coqo_ui::{

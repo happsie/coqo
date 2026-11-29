@@ -7,8 +7,8 @@
 use std::collections::BTreeMap;
 
 use coqo_kernel::ContributionRegistry;
-use coqo_mod_api::contrib::{Setting, SettingScope, SettingType, SettingsSection};
-use coqo_mod_api::points;
+use coqo_kernel::contrib::{Setting, SettingScope, SettingType, SettingsSection};
+use coqo_kernel::points;
 use coqo_protocol::methods::settings::{
     FieldInfo, FieldKind, FieldScope, FileSettings, SectionInfo, SettingsProblem,
 };
@@ -223,7 +223,7 @@ mod tests {
     use super::super::file::parse;
     use super::*;
 
-    fn id(s: &str) -> coqo_mod_api::ContributionId {
+    fn id(s: &str) -> coqo_kernel::ContributionId {
         s.parse().unwrap()
     }
 

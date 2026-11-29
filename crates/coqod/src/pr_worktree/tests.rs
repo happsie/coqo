@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use coqo_git::GitOptions;
 use coqo_githost::{ChangeFilter, ChangeRef, ChangeState, ProviderKind, RepoRef};
-use coqo_mod_git::GitOptions;
 use coqo_protocol::methods::inbox::{self as im, RefreshParams};
 use coqo_protocol::methods::pr_worktree::{CheckoutParams, PrParams, WorktreeBusy};
 use coqo_storage::DataDirs;

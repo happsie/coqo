@@ -101,7 +101,7 @@ jobs:
         run: cargo test --workspace
 
   policy:
-    name: cargo-deny and mod boundary
+    name: cargo-deny
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -120,12 +120,6 @@ jobs:
       # Config: deny.toml.
       - name: cargo deny
         run: cargo deny check
-
-      - name: Mod boundary check (self-test)
-        run: scripts/test-check-mod-boundary.sh
-
-      - name: Mod boundary check
-        run: scripts/check-mod-boundary.sh
 
   # The fixture projects build and pass their own tests (fixtures/README.md).
   # Slow (a Maven and an npm install), so a PR runs it only when it touches

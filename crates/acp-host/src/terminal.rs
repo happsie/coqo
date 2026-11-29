@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use coqo_agents::model::SessionId;
-use coqo_mod_api::BoxFuture;
+use coqo_kernel::BoxFuture;
 
 /// A command an agent asked to run.
 #[derive(Clone, Debug, PartialEq, Eq)]

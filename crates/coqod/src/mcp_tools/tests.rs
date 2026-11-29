@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coqo_kernel::ProviderKind;
-use coqo_mod_api::contrib::McpTool;
-use coqo_mod_api::serde_json::json;
-use coqo_mod_api::{BoxFuture, Manifest, McpToolOutput, Mod, ModContext, ModError};
+use coqo_kernel::contrib::McpTool;
+use coqo_kernel::serde_json::json;
+use coqo_kernel::{BoxFuture, Manifest, McpToolOutput, Mod, ModContext, ModError};
 use coqo_protocol::methods::mcp::{self as mcpm, CallParams, ToolsParams};
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_protocol::{Client, ClientConfig, Server, ServerConfig, SessionToken, codes};
@@ -61,16 +61,13 @@ fn probe_tool() -> Result<McpTool, ModError> {
 impl Mod for Probe {
     fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
         Box::pin(async move {
-            cx.register_mcp_tool(
-                probe_tool()?,
-                |call: coqo_mod_api::McpToolCall| async move {
-                    Ok(McpToolOutput::json(json!({
-                        "workspace": call.workspace,
-                        "session": call.session,
-                        "text": call.arguments.get("text"),
-                    })))
-                },
-            )
+            cx.register_mcp_tool(probe_tool()?, |call: coqo_kernel::McpToolCall| async move {
+                Ok(McpToolOutput::json(json!({
+                    "workspace": call.workspace,
+                    "session": call.session,
+                    "text": call.arguments.get("text"),
+                })))
+            })
         })
     }
 }

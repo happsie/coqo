@@ -31,7 +31,6 @@ The command palette opens from the top bar's command search (design board 1). Ev
 
 - **Only what works where the focus was.** A command's key context (`DiffReview`, `FileEditor`, `Dock`, `ChatTab`) has to match the focus path, and something on that path has to handle the command's action. Diff commands appear in a diff, Save in a file tab, and the split and close commands when the focus is in the tab area.
 - **File commands** (category File) act on the tree's selection with the focus in the tree, and on the tab's file from a file tab. From a tab, the Files pane comes up with the file revealed and the operation runs there: Rename names it in its row, Delete asks above the rows, New file and New folder name the new entry in the file's folder. Rename and Delete are a command each in the tree (with `F2` and `Delete`) and in a file tab (without keys: those keys edit text there).
-- **Mods' commands always appear**, under their category (the sample mod's **Hello: Say hello**). They run in the daemon.
 - **Ranking:**
   - With an empty query, the recently used commands come first (the last 30, kept in `<data dir>/ui/recent-commands.json`), then the rest by category and title.
   - With a query, results are fuzzy matches on "Category: Title" (the chat composer's matcher, smart case), and recently used commands get a small bonus.
@@ -133,7 +132,6 @@ commands::register(cx, [
 | `walkthrough.next_step` / `walkthrough.previous_step` | Next / Previous step | `N`, `→` / `P`, `←` | `WalkthroughPlayer` |
 | `walkthrough.toggle_understood` | Mark step understood | `U` | `WalkthroughPlayer` |
 | `walkthrough.toggle_diff` | Show the step in the editor or the diff | `D` | `WalkthroughPlayer` |
-| `hello.greet` (mod) | Say hello | | anywhere |
 
 The key cap in the top bar shows the current key, including the user's. The empty state and the Welcome tab show no keys.
 
@@ -145,11 +143,10 @@ The file lives in the config directory: `~/.config/coqo/keybindings.toml` (`$XDG
 "command_palette.open" = "mod+shift+p"   # one key sequence
 "diff.next_hunk" = ["j", "down"]          # several
 "terminal.new" = []                       # unbound
-"hello.greet" = "mod+alt+h"               # a mod's command
 "file.save" = "mod+k mod+s"               # a chord
 ```
 
-- **Key syntax:** the mod manifest's. Use `+` inside a chord and a space between chords. The modifiers are `ctrl`, `alt` (`option`), `shift`, `cmd` (`super`) and `mod` (`cmd` on macOS, `ctrl` elsewhere). GPUI's `ctrl-shift-p` works too.
+- **Key syntax:** the one in `keybindings.toml`. Use `+` inside a chord and a space between chords. The modifiers are `ctrl`, `alt` (`option`), `shift`, `cmd` (`super`) and `mod` (`cmd` on macOS, `ctrl` elsewhere). GPUI's `ctrl-shift-p` works too.
 - **Contexts:** a command keeps its context. A rebound diff command still only works in a diff.
 - **Loading:** the file is read when Coqo starts. **Reload keybindings** in the palette reads it again. It isn't watched.
 - **Problems** are logged once each (`coqo: keybindings: …`) and counted in the palette. Coqo never stops for them, and the other entries still apply. They are:

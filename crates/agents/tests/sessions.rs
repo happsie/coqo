@@ -14,7 +14,7 @@ use coqo_agents::{
     AgentUpdate, KeepAlive, ManagerOptions, McpServer, PermissionAsk, ProviderError,
     SessionManager, SessionStore, StaticProviders, rpc,
 };
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_protocol::methods::codes as app_codes;
 use coqo_protocol::{
     Client, ClientConfig, ProtocolError, Router, Sequenced, Server, ServerConfig, Subscription,

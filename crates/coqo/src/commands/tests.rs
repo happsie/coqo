@@ -2,8 +2,8 @@
 
 //! The command palette in a workbench window: fuzzy search, running a
 //! command where the focus was, commands of other contexts hidden, typing
-//! that never fires a shortcut, the user's keybindings, and mod commands
-//! from a real daemon.
+//! that never fires a shortcut, the user's keybindings, and the daemon's
+//! commands (`commands/*`) from a real daemon.
 
 use std::{
     cell::RefCell,
@@ -30,13 +30,55 @@ use super::{
 use crate::{
     daemon,
     shell::{DEFAULT_WORKSPACE, Shell},
-    test_support::{TIMEOUT, TestDaemon},
+    test_support::TIMEOUT,
 };
 
 gpui::actions!(palette_test, [Say, Probe, Plain]);
 
-/// The sample mod's command (`mods/hello`), built into the daemon.
-const GREET: &str = "hello.greet";
+/// The command of the kernel's `hello` test fixture, which [`CommandDaemon`]
+/// serves.
+const GREET: &str = coqo_kernel::testing::hello::GREET;
+
+/// The daemon's `commands/*` (and `workspace/*`) on a socket, over the
+/// kernel's `hello` test fixture: the daemon ships no command of its own.
+struct CommandDaemon {
+    _runtime: tokio::runtime::Runtime,
+    paths: coqo_client::DaemonPaths,
+}
+
+impl CommandDaemon {
+    fn start(dir: &std::path::Path) -> Self {
+        use coqo_kernel::testing::hello;
+        use coqo_protocol::{Router, Server, ServerConfig};
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let paths = coqo_client::DaemonPaths::at(dir.join("run"));
+        let data = coqo_storage::DataDirs::at(dir.join("data"));
+        std::fs::create_dir_all(data.root()).unwrap();
+        let entered = runtime.enter();
+        let mods = coqod::mods::Mods::load(
+            coqo_kernel::mods::BuiltinMods::new().with(hello::MANIFEST, hello::Hello::new()),
+        );
+        runtime.block_on(mods.start());
+        let workspaces =
+            std::sync::Arc::new(coqod::workspace::WorkspaceService::open(data).unwrap());
+        let router = coqod::workspace::register(Router::new(), workspaces);
+        let router = coqod::commands::register(router, mods);
+        let server = Server::new(router, ServerConfig::new("coqod", "test"));
+        coqo_client::RuntimeDir::create(paths.runtime_dir()).unwrap();
+        let listener = tokio::net::UnixListener::bind(paths.socket()).unwrap();
+        runtime.spawn(coqo_protocol::unix::serve_unix(server, listener));
+        drop(entered);
+        Self {
+            _runtime: runtime,
+            paths,
+        }
+    }
+}
 
 /// A tab with its own key context, `Probe`, that counts [`Probe`]s.
 struct ProbeTab {
@@ -95,14 +137,14 @@ fn test_commands() -> Vec<Command> {
     ]
 }
 
-fn open_ui(daemon: Option<&TestDaemon>) -> Ui {
+fn open_ui(daemon: Option<&coqo_client::DaemonPaths>) -> Ui {
     let cx = TestAppContext::single();
     cx.executor().allow_parking();
     let counts = Counts::default();
     let (window, shell) = cx.update(|cx| {
         coqo_ui::init(Appearance::Dark, cx);
         if let Some(d) = daemon {
-            let mut config = daemon::DaemonConfig::at(d.paths.clone());
+            let mut config = daemon::DaemonConfig::at(d.clone());
             config.spawn = false;
             daemon::init(config, cx);
         }
@@ -415,15 +457,15 @@ fn user_keybindings_override_defaults_and_report_problems() {
 }
 
 #[test]
-fn commands_from_a_mod_appear_and_can_be_bound() {
+fn commands_from_the_daemon_appear_and_can_be_bound() {
     let tmp = tempfile::tempdir().unwrap();
-    let daemon = TestDaemon::start(tmp.path().join("run"), tmp.path().join("data"));
-    let mut ui = open_ui(Some(&daemon));
-    ui.wait_for("the mods' commands", |ui| {
+    let daemon = CommandDaemon::start(tmp.path());
+    let mut ui = open_ui(Some(&daemon.paths));
+    ui.wait_for("the daemon's commands", |ui| {
         ui.cx
             .read(|cx| cx.global::<CommandRegistry>().get(GREET).is_some())
     });
-    // In the palette, under the mod's category.
+    // In the palette, under the command's category.
     ui.press(OPEN_COMMANDS_KEY);
     ui.type_text("h e l l o");
     let item = ui.item(GREET).expect("hello.greet is listed");

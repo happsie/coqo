@@ -1,6 +1,6 @@
 # Files pane and file tabs
 
-The Files sidebar pane and the `file` tab kind (design board 1, PLAN §6 `files`). The code is in `crates/coqo/src/files/`; it moves into a `files` mod once the mod API carries UI contributions.
+The Files sidebar pane and the `file` tab kind (design board 1, PLAN §6 `files`). The code is in `crates/coqo/src/files/`.
 
 ![This repository in the Files pane, with a file tab open](screenshots/files-dark.png)
 
@@ -16,7 +16,7 @@ The Files sidebar pane and the `file` tab kind (design board 1, PLAN §6 `files`
 
 ![Git status letters and tinted folders](screenshots/files-status-dark.png)
 
-**Row decorations.** The tree doesn't know about git: it draws what row decoration providers give it (`files/decorations.rs`), a letter and a colour (a palette role) per path and a tint per folder, per root. The git status letters are one provider (`git/decorations.rs`), fed by the window's `GitModel`. When the mod API carries UI contributions (#147), this becomes the files mod's contribution point.
+**Row decorations.** The tree doesn't know about git: it draws what row decoration providers give it (`files/decorations.rs`), a letter and a colour (a palette role) per path and a tint per folder, per root. The git status letters are one provider (`git/decorations.rs`), fed by the window's `GitModel`.
 
 **Reveal.** **Reveal active file in tree** (palette) expands the file's folders, selects and scrolls to its row and moves the keyboard to the tree. With **auto-reveal** on, switching to a file tab does the same without moving the focus (not while a name is typed or a delete waits in the tree). It's off by default: `auto_reveal = true` under `[files]` in `settings.toml` (Coqo's config directory, PLAN §8, read at start until the settings service, #26) turns it on, and the palette's **Toggle auto-reveal active file in tree** flips it for the running app.
 

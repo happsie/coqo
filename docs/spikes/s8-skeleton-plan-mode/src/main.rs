@@ -22,7 +22,7 @@ use anyhow::{Context as _, Result, bail};
 use coqo_acp_host::{AcpOptions, AcpProvider, AgentCommand};
 use coqo_agents::model::*;
 use coqo_agents::{ManagerOptions, McpServer, SessionManager, SessionStore, StaticProviders};
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use serde_json::{Value, json};
 
 #[derive(Debug)]

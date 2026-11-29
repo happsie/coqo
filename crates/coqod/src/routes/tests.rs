@@ -12,8 +12,8 @@ use coqo_agents::model::{self as agm, CreateSessionParams, SessionId};
 use coqo_agents::register_provider;
 use coqo_agents::testing::ScriptedProvider;
 use coqo_client::DaemonPaths;
-use coqo_mod_api::contrib::{AgentProviderInfo, AgentProviderKind};
-use coqo_mod_api::{BoxFuture, Mod, ModContext, ModError};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
 use coqo_protocol::methods::buffer::{
     self as bufm, BufferId, ChangesParams, EditParams, OpenResult, ReplicaId, TextEdit,
 };

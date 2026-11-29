@@ -32,9 +32,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use coqo_agents::SessionManager;
+use coqo_kernel::alerts::{AlertLevel, AlertLink, Alerts, RaiseAlert};
+use coqo_kernel::{ContributionId, ModError, ProviderId, points};
 use coqo_kernel::{ContributionRegistry, ProviderKind};
-use coqo_mod_api::alerts::{AlertLevel, AlertLink, Alerts, RaiseAlert};
-use coqo_mod_api::{ContributionId, ModError, ProviderId, points};
 use coqo_protocol::methods::agents::SessionId;
 use coqo_protocol::methods::alerts::{
     self as am, Alert, AlertId, AlertKind, AlertList, AlertSettings, AlertSettingsInfo,
@@ -706,7 +706,7 @@ pub fn open(
     ctx.mods.services.provide(
         provider,
         ProviderKind::Builtin,
-        <dyn Alerts as coqo_mod_api::Service>::service_ref(),
+        <dyn Alerts as coqo_kernel::Service>::service_ref(),
         sink,
     );
     Ok(svc)

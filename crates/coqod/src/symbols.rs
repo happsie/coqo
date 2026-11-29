@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use coqo_mod_api::BoxFuture;
+use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::buffer::BufferId;
 use coqo_protocol::methods::editor::{Position, Range};
 use coqo_protocol::methods::fs::FsChanges;

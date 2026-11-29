@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use coqo_agents::SessionManager;
-use coqo_mod_git::Side;
+use coqo_git::Side;
 use coqo_protocol::methods::agents::{AcceptanceCriterion, SessionId};
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::editor::LineRange;

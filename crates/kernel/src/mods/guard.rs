@@ -9,7 +9,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use coqo_mod_api::{BoxFuture, ModError};
+use crate::{BoxFuture, ModError};
 
 /// Polls a future, catching panics.
 struct CatchUnwind<F>(F);

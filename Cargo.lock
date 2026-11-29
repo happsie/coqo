@@ -1235,13 +1235,12 @@ dependencies = [
  "coqo-agents",
  "coqo-buffers",
  "coqo-client",
+ "coqo-git",
  "coqo-githost",
  "coqo-host-auth",
  "coqo-kernel",
  "coqo-lsp-client",
  "coqo-mcp",
- "coqo-mod-api",
- "coqo-mod-git",
  "coqo-protocol",
  "coqo-storage",
  "coqo-syntax",
@@ -1269,7 +1268,6 @@ dependencies = [
  "agent-client-protocol",
  "coqo-agents",
  "coqo-kernel",
- "coqo-mod-api",
  "coqo-protocol",
  "futures-util",
  "rusqlite",
@@ -1286,7 +1284,7 @@ version = "0.2.0"
 dependencies = [
  "coqo-acp-host",
  "coqo-agents",
- "coqo-mod-api",
+ "coqo-kernel",
  "coqo-protocol",
  "futures-util",
  "serde_json",
@@ -1299,7 +1297,7 @@ dependencies = [
 name = "coqo-agents"
 version = "0.2.0"
 dependencies = [
- "coqo-mod-api",
+ "coqo-kernel",
  "coqo-protocol",
  "coqo-storage",
  "futures-util",
@@ -1364,6 +1362,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "coqo-git"
+version = "0.2.0"
+dependencies = [
+ "coqo-kernel",
+ "gix",
+ "tempfile",
+]
+
+[[package]]
 name = "coqo-githost"
 version = "0.2.0"
 dependencies = [
@@ -1409,13 +1416,15 @@ dependencies = [
 name = "coqo-kernel"
 version = "0.2.0"
 dependencies = [
- "coqo-mod-api",
- "coqo-mod-hello",
  "nix 0.30.1",
+ "semver",
  "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1458,54 +1467,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "coqo-mod-api"
-version = "0.0.0"
-dependencies = [
- "semver",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
-]
-
-[[package]]
-name = "coqo-mod-git"
-version = "0.2.0"
-dependencies = [
- "coqo-mod-api",
- "gix",
- "tempfile",
-]
-
-[[package]]
-name = "coqo-mod-hello"
-version = "0.2.0"
-dependencies = [
- "coqo-mod-api",
-]
-
-[[package]]
-name = "coqo-mod-host-proc"
-version = "0.2.0"
-
-[[package]]
-name = "coqo-mod-host-wasm"
-version = "0.2.0"
-
-[[package]]
-name = "coqo-mod-search"
-version = "0.2.0"
-dependencies = [
- "coqo-mod-api",
- "grep-matcher",
- "grep-regex",
- "grep-searcher",
- "ignore",
- "tempfile",
-]
-
-[[package]]
 name = "coqo-protocol"
 version = "0.2.0"
 dependencies = [
@@ -1522,6 +1483,18 @@ dependencies = [
  "tokio-util",
  "tracing",
  "zeroize",
+]
+
+[[package]]
+name = "coqo-search"
+version = "0.2.0"
+dependencies = [
+ "coqo-kernel",
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "tempfile",
 ]
 
 [[package]]
@@ -1560,7 +1533,7 @@ dependencies = [
 name = "coqo-syntax"
 version = "0.2.0"
 dependencies = [
- "coqo-mod-api",
+ "coqo-kernel",
  "tree-sitter",
  "tree-sitter-css",
  "tree-sitter-go",
@@ -1633,16 +1606,14 @@ dependencies = [
  "coqo-anchors",
  "coqo-buffers",
  "coqo-client",
+ "coqo-git",
  "coqo-githost",
  "coqo-host-auth",
  "coqo-kernel",
  "coqo-lsp-client",
  "coqo-mcp",
- "coqo-mod-api",
- "coqo-mod-git",
- "coqo-mod-hello",
- "coqo-mod-search",
  "coqo-protocol",
+ "coqo-search",
  "coqo-secrets",
  "coqo-storage",
  "coqo-symbols",

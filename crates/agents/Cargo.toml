@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-coqo-mod-api = { path = "../mod-api" }
+coqo-kernel = { path = "../kernel" }
 coqo-protocol = { path = "../protocol" }
 coqo-storage = { path = "../storage" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use coqo_mod_api::{AnyArc, ModError};
+use crate::{AnyArc, ModError};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -217,7 +217,7 @@ impl ServiceRegistry {
     }
 
     /// [`provide`](Self::provide) with a type-erased value, as mods hand it
-    /// to the [`ModHost`](coqo_mod_api::ModHost). Consumers name the erased
+    /// to the [`ModHost`](coqo_kernel::ModHost). Consumers name the erased
     /// type to get it back.
     pub fn provide_any(
         &self,

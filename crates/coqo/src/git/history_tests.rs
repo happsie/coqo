@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use coqo_mod_git::testing::Fixture as Repo;
+use coqo_git::testing::Fixture as Repo;
 use coqo_protocol::methods::{git::FileChange, workspace::RootId};
 use coqo_ui::{
     Appearance,
