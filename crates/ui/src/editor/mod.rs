@@ -67,6 +67,23 @@ pub fn language_for_path(path: &str) -> Option<&'static str> {
     coqo_syntax::Language::for_path(path).map(coqo_syntax::Language::id)
 }
 
+/// The syntax highlights of `text` in `language` (a [`language_for_path`]
+/// id), with the active theme's colours: byte ranges of `text` and their
+/// styles. For code drawn as plain text rows rather than in an editor or
+/// the diff body, such as the skeleton review's stub diff.
+pub fn highlight_spans(
+    language: &str,
+    text: &str,
+    cx: &App,
+) -> Vec<(Range<usize>, gpui_kit::HighlightStyle)> {
+    use gpui_kit::component::{Rope, Theme, highlighter::SyntaxHighlighter};
+    register_languages();
+    let mut highlighter = SyntaxHighlighter::new(language);
+    highlighter.update(None, &Rope::from(text), None);
+    let theme = Theme::global(cx).highlight_theme.clone();
+    highlighter.styles(&(0..text.len()), &*theme)
+}
+
 /// Like [`language_for_path`], falling back to the `#!` line of `text` (a
 /// script without an extension).
 pub fn language_for(path: &str, text: &str) -> Option<&'static str> {

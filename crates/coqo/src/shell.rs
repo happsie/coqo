@@ -104,6 +104,7 @@ pub fn init(cx: &mut App) {
     crate::update::init(cx);
     crate::diff::init(cx);
     crate::walkthrough::init(cx);
+    crate::skeleton::init(cx);
     crate::threads::init(cx);
     agents::init(cx);
     crate::settings::page::init(cx);
@@ -484,9 +485,10 @@ impl Shell {
             chat::open_session(this.dock.downgrade(), session.clone(), window, cx);
         };
         match &alert.target {
-            // The skeleton's review is #278's; until then, its chat.
+            Some(AlertTarget::Skeleton { skeleton, .. }) => {
+                crate::skeleton::open(&self.dock, skeleton.clone(), window, cx);
+            }
             Some(AlertTarget::Session { session })
-            | Some(AlertTarget::Skeleton { session, .. })
             | Some(AlertTarget::Question {
                 session,
                 location: None,
@@ -1171,6 +1173,17 @@ impl Render for Shell {
             .on_action(cx.listener(
                 |this, action: &crate::walkthrough::OpenWalkthrough, window, cx| {
                     crate::walkthrough::open_action(&this.dock, action, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, action: &crate::skeleton::OpenSkeletonReview, window, cx| {
+                    crate::skeleton::open_action(&this.dock, action, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, action: &crate::skeleton::OpenSkeletonChat, window, cx| {
+                    let session = SessionId(action.session.clone());
+                    chat::open_session(this.dock.downgrade(), session, window, cx)
                 },
             ))
             .on_action(cx.listener(

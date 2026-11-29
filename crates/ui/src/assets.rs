@@ -61,6 +61,7 @@ icons!(
     "history",
     "undo-2",
     "lock",
+    "list-tree",
     // Coqo's own filled shapes (not Lucide): the question marker in the
     // gutter and the caret of a popover anchored to code.
     "marker-diamond",

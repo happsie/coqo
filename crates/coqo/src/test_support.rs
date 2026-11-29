@@ -376,6 +376,23 @@ impl AgentDaemon {
             Some(manager.clone()),
         )
         .unwrap();
+        // Skeletons (#274) and their review (#278).
+        let skeletons = coqod::skeletons::SkeletonService::open(
+            &db,
+            Arc::clone(&workspaces),
+            Arc::clone(&buffers),
+            Some(manager.clone()),
+            Some(Arc::clone(&questions)),
+        )
+        .unwrap();
+        // Approving writes the stubs (#275).
+        skeletons.on_resolved(coqod::skeletons::Approver::new(
+            Arc::clone(&workspaces),
+            Arc::clone(&buffers),
+            Some(manager.clone()),
+            None,
+            None,
+        ));
         // With `review`, the git mod: for the review threads and the
         // walkthroughs' coverage (#264).
         let git = review.then(|| {
@@ -415,6 +432,7 @@ impl AgentDaemon {
             manager.clone(),
             Some(questions.clone()),
         )
+        .with_skeletons(skeletons.clone())
         .spawn(stop.clone());
         let router = match git {
             Some(git) => {
@@ -434,6 +452,7 @@ impl AgentDaemon {
         let router = coqo_agents::rpc::register(router, manager);
         let router = coqod::provenance::register(router, provenance);
         let router = coqod::questions::register(router, questions);
+        let router = coqod::skeletons::register(router, skeletons);
         let router = coqod::walkthroughs::register(router, walkthroughs);
         let router = coqod::buffers::register(router, buffers);
         let router = coqod::alerts::register(router, alerts);

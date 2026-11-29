@@ -121,7 +121,9 @@ The footer is a `panel_raised` card, radius 14, at the bottom of the tab.
 
 ### Seen
 
-An element is seen once the user has opened it: picked it in the outline, or had its whole stub (all its ghost steps, for a flow element) on screen in the diff. The seen mark is per element and revision: a later revision keeps the marks of unchanged elements and clears those of changed ones.
+Seen follows ADR 0035, as the maintainer corrected it. An element is seen once **every changed line of it** has been on screen in the diff, with the review tab focused, for about a second per screenful. Picking it in the outline only navigates; it does not count. For a flow element the changed lines are its ghost steps. Editing or commenting on a line or a step counts that line or step as seen. **Next unseen** in the header scrolls to the first row still to be seen.
+
+The seen mark is per element and revision. A later revision keeps the marks of unchanged elements and clears those of changed ones, and the answers of decisions about a changed element are cleared too (the daemon's `carry_review`).
 
 ## States (v1)
 
@@ -193,9 +195,31 @@ These are drawn as lighter sketches, in dashed `border_strong` frames, and are n
 - Approve is never a single click on arrival. It is enabled only by answering every decision and seeing every element, and the reason is always shown while it is disabled.
 - There is no "approve all", no default answer and no auto-approve.
 
-## Open questions
+## Decided (were open questions)
 
-- **Seen:** is having an element's whole stub on screen enough to mark it seen, or must the user open it from the outline? The board assumes either counts.
-- **Decisions across revisions:** should an answer be asked again when the revision changes its element? The board carries all answers over.
-- **Drift banner colour:** `sand` (drawn) or the coverage banner's `rose`.
-- **Light appearance:** like boards 1–8, board 9 is dark only. The light theme follows tokens.md.
+The maintainer answered the board's open questions:
+
+- **Seen:** the corrected rule above: every changed line of the element on screen, the tab focused, about a second per screenful. Opening an element from the outline is navigation, not seeing.
+- **Decisions across revisions:** an answer is cleared when the revision changes an element it is about. Other answers carry over.
+- **Drift banner colour:** `sand`, as drawn.
+- **`skeleton.mode` chip:** `blue`, as drawn.
+- **Light appearance:** the light theme follows tokens.md (no separate board).
+- **Board layout:** one tall board is fine.
+
+## As built (#278)
+
+The review tab is the `skeleton` tab kind (`crates/coqo/src/skeleton/`). The alert for a proposal and the `skeleton::OpenSkeletonReview { id }` action open it; the chat card (#282) dispatches the action. It follows `skeletons/changes`, so a new revision replaces the one shown and opens on **r2 vs r1**.
+
+Offscreen renders, dark and light: `screenshots/skeleton-{dark,light}.png` (under review, with a pending comment and a decision open) and `screenshots/skeleton-ready-{dark,light}.png` (ready to approve), from `cargo test -p coqo -- --ignored skeleton_screenshots`.
+
+How it differs from board 9, and why:
+
+- **Its own diff renderer.** The stub diff is a list of flat rows in one scroll view (file headers, code rows, ghost steps, folds, comment cards, the decision popover), not gpui-component's virtualised diff body. Seen needs to know which rows are on screen, row by row, and the shared body has no visible-range API. Ghost rows between lines, inline popovers and thread cards also have no place in it. The rows come from a `SkeletonDiffSource`, which implements the shared `DiffSource` trait (ADR 0021): old is the worktree file (or the previous revision's stub), new is the proposal with the user's draft. Code is highlighted with the editor's highlighter. The list is not virtualised; a skeleton is at most 60 elements, and the size banner asks for a split well before that.
+- **No "Clear answer".** `skeletons/answer` cannot clear an answer, so the popover has only **Done**. A new option or new words replace the answer.
+- **No "Add to this thread"** on pending comments: each comment is one card, with **Edit** and **Discard**. Resolved threads from the previous revision are not shown yet.
+- **Unchanged elements are not folded** into one outline row in r2; they keep their rows with the sage disc. Unchanged code runs fold in the diff as in r1.
+- **Editing is #279.** The hover controls on a step (move, **Edit**, **Delete**) and "+ Add a step here" are drawn but do nothing yet, and stubs are not editable in place.
+- **Send back** opens a note field in the footer (pre-filled by the size banner's **Suggest a split**), then sends the note, the comments and the answers.
+- **Approve refusals** show in a rose notice above the panes: 2304 (not reviewed) and 2305 (a file in the way, named, with the advice to send it back).
+- **Large skeletons** (over 300 changed stub lines or 8 files) get a sand banner with the size and **Suggest a split**. It never blocks Approve.
+
