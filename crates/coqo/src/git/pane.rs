@@ -1406,10 +1406,25 @@ impl GitPane {
                 .child("Open a file of this repository for its blame and history")
                 .into_any_element(),
         };
+        // The whole repository's log (#439).
+        let log = self.model.read(cx).workspace().map(|w| {
+            let action = super::history::OpenLog {
+                workspace: w.id.clone(),
+                root: repo.root,
+            };
+            row(
+                "git-history-log",
+                Icon::GitBranch,
+                "Git log".into(),
+                repo.name.clone(),
+            )
+            .on_click(move |_, window, cx| window.dispatch_action(Box::new(action.clone()), cx))
+        });
         div()
             .flex()
             .flex_col()
             .child(section_label("History", cx))
+            .children(log)
             .child(body)
             .into_any_element()
     }

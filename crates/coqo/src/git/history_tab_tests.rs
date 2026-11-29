@@ -16,7 +16,7 @@ use crate::git::{
 
 impl Ui {
     /// Wait until the Git model knows the repository (`HEAD`, the prefix).
-    fn wait_git(&mut self) {
+    pub(super) fn wait_git(&mut self) {
         let model = self.frame(GitModel::for_window);
         self.wait_for("the repository's status", |ui| {
             ui.read(|cx| {

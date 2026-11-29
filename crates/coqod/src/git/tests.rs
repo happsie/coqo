@@ -189,6 +189,7 @@ async fn status_stage_and_commit_over_the_protocol() {
             limit: Some(10),
             path: None,
             lines: None,
+            search: None,
         })
         .await;
     assert_eq!(log.commits.len(), 2);
@@ -205,12 +206,31 @@ async fn status_stage_and_commit_over_the_protocol() {
                 limit: Some(10),
                 path: Some("a.txt".into()),
                 lines,
+                search: None,
             })
             .await;
         assert_eq!(history.commits[0].oid, commit.oid);
         assert_eq!(history.commits[0].path.as_deref(), Some("a.txt"));
         assert!(history.commits.iter().all(|c| c.graph.edges.is_empty()));
     }
+    // A search.
+    let found = h
+        .call::<gm::Log>(gm::LogParams {
+            workspace: ws.id.clone(),
+            root: ws.roots[0].id,
+            revs: vec![],
+            skip: 0,
+            limit: Some(10),
+            path: None,
+            lines: None,
+            search: Some(gm::LogSearch {
+                field: gm::LogSearchField::Message,
+                text: "add NEW".into(),
+            }),
+        })
+        .await;
+    assert_eq!(found.commits.len(), 1);
+    assert_eq!(found.commits[0].oid, commit.oid);
     let blame = h
         .call::<gm::Blame>(gm::BlameParams {
             workspace: ws.id.clone(),

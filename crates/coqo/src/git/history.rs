@@ -11,6 +11,8 @@
 //! - [`FileHistory`] and [`LineHistory`]: the focused file tab's history,
 //!   or its selected lines' (#438); [`OpenHistory`] opens a `git-history`
 //!   tab.
+//! - [`ShowLog`] (the palette's "Git log") and [`OpenLog`] (the Git pane):
+//!   a root's log graph in a `git-log` tab (#439).
 
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
 use coqo_ui::{
@@ -25,6 +27,8 @@ use super::{
     blame_tab::{self, BlameTab},
     commit::{self, CommitTab},
     history_tab::{self, HistoryTab},
+    log_tab::{self, LogTab},
+    model::GitModel,
 };
 use crate::shell::Shell;
 
@@ -40,6 +44,8 @@ coqo_ui::gpui::actions!(
         FileHistory,
         /// The history of the focused file's selected lines.
         LineHistory,
+        /// The log graph of the window's repository.
+        ShowLog,
     ]
 );
 
@@ -94,6 +100,14 @@ pub struct OpenHistory {
     pub scope: HistoryScope,
 }
 
+/// Open a root's log graph.
+#[derive(Clone, Debug, PartialEq, Eq, Action)]
+#[action(namespace = git, no_json)]
+pub struct OpenLog {
+    pub workspace: WorkspaceId,
+    pub root: RootId,
+}
+
 /// The file tab's key context, where [`ToggleBlame`] works.
 pub const FILE_CONTEXT: &str = "FileEditor";
 
@@ -108,6 +122,9 @@ pub fn init(cx: &mut App) {
     coqo_ui::dock::register_tab_kind(cx, history_tab::KIND, |state, window, cx| {
         history_tab::restore(state, window, cx)
     });
+    coqo_ui::dock::register_tab_kind(cx, log_tab::KIND, |state, window, cx| {
+        log_tab::restore(state, window, cx)
+    });
     crate::commands::register(
         cx,
         [
@@ -117,6 +134,7 @@ pub fn init(cx: &mut App) {
                 .context(FILE_CONTEXT),
             crate::commands::Command::new("git.line_history", "Line history", "Git", LineHistory)
                 .context(FILE_CONTEXT),
+            crate::commands::Command::new("git.log", "Git log", "Git", ShowLog),
         ],
     );
 }
@@ -132,6 +150,41 @@ pub fn on_actions(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
     .on_action(cx.listener(|shell, action: &OpenHistory, window, cx| {
         open_history(shell.dock(), action, window, cx)
     }))
+    .on_action(
+        cx.listener(|shell, action: &OpenLog, window, cx| {
+            open_log(shell.dock(), action, window, cx)
+        }),
+    )
+    .on_action(cx.listener(|shell, _: &ShowLog, window, cx| {
+        // The window's first root that is a repository.
+        let model = GitModel::for_window(window, cx);
+        let action = {
+            let model = model.read(cx);
+            model.workspace().and_then(|w| {
+                w.roots
+                    .iter()
+                    .find(|r| model.root(r.id).is_some_and(|g| g.status.is_some()))
+                    .map(|r| OpenLog {
+                        workspace: w.id.clone(),
+                        root: r.id,
+                    })
+            })
+        };
+        if let Some(action) = action {
+            open_log(shell.dock(), &action, window, cx);
+        }
+    }))
+}
+
+/// Show the root's log tab, opening it if needed.
+pub fn open_log(dock: &Entity<Dock>, action: &OpenLog, window: &mut Window, cx: &mut App) {
+    let key = log_tab::key(&action.workspace, action.root);
+    if let Some(open) = dock.read(cx).find_tab(log_tab::KIND, &key, cx) {
+        dock.update(cx, |dock, cx| dock.activate_tab(open, window, cx));
+        return;
+    }
+    let tab = cx.new(|cx| LogTab::new(action.workspace.clone(), action.root, window, cx));
+    dock.update(cx, |dock, cx| dock.open_tab(AnyTab::new(tab), window, cx));
 }
 
 /// Show the history tab, opening it if needed.

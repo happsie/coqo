@@ -750,6 +750,33 @@ pub struct LogParams {
     /// log -L`), as the file is at the starting revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<LineRange>,
+    /// Only the commits matching this, from the first of `revs` (or
+    /// `HEAD`), through the user's `git`. Rows then have no graph. Not
+    /// with `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<LogSearch>,
+}
+
+/// A search of [`Log`]: `text` in one field, ignoring case, as is (not a
+/// pattern).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct LogSearch {
+    pub field: LogSearchField,
+    pub text: String,
+}
+
+/// Where a [`LogSearch`] looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum LogSearchField {
+    /// The whole message.
+    Message,
+    /// The author's name or email.
+    Author,
+    /// The paths the commit changed (any part of one).
+    Path,
 }
 
 /// 1-based lines, `start` to `end` inclusive.

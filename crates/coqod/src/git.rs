@@ -375,6 +375,9 @@ impl GitService {
 
     /// `git/log`.
     pub async fn log(&self, p: gm::LogParams) -> Result<gm::LogResult, ErrorObject> {
+        if p.path.is_some() && p.search.is_some() {
+            return Err(ErrorObject::invalid_params("a path's history or a search"));
+        }
         if let Some(path) = p.path {
             // A file's (or lines') history: the user's `git` (ADR 0040).
             let options = mg::HistoryOptions {
@@ -396,6 +399,29 @@ impl GitService {
         }
         if p.lines.is_some() {
             return Err(ErrorObject::invalid_params("lines are for a path"));
+        }
+        if let Some(search) = p.search {
+            // A search: the user's `git` (ADR 0040).
+            let options = mg::SearchOptions {
+                field: match search.field {
+                    gm::LogSearchField::Message => mg::SearchField::Message,
+                    gm::LogSearchField::Author => mg::SearchField::Author,
+                    gm::LogSearchField::Path => mg::SearchField::Path,
+                },
+                text: search.text,
+                rev: p.revs.into_iter().next(),
+                skip: p.skip as usize,
+                limit: p.limit.unwrap_or(DEFAULT_LOG_PAGE) as usize,
+            };
+            return self
+                .with_repo(&p.workspace, p.root, move |repo| {
+                    let page = repo.search_log(&options)?;
+                    Ok(gm::LogResult {
+                        commits: page.commits.into_iter().map(log_commit).collect(),
+                        more: page.more,
+                    })
+                })
+                .await;
         }
         let options = mg::LogOptions {
             revs: p.revs,

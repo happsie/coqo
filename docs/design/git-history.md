@@ -13,7 +13,9 @@ This page covers the blame column of the file tab, its commit card, the `git-bla
 
 ![A file's history across a rename](screenshots/file-history-dark.png)
 
-Light: [blame](screenshots/blame-light.png), [commit](screenshots/commit-light.png), [history](screenshots/file-history-light.png).
+![The log graph: a feature branch and a fix merged into main](screenshots/log-dark.png)
+
+Light: [blame](screenshots/blame-light.png), [commit](screenshots/commit-light.png), [history](screenshots/file-history-light.png), [log](screenshots/log-light.png).
 
 ## Blame column
 
@@ -57,3 +59,15 @@ The commits that changed a file, following renames (`git log --follow`), or that
 - **Rows** (34 px, virtualised): the short id in `blue` mono, the summary in `text`, up to three refs as `blue` chips, "as `<old path>`" in `text_subtle` for commits from before a rename, the author in `text_muted` and the short age. A row is highlighted with `surface_strong` on hover, and a click opens the commit's tab showing the file under its name in that commit.
 - **Paging:** 200 commits at a time. The next page is asked for when the list shows a row within 40 of the end.
 - **Tab label:** the `history` icon and the file name, or "`<file>` lines 12–18".
+
+## `git-log` tab
+
+A root's history from `HEAD` as a branch graph, newest first (commit time order, as `git log --graph --date-order`).
+
+- **Opening it:** "Git log" in the palette (the window's first repository) and the "Git log" row at the top of the Git pane's History section, with the `git-branch` icon and the root's name. One tab per root: opening it again shows it.
+- **Header:** a `panel_raised` card with the `git-branch` icon, the title "Git log" and a summary ("300+ commits from HEAD", or "4 found in authors for “bea”"). On its right: the search field (320 px, `surface` with a `border`, the `search` icon, placeholder "Search messages, authors or paths") and three chips, **Message**, **Author** and **Path**; the chosen one is `surface_selected`. The search runs 250 ms after the last keystroke, ignores case, and takes the text as is (not a pattern). A path search finds commits that changed any path containing the text.
+- **Graph:** a column left of the rows, 8 px of padding then 14 px per lane (at most 16 lanes drawn). Each row draws its `GraphRow` on a canvas: straight 1.5 px lines for a lane passing by or into or out of the commit, an S-curve (a cubic Bézier, bending at the row's middle) when a line changes lanes, and a 9 px dot in the commit's lane. Colours cycle through `blue`, `sage`, `peach`, `lavender`, `rose`, `sand`, `green` by lane. A line keeps its lane's colour; a line out to a parent in another lane (a merge's second parent, or a branch joining back where it forked) takes the branch's colour, the lane further right. Search results have no graph: they aren't a connected history.
+- **Rows** (30 px, virtualised): the graph, the short id in `blue` mono, up to four refs as `blue` chips, the summary in `text`, the author in `text_muted` (160 px) and the short age in `text_subtle`. A row is `surface_strong` on hover, and a click opens the commit's tab.
+- **Paging:** 300 commits at a time; the next page is asked for when the list shows a row within 60 of the end.
+- **Messages:** "Loading the log…", "No commits yet.", "No commits match." and "Couldn't list the log: …", in `text_subtle` under the header.
+- **Tab label:** the `git-branch` icon and "Git log".
