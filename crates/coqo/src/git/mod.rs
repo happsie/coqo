@@ -16,6 +16,7 @@ pub mod commit;
 pub mod decorations;
 pub mod diff;
 pub mod draft;
+pub mod folders;
 pub mod history;
 pub mod history_tab;
 pub mod log_tab;

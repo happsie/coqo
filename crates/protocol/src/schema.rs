@@ -663,6 +663,16 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "A root's repository: branch and changed paths.",
         ),
+        request::<git::Untracked>(
+            g,
+            "client→server",
+            "The files of one untracked folder, listed on demand.",
+        ),
+        request::<git::Ignore>(
+            g,
+            "client→server",
+            "Add an untracked folder to the repository's .gitignore.",
+        ),
         request::<git::Diff>(
             g,
             "client→server",
@@ -1835,6 +1845,7 @@ fn git_wire_shapes() {
         unstaged: Some(git::FileChange::Modified),
         conflict: None,
         orig_path: None,
+        files: None,
     };
     assert_eq!(
         serde_json::to_value(&entry).unwrap(),
@@ -1849,6 +1860,7 @@ fn git_wire_shapes() {
         unstaged: None,
         conflict: None,
         orig_path: Some("a.rs".into()),
+        files: None,
     };
     assert_eq!(
         serde_json::to_value(&renamed).unwrap(),

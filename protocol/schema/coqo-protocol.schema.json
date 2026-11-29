@@ -6583,6 +6583,29 @@
         }
       ]
     },
+    "FolderParams": {
+      "description": "Params of [`Untracked`] and [`Ignore`].",
+      "properties": {
+        "path": {
+          "description": "Repository-relative path of the untracked folder (a trailing `/` is\nfine).",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
     "FoldingRange": {
       "description": "Lines that can be folded: `start_line` stays visible, the lines after it\nthrough `end_line` are hidden.",
       "properties": {
@@ -17873,6 +17896,15 @@
           ],
           "description": "Set for an unmerged path (then `staged` and `unstaged` are absent)."
         },
+        "files": {
+          "description": "For an untracked folder ([`StatusParams::collapse_untracked`]): how\nmany files are in it, counted on disk (capped at\n[`UNTRACKED_COUNT_CAP`]). Absent for a nested repository.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "origPath": {
           "description": "Where a `renamed` path came from: its path in `HEAD` (staged) or in\nthe index (unstaged). The old path has no entry of its own.",
           "type": [
@@ -17913,6 +17945,28 @@
       "type": "object"
     },
     "StatusParams": {
+      "description": "Params of [`Status`].",
+      "properties": {
+        "collapseUntracked": {
+          "description": "List an untracked folder as one entry ending in `/` with its file\ncount, as `git status` does by default, instead of every file in it\n(#457). Expand one with [`Untracked`].",
+          "type": "boolean"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root; its repository is the one whose work tree contains it."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
+      ],
+      "type": "object"
+    },
+    "StatusParams2": {
       "description": "Params of `secrets/status`.",
       "properties": {
         "keys": {
@@ -20177,6 +20231,26 @@
       },
       "required": [
         "subscription"
+      ],
+      "type": "object"
+    },
+    "UntrackedFiles": {
+      "description": "Result of [`Untracked`].",
+      "properties": {
+        "files": {
+          "description": "The files in the folder, repository-relative, sorted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "There were more than [`UNTRACKED_LIST_CAP`].",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "files"
       ],
       "type": "object"
     },
@@ -22512,6 +22586,17 @@
         "$ref": "#/$defs/FetchResult"
       }
     },
+    "git/ignore": {
+      "description": "Add an untracked folder to the repository's .gitignore.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FolderParams"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
     "git/log": {
       "description": "Commits newest first, a page at a time, with graph lanes.",
       "direction": "client→server",
@@ -22627,7 +22712,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/RepoParams"
+        "$ref": "#/$defs/StatusParams"
       },
       "result": {
         "$ref": "#/$defs/StatusResult"
@@ -22653,6 +22738,17 @@
       },
       "result": {
         "type": "null"
+      }
+    },
+    "git/untracked": {
+      "description": "The files of one untracked folder, listed on demand.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/FolderParams"
+      },
+      "result": {
+        "$ref": "#/$defs/UntrackedFiles"
       }
     },
     "git/worktrees": {
@@ -23617,7 +23713,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/StatusParams"
+        "$ref": "#/$defs/StatusParams2"
       },
       "result": {
         "$ref": "#/$defs/SecretsStatus"

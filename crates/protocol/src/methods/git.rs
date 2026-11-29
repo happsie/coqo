@@ -154,7 +154,15 @@ pub struct StatusEntry {
     /// the index (unstaged). The old path has no entry of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orig_path: Option<String>,
+    /// For an untracked folder ([`StatusParams::collapse_untracked`]): how
+    /// many files are in it, counted on disk (capped at
+    /// [`UNTRACKED_COUNT_CAP`]). Absent for a nested repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<u32>,
 }
+
+/// The most files [`StatusEntry::files`] counts in one folder.
+pub const UNTRACKED_COUNT_CAP: u32 = 100_000;
 
 impl StatusEntry {
     /// One letter for a file tree: `U` (conflict), else the unstaged
@@ -902,13 +910,75 @@ pub struct GitChanges {
     pub kinds: Vec<GitChangeKind>,
 }
 
+/// Params of [`Status`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct StatusParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root; its repository is the one whose work tree contains it.
+    pub root: RootId,
+    /// List an untracked folder as one entry ending in `/` with its file
+    /// count, as `git status` does by default, instead of every file in it
+    /// (#457). Expand one with [`Untracked`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapse_untracked: bool,
+}
+
 /// `git/status`: the branch and every changed path.
 #[derive(Debug)]
 pub enum Status {}
 impl Method for Status {
     const NAME: &'static str = "git/status";
-    type Params = RepoParams;
+    type Params = StatusParams;
     type Result = StatusResult;
+}
+
+/// Params of [`Untracked`] and [`Ignore`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct FolderParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root.
+    pub root: RootId,
+    /// Repository-relative path of the untracked folder (a trailing `/` is
+    /// fine).
+    pub path: String,
+}
+
+/// Result of [`Untracked`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct UntrackedFiles {
+    /// The files in the folder, repository-relative, sorted.
+    pub files: Vec<String>,
+    /// There were more than [`UNTRACKED_LIST_CAP`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+/// The most files [`Untracked`] lists.
+pub const UNTRACKED_LIST_CAP: usize = 2_000;
+
+/// `git/untracked`: the files of one untracked folder, listed on demand.
+#[derive(Debug)]
+pub enum Untracked {}
+impl Method for Untracked {
+    const NAME: &'static str = "git/untracked";
+    type Params = FolderParams;
+    type Result = UntrackedFiles;
+}
+
+/// `git/ignore`: add a folder (`path/`) to the repository's `.gitignore`.
+#[derive(Debug)]
+pub enum Ignore {}
+impl Method for Ignore {
+    const NAME: &'static str = "git/ignore";
+    type Params = FolderParams;
+    type Result = ();
 }
 
 /// `git/diff`: one file's hunks between two sides.

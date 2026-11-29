@@ -221,14 +221,29 @@ impl Repo {
 }
 
 impl Repo {
-    /// `git status`: the branch and every changed path.
+    /// `git status`: the branch and every changed path, untracked files one
+    /// by one.
     pub fn status(&self) -> Result<Status> {
+        self.status_untracked(false)
+    }
+
+    /// `git status --untracked-files=normal`: an untracked folder is one
+    /// entry ending in `/`, and its files are not looked at.
+    pub fn status_collapsed(&self) -> Result<Status> {
+        self.status_untracked(true)
+    }
+
+    fn status_untracked(&self, collapsed: bool) -> Result<Status> {
         use gix::status::{UntrackedFiles, tree_index::TrackRenames};
         let repo = self.gix();
         let iter = repo
             .status(gix::progress::Discard)
             .map_err(GitError::other)?
-            .untracked_files(UntrackedFiles::Files)
+            .untracked_files(if collapsed {
+                UntrackedFiles::Collapsed
+            } else {
+                UntrackedFiles::Files
+            })
             .index_worktree_rewrites(None)
             .tree_index_track_renames(TrackRenames::Disabled)
             .into_iter(None)

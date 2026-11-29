@@ -140,9 +140,10 @@ impl DiffSource for WalkthroughDiffSource {
         // `git diff` leaves untracked files out; a change in the working
         // tree includes the files it added.
         let status = self.worktree.then(|| {
-            daemon.read(cx).request::<gm::Status>(gm::RepoParams {
+            daemon.read(cx).request::<gm::Status>(gm::StatusParams {
                 workspace: self.workspace.clone(),
                 root: self.root,
+                collapse_untracked: false,
             })
         });
         Box::pin(async move {
