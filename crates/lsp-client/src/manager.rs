@@ -211,6 +211,17 @@ struct Status {
     restarts: u32,
     pid: Option<u32>,
     progress: BTreeMap<String, Progress>,
+    /// The server's [`ReadySignal`](crate::registry::ReadySignal) arrived
+    /// in this session.
+    signalled: bool,
+}
+
+impl Status {
+    /// Whether the instance is still loading: work-done progress is
+    /// running, or its ready signal has not arrived yet.
+    fn busy(&self, def: &ServerDef) -> bool {
+        !self.progress.is_empty() || (def.ready.is_some() && !self.signalled)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -2883,7 +2894,7 @@ impl LspManager {
                     if done {
                         s.progress.remove(&token);
                     }
-                    (progress, done, !s.progress.is_empty())
+                    (progress, done, s.busy(&inst.def))
                 };
                 self.emit(
                     &ws,
@@ -2900,6 +2911,15 @@ impl LspManager {
                 } else if !now_busy && state == Some(ServerState::Indexing) {
                     self.set_state(inst, ServerState::Ready, None);
                 }
+            }
+            m if inst
+                .def
+                .ready
+                .as_ref()
+                .is_some_and(|r| r.matches(m, &params)) =>
+            {
+                inst.status().signalled = true;
+                self.settle(inst);
             }
             "window/showMessage" => {
                 let level = match params.get("type").and_then(Value::as_u64) {
@@ -2924,6 +2944,17 @@ impl LspManager {
                 );
             }
             _ => {}
+        }
+    }
+
+    /// An `Indexing` instance that is no longer busy is `Ready`.
+    fn settle(&self, inst: &Instance) {
+        let (state, busy) = {
+            let s = inst.status();
+            (s.state, s.busy(&inst.def))
+        };
+        if state == Some(ServerState::Indexing) && !busy {
+            self.set_state(inst, ServerState::Ready, None);
         }
     }
 
@@ -3148,14 +3179,42 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         return;
     };
     let def = Arc::clone(&inst.def);
-    let mut spec = ChildSpec::new(def.id.clone(), program.into_os_string())
-        .args(def.args.iter().cloned())
+    // How this instance runs: its arguments may depend on its root (JDT
+    // LS's `-data`, #465) and on the program found.
+    let launch = {
+        let (d, root) = (Arc::clone(&def), inst.key.2.clone());
+        let data = mgr.config.data_dir.clone();
+        let options = mgr.host.server_options(&inst.key.0, &def);
+        tokio::task::spawn_blocking(move || {
+            d.launched(
+                &program,
+                &ConfigContext {
+                    root: &root,
+                    data_dir: data.as_deref(),
+                    options: &options,
+                },
+            )
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
+    };
+    let launch = match launch {
+        Ok(l) => l,
+        Err(why) => {
+            tracing::warn!(server = %def.id, why = %why, "a language server cannot run");
+            mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
+            inst.phase.send_replace(Phase::Down(why));
+            return;
+        }
+    };
+    let mut spec = ChildSpec::new(def.id.clone(), launch.program.into_os_string())
+        .args(launch.args)
         .current_dir(inst.key.2.clone())
         .stdio(ChildStdio::Protocol)
         .restart(mgr.config.restart)
         .stop_timeout(mgr.config.shutdown_timeout);
-    for (k, v) in &def.env {
-        spec = spec.env(k.clone(), v.clone());
+    for (k, v) in launch.env {
+        spec = spec.env(k, v);
     }
     let mut handle = match mgr.supervisor.spawn(spec) {
         Ok(h) => h,
@@ -3202,6 +3261,7 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             s.pid = st.pid();
             s.restarts = st.restarts;
             s.progress.clear();
+            s.signalled = false;
         }
         mgr.set_state(&inst, ServerState::Starting, None);
         let (conn, incoming) = Connection::start(io.stdout, io.stdin);
@@ -3274,7 +3334,7 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
                 open_in(&mut st, &k, &inst, &server);
             }
         }
-        let busy = !inst.status().progress.is_empty();
+        let busy = inst.status().busy(&def);
         mgr.set_state(
             &inst,
             if busy {
@@ -3284,6 +3344,11 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             },
             None,
         );
+        // The ready signal may have arrived meanwhile, before the state was
+        // `Indexing` for it to end.
+        if busy {
+            mgr.settle(&inst);
+        }
         tokio::select! {
             () = server.closed() => {}
             () = inst.stop.cancelled() => {

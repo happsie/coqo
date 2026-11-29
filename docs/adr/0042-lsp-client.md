@@ -187,6 +187,18 @@ Each language's servers are built in a module of `coqo_lsp_client::lang` (`lang:
 - **Formatting** uses the project's Prettier (`lsp.vtsls.prettier`, on by default), else TypeScript's formatter.
 - **Navigation** into `node_modules` `.d.ts` files gives `Workspace` targets when they're inside the workspace root, and `External` ones otherwise.
 
+**Per-instance launch** (#465, `ServerDef::launch`, `fn(&ServerDef, program, &ConfigContext) -> Result<Launch, String>`): how one instance runs, from the program found and its project root: `Launch { program, args, env }`. It runs before the process starts (blocking, on a worker), so it may create folders and look at the install. An error says why the server cannot run; the instance is `Failed` with that message. Without one, the program runs with the definition's static arguments.
+
+**Java (Eclipse JDT LS, `lang::java`, #81):**
+
+- **Command:** `lsp.jdtls.command`, then `jdtls` on `PATH`, then the managed copy. When the program belongs to a JDT LS install (`plugins/org.eclipse.equinox.launcher_*.jar` above it, through symlinks: Homebrew's `jdtls` is one), Coqo runs `java -jar` on the launcher itself, so neither Python nor the launcher script is needed. Another program gets the script's flags (`--java-executable`, `--jvm-arg`).
+- **Its runtime:** JDT LS 1.63 and later need Java 25 (older ones, 21), which can differ from the project's JDK. Coqo uses `lsp.jdtls.java_home`, then `JAVA_HOME`, then the newest JDK installed (`/usr/lib/jvm`, `/Library/Java/JavaVirtualMachines`, SDKMAN!, asdf, mise, `~/.jdks`, Homebrew), then `java` on `PATH`. Without one new enough, the instance fails, saying which Java it needs and what it found.
+- **The project's JDKs:** every JDK found, and the ones in `lsp.jdtls.jdks`, go to `java.configuration.runtimes` (`JavaSE-21`, one per major version), `JAVA_HOME`'s the default. A project built with `--release 21` then compiles against a JDK 21, even though JDT LS runs on 25. A JRE without `ct.sym` cannot.
+- **Per-project state:** `-data <data>/lsp-cache/jdtls/<project>-<hash>/workspace` (the Maven import and the index), and a writable `-configuration` next to it, with the install's `config_<os>` as the read-only shared area. Both are kept when the server stops, so turning Java off and on reuses the import. Without a data folder (tools), they go under the system's temp folder.
+- **No scrub:** Coqo always passes JDT core preferences with `cleanOutputFolder=ignore` (and `recreateModifiedClassFileInOutputFolder=ignore`) through `java.settings.url`, the file `<data>/lsp-cache/jdtls/coqo-jdt.prefs`. JDT LS then leaves the Kotlin compiler's classes in `target/classes` (ADR 0041).
+- **Settings,** sent in `initializationOptions.settings` too (the Maven import starts before `didChangeConfiguration`): Maven and Gradle import on, `updateBuildConfiguration: automatic`, autobuild, formatting, and references into decompiled sources. Options `max_heap` (`-Xmx`, 2G) and the user-only `java_home` and `jdks`.
+- **Ready** on `language/status` `ServiceReady`. **Navigation** into libraries and the JDK gives `jdt://` targets with their binary names, read with `java/classFileContents`.
+
 ### Protocol
 
 - **Methods** (`lsp/*`):
@@ -233,11 +245,10 @@ Two seams are left to **#83**, which needs them first. They are designed here so
   - It runs before results leave the manager, so it works in Coqo coordinates: `Location` and `HierarchyItem`, with `Target::Virtual { binary_name, archive }` as the join key. It also sees the raw server items behind hierarchy handles.
   - It covers definition, references, implementation, both hierarchies (prepare and expand) and workspace symbols, as ADR 0041 requires. Mapping a class-file target to source is one such hook: a `Virtual` location whose `binary_name` the other server has as source is replaced by that `Workspace` location.
   - Hooks are a list on `LspManager`, called in order. With none registered, routes behave as now.
-- **Readiness signals.** A `ServerDef` would gain an optional `ready: ReadySignal { method, pointer, value }`, for example:
-  - kotlin-lsp: `intellij/workspaceImportState` with `/state` equal to `"FINISHED"`;
+- **Readiness signals** (added with #81). A `ServerDef` has an optional `ready: ReadySignal { method, pointer, value }` (`ServerDef::ready_when`):
+  - kotlin-lsp: `intellij/workspaceImportState` with `/phase` equal to `"FINISHED"`;
   - JDT LS: `language/status` with `/type` equal to `"ServiceReady"`.
-  - An instance with one stays `Indexing` after `initialize` until that notification arrives, rather than going `Ready` when work-done progress ends.
-  - Custom notifications already reach the manager's per-instance notification queue, so this is a match there plus one field.
+  - An instance with one stays `Indexing` after `initialize` until that notification arrives, rather than going `Ready` when work-done progress ends. A restart waits for it again. Requests are answered meanwhile; the state only says the project is still loading.
 
 ## Consequences
 
