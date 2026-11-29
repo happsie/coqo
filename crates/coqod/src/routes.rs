@@ -151,6 +151,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
             buffers: Arc::clone(&buffers),
         }),
     );
+    let polled_inbox = Arc::clone(&inbox_service);
     let router = pr_worktree::register(
         inbox::register(router, inbox_service),
         Arc::clone(&pr_worktrees),
@@ -165,6 +166,14 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(sessions.clone()),
     )?;
     moves.follow(Arc::clone(&thread_service) as Arc<dyn FollowsMoves>);
+    // Change requests' review threads live on their hosts (#257), kept in
+    // step with the inbox's poller.
+    thread_service.attach_hosts(Arc::clone(&ctx.git_hosts));
+    threads::host::follow_inbox(
+        Arc::clone(&thread_service),
+        polled_inbox,
+        ctx.shutdown.clone(),
+    );
     let router = threads::register(router, thread_service);
     let walkthrough_service = WalkthroughService::open(
         &ctx.data.global_db(),

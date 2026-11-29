@@ -1248,19 +1248,24 @@
           "type": "object"
         },
         {
-          "description": "A GitHub user (the GitHub backend, M8).",
+          "description": "Someone else on a code host (a change request's thread,\n[`Backend::Host`]). The user's own comments there are\n[`Author::User`].",
           "properties": {
             "kind": {
-              "const": "github",
+              "const": "host",
               "type": "string"
             },
             "login": {
               "description": "Their login.",
               "type": "string"
+            },
+            "provider": {
+              "description": "The provider (`github`).",
+              "type": "string"
             }
           },
           "required": [
             "kind",
+            "provider",
             "login"
           ],
           "type": "object"
@@ -1301,8 +1306,8 @@
           "type": "string"
         },
         {
-          "const": "github",
-          "description": "A pull request review thread on GitHub (the PR inbox, M8).",
+          "const": "host",
+          "description": "A review thread of a change request on its code host (a GitHub pull\nrequest's review thread; the PR inbox, #257). The host is the\nrecord: the thread carries [`Thread::host`], and the user's comments\nwait in their pending review on the host until they submit it.",
           "type": "string"
         }
       ]
@@ -3227,6 +3232,45 @@
         "workspace",
         "session",
         "skeleton"
+      ],
+      "type": "object"
+    },
+    "CreateThreadParams": {
+      "description": "Params of [`CreateThread`]: a new thread in the user's pending review.",
+      "properties": {
+        "body": {
+          "description": "The comment, in markdown.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        },
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadLines"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The lines, 1-based; omit for a comment on the whole file\n(`capabilities.fileThreads`). More than one needs\n`capabilities.multiLineThreads`."
+        },
+        "path": {
+          "description": "The file, at the head (its old path for a line of a renamed file's\nbase).",
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/ThreadSide",
+          "description": "`old`: lines of the base (at the merge base); `new`: of the head."
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "side",
+        "body"
       ],
       "type": "object"
     },
@@ -5825,6 +5869,54 @@
       ],
       "type": "object"
     },
+    "HostThread": {
+      "description": "The code-host side of a [`Backend::Host`] thread: which change request\nit is on and what the host says about it.\n\nIts anchor is the host's: `anchor.side` is `old` for the base (GitHub's\n`LEFT`, numbered at the merge base) or `new` for the head (`RIGHT`),\n`anchor.lines` its lines (`startLine`/`line`), absent for a thread on the\nwhole file. An [`outdated`](Self::outdated) thread's code changed since\nit was written: its lines are where they were then, and its anchor is\norphaned, so it shows on the file.",
+      "properties": {
+        "canReply": {
+          "description": "The user may reply.",
+          "type": "boolean"
+        },
+        "canResolve": {
+          "description": "The user may resolve or reopen it.",
+          "type": "boolean"
+        },
+        "change": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "The change request."
+        },
+        "commentsTruncated": {
+          "description": "The host has more comments than the thread holds.",
+          "type": "boolean"
+        },
+        "diffHunk": {
+          "description": "The diff hunk its first comment was written on, ending at its line:\nwhat an outdated thread shows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The host's id of the thread (opaque).",
+          "type": "string"
+        },
+        "outdated": {
+          "description": "The code it was written on changed since.",
+          "type": "boolean"
+        },
+        "resolvedBy": {
+          "description": "Who resolved it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "change",
+        "id"
+      ],
+      "type": "object"
+    },
     "Hunk": {
       "description": "A run of changes with context, as `git diff` groups them.",
       "properties": {
@@ -8105,21 +8197,6 @@
       ],
       "type": "object"
     },
-    "PrDiffSide": {
-      "description": "Which side of a diff a thread's line is on.",
-      "oneOf": [
-        {
-          "const": "left",
-          "description": "The base: a removed or unchanged line, numbered at the merge base.",
-          "type": "string"
-        },
-        {
-          "const": "right",
-          "description": "The head: an added or unchanged line, numbered at the head.",
-          "type": "string"
-        }
-      ]
-    },
     "PrEvent": {
       "description": "What happened in a [`PrTimelineItem`].",
       "oneOf": [
@@ -8674,181 +8751,19 @@
         }
       ]
     },
-    "PrThread": {
-      "description": "A review thread: comments on a line, a range of lines or a file.\n\nLines are 1-based file lines on `side` (the base's at the merge base,\nthe head's at the head). `line` is absent for a file thread, and for an\noutdated one whose line is gone at the head (`original_line` has it).",
+    "PrThreads": {
+      "description": "Result of [`Threads`]: the change request's review threads, as the\nunified thread model has them (`threads/*`, ADR 0022): each a\n[`Thread`] with [`Backend::Host`](super::threads::Backend::Host) and its\n[`HostThread`](super::threads::HostThread), kept in the change\nrequest's scope ([`change_scope`](super::threads::change_scope)).",
       "properties": {
-        "canReply": {
-          "description": "The user may reply.",
-          "type": "boolean"
-        },
-        "canResolve": {
-          "description": "The user may resolve or unresolve it.",
-          "type": "boolean"
-        },
-        "comments": {
-          "description": "Its comments, oldest first (the first 100).",
-          "items": {
-            "$ref": "#/$defs/PrThreadComment"
-          },
-          "type": "array"
-        },
-        "commentsTruncated": {
-          "description": "It has more than `comments`.",
-          "type": "boolean"
-        },
-        "id": {
-          "description": "The host's id.",
-          "type": "string"
-        },
-        "line": {
-          "description": "The last line.",
-          "format": "uint32",
+        "seq": {
+          "description": "The `threads/changes` seq the list reflects: follow the scope from\nit.",
+          "format": "uint64",
           "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "onFile": {
-          "description": "On the whole file, not on lines.",
-          "type": "boolean"
-        },
-        "originalLine": {
-          "description": "The last line at the commit it was written on.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "originalStartLine": {
-          "description": "The first line of a range there.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "outdated": {
-          "description": "The code it was written on changed since.",
-          "type": "boolean"
-        },
-        "path": {
-          "description": "The file, at the head.",
-          "type": "string"
-        },
-        "resolved": {
-          "description": "Resolved.",
-          "type": "boolean"
-        },
-        "resolvedBy": {
-          "description": "Who resolved it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "side": {
-          "$ref": "#/$defs/PrDiffSide",
-          "description": "The side of `line`."
-        },
-        "startLine": {
-          "description": "The first line of a range.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "startSide": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PrDiffSide"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The side of `start_line`."
-        }
-      },
-      "required": [
-        "id",
-        "path",
-        "side",
-        "comments"
-      ],
-      "type": "object"
-    },
-    "PrThreadComment": {
-      "description": "A comment in a review thread.",
-      "properties": {
-        "author": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PrActor"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Who."
-        },
-        "body": {
-          "description": "In markdown.",
-          "type": "string"
-        },
-        "createdAt": {
-          "description": "Written, Unix milliseconds.",
-          "format": "int64",
           "type": "integer"
         },
-        "diffHunk": {
-          "description": "The diff hunk it was written on, ending at its line, when the host\ngives it: what an outdated thread shows.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "editedAt": {
-          "description": "Last edited, Unix milliseconds.",
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "id": {
-          "description": "The host's id.",
-          "type": "string"
-        },
-        "pending": {
-          "description": "In the user's pending review: only they can see it.",
-          "type": "boolean"
-        },
-        "url": {
-          "description": "The web page.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "body",
-        "createdAt",
-        "url"
-      ],
-      "type": "object"
-    },
-    "PrThreads": {
-      "description": "Result of [`Threads`].",
-      "properties": {
         "threads": {
-          "description": "Every thread, in the host's order.",
+          "description": "Every thread, oldest first.",
           "items": {
-            "$ref": "#/$defs/PrThread"
+            "$ref": "#/$defs/Thread"
           },
           "type": "array"
         },
@@ -8858,7 +8773,8 @@
         }
       },
       "required": [
-        "threads"
+        "threads",
+        "seq"
       ],
       "type": "object"
     },
@@ -15092,6 +15008,17 @@
             "null"
           ]
         },
+        "host": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostThread"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The code host's side of a [`Backend::Host`] thread."
+        },
         "id": {
           "$ref": "#/$defs/ThreadId",
           "description": "Id."
@@ -18451,6 +18378,17 @@
         "$ref": "#/$defs/PrConversation"
       }
     },
+    "prs/createThread": {
+      "description": "Start a thread on a change request's line, range or file, in the user's pending review on the host (nothing is posted).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CreateThreadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/Thread"
+      }
+    },
     "prs/file": {
       "description": "One file of a change request at the merge base or the head, as of the last prs/get.",
       "direction": "client→server",
@@ -18518,7 +18456,7 @@
       }
     },
     "prs/threads": {
-      "description": "A change request's review threads, with their lines, outdated and resolved states.",
+      "description": "A change request's review threads, imported into the thread store: unified threads with their host side.",
       "direction": "client→server",
       "kind": "request",
       "params": {

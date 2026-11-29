@@ -31,9 +31,9 @@ The diff view (ADR 0021) already gives overlays gutter markers, line slots, tint
 
 **Threads and comments.**
 
-- `Thread`: `id`, `workspace`, `backend` (`local` or `github`), `diff` (the identity of the diff source it was started in), `anchor`, `status` (`open` or `resolved`), `comments`, and times. `seq` is the last change's sequence number.
+- `Thread`: `id`, `workspace`, `backend` (`local` or `host`), `diff` (the identity of the diff source it was started in), `anchor`, `status` (`open` or `resolved`), `comments`, and times. `seq` is the last change's sequence number.
 - `Comment`: `id`, `author`, a markdown `body`, `pending`, `created_at`, and `edited_at`.
-- `Author` is `user`, `agent { session }` or `github { login }`. **An agent's reply is just a comment whose author is `agent { session }`.** #95 adds it with `review/reply` (below) without changing the model.
+- `Author` is `user`, `agent { session }` or `host { provider, login }` (`github { login }` until #257). **An agent's reply is just a comment whose author is `agent { session }`.** #95 adds it with `review/reply` (below) without changing the model.
 - Only the user's comments can be pending, edited or deleted (`NOT_YOUR_COMMENT`). A thread whose last comment is deleted is deleted.
 - **The pending review** is the set of the user's pending comments: `review/pending { workspace, diff? }` returns their count and each comment with its thread's anchor (what #95 sends), and `review/discard` deletes them. Sending (#95, below) clears `pending`.
 
@@ -54,14 +54,14 @@ The diff view (ADR 0021) already gives overlays gutter markers, line slots, tint
 
 - `ThreadBackend` (in `coqod::threads::backend`) is told each change after it is stored (`Mirror::Created`, `Commented`, `Edited`, `Deleted`, `Status`).
 - `LocalBackend` does nothing, because the store is the record.
-- The GitHub backend is #257, under epic #101. The module docs map the model onto GitHub's review threads:
+- The code-host backend (#257, under epic #101) maps the model onto GitHub's review threads (through githost's `GitHost`):
   - `side` maps to `LEFT` and `RIGHT`;
   - `lines` maps to `startLine` and `line`;
   - a file-level thread maps to `subjectType: FILE`;
   - the pending review maps to GitHub's pending review, submitted as Approve, Request changes or Comment;
   - resolve and reopen map to `resolveReviewThread` and `unresolveReviewThread`;
   - GitHub's `isOutdated` maps to an orphaned anchor.
-- The GitHub backend needs remote ids, which a later migration adds.
+- How it is built is in [ADR 0039, "Review threads on the host"](0039-githost.md#review-threads-on-the-host-257): `Backend::Host` (it replaced the unused `github`), a change request's scope instead of a workspace, the host as the record (writes go to it first, so it does not mirror), and the host's ids in global migration 21.
 
 **UI.**
 

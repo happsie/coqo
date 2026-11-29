@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `prs/get`, `prs/files`, `prs/file`, `prs/threads` and
-//! `prs/conversation`: one change request read from its code host for the
-//! PR view (PLAN §7.8, issue #106, ADR 0039 "PR view").
+//! `prs/get`, `prs/files`, `prs/file` and `prs/conversation`: one change
+//! request read from its code host for the PR view (PLAN §7.8, issue #106,
+//! ADR 0039 "PR view"). Its review threads are the thread service's
+//! (`prs/threads`, [`crate::threads::host`], #257).
 //!
 //! - **Which account.** A change request names its provider and host
 //!   ([`ChangeRef::repo`](im::ChangeRef)); the route asks that account's
@@ -36,17 +37,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use coqo_githost::registry::HostRegistry;
 use coqo_githost::{
-    Account, AccountKind, ChangeRef, Check, CheckState, Cursor, DiffSide, FileStatus, GitHost,
-    GitHostError, Page, ProviderKind, RepoRef, ReviewState, Reviewer, RunConclusion, RunStatus,
-    ThreadSubject, TimelineEvent,
+    Account, AccountKind, ChangeRef, Check, CheckState, Cursor, FileStatus, GitHost, GitHostError,
+    Page, ProviderKind, RepoRef, ReviewState, Reviewer, RunConclusion, RunStatus, TimelineEvent,
 };
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::inbox as im;
 use coqo_protocol::methods::prs::{
     self as pm, CheckOutcome, MAX_FILE_BYTES, MAX_PAGES, PrActor, PrCheck, PrChecks,
     PrConversation, PrDetails, PrEvent, PrFile, PrFileContent, PrFileParams, PrFileStatus, PrFiles,
-    PrOverview, PrParams, PrReview, PrReviewState, PrSide, PrThread, PrThreadComment, PrThreads,
-    PrTimelineItem, RateLimited,
+    PrOverview, PrParams, PrReview, PrReviewState, PrSide, PrTimelineItem, RateLimited,
 };
 use coqo_protocol::{Access, ErrorObject, Router};
 use futures_util::future::BoxFuture;
@@ -84,7 +83,7 @@ pub fn error_object(e: &GitHostError) -> ErrorObject {
     }
 }
 
-fn host_error(e: GitHostError) -> ErrorObject {
+pub(crate) fn host_error(e: GitHostError) -> ErrorObject {
     error_object(&e)
 }
 
@@ -107,7 +106,7 @@ fn githost_repo(r: &im::RepoRef) -> Result<RepoRef, ErrorObject> {
     ))
 }
 
-fn githost_change(c: &im::ChangeRef) -> Result<ChangeRef, ErrorObject> {
+pub(crate) fn githost_change(c: &im::ChangeRef) -> Result<ChangeRef, ErrorObject> {
     Ok(ChangeRef::new(githost_repo(&c.repo)?, c.number))
 }
 
@@ -223,13 +222,6 @@ fn check(c: &Check) -> PrCheck {
     }
 }
 
-fn side(s: DiffSide) -> pm::PrDiffSide {
-    match s {
-        DiffSide::Left => pm::PrDiffSide::Left,
-        DiffSide::Right => pm::PrDiffSide::Right,
-    }
-}
-
 fn file_status(s: FileStatus) -> PrFileStatus {
     match s {
         FileStatus::Added => PrFileStatus::Added,
@@ -262,7 +254,7 @@ pub fn content(bytes: Option<Vec<u8>>) -> PrFileContent {
 }
 
 /// Every page of a list, up to [`MAX_PAGES`]; whether the host had more.
-async fn all_pages<'a, T>(
+pub(crate) async fn all_pages<'a, T>(
     mut page: impl FnMut(Option<Cursor>) -> BoxFuture<'a, coqo_githost::Result<Page<T>>>,
 ) -> coqo_githost::Result<(Vec<T>, bool)> {
     let mut items = Vec::new();
@@ -514,54 +506,6 @@ impl PrService {
         Ok(content(bytes))
     }
 
-    /// `prs/threads`.
-    pub async fn threads(&self, p: &PrParams) -> Result<PrThreads, ErrorObject> {
-        let (change, host) = self.host(&p.id)?;
-        let (threads, truncated) = all_pages(|after| {
-            let (host, change) = (Arc::clone(&host), change.clone());
-            Box::pin(async move { host.threads(&change, after.as_ref()).await })
-        })
-        .await
-        .map_err(host_error)?;
-        Ok(PrThreads {
-            threads: threads
-                .into_iter()
-                .map(|t| PrThread {
-                    id: t.id.0,
-                    path: t.path,
-                    on_file: t.subject == ThreadSubject::File,
-                    side: side(t.side),
-                    line: t.line,
-                    start_line: t.start_line,
-                    start_side: t.start_side.map(side),
-                    original_line: t.original_line,
-                    original_start_line: t.original_start_line,
-                    outdated: t.outdated,
-                    resolved: t.resolved,
-                    resolved_by: t.resolved_by.map(|a| a.login),
-                    can_reply: t.can_reply,
-                    can_resolve: t.can_resolve || t.can_unresolve,
-                    comments: t
-                        .comments
-                        .into_iter()
-                        .map(|c| PrThreadComment {
-                            id: c.id.0,
-                            author: c.author.as_ref().map(actor),
-                            body: c.body,
-                            created_at: c.created_at,
-                            edited_at: c.edited_at,
-                            url: c.url,
-                            pending: c.state == coqo_githost::CommentState::Pending,
-                            diff_hunk: c.diff_hunk,
-                        })
-                        .collect(),
-                    comments_truncated: t.comments_truncated,
-                })
-                .collect(),
-            truncated,
-        })
-    }
-
     /// `prs/conversation`.
     pub async fn conversation(&self, p: &PrParams) -> Result<PrConversation, ErrorObject> {
         let (change, host) = self.host(&p.id)?;
@@ -611,15 +555,10 @@ impl PrService {
     }
 }
 
-/// Register `prs/get`, `prs/files`, `prs/file`, `prs/threads` and
-/// `prs/conversation` on `router`.
+/// Register `prs/get`, `prs/files`, `prs/file` and `prs/conversation` on
+/// `router` (`prs/threads` is the thread service's, `threads::host`).
 pub fn register(router: Router, svc: Arc<PrService>) -> Router {
-    let (get, files, file, threads) = (
-        Arc::clone(&svc),
-        Arc::clone(&svc),
-        Arc::clone(&svc),
-        Arc::clone(&svc),
-    );
+    let (get, files, file) = (Arc::clone(&svc), Arc::clone(&svc), Arc::clone(&svc));
     let conversation = svc;
     router
         .method_with::<pm::Get, _, _>(Access::daemon(), move |_, p| {
@@ -633,10 +572,6 @@ pub fn register(router: Router, svc: Arc<PrService>) -> Router {
         .method_with::<pm::File, _, _>(Access::daemon(), move |_, p| {
             let svc = Arc::clone(&file);
             async move { svc.file(&p).await }
-        })
-        .method_with::<pm::Threads, _, _>(Access::daemon(), move |_, p| {
-            let svc = Arc::clone(&threads);
-            async move { svc.threads(&p).await }
         })
         .method_with::<pm::Conversation, _, _>(Access::daemon(), move |_, p| {
             let svc = Arc::clone(&conversation);

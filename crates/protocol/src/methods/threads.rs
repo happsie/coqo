@@ -11,11 +11,21 @@
 //! stays on its code when lines are added above it, and is
 //! [`Orphaned`](AnchorStatus::Orphaned) when the code is gone.
 //!
-//! A thread holds [`Comment`]s by the user, an agent session, or (with the
-//! GitHub backend, M8) a GitHub login. The user's comments start
-//! **pending**: together they are the *pending review* ([`Pending`]), which
-//! the user sends to the agent in one message (#95) or [`Discard`]s. An
-//! agent's reply is just another comment, by [`Author::Agent`].
+//! A thread holds [`Comment`]s by the user, an agent session, or (on a
+//! change request, [`Backend::Host`]) someone on the code host. The user's
+//! comments start **pending**: together they are the *pending review*
+//! ([`Pending`]), which the user sends to the agent in one message (#95) or
+//! [`Discard`]s. An agent's reply is just another comment, by
+//! [`Author::Agent`].
+//!
+//! **A change request's threads** (#257) are the same [`Thread`]s, with
+//! [`Backend::Host`] and [`Thread::host`], kept in a scope of their own
+//! ([`change_scope`]) instead of a workspace. `prs/threads` imports them
+//! from the host; [`Reply`], [`EditComment`], [`DeleteComment`],
+//! [`Resolve`] and [`Reopen`] write to the host first. Replies, edits and
+//! deletions only ever touch the user's pending review there, so nothing
+//! is posted before they submit it; resolving and reopening take effect at
+//! once.
 //!
 //! # For the UI
 //!
@@ -43,6 +53,7 @@ use serde::{Deserialize, Serialize};
 
 use super::agents::SessionId;
 use super::git::DiffSide;
+use super::inbox::ChangeRef;
 pub use super::questions::{AnchorResolution, AnchorStatus, CodeAnchor};
 use super::workspace::{RootId, WorkspaceId};
 use crate::method::{Method, Topic};
@@ -87,8 +98,11 @@ pub enum Backend {
     /// Only in Coqo: a review of an agent's change, sent to the agent.
     #[default]
     Local,
-    /// A pull request review thread on GitHub (the PR inbox, M8).
-    Github,
+    /// A review thread of a change request on its code host (a GitHub pull
+    /// request's review thread; the PR inbox, #257). The host is the
+    /// record: the thread carries [`Thread::host`], and the user's comments
+    /// wait in their pending review on the host until they submit it.
+    Host,
 }
 
 /// The side of a diff a thread was started on.
@@ -125,8 +139,12 @@ pub enum Author {
         /// The session.
         session: SessionId,
     },
-    /// A GitHub user (the GitHub backend, M8).
-    Github {
+    /// Someone else on a code host (a change request's thread,
+    /// [`Backend::Host`]). The user's own comments there are
+    /// [`Author::User`].
+    Host {
+        /// The provider (`github`).
+        provider: String,
         /// Their login.
         login: String,
     },
@@ -204,6 +222,64 @@ impl ThreadAnchor {
     }
 }
 
+/// The code-host side of a [`Backend::Host`] thread: which change request
+/// it is on and what the host says about it.
+///
+/// Its anchor is the host's: `anchor.side` is `old` for the base (GitHub's
+/// `LEFT`, numbered at the merge base) or `new` for the head (`RIGHT`),
+/// `anchor.lines` its lines (`startLine`/`line`), absent for a thread on the
+/// whole file. An [`outdated`](Self::outdated) thread's code changed since
+/// it was written: its lines are where they were then, and its anchor is
+/// orphaned, so it shows on the file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct HostThread {
+    /// The change request.
+    pub change: ChangeRef,
+    /// The host's id of the thread (opaque).
+    pub id: String,
+    /// The code it was written on changed since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outdated: bool,
+    /// Who resolved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+    /// The user may reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_reply: bool,
+    /// The user may resolve or reopen it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_resolve: bool,
+    /// The diff hunk its first comment was written on, ending at its line:
+    /// what an outdated thread shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_hunk: Option<String>,
+    /// The host has more comments than the thread holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub comments_truncated: bool,
+}
+
+/// The scope a change request's threads are kept in, their
+/// [`Thread::workspace`]: `change:<provider>:<host>/<owner>/<name>#<n>`. No
+/// workspace has such an id, so `threads/changes { workspace }` with it
+/// follows one change request's threads.
+pub fn change_scope(change: &ChangeRef) -> WorkspaceId {
+    WorkspaceId(format!(
+        "change:{}:{}/{}/{}#{}",
+        change.repo.provider,
+        change.repo.host.to_ascii_lowercase(),
+        change.repo.owner,
+        change.repo.name,
+        change.number
+    ))
+}
+
+/// Whether `workspace` is a change request's scope ([`change_scope`]).
+pub fn is_change_scope(workspace: &WorkspaceId) -> bool {
+    workspace.0.starts_with("change:")
+}
+
 /// A comment thread.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -234,6 +310,9 @@ pub struct Thread {
     pub resolved_at: Option<i64>,
     /// The `threads/changes` seq of this state.
     pub seq: u64,
+    /// The code host's side of a [`Backend::Host`] thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostThread>,
 }
 
 impl Thread {
@@ -800,6 +879,7 @@ mod tests {
             updated_at: 3,
             resolved_at: None,
             seq: 9,
+            host: None,
         };
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["anchor"]["version"], json!("worktree"));
@@ -837,6 +917,47 @@ mod tests {
         .unwrap();
         assert_eq!(changed["type"], json!("changed"));
         assert_eq!(changed["thread"]["id"], json!(3));
+    }
+
+    #[test]
+    fn host_thread_wire_shape() {
+        let change = ChangeRef {
+            repo: crate::methods::inbox::RepoRef {
+                provider: "github".into(),
+                host: "GitHub.com".into(),
+                owner: "acme".into(),
+                name: "shop".into(),
+            },
+            number: 482,
+        };
+        let scope = change_scope(&change);
+        assert_eq!(scope.0, "change:github:github.com/acme/shop#482");
+        assert!(is_change_scope(&scope));
+        assert!(!is_change_scope(&WorkspaceId("ws-1".into())));
+        let host = HostThread {
+            change,
+            id: "PRRT_1".into(),
+            outdated: true,
+            resolved_by: None,
+            can_reply: true,
+            can_resolve: false,
+            diff_hunk: None,
+            comments_truncated: false,
+        };
+        let v = serde_json::to_value(&host).unwrap();
+        assert_eq!(v["id"], json!("PRRT_1"));
+        assert_eq!(v["outdated"], json!(true));
+        assert_eq!(v["canReply"], json!(true));
+        assert!(v.get("canResolve").is_none());
+        assert_eq!(
+            serde_json::to_value(Author::Host {
+                provider: "github".into(),
+                login: "sara-l".into()
+            })
+            .unwrap(),
+            json!({"kind": "host", "provider": "github", "login": "sara-l"})
+        );
+        assert_eq!(serde_json::to_value(Backend::Host).unwrap(), json!("host"));
     }
 
     #[test]

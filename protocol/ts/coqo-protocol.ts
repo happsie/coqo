@@ -475,9 +475,11 @@ export type Author = {
   /** The session. */
   session: SessionId;
 } | {
-  kind: "github";
+  kind: "host";
   /** Their login. */
   login: string;
+  /** The provider (`github`). */
+  provider: string;
 };
 
 /** A slash command or skill the agent offers (ACP `available_commands`). */
@@ -491,7 +493,7 @@ export type AvailableCommand = {
 };
 
 /** Where a thread lives besides Coqo. */
-export type Backend = "local" | "github";
+export type Backend = "local" | "host";
 
 /** The keychain the daemon uses, and whether it works. */
 export type BackendStatus = {
@@ -1148,6 +1150,20 @@ export type CreateSkeletonParams = {
   skeleton: SkeletonDraft;
   /** The proposing session's workspace. */
   workspace: WorkspaceId;
+};
+
+/** Params of [`CreateThread`]: a new thread in the user's pending review. */
+export type CreateThreadParams = {
+  /** The comment, in markdown. */
+  body: string;
+  /** The change request. */
+  id: ChangeRef;
+  /** The lines, 1-based; omit for a comment on the whole file (`capabilities.fileThreads`). More than one needs `capabilities.multiLineThreads`. */
+  lines?: ThreadLines | null;
+  /** The file, at the head (its old path for a line of a renamed file's base). */
+  path: string;
+  /** `old`: lines of the base (at the merge base); `new`: of the head. */
+  side: ThreadSide;
 };
 
 /** Who last changed a criterion. */
@@ -2003,6 +2019,26 @@ export type HostStatus = {
   webUrl: string;
 };
 
+/** The code-host side of a [`Backend::Host`] thread: which change request it is on and what the host says about it.  Its anchor is the host's: `anchor.side` is `old` for the base (GitHub's `LEFT`, numbered at the merge base) or `new` for the head (`RIGHT`), `anchor.lines` its lines (`startLine`/`line`), absent for a thread on the whole file. An [`outdated`](Self::outdated) thread's code changed since it was written: its lines are where they were then, and its anchor is orphaned, so it shows on the file. */
+export type HostThread = {
+  /** The user may reply. */
+  canReply?: boolean;
+  /** The user may resolve or reopen it. */
+  canResolve?: boolean;
+  /** The change request. */
+  change: ChangeRef;
+  /** The host has more comments than the thread holds. */
+  commentsTruncated?: boolean;
+  /** The diff hunk its first comment was written on, ending at its line: what an outdated thread shows. */
+  diffHunk?: string | null;
+  /** The host's id of the thread (opaque). */
+  id: string;
+  /** The code it was written on changed since. */
+  outdated?: boolean;
+  /** Who resolved it. */
+  resolvedBy?: string | null;
+};
+
 /** A run of changes with context, as `git diff` groups them. */
 export type Hunk = {
   /** The lines. */
@@ -2757,9 +2793,6 @@ export type PrDetails = {
   url: string;
 };
 
-/** Which side of a diff a thread's line is on. */
-export type PrDiffSide = "left" | "right";
-
 /** What happened in a [`PrTimelineItem`]. */
 export type PrEvent = {
   /** In markdown. */
@@ -2909,66 +2942,12 @@ export type PrReviewState = "pending" | "commented" | "approved" | "changes_requ
 /** Which version of a file. */
 export type PrSide = "base" | "head";
 
-/** A review thread: comments on a line, a range of lines or a file.  Lines are 1-based file lines on `side` (the base's at the merge base, the head's at the head). `line` is absent for a file thread, and for an outdated one whose line is gone at the head (`original_line` has it). */
-export type PrThread = {
-  /** The user may reply. */
-  canReply?: boolean;
-  /** The user may resolve or unresolve it. */
-  canResolve?: boolean;
-  /** Its comments, oldest first (the first 100). */
-  comments: Array<PrThreadComment>;
-  /** It has more than `comments`. */
-  commentsTruncated?: boolean;
-  /** The host's id. */
-  id: string;
-  /** The last line. */
-  line?: number | null;
-  /** On the whole file, not on lines. */
-  onFile?: boolean;
-  /** The last line at the commit it was written on. */
-  originalLine?: number | null;
-  /** The first line of a range there. */
-  originalStartLine?: number | null;
-  /** The code it was written on changed since. */
-  outdated?: boolean;
-  /** The file, at the head. */
-  path: string;
-  /** Resolved. */
-  resolved?: boolean;
-  /** Who resolved it. */
-  resolvedBy?: string | null;
-  /** The side of `line`. */
-  side: PrDiffSide;
-  /** The first line of a range. */
-  startLine?: number | null;
-  /** The side of `start_line`. */
-  startSide?: PrDiffSide | null;
-};
-
-/** A comment in a review thread. */
-export type PrThreadComment = {
-  /** Who. */
-  author?: PrActor | null;
-  /** In markdown. */
-  body: string;
-  /** Written, Unix milliseconds. */
-  createdAt: number;
-  /** The diff hunk it was written on, ending at its line, when the host gives it: what an outdated thread shows. */
-  diffHunk?: string | null;
-  /** Last edited, Unix milliseconds. */
-  editedAt?: number | null;
-  /** The host's id. */
-  id: string;
-  /** In the user's pending review: only they can see it. */
-  pending?: boolean;
-  /** The web page. */
-  url: string;
-};
-
-/** Result of [`Threads`]. */
+/** Result of [`Threads`]: the change request's review threads, as the unified thread model has them (`threads/*`, ADR 0022): each a [`Thread`] with [`Backend::Host`](super::threads::Backend::Host) and its [`HostThread`](super::threads::HostThread), kept in the change request's scope ([`change_scope`](super::threads::change_scope)). */
 export type PrThreads = {
-  /** Every thread, in the host's order. */
-  threads: Array<PrThread>;
+  /** The `threads/changes` seq the list reflects: follow the scope from it. */
+  seq: number;
+  /** Every thread, oldest first. */
+  threads: Array<Thread>;
   /** The host has more than the daemon fetched ([`MAX_PAGES`] pages). */
   truncated?: boolean;
 };
@@ -4947,6 +4926,8 @@ export type Thread = {
   createdAt: number;
   /** The diff it was started in (a diff source's identity, such as `git:0:index..worktree`), if any. */
   diff?: string | null;
+  /** The code host's side of a [`Backend::Host`] thread. */
+  host?: HostThread | null;
   /** Id. */
   id: ThreadId;
   /** Resolved, Unix milliseconds. */
@@ -5982,8 +5963,10 @@ export interface Requests {
   "prs/files": { params: PrParams2; result: PrFiles };
   /** One file of a change request at the merge base or the head, as of the last prs/get. (client→server) */
   "prs/file": { params: PrFileParams; result: PrFileContent };
-  /** A change request's review threads, with their lines, outdated and resolved states. (client→server) */
+  /** A change request's review threads, imported into the thread store: unified threads with their host side. (client→server) */
   "prs/threads": { params: PrParams2; result: PrThreads };
+  /** Start a thread on a change request's line, range or file, in the user's pending review on the host (nothing is posted). (client→server) */
+  "prs/createThread": { params: CreateThreadParams; result: Thread };
   /** A change request's comments and timeline events, oldest first. (client→server) */
   "prs/conversation": { params: PrParams2; result: PrConversation };
   /** A change request's walkthrough: stored in Coqo for it (outdated when its head moved), committed in it at its head, or none. (client→server) */

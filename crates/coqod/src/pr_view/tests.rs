@@ -18,8 +18,8 @@ use coqo_githost::{
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::inbox as im;
 use coqo_protocol::methods::prs::{
-    self as pm, PrDiffSide, PrEvent, PrFileContent, PrFileParams, PrFileStatus, PrParams,
-    PrReviewState, PrSide, RateLimited,
+    self as pm, PrEvent, PrFileContent, PrFileParams, PrFileStatus, PrParams, PrReviewState,
+    PrSide, RateLimited,
 };
 use coqo_protocol::methods::workspace as wsm;
 use coqo_protocol::{Client, ClientConfig, ProtocolError, Router, Server, ServerConfig};
@@ -360,24 +360,11 @@ async fn a_big_change_request_lists_in_pages_and_reads_nothing() {
 }
 
 #[tokio::test]
-async fn threads_and_the_conversation_map_over() {
+async fn the_conversation_maps_over() {
+    // Threads are the thread service's now (`threads::host`, #257).
     let gh = scripted("github.com");
     let c = client(service(&[Arc::clone(&gh)])).await;
     let pr = id("github.com", 482);
-    let threads = c
-        .request::<pm::Threads>(PrParams { id: pr.clone() })
-        .await
-        .unwrap();
-    assert_eq!(threads.threads.len(), 2);
-    let left = &threads.threads[0];
-    assert_eq!((left.side, left.line), (PrDiffSide::Left, Some(3)));
-    assert_eq!(left.comments[0].body, "Log the discount?");
-    assert!(left.can_resolve);
-    let outdated = &threads.threads[1];
-    assert!(outdated.outdated);
-    assert_eq!((outdated.line, outdated.original_line), (None, Some(7)));
-    assert!(outdated.comments[0].diff_hunk.is_some());
-
     let conv = c
         .request::<pm::Conversation>(PrParams { id: pr })
         .await

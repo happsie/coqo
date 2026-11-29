@@ -17,7 +17,10 @@
 //! 3. [`File`] (`prs/file`): one file's text at the base (the merge base)
 //!    or the head, **only when the file is shown**. The host's answer is
 //!    cached (ETags), so showing it again is cheap.
-//! 4. [`Threads`] (`prs/threads`): the review threads, with their lines.
+//! 4. [`Threads`] (`prs/threads`): the review threads, as the unified
+//!    thread model's [`Thread`]s (#257). Reply, edit, delete, resolve and
+//!    reopen them with `threads/*`; start one with [`CreateThread`]. Every
+//!    comment goes into the user's pending review on the host.
 //! 5. [`Conversation`] (`prs/conversation`): comments and a few timeline
 //!    events.
 //!
@@ -46,6 +49,7 @@ pub use super::inbox::{
     ChangeRef, ChangeState, ChecksState, CloneUrls, HostCapabilities, RepoRef, ReviewDecision,
     ReviewRequest,
 };
+pub use super::threads::{Thread, ThreadLines, ThreadSide};
 use crate::method::Method;
 
 /// A user, bot or other account on the host.
@@ -354,109 +358,43 @@ pub enum PrFileContent {
 /// The largest file [`File`] returns as text: 4 MiB.
 pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
 
-/// Which side of a diff a thread's line is on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum PrDiffSide {
-    /// The base: a removed or unchanged line, numbered at the merge base.
-    Left,
-    /// The head: an added or unchanged line, numbered at the head.
-    Right,
-}
-
-/// A comment in a review thread.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct PrThreadComment {
-    /// The host's id.
-    pub id: String,
-    /// Who.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub author: Option<PrActor>,
-    /// In markdown.
-    pub body: String,
-    /// Written, Unix milliseconds.
-    pub created_at: i64,
-    /// Last edited, Unix milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edited_at: Option<i64>,
-    /// The web page.
-    pub url: String,
-    /// In the user's pending review: only they can see it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pending: bool,
-    /// The diff hunk it was written on, ending at its line, when the host
-    /// gives it: what an outdated thread shows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diff_hunk: Option<String>,
-}
-
-/// A review thread: comments on a line, a range of lines or a file.
-///
-/// Lines are 1-based file lines on `side` (the base's at the merge base,
-/// the head's at the head). `line` is absent for a file thread, and for an
-/// outdated one whose line is gone at the head (`original_line` has it).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct PrThread {
-    /// The host's id.
-    pub id: String,
-    /// The file, at the head.
-    pub path: String,
-    /// On the whole file, not on lines.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub on_file: bool,
-    /// The side of `line`.
-    pub side: PrDiffSide,
-    /// The last line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub line: Option<u32>,
-    /// The first line of a range.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_line: Option<u32>,
-    /// The side of `start_line`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_side: Option<PrDiffSide>,
-    /// The last line at the commit it was written on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub original_line: Option<u32>,
-    /// The first line of a range there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub original_start_line: Option<u32>,
-    /// The code it was written on changed since.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub outdated: bool,
-    /// Resolved.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub resolved: bool,
-    /// Who resolved it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolved_by: Option<String>,
-    /// The user may reply.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub can_reply: bool,
-    /// The user may resolve or unresolve it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub can_resolve: bool,
-    /// Its comments, oldest first (the first 100).
-    pub comments: Vec<PrThreadComment>,
-    /// It has more than `comments`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub comments_truncated: bool,
-}
-
-/// Result of [`Threads`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Result of [`Threads`]: the change request's review threads, as the
+/// unified thread model has them (`threads/*`, ADR 0022): each a
+/// [`Thread`] with [`Backend::Host`](super::threads::Backend::Host) and its
+/// [`HostThread`](super::threads::HostThread), kept in the change
+/// request's scope ([`change_scope`](super::threads::change_scope)).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PrThreads {
-    /// Every thread, in the host's order.
-    pub threads: Vec<PrThread>,
+    /// Every thread, oldest first.
+    pub threads: Vec<Thread>,
     /// The host has more than the daemon fetched ([`MAX_PAGES`] pages).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// The `threads/changes` seq the list reflects: follow the scope from
+    /// it.
+    pub seq: u64,
+}
+
+/// Params of [`CreateThread`]: a new thread in the user's pending review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CreateThreadParams {
+    /// The change request.
+    pub id: ChangeRef,
+    /// The file, at the head (its old path for a line of a renamed file's
+    /// base).
+    pub path: String,
+    /// `old`: lines of the base (at the merge base); `new`: of the head.
+    pub side: ThreadSide,
+    /// The lines, 1-based; omit for a comment on the whole file
+    /// (`capabilities.fileThreads`). More than one needs
+    /// `capabilities.multiLineThreads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<ThreadLines>,
+    /// The comment, in markdown.
+    pub body: String,
 }
 
 /// What happened in a [`PrTimelineItem`].
@@ -590,13 +528,29 @@ impl Method for File {
     type Result = PrFileContent;
 }
 
-/// `prs/threads`: a change request's review threads.
+/// `prs/threads`: a change request's review threads, imported from the
+/// host into the thread store (so they have stable [`ThreadId`]s and
+/// survive restarts) and returned as [`Thread`]s.
+///
+/// [`ThreadId`]: super::threads::ThreadId
 #[derive(Debug)]
 pub enum Threads {}
 impl Method for Threads {
     const NAME: &'static str = "prs/threads";
     type Params = PrParams;
     type Result = PrThreads;
+}
+
+/// `prs/createThread`: start a thread on a line, a range or the whole file,
+/// **in the user's pending review** on the host (started if they have
+/// none). Nothing is posted: it shows to the user only until they submit
+/// the review. Returns the thread.
+#[derive(Debug)]
+pub enum CreateThread {}
+impl Method for CreateThread {
+    const NAME: &'static str = "prs/createThread";
+    type Params = CreateThreadParams;
+    type Result = Thread;
 }
 
 /// `prs/conversation`: a change request's comments and timeline events.
@@ -631,28 +585,16 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(params.side, PrSide::Base);
-        let thread = PrThread {
-            id: "T".into(),
-            path: "a.rs".into(),
-            on_file: false,
-            side: PrDiffSide::Left,
-            line: Some(4),
-            start_line: None,
-            start_side: None,
-            original_line: Some(4),
-            original_start_line: None,
-            outdated: false,
-            resolved: false,
-            resolved_by: None,
-            can_reply: true,
-            can_resolve: false,
-            comments: vec![],
-            comments_truncated: false,
-        };
-        assert_eq!(
-            serde_json::to_value(&thread).unwrap(),
-            json!({"id": "T", "path": "a.rs", "side": "left", "line": 4, "originalLine": 4, "canReply": true, "comments": []})
-        );
+        let create: CreateThreadParams = serde_json::from_value(json!({
+            "id": {"repo": {"provider": "github", "host": "github.com", "owner": "a", "name": "b"}, "number": 3},
+            "path": "src/x.rs",
+            "side": "old",
+            "lines": {"start": 3, "end": 4},
+            "body": "Why?",
+        }))
+        .unwrap();
+        assert_eq!(create.side, ThreadSide::Old);
+        assert_eq!(create.lines, Some(ThreadLines { start: 3, end: 4 }));
         assert_eq!(
             serde_json::to_value(PrEvent::Reviewed {
                 state: PrReviewState::ChangesRequested,

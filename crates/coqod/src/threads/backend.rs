@@ -9,25 +9,16 @@
 //! - [`LocalBackend`] (`local`): nowhere else. A local thread is a review
 //!   of an agent's change; `review/send` delivers the pending review to the
 //!   agent and the agent replies with `reply_to_review` (#95).
-//! - The GitHub backend (`github`, the PR inbox, M8) will mirror threads to
-//!   a pull request's review. Mapping, for that issue:
-//!   - A thread is a review thread (`pullRequestReviewThread`): `anchor.path`
-//!     (plus the root's prefix in the repository), `side` `old` → `LEFT`,
-//!     `new` → `RIGHT`, `lines` → `startLine`/`line`; a file-level thread is
-//!     `subjectType: FILE`. `version` is the PR's base or head commit.
-//!   - The pending review is GitHub's pending review: pending comments are
-//!     added to it (`addPullRequestReviewThread` / `…Comment` with the
-//!     review id) and submitted together with a verdict (`APPROVE`,
-//!     `REQUEST_CHANGES`, `COMMENT`). Until then GitHub shows them to the
-//!     author only, as Coqo does.
-//!   - Comments by others arrive as [`Author::Github`](coqo_protocol::methods::threads::Author)
-//!     with their login, from the daemon's poller; they are never pending.
-//!   - Resolve and reopen map to `resolveReviewThread` /
-//!     `unresolveReviewThread`; an edit or delete of the user's own comment
-//!     to `updatePullRequestReviewComment` / `deletePullRequestReviewComment`.
-//!   - The remote ids (thread node id, comment database ids, review id) need
-//!     a column of their own (a later, append-only migration).
-//!   - An outdated GitHub thread (`isOutdated`) is an orphaned anchor here.
+//! - [`HostBackend`](super::host::HostBackend) (`host`, #257): a change
+//!   request's review threads on its code host (a GitHub pull request's).
+//!   The host is the record, so a write goes **to the host first** and the
+//!   store takes what it answered, with its ids; there is nothing left to
+//!   mirror. The mapping onto `GitHost` (and GitHub) is in [`super::host`]:
+//!   `side` `old`/`new` → `LEFT`/`RIGHT`, `lines` → `startLine`/`line`, a
+//!   file thread → `subjectType: FILE`, every comment into the user's
+//!   pending review, resolve and reopen at once, outdated → an orphaned
+//!   anchor, others' comments as
+//!   [`Author::Host`](coqo_protocol::methods::threads::Author).
 
 use coqo_protocol::ErrorObject;
 use coqo_protocol::methods::threads::{Backend, Comment, CommentId, Thread};

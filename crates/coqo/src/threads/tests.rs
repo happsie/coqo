@@ -1408,6 +1408,7 @@ fn sample_thread(
         updated_at: 0,
         resolved_at: None,
         seq: 1,
+        host: None,
     }
 }
 
