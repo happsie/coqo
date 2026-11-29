@@ -46,6 +46,8 @@
 //!   token only; values are never read back).
 //! - [`inbox`]: `inbox/*`, the PR Inbox: every change request the user is
 //!   involved in on each signed-in code-host account.
+//! - [`pr_worktree`]: `prs/*`, a change request's local worktree, made on
+//!   demand (check out, state, update).
 
 pub mod agents;
 pub mod alerts;
@@ -57,6 +59,7 @@ pub mod fs;
 pub mod git;
 pub mod inbox;
 pub mod mcp;
+pub mod pr_worktree;
 pub mod questions;
 pub mod search;
 pub mod secrets;
@@ -176,6 +179,19 @@ pub mod codes {
     /// A merge, rebase, cherry-pick or revert is in progress, or there are
     /// unmerged paths: finish or abort it first.
     pub const GIT_IN_PROGRESS: i64 = 1607;
+    /// The change request's repository is not cloned (no workspace has a
+    /// clone of it): there is nothing to check out until the user clones it
+    /// ("Clone owner/repo…", the row's `cloneUrls`). `data` is the
+    /// [`RepoRef`](super::inbox::RepoRef).
+    pub const PR_NOT_CLONED: i64 = 1608;
+    /// A change request's worktree can't be updated now: it has
+    /// uncommitted changes, an agent is running in it, or a buffer has
+    /// unsaved edits. `data` is
+    /// [`WorktreeBusy`](super::pr_worktree::WorktreeBusy).
+    pub const PR_WORKTREE_BUSY: i64 = 1609;
+    /// The change request has no local worktree yet (`prs/checkout` makes
+    /// one).
+    pub const PR_NO_WORKTREE: i64 = 1610;
 
     /// No walkthrough has the given id (it was deleted).
     pub const UNKNOWN_WALKTHROUGH: i64 = 1701;

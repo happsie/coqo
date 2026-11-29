@@ -337,6 +337,12 @@ impl GitHost for GitHub {
         }
     }
 
+    fn head_refspec(&self, change: &ChangeRef) -> Option<String> {
+        let repo = &change.repo;
+        (repo.provider == self.provider.kind && repo.host.eq_ignore_ascii_case(&self.provider.host))
+            .then(|| format!("refs/pull/{}/head", change.number))
+    }
+
     fn rate_limit(&self) -> RateLimitState {
         self.http.rate_limit()
     }

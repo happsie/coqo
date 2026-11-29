@@ -423,6 +423,98 @@ impl Repo {
         })
     }
 
+    /// Every remote's name and fetch URL as configured (before any
+    /// `insteadOf` rewrite), in `git config` order. The URLs may hold
+    /// credentials: [`redact`] them before showing one.
+    pub fn remote_urls(&self) -> Result<Vec<(String, String)>> {
+        // Exit 1 is "no match": no remotes.
+        let Ok(out) = self.git(["config", "--get-regexp", r"^remote\..+\.url$"], None) else {
+            return Ok(Vec::new());
+        };
+        Ok(String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| {
+                let (key, url) = line.split_once(' ')?;
+                let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+                Some((name.to_owned(), url.trim().to_owned()))
+            })
+            .collect())
+    }
+
+    /// Fetch `src` from `remote` into the ref `dst` (forced, no tags) and
+    /// return the commit it names, through the user's `git` (ADR 0034). It
+    /// writes only `dst`: no branch and no work tree changes. Meant for a
+    /// ref outside `refs/heads` such as a change request's head.
+    pub fn fetch_ref(&self, remote: &str, src: &str, dst: &str) -> Result<String> {
+        check_ref_arg(remote)?;
+        check_ref_arg(src)?;
+        check_ref_arg(dst)?;
+        let spec = format!("+{src}:{dst}");
+        let out = self.net([
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            remote,
+            spec.as_str(),
+        ])?;
+        if !out.success {
+            return Err(network_error(remote, out.said()));
+        }
+        let commit = format!("{dst}^{{commit}}");
+        let out = self.git(["rev-parse", "--verify", "-q", commit.as_str()], None)?;
+        Ok(String::from_utf8_lossy(&out).trim().to_owned())
+    }
+
+    /// The commit `HEAD` is at; `None` on a branch with no commits yet.
+    pub fn head_commit(&self) -> Result<Option<String>> {
+        Ok(self.head()?.oid)
+    }
+
+    /// Whether `rev` is a commit this repository has that `HEAD` already
+    /// contains (`rev` is `HEAD` or an ancestor of it). `false` for a
+    /// commit it lacks or one `HEAD` doesn't contain.
+    pub fn head_contains(&self, rev: &str) -> Result<bool> {
+        check_ref_arg(rev)?;
+        let out = self.run_at(
+            self.workdir(),
+            ["merge-base", "--is-ancestor", rev, "HEAD"],
+            None,
+            &[],
+        )?;
+        Ok(out.status.success())
+    }
+
+    /// Move the current branch (or a detached `HEAD`) forward to `rev`
+    /// with `git merge --ff-only`. Fails, changing nothing, when `rev` is
+    /// not a descendant of `HEAD` ([`ErrorKind::Diverged`]) or when a
+    /// change in the way would be overwritten.
+    pub fn fast_forward_to(&self, rev: &str) -> Result<()> {
+        check_ref_arg(rev)?;
+        let out = self.run_at(
+            self.workdir(),
+            ["merge", "--ff-only", "--quiet", rev],
+            None,
+            &[],
+        )?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let said = failure(&out);
+        if said
+            .to_ascii_lowercase()
+            .contains("not possible to fast-forward")
+            || said.to_ascii_lowercase().contains("diverging")
+        {
+            return Err(GitError::new(
+                ErrorKind::Diverged,
+                "The branch has commits of its own, so it can't be fast-forwarded",
+            ));
+        }
+        Err(GitError::new(ErrorKind::Command, said))
+    }
+
     /// `git fetch --prune` from the current branch's remote, or from every
     /// remote (`--all`).
     pub fn fetch(&self, all: bool) -> Result<Fetched> {

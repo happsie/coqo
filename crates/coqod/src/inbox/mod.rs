@@ -43,7 +43,7 @@ pub mod notify;
 pub(crate) mod store;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
@@ -62,6 +62,7 @@ use coqo_protocol::methods::inbox::{
     InboxAccount, InboxChanged, InboxRow, InboxSection, InboxSnapshot, MarkReadParams,
     RefreshParams, SectionKey,
 };
+use coqo_protocol::methods::pr_worktree::LocalState;
 use coqo_protocol::methods::workspace::{EventsParams, WorkspaceEvent};
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use futures_util::StreamExt as _;
@@ -273,8 +274,24 @@ fn capabilities(c: coqo_githost::Capabilities) -> HostCapabilities {
     }
 }
 
-fn row_of(r: &StoredRow, read_at: Option<i64>, local: &LocalIndex) -> InboxRow {
+fn row_of(
+    r: &StoredRow,
+    read_at: Option<i64>,
+    local: &LocalIndex,
+    managed: Option<&Managed>,
+) -> InboxRow {
     let c = &r.change;
+    let mut local = local.find(&c.id.repo, r.head_repo.as_ref(), r.head_ref.as_deref());
+    // The worktree Coqo made for it (#108) is the row's worktree, whatever
+    // its branch is called.
+    if let Some(m) = managed {
+        local.get_or_insert_with(im::LocalMatch::default).worktree = Some(im::LocalWorktree {
+            workspace: Some(m.workspace.clone()),
+            path: m.path.clone(),
+            branch: m.branch.clone(),
+            state: Some(m.state.clone()),
+        });
+    }
     let counts = c.check_counts.unwrap_or_default();
     InboxRow {
         id: protocol_change_ref(&c.id),
@@ -327,7 +344,7 @@ fn row_of(r: &StoredRow, read_at: Option<i64>, local: &LocalIndex) -> InboxRow {
             https: c.clone_urls.https.clone(),
             ssh: c.clone_urls.ssh.clone(),
         },
-        local: local.find(&c.id.repo, r.head_repo.as_ref(), r.head_ref.as_deref()),
+        local,
     }
 }
 
@@ -392,8 +409,30 @@ struct Inner {
     accounts: BTreeMap<Key, Account>,
     read: HashMap<String, i64>,
     local: LocalIndex,
+    /// The worktrees Coqo made for change requests (#108), by change key.
+    managed: HashMap<String, Managed>,
     focused: bool,
     published: Option<InboxSnapshot>,
+}
+
+/// The worktree Coqo made for a change request, as the inbox shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Managed {
+    pub workspace: coqo_protocol::methods::workspace::WorkspaceId,
+    pub path: String,
+    pub branch: String,
+    pub state: LocalState,
+}
+
+/// What the PR worktrees (#108) need to know of a change request.
+#[derive(Clone, Debug)]
+pub(crate) struct ChangeInfo {
+    pub title: String,
+    /// The head commit as last polled.
+    pub head_sha: String,
+    pub head_repo: Option<coqo_githost::RepoRef>,
+    /// It is in the inbox's open list.
+    pub open: bool,
 }
 
 /// The daemon's PR Inbox. See the module docs.
@@ -410,6 +449,8 @@ pub struct InboxService {
     clock: Arc<dyn Clock>,
     changes: Arc<SeqLog<InboxChanged>>,
     wake: Notify,
+    /// Counts finished poll rounds, for the PR worktrees' upkeep (#108).
+    polled: tokio::sync::watch::Sender<u64>,
 }
 
 impl fmt::Debug for InboxService {
@@ -461,9 +502,11 @@ impl InboxService {
                 accounts,
                 read,
                 local: LocalIndex::default(),
+                managed: HashMap::new(),
                 focused: false,
                 published: None,
             }),
+            polled: tokio::sync::watch::channel(0).0,
             polling: tokio::sync::Mutex::new(()),
             tokens: config.tokens,
             opener: config.opener,
@@ -534,7 +577,8 @@ impl InboxService {
             }
             for r in &snapshot.rows {
                 let read_at = inner.read.get(&change_key(&r.change.id)).copied();
-                rows.push(row_of(r, read_at, &inner.local));
+                let managed = inner.managed.get(&change_key(&r.change.id));
+                rows.push(row_of(r, read_at, &inner.local, managed));
             }
         }
         rows.sort_by_key(|r| std::cmp::Reverse(r.updated_at));
@@ -612,6 +656,68 @@ impl InboxService {
                 return;
             }
             inner.local = index;
+        }
+        self.publish();
+    }
+
+    // ---- for the PR worktrees (#108) ---------------------------------------------
+
+    /// What the last poll knows of change request `id`; `None` when it is
+    /// not in an account's open list (it may be elsewhere, or closed).
+    pub(crate) fn change_info(&self, id: &coqo_githost::ChangeRef) -> Option<ChangeInfo> {
+        let inner = lock(&self.inner);
+        inner
+            .accounts
+            .values()
+            .filter_map(|a| a.snapshot.as_ref())
+            .flat_map(|s| &s.rows)
+            .find(|r| r.change.id == *id)
+            .map(|r| ChangeInfo {
+                title: r.change.title.clone(),
+                head_sha: r.change.head_sha.clone(),
+                head_repo: r.head_repo.clone(),
+                open: r.change.state == coqo_githost::ChangeState::Open,
+            })
+    }
+
+    /// The workspaces with a clone of `repo` (or of its fork `head_repo`),
+    /// the main worktree's first.
+    pub(crate) fn clones_of(
+        &self,
+        repo: &coqo_githost::RepoRef,
+        head_repo: Option<&coqo_githost::RepoRef>,
+    ) -> Vec<im::LocalProject> {
+        lock(&self.inner)
+            .local
+            .find(repo, head_repo, None)
+            .map(|m| m.projects)
+            .unwrap_or_default()
+    }
+
+    /// The signed-in account's host that serves `repo`.
+    pub(crate) fn host_of(&self, repo: &coqo_githost::RepoRef) -> Option<Arc<dyn GitHost>> {
+        self.registry.get(repo.provider, &repo.host)
+    }
+
+    /// Now, by the inbox's clock.
+    pub(crate) fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
+    /// Ticks after each round of polling.
+    pub(crate) fn polls(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.polled.subscribe()
+    }
+
+    /// Set the worktrees Coqo made for change requests (by change key);
+    /// publish if it changed.
+    pub(crate) fn set_managed(&self, managed: HashMap<String, Managed>) {
+        {
+            let mut inner = lock(&self.inner);
+            if inner.managed == managed {
+                return;
+            }
+            inner.managed = managed;
         }
         self.publish();
     }
@@ -779,6 +885,7 @@ impl InboxService {
             self.poll_account(&key, host, interval).await;
         }
         self.publish();
+        self.polled.send_modify(|n| *n += 1);
         let inner = lock(&self.inner);
         inner
             .accounts

@@ -35,33 +35,36 @@ use crate::alerts::AlertService;
 use crate::auth::Auth;
 
 /// 2026-11-29T10:00:00Z.
-const T0: i64 = 1_795_946_400_000;
-const MINUTE: i64 = 60_000;
+pub(crate) const T0: i64 = 1_795_946_400_000;
+pub(crate) const MINUTE: i64 = 60_000;
 
 // ---- a mock host -------------------------------------------------------------------
 
 #[derive(Debug, Default)]
-struct MockState {
-    sections: HashMap<ChangeFilter, Vec<ChangeRequest>>,
-    head_refs: HashMap<ChangeRef, String>,
+pub(crate) struct MockState {
+    pub(crate) sections: HashMap<ChangeFilter, Vec<ChangeRequest>>,
+    pub(crate) head_refs: HashMap<ChangeRef, String>,
+    /// Change requests no longer in any section (merged or closed): their
+    /// details still answer.
+    pub(crate) closed: Vec<ChangeRequest>,
     /// Page size the mock answers with (at most the asked one).
-    page: Option<usize>,
+    pub(crate) page: Option<usize>,
     /// `search_changes` calls, and how many searches each held.
-    searches: Vec<usize>,
-    details: Vec<Vec<ChangeRef>>,
-    viewer_calls: usize,
-    fail: Option<GitHostError>,
-    rate: RateLimitState,
+    pub(crate) searches: Vec<usize>,
+    pub(crate) details: Vec<Vec<ChangeRef>>,
+    pub(crate) viewer_calls: usize,
+    pub(crate) fail: Option<GitHostError>,
+    pub(crate) rate: RateLimitState,
 }
 
 #[derive(Debug)]
-struct MockHost {
-    provider: Provider,
-    state: Mutex<MockState>,
+pub(crate) struct MockHost {
+    pub(crate) provider: Provider,
+    pub(crate) state: Mutex<MockState>,
 }
 
 impl MockHost {
-    fn new(host: &str) -> Arc<Self> {
+    pub(crate) fn new(host: &str) -> Arc<Self> {
         Arc::new(Self {
             provider: Provider {
                 kind: ProviderKind::Github,
@@ -72,16 +75,16 @@ impl MockHost {
         })
     }
 
-    fn state(&self) -> std::sync::MutexGuard<'_, MockState> {
+    pub(crate) fn state(&self) -> std::sync::MutexGuard<'_, MockState> {
         self.state.lock().unwrap()
     }
 
-    fn set(&self, filter: ChangeFilter, changes: Vec<ChangeRequest>) {
+    pub(crate) fn set(&self, filter: ChangeFilter, changes: Vec<ChangeRequest>) {
         self.state().sections.insert(filter, changes);
     }
 
     /// Change the request `number` in every section.
-    fn update(&self, number: u64, f: impl Fn(&mut ChangeRequest)) {
+    pub(crate) fn update(&self, number: u64, f: impl Fn(&mut ChangeRequest)) {
         for list in self.state().sections.values_mut() {
             for c in list.iter_mut().filter(|c| c.id.number == number) {
                 f(c);
@@ -121,6 +124,10 @@ impl GitHost for MockHost {
             drafts: true,
             batched_search: true,
         }
+    }
+
+    fn head_refspec(&self, change: &ChangeRef) -> Option<String> {
+        Some(format!("refs/pull/{}/head", change.number))
     }
 
     fn rate_limit(&self) -> RateLimitState {
@@ -180,7 +187,13 @@ impl GitHost for MockHost {
     ) -> BoxFuture<'a, coqo_githost::Result<Vec<coqo_githost::Result<ChangeDetails>>>> {
         let mut s = self.state();
         s.details.push(changes.to_vec());
-        let all: Vec<ChangeRequest> = s.sections.values().flatten().cloned().collect();
+        let all: Vec<ChangeRequest> = s
+            .sections
+            .values()
+            .flatten()
+            .chain(s.closed.iter())
+            .cloned()
+            .collect();
         let out = changes
             .iter()
             .map(|id| {
@@ -344,12 +357,12 @@ impl GitHost for MockHost {
     }
 }
 
-fn repo(host: &str, name: &str) -> RepoRef {
+pub(crate) fn repo(host: &str, name: &str) -> RepoRef {
     RepoRef::new(ProviderKind::Github, host, "acme", name)
 }
 
 /// Change request `number` of `acme/<name>` on `host`.
-fn pr_on(host: &str, name: &str, number: u64, updated_at: i64) -> ChangeRequest {
+pub(crate) fn pr_on(host: &str, name: &str, number: u64, updated_at: i64) -> ChangeRequest {
     ChangeRequest {
         id: ChangeRef::new(repo(host, name), number),
         title: format!("Change {number}"),
@@ -384,11 +397,11 @@ fn pr_on(host: &str, name: &str, number: u64, updated_at: i64) -> ChangeRequest 
     }
 }
 
-fn pr(number: u64, updated_at: i64) -> ChangeRequest {
+pub(crate) fn pr(number: u64, updated_at: i64) -> ChangeRequest {
     pr_on("github.com", "app", number, updated_at)
 }
 
-fn details(summary: ChangeRequest, head_ref: String) -> ChangeDetails {
+pub(crate) fn details(summary: ChangeRequest, head_ref: String) -> ChangeDetails {
     ChangeDetails {
         summary,
         body: String::new(),
@@ -409,7 +422,7 @@ fn details(summary: ChangeRequest, head_ref: String) -> ChangeDetails {
 // ---- the fixture ---------------------------------------------------------------------
 
 #[derive(Debug)]
-struct ManualClock(AtomicI64);
+pub(crate) struct ManualClock(pub(crate) AtomicI64);
 
 impl Clock for ManualClock {
     fn now_ms(&self) -> i64 {
@@ -417,19 +430,19 @@ impl Clock for ManualClock {
     }
 }
 
-struct Fixture {
-    _tmp: TempDir,
-    db: PathBuf,
-    clock: Arc<ManualClock>,
-    hosts: HashMap<String, Arc<MockHost>>,
-    opened: Arc<AtomicUsize>,
-    tokens: Arc<dyn TokenSource>,
-    alerts: Arc<AlertService>,
-    workspaces: Option<Arc<WorkspaceService>>,
-    svc: Arc<InboxService>,
+pub(crate) struct Fixture {
+    pub(crate) _tmp: TempDir,
+    pub(crate) db: PathBuf,
+    pub(crate) clock: Arc<ManualClock>,
+    pub(crate) hosts: HashMap<String, Arc<MockHost>>,
+    pub(crate) opened: Arc<AtomicUsize>,
+    pub(crate) tokens: Arc<dyn TokenSource>,
+    pub(crate) alerts: Arc<AlertService>,
+    pub(crate) workspaces: Option<Arc<WorkspaceService>>,
+    pub(crate) svc: Arc<InboxService>,
 }
 
-fn tokens(hosts: &[&str]) -> Arc<dyn TokenSource> {
+pub(crate) fn tokens(hosts: &[&str]) -> Arc<dyn TokenSource> {
     let mut t = StaticTokens::new();
     for h in hosts {
         t = t.with(GITHUB, h, &format!("https://{h}/api/v3"), "token");
@@ -438,11 +451,11 @@ fn tokens(hosts: &[&str]) -> Arc<dyn TokenSource> {
 }
 
 impl Fixture {
-    fn new(tokens: Arc<dyn TokenSource>, hosts: &[&str]) -> Self {
+    pub(crate) fn new(tokens: Arc<dyn TokenSource>, hosts: &[&str]) -> Self {
         Self::build(TempDir::new().unwrap(), tokens, hosts, None)
     }
 
-    fn build(
+    pub(crate) fn build(
         tmp: TempDir,
         tokens: Arc<dyn TokenSource>,
         hosts: &[&str],
@@ -513,11 +526,11 @@ impl Fixture {
         );
     }
 
-    fn host(&self, name: &str) -> &Arc<MockHost> {
+    pub(crate) fn host(&self, name: &str) -> &Arc<MockHost> {
         &self.hosts[name]
     }
 
-    fn gh(&self) -> &Arc<MockHost> {
+    pub(crate) fn gh(&self) -> &Arc<MockHost> {
         self.host("github.com")
     }
 
@@ -525,12 +538,12 @@ impl Fixture {
         self.clock.now_ms()
     }
 
-    fn advance(&self, ms: i64) {
+    pub(crate) fn advance(&self, ms: i64) {
         self.clock.0.fetch_add(ms, Ordering::SeqCst);
     }
 
     /// Wait out the interval and poll.
-    async fn tick(&self) -> i64 {
+    pub(crate) async fn tick(&self) -> i64 {
         self.advance(MINUTE);
         self.svc.poll_due().await
     }
@@ -1098,7 +1111,7 @@ async fn each_alert_fires_once_and_never_on_the_first_sync() {
 
 // ---- local mapping -------------------------------------------------------------------
 
-fn git(dir: &Path, args: &[&str]) {
+pub(crate) fn git(dir: &Path, args: &[&str]) {
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)

@@ -164,6 +164,7 @@ impl LocalIndex {
                 workspace: w.workspace.clone(),
                 path: w.path.to_string_lossy().into_owned(),
                 branch: branch.to_owned(),
+                state: None,
             });
         }
         Some(found)

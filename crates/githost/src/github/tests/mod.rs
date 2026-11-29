@@ -107,6 +107,26 @@ fn change(number: u64) -> ChangeRef {
     ChangeRef::new(repo(), number)
 }
 
+#[tokio::test]
+async fn head_refspec_is_githubs_pull_ref() {
+    let env = Env::new().await;
+    assert_eq!(
+        env.gh.head_refspec(&change(42)).as_deref(),
+        Some("refs/pull/42/head")
+    );
+    // Another provider's, or another host's, is not this account's.
+    let gitlab = ChangeRef::new(
+        RepoRef::new(ProviderKind::Gitlab, "github.com", "acme", "app"),
+        1,
+    );
+    let ghe = ChangeRef::new(
+        RepoRef::new(ProviderKind::Github, "ghe.example.com", "acme", "app"),
+        1,
+    );
+    assert_eq!(env.gh.head_refspec(&gitlab), None);
+    assert_eq!(env.gh.head_refspec(&ghe), None);
+}
+
 /// Answer GraphQL operations from the fixtures.
 fn graphql_fixtures(req: &Req) -> Resp {
     let op = req.operation();

@@ -281,8 +281,13 @@ pub struct LocalWorktree {
     pub workspace: Option<WorkspaceId>,
     /// Its folder, absolute.
     pub path: String,
-    /// Its branch: the change request's head branch.
+    /// Its branch: the change request's head branch (`pr/<number>-<slug>`
+    /// for the one Coqo made for it).
     pub branch: String,
+    /// Where the worktree Coqo made for this change request stands
+    /// (`prs/checkout`); absent for one made outside Coqo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<super::pr_worktree::LocalState>,
 }
 
 /// Where a row's repository is checked out.

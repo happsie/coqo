@@ -26,9 +26,9 @@ use crate::handshake::{IncompatibleProtocol, PROTOCOL_VERSION};
 use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
-    self, agents, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, questions,
-    search, secrets, settings, skeletons, syntax, terminal, threads, update, walkthroughs,
-    workspace,
+    self, agents, alerts, buffer, codehosts, commands, editor, fs, git, inbox, mcp, pr_worktree,
+    questions, search, secrets, settings, skeletons, syntax, terminal, threads, update,
+    walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -744,6 +744,25 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "The user opened a change request: its row is read until it changes again.",
         ),
         topic::<inbox::Changes>(g, "The whole inbox each time it changes (live, resumable)."),
+        request::<pr_worktree::Checkout>(
+            g,
+            "client→server",
+            "Check a change request out locally: fetch its head and make its one worktree (idempotent). Fails with 1608 when the repository is not cloned.",
+        ),
+        request::<pr_worktree::LocalStateOf>(
+            g,
+            "client→server",
+            "Where a change request's local worktree stands: none, ready, behind or dirty.",
+        ),
+        request::<pr_worktree::UpdateWorktree>(
+            g,
+            "client→server",
+            "Fast-forward a change request's worktree to its new head; refused (1609) while it has work in it.",
+        ),
+        topic::<pr_worktree::Progress>(
+            g,
+            "What the daemon is doing to change requests' worktrees (live only).",
+        ),
         request::<secrets::Status>(
             g,
             "client→server",
@@ -1378,6 +1397,9 @@ fn schema_covers_the_application_methods() {
         inbox::Refresh::NAME,
         inbox::Focus::NAME,
         inbox::MarkRead::NAME,
+        pr_worktree::Checkout::NAME,
+        pr_worktree::LocalStateOf::NAME,
+        pr_worktree::UpdateWorktree::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }
@@ -1385,6 +1407,7 @@ fn schema_covers_the_application_methods() {
         workspace::Events::NAME,
         fs::Changes::NAME,
         inbox::Changes::NAME,
+        pr_worktree::Progress::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");
