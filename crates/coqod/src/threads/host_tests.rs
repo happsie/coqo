@@ -12,12 +12,15 @@ use std::sync::Arc;
 use coqo_githost::registry::HostRegistry;
 use coqo_githost::{
     CommentId as HostCommentId, CommentState, DiffSide as HostSide, GitHost, ProviderKind, RepoRef,
-    ReviewThread, ThreadComment, ThreadId as HostThreadId, ThreadSubject,
+    ReviewThread, ThreadComment, ThreadId as HostThreadId, ThreadSubject, Verdict,
 };
 use coqo_kernel::mods::BuiltinMods;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::inbox as im;
-use coqo_protocol::methods::prs::{self as pm, CreateThreadParams, PrParams, PrThreads};
+use coqo_protocol::methods::prs::{
+    self as pm, CreateThreadParams, PrParams, PrReviewState, PrThreads, PrVerdict,
+    SubmitReviewParams,
+};
 use coqo_protocol::methods::threads::{
     self as tm, Author, Backend, CommentParams, EditCommentParams, ReplyParams, Thread,
     ThreadLines, ThreadParams, ThreadSide, ThreadStatus,
@@ -254,6 +257,7 @@ async fn new_threads_replies_edits_and_deletions_stay_in_the_pending_review() {
     let started = h
         .call::<pm::CreateThread>(CreateThreadParams {
             id: pr(482),
+            suggestion: None,
             path: "src/Checkout.java".into(),
             side: ThreadSide::New,
             lines: Some(ThreadLines { start: 10, end: 12 }),
@@ -274,6 +278,7 @@ async fn new_threads_replies_edits_and_deletions_stay_in_the_pending_review() {
     let on_file = h
         .call::<pm::CreateThread>(CreateThreadParams {
             id: pr(482),
+            suggestion: None,
             path: "pom.xml".into(),
             side: ThreadSide::New,
             lines: None,
@@ -448,6 +453,7 @@ async fn remote_ids_survive_a_restart() {
         let started = h
             .call::<pm::CreateThread>(CreateThreadParams {
                 id: pr(482),
+                suggestion: None,
                 path: "src/Checkout.java".into(),
                 side: ThreadSide::Old,
                 lines: Some(ThreadLines { start: 2, end: 2 }),
@@ -569,6 +575,7 @@ async fn signed_out_hosts_and_create_checks() {
     let e = h
         .fail::<pm::CreateThread>(CreateThreadParams {
             id: pr(482),
+            suggestion: None,
             path: "a.rs".into(),
             side: ThreadSide::New,
             lines: Some(ThreadLines { start: 4, end: 2 }),
@@ -579,6 +586,7 @@ async fn signed_out_hosts_and_create_checks() {
     let e = h
         .fail::<pm::CreateThread>(CreateThreadParams {
             id: pr(482),
+            suggestion: None,
             path: "a.rs".into(),
             side: ThreadSide::New,
             lines: None,
@@ -590,5 +598,233 @@ async fn signed_out_hosts_and_create_checks() {
         gh.calls()
             .iter()
             .all(|c| !matches!(c, Call::StartReview | Call::AddThread { .. }))
+    );
+}
+
+// ---- the review (#107) ------------------------------------------------------
+
+fn new_thread(lines: Option<ThreadLines>, body: &str) -> CreateThreadParams {
+    CreateThreadParams {
+        id: pr(482),
+        path: "src/Checkout.java".into(),
+        side: ThreadSide::New,
+        lines,
+        body: body.into(),
+        suggestion: None,
+    }
+}
+
+fn submit(verdict: PrVerdict, body: Option<&str>) -> SubmitReviewParams {
+    SubmitReviewParams {
+        id: pr(482),
+        verdict,
+        body: body.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn nothing_posts_until_the_review_is_submitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted();
+    let h = harness(dir.path(), &gh).await;
+    let list = h.threads().await;
+    h.call::<pm::CreateThread>(new_thread(
+        Some(ThreadLines { start: 10, end: 12 }),
+        "Round with HALF_EVEN.",
+    ))
+    .await;
+    h.call::<tm::Reply>(ReplyParams {
+        thread: by_host_id(&list, "T1").id,
+        body: "Yes, at info.".into(),
+        pending: false,
+    })
+    .await;
+    let review = gh.script().pending.get(&482).cloned().unwrap().id.0;
+    let before = gh.calls();
+    assert!(
+        before.iter().all(|c| !c.is_visible_write()),
+        "only pending-review mutations before Submit: {before:#?}"
+    );
+
+    let done = h
+        .call::<pm::SubmitReview>(submit(
+            PrVerdict::RequestChanges,
+            Some("  Please round the totals.  "),
+        ))
+        .await;
+    assert_eq!(done.review.state, PrReviewState::ChangesRequested);
+    assert_eq!(done.review.body, "Please round the totals.");
+    let calls = gh.calls();
+    let visible: Vec<&Call> = calls.iter().filter(|c| c.is_visible_write()).collect();
+    assert_eq!(
+        visible,
+        vec![&Call::SubmitReview {
+            review: review.clone(),
+            verdict: Verdict::RequestChanges,
+            body: Some("Please round the totals.".into()),
+        }],
+        "the submit is the one visible write, with the verdict and the summary"
+    );
+    // The threads were read again: the comments are posted now.
+    assert_eq!(
+        done.threads
+            .threads
+            .iter()
+            .flat_map(|t| t.pending())
+            .count(),
+        0
+    );
+    assert_eq!(done.threads.threads.len(), 5);
+    assert!(gh.script().pending.is_empty());
+
+    // The next comment starts a new pending review.
+    h.call::<pm::CreateThread>(new_thread(None, "And the docs."))
+        .await;
+    let next = gh.script().pending.get(&482).cloned().unwrap().id.0;
+    assert_ne!(next, review);
+}
+
+#[tokio::test]
+async fn a_review_needs_something_to_submit_but_approving_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted();
+    let h = harness(dir.path(), &gh).await;
+    h.threads().await;
+    for verdict in [PrVerdict::Comment, PrVerdict::RequestChanges] {
+        let e = h
+            .fail::<pm::SubmitReview>(submit(verdict, Some("  ")))
+            .await;
+        assert_eq!(e.code, coqo_protocol::codes::INVALID_PARAMS, "{verdict:?}");
+    }
+    assert!(
+        gh.calls()
+            .iter()
+            .all(|c| !matches!(c, Call::StartReview | Call::SubmitReview { .. })),
+        "refused before the host"
+    );
+    // Approving needs no comment: an empty review is started and submitted.
+    let done = h
+        .call::<pm::SubmitReview>(submit(PrVerdict::Approve, None))
+        .await;
+    assert_eq!(done.review.state, PrReviewState::Approved);
+    let calls = gh.calls();
+    assert!(calls.contains(&Call::StartReview));
+    assert!(calls.iter().any(|c| matches!(
+        c,
+        Call::SubmitReview {
+            verdict: Verdict::Approve,
+            body: None,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn a_suggestion_is_the_hosts_suggestion_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted();
+    let h = harness(dir.path(), &gh).await;
+    let replacement = "val total = sum.setScale(2, HALF_EVEN)\nreturn total\n";
+    let mut p = new_thread(Some(ThreadLines { start: 14, end: 15 }), "Round it.");
+    p.suggestion = Some(replacement.into());
+    let t = h.call::<pm::CreateThread>(p).await;
+    let expected =
+        "Round it.\n\n```suggestion\nval total = sum.setScale(2, HALF_EVEN)\nreturn total\n```";
+    assert_eq!(t.comments[0].body, expected);
+    assert_eq!(coqo_githost::suggestion("Round it.", replacement), expected);
+    let added = gh
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            Call::AddThread { thread, .. } => Some(thread),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(added.body, expected);
+    assert_eq!((added.start_line, added.line), (Some(14), Some(15)));
+    assert!(t.comments[0].pending);
+
+    // Only on lines of the head.
+    let mut base = new_thread(Some(ThreadLines { start: 3, end: 3 }), "");
+    base.side = ThreadSide::Old;
+    base.suggestion = Some("x".into());
+    let e = h.fail::<pm::CreateThread>(base).await;
+    assert_eq!(e.code, coqo_protocol::codes::INVALID_PARAMS);
+    let mut file = new_thread(None, "");
+    file.suggestion = Some("x".into());
+    let e = h.fail::<pm::CreateThread>(file).await;
+    assert_eq!(e.code, coqo_protocol::codes::INVALID_PARAMS);
+}
+
+#[tokio::test]
+async fn the_pending_review_is_found_again_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted();
+    let review = {
+        let h = harness(dir.path(), &gh).await;
+        h.threads().await;
+        h.call::<pm::CreateThread>(new_thread(
+            Some(ThreadLines { start: 4, end: 4 }),
+            "Log it.",
+        ))
+        .await;
+        gh.script().pending.get(&482).cloned().unwrap().id.0
+    };
+
+    // A new daemon: the pending comment is listed again, and submitting
+    // finds the review on the host instead of starting another.
+    let h = harness(dir.path(), &gh).await;
+    let calls_before = gh.calls().len();
+    let list = h.threads().await;
+    let pending: Vec<_> = list.threads.iter().flat_map(|t| t.pending()).collect();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].body, "Log it.");
+    h.call::<pm::SubmitReview>(submit(PrVerdict::Comment, None))
+        .await;
+    let after = &gh.calls()[calls_before..];
+    assert!(after.contains(&Call::PendingReview));
+    assert!(!after.contains(&Call::StartReview), "{after:#?}");
+    assert!(after.iter().any(|c| matches!(
+        c,
+        Call::SubmitReview { review: r, verdict: Verdict::Comment, body: None } if *r == review
+    )));
+}
+
+#[tokio::test]
+async fn discarding_throws_the_pending_review_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted();
+    let h = harness(dir.path(), &gh).await;
+    let list = h.threads().await;
+    let started = h
+        .call::<pm::CreateThread>(new_thread(None, "Pin the version."))
+        .await;
+    h.call::<tm::Reply>(ReplyParams {
+        thread: by_host_id(&list, "T1").id,
+        body: "Yes.".into(),
+        pending: true,
+    })
+    .await;
+    let review = gh.script().pending.get(&482).cloned().unwrap().id.0;
+
+    let after = h.call::<pm::DiscardReview>(PrParams { id: pr(482) }).await;
+    assert_eq!(after.threads.iter().flat_map(|t| t.pending()).count(), 0);
+    assert!(
+        after.threads.iter().all(|t| t.id != started.id),
+        "the new thread went with its only comment"
+    );
+    assert_eq!(after.threads.len(), 4);
+    let calls = gh.calls();
+    assert!(calls.contains(&Call::DiscardReview { review }));
+    assert!(calls.iter().all(|c| !c.is_visible_write()));
+    assert!(gh.script().pending.is_empty());
+    // Nothing pending: discarding again asks the host and does nothing.
+    h.call::<pm::DiscardReview>(PrParams { id: pr(482) }).await;
+    assert_eq!(
+        gh.calls()
+            .iter()
+            .filter(|c| matches!(c, Call::DiscardReview { .. }))
+            .count(),
+        1
     );
 }

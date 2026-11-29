@@ -32,14 +32,15 @@ use super::{
     KIND, author_letter,
     backend::{Backend, DaemonBackend, PrError},
     key, provider_name,
+    review::render_review,
     source::ChangeRequestDiffSource,
-    threads::{PrThreadsOverlay, PrThreadsState},
+    threads::{PrThreadsOverlay, PrThreadsState, ReviewEvent},
     walkthrough::PrWalkthroughPanel,
 };
 use crate::{
     alerts::{age, now_ms},
     daemon::Daemon,
-    diff::DiffView,
+    diff::{DiffView, DiffViewEvent},
     inbox::Inbox,
     settings::{code_hosts, page::OpenSettingsAt},
 };
@@ -223,6 +224,7 @@ pub struct PrView {
     focus: FocusHandle,
     _load: Option<Task<()>>,
     _retry: Option<Task<()>>,
+    _reload: Option<Task<()>>,
     checkout: Checkout,
     _checkout: Option<Task<()>>,
     _progress: Option<Task<()>>,
@@ -252,16 +254,24 @@ impl PrView {
     pub fn with_backend(
         id: ChangeRef,
         backend: Backend,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let threads = cx.new(|_| PrThreadsState::new(&id.repo.provider, true));
-        let mut subscriptions = vec![cx.observe(&threads, |this, _, cx| {
-            if let Some(diff) = &this.diff {
-                diff.update(cx, |_, cx| cx.notify());
-            }
-            cx.notify();
-        })];
+        let threads = cx.new(|cx| PrThreadsState::new(id.clone(), Rc::clone(&backend), window, cx));
+        let mut subscriptions = vec![
+            cx.observe(&threads, |this, _, cx| {
+                if let Some(diff) = &this.diff {
+                    diff.update(cx, |_, cx| cx.notify());
+                }
+                cx.notify();
+            }),
+            // A submitted review shows in the conversation and the header.
+            cx.subscribe(&threads, |this, _, event: &ReviewEvent, cx| {
+                if *event == ReviewEvent::Submitted {
+                    this.reload_overview(cx);
+                }
+            }),
+        ];
         let walkthrough = cx.new(|_| PrWalkthroughPanel::new(id.clone()));
         subscriptions.push(cx.observe(&walkthrough, |_, _, cx| cx.notify()));
         if let Some(inbox) = Inbox::global(cx) {
@@ -282,6 +292,7 @@ impl PrView {
             focus: cx.focus_handle(),
             _load: None,
             _retry: None,
+            _reload: None,
             checkout: Checkout::Idle,
             _checkout: None,
             _progress: None,
@@ -343,8 +354,7 @@ impl PrView {
                     Err(e) => this.threads_error = Some(e),
                 }
                 if let Load::Ready(o) = &this.overview {
-                    let resolvable = o.capabilities.resolvable_threads;
-                    this.threads.update(cx, |s, _| s.set_resolvable(resolvable));
+                    this.threads.update(cx, |s, cx| s.set_overview(o, cx));
                     let (title, urls) = (&o.details.title, &o.details.clone_urls);
                     this.walkthrough
                         .update(cx, |w, _| w.set_change(title, urls));
@@ -400,7 +410,43 @@ impl PrView {
             view
         });
         cx.observe(&diff, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&diff, |this, _, event: &DiffViewEvent, cx| {
+            if let DiffViewEvent::FileSelected(path) = event {
+                let path = path.clone();
+                this.threads.update(cx, |s, cx| s.set_shown(Some(path), cx));
+            }
+        })
+        .detach();
+        let (weak, shown) = (
+            diff.downgrade(),
+            diff.read(cx).selected_file().map(str::to_owned),
+        );
+        self.threads.update(cx, |s, cx| {
+            s.set_diff(weak);
+            s.set_shown(shown, cx);
+        });
         self.diff = Some(diff);
+    }
+
+    /// Read the header and the conversation again (after a review was
+    /// submitted), keeping the diff as it is.
+    fn reload_overview(&mut self, cx: &mut Context<Self>) {
+        let get = self.backend.get(&self.id, cx);
+        let conversation = self.backend.conversation(&self.id, cx);
+        self._reload = Some(cx.spawn(async move |this, cx| {
+            let (get, conversation) = futures::join!(get, conversation);
+            this.update(cx, |this, cx| {
+                if let Ok(o) = get {
+                    this.threads.update(cx, |s, cx| s.set_overview(&o, cx));
+                    this.overview = Load::Ready(o);
+                }
+                if let Ok(c) = conversation {
+                    this.conversation = Load::Ready(c);
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Show tab `tab`.
@@ -982,6 +1028,7 @@ impl PrView {
                         .child(format!("Couldn't read the review threads: {}", e.message()))
                 }))
                 .child(div().flex_1().min_h_0().child(diff.clone()))
+                .children(render_review(&self.threads, cx))
                 .into_any_element();
         }
         match &self.files {
@@ -1360,6 +1407,9 @@ impl PrView {
         if let Some(t) = &b.threads {
             let threads = t.threads.clone();
             self.threads.update(cx, |s, cx| s.set_threads(threads, cx));
+        }
+        if let Load::Ready(o) = &self.overview {
+            self.threads.update(cx, |s, cx| s.set_overview(o, cx));
         }
         cx.notify();
     }

@@ -236,7 +236,25 @@ Added with #257: a change request's review threads use the unified thread model 
   - The pending review's id is remembered per scope in memory and found again with `pending_review` after a restart (the host keeps it). It is forgotten after a failed write, in case the review was submitted or discarded elsewhere.
   - Resolving and reopening are the one exception: hosts apply them at once. They need `Capabilities::resolvable_threads` and the thread's `can_resolve`.
   - The tests run against the scripted `MockHost` (`pr_view::testing`). It now acts on writes like a host: one pending review per change request, pending comments, submitting and discarding. It logs every call, and `Call::is_visible_write` tells reads and pending-review mutations from everything others can see.
-- **Not done here:** submitting the verdict, discarding the review and the PR view's write UI are #107.
+- Submitting, discarding and the PR view's write UI were added by #107 (below).
+
+## The review (#107)
+
+- **`prs/submitReview { id, verdict, body? }`** (`PrVerdict`: `comment`, `approve`, `request_changes`) posts the user's pending review: `pending_review` (or `start_review` for an approval with no comments), then `submit_review(review, verdict, body)` (GitHub's `submitPullRequestReview`).
+  - **It is the only route that posts review comments,** and the UI calls it only when the user clicks **Submit to GitHub**.
+  - A verdict the host lacks is `UNSUPPORTED` (`review_verdicts`, `request_changes`).
+  - Comment or Request changes with nothing pending and no summary is refused (`INVALID_PARAMS`) before any request.
+  - The answer is the submitted `PrReview` and the threads read again (the comments are posted now).
+  - The pending review's id is forgotten. The account's inbox is polled again (`inbox/refresh` for its provider and host), so the row shows the review.
+- **`prs/discardReview { id }`** deletes the pending review and its comments on the host (`deletePullRequestReview`), then reads the threads again. Threads whose only comment was pending go with it. With nothing pending, it does nothing.
+- **Suggestions:** `prs/createThread` takes `suggestion` (the replacement for the lines of the head). The daemon writes the body with `coqo_githost::suggestion(note, replacement)`, the host's ```` ```suggestion ```` block, fenced longer than any fence in the replacement. Only on `side: new` lines, and only with `Capabilities::suggestions`.
+- **`prs/get`** fills `viewer` (the account's login, cached by githost). The UI compares it with the author to hide Approve and Request changes on the user's own change request. GitHub refuses both there.
+- **Survives a restart:** the pending review lives on the host. `prs/threads` lists its comments again (pending), and the first write or submit finds the review with `pending_review` instead of starting another.
+- **How "nothing posts before submit" is tested:**
+  - Against `MockHost`'s call log (`Call::is_visible_write`): threads, replies, edits and deletions touch only the pending review, and a submit is the single visible write, with its verdict and body.
+  - Against the UI's `StaticBackend` write log (`PrWrite::posts`): every click short of Submit writes only to the pending review.
+- The UI is in [the design note](../design/pr-inbox.md#your-review-107).
+- **Left for #110:** AI review drafts. They will be accepted into the same pending review (`prs/createThread`, or `threads/reply`), so the footer counts them and Submit posts them; nothing about submitting changes.
 
 ## Alternatives considered
 

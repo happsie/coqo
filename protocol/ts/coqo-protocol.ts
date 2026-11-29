@@ -1154,7 +1154,7 @@ export type CreateSkeletonParams = {
 
 /** Params of [`CreateThread`]: a new thread in the user's pending review. */
 export type CreateThreadParams = {
-  /** The comment, in markdown. */
+  /** The comment, in markdown. With `suggestion`, the note above the suggested change (may be empty). */
   body: string;
   /** The change request. */
   id: ChangeRef;
@@ -1164,6 +1164,8 @@ export type CreateThreadParams = {
   path: string;
   /** `old`: lines of the base (at the merge base); `new`: of the head. */
   side: ThreadSide;
+  /** A suggested change: the text to put in place of `lines` of the head (`side: new`, `capabilities.suggestions`). The daemon writes it as the host's suggestion block after `body`. */
+  suggestion?: string | null;
 };
 
 /** Who last changed a criterion. */
@@ -2965,6 +2967,14 @@ export type PrReviewState = "pending" | "commented" | "approved" | "changes_requ
 /** Which version of a file. */
 export type PrSide = "base" | "head";
 
+/** Result of [`SubmitReview`]. */
+export type PrSubmitted = {
+  /** The review as submitted. */
+  review: PrReview;
+  /** The threads read again: the comments are posted now. */
+  threads: PrThreads;
+};
+
 /** Result of [`Threads`]: the change request's review threads, as the unified thread model has them (`threads/*`, ADR 0022): each a [`Thread`] with [`Backend::Host`](super::threads::Backend::Host) and its [`HostThread`](super::threads::HostThread), kept in the change request's scope ([`change_scope`](super::threads::change_scope)). */
 export type PrThreads = {
   /** The `threads/changes` seq the list reflects: follow the scope from it. */
@@ -2986,6 +2996,9 @@ export type PrTimelineItem = {
   /** The host's id. */
   id: string;
 };
+
+/** A review's verdict, for [`SubmitReview`]. */
+export type PrVerdict = "comment" | "approve" | "request_changes";
 
 /** A change request's walkthrough, if it has one. */
 export type PrWalkthrough = {
@@ -4796,6 +4809,16 @@ export type Style = {
   flags?: number;
 };
 
+/** Params of [`SubmitReview`]. */
+export type SubmitReviewParams = {
+  /** The review's summary, in markdown. Needed for `comment` and `request_changes` when nothing is pending. */
+  body?: string | null;
+  /** The change request. */
+  id: ChangeRef;
+  /** The verdict. */
+  verdict: PrVerdict;
+};
+
 /** Params of `coqo/subscribe`. */
 export type SubscribeParams = {
   /** Topic-specific params (`null` if none). */
@@ -6004,6 +6027,10 @@ export interface Requests {
   "prs/threads": { params: PrParams2; result: PrThreads };
   /** Start a thread on a change request's line, range or file, in the user's pending review on the host (nothing is posted). (client→server) */
   "prs/createThread": { params: CreateThreadParams; result: Thread };
+  /** Submit the user's pending review with a verdict and summary: the only route that posts their review comments. (client→server) */
+  "prs/submitReview": { params: SubmitReviewParams; result: PrSubmitted };
+  /** Throw away the user's pending review and its comments on the host. (client→server) */
+  "prs/discardReview": { params: PrParams2; result: PrThreads };
   /** A change request's comments and timeline events, oldest first. (client→server) */
   "prs/conversation": { params: PrParams2; result: PrConversation };
   /** A change request's walkthrough: stored in Coqo for it (outdated when its head moved), committed in it at its head, or none. (client→server) */

@@ -12,8 +12,12 @@ use coqo_protocol::methods::pr_worktree::{
     self as pw, CheckoutParams, CheckoutReason, CheckoutResult, UpdateResult, WorktreeBusy,
 };
 use coqo_protocol::methods::prs::{
-    self as pm, ChangeRef, PrConversation, PrFileContent, PrFileParams, PrFiles, PrOverview,
-    PrParams, PrThreads, RateLimited,
+    self as pm, ChangeRef, CreateThreadParams, PrConversation, PrFileContent, PrFileParams,
+    PrFiles, PrOverview, PrParams, PrSubmitted, PrThreads, RateLimited, SubmitReviewParams,
+};
+use coqo_protocol::methods::threads::{
+    self as tm, CommentId, CommentParams, EditCommentParams, ReplyParams, Thread, ThreadId,
+    ThreadParams,
 };
 use coqo_ui::gpui::App;
 use futures::future::BoxFuture;
@@ -127,6 +131,47 @@ pub trait PrBackend: 'static {
     fn checkout(&self, id: &ChangeRef, cx: &mut App) -> PrResult<CheckoutResult>;
     /// Fast-forward its worktree to the change's head (#108).
     fn update_worktree(&self, id: &ChangeRef, cx: &mut App) -> PrResult<UpdateResult>;
+
+    // ---- the review (#107): every comment goes into the pending review ----
+
+    /// Start a thread (`prs/createThread`).
+    fn create_thread(&self, params: CreateThreadParams, cx: &mut App) -> PrResult<Thread>;
+    /// Reply to a thread (`threads/reply`).
+    fn reply(
+        &self,
+        id: &ChangeRef,
+        thread: ThreadId,
+        body: String,
+        cx: &mut App,
+    ) -> PrResult<Thread>;
+    /// Edit one of the user's pending comments (`threads/editComment`).
+    fn edit_comment(
+        &self,
+        id: &ChangeRef,
+        comment: CommentId,
+        body: String,
+        cx: &mut App,
+    ) -> PrResult<Thread>;
+    /// Delete one of the user's pending comments; `None` when its thread
+    /// went with it (`threads/deleteComment`).
+    fn delete_comment(
+        &self,
+        id: &ChangeRef,
+        comment: CommentId,
+        cx: &mut App,
+    ) -> PrResult<Option<Thread>>;
+    /// Resolve or reopen a thread, at once (`threads/resolve`, `reopen`).
+    fn set_resolved(
+        &self,
+        id: &ChangeRef,
+        thread: ThreadId,
+        resolved: bool,
+        cx: &mut App,
+    ) -> PrResult<Thread>;
+    /// Submit the pending review (`prs/submitReview`).
+    fn submit_review(&self, params: SubmitReviewParams, cx: &mut App) -> PrResult<PrSubmitted>;
+    /// Throw the pending review away (`prs/discardReview`).
+    fn discard_review(&self, id: &ChangeRef, cx: &mut App) -> PrResult<PrThreads>;
 }
 
 /// The daemon's `prs/*` routes.
@@ -182,6 +227,94 @@ impl PrBackend for DaemonBackend {
     fn update_worktree(&self, id: &ChangeRef, cx: &mut App) -> PrResult<UpdateResult> {
         call::<pw::UpdateWorktree>(pw::PrParams { id: id.clone() }, id, cx)
     }
+
+    fn create_thread(&self, params: CreateThreadParams, cx: &mut App) -> PrResult<Thread> {
+        let id = params.id.clone();
+        call::<pm::CreateThread>(params, &id, cx)
+    }
+
+    fn reply(
+        &self,
+        id: &ChangeRef,
+        thread: ThreadId,
+        body: String,
+        cx: &mut App,
+    ) -> PrResult<Thread> {
+        call::<tm::Reply>(
+            ReplyParams {
+                thread,
+                body,
+                pending: true,
+            },
+            id,
+            cx,
+        )
+    }
+
+    fn edit_comment(
+        &self,
+        id: &ChangeRef,
+        comment: CommentId,
+        body: String,
+        cx: &mut App,
+    ) -> PrResult<Thread> {
+        call::<tm::EditComment>(EditCommentParams { comment, body }, id, cx)
+    }
+
+    fn delete_comment(
+        &self,
+        id: &ChangeRef,
+        comment: CommentId,
+        cx: &mut App,
+    ) -> PrResult<Option<Thread>> {
+        let call = call::<tm::DeleteComment>(CommentParams { comment }, id, cx);
+        Box::pin(async move { call.await.map(|r| r.thread) })
+    }
+
+    fn set_resolved(
+        &self,
+        id: &ChangeRef,
+        thread: ThreadId,
+        resolved: bool,
+        cx: &mut App,
+    ) -> PrResult<Thread> {
+        let params = ThreadParams { id: thread };
+        if resolved {
+            call::<tm::Resolve>(params, id, cx)
+        } else {
+            call::<tm::Reopen>(params, id, cx)
+        }
+    }
+
+    fn submit_review(&self, params: SubmitReviewParams, cx: &mut App) -> PrResult<PrSubmitted> {
+        let id = params.id.clone();
+        call::<pm::SubmitReview>(params, &id, cx)
+    }
+
+    fn discard_review(&self, id: &ChangeRef, cx: &mut App) -> PrResult<PrThreads> {
+        call::<pm::DiscardReview>(PrParams { id: id.clone() }, id, cx)
+    }
+}
+
+/// A write the PR view asked of a [`StaticBackend`] (tests).
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum PrWrite {
+    CreateThread(CreateThreadParams),
+    Reply { thread: ThreadId, body: String },
+    Edit { comment: CommentId, body: String },
+    Delete { comment: CommentId },
+    Resolve { thread: ThreadId, resolved: bool },
+    Submit(SubmitReviewParams),
+    Discard,
+}
+
+#[cfg(test)]
+impl PrWrite {
+    /// It makes the user's review comments visible to others.
+    pub fn posts(&self) -> bool {
+        matches!(self, PrWrite::Submit(_))
+    }
 }
 
 /// Fixed answers, for tests and screenshots, with a log of the file reads.
@@ -198,6 +331,13 @@ pub struct StaticBackend {
     pub checkouts: std::cell::Cell<usize>,
     pub update: Option<Result<UpdateResult, PrError>>,
     pub updates: std::cell::Cell<usize>,
+    /// Every write, in order.
+    pub writes: std::cell::RefCell<Vec<PrWrite>>,
+    /// Writes fail with this, while set.
+    pub write_error: std::cell::RefCell<Option<PrError>>,
+    /// The threads as the writes left them (from `threads` at the first).
+    pub live: std::cell::RefCell<Option<Vec<Thread>>>,
+    pub ids: std::cell::Cell<u64>,
 }
 
 #[cfg(test)]
@@ -205,6 +345,69 @@ impl StaticBackend {
     fn ready<T: Send + 'static>(r: Result<T, PrError>) -> PrResult<T> {
         Box::pin(async move { r })
     }
+
+    /// Log `write`, and act on the live threads like a host's pending
+    /// review would.
+    fn write<T: Send + 'static>(
+        &self,
+        write: PrWrite,
+        act: impl FnOnce(&mut Vec<Thread>, u64) -> Result<T, PrError>,
+    ) -> PrResult<T> {
+        self.writes.borrow_mut().push(write);
+        if let Some(e) = self.write_error.borrow().clone() {
+            return Self::ready(Err(e));
+        }
+        let mut live = self.live.borrow_mut();
+        let threads = live.get_or_insert_with(|| {
+            self.threads
+                .as_ref()
+                .map(|t| t.threads.clone())
+                .unwrap_or_default()
+        });
+        self.ids.set(self.ids.get() + 1);
+        Self::ready(act(threads, 1000 + self.ids.get()))
+    }
+
+    fn pending(id: u64, body: String) -> tm::Comment {
+        tm::Comment {
+            id: CommentId(id),
+            author: tm::Author::User,
+            body,
+            pending: true,
+            created_at: crate::alerts::now_ms(),
+            edited_at: None,
+        }
+    }
+
+    fn live_threads(&self) -> PrThreads {
+        let threads = self.live.borrow().clone().unwrap_or_else(|| {
+            self.threads
+                .as_ref()
+                .map(|t| t.threads.clone())
+                .unwrap_or_default()
+        });
+        PrThreads {
+            threads,
+            truncated: false,
+            seq: self.ids.get(),
+        }
+    }
+}
+
+#[cfg(test)]
+fn thread_mut(threads: &mut [Thread], id: ThreadId) -> Result<&mut Thread, PrError> {
+    threads
+        .iter_mut()
+        .find(|t| t.id == id)
+        .ok_or_else(|| PrError::Other("no such thread".into()))
+}
+
+#[cfg(test)]
+fn with_comment(threads: &mut [Thread], id: CommentId) -> Result<&mut Thread, PrError> {
+    threads
+        .iter_mut()
+        .find(|t| t.comments.iter().any(|c| c.id == id))
+        .ok_or_else(|| PrError::Other("no such comment".into()))
 }
 
 #[cfg(test)]
@@ -227,7 +430,10 @@ impl PrBackend for StaticBackend {
     }
 
     fn threads(&self, _: &ChangeRef, _: &mut App) -> PrResult<PrThreads> {
-        Self::ready(self.threads.clone().ok_or(PrError::NotFound))
+        match &self.threads {
+            Some(_) => Self::ready(Ok(self.live_threads())),
+            None => Self::ready(Err(PrError::NotFound)),
+        }
     }
 
     fn conversation(&self, _: &ChangeRef, _: &mut App) -> PrResult<PrConversation> {
@@ -250,6 +456,155 @@ impl PrBackend for StaticBackend {
                 .clone()
                 .unwrap_or(Err(PrError::Other("no update".into()))),
         )
+    }
+
+    fn create_thread(&self, params: CreateThreadParams, _: &mut App) -> PrResult<Thread> {
+        let p = params.clone();
+        self.write(PrWrite::CreateThread(params), move |threads, n| {
+            let body = match &p.suggestion {
+                Some(s) => format!("{}\n\n```suggestion\n{s}\n```", p.body),
+                None => p.body.clone(),
+            };
+            let t = Thread {
+                id: ThreadId(n),
+                workspace: tm::change_scope(&p.id),
+                backend: tm::Backend::Host,
+                diff: None,
+                anchor: tm::ThreadAnchor {
+                    root: coqo_protocol::methods::workspace::RootId(0),
+                    path: p.path.clone(),
+                    side: p.side,
+                    version: coqo_protocol::methods::git::DiffSide::Rev("head".into()),
+                    code: None,
+                    resolution: None,
+                    lines: p.lines,
+                },
+                status: tm::ThreadStatus::Open,
+                comments: vec![Self::pending(n, body)],
+                created_at: crate::alerts::now_ms(),
+                updated_at: crate::alerts::now_ms(),
+                resolved_at: None,
+                seq: n,
+                host: Some(tm::HostThread {
+                    change: p.id.clone(),
+                    id: format!("PRRT_{n}"),
+                    outdated: false,
+                    resolved_by: None,
+                    can_reply: true,
+                    can_resolve: true,
+                    diff_hunk: None,
+                    comments_truncated: false,
+                }),
+            };
+            threads.push(t.clone());
+            Ok(t)
+        })
+    }
+
+    fn reply(
+        &self,
+        _: &ChangeRef,
+        thread: ThreadId,
+        body: String,
+        _: &mut App,
+    ) -> PrResult<Thread> {
+        let text = body.clone();
+        self.write(PrWrite::Reply { thread, body }, move |threads, n| {
+            let t = thread_mut(threads, thread)?;
+            t.comments.push(Self::pending(n, text));
+            Ok(t.clone())
+        })
+    }
+
+    fn edit_comment(
+        &self,
+        _: &ChangeRef,
+        comment: CommentId,
+        body: String,
+        _: &mut App,
+    ) -> PrResult<Thread> {
+        let text = body.clone();
+        self.write(PrWrite::Edit { comment, body }, move |threads, _| {
+            let t = with_comment(threads, comment)?;
+            if let Some(c) = t.comments.iter_mut().find(|c| c.id == comment) {
+                c.body = text;
+                c.edited_at = Some(crate::alerts::now_ms());
+            }
+            Ok(t.clone())
+        })
+    }
+
+    fn delete_comment(
+        &self,
+        _: &ChangeRef,
+        comment: CommentId,
+        _: &mut App,
+    ) -> PrResult<Option<Thread>> {
+        self.write(PrWrite::Delete { comment }, move |threads, _| {
+            let t = with_comment(threads, comment)?;
+            t.comments.retain(|c| c.id != comment);
+            let left = (!t.comments.is_empty()).then(|| t.clone());
+            threads.retain(|t| !t.comments.is_empty());
+            Ok(left)
+        })
+    }
+
+    fn set_resolved(
+        &self,
+        _: &ChangeRef,
+        thread: ThreadId,
+        resolved: bool,
+        _: &mut App,
+    ) -> PrResult<Thread> {
+        self.write(PrWrite::Resolve { thread, resolved }, move |threads, _| {
+            let t = thread_mut(threads, thread)?;
+            t.status = if resolved {
+                tm::ThreadStatus::Resolved
+            } else {
+                tm::ThreadStatus::Open
+            };
+            Ok(t.clone())
+        })
+    }
+
+    fn submit_review(&self, params: SubmitReviewParams, _: &mut App) -> PrResult<PrSubmitted> {
+        let p = params.clone();
+        let r = self.write(PrWrite::Submit(params), move |threads, n| {
+            for c in threads.iter_mut().flat_map(|t| t.comments.iter_mut()) {
+                c.pending = false;
+            }
+            Ok(pm::PrReview {
+                id: format!("PRR_{n}"),
+                author: None,
+                state: match p.verdict {
+                    pm::PrVerdict::Comment => pm::PrReviewState::Commented,
+                    pm::PrVerdict::Approve => pm::PrReviewState::Approved,
+                    pm::PrVerdict::RequestChanges => pm::PrReviewState::ChangesRequested,
+                },
+                body: p.body.unwrap_or_default(),
+                submitted_at: Some(crate::alerts::now_ms()),
+                url: String::new(),
+            })
+        });
+        let threads = self.live_threads();
+        Box::pin(async move {
+            Ok(PrSubmitted {
+                review: r.await?,
+                threads,
+            })
+        })
+    }
+
+    fn discard_review(&self, _: &ChangeRef, _: &mut App) -> PrResult<PrThreads> {
+        let r = self.write(PrWrite::Discard, |threads, _| {
+            for t in threads.iter_mut() {
+                t.comments.retain(|c| !c.pending);
+            }
+            threads.retain(|t| !t.comments.is_empty());
+            Ok(())
+        });
+        let threads = self.live_threads();
+        Box::pin(async move { r.await.map(|()| threads) })
     }
 }
 

@@ -133,7 +133,7 @@ fn key(c: &ChangeRef) -> String {
 
 // ---- conversions ------------------------------------------------------------------
 
-fn actor(a: &Account) -> PrActor {
+pub(crate) fn actor(a: &Account) -> PrActor {
     PrActor {
         login: a.login.clone(),
         bot: a.kind == AccountKind::Bot,
@@ -152,7 +152,7 @@ fn reviewer(r: &Reviewer) -> im::ReviewRequest {
     }
 }
 
-fn review_state(s: ReviewState) -> PrReviewState {
+pub(crate) fn review_state(s: ReviewState) -> PrReviewState {
     match s {
         ReviewState::Pending => PrReviewState::Pending,
         ReviewState::Commented => PrReviewState::Commented,
@@ -451,7 +451,7 @@ impl PrService {
                 })
                 .collect(),
             capabilities: crate::inbox::capabilities(caps),
-            viewer: None,
+            viewer: host.viewer().await.ok().map(|a| a.login),
         })
     }
 

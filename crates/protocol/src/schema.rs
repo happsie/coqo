@@ -794,6 +794,16 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Start a thread on a change request's line, range or file, in the user's pending review on the host (nothing is posted).",
         ),
+        request::<prs::SubmitReview>(
+            g,
+            "client→server",
+            "Submit the user's pending review with a verdict and summary: the only route that posts their review comments.",
+        ),
+        request::<prs::DiscardReview>(
+            g,
+            "client→server",
+            "Throw away the user's pending review and its comments on the host.",
+        ),
         request::<prs::Conversation>(
             g,
             "client→server",
@@ -1466,6 +1476,8 @@ fn schema_covers_the_application_methods() {
         prs::File::NAME,
         prs::Threads::NAME,
         prs::CreateThread::NAME,
+        prs::SubmitReview::NAME,
+        prs::DiscardReview::NAME,
         prs::Conversation::NAME,
         pr_walkthrough::FindWalkthrough::NAME,
         pr_walkthrough::ImportWalkthrough::NAME,
