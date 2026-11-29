@@ -72,7 +72,7 @@ const FILLED: &[&str] = &[
     "coverage",
 ];
 
-fn type_name(v: &Value) -> &'static str {
+pub(crate) fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
@@ -84,22 +84,23 @@ fn type_name(v: &Value) -> &'static str {
 }
 
 /// `dependsOn`, `depends-on` and `DependsOn` all mean `depends_on`.
-fn loose(name: &str) -> String {
+pub(crate) fn loose(name: &str) -> String {
     name.chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .map(|c| c.to_ascii_lowercase())
         .collect()
 }
 
-/// An object's fields, checked against what it may have.
-struct Obj<'a> {
+/// An object's fields, checked against what it may have (the skeleton's
+/// checks use it too).
+pub(crate) struct Obj<'a> {
     map: &'a Map<String, Value>,
     path: String,
 }
 
 impl<'a> Obj<'a> {
     /// `v` as an object of `allowed` fields, or `None` (with a problem).
-    fn new(
+    pub(crate) fn new(
         v: &'a Value,
         path: &str,
         what: &str,
@@ -141,16 +142,16 @@ impl<'a> Obj<'a> {
         })
     }
 
-    fn at(&self, name: &str) -> String {
+    pub(crate) fn at(&self, name: &str) -> String {
         key(&self.path, name)
     }
 
     /// A field; `null` counts as absent.
-    fn get(&self, name: &str) -> Option<&'a Value> {
+    pub(crate) fn get(&self, name: &str) -> Option<&'a Value> {
         self.map.get(name).filter(|v| !v.is_null())
     }
 
-    fn string(&self, name: &str, required: bool, pr: &mut Problems) -> Option<&'a str> {
+    pub(crate) fn string(&self, name: &str, required: bool, pr: &mut Problems) -> Option<&'a str> {
         match self.get(name) {
             None if required => {
                 pr.add(self.at(name), "is required");
@@ -170,7 +171,7 @@ impl<'a> Obj<'a> {
 
     /// A required text: trimmed, not empty, at most `max` (`chars` or
     /// bytes).
-    fn text(&self, name: &str, max: usize, chars: bool, pr: &mut Problems) -> String {
+    pub(crate) fn text(&self, name: &str, max: usize, chars: bool, pr: &mut Problems) -> String {
         let Some(s) = self.string(name, true, pr) else {
             return String::new();
         };
@@ -192,7 +193,7 @@ impl<'a> Obj<'a> {
         s.to_owned()
     }
 
-    fn integer(&self, name: &str, min: u64, pr: &mut Problems) -> Option<u32> {
+    pub(crate) fn integer(&self, name: &str, min: u64, pr: &mut Problems) -> Option<u32> {
         let v = self.get(name)?;
         let n = v.as_u64().or_else(|| {
             v.as_f64()
@@ -218,7 +219,7 @@ impl<'a> Obj<'a> {
         }
     }
 
-    fn boolean(&self, name: &str, pr: &mut Problems) -> Option<bool> {
+    pub(crate) fn boolean(&self, name: &str, pr: &mut Problems) -> Option<bool> {
         match self.get(name)? {
             Value::Bool(b) => Some(*b),
             v => {
@@ -231,11 +232,16 @@ impl<'a> Obj<'a> {
         }
     }
 
-    fn root(&self, pr: &mut Problems) -> Option<RootId> {
+    pub(crate) fn root(&self, pr: &mut Problems) -> Option<RootId> {
         self.integer("root", 0, pr).map(RootId)
     }
 
-    fn array(&self, name: &str, required: bool, pr: &mut Problems) -> Option<&'a [Value]> {
+    pub(crate) fn array(
+        &self,
+        name: &str,
+        required: bool,
+        pr: &mut Problems,
+    ) -> Option<&'a [Value]> {
         match self.get(name) {
             None if required => {
                 pr.add(self.at(name), "is required");
@@ -253,7 +259,7 @@ impl<'a> Obj<'a> {
         }
     }
 
-    fn strings(&self, name: &str, pr: &mut Problems) -> Vec<String> {
+    pub(crate) fn strings(&self, name: &str, pr: &mut Problems) -> Vec<String> {
         let Some(items) = self.array(name, false, pr) else {
             return Vec::new();
         };
@@ -275,7 +281,7 @@ impl<'a> Obj<'a> {
     }
 }
 
-fn list<'a>(names: impl Iterator<Item = &'a &'a str>) -> String {
+pub(crate) fn list<'a>(names: impl Iterator<Item = &'a &'a str>) -> String {
     names
         .map(|n| format!("`{n}`"))
         .collect::<Vec<_>>()
@@ -283,7 +289,7 @@ fn list<'a>(names: impl Iterator<Item = &'a &'a str>) -> String {
 }
 
 /// `v` as one of `options` by name.
-fn choice<T: Copy>(
+pub(crate) fn choice<T: Copy>(
     v: Option<&Value>,
     path: &str,
     what: &str,

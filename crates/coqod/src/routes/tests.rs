@@ -61,6 +61,8 @@ const SESSION_ROUTES: &[(&str, AccessKind)] = &[
     ("review/reply", AccessKind::Check),
     ("sessions/setCriteria", AccessKind::Session),
     ("sessions/setStatus", AccessKind::Session),
+    ("skeletons/create", AccessKind::Check),
+    ("skeletons/watch", AccessKind::Check),
     ("syntax/folding", AccessKind::Check),
     ("syntax/outline", AccessKind::Check),
     ("syntax/symbols", AccessKind::Check),
@@ -302,6 +304,14 @@ async fn reopen_buffer(
         .await
 }
 
+/// What a workspace's probes name: its agent session's question, a thread
+/// and the session's skeleton.
+struct Owned<'a> {
+    question: u64,
+    thread: u64,
+    skeleton: &'a str,
+}
+
 /// One call to every session route but `buffer/edit` (a notification,
 /// tested on its own), aimed at `ws`, its open buffer and its agent session.
 fn probes(
@@ -310,9 +320,13 @@ fn probes(
     buffer: BufferId,
     replica: &ReplicaId,
     session: &SessionId,
-    question: u64,
-    thread: u64,
+    owned: &Owned<'_>,
 ) -> Vec<(&'static str, RouteKind, Value)> {
+    let Owned {
+        question,
+        thread,
+        skeleton,
+    } = *owned;
     let id = json!({ "id": ws.id });
     let path = |p: &str| json!({ "workspace": ws.id, "root": ws.roots[0].id, "path": p });
     vec![
@@ -399,6 +413,18 @@ fn probes(
                 },
             }),
         ),
+        // Another revision of the session's skeleton, which
+        // `skeletons/watch` follows.
+        (
+            "skeletons/create",
+            RouteKind::Method,
+            json!({ "workspace": ws.id, "session": session, "skeleton": probe_skeleton() }),
+        ),
+        (
+            "skeletons/watch",
+            RouteKind::Topic,
+            json!({ "workspace": ws.id, "session": session, "id": skeleton }),
+        ),
         (
             "buffer/close",
             RouteKind::Method,
@@ -435,6 +461,30 @@ fn probes(
             json!({ "buffer": buffer }),
         ),
     ]
+}
+
+/// A skeleton that checks out in any workspace: it adds a file.
+fn probe_skeleton() -> Value {
+    json!({
+        "title": "Probe",
+        "summary": "A probe.",
+        "elements": [{
+            "id": "e1", "role": "A probe", "kind": "shape",
+            "shape": { "path": "probe.txt", "change": "add", "stub": "probe\n" },
+        }],
+    })
+}
+
+/// `session`'s skeleton in `ws`, proposed with the daemon token: its id.
+async fn skeleton_of(admin: &Client, ws: &WorkspaceInfo, session: &SessionId) -> String {
+    let s = admin
+        .request_raw(
+            "skeletons/create",
+            Some(json!({ "workspace": ws.id, "session": session, "skeleton": probe_skeleton() })),
+        )
+        .await
+        .unwrap();
+    s["id"].as_str().unwrap().to_owned()
 }
 
 async fn call(
@@ -514,14 +564,19 @@ async fn a_session_token_reaches_only_its_own_workspace() {
     let a_thread = file_thread(&admin, &a, "a.txt").await;
     let b_thread = file_thread(&admin, &b, "b.txt").await;
     assert_eq!((a_thread, b_thread), (1, 2));
+    let a_skeleton = skeleton_of(&admin, &a, &a_session).await;
+    let b_skeleton = skeleton_of(&admin, &b, &b_session).await;
     let b_probes = probes(
         &b,
         "b.txt",
         b_buffer.buffer,
         &b_buffer.replica,
         &b_session,
-        2,
-        b_thread,
+        &Owned {
+            question: 2,
+            thread: b_thread,
+            skeleton: &b_skeleton,
+        },
     );
     let mut covered: Vec<_> = b_probes.iter().map(|(name, ..)| *name).collect();
     covered.push(bufm::Edit::NAME);
@@ -564,6 +619,25 @@ async fn a_session_token_reaches_only_its_own_workspace() {
         )
         .await;
     assert_eq!(code(&other), Some(codes::FORBIDDEN), "{other:?}");
+    let other = agent
+        .request_raw(
+            "skeletons/create",
+            Some(json!({ "workspace": a.id, "session": b_session, "skeleton": probe_skeleton() })),
+        )
+        .await;
+    assert_eq!(code(&other), Some(codes::FORBIDDEN), "{other:?}");
+    // B's skeleton named as A's: unknown, so nothing about it shows.
+    let other = subscribe_raw(
+        &agent,
+        "skeletons/watch",
+        json!({ "workspace": a.id, "session": a_session, "id": b_skeleton }),
+    )
+    .await;
+    assert_eq!(
+        code(&other),
+        Some(coqo_protocol::methods::codes::UNKNOWN_SKELETON),
+        "{other:?}"
+    );
     // B's thread named as A's: not found, so nothing about it shows.
     let other = agent
         .request::<tm::AgentReply>(tm::AgentReplyParams {
@@ -618,8 +692,11 @@ async fn a_session_token_reaches_only_its_own_workspace() {
         a_buffer.buffer,
         &a_buffer.replica,
         &a_session,
-        1,
-        a_thread,
+        &Owned {
+            question: 1,
+            thread: a_thread,
+            skeleton: &a_skeleton,
+        },
     ) {
         let result = call(&agent, kind, name, params).await;
         assert!(result.is_ok(), "{name} on A: {result:?}");

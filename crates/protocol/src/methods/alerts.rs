@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 
 use super::agents::SessionId;
 use super::questions::QuestionId;
+use super::skeletons::SkeletonId;
 use super::workspace::{RootId, WorkspaceId};
 use crate::method::{Method, Topic};
 
@@ -123,13 +124,25 @@ pub enum AlertTarget {
         /// Where.
         location: FileLocation,
     },
+    /// A skeleton an agent proposed: its review (or the chat, until there
+    /// is one).
+    Skeleton {
+        /// The proposing session.
+        session: SessionId,
+        /// The skeleton.
+        skeleton: SkeletonId,
+        /// The revision under review.
+        revision: u32,
+    },
 }
 
 impl AlertTarget {
     /// The agent session it opens, if it is one's.
     pub fn session(&self) -> Option<&SessionId> {
         match self {
-            Self::Session { session } | Self::Question { session, .. } => Some(session),
+            Self::Session { session }
+            | Self::Question { session, .. }
+            | Self::Skeleton { session, .. } => Some(session),
             Self::File { .. } => None,
         }
     }
@@ -149,7 +162,7 @@ pub struct Alert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
     /// The source that raised it: a core source (`agents.permission`,
-    /// `agents.question`, `agents.blocked`, `agents.error`, `agents.done`)
+    /// `agents.skeleton`, `agents.question`, `agents.blocked`, `agents.error`, `agents.done`)
     /// or a mod's alert source id.
     pub source: String,
     /// The source's key for it: raising under the same source and key

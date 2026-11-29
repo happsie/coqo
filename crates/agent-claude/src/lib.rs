@@ -177,7 +177,14 @@ mod tests {
         // It costs context on every turn.
         let words = text.split_whitespace().count();
         assert!(words <= 260, "{words} words");
+        // The skeleton tools come with their guide rule and skill (#281,
+        // ADR 0035); until then their descriptions and the server's
+        // instructions say when to call them.
+        let pending = ["propose_skeleton", "await_skeleton"];
         for tool in coqo_protocol::methods::mcp::CORE_TOOLS {
+            if pending.contains(&tool) {
+                continue;
+            }
             assert!(text.contains(tool), "the guide does not mention {tool}");
         }
     }

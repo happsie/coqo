@@ -92,6 +92,7 @@ impl Fold {
             | SessionUpdate::State { .. }
             | SessionUpdate::Question(_)
             | SessionUpdate::Walkthrough(_)
+            | SessionUpdate::Skeleton(_)
             | SessionUpdate::Closed
             | SessionUpdate::Reopened => {}
         }

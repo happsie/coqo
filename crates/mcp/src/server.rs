@@ -30,7 +30,9 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      do not decide it: call ask_question anchored to the lines it affects (it blocks until \
      answered, or use wait:false and await_answer later). But when a skill or the user says \
      how to ask (AskUserQuestion, or a question in the chat), ask that way; Coqo pins it to \
-     code itself. Also: \
+     code itself. Before you write a change of several files or with choices in it, propose \
+     its skeleton with propose_skeleton and wait for the user's review; in plan mode, call \
+     this instead of writing a plan or calling ExitPlanMode. Also: \
      editor_context first when the user says \"this\", \"here\", \"the selection\" or \"the \
      open file\"; editor_reveal to show the user code you are talking about or just changed; \
      ask_question for any other question about specific code; annotate to pin a non-blocking \
@@ -71,8 +73,15 @@ fn to_mcp(def: ToolDefinition) -> McpTool {
     if let Some(title) = def.title {
         tool = tool.with_title(title);
     }
-    if def.read_only {
-        tool = tool.with_annotations(ToolAnnotations::new().read_only(true));
+    if def.read_only || def.closed_world {
+        let mut annotations = ToolAnnotations::new();
+        if def.read_only {
+            annotations = annotations.read_only(true);
+        }
+        if def.closed_world {
+            annotations = annotations.open_world(false);
+        }
+        tool = tool.with_annotations(annotations);
     }
     tool
 }

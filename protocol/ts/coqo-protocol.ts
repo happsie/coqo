@@ -23,6 +23,7 @@ export const ErrorCodes = {
   INVALID_QUERY: 2001,
   INVALID_REQUEST: -32600,
   INVALID_SETTING: 2202,
+  INVALID_SKELETON: 2302,
   INVALID_WALKTHROUGH: 1702,
   IO_ERROR: 1009,
   METHOD_NOT_FOUND: -32601,
@@ -46,6 +47,8 @@ export const ErrorCodes = {
   SESSION_CLOSED: 1104,
   SESSION_ENDED: 1110,
   SETTINGS_FILE_INVALID: 2203,
+  SKELETON_CLOSED: 2303,
+  SKELETON_NOT_REVIEWED: 2304,
   SPAWN_FAILED: 1302,
   STALE_SELECTION: 1602,
   STORAGE_ERROR: 1109,
@@ -59,6 +62,7 @@ export const ErrorCodes = {
   UNKNOWN_ROOT: 1002,
   UNKNOWN_SESSION: 1101,
   UNKNOWN_SETTING: 2201,
+  UNKNOWN_SKELETON: 2301,
   UNKNOWN_SUBSCRIPTION: -32004,
   UNKNOWN_THREAD: 1801,
   UNKNOWN_TOOL: 1401,
@@ -202,7 +206,7 @@ export type Alert = {
   seq: number;
   /** The agent session it is about, if any. */
   session?: SessionId | null;
-  /** The source that raised it: a core source (`agents.permission`, `agents.question`, `agents.blocked`, `agents.error`, `agents.done`) or a mod's alert source id. */
+  /** The source that raised it: a core source (`agents.permission`, `agents.skeleton`, `agents.question`, `agents.blocked`, `agents.error`, `agents.done`) or a mod's alert source id. */
   source: string;
   /** Where opening it goes. */
   target?: AlertTarget | null;
@@ -273,6 +277,14 @@ export type AlertTarget = {
   kind: "file";
   /** Where. */
   location: FileLocation;
+} | {
+  kind: "skeleton";
+  /** The revision under review. */
+  revision: number;
+  /** The proposing session. */
+  session: SessionId;
+  /** The skeleton. */
+  skeleton: SkeletonId;
 };
 
 /** Result of [`MarkRead`], [`Dismiss`] and [`DismissAll`]. */
@@ -346,6 +358,20 @@ export type AnchorSymbol = {
   lineOffset?: number;
   /** Its containers and name, outermost first: `["shapes", "Circle", "area"]`. */
   path: Array<string>;
+};
+
+/** Params of [`Answer`]. */
+export type AnswerDecisionParams = {
+  /** The decision (id). */
+  decision: string;
+  /** The skeleton. */
+  id: SkeletonId;
+  /** The option chosen, by its label. */
+  option?: string | null;
+  /** The revision under review. */
+  revision: number;
+  /** The answer in the user's words. */
+  text?: string | null;
 };
 
 /** Params of [`Answer`]. */
@@ -914,6 +940,16 @@ export type CreateSessionParams = {
   workspace?: string | null;
 };
 
+/** Params of [`Create`]. */
+export type CreateSkeletonParams = {
+  /** The proposing agent session. */
+  session: string;
+  /** The [`SkeletonDraft`], as the agent wrote it. Checked by the daemon, which reports every problem at once, so it is any JSON here. */
+  skeleton: SkeletonDraft;
+  /** The proposing session's workspace. */
+  workspace: WorkspaceId;
+};
+
 /** Who last changed a criterion. */
 export type CriterionAuthor = "agent" | "user";
 
@@ -982,6 +1018,42 @@ export type DaemonStatus = {
   uptimeMs: number;
   /** The daemon's version, e.g. `0.1.0`. */
   version: string;
+};
+
+/** A choice that is the user's, and their answer. */
+export type Decision = {
+  /** The user's answer; absent until they give one. Approving waits for every decision's. */
+  answer?: DecisionAnswer | null;
+  /** The elements it is about (ids), at least one. */
+  elementRefs: Array<string>;
+  /** Unique among the decisions. */
+  id: string;
+  /** The choices; empty for a free-text answer. */
+  options?: Array<string>;
+  /** The question (markdown). */
+  question: string;
+};
+
+/** The user's answer to a decision: one of its options, their own words, or both. */
+export type DecisionAnswer = {
+  /** When, Unix milliseconds. */
+  at: number;
+  /** The option chosen, by its label. */
+  option?: string | null;
+  /** The answer in the user's words. */
+  text?: string | null;
+};
+
+/** A choice that is the user's. */
+export type DecisionDraft = {
+  /** The elements (ids) it is about: at least one. The question is shown on the first. */
+  element_refs: Array<string>;
+  /** Unique among the decisions: `d1`, `currency`. */
+  id: string;
+  /** The choices, as short labels: none (a free-text answer) or 2 to 6. The user can also answer in their own words. */
+  options?: Array<string>;
+  /** The question, in markdown. */
+  question: string;
 };
 
 /** Result of [`DeleteComment`]. */
@@ -1187,6 +1259,37 @@ export type EditorTab = {
   /** The lines on screen, if the tab is visible. */
   visible?: LineRange | null;
 };
+
+/** One piece of a stored skeleton. */
+export type Element = {
+  /** For `flow`. */
+  flow?: Flow | null;
+  /** Unique within the skeleton. */
+  id: string;
+  /** Shape or flow. */
+  kind: ElementKind;
+  /** What this piece is for, one line. */
+  role: string;
+  /** For `shape`. */
+  shape?: Shape | null;
+};
+
+/** One piece of a skeleton: `shape` (with `shape`) or `flow` (with `flow`). */
+export type ElementDraft = {
+  /** Where the logic goes and its steps; required for (and only for) `flow`. */
+  flow?: FlowDraft | null;
+  /** Unique within the skeleton (letters, digits, `.`, `_`, `-`; at most 32): `refund-api`, `e1`. */
+  id: string;
+  /** `shape` for files, types and signatures; `flow` for logic inside existing code. */
+  kind: ElementKind;
+  /** One line: what this piece is for. */
+  role: string;
+  /** The file and its stub; required for (and only for) `shape`. */
+  shape?: ShapeDraft | null;
+};
+
+/** The two kinds of element. */
+export type ElementKind = "shape" | "flow";
 
 /** How a frame's payload is encoded.  JSON is mandatory and is always used for the handshake. MessagePack is optional and is switched on for the rest of the connection when both sides list it in the handshake; it is intended for hot paths (buffer ops, trace streams). */
 export type Encoding = "json" | "msgpack";
@@ -1411,6 +1514,56 @@ export type FindResult = {
 
 /** How strongly a finding written as text is worded (ADR 0030): the severity words of its line or heading. It sets the note's colour. */
 export type FindingLevel = "critical" | "warning" | "note";
+
+/** A flow element's place and steps, as stored. */
+export type Flow = {
+  /** The existing code the logic goes into. */
+  anchor: SkeletonAnchor;
+  /** The steps, in the order the code runs. */
+  steps: Array<FlowStep>;
+};
+
+/** Lines of an existing file, as it is now (open buffers with their unsaved edits). */
+export type FlowAnchorDraft = {
+  /** Last line, 1-based, inclusive. Default: `start_line`. */
+  end_line?: number | null;
+  /** The file, relative to the root or absolute inside the workspace. */
+  path: string;
+  /** Root id. Default: the first root, or the root an absolute path is in. */
+  root?: RootId | null;
+  /** First line, 1-based. */
+  start_line: number;
+  /** Code that must be in those lines (a line of it is enough; whitespace is ignored), so a stale line number is caught. */
+  text?: string | null;
+};
+
+/** A flow element's place in the existing code and its steps. One anchor per element: logic that goes into two places is two flow elements (ADR 0036). */
+export type FlowDraft = {
+  /** The existing code the logic goes into (usually the function), as the file is now. */
+  anchor: FlowAnchorDraft;
+  /** The intent steps, in the order the code runs: 1 to 20. */
+  steps: Array<FlowStepDraft>;
+};
+
+/** One intent step, as stored. */
+export type FlowStep = {
+  /** The line its code goes after, pinned as a one-line anchor (shown as a ghost line under it). */
+  after: SkeletonAnchor;
+  /** Unique within the skeleton. */
+  id: string;
+  /** The intent, one line. */
+  text: string;
+};
+
+/** One intent step of a flow element. */
+export type FlowStepDraft = {
+  /** The 1-based line of the anchored code this step's code goes after (inside the anchor's lines). Default: where the step before goes; for the first step, after the anchor's first line (e.g. the function's signature). */
+  after_line?: number | null;
+  /** Unique within the skeleton: `s1`, `reject-over-refund`. */
+  id: string;
+  /** One line the user could disagree with: "Reject if amount > remaining refundable", not "loop over the line items". */
+  text: string;
+};
 
 /** What a fold holds (LSP's `FoldingRangeKind`). */
 export type FoldKind = "region" | "comment" | "imports";
@@ -1727,6 +1880,16 @@ export type MarkReadParams = {
   ids?: Array<AlertId>;
   /** And every unread alert of this agent session (its chat is on screen). */
   session?: SessionId | null;
+};
+
+/** Params of [`MarkSeen`]. */
+export type MarkSeenParams = {
+  /** The elements (ids) the user has now seen (every changed line of each on screen, ADR 0035). Added to those seen before. */
+  elements: Array<string>;
+  /** The skeleton. */
+  id: SkeletonId;
+  /** The revision under review. */
+  revision: number;
 };
 
 /** Where a match is: its line and character columns, as [`SearchMatch`] gives them. */
@@ -2558,6 +2721,14 @@ export type RevertResult = {
   rev: number;
 };
 
+/** What stands between a revision and its approval. */
+export type ReviewGaps = {
+  /** Decisions (ids) without an answer. */
+  unanswered?: Array<string>;
+  /** Elements (ids) not seen yet. */
+  unseen?: Array<string>;
+};
+
 /** Params of [`Pending`] and [`Discard`]. */
 export type ReviewParams = {
   /** Only comments on threads started in this diff. */
@@ -3019,7 +3190,7 @@ export type SessionUpdate = {
   /** Turn number. */
   turn: number;
   update: "turn_ended";
-} | Question | WalkthroughSummary | {
+} | Question | WalkthroughSummary | SkeletonSummary | {
   update: "closed";
 } | {
   update: "reopened";
@@ -3134,6 +3305,39 @@ export type SettingsProblem = {
 /** How important a note is. */
 export type Severity = "info" | "warning";
 
+/** A shape element's file and stub, as stored. */
+export type Shape = {
+  /** The `text_hash` (ADR 0013) of the existing file (`moved_from` for a move) as Coqo saw it when proposed (the open buffer, else the disk), so approving can tell that it changed since; absent for `add`. */
+  baseHash?: string | null;
+  /** What happens to the file. */
+  change: ShapeChange;
+  /** The file it moves from (same root), for `move`. */
+  movedFrom?: string | null;
+  /** `/`-separated path relative to the root. */
+  path: string;
+  /** The root `path` is relative to. */
+  root: RootId;
+  /** The stub code: the whole file as it will be. */
+  stub?: string | null;
+};
+
+/** What a shape element does to its file. */
+export type ShapeChange = "add" | "modify" | "remove" | "move";
+
+/** A shape element's file and stub. */
+export type ShapeDraft = {
+  /** `add` (a new file), `modify`, `remove` or `move` (from `moved_from`). */
+  change: ShapeChange;
+  /** The file it moves from (same root); only for `move`. */
+  moved_from?: string | null;
+  /** The file, relative to the root or absolute inside the workspace. */
+  path: string;
+  /** Root id from `editor_context`. Default: the first root, or the root an absolute path is in. */
+  root?: RootId | null;
+  /** The stub code, always the whole file as it will be: for `add` the new file, for `modify` the existing file with the new or changed declarations stubbed in (the code that stays, as it is). New declarations have a one-line doc comment each and bodies unimplemented. Required for `add` and `modify`, optional for `move` (if its declarations change too), none for `remove`. */
+  stub?: string | null;
+};
+
 /** Params of `daemon/shutdown`. */
 export type ShutdownParams = {
   /** Stop even if work is busy. */
@@ -3147,6 +3351,210 @@ export type ShutdownResult = {
   /** Whether the daemon is stopping. It closes every connection and exits shortly after answering. */
   stopping: boolean;
 };
+
+/** One revision of a proposed skeleton. */
+export type Skeleton = {
+  /** Proposed, Unix milliseconds. */
+  createdAt: number;
+  /** Who proposed it. */
+  createdBy: SkeletonAuthor;
+  /** The acceptance criteria (ids) it is meant to meet. */
+  criteriaRefs?: Array<string>;
+  /** The user's choices, with their answers. */
+  decisions?: Array<Decision>;
+  /** The pieces, in the agent's order. */
+  elements: Array<Element>;
+  /** The skeleton, the same for every revision. */
+  id: SkeletonId;
+  /** How it ended; absent while it is proposed. */
+  outcome?: SkeletonOutcome | null;
+  /** The user's progress through the review. */
+  review?: SkeletonReview;
+  /** This revision, from 1. */
+  revision: number;
+  /** The session's mode (its ACP mode id, e.g. `plan`) when this revision was proposed, so approving knows what the session ran in; absent for a provider without modes. */
+  sessionMode?: string | null;
+  /** Where it is. */
+  state: SkeletonState;
+  /** The change and its approach (markdown). */
+  summary: string;
+  /** The change, in a few words. */
+  title: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Code a skeleton is pinned to, and where it is now. */
+export type SkeletonAnchor = {
+  /** The code as proposed (ADR 0013). */
+  anchor: CodeAnchor;
+  /** Where it is now: set by [`Get`], absent elsewhere. */
+  resolution?: AnchorResolution | null;
+};
+
+/** Who proposed a skeleton. */
+export type SkeletonAuthor = {
+  /** Its provider (`claude-code`), or `agent` if the session is unknown. */
+  agent: string;
+  /** The agent session. */
+  session: SessionId;
+};
+
+/** An event of [`Changes`]. */
+export type SkeletonChange = {
+  /** What happened. */
+  kind: SkeletonChangeKind;
+  /** The revision as it is now. */
+  summary: SkeletonSummary;
+};
+
+/** What happened to a skeleton revision. */
+export type SkeletonChangeKind = "proposed" | "reviewed" | "resolved";
+
+/** Params of the [`Changes`] topic. */
+export type SkeletonChangesParams = {
+  /** Only this workspace's skeletons. */
+  workspace?: WorkspaceId | null;
+};
+
+/** A comment the user left in the review, on an element, a step or lines. */
+export type SkeletonComment = {
+  /** The element it is on (id); absent for the skeleton as a whole. */
+  element?: string | null;
+  /** The lines it is on, 0-based, `end` inclusive: of the element's stub (shape) or of its file (flow). */
+  lines?: LineRange | null;
+  /** The flow step it is on (id). */
+  step?: string | null;
+  /** What the user wrote (markdown). */
+  text: string;
+};
+
+/** A skeleton as an agent proposes it with `propose_skeleton`: the change's structure before it is written. Shape elements are the public surface as stubs (declarations, a one-line doc comment each, bodies left unimplemented: `todo!()`, `throw new UnsupportedOperationException()`, plus empty tests named after the acceptance criteria); flow elements are the logic added inside existing code as one-line intent steps, each a branch, an ordering constraint, a side effect, an error path or a boundary the user could disagree with. Nothing is written to the files before the user approves it. Coqo fills in the id, revision, author and time. Lines are 1-based. */
+export type SkeletonDraft = {
+  /** The acceptance criteria (ids, from `set_acceptance_criteria`) the skeleton is meant to meet. */
+  criteria_refs?: Array<string>;
+  /** The choices that are the user's, each about one or more elements: at most 20. The user answers every one before approving. */
+  decisions?: Array<DecisionDraft>;
+  /** The pieces of the change: 1 to 60. Only the public surface is shape. */
+  elements: Array<ElementDraft>;
+  /** The change and its approach in two to five sentences (markdown). */
+  summary: string;
+  /** The change, in a few words ("Partial refunds"). */
+  title: string;
+};
+
+/** What the user changed in one element during the review. */
+export type SkeletonEdit = {
+  /** The change as a unified diff against the proposal: of the stub (shape), or of the steps one per line (flow). */
+  diff: string;
+  /** The element (id). */
+  element: string;
+};
+
+/** Identifies a skeleton across its revisions: a slug of its first title and a random suffix, e.g. `refund-limits-3f2a9c1b`. Assigned by the daemon. */
+export type SkeletonId = string;
+
+/** Result of [`List`]. */
+export type SkeletonList = {
+  /** Newest first. */
+  skeletons: Array<SkeletonSummary>;
+};
+
+/** Params of [`List`]. */
+export type SkeletonListParams = {
+  /** Every revision, not only each skeleton's latest. */
+  allRevisions?: boolean;
+  /** Only this session's. */
+  session?: SessionId | null;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** How a proposal ended, and what the user said: what `propose_skeleton` (and `await_skeleton`) returns to the agent. Approving and sending back (#275) produce it; the daemon also makes one when a revision is superseded. The decisions' answers are on the skeleton itself. */
+export type SkeletonOutcome = {
+  /** When, Unix milliseconds. */
+  at: number;
+  /** The user's comments, each on its element, step or lines. */
+  comments?: Array<SkeletonComment>;
+  /** What the user changed, per element (approved: these are part of the contract; sent back: what the next revision should take on). */
+  edits?: Array<SkeletonEdit>;
+  /** What the user said about the skeleton as a whole (sending it back: what to change). */
+  note?: string | null;
+  /** Superseded: the revision that replaced it. */
+  supersededBy?: number | null;
+  /** How it ended. */
+  verdict: SkeletonVerdict;
+  /** Approved: the files written into the worktree. */
+  written?: Array<WrittenFile>;
+};
+
+/** Params of [`Get`]. */
+export type SkeletonParams = {
+  /** The skeleton. */
+  id: SkeletonId;
+  /** The revision. Default: the latest. */
+  revision?: number | null;
+};
+
+/** One thing wrong with a draft. */
+export type SkeletonProblem = {
+  /** What is wrong and how to fix it. */
+  message: string;
+  /** Where, as a JSON path into the draft: `elements[2].flow.steps[0].after_line` (empty for the whole draft). */
+  path: string;
+};
+
+/** The `data` of [`INVALID_SKELETON`](super::codes::INVALID_SKELETON). */
+export type SkeletonProblems = {
+  /** Every problem found, in document order. */
+  problems: Array<SkeletonProblem>;
+};
+
+/** The user's progress through a revision's review. */
+export type SkeletonReview = {
+  /** The elements (ids) that are new or changed since the previous revision ([`Element::unchanged_from`]), in element order; empty for revision 1. A changed element is to be seen again and the decisions on it answered again; an unchanged one keeps both. */
+  changed?: Array<string>;
+  /** The elements (ids) the user has seen, in element order. The UI decides when an element counts as seen (once every changed line of it has been on screen in the review, ADR 0035; opening it from the outline only navigates) and reports it with `skeletons/markSeen`; the daemon records it. Approving waits for every element. */
+  seen?: Array<string>;
+};
+
+/** Where a skeleton revision is. */
+export type SkeletonState = "proposed" | "changes_requested" | "approved" | "superseded" | "abandoned";
+
+/** A skeleton revision in a list, the transcript and change events. */
+export type SkeletonSummary = {
+  /** How many of them are answered. */
+  answered?: number;
+  /** Proposed, Unix milliseconds. */
+  createdAt: number;
+  /** How many decisions. */
+  decisions?: number;
+  /** How many flow elements. */
+  flows: number;
+  /** The skeleton. */
+  id: SkeletonId;
+  /** When it ended, Unix milliseconds. */
+  resolvedAt?: number | null;
+  /** The revision, from 1. */
+  revision: number;
+  /** How many elements are seen. */
+  seen?: number;
+  /** The proposing session. */
+  session: SessionId;
+  /** How many shape elements. */
+  shapes: number;
+  /** Where it is. */
+  state: SkeletonState;
+  /** Title. */
+  title: string;
+  /** How it ended, once it has. */
+  verdict?: SkeletonVerdict | null;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** How a proposal ended. */
+export type SkeletonVerdict = "approved" | "changes_requested" | "superseded" | "abandoned";
 
 /** A run of cells with one style, starting at column `col`. Each character of `text` takes one cell, or two in a `wide` span (CJK, emoji). Blank default-styled cells are left out. */
 export type Span = {
@@ -4050,6 +4458,18 @@ export type WatchParams = {
   workspace: WorkspaceId;
 };
 
+/** Params of [`Watch`]. */
+export type WatchSkeletonParams = {
+  /** The skeleton. */
+  id: SkeletonId;
+  /** The revision. Default: the latest. */
+  revision?: number | null;
+  /** The proposing agent session. */
+  session: string;
+  /** The proposing session's workspace. */
+  workspace: WorkspaceId;
+};
+
 /** Result of `coqo/hello`, sent by the server. */
 export type Welcome = {
   /** The server's build id. Equal builds are compatible by definition; different builds are compatible when the protocol versions are. */
@@ -4211,6 +4631,16 @@ export type WorktreesResult = {
   worktrees: Array<Worktree>;
   /** Where [`AddWorktree`] puts new ones: `<parent>/<repo>-worktrees` beside the main worktree. */
   worktreesDir: string;
+};
+
+/** A file approving wrote into the worktree. */
+export type WrittenFile = {
+  /** What was done to it. */
+  change: ShapeChange;
+  /** `/`-separated path relative to the root. */
+  path: string;
+  /** The root. */
+  root: RootId;
 };
 
 /** Requests: method name → params and result. */
@@ -4463,6 +4893,16 @@ export interface Requests {
   "settings/get": { params: GetParams; result: GetResult };
   /** Write one setting to the user's or a workspace's settings.toml, keeping comments. (client→server) */
   "settings/set": { params: SetParams; result: SetResult };
+  /** A workspace's skeletons, newest first: each one's latest revision, or every revision. (client→server) */
+  "skeletons/list": { params: SkeletonListParams; result: SkeletonList };
+  /** One skeleton revision, flow anchors resolved against the files as they are now. (client→server) */
+  "skeletons/get": { params: SkeletonParams; result: Skeleton };
+  /** The user opened elements of a skeleton under review. (client→server) */
+  "skeletons/markSeen": { params: MarkSeenParams; result: SkeletonSummary };
+  /** The user answered a decision of a skeleton under review. (client→server) */
+  "skeletons/answer": { params: AnswerDecisionParams; result: SkeletonSummary };
+  /** An agent proposes a skeleton (its next revision); every problem of a bad draft is reported at once. (client→server) */
+  "skeletons/create": { params: CreateSkeletonParams; result: Skeleton };
 }
 
 /** Notifications: method name → params. */
@@ -4513,6 +4953,10 @@ export interface Topics {
   "search/run": { params: RunParams2; event: SearchEvent };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
+  /** An agent waits for its proposal: the revision now, then each change until it ends. */
+  "skeletons/watch": { params: WatchSkeletonParams; event: Skeleton };
+  /** Skeleton revisions proposed, reviewed or resolved (live only). */
+  "skeletons/changes": { params: SkeletonChangesParams; event: SkeletonChange };
 }
 
 /** Encode one frame: u32 big-endian length, then the JSON payload. */

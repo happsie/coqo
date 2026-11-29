@@ -19,6 +19,8 @@
 //! | `await_answer` | wait for the answer to an earlier question | `questions/watch` |
 //! | `annotate` | a note pinned to code, non-blocking | `questions/create` |
 //! | `set_acceptance_criteria` | the task's acceptance criteria and whether each holds | `sessions/setCriteria` |
+//! | `propose_skeleton` | the skeleton of a change before it is written; waits for the review unless `wait: false` | `skeletons/create`, `skeletons/watch` |
+//! | `await_skeleton` | wait for the review of an earlier skeleton | `skeletons/watch` |
 //! | `publish_walkthrough` | a code walkthrough of the finished change, checked in full | `walkthroughs/create` |
 //! | `reply_to_review` | answer a thread of the user's code review, optionally resolving it | `review/reply` |
 //!
@@ -40,6 +42,7 @@ pub mod daemon;
 mod editor;
 pub mod questions;
 mod review;
+pub mod skeleton;
 mod status;
 mod walkthrough;
 
@@ -47,12 +50,13 @@ pub use criteria::SetAcceptanceCriteriaTool;
 pub use editor::{EditorContextTool, EditorRevealTool};
 pub use questions::{AnnotateTool, AskQuestionTool, AwaitAnswerTool};
 pub use review::ReplyToReviewTool;
+pub use skeleton::{AwaitSkeletonTool, ProposeSkeletonTool};
 pub use status::SetStatusTool;
 pub use walkthrough::PublishWalkthroughTool;
 
 /// Register the core tools.
 pub fn core(registry: &ToolRegistry) {
-    let tools: [Arc<dyn Tool>; 9] = [
+    let tools: [Arc<dyn Tool>; 11] = [
         Arc::new(EditorContextTool),
         Arc::new(EditorRevealTool),
         Arc::new(SetStatusTool),
@@ -60,6 +64,8 @@ pub fn core(registry: &ToolRegistry) {
         Arc::new(AwaitAnswerTool),
         Arc::new(AnnotateTool),
         Arc::new(SetAcceptanceCriteriaTool),
+        Arc::new(ProposeSkeletonTool),
+        Arc::new(AwaitSkeletonTool),
         Arc::new(PublishWalkthroughTool),
         Arc::new(ReplyToReviewTool),
     ];

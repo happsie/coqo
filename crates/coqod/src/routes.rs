@@ -30,6 +30,7 @@ use crate::provenance::{self, Provenance};
 use crate::questions::{self, QuestionService};
 use crate::search::{self, SearchService};
 use crate::settings::{self, SettingsService};
+use crate::skeletons::{self, SkeletonService};
 use crate::syntax::{self, SyntaxService};
 use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
@@ -100,7 +101,18 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     )?;
     moves.follow(Arc::clone(&questions) as Arc<dyn FollowsMoves>);
     let router = questions::register(router, Arc::clone(&questions));
-    let router = alerts::register(router, alerts::open(ctx, sessions.clone(), questions)?);
+    let skeletons = SkeletonService::open(
+        &ctx.data.global_db(),
+        Arc::clone(&workspaces),
+        Arc::clone(&buffers),
+        Some(sessions.clone()),
+        Some(Arc::clone(&questions)),
+    )?;
+    let router = skeletons::register(router, Arc::clone(&skeletons));
+    let router = alerts::register(
+        router,
+        alerts::open(ctx, sessions.clone(), questions, skeletons)?,
+    );
     let thread_service = ThreadService::open(
         &ctx.data.global_db(),
         Arc::clone(&workspaces),

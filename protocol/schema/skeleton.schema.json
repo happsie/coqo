@@ -1,0 +1,333 @@
+{
+  "$comment": "Generated from crates/protocol (SkeletonDraft) by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit.",
+  "$defs": {
+    "DecisionDraft": {
+      "additionalProperties": false,
+      "description": "A choice that is the user's.",
+      "properties": {
+        "element_refs": {
+          "description": "The elements (ids) it is about: at least one. The question is shown\non the first.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "id": {
+          "description": "Unique among the decisions: `d1`, `currency`.",
+          "pattern": "^[A-Za-z0-9._-]{1,32}$",
+          "type": "string"
+        },
+        "options": {
+          "description": "The choices, as short labels: none (a free-text answer) or 2 to 6.\nThe user can also answer in their own words.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 6,
+          "type": "array"
+        },
+        "question": {
+          "description": "The question, in markdown.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "question",
+        "element_refs"
+      ],
+      "type": "object"
+    },
+    "ElementDraft": {
+      "additionalProperties": false,
+      "description": "One piece of a skeleton: `shape` (with `shape`) or `flow` (with\n`flow`).",
+      "properties": {
+        "flow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FlowDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the logic goes and its steps; required for (and only for)\n`flow`."
+        },
+        "id": {
+          "description": "Unique within the skeleton (letters, digits, `.`, `_`, `-`; at most\n32): `refund-api`, `e1`.",
+          "pattern": "^[A-Za-z0-9._-]{1,32}$",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ElementKind",
+          "description": "`shape` for files, types and signatures; `flow` for logic inside\nexisting code."
+        },
+        "role": {
+          "description": "One line: what this piece is for.",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShapeDraft"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The file and its stub; required for (and only for) `shape`."
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ElementKind": {
+      "description": "The two kinds of element.",
+      "oneOf": [
+        {
+          "const": "shape",
+          "description": "A new or changed file, type or signature, as stub code. Only the\npublic surface is shape; private helpers are the agent's business.",
+          "type": "string"
+        },
+        {
+          "const": "flow",
+          "description": "Logic added inside existing code, as ordered intent steps anchored\nbetween the statements where it will go.",
+          "type": "string"
+        }
+      ]
+    },
+    "FlowAnchorDraft": {
+      "additionalProperties": false,
+      "description": "Lines of an existing file, as it is now (open buffers with their\nunsaved edits).",
+      "properties": {
+        "end_line": {
+          "description": "Last line, 1-based, inclusive. Default: `start_line`.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, relative to the root or absolute inside the workspace.",
+          "type": "string"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Root id. Default: the first root, or the root an absolute path is\nin."
+        },
+        "start_line": {
+          "description": "First line, 1-based.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "text": {
+          "description": "Code that must be in those lines (a line of it is enough;\nwhitespace is ignored), so a stale line number is caught.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "start_line"
+      ],
+      "type": "object"
+    },
+    "FlowDraft": {
+      "additionalProperties": false,
+      "description": "A flow element's place in the existing code and its steps. One anchor\nper element: logic that goes into two places is two flow elements\n(ADR 0036).",
+      "properties": {
+        "anchor": {
+          "$ref": "#/$defs/FlowAnchorDraft",
+          "description": "The existing code the logic goes into (usually the function), as\nthe file is now."
+        },
+        "steps": {
+          "description": "The intent steps, in the order the code runs: 1 to 20.",
+          "items": {
+            "$ref": "#/$defs/FlowStepDraft"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "anchor",
+        "steps"
+      ],
+      "type": "object"
+    },
+    "FlowStepDraft": {
+      "additionalProperties": false,
+      "description": "One intent step of a flow element.",
+      "properties": {
+        "after_line": {
+          "description": "The 1-based line of the anchored code this step's code goes after\n(inside the anchor's lines). Default: where the step before goes;\nfor the first step, after the anchor's first line (e.g. the\nfunction's signature).",
+          "format": "uint32",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Unique within the skeleton: `s1`, `reject-over-refund`.",
+          "pattern": "^[A-Za-z0-9._-]{1,32}$",
+          "type": "string"
+        },
+        "text": {
+          "description": "One line the user could disagree with: \"Reject if amount > remaining\nrefundable\", not \"loop over the line items\".",
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "text"
+      ],
+      "type": "object"
+    },
+    "RootId": {
+      "description": "Identifies a root within its workspace. Stable for the root's lifetime and\nnever reused within the workspace.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ShapeChange": {
+      "description": "What a shape element does to its file.",
+      "oneOf": [
+        {
+          "const": "add",
+          "description": "A new file (it must not exist yet); `stub` is the whole file as a\nstub.",
+          "type": "string"
+        },
+        {
+          "const": "modify",
+          "description": "An existing file gets new or changed declarations; `stub` is the\nwhole new file: the code that stays, as it is, with the new\ndeclarations stubbed in.",
+          "type": "string"
+        },
+        {
+          "const": "remove",
+          "description": "An existing file is deleted; no stub.",
+          "type": "string"
+        },
+        {
+          "const": "move",
+          "description": "An existing file (`moved_from`) moves to `path`, which must not\nexist yet; `stub` only if its declarations change too.",
+          "type": "string"
+        }
+      ]
+    },
+    "ShapeDraft": {
+      "additionalProperties": false,
+      "description": "A shape element's file and stub.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/ShapeChange",
+          "description": "`add` (a new file), `modify`, `remove` or `move` (from\n`moved_from`)."
+        },
+        "moved_from": {
+          "description": "The file it moves from (same root); only for `move`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, relative to the root or absolute inside the workspace.",
+          "type": "string"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Root id from `editor_context`. Default: the first root, or the root\nan absolute path is in."
+        },
+        "stub": {
+          "description": "The stub code, always the whole file as it will be: for `add` the\nnew file, for `modify` the existing file with the new or changed\ndeclarations stubbed in (the code that stays, as it is). New\ndeclarations have a one-line doc comment each and bodies\nunimplemented. Required for `add` and `modify`, optional for `move`\n(if its declarations change too), none for `remove`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "change"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "coqo://schemas/skeleton.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A skeleton as an agent proposes it with `propose_skeleton`: the change's\nstructure before it is written. Shape elements are the public surface as\nstubs (declarations, a one-line doc comment each, bodies left\nunimplemented: `todo!()`, `throw new UnsupportedOperationException()`,\nplus empty tests named after the acceptance criteria); flow elements are\nthe logic added inside existing code as one-line intent steps, each a\nbranch, an ordering constraint, a side effect, an error path or a\nboundary the user could disagree with. Nothing is written to the files\nbefore the user approves it. Coqo fills in the id, revision, author and\ntime. Lines are 1-based.",
+  "properties": {
+    "criteria_refs": {
+      "description": "The acceptance criteria (ids, from `set_acceptance_criteria`) the\nskeleton is meant to meet.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "decisions": {
+      "description": "The choices that are the user's, each about one or more elements:\nat most 20. The user answers every one before approving.",
+      "items": {
+        "$ref": "#/$defs/DecisionDraft"
+      },
+      "maxItems": 20,
+      "type": "array"
+    },
+    "elements": {
+      "description": "The pieces of the change: 1 to 60. Only the public surface is\nshape.",
+      "items": {
+        "$ref": "#/$defs/ElementDraft"
+      },
+      "maxItems": 60,
+      "minItems": 1,
+      "type": "array"
+    },
+    "summary": {
+      "description": "The change and its approach in two to five sentences (markdown).",
+      "minLength": 1,
+      "type": "string"
+    },
+    "title": {
+      "description": "The change, in a few words (\"Partial refunds\").",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "summary",
+    "elements"
+  ],
+  "title": "Coqo skeleton",
+  "type": "object"
+}

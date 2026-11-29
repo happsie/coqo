@@ -39,3 +39,4 @@ Architecture decisions for Coqo, one file per decision. See [ADR 0001](0001-reco
 | [0033](0033-mods-from-github.md) | Mods from GitHub repositories: pinned installs, a dry-run plan, content mods, and Claude plugins in Coqo's sessions | Accepted |
 | [0034](0034-fetch-pull-push.md) | Fetch, pull and push through the user's own `git`: never prompting, redacted URLs, fast-forward-only pulls, never forced | Accepted |
 | [0035](0035-skeleton-plan-mode.md) | The skeleton on Claude Code's plan mode: `propose_skeleton` replaces ExitPlanMode, and approval plus `session/set_mode` is one approval (spike S8) | Accepted |
+| [0036](0036-skeletons.md) | Skeletons: the draft and its schema, checked in full; one skeleton per session with every revision kept; the review state gated in the daemon; `propose_skeleton` waits for an outcome that resolve hooks finish first | Accepted |

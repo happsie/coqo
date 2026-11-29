@@ -114,6 +114,13 @@ fn rejected(problems: Problems) -> ErrorObject {
 
 /// `title` as an id: a slug and a random suffix (`volume-discount-3f2a9c1b`).
 fn new_id(title: &str) -> WalkthroughId {
+    WalkthroughId(slug_id(title, "walkthrough"))
+}
+
+/// `title` as an id: a slug (`fallback` if it has none) and a random
+/// suffix, `volume-discount-3f2a9c1b` (skeletons' ids are made this way
+/// too).
+pub(crate) fn slug_id(title: &str, fallback: &str) -> String {
     let mut slug = String::new();
     for c in title.chars() {
         if c.is_ascii_alphanumeric() {
@@ -126,25 +133,25 @@ fn new_id(title: &str) -> WalkthroughId {
         }
     }
     let slug = slug.trim_matches('-');
-    let slug = if slug.is_empty() { "walkthrough" } else { slug };
+    let slug = if slug.is_empty() { fallback } else { slug };
     let mut bytes = [0u8; 4];
     if getrandom::fill(&mut bytes).is_err() {
         // Unique enough: the clock.
         bytes = (Timestamp::now().0 as u32).to_be_bytes();
     }
     let suffix: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    WalkthroughId(format!("{slug}-{suffix}"))
+    format!("{slug}-{suffix}")
 }
 
 /// How a root is named in messages.
-fn root_name(ws: &WorkspaceInfo, root: RootId) -> String {
+pub(crate) fn root_name(ws: &WorkspaceInfo, root: RootId) -> String {
     match ws.roots.iter().find(|r| r.id == root) {
         Some(r) => format!("root {} ({})", root.0, r.path),
         None => format!("root {}", root.0),
     }
 }
 
-fn roots_list(ws: &WorkspaceInfo) -> String {
+pub(crate) fn roots_list(ws: &WorkspaceInfo) -> String {
     ws.roots
         .iter()
         .map(|r| format!("{} ({})", r.id.0, r.path))
@@ -324,8 +331,8 @@ fn coverage_problems(c: &WalkthroughCoverage, pr: &mut Problems) {
 }
 
 /// Where a draft's path is: its root and the path relative to it, or why
-/// not.
-fn locate(
+/// not (the skeleton's checks use it too).
+pub(crate) fn locate(
     ws: &WorkspaceInfo,
     path: &str,
     root: Option<RootId>,
@@ -363,7 +370,12 @@ fn locate(
 }
 
 /// Why a file could not be read, for the agent.
-fn file_problem(ws: &WorkspaceInfo, root: RootId, path: &str, e: &ErrorObject) -> String {
+pub(crate) fn file_problem(
+    ws: &WorkspaceInfo,
+    root: RootId,
+    path: &str,
+    e: &ErrorObject,
+) -> String {
     match e.code {
         codes::PATH_OUTSIDE_WORKSPACE => {
             format!(
@@ -394,6 +406,47 @@ fn rev_problem(ws: &WorkspaceInfo, root: RootId, rev: &str, e: &RevError) -> Str
         ),
         RevError::Invalid => format!("`{rev}` is not a revision name"),
         RevError::NoGit(e) => format!("git could not be run to resolve `{rev}`: {e}"),
+    }
+}
+
+/// A file as anchors see it now: the open buffer with its unsaved edits,
+/// else the file on disk (the skeleton's checks read files this way too).
+pub(crate) async fn current_text(
+    workspaces: &Arc<WorkspaceService>,
+    buffers: &Arc<BufferService>,
+    workspace: &WorkspaceId,
+    root: RootId,
+    path: &str,
+) -> Result<Text, ErrorObject> {
+    let file = workspaces
+        .resolve_file(workspace.clone(), root, path.to_owned())
+        .await?;
+    if let Some(buffer) = buffers.buffer_at(workspace, &file.real)
+        && let Ok(view) = buffers.anchor_view(buffer, None)
+    {
+        return Ok(Text {
+            text: view.text,
+            buffer: Some((buffer, view.rev)),
+            ..Text::default()
+        });
+    }
+    let read = workspaces
+        .read_file(ReadParams {
+            workspace: workspace.clone(),
+            root,
+            path: path.to_owned(),
+            max_bytes: Some(MAX_READ_LIMIT),
+        })
+        .await?;
+    match read.text {
+        Some(text) => Ok(Text {
+            text,
+            ..Text::default()
+        }),
+        None => Err(ErrorObject::new(
+            codes::UNSUPPORTED_ENCODING,
+            format!("{path} is not a text file"),
+        )),
     }
 }
 
@@ -515,46 +568,14 @@ impl WalkthroughService {
         });
     }
 
-    /// A file as anchors see it now: the open buffer with its unsaved
-    /// edits, else the file on disk.
+    /// A file as anchors see it now.
     async fn text_of(
         &self,
         workspace: &WorkspaceId,
         root: RootId,
         path: &str,
     ) -> Result<Text, ErrorObject> {
-        let file = self
-            .workspaces
-            .resolve_file(workspace.clone(), root, path.to_owned())
-            .await?;
-        if let Some(buffer) = self.buffers.buffer_at(workspace, &file.real)
-            && let Ok(view) = self.buffers.anchor_view(buffer, None)
-        {
-            return Ok(Text {
-                text: view.text,
-                buffer: Some((buffer, view.rev)),
-                ..Text::default()
-            });
-        }
-        let read = self
-            .workspaces
-            .read_file(ReadParams {
-                workspace: workspace.clone(),
-                root,
-                path: path.to_owned(),
-                max_bytes: Some(MAX_READ_LIMIT),
-            })
-            .await?;
-        match read.text {
-            Some(text) => Ok(Text {
-                text,
-                ..Text::default()
-            }),
-            None => Err(ErrorObject::new(
-                codes::UNSUPPORTED_ENCODING,
-                format!("{path} is not a text file"),
-            )),
-        }
+        current_text(&self.workspaces, &self.buffers, workspace, root, path).await
     }
 
     /// The publishing session's acceptance criteria and provider.

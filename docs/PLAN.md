@@ -303,7 +303,8 @@ Hard rules, documented in `agent-claude` and in CONTRIBUTING: no claude.ai OAuth
 | `annotate` | Non-blocking anchored info or warning note ([ADR 0016](adr/0016-anchored-questions.md)) |
 | `set_status` | A short status line, optional progress, and `working \| blocked \| done`, which feeds alerts (`needs_input` comes from questions; [ADR 0015](adr/0015-agent-state-and-status.md)) |
 | `set_acceptance_criteria` | Registers the task's acceptance criteria (`AC1`, …) and, as the agent verifies them, each one's status (`pending \| met \| failed \| unknown`) and evidence; shown in the chat's session panel, where the user can mark them too ([ADR 0017](adr/0017-acceptance-criteria.md)) |
-| `propose_skeleton` | Proposes the change's skeleton before it is written and blocks until the user approves it or sends it back (§7.11); not offered when `skeleton.mode` is `never` |
+| `propose_skeleton` | Proposes the change's skeleton before it is written and blocks until the user approves it or sends it back, or returns an id when `wait: false` (§7.11). Read-only to the harness (`readOnlyHint`, `openWorldHint: false`), so it runs in plan mode, where it is the plan's approval ([ADR 0035](adr/0035-skeleton-plan-mode.md), [ADR 0036](adr/0036-skeletons.md)); not offered when `skeleton.mode` is `never` |
+| `await_skeleton` | Waits for the review of an earlier skeleton |
 | `publish_walkthrough` | Publishes a walkthrough (§7.6) |
 | `reply_to_review` | Replies in a review thread the user sent (§7.7), optionally resolving it ([ADR 0022](adr/0022-review-threads.md)) |
 | `request_review` | Asks the user to review the diff |
@@ -404,8 +405,8 @@ Blocking calls send MCP progress notifications so they don't time out. Agents wi
 
 | Kind | For | Form | Checked afterwards by |
 |---|---|---|---|
-| **Shape** | New or changed files, types and signatures | Stub code: the declarations, a one-line doc comment each, and bodies left unimplemented (`todo!()`, `throw new UnsupportedOperationException()`), plus empty tests named after the acceptance criteria | Comparing files, public symbols and signatures |
-| **Flow** | Logic added inside existing code | Ordered **intent steps**, one line each, anchored between the existing statements where the code will go | Every step has a hunk, and every hunk belongs to an element |
+| **Shape** | New or changed files, types and signatures | Stub code, the whole file as it will be (a changed file keeps its other code as it is): the new declarations, a one-line doc comment each, and bodies left unimplemented (`todo!()`, `throw new UnsupportedOperationException()`), plus empty tests named after the acceptance criteria | Comparing files, public symbols and signatures |
+| **Flow** | Logic added inside existing code | Ordered **intent steps**, one line each, anchored between the existing statements where the code will go. One anchor per element (the function the logic goes into), and each step goes after a line of it; logic in two functions is two elements | Every step has a hunk, and every hunk belongs to an element |
 
 ```
 fn process_refund(order_id, amount) {
@@ -428,18 +429,20 @@ fn process_refund(order_id, amount) {
 - **Approval is one step.** Coqo switches the session back to the mode it had (`session/set_mode`, `acceptEdits` if it started in plan), writes the stubs, and only then returns the tool result. That is one approval, and the same turn goes on to the build.
 - **Terminal mode is the exception.** Coqo can't change a TUI's mode or answer its plan dialog, so a terminal session stays in the user's mode. It relies on the agent stopping at the blocking tool, which it did in every eval run, and Coqo flags any file change while a proposal is open.
 
-**Schema** (generated from the Rust types and served as an MCP resource, like the walkthrough's):
+**Schema** (generated from the Rust types and served as an MCP resource, like the walkthrough's; [ADR 0036](adr/0036-skeletons.md)):
 ```
 Skeleton { id, revision, title, summary, criteria_refs[], elements[], decisions[],
-           state: proposed|changes_requested|approved|superseded, created_by, created_at }
+           state: proposed|changes_requested|approved|superseded|abandoned,
+           review { seen[], changed[] }, outcome?, created_by, session_mode?, created_at }
 Element  { id, role (one line: what this piece is for), kind: shape|flow,
-           shape: { path, change: add|modify|remove|move, moved_from?, stub },
-           flow:  { anchor (the insertion point), steps[{ id, text }] } }
-Decision { id, question, options[], element_refs[] }
+           shape: { path, change: add|modify|remove|move, moved_from?, stub, base_hash },
+           flow:  { anchor (the code it goes into), steps[{ id, text, after_line }] } }
+Decision { id, question, options[], element_refs[], answer? }
 ```
+The agent writes everything but the fields Coqo fills in (`id`, `revision`, `state`, `review`, `outcome`, `created_by`, `session_mode`, `created_at`, `base_hash`). The daemon checks a proposal in full before storing it and reports every problem with its JSON path, as for walkthroughs. That covers paths inside the workspace, targets that exist (or not, for `add`), flow anchors against the files as they are, and ids and references. A session has one skeleton, and each proposal is its next revision; a new one supersedes the open one. The review state (each decision's answer, the elements seen) is stored with the revision, so the daemon refuses an approval with gaps. Elements a revision leaves unchanged keep their seen mark and their decisions' answers. Protocol: `skeletons/create`, `skeletons/watch`, `skeletons/list`, `skeletons/get`, `skeletons/markSeen`, `skeletons/answer`, and the topic `skeletons/changes`.
 
 **Flow:**
-1. **Propose:** the agent explores, then calls `propose_skeleton`. It blocks with progress like `ask_question` (or `wait: false`), the session is `needs_input`, and an alert is raised (§7.9).
+1. **Propose:** the agent explores, then calls `propose_skeleton`. It blocks with progress like `ask_question` (or `wait: false`, then `await_skeleton`), the session is `needs_input`, an alert is raised (§7.9, source `agents.skeleton`), and the proposal is a transcript update.
 2. **Skeleton review** (board 9): an outline of the elements (files → symbols, marked new, changed, removed or moved, with each function's flow steps under it, and a seen mark on each) beside the stub diff, with the flow steps as ghost lines and each decision as an anchored question (§7.5) on its element. The user edits stubs and steps directly (rename, move, change a signature, reword, reorder, add or delete a step), comments on lines through review threads (§7.7), and then **approves** (enabled only once every decision is answered and every element seen) or **sends it back** (always available). Sending back returns the comments and edits as the tool result, and the agent's next revision is shown as a change against the last one.
 3. **Contract:** on approval Coqo records what was agreed: the files, the public symbols and their signatures (from the approved stubs, with `coqo-syntax`) and the flow steps.
 4. **Build:** the agent fills the skeleton in. If the shape turns out wrong, it proposes a new revision instead of drifting.
