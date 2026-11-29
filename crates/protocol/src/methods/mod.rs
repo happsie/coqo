@@ -50,8 +50,12 @@
 //!   demand (check out, state, update).
 //! - [`prs`]: `prs/*`, one change request read from its code host for the
 //!   PR view: details, files, file contents, review threads, conversation.
+//! - [`ai_review`]: `prs/*` AI review drafts: comments a review skill
+//!   drafted, kept in the daemon until the user accepts, edits or discards
+//!   them.
 
 pub mod agents;
+pub mod ai_review;
 pub mod alerts;
 pub mod buffer;
 pub mod codehosts;
@@ -196,6 +200,10 @@ pub mod codes {
     /// The change request has no local worktree yet (`prs/checkout` makes
     /// one).
     pub const PR_NO_WORKTREE: i64 = 1610;
+    /// The agent session's workspace is not a change request's local
+    /// worktree, so there is no change request to draft review comments
+    /// for (`prs/proposeDrafts`).
+    pub const NOT_A_PR_WORKTREE: i64 = 1611;
 
     /// No walkthrough has the given id (it was deleted).
     pub const UNKNOWN_WALKTHROUGH: i64 = 1701;
@@ -211,6 +219,12 @@ pub mod codes {
     /// The comment is not the caller's to change: an agent's reply, or one
     /// from GitHub.
     pub const NOT_YOUR_COMMENT: i64 = 1803;
+    /// No AI review draft has the given id (it was discarded).
+    pub const UNKNOWN_DRAFT: i64 = 1804;
+    /// The AI review draft was made for an older head of its change
+    /// request, or was already accepted: it can't be added to the review.
+    /// Discard it, or run the review again.
+    pub const DRAFT_NOT_ACCEPTABLE: i64 = 1805;
 
     /// No mod handles a command with the given id (its mod was disabled,
     /// say): list the commands again.

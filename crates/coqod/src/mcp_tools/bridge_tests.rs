@@ -299,6 +299,7 @@ async fn core_tools_end_to_end() {
             "editor_context",
             "editor_reveal",
             PROBE_TOOL,
+            "propose_review_comments",
             "propose_skeleton",
             "publish_walkthrough",
             "reply_to_review",
@@ -1697,4 +1698,31 @@ async fn never_leaves_the_skeleton_tools_out_of_the_list() {
         err.rpc().map(|e| e.code),
         Some(coqo_protocol::codes::FORBIDDEN)
     );
+}
+
+/// `propose_review_comments` through the real daemon: a session that is
+/// not in a pull request's worktree is told so, and nothing is drafted.
+/// (Drafting itself is tested in `ai_review::tests`, over a scripted host.)
+#[tokio::test]
+async fn propose_review_comments_outside_a_pr_worktree_says_so() {
+    let h = Harness::start();
+    let ui = h.ui().await;
+    let (a_dir, a) = project(&ui).await;
+    let token = h.ctx.auth.mint_session(a.id.0.clone(), "s-1").unwrap();
+    let mut agent = Agent::start(h.connect(token).await, &a).await;
+    let e = agent
+        .error(
+            "propose_review_comments",
+            json!({ "comments": [{
+                "path": "src/lib.rs", "start_line": 1,
+                "title": "Off by one.", "body": "The loop skips the last item.",
+            }] }),
+        )
+        .await;
+    assert!(e.contains("not in a pull request's local worktree"), "{e}");
+    let e = agent
+        .error("propose_review_comments", json!({ "comments": [] }))
+        .await;
+    assert!(e.contains("comments"), "{e}");
+    drop(a_dir);
 }

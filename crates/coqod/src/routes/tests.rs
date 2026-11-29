@@ -56,6 +56,7 @@ const SESSION_ROUTES: &[(&str, AccessKind)] = &[
     ("mcp/call", AccessKind::Check),
     ("mcp/tools", AccessKind::Workspace),
     ("mcp/toolsChanged", AccessKind::Workspace),
+    ("prs/proposeDrafts", AccessKind::Check),
     ("questions/create", AccessKind::Check),
     ("questions/watch", AccessKind::Check),
     ("review/reply", AccessKind::Check),
@@ -393,6 +394,18 @@ fn probes(
             RouteKind::Method,
             json!({ "workspace": ws.id, "session": session, "thread": thread, "body": "Probed." }),
         ),
+        // A draft from the session: these workspaces are not a pull
+        // request's worktree, so past the access check it is refused with
+        // `NOT_A_PR_WORKTREE` ([`reached`]).
+        (
+            "prs/proposeDrafts",
+            RouteKind::Method,
+            json!({
+                "workspace": ws.id,
+                "session": session,
+                "drafts": [{ "path": file, "title": "Probe", "body": "Probing." }],
+            }),
+        ),
         (
             agm::SetStatus::NAME,
             RouteKind::Method,
@@ -503,6 +516,15 @@ async fn skeleton_of(admin: &Client, ws: &WorkspaceInfo, session: &SessionId) ->
         .await
         .unwrap();
     s["id"].as_str().unwrap().to_owned()
+}
+
+/// The call got past the access check: it succeeded, or `prs/proposeDrafts`
+/// refused it for its own reason (the probes' workspaces are not a pull
+/// request's worktree).
+fn reached(name: &str, result: &Result<Value, ProtocolError>) -> bool {
+    result.is_ok()
+        || (name == "prs/proposeDrafts"
+            && code(result) == Some(coqo_protocol::methods::codes::NOT_A_PR_WORKTREE))
 }
 
 async fn call(
@@ -717,14 +739,14 @@ async fn a_session_token_reaches_only_its_own_workspace() {
         },
     ) {
         let result = call(&agent, kind, name, params).await;
-        assert!(result.is_ok(), "{name} on A: {result:?}");
+        assert!(reached(name, &result), "{name} on A: {result:?}");
     }
 
     // The daemon token reaches B, and the daemon-level routes.
     for (name, kind, params) in b_probes {
         let result = call(&admin, kind, name, params).await;
         assert!(
-            result.is_ok(),
+            reached(name, &result),
             "{name} on B with the daemon token: {result:?}"
         );
     }

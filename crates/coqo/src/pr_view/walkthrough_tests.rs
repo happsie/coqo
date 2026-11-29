@@ -64,7 +64,7 @@ use crate::{
 const BEFORE: &str = "pub fn price(units: u32) -> u32 {\n    units * 10\n}\n";
 const AFTER: &str = "pub fn price(units: u32) -> u32 {\n    units * 10 - discount(units)\n}\n\npub fn discount(units: u32) -> u32 {\n    if units >= 100 {\n        units\n    } else {\n        0\n    }\n}\n";
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -82,7 +82,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
 
-fn id() -> ChangeRef {
+pub(super) fn id() -> ChangeRef {
     ChangeRef {
         repo: RepoRef {
             provider: "github".into(),
@@ -94,7 +94,7 @@ fn id() -> ChangeRef {
     }
 }
 
-fn name(id: &str) -> ElementId {
+pub(super) fn name(id: &str) -> ElementId {
     ElementId::Name(id.to_owned().into())
 }
 
@@ -104,10 +104,10 @@ fn name(id: &str) -> ElementId {
 /// #7's head, made from the clone at `clone` (not cloned while it is
 /// missing), opened as a workspace. The walkthroughs' PR index too.
 #[derive(Debug)]
-struct FakeWorktrees {
+pub(super) struct FakeWorktrees {
     clone: PathBuf,
     dir: PathBuf,
-    made: Mutex<Option<PrWorktree>>,
+    pub(super) made: Mutex<Option<PrWorktree>>,
     reasons: Mutex<Vec<Option<CheckoutReason>>>,
 }
 
@@ -182,24 +182,24 @@ impl coqod::walkthroughs::PrIndex for FakeWorktrees {
 
 // ---- the fixture ------------------------------------------------------------------
 
-struct Env {
-    tmp: tempfile::TempDir,
-    daemon: AgentDaemon,
-    host: Arc<MockHost>,
-    worktrees: Arc<FakeWorktrees>,
+pub(super) struct Env {
+    pub(super) tmp: tempfile::TempDir,
+    pub(super) daemon: AgentDaemon,
+    pub(super) host: Arc<MockHost>,
+    pub(super) worktrees: Arc<FakeWorktrees>,
     /// Where the UI opens: a folder of its own.
-    home: PathBuf,
+    pub(super) home: PathBuf,
     /// The user's clone of acme/app (made by the test, or by the UI).
     clone: PathBuf,
     bare: PathBuf,
-    merge_base: String,
-    head: String,
+    pub(super) merge_base: String,
+    pub(super) head: String,
 }
 
 impl Env {
     /// The host's repository with #7's head, a scripted host for it, and
     /// the daemon; the user's clone made when `cloned`.
-    fn new(provider: &ScriptedProvider, cloned: bool) -> Self {
+    pub(super) fn new(provider: &ScriptedProvider, cloned: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         let bare = root.join("origin.git");
@@ -254,7 +254,7 @@ impl Env {
                     status: FileStatus::Modified,
                     additions: 9,
                     deletions: 1,
-                    patch: Some("@@".into()),
+                    patch: Some("@@ -1,3 +1,11 @@".into()),
                 }],
             );
             s.contents
@@ -271,8 +271,26 @@ impl Env {
         let registry = Arc::new(coqo_githost::registry::HostRegistry::new());
         registry.insert(Arc::clone(&host) as Arc<dyn coqo_githost::GitHost>);
         let fake = Arc::clone(&worktrees);
+        let db = coqo_storage::DataDirs::at(root.join("daemon").join("data")).global_db();
         let daemon = AgentDaemon::with_routes(&root.join("daemon"), provider, move |router, s| {
-            let prs = coqod::pr_view::PrService::new(registry);
+            let prs = coqod::pr_view::PrService::new(Arc::clone(&registry));
+            // The AI review's drafts (#110), over the review threads.
+            let router = match &s.threads {
+                Some(threads) => {
+                    threads.attach_hosts(registry);
+                    coqod::ai_review::register(
+                        router,
+                        coqod::ai_review::AiReviewService::open(
+                            &db,
+                            Arc::clone(&prs),
+                            Arc::clone(threads),
+                            Arc::clone(&fake) as Arc<dyn coqod::walkthroughs::PrIndex>,
+                        )
+                        .unwrap(),
+                    )
+                }
+                None => router,
+            };
             s.walkthroughs
                 .link_attach(coqod::pr_attach::PrAttachments::new(Arc::clone(&prs))
                     as Arc<dyn coqod::walkthroughs::PrAttach>);
@@ -311,7 +329,7 @@ impl Env {
         }
     }
 
-    fn reasons(&self) -> Vec<Option<CheckoutReason>> {
+    pub(super) fn reasons(&self) -> Vec<Option<CheckoutReason>> {
         self.worktrees.reasons.lock().unwrap().clone()
     }
 
@@ -388,13 +406,13 @@ fn draft(base: &str, head: &str) -> Value {
 
 // ---- the UI -----------------------------------------------------------------------
 
-struct Ui {
-    cx: TestAppContext,
+pub(super) struct Ui {
+    pub(super) cx: TestAppContext,
     window: AnyWindowHandle,
     shell: Entity<Shell>,
 }
 
-fn open_ui(folder: &Path, paths: &DaemonPaths) -> Ui {
+pub(super) fn open_ui(folder: &Path, paths: &DaemonPaths) -> Ui {
     let cx = TestAppContext::single();
     cx.executor().allow_parking();
     let config_paths = paths.clone();
@@ -429,7 +447,7 @@ fn open_ui(folder: &Path, paths: &DaemonPaths) -> Ui {
 }
 
 impl Ui {
-    fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+    pub(super) fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
         self.cx
             .update_window(self.window, |_, window, cx| {
                 window.render_frame(cx);
@@ -438,7 +456,7 @@ impl Ui {
             .unwrap()
     }
 
-    fn wait_for(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
+    pub(super) fn wait_for(&mut self, what: &str, done: impl Fn(&mut Self) -> bool) {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             self.cx.run_until_parked();
@@ -451,18 +469,18 @@ impl Ui {
         }
     }
 
-    fn exists(&mut self, id: &str) -> bool {
+    pub(super) fn exists(&mut self, id: &str) -> bool {
         let id = name(id);
         self.frame(|window, _| window.try_find(id).is_some())
     }
 
-    fn click(&mut self, id: &str) {
+    pub(super) fn click(&mut self, id: &str) {
         let id = name(id);
         self.frame(|window, cx| window.click(id, cx));
     }
 
     /// #7's PR view, open in the dock.
-    fn open_pr(&mut self) -> Entity<PrView> {
+    pub(super) fn open_pr(&mut self) -> Entity<PrView> {
         let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
         self.frame(|window, cx| super::open(&dock, id(), window, cx))
             .expect("the PR view")
@@ -519,7 +537,7 @@ impl Ui {
     }
 }
 
-fn working(release: &Arc<Notify>) -> Vec<Script> {
+pub(super) fn working(release: &Arc<Notify>) -> Vec<Script> {
     vec![
         Script::Update(AgentUpdate::AgentMessageChunk(Block::text(
             "Reading the diff.",

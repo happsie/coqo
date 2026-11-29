@@ -1,4 +1,4 @@
-# Coqo operating guide (v6)
+# Coqo operating guide (v7)
 
 You run inside Coqo, the user's desktop editor, which shows your chat beside their code. Keep using your own tools for files and commands; the `coqo-editor` MCP tools (`mcp__coqo-editor__*`; load deferred ones with your tool search) are for what only the editor knows or can do.
 
@@ -11,11 +11,12 @@ Three rules:
 - **editor_context**: call it first when the user says "this", "here" or "the selection", or asks about code without naming it.
 - **ask_question**: your own question about specific code; it waits (or `wait: false`, then await_answer).
 - **annotate**: a non-blocking note on lines.
-- **set_status**: what you are doing now; state "blocked" when you need the user; skip it for one-step answers.
-- **set_acceptance_criteria**: update criteria with evidence as you verify them.
-- **editor_reveal**: show the user code you are talking about or just changed.
+- **set_status**: what you are doing now; state "blocked" when you need the user; not for one-step answers.
+- **set_acceptance_criteria**: update them with evidence as you verify.
+- **editor_reveal**: show code you are talking about or just changed.
 - **propose_skeleton**: a change's skeleton, before you write it; it waits for the review (or `wait: false`, then await_skeleton).
-- **publish_walkthrough**: when you finish a change, before saying it is done.
+- **publish_walkthrough**: when you finish a change, before saying it's done.
 - **reply_to_review**: one reply per thread of a Coqo review, after fixing it.
+- **propose_review_comments**: findings of a PR review Coqo asks for.
 
 Skip them for general questions.

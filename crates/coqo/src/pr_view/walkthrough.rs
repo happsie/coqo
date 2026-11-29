@@ -176,7 +176,10 @@ pub fn coverage_label(c: &WalkthroughCoverage) -> String {
     }
 }
 
-async fn call<M: Method>(params: M::Params, cx: &mut AsyncApp) -> Result<M::Result, DaemonError>
+pub(super) async fn call<M: Method>(
+    params: M::Params,
+    cx: &mut AsyncApp,
+) -> Result<M::Result, DaemonError>
 where
     M::Params: Send + 'static,
     M::Result: Send + 'static,
@@ -193,7 +196,7 @@ where
 }
 
 /// What a failure says.
-fn failure(e: &DaemonError) -> String {
+pub(super) fn failure(e: &DaemonError) -> String {
     match e {
         DaemonError::NotConnected => "Not connected to coqod".to_owned(),
         DaemonError::Rpc(e) => e.message.clone(),
@@ -691,7 +694,7 @@ impl PrWalkthroughPanel {
 
 // ---- rendering ------------------------------------------------------------------
 
-fn button(
+pub(super) fn button(
     id: &'static str,
     label: impl Into<SharedString>,
     primary: bool,
@@ -716,7 +719,7 @@ fn button(
     base.id(id).test_support().flex_none().child(label.into())
 }
 
-fn link(
+pub(super) fn link(
     id: &'static str,
     label: impl Into<SharedString>,
     cx: &App,
