@@ -42,8 +42,8 @@ use coqo_protocol::methods::agents::{
 ///
 /// The Claude adapter passes these on the CLI's argv, which other local users
 /// can read through `/proc` (ADR 0005), so `env` must never hold a lasting
-/// secret. The `coqo-editor` server carries a one-time token there, spent
-/// when the server connects (ADR 0012).
+/// secret. The `coqo-editor` server carries a one-time token there, held by
+/// the server's connection while it lasts (ADR 0012, ADR 0048).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct McpServer {
     /// Server name, as the agent shows it.

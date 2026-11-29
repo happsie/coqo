@@ -69,7 +69,7 @@ Tools that mods contribute (#70) run in the daemon, where the mods are. The brid
 
 - Every agent session gets the editor tools by default; nothing to switch on.
 - Agents get editor tools through the route policy, scoped to their own workspace and session, with no lasting credential on any command line or in any file.
-- If an agent restarts its MCP server within a session (Claude Code's `/mcp` reconnect, say), the new bridge's token is already spent and it fails to attach. The session's next start or resume gets a working one. A refresh path is a follow-up (#199). The session shows `editorTools: disconnected` meanwhile (#201).
+- If an agent restarts its MCP server within a session (Claude Code's `/mcp` reconnect, say), the new bridge shows a token that was already redeemed. *Superseded by [ADR 0048](0048-editor-mcp-restarts.md) (#199):* a one-time token is held by one connection at a time, and it is armed again for 15 s after that connection closes, while its session is open.
 - A same-uid process that reads the token off the command line first can take the bridge's place for one connection. The real bridge then fails visibly. Same-uid processes can read `coqod.token` anyway (ADR 0007), so this adds no new access.
 - Session closes now cut live connections. Daemon-token connections are never cut.
 - `coqod` grows a subcommand and `rmcp` joins the dependency tree of `coqod` (and only `coqod`).
