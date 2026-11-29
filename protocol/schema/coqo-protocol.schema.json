@@ -8015,6 +8015,24 @@
       ],
       "type": "object"
     },
+    "InstallParams2": {
+      "description": "Params of [`Install`].",
+      "properties": {
+        "language": {
+          "description": "The language whose server to install.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "language"
+      ],
+      "type": "object"
+    },
     "InstanceInfo": {
       "description": "One server process for one project root.",
       "properties": {
@@ -8101,6 +8119,169 @@
         "key",
         "set"
       ],
+      "type": "object"
+    },
+    "LanguageInfo": {
+      "description": "One language of the bolt.",
+      "properties": {
+        "estimateBytes": {
+          "description": "About how much memory it takes when on: the most it took in this\nworkspace before, else a typical figure.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "extensions": {
+          "description": "File extensions it covers, without the dot (`kt`, `kts`).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "files": {
+          "description": "Files of the language in the workspace (0 when it is on without\nany).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Its key (`kotlin`): the server's first language id.",
+          "type": "string"
+        },
+        "install": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstallInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How Coqo could install its server, when it is missing."
+        },
+        "message": {
+          "description": "The last error (a crash, a failed install), if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name (`Kotlin`).",
+          "type": "string"
+        },
+        "on": {
+          "description": "The user wants it on.",
+          "type": "boolean"
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Progress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Work in progress (importing, indexing)."
+        },
+        "rssBytes": {
+          "description": "Resident memory of its processes now, while running.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "server": {
+          "description": "The server that runs for it (`kotlin-lsp`).",
+          "type": "string"
+        },
+        "serverLabel": {
+          "description": "Its short name for the bolt (`kotlin-lsp`, `jdtls`).",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/OnSource",
+          "description": "Where `on` comes from."
+        },
+        "state": {
+          "$ref": "#/$defs/LanguageState",
+          "description": "What it is doing."
+        },
+        "wokenByAgent": {
+          "description": "Running only because an agent's tool woke it; it sleeps again after\nthe agents' idle time.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "extensions",
+        "server",
+        "serverLabel",
+        "on",
+        "source",
+        "wokenByAgent",
+        "state",
+        "files"
+      ],
+      "type": "object"
+    },
+    "LanguageState": {
+      "description": "What a language's server is doing.",
+      "oneOf": [
+        {
+          "const": "sleeping",
+          "description": "Not running: off, or on and stopped while idle. Syntax only.",
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Spawned, initializing (or restarting after a crash).",
+          "type": "string"
+        },
+        {
+          "const": "indexing",
+          "description": "Running, importing or indexing the project.",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "Running and idle: full intellisense.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It kept crashing; switch it off and on again.",
+          "type": "string"
+        },
+        {
+          "const": "missing",
+          "description": "Its server is not installed.",
+          "type": "string"
+        },
+        {
+          "const": "installing",
+          "description": "Its server is being installed.",
+          "type": "string"
+        }
+      ]
+    },
+    "LanguagesChanged": {
+      "description": "An event of [`Changes`]: something about the workspace's languages\nchanged; list them again.",
+      "properties": {
+        "language": {
+          "description": "The language that changed, when it is one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "LineEnding": {
@@ -8223,6 +8404,19 @@
       "type": "object"
     },
     "ListParams": {
+      "description": "Params of [`List`] and the [`Changes`] topic.",
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "ListParams2": {
       "description": "Params of [`List`].",
       "properties": {
         "includeClosed": {
@@ -8268,7 +8462,7 @@
       ],
       "type": "object"
     },
-    "ListParams2": {
+    "ListParams3": {
       "description": "Params of [`List`].",
       "properties": {
         "workspace": {
@@ -8285,7 +8479,7 @@
       },
       "type": "object"
     },
-    "ListParams3": {
+    "ListParams4": {
       "description": "Params of [`List`].",
       "properties": {
         "session": {
@@ -8309,7 +8503,7 @@
       ],
       "type": "object"
     },
-    "ListParams4": {
+    "ListParams5": {
       "description": "Params of [`List`].",
       "properties": {
         "diff": {
@@ -8347,7 +8541,7 @@
       ],
       "type": "object"
     },
-    "ListParams5": {
+    "ListParams6": {
       "description": "Params of `codehosts/list` and `codehosts/changes`.",
       "type": "object"
     },
@@ -8375,6 +8569,39 @@
       "type": "object"
     },
     "ListResult2": {
+      "description": "Result of [`List`].",
+      "properties": {
+        "agentIdleMinutes": {
+          "description": "Minutes an agent-woken server stays up after the agents' last call\n(`intellisense.agent_idle_minutes`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "agentsWake": {
+          "description": "Agents' language tools may wake a sleeping server\n(`intellisense.agents_wake`).",
+          "type": "boolean"
+        },
+        "indexing": {
+          "description": "The file index was still being built: more languages may come.",
+          "type": "boolean"
+        },
+        "languages": {
+          "description": "The languages found in the workspace (by its files' extensions),\nand any language that is on or awake without files, in the\nregistry's order.",
+          "items": {
+            "$ref": "#/$defs/LanguageInfo"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "languages",
+        "agentsWake",
+        "agentIdleMinutes",
+        "indexing"
+      ],
+      "type": "object"
+    },
+    "ListResult3": {
       "description": "Result of [`List`].",
       "properties": {
         "commands": {
@@ -9275,6 +9502,31 @@
         {
           "const": "unsupported",
           "description": "There are no releases for this platform.",
+          "type": "string"
+        }
+      ]
+    },
+    "OnSource": {
+      "description": "Why a language is on or off.",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "Nothing sets it: off.",
+          "type": "string"
+        },
+        {
+          "const": "user",
+          "description": "`intellisense.<language>` in the user's settings.",
+          "type": "string"
+        },
+        {
+          "const": "repository",
+          "description": "`intellisense.<language>` in the workspace's `.coqo/settings.toml`.",
+          "type": "string"
+        },
+        {
+          "const": "workspace",
+          "description": "The bolt's switch, for this workspace.",
           "type": "string"
         }
       ]
@@ -15367,6 +15619,29 @@
       "type": "object"
     },
     "SetParams": {
+      "description": "Params of [`Set`].",
+      "properties": {
+        "language": {
+          "description": "The language's key (`kotlin`).",
+          "type": "string"
+        },
+        "on": {
+          "description": "On (start its server) or off (stop it and free its memory).",
+          "type": "boolean"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "language",
+        "on"
+      ],
+      "type": "object"
+    },
+    "SetParams2": {
       "description": "Params of `secrets/set`. Its `Debug` never shows the value.",
       "properties": {
         "key": {
@@ -15384,7 +15659,7 @@
       ],
       "type": "object"
     },
-    "SetParams2": {
+    "SetParams3": {
       "description": "Params of [`Set`].",
       "properties": {
         "key": {
@@ -20919,7 +21194,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams2"
+        "$ref": "#/$defs/ListParams3"
       },
       "result": {
         "$ref": "#/$defs/AlertList"
@@ -21059,7 +21334,7 @@
       },
       "kind": "topic",
       "params": {
-        "$ref": "#/$defs/ListParams5"
+        "$ref": "#/$defs/ListParams6"
       }
     },
     "codehosts/list": {
@@ -21067,7 +21342,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams5"
+        "$ref": "#/$defs/ListParams6"
       },
       "result": {
         "$ref": "#/$defs/CodeHostsList"
@@ -21136,7 +21411,7 @@
         "type": "null"
       },
       "result": {
-        "$ref": "#/$defs/ListResult2"
+        "$ref": "#/$defs/ListResult3"
       }
     },
     "commands/run": {
@@ -21722,6 +21997,50 @@
       },
       "result": {
         "$ref": "#/$defs/InboxSnapshot"
+      }
+    },
+    "intellisense/changes": {
+      "description": "A workspace's bolt languages changed; list them again (live only).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/LanguagesChanged"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ListParams"
+      }
+    },
+    "intellisense/install": {
+      "description": "Install a language's missing server (UNSUPPORTED until Coqo can install servers).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/InstallParams2"
+      },
+      "result": {
+        "$ref": "#/$defs/LanguageInfo"
+      }
+    },
+    "intellisense/list": {
+      "description": "The ⚡ bolt's languages in a workspace: on or off and why, their server's state and memory (starts what should be on).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ListParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ListResult2"
+      }
+    },
+    "intellisense/set": {
+      "description": "Switch a language's server on or off in a workspace, and remember it.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/LanguageInfo"
       }
     },
     "lsp/applyCodeAction": {
@@ -22389,7 +22708,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams"
+        "$ref": "#/$defs/ListParams2"
       },
       "result": {
         "$ref": "#/$defs/QuestionList"
@@ -22499,7 +22818,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/SetParams"
+        "$ref": "#/$defs/SetParams2"
       },
       "result": {
         "type": "null"
@@ -22730,7 +23049,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/SetParams2"
+        "$ref": "#/$defs/SetParams3"
       },
       "result": {
         "$ref": "#/$defs/SetResult"
@@ -23052,7 +23371,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams4"
+        "$ref": "#/$defs/ListParams5"
       },
       "result": {
         "$ref": "#/$defs/ThreadList"
@@ -23173,7 +23492,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ListParams3"
+        "$ref": "#/$defs/ListParams4"
       },
       "result": {
         "$ref": "#/$defs/WalkthroughList"

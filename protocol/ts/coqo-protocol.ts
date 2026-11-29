@@ -2743,6 +2743,14 @@ export type InstallParams = {
   install: string;
 };
 
+/** Params of [`Install`]. */
+export type InstallParams2 = {
+  /** The language whose server to install. */
+  language: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
 /** One server process for one project root. */
 export type InstanceInfo = {
   /** The last crash or error, if any. */
@@ -2773,6 +2781,49 @@ export type KeyStatus = {
   key: string;
   /** Whether it has a value. */
   set: boolean;
+};
+
+/** One language of the bolt. */
+export type LanguageInfo = {
+  /** About how much memory it takes when on: the most it took in this workspace before, else a typical figure. */
+  estimateBytes?: number | null;
+  /** File extensions it covers, without the dot (`kt`, `kts`). */
+  extensions: Array<string>;
+  /** Files of the language in the workspace (0 when it is on without any). */
+  files: number;
+  /** Its key (`kotlin`): the server's first language id. */
+  id: string;
+  /** How Coqo could install its server, when it is missing. */
+  install?: InstallInfo | null;
+  /** The last error (a crash, a failed install), if any. */
+  message?: string | null;
+  /** Its name (`Kotlin`). */
+  name: string;
+  /** The user wants it on. */
+  on: boolean;
+  /** Work in progress (importing, indexing). */
+  progress?: Progress | null;
+  /** Resident memory of its processes now, while running. */
+  rssBytes?: number | null;
+  /** The server that runs for it (`kotlin-lsp`). */
+  server: string;
+  /** Its short name for the bolt (`kotlin-lsp`, `jdtls`). */
+  serverLabel: string;
+  /** Where `on` comes from. */
+  source: OnSource;
+  /** What it is doing. */
+  state: LanguageState;
+  /** Running only because an agent's tool woke it; it sleeps again after the agents' idle time. */
+  wokenByAgent: boolean;
+};
+
+/** What a language's server is doing. */
+export type LanguageState = "sleeping" | "starting" | "indexing" | "ready" | "failed" | "missing" | "installing";
+
+/** An event of [`Changes`]: something about the workspace's languages changed; list them again. */
+export type LanguagesChanged = {
+  /** The language that changed, when it is one. */
+  language?: string | null;
 };
 
 /** The file's line-ending convention, detected from its first line break.  The buffer text keeps line breaks exactly as they are on disk (mixed files round-trip unchanged); this tells the editor which break to insert. */
@@ -2809,8 +2860,14 @@ export type ListDirResult = {
   entries: Array<DirEntry>;
 };
 
-/** Params of [`List`]. */
+/** Params of [`List`] and the [`Changes`] topic. */
 export type ListParams = {
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Params of [`List`]. */
+export type ListParams2 = {
   /** Answered and dismissed ones too (most recent first, up to 200). */
   includeClosed?: boolean;
   /** …and this file (`/`-separated, relative to `root`; in any root if `root` is omitted). */
@@ -2824,13 +2881,13 @@ export type ListParams = {
 };
 
 /** Params of [`List`]. */
-export type ListParams2 = {
+export type ListParams3 = {
   /** Only this workspace's alerts. */
   workspace?: WorkspaceId | null;
 };
 
 /** Params of [`List`]. */
-export type ListParams3 = {
+export type ListParams4 = {
   /** Only this session's. */
   session?: SessionId | null;
   /** The workspace. */
@@ -2838,7 +2895,7 @@ export type ListParams3 = {
 };
 
 /** Params of [`List`]. */
-export type ListParams4 = {
+export type ListParams5 = {
   /** Only threads started in this diff. */
   diff?: string | null;
   /** …and this file (`/`-separated, relative to `root`; in any root if `root` is omitted). */
@@ -2850,7 +2907,7 @@ export type ListParams4 = {
 };
 
 /** Params of `codehosts/list` and `codehosts/changes`. */
-export type ListParams5 = Record<string, unknown>;
+export type ListParams6 = Record<string, unknown>;
 
 /** Result of [`List`]: a snapshot of every known workspace. */
 export type ListResult = {
@@ -2862,6 +2919,18 @@ export type ListResult = {
 
 /** Result of [`List`]. */
 export type ListResult2 = {
+  /** Minutes an agent-woken server stays up after the agents' last call (`intellisense.agent_idle_minutes`). */
+  agentIdleMinutes: number;
+  /** Agents' language tools may wake a sleeping server (`intellisense.agents_wake`). */
+  agentsWake: boolean;
+  /** The file index was still being built: more languages may come. */
+  indexing: boolean;
+  /** The languages found in the workspace (by its files' extensions), and any language that is on or awake without files, in the registry's order. */
+  languages: Array<LanguageInfo>;
+};
+
+/** Result of [`List`]. */
+export type ListResult3 = {
   /** The commands, by id. */
   commands: Array<CommandInfo2>;
 };
@@ -3144,6 +3213,9 @@ export type NoteOrigin = {
 
 /** Why the updater is off. */
 export type OffReason = "setting" | "devBuild" | "noReleaseKey" | "unsupported";
+
+/** Why a language is on or off. */
+export type OnSource = "default" | "user" | "repository" | "workspace";
 
 /** Params of [`Open`]. Give exactly one of `path` and `id`. */
 export type OpenParams = {
@@ -5097,8 +5169,18 @@ export type SetModeParams = {
   session: SessionId;
 };
 
-/** Params of `secrets/set`. Its `Debug` never shows the value. */
+/** Params of [`Set`]. */
 export type SetParams = {
+  /** The language's key (`kotlin`). */
+  language: string;
+  /** On (start its server) or off (stop it and free its memory). */
+  on: boolean;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Params of `secrets/set`. Its `Debug` never shows the value. */
+export type SetParams2 = {
   /** The key, `<namespace>:<name>`. */
   key: string;
   /** The value. Must not be empty. */
@@ -5106,7 +5188,7 @@ export type SetParams = {
 };
 
 /** Params of [`Set`]. */
-export type SetParams2 = {
+export type SetParams3 = {
   /** The full key, such as `files.auto_reveal`. */
   key: string;
   /** The new value; `null` (or absent) removes the key from the file, so the next layer's value applies. */
@@ -6950,6 +7032,12 @@ export interface Requests {
   "lsp/format": { params: FormatParams; result: FormatResult };
   /** A document's diagnostics now. (client→server) */
   "lsp/diagnostics": { params: DocParams; result: DiagnosticsResult };
+  /** The ⚡ bolt's languages in a workspace: on or off and why, their server's state and memory (starts what should be on). (client→server) */
+  "intellisense/list": { params: ListParams; result: ListResult2 };
+  /** Switch a language's server on or off in a workspace, and remember it. (client→server) */
+  "intellisense/set": { params: SetParams; result: LanguageInfo };
+  /** Install a language's missing server (UNSUPPORTED until Coqo can install servers). (client→server) */
+  "intellisense/install": { params: InstallParams2; result: LanguageInfo };
   /** Start a program (or the login shell) in a new daemon-owned PTY. (client→server) */
   "terminal/spawn": { params: SpawnParams; result: TerminalInfo };
   /** Every terminal, running or exited. (client→server) */
@@ -6969,7 +7057,7 @@ export interface Requests {
   /** Ask the UI to open a file and select a range. (client→server) */
   "editor/reveal": { params: RevealParams; result: RevealResult };
   /** The commands mods contribute, for the command palette and keybindings. (client→server) */
-  "commands/list": { params: null; result: ListResult2 };
+  "commands/list": { params: null; result: ListResult3 };
   /** Run a mod-contributed command. (client→server) */
   "commands/run": { params: RunParams; result: RunResult };
   /** The MCP tools mods contribute, as the coqo-editor bridge offers them. (client→server) */
@@ -6977,7 +7065,7 @@ export interface Requests {
   /** Call a mod-contributed MCP tool for an agent session. (client→server) */
   "mcp/call": { params: CallParams; result: CallResult };
   /** A workspace's questions and notes, anchors resolved now, with the changes seq. (client→server) */
-  "questions/list": { params: ListParams; result: QuestionList };
+  "questions/list": { params: ListParams2; result: QuestionList };
   /** One question, anchors resolved now. (client→server) */
   "questions/get": { params: QuestionParams; result: Question };
   /** Answer an open question. (client→server) */
@@ -7041,7 +7129,7 @@ export interface Requests {
   /** Remove a worktree (never forced, never the main one) and forget its workspaces. (client→server) */
   "git/removeWorktree": { params: RemoveWorktreeParams; result: RemoveWorktreeResult };
   /** The alerts not dismissed, newest first, with the changes seq. (client→server) */
-  "alerts/list": { params: ListParams2; result: AlertList };
+  "alerts/list": { params: ListParams3; result: AlertList };
   /** Mark alerts (or an agent session's) read. (client→server) */
   "alerts/markRead": { params: MarkReadParams; result: AlertsChanged };
   /** Hide alerts. (client→server) */
@@ -7053,7 +7141,7 @@ export interface Requests {
   /** Change do-not-disturb or mute sources. (client→server) */
   "alerts/setSettings": { params: SetSettingsParams; result: AlertSettingsInfo };
   /** A workspace's walkthroughs, newest first. (client→server) */
-  "walkthroughs/list": { params: ListParams3; result: WalkthroughList };
+  "walkthroughs/list": { params: ListParams4; result: WalkthroughList };
   /** One walkthrough, anchors resolved against the files as they are now. (client→server) */
   "walkthroughs/get": { params: WalkthroughParams; result: Walkthrough };
   /** Forget a walkthrough (and optionally its committed file). (client→server) */
@@ -7063,7 +7151,7 @@ export interface Requests {
   /** An agent publishes a walkthrough; every problem of a bad draft is reported at once. (client→server) */
   "walkthroughs/create": { params: CreateParams3; result: Walkthrough };
   /** A workspace's comment threads, anchors resolved now, with the changes seq. (client→server) */
-  "threads/list": { params: ListParams4; result: ThreadList };
+  "threads/list": { params: ListParams5; result: ThreadList };
   /** One thread, anchors resolved now. (client→server) */
   "threads/get": { params: ThreadParams; result: Thread };
   /** Start a thread on lines of a file version (or the whole file). (client→server) */
@@ -7089,7 +7177,7 @@ export interface Requests {
   /** Replace a search's matches in chosen files: open buffers are edited, other files written. (client→server) */
   "search/replace": { params: ReplaceParams; result: ReplaceResult };
   /** The code host providers and every host: who is signed in, from where (Coqo's keychain or gh), scopes, problems. (client→server) */
-  "codehosts/list": { params: ListParams5; result: CodeHostsList };
+  "codehosts/list": { params: ListParams6; result: CodeHostsList };
   /** Add a code host (a GitHub Enterprise Server) by its address. (client→server) */
   "codehosts/add": { params: AddParams; result: HostStatus };
   /** Remove a code host and Coqo's token for it. (client→server) */
@@ -7151,13 +7239,13 @@ export interface Requests {
   /** Which keychain the daemon uses, whether it works, and which keys are set (never their values). (client→server) */
   "secrets/status": { params: StatusParams; result: SecretsStatus };
   /** Store a secret in the OS keychain under a namespaced key (daemon token only). (client→server) */
-  "secrets/set": { params: SetParams; result: null };
+  "secrets/set": { params: SetParams2; result: null };
   /** Delete a secret from the OS keychain (daemon token only). (client→server) */
   "secrets/delete": { params: KeyParams; result: DeleteResult2 };
   /** The settings schema (sections and fields), the user's file and workspaces' files. (client→server) */
   "settings/get": { params: GetParams; result: GetResult };
   /** Write one setting to the user's or a workspace's settings.toml, keeping comments. (client→server) */
-  "settings/set": { params: SetParams2; result: SetResult };
+  "settings/set": { params: SetParams3; result: SetResult };
   /** A workspace's skeletons, newest first: each one's latest revision, or every revision. (client→server) */
   "skeletons/list": { params: SkeletonListParams; result: SkeletonList };
   /** One skeleton revision, flow anchors resolved against the files as they are now, the user's draft edits applied. (client→server) */
@@ -7206,6 +7294,8 @@ export interface Topics {
   "buffer/changes": { params: ChangesParams3; event: BufferChange };
   /** Language servers' state, progress, messages and pushed diagnostics in a workspace. */
   "lsp/events": { params: EventsParams2; event: LspEvent };
+  /** A workspace's bolt languages changed; list them again (live only). */
+  "intellisense/changes": { params: ListParams; event: LanguagesChanged };
   /** A terminal's changed rows (batched at ~60 Hz), title, cwd and exit. */
   "terminal/output": { params: TerminalRef; event: TerminalEvent };
   /** Reveal requests for UIs to act on (live only). */
@@ -7227,7 +7317,7 @@ export interface Topics {
   /** Search a workspace: batches of files with matches as they are searched, then a summary; unsubscribe to cancel. */
   "search/run": { params: RunParams2; event: SearchEvent };
   /** Code hosts or sign-ins changed; list again (live only). */
-  "codehosts/changes": { params: ListParams5; event: CodeHostsChanged };
+  "codehosts/changes": { params: ListParams6; event: CodeHostsChanged };
   /** The whole inbox each time it changes (live, resumable). */
   "inbox/changes": { params: null; event: InboxChanged };
   /** What the daemon is doing to change requests' worktrees (live only). */
