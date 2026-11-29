@@ -20,6 +20,7 @@
 //! The settings page is [`page`]; the theme follows `appearance.theme`
 //! ([`init`]).
 
+pub mod about;
 pub mod code_hosts;
 pub mod keybindings;
 pub mod language_servers;
