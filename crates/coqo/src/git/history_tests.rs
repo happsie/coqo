@@ -1146,3 +1146,7 @@ fn blame_screenshots() {
         println!("wrote {}", path.display());
     }
 }
+
+/// File and line history (#438).
+#[path = "history_tab_tests.rs"]
+mod tab_tests;

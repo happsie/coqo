@@ -12,7 +12,8 @@
 //! - Reads: [`Status`], [`Diff`] (one file's hunks between two
 //!   [`DiffSide`]s), [`DiffFiles`] (which files differ), [`Blame`] (the
 //!   user's `git blame`, `.git-blame-ignore-revs` honoured),
-//!   [`CommitDetails`], [`Log`] (paged, with graph lanes), [`Branches`],
+//!   [`CommitDetails`], [`Log`] (paged, with graph lanes; or a file's or
+//!   lines' history, through the user's `git`), [`Branches`],
 //!   [`StashList`].
 //! - Writes, through the user's `git`: [`Stage`] and [`Unstage`] (whole
 //!   files, or chosen lines of one file via `git apply --cached`),
@@ -739,6 +740,24 @@ pub struct LogParams {
     /// Commits to return (default 100, at most 1000).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// Only the commits that changed this file, following renames (`git
+    /// log --follow`), from the first of `revs` (or `HEAD`). Each commit
+    /// then says the file's [`LogCommit::path`] in it, and rows have no
+    /// graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// With `path`: only the commits that changed these lines of it (`git
+    /// log -L`), as the file is at the starting revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<LineRange>,
+}
+
+/// 1-based lines, `start` to `end` inclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct LineRange {
+    pub start: u32,
+    pub end: u32,
 }
 
 /// How a graph line meets a row.
@@ -798,6 +817,10 @@ pub struct LogCommit {
     pub refs: Vec<String>,
     /// Its row of the graph.
     pub graph: GraphRow,
+    /// In a file's or lines' history ([`LogParams::path`]): the file's
+    /// path in this commit, which differs before a rename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// Result of [`Log`].

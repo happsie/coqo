@@ -42,7 +42,7 @@ use super::{
         self, BlameCache, BlameData, BlameKey, BlameOutcome, CommitCache, Details, age_long,
         age_short, date, short,
     },
-    history::{OpenBlameAt, OpenCommit},
+    history::{HistoryScope, OpenBlameAt, OpenCommit, OpenHistory},
     model::GitModel,
 };
 
@@ -439,6 +439,10 @@ impl BlameGutter {
             workspace: self.workspace.clone(),
             root: self.root,
             path,
+            rev: match &self.state {
+                BlameState::Ready(d) => Some(d.rev.clone()),
+                _ => None,
+            },
             ignored_revs: matches!(&self.state, BlameState::Ready(d) if d.ignored_revs),
         }
     }
@@ -661,6 +665,8 @@ struct CardTarget {
     workspace: WorkspaceId,
     root: RootId,
     path: String,
+    /// The blamed commit.
+    rev: Option<String>,
     ignored_revs: bool,
 }
 
@@ -692,6 +698,8 @@ pub struct BlameCard {
     info: CommitInfo,
     details: Option<Details>,
     copied: bool,
+    /// The blamed commit, which the hunk's lines are lines of.
+    rev: Option<String>,
     /// The blame skipped the commits in `.git-blame-ignore-revs`.
     ignored_revs: bool,
     _load: Task<()>,
@@ -703,6 +711,7 @@ impl BlameCard {
             workspace,
             root,
             path,
+            rev,
             ignored_revs,
         } = target;
         let pending = CommitCache::get(&workspace, root, &info.oid, cx);
@@ -725,6 +734,7 @@ impl BlameCard {
             info,
             details: None,
             copied: false,
+            rev,
             ignored_revs,
             _load: load,
         }
@@ -773,6 +783,21 @@ impl BlameCard {
             }),
             cx,
         );
+    }
+
+    /// The history of the hunk's lines (#438).
+    pub fn line_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let action = OpenHistory {
+            workspace: self.workspace.clone(),
+            root: self.root,
+            path: self.path.clone(),
+            rev: self.rev.clone(),
+            scope: HistoryScope::Lines {
+                start: self.hunk.start,
+                end: self.hunk.start + self.hunk.lines.saturating_sub(1),
+            },
+        };
+        window.dispatch_action(Box::new(action), cx);
     }
 
     pub fn blame_before(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -970,6 +995,11 @@ impl Render for BlameCard {
                                 ),
                         )
                     })
+                    .child(
+                        button("blame-card-history", "History of these lines".into(), cx).on_click(
+                            cx.listener(|this, _, window, cx| this.line_history(window, cx)),
+                        ),
+                    )
                     .child(
                         div()
                             .id("blame-card-copy")

@@ -187,10 +187,30 @@ async fn status_stage_and_commit_over_the_protocol() {
             revs: vec![],
             skip: 0,
             limit: Some(10),
+            path: None,
+            lines: None,
         })
         .await;
     assert_eq!(log.commits.len(), 2);
     assert_eq!(log.commits[0].summary, "Change a, add new");
+    assert!(log.commits[0].path.is_none());
+    // A file's history and a line's.
+    for lines in [None, Some(gm::LineRange { start: 1, end: 1 })] {
+        let history = h
+            .call::<gm::Log>(gm::LogParams {
+                workspace: ws.id.clone(),
+                root: ws.roots[0].id,
+                revs: vec![],
+                skip: 0,
+                limit: Some(10),
+                path: Some("a.txt".into()),
+                lines,
+            })
+            .await;
+        assert_eq!(history.commits[0].oid, commit.oid);
+        assert_eq!(history.commits[0].path.as_deref(), Some("a.txt"));
+        assert!(history.commits.iter().all(|c| c.graph.edges.is_empty()));
+    }
     let blame = h
         .call::<gm::Blame>(gm::BlameParams {
             workspace: ws.id.clone(),

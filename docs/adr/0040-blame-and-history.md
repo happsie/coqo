@@ -19,7 +19,13 @@
 - The revision is resolved with `gix` to a commit id first, so a revision is never read as an option, and a path not in that commit is `NOT_FOUND`.
 - When the work tree has a `.git-blame-ignore-revs`, it is passed with `--ignore-revs-file`. If `git` rejects the list (an id that doesn't resolve), the blame runs again without it, and `ignoredRevs` is false.
 - `git/blame` gains `text: true` (the blamed file's lines, so the client maps the buffer without a second request), each hunk's `previous` and `previousPath` (the commit before and the path there, for "Blame before this commit"), and `ignoredRevs`.
-- Other reads stay on `gix` (ADR 0018). Line history (`git log -L`) and following renames in file history (`--follow`) also need the CLI; #438 adds them the same way.
+- Other reads stay on `gix` (ADR 0018), except histories.
+
+**A file's or some lines' history is `git/log` with a `path`** (#438). It runs the user's `git` too: `git log --follow --name-status <commit> -- <path>`, or `git log -M -L<start>,<end>:<path> <commit>` when `lines` are given. `gix` can do neither rename following for one path nor line ranges.
+- Each commit carries `path`, the file's name in that commit, read from the name-status (or the patch's `+++` line) and carried back through renames. History rows have no graph.
+- `-M` makes line history follow renames even when `diff.renames` is off, as `--follow` always does.
+- Pages are cut in the mod, not with `--skip`: with `--follow`, git counts skipped commits before the path filter, so pages would miss commits.
+- A line range is about the file at the starting commit. The client maps a selection in an edited buffer onto `HEAD`'s lines first, with the blame column's mapping.
 
 **`git/commitDetails`** returns one commit in full: id, parents, author and committer with their times, the whole message and the refs that point at it. It is a `gix` read. The client caches it per commit id (an id never changes meaning).
 
@@ -45,5 +51,5 @@
 
 - Blame matches `git blame` exactly, including the ignore list. It needs `git` on the `PATH`, as writes already do.
 - The protocol gained one method and optional fields. Older clients ignore them.
-- PLAN §4's "gix for reads" now says that blame and the history views use the CLI.
+- PLAN §4's "gix for reads" now says that blame and line and file history use the CLI.
 - The column is not a mod contribution yet. Like the rest of the git UI, it lives in `crates/coqo/src/git/` until the mod API carries UI contributions (#147).

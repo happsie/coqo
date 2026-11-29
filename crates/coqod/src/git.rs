@@ -375,6 +375,28 @@ impl GitService {
 
     /// `git/log`.
     pub async fn log(&self, p: gm::LogParams) -> Result<gm::LogResult, ErrorObject> {
+        if let Some(path) = p.path {
+            // A file's (or lines') history: the user's `git` (ADR 0040).
+            let options = mg::HistoryOptions {
+                path,
+                rev: p.revs.into_iter().next(),
+                lines: p.lines.map(|l| (l.start, l.end)),
+                skip: p.skip as usize,
+                limit: p.limit.unwrap_or(DEFAULT_LOG_PAGE) as usize,
+            };
+            return self
+                .with_repo(&p.workspace, p.root, move |repo| {
+                    let page = repo.history(&options)?;
+                    Ok(gm::LogResult {
+                        commits: page.commits.into_iter().map(log_commit).collect(),
+                        more: page.more,
+                    })
+                })
+                .await;
+        }
+        if p.lines.is_some() {
+            return Err(ErrorObject::invalid_params("lines are for a path"));
+        }
         let options = mg::LogOptions {
             revs: p.revs,
             skip: p.skip as usize,
@@ -1301,6 +1323,7 @@ fn log_commit(c: mg::LogCommit) -> gm::LogCommit {
                 })
                 .collect(),
         },
+        path: c.path,
     }
 }
 

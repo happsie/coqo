@@ -894,10 +894,11 @@ impl FileEditor {
                 });
                 let weak = cx.entity().downgrade();
                 editor.update(cx, |editor, _| {
-                    editor.set_menu_items(vec![editor::MenuItem::new(
-                        "Toggle blame",
-                        crate::git::history::ToggleBlame,
-                    )]);
+                    editor.set_menu_items(vec![
+                        editor::MenuItem::new("Toggle blame", crate::git::history::ToggleBlame),
+                        editor::MenuItem::new("File history", crate::git::history::FileHistory),
+                        editor::MenuItem::new("Line history", crate::git::history::LineHistory),
+                    ]);
                     editor.set_history_handler(move |editor, action, window, cx| {
                         let edits = weak
                             .update(cx, |this, cx| this.history(action, cx))
@@ -2359,6 +2360,16 @@ impl Render for FileEditor {
             .on_action(
                 cx.listener(|this, _: &crate::git::history::ToggleBlame, window, cx| {
                     this.toggle_blame(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::git::history::FileHistory, window, cx| {
+                    this.file_history(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::git::history::LineHistory, window, cx| {
+                    this.line_history(window, cx)
                 }),
             )
             .on_action(

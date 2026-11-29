@@ -257,7 +257,7 @@ fn parse_porcelain(out: &[u8], path: &str, keep_text: bool) -> Blame {
 }
 
 /// A path as the porcelain prints it: C-quoted when it has unusual bytes.
-fn unquote(path: &str) -> String {
+pub(crate) fn unquote(path: &str) -> String {
     let Some(inner) = path.strip_prefix('"').and_then(|p| p.strip_suffix('"')) else {
         return path.to_owned();
     };

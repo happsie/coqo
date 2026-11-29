@@ -1370,18 +1370,40 @@ impl GitPane {
                 } else {
                     "Show blame"
                 };
-                row("git-history-blame", Icon::History, label.into(), name)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        tab.update(cx, |tab, cx| tab.toggle_blame(window, cx));
-                        cx.notify();
-                    }))
+                let history = tab.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        row(
+                            "git-history-blame",
+                            Icon::History,
+                            label.into(),
+                            name.clone(),
+                        )
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            tab.update(cx, |tab, cx| tab.toggle_blame(window, cx));
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        row(
+                            "git-history-file",
+                            Icon::History,
+                            "File history".into(),
+                            name,
+                        )
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            history.update(cx, |tab, cx| tab.file_history(window, cx));
+                        })),
+                    )
                     .into_any_element()
             }
             None => div()
                 .px_3()
                 .text_size(m.text_xs)
                 .text_color(p.text_subtle.hsla())
-                .child("Open a file of this repository for its blame")
+                .child("Open a file of this repository for its blame and history")
                 .into_any_element(),
         };
         div()
