@@ -1037,7 +1037,7 @@ export type CommandKeybinding = {
 };
 
 /** Where a server's command was found. */
-export type CommandSource = "user" | "path" | "managed";
+export type CommandSource = "user" | "path" | "managed" | "known";
 
 /** One comment of a thread. */
 export type Comment = {
@@ -2835,6 +2835,8 @@ export type InstallParams2 = {
 export type InstanceInfo = {
   /** The last crash or error, if any. */
   message?: string | null;
+  /** What the server itself says is keeping it from working, in its own words (the IntelliJ server without an active license, #460), with what the user can do about it. */
+  notice?: string | null;
   /** Its process id, while running. */
   pid?: number | null;
   /** Work in progress. */
@@ -2879,6 +2881,8 @@ export type LanguageInfo = {
   message?: string | null;
   /** Its name (`Kotlin`). */
   name: string;
+  /** What the user must bring when its server is missing and Coqo will not install it (JetBrains' IntelliJ server: the user's own install and license, #460). Never offered for install. */
+  needs?: Needs | null;
   /** The user wants it on. */
   on: boolean;
   /** Work in progress (importing, indexing). */
@@ -3300,6 +3304,14 @@ export type NavResult = {
   problems?: Array<ServerProblem>;
   /** The buffer revision the request's position was read at. */
   rev: number;
+};
+
+/** A server the user brings themselves: what to say, and where its docs are. */
+export type Needs = {
+  /** "Needs JetBrains' IntelliJ server (your license)". */
+  label: string;
+  /** Its own docs. */
+  url: string;
 };
 
 /** A code location to pin a question to: whole lines of a file. */

@@ -1,6 +1,6 @@
 # 41. Java↔Kotlin navigation in one Maven project: JDT LS and kotlin-lsp side by side, with Coqo's classpath glue and stitching (spike S1)
 
-- **Status:** Accepted
+- **Status:** Accepted. For v1, amended by [ADR 0047](0047-intellij-server-for-jvm.md): Java, Kotlin and mixed projects use JetBrains' IntelliJ server, the user's own licensed install. This design is the free path, after v1.
 - **Date:** 2026-11-29
 - **Spike:** S1, issue #8. Prototype and raw results in [`docs/spikes/s1-jvm-mixed/`](../spikes/s1-jvm-mixed/). Fixture: [`fixtures/checkout-service`](../../fixtures/checkout-service/) (#7). Feeds #47 (the LSP client framework), #81 (lang-java), #82 (lang-kotlin), #83 (jvm-mixed) and #451 (code navigation).
 

@@ -176,6 +176,7 @@ impl Drop for Env {
 struct Options {
     installer: Option<Arc<dyn ServerInstaller>>,
     agent_idle: Option<Duration>,
+    registry: Option<Registry>,
 }
 
 impl Default for Options {
@@ -183,8 +184,43 @@ impl Default for Options {
         Self {
             installer: None,
             agent_idle: Some(Duration::from_secs(3600)),
+            registry: None,
         }
     }
+}
+
+/// [`registry`] with JetBrains' IntelliJ server first, as the built-in one
+/// is: one server for Java and Kotlin, a row each (ADR 0047), the user's
+/// own (no recipe). The scripted server stands in for it when `found`.
+fn intellij_registry(found: bool) -> Registry {
+    let command = if found {
+        "coqod-fake-lsp-server"
+    } else {
+        "coqo-test-intellij-server"
+    };
+    let mut r = Registry::empty();
+    r.add(
+        ServerDef::new(
+            "intellij-server",
+            "IntelliJ (fake)",
+            command,
+            vec![
+                DocumentFilter::new("java", &["*.java"]),
+                DocumentFilter::new("kotlin", &["*.kt", "*.kts"]),
+            ],
+        )
+        .args(&["--name", "intellij-server"])
+        .roots(RootMode::Outermost, &["pom.xml"])
+        .needs(
+            "Needs JetBrains' IntelliJ server (your license)",
+            "https://www.jetbrains.com/help/intellij-vscode/get_started_vs_code.html",
+        )
+        .per_language(),
+    );
+    for def in registry().all() {
+        r.add(def.as_ref().clone());
+    }
+    r
 }
 
 impl Env {
@@ -260,7 +296,7 @@ impl Env {
         .unwrap();
         let lsp = LspService::new(
             ManagerConfig {
-                registry: registry(),
+                registry: options.registry.unwrap_or_else(registry),
                 path_env: Some(path),
                 probe: false,
                 idle_after: None,
@@ -764,4 +800,161 @@ async fn companions_run_with_their_language() {
             .manager()
             .is_enabled(&env.workspace.0, "kotlin-lint")
     );
+}
+
+/// Java and Kotlin share JetBrains' IntelliJ server when it is found: both
+/// rows name it, one process serves both, and it stays up while either is
+/// on (#460, ADR 0047). JDT LS and kotlin-lsp stay off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn java_and_kotlin_share_one_intellij_server_process() {
+    let env = Env::new(
+        None,
+        None,
+        Options {
+            registry: Some(intellij_registry(true)),
+            ..Options::default()
+        },
+    )
+    .await;
+    let list = env.list().await;
+    let ids: Vec<&str> = list.languages.iter().map(|l| l.id.as_str()).collect();
+    assert_eq!(ids, ["java", "kotlin", "go"]);
+    for l in &list.languages[..2] {
+        assert_eq!(l.server, "intellij-server", "{}", l.id);
+        assert_eq!(l.needs, None, "found: nothing to bring");
+    }
+    assert_eq!(list.languages[0].extensions, ["java"]);
+    assert_eq!(list.languages[1].extensions, ["kt", "kts"]);
+
+    env.set("java", true).await;
+    env.wait_row("java", "ready", |r| r.state == LanguageState::Ready)
+        .await;
+    let pid = env.pid("intellij-server").expect("it runs");
+    env.set("kotlin", true).await;
+    let kotlin = env
+        .wait_row("kotlin", "ready", |r| r.state == LanguageState::Ready)
+        .await;
+    assert_eq!(kotlin.server, "intellij-server");
+    assert_eq!(
+        env.pid("intellij-server"),
+        Some(pid),
+        "one process for both"
+    );
+    let m = env.lsp.manager();
+    assert!(!m.is_enabled(&env.workspace.0, "jdtls"));
+    assert!(!m.is_enabled(&env.workspace.0, "kotlin-lsp"));
+
+    // Java off: Kotlin still holds it.
+    env.set("java", false).await;
+    assert!(m.is_enabled(&env.workspace.0, "intellij-server"));
+    assert_eq!(env.pid("intellij-server"), Some(pid));
+    // Both off: it stops.
+    env.set("kotlin", false).await;
+    wait_gone(pid).await;
+    assert!(!m.is_enabled(&env.workspace.0, "intellij-server"));
+}
+
+/// Without it, Java and Kotlin say what they need, and Coqo never installs
+/// it: switching them on or asking to install changes nothing (#460).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_intellij_server_is_the_users_to_bring_never_installed() {
+    // An installer that would install anything with a recipe.
+    let dir = tempfile::tempdir().unwrap();
+    let installer = Arc::new(LinkInstaller {
+        bin: dir.path().to_path_buf(),
+    });
+    let mut registry = Registry::empty();
+    for def in intellij_registry(false).all() {
+        // Without companions, which Coqo installs with their language
+        // (#473): this is about the language's own server.
+        if !def.companion_of.is_empty() {
+            continue;
+        }
+        let mut def = def.as_ref().clone();
+        // JDT LS and kotlin-lsp are not installed either.
+        if def.id != "intellij-server" && def.id != "gopls" {
+            def.commands = vec!["coqo-test-missing".into()];
+        }
+        registry.add(def);
+    }
+    let env = Env::new(
+        None,
+        None,
+        Options {
+            installer: Some(installer),
+            registry: Some(registry),
+            ..Options::default()
+        },
+    )
+    .await;
+    for id in ["java", "kotlin"] {
+        let row = env.row(id).await.unwrap();
+        assert_eq!(row.server, "intellij-server");
+        assert_eq!(row.state, LanguageState::Missing);
+        assert_eq!(row.install, None);
+        let needs = row.needs.expect("what it needs");
+        assert_eq!(
+            needs.label,
+            "Needs JetBrains' IntelliJ server (your license)"
+        );
+        assert!(needs.url.starts_with("https://www.jetbrains.com/help/"));
+        // On: still missing, nothing installing.
+        let on = env.set(id, true).await;
+        assert_eq!(on.state, LanguageState::Missing);
+        let e = env
+            .client
+            .request::<ism::Install>(ism::InstallParams {
+                workspace: env.workspace.clone(),
+                language: id.into(),
+            })
+            .await
+            .unwrap_err();
+        let e = e.rpc().unwrap();
+        assert_eq!(e.code, codes::UNSUPPORTED);
+        assert!(
+            e.message.starts_with("Needs JetBrains' IntelliJ server"),
+            "{}",
+            e.message
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "nothing installed"
+    );
+}
+
+/// Without the IntelliJ server, a free server the user has runs its row:
+/// Java waiting for the IntelliJ server doesn't keep Kotlin from its
+/// kotlin-lsp (#460).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_the_intellij_server_a_users_free_server_runs_its_row() {
+    let mut registry = Registry::empty();
+    for def in intellij_registry(false).all() {
+        let mut def = def.as_ref().clone();
+        if def.id == "jdtls" {
+            def.commands = vec!["coqo-test-missing".into()];
+        }
+        registry.add(def);
+    }
+    let env = Env::new(
+        None,
+        None,
+        Options {
+            registry: Some(registry),
+            ..Options::default()
+        },
+    )
+    .await;
+    let java = env.set("java", true).await;
+    assert_eq!(java.state, LanguageState::Missing);
+    assert!(java.needs.is_some());
+    env.set("kotlin", true).await;
+    let kotlin = env
+        .wait_row("kotlin", "ready on kotlin-lsp", |r| {
+            r.state == LanguageState::Ready
+        })
+        .await;
+    assert_eq!(kotlin.server, "kotlin-lsp");
+    assert_eq!(kotlin.needs, None);
 }

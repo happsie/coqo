@@ -225,6 +225,11 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         coqo_lsp_client::ManagerConfig {
             // rust-analyzer's target dirs live here (#453).
             data_dir: Some(ctx.data.root().to_path_buf()),
+            // The user's own installs in known places (the IntelliJ server in
+            // a VS Code extension, #460).
+            home: std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(std::path::PathBuf::from),
             ..coqo_lsp_client::ManagerConfig::default()
         },
         Arc::clone(&buffers),

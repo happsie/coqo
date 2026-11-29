@@ -2902,6 +2902,11 @@
           "const": "managed",
           "description": "A Coqo-managed install under the data directory (#452).",
           "type": "string"
+        },
+        {
+          "const": "known",
+          "description": "The user's own install in a known place: a VS Code extension's\nfolder, a JetBrains Toolbox app (#460).",
+          "type": "string"
         }
       ]
     },
@@ -8289,6 +8294,13 @@
             "null"
           ]
         },
+        "notice": {
+          "description": "What the server itself says is keeping it from working, in its own\nwords (the IntelliJ server without an active license, #460), with\nwhat the user can do about it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pid": {
           "description": "Its process id, while running.",
           "format": "uint32",
@@ -8417,6 +8429,17 @@
         "name": {
           "description": "Its name (`Kotlin`).",
           "type": "string"
+        },
+        "needs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Needs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the user must bring when its server is missing and Coqo will\nnot install it (JetBrains' IntelliJ server: the user's own install\nand license, #460). Never offered for install."
         },
         "on": {
           "description": "The user wants it on.",
@@ -9782,6 +9805,24 @@
       "required": [
         "rev",
         "locations"
+      ],
+      "type": "object"
+    },
+    "Needs": {
+      "description": "A server the user brings themselves: what to say, and where its docs\nare.",
+      "properties": {
+        "label": {
+          "description": "\"Needs JetBrains' IntelliJ server (your license)\".",
+          "type": "string"
+        },
+        "url": {
+          "description": "Its own docs.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "url"
       ],
       "type": "object"
     },

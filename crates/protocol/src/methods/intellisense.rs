@@ -11,9 +11,10 @@
 //!
 //! **A language** is one switch: the languages of a server Coqo knows
 //! (Kotlin, Java, TypeScript, …), keyed by the server's first language id
-//! (`kotlin`). Mixed Java and Kotlin are two languages with two servers
-//! (JDT LS and kotlin-lsp, ADR 0041), each with its own switch and memory.
-//! A language with several servers (PHP) runs the first one installed.
+//! (`kotlin`). Java and Kotlin are two languages, each with its own switch,
+//! served by one process per project root when JetBrains' IntelliJ server
+//! is installed (ADR 0047): both rows then name the same server. A language
+//! with several servers (Java, Kotlin, PHP) runs the first one installed.
 //!
 //! **On or off** comes from, in order: the bolt's switch for the workspace
 //! (persisted with the workspace), `intellisense.<language>` in the
@@ -108,6 +109,22 @@ pub struct LanguageInfo {
     /// How Coqo could install its server, when it is missing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<InstallInfo>,
+    /// What the user must bring when its server is missing and Coqo will
+    /// not install it (JetBrains' IntelliJ server: the user's own install
+    /// and license, #460). Never offered for install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<Needs>,
+}
+
+/// A server the user brings themselves: what to say, and where its docs
+/// are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct Needs {
+    /// "Needs JetBrains' IntelliJ server (your license)".
+    pub label: String,
+    /// Its own docs.
+    pub url: String,
 }
 
 /// Params of [`List`] and the [`Changes`] topic.
@@ -247,6 +264,7 @@ mod tests {
             progress: None,
             message: None,
             install: None,
+            needs: None,
         };
         assert_eq!(
             serde_json::to_value(&l).unwrap(),
@@ -254,6 +272,18 @@ mod tests {
                    "server": "kotlin-lsp", "serverLabel": "kotlin-lsp", "on": true,
                    "source": "workspace", "wokenByAgent": false, "state": "ready",
                    "rssBytes": 1, "files": 3})
+        );
+        let missing = LanguageInfo {
+            state: LanguageState::Missing,
+            needs: Some(Needs {
+                label: "Needs JetBrains' IntelliJ server (your license)".into(),
+                url: "https://example.com/docs".into(),
+            }),
+            ..l
+        };
+        assert_eq!(
+            serde_json::to_value(&missing).unwrap()["needs"],
+            json!({"label": "Needs JetBrains' IntelliJ server (your license)", "url": "https://example.com/docs"})
         );
     }
 }

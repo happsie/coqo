@@ -6,7 +6,9 @@
 
 use std::rc::Rc;
 
-use coqo_protocol::methods::intellisense::{LanguageInfo, LanguageState, ListResult, OnSource};
+use coqo_protocol::methods::intellisense::{
+    LanguageInfo, LanguageState, ListResult, Needs, OnSource,
+};
 use coqo_protocol::methods::langservers::{InstallOffer, ManagedServer};
 use coqo_protocol::methods::lsp::InstallInfo;
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceInfo, WorkspaceRoot};
@@ -44,6 +46,7 @@ fn lang(id: &str, name: &str, ext: &str, server: &str) -> LanguageInfo {
         progress: None,
         message: None,
         install: None,
+        needs: None,
     }
 }
 
@@ -295,6 +298,57 @@ fn a_missing_runtime_shows_instead_of_install() {
     assert!(ui.shows("bolt-blocked-go"));
     assert!(!ui.shows("bolt-install-go"));
     assert!(!ui.shows("bolt-confirm-go"));
+}
+
+/// Java and Kotlin with JetBrains' IntelliJ server missing: the user's own
+/// install and license, so what it needs and its docs, never Install.
+fn intellij_missing() -> ListResult {
+    let needs = Needs {
+        label: "Needs JetBrains' IntelliJ server (your license)".into(),
+        url: "https://www.jetbrains.com/help/intellij-vscode/get_started_vs_code.html".into(),
+    };
+    let row = |id: &str, name: &str, ext: &str| LanguageInfo {
+        state: LanguageState::Missing,
+        needs: Some(needs.clone()),
+        ..lang(id, name, ext, "intellij-server")
+    };
+    ListResult {
+        languages: vec![row("java", "Java", "java"), row("kotlin", "Kotlin", "kt")],
+        agents_wake: true,
+        agent_idle_minutes: 10,
+        indexing: false,
+    }
+}
+
+#[test]
+fn a_server_the_user_brings_says_what_it_needs_and_links_its_docs() {
+    let list = intellij_missing();
+    assert_eq!(
+        detail(&list.languages[0]),
+        "intellij-server · Needs JetBrains' IntelliJ server (your license)"
+    );
+    let mut ui = Ui::open(list);
+    ui.click("bolt");
+    for id in ["java", "kotlin"] {
+        assert!(ui.shows(&format!("bolt-docs-{id}")), "{id}: its docs");
+        assert!(
+            !ui.shows(&format!("bolt-install-{id}")),
+            "{id}: never Install"
+        );
+        assert!(!ui.shows(&format!("bolt-switch-{id}")));
+    }
+}
+
+#[test]
+fn a_server_java_and_kotlin_share_counts_its_memory_once() {
+    let mut list = intellij_missing();
+    for l in &mut list.languages {
+        l.on = true;
+        l.state = LanguageState::Ready;
+        l.needs = None;
+        l.rss_bytes = Some(2 * GB);
+    }
+    assert_eq!(total_memory(&list), Some(2 * GB));
 }
 
 #[test]

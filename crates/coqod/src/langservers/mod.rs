@@ -98,6 +98,10 @@ pub struct LangServersConfig {
     pub platform: String,
     /// Run servers' probe commands (`rustup which`) when resolving.
     pub probe: bool,
+    /// The user's home folder, where servers' known install places are
+    /// looked in (the IntelliJ server in a VS Code extension, #460);
+    /// `None`: not looked in.
+    pub home: Option<PathBuf>,
 }
 
 impl LangServersConfig {
@@ -109,6 +113,7 @@ impl LangServersConfig {
             env: runtime::Env::from_process(),
             platform: registry::current_platform().to_owned(),
             probe: true,
+            home: None,
         }
     }
 }
@@ -196,7 +201,13 @@ impl LangServers {
     /// The daemon's, with the updater's HTTPS client.
     pub fn for_daemon(root: PathBuf, settings: Option<Arc<SettingsService>>) -> Self {
         let http = Http::new(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string());
-        Self::new(LangServersConfig::new(root), http, settings)
+        let config = LangServersConfig {
+            home: std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from),
+            ..LangServersConfig::new(root)
+        };
+        Self::new(config, http, settings)
     }
 
     /// Tell `manager` when a managed install changes, so its next start
@@ -256,6 +267,7 @@ impl LangServers {
             path: self.inner.config.env.path.clone(),
             managed: Some(self.root().to_path_buf()),
             probe: self.inner.config.probe,
+            home: self.inner.config.home.clone(),
         }
     }
 

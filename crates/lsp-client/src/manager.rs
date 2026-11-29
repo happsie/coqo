@@ -33,7 +33,8 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use coqo_kernel::supervisor::{
-    ChildSpec, ChildState, ChildStdio, RestartMode, RestartPolicy, Supervisor,
+    ChildEvent, ChildSpec, ChildState, ChildStdio, OutputStream, RestartMode, RestartPolicy,
+    Supervisor,
 };
 use coqo_protocol::methods::buffer::TextEdit;
 use coqo_protocol::methods::codes;
@@ -54,7 +55,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::convert::{Converter, file_uri, target, uri_path};
 use crate::registry::{
-    ConfigContext, Lookup, Registry, Resolution, ServerDef, probe_version, resolve,
+    ConfigContext, Lookup, Registry, Resolution, Said, ServerDef, probe_version, resolve,
 };
 use crate::rpc::{CallError, Connection};
 use crate::server::{BoxFuture, Server, ServerSink, SyncKind};
@@ -95,6 +96,10 @@ pub struct ManagerConfig {
     pub path_env: Option<OsString>,
     /// Run servers' probe commands (`rustup which`).
     pub probe: bool,
+    /// The user's home folder, where servers' known install places are
+    /// looked in (a VS Code extension's folder, #460); `None`: not looked
+    /// in (tests and tools).
+    pub home: Option<PathBuf>,
     /// An instance with no open buffer in its project root for this long is
     /// shut down (it starts again when one is opened); `None`: never.
     pub idle_after: Option<Duration>,
@@ -118,6 +123,7 @@ impl Default for ManagerConfig {
             data_dir: None,
             path_env: None,
             probe: true,
+            home: None,
             idle_after: Some(Duration::from_secs(30 * 60)),
         }
     }
@@ -214,7 +220,15 @@ struct Status {
     /// The server's [`ReadySignal`](crate::registry::ReadySignal) arrived
     /// in this session.
     signalled: bool,
+    /// What the server says keeps it from working
+    /// ([`ServerDef::notice`](crate::registry::ServerDef::notice)).
+    notice: Option<String>,
+    /// Its last lines on stderr, for the message when it exits.
+    stderr: VecDeque<String>,
 }
+
+/// Stderr lines kept per instance.
+const STDERR_TAIL: usize = 8;
 
 impl Status {
     /// Whether the instance is still loading: work-done progress is
@@ -497,6 +511,7 @@ impl LspManager {
             path: self.config.path_env.clone(),
             managed: self.config.managed_dir.clone(),
             probe: self.config.probe,
+            home: self.config.home.clone(),
         };
         let d = Arc::clone(def);
         let r = tokio::task::spawn_blocking(move || resolve(&d, &lookup))
@@ -758,6 +773,7 @@ impl LspManager {
                 rss_bytes: rss,
                 restarts: s.restarts,
                 message: s.message.clone(),
+                notice: s.notice.clone(),
                 progress: s.progress.values().cloned().collect(),
             });
         }
@@ -2824,6 +2840,15 @@ impl LspManager {
     ) {
         let ws = inst.key.0.clone();
         let root = inst.key.2.display().to_string();
+        if let Some(f) = inst.def.notice {
+            let said = Said::Notification {
+                method,
+                params: &params,
+            };
+            if let Some(notice) = f(&said) {
+                self.set_notice(inst, notice);
+            }
+        }
         match method {
             "textDocument/publishDiagnostics" => {
                 let Some(uri) = params.get("uri").and_then(Value::as_str).map(str::to_owned) else {
@@ -2957,6 +2982,31 @@ impl LspManager {
             }
             _ => {}
         }
+    }
+
+    /// Set (or clear) `inst`'s notice, telling followers when it changed.
+    fn set_notice(&self, inst: &Instance, notice: Option<String>) {
+        let (state, restarts) = {
+            let mut s = inst.status();
+            if s.notice == notice {
+                return;
+            }
+            s.notice.clone_from(&notice);
+            (s.state.unwrap_or(ServerState::Starting), s.restarts)
+        };
+        if let Some(n) = &notice {
+            tracing::warn!(server = %inst.def.id, notice = %n, "a language server reports a problem");
+        }
+        self.emit(
+            &inst.key.0,
+            LspEvent::State {
+                server: inst.def.id.clone(),
+                root: inst.key.2.display().to_string(),
+                state,
+                message: notice,
+                restarts,
+            },
+        );
     }
 
     /// An `Indexing` instance that is no longer busy is `Ready`.
@@ -3183,6 +3233,44 @@ fn minimal_edit(text: &Text, before: &str, after: &str) -> Option<RangeEdit> {
     })
 }
 
+/// Keep `inst`'s last stderr lines, and its notices from them.
+fn follow_stderr(
+    mgr: &Weak<LspManager>,
+    inst: &Arc<Instance>,
+    mut events: tokio::sync::broadcast::Receiver<ChildEvent>,
+) {
+    let (mgr, inst) = (mgr.clone(), Arc::clone(inst));
+    tokio::spawn(async move {
+        loop {
+            let event = match events.recv().await {
+                Ok(e) => e,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            };
+            let ChildEvent::Output(out) = event else {
+                continue;
+            };
+            let line = out.line.trim();
+            if out.stream != OutputStream::Stderr || line.is_empty() {
+                continue;
+            }
+            {
+                let mut s = inst.status();
+                if s.stderr.len() == STDERR_TAIL {
+                    s.stderr.pop_front();
+                }
+                s.stderr.push_back(line.to_owned());
+            }
+            if let Some(f) = inst.def.notice
+                && let Some(notice) = f(&Said::Stderr(line))
+                && let Some(m) = mgr.upgrade()
+            {
+                m.set_notice(&inst, notice);
+            }
+        }
+    });
+}
+
 async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
     let weak = Arc::downgrade(&mgr);
     mgr.set_state(&inst, ServerState::Starting, None);
@@ -3241,6 +3329,7 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         }
     };
     let status = handle.watch_status();
+    follow_stderr(&weak, &inst, handle.subscribe());
     // Cancelled once the server was asked to shut down (or is to be
     // stopped before it started): then the process group is stopped.
     let kill = CancellationToken::new();
@@ -3387,20 +3476,23 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         .await;
         let exit = status.borrow().last_exit.map(|e| e.to_string());
         let restarts = status.borrow().restarts;
-        {
+        let said = {
             let mut s = inst.status();
             s.pid = None;
             s.restarts = restarts + 1;
             s.progress.clear();
-        }
+            s.stderr.back().cloned()
+        };
         tracing::warn!(server = %def.id, root = %inst.key.2.display(), exit = ?exit, "a language server exited; restarting");
+        let exit = exit.unwrap_or_else(|| "unknown".into());
         mgr.set_state(
             &inst,
             ServerState::Restarting,
-            Some(format!(
-                "exited ({})",
-                exit.unwrap_or_else(|| "unknown".into())
-            )),
+            Some(match said {
+                // Its own last words say why, more often than not.
+                Some(line) => format!("exited ({exit}): {line}"),
+                None => format!("exited ({exit})"),
+            }),
         );
     }
     kill.cancel();
