@@ -2,8 +2,8 @@
 
 //! `coqo.git`: everyday git (PLAN §7.7, issue #91).
 //!
-//! It provides the [`Git`] service (`coqo.git@1`); the daemon's `git/*`
-//! methods resolve it on every call, so disabling it turns them off.
+//! [`register`] provides the [`Git`] service (`coqo.git@1`) at daemon
+//! startup; the daemon's `git/*` methods resolve it on every call.
 //!
 //! - **Reads** use [`gix`]: [`Repo::status`], [`Repo::diff`],
 //!   [`Repo::changed_files`], [`Repo::blame`], [`Repo::log`],
@@ -18,8 +18,8 @@
 //!   and [`Repo::remove_worktree`], which never forces).
 //! - **Network** (ADR 0034), the user's `git` with prompts off and URLs
 //!   [redacted](redact): [`Repo::fetch`], [`Repo::pull`] (fast-forward
-//!   only unless asked) and [`Repo::push`] (never forced). The mod
-//!   registers the `git.pull_mode` and `git.auto_fetch_minutes` settings.
+//!   only unless asked) and [`Repo::push`] (never forced). [`register`]
+//!   also registers the `git.pull_mode` and `git.auto_fetch_minutes` settings.
 //!
 //! **Paths** are relative to the repository's work tree and `/`-separated.
 //! A repository opened from a subdirectory reports it as
@@ -59,7 +59,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use coqo_kernel::contrib::{Setting, SettingsSection};
-use coqo_kernel::{BoxFuture, Manifest, Mod, ModContext, ModError, Service, ServiceVersion};
+use coqo_kernel::{KernelError, Registries, Service, ServiceVersion};
 
 pub use blame::{Blame, BlameCommit, BlameHunk, IGNORE_REVS_FILE};
 pub use cli::Commit;
@@ -72,13 +72,8 @@ pub use remote::{Cloned, Fetched, PullMode, Pulled, Pushed, is_ssh_url, redact};
 pub use status::{Change, Conflict, Head, Status, StatusEntry};
 pub use worktree::{Removal, Worktree, WorktreeWork};
 
-/// The mod's `coqo.mod.toml`.
-pub const MANIFEST: &str = include_str!("../coqo.mod.toml");
-
-/// The parsed, validated [`MANIFEST`].
-pub fn manifest() -> Manifest {
-    Manifest::from_toml_str(MANIFEST).expect("coqo.git's manifest is valid")
-}
+/// Who provides `coqo.git@1` and the `git` settings.
+pub const PROVIDER: &str = "coqo.git";
 
 /// What went wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,7 +140,7 @@ impl std::error::Error for GitError {}
 /// The result of a git operation.
 pub type Result<T, E = GitError> = std::result::Result<T, E>;
 
-/// How the mod runs `git`.
+/// How the `Git` service runs `git`.
 #[derive(Clone, Debug)]
 pub struct GitOptions {
     /// The `git` executable (default `git`, found on `PATH`).
@@ -282,50 +277,35 @@ pub fn check_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-/// The mod: provides [`Git`] while active.
-#[derive(Debug, Default)]
-pub struct GitMod {
-    options: GitOptions,
-}
-
-impl GitMod {
-    /// The mod, running `git` as `options` say.
-    pub fn new(options: GitOptions) -> Self {
-        Self { options }
-    }
-}
-
 /// `git.pull_mode`: `ff-only` (default), `rebase` or `merge`.
 pub const PULL_MODE: &str = "git.pull_mode";
 /// `git.auto_fetch_minutes`: fetch every n minutes; `0` (default) is off.
 pub const AUTO_FETCH_MINUTES: &str = "git.auto_fetch_minutes";
 
-impl Mod for GitMod {
-    fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
-        Box::pin(async move {
-            cx.register_settings(
-                SettingsSection::new("git".parse()?, "Git")
-                    .with_description("Fetching, pulling and pushing, through your own git.")
-                    .with_order(35),
-                [
-                    Setting::enumeration(
-                        PULL_MODE.parse()?,
-                        "Pull",
-                        ["ff-only", "rebase", "merge"],
-                        "ff-only",
-                    )
-                    .with_description(
-                        "Fast-forward only never makes a merge commit or rewrites your \
-                         commits; when the branch has diverged, Coqo asks which to do.",
-                    ),
-                    Setting::integer(AUTO_FETCH_MINUTES.parse()?, "Fetch every n minutes", 0)
-                        .with_description(
-                            "0 is off. Fetching uses the network and your git credentials.",
-                        )
-                        .with_bounds(Some(0.), Some(1440.)),
-                ],
-            )?;
-            cx.provide::<Git>(Arc::new(Git::new(self.options.clone())))
-        })
-    }
+/// Registers the `git` settings and provides [`Git`], running `git` as
+/// `options` say. Called once, at daemon startup.
+pub fn register(registries: &Registries, options: GitOptions) -> Result<(), KernelError> {
+    let cx = registries.registrar(PROVIDER.parse()?);
+    cx.register_settings(
+        SettingsSection::new("git".parse()?, "Git")
+            .with_description("Fetching, pulling and pushing, through your own git.")
+            .with_order(35),
+        [
+            Setting::enumeration(
+                PULL_MODE.parse()?,
+                "Pull",
+                ["ff-only", "rebase", "merge"],
+                "ff-only",
+            )
+            .with_description(
+                "Fast-forward only never makes a merge commit or rewrites your \
+                 commits; when the branch has diverged, Coqo asks which to do.",
+            ),
+            Setting::integer(AUTO_FETCH_MINUTES.parse()?, "Fetch every n minutes", 0)
+                .with_description("0 is off. Fetching uses the network and your git credentials.")
+                .with_bounds(Some(0.), Some(1440.)),
+        ],
+    )?;
+    cx.provide::<Git>(Arc::new(Git::new(options)));
+    Ok(())
 }

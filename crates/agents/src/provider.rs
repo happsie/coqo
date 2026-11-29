@@ -108,7 +108,7 @@ pub enum ProviderError {
 
 /// An agent runtime: ACP, terminal or native.
 ///
-/// Built-in providers are in-process mods that contribute an
+/// Built-in providers register at daemon startup: they contribute an
 /// `Arc<dyn AgentProvider>` to [`AgentProviderImpls`](crate::AgentProviderImpls)
 /// together with their metadata in `agent_providers` (see
 /// [`register_provider`](crate::register_provider)).

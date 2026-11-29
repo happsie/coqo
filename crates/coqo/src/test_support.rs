@@ -423,20 +423,12 @@ impl AgentDaemon {
             None,
             None,
         ));
-        // With `review`, the git mod: for the review threads and the
+        // With `review`, the git service: for the review threads and the
         // walkthroughs' coverage (#264).
         let git = review.then(|| {
-            let mods = coqod::mods::Mods::load(
-                coqo_kernel::mods::BuiltinMods::new()
-                    .with(coqo_git::MANIFEST, coqo_git::GitMod::default()),
-            );
-            runtime.block_on(mods.start());
-            let (started, stop_mods) = (mods.clone(), stop.clone());
-            runtime.spawn(async move {
-                stop_mods.cancelled().await;
-                started.shutdown().await;
-            });
-            coqod::git::GitService::new(Arc::clone(&workspaces), mods)
+            let registries = coqo_kernel::Registries::new();
+            coqo_git::register(&registries, coqo_git::GitOptions::default()).unwrap();
+            coqod::git::GitService::new(Arc::clone(&workspaces), registries)
         });
         let walkthroughs = coqod::walkthroughs::WalkthroughService::open(
             &db,

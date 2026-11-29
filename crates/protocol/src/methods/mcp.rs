@@ -1,17 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `mcp/*`: the MCP tools mods contribute, for the `coqo-editor` bridge
+//! `mcp/*`: the MCP tools the daemon runs, for the `coqo-editor` bridge
 //! (`coqod mcp`, PLAN §7.4, issue #70).
 //!
-//! Mods run in the daemon, so their tools do too. The bridge lists them with
+//! Some tools need the daemon (the `lsp_*` navigation tools need the
+//! language servers), so they run there. The bridge lists them with
 //! [`Tools`] (`mcp/tools`), offers them to its agent next to its own core
 //! tools, forwards calls with [`Call`] (`mcp/call`), and lists again when
 //! [`ToolsChanged`] (`mcp/toolsChanged`) says the set changed.
-//!
-//! Names are what the agent sees: a built-in mod's tool keeps its name
-//! (`maven_test`), an installed mod's is prefixed with its mod id, dots
-//! turned into `_` (`acme_maven_maven_test`), so mods cannot shadow each
-//! other or the core tools.
 //!
 //! **Access:** a session token may list and call tools for its own workspace
 //! and agent session only.
@@ -27,7 +23,7 @@ use crate::method::{Method, Topic};
 pub const EDITOR_SERVER: &str = "coqo-editor";
 
 /// The core tools of [`EDITOR_SERVER`] (ADR 0014); its other tools come
-/// from mods. `coqo-mcp` checks that this matches what it registers.
+/// from the daemon ([`Tools`]). `coqo-mcp` checks that this matches what it registers.
 pub const CORE_TOOLS: &[&str] = &[
     "editor_context",
     "editor_reveal",
@@ -53,7 +49,7 @@ pub struct ToolsParams {
     pub workspace: WorkspaceId,
 }
 
-/// A mod-contributed tool.
+/// A tool the daemon runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -70,7 +66,7 @@ pub struct ToolInfo {
     /// Whether it only reads.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
-    /// The mod that contributes it.
+    /// Who provides it (the wire name `mod` is kept for compatibility).
     #[serde(rename = "mod")]
     pub provider: String,
 }
@@ -108,7 +104,7 @@ pub struct CallResult {
     /// The result as JSON, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structured: Option<Value>,
-    /// Whether the tool failed (invalid arguments, or the mod's error). The
+    /// Whether the tool failed (invalid arguments, or the tool's error). The
     /// model sees `text` and can correct itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
@@ -122,7 +118,7 @@ pub struct ToolsChangedEvent {
     pub generation: u64,
 }
 
-/// `mcp/tools`: the mod-contributed tools for a workspace.
+/// `mcp/tools`: the daemon's tools for a workspace.
 #[derive(Debug)]
 pub enum Tools {}
 impl Method for Tools {
@@ -131,7 +127,7 @@ impl Method for Tools {
     type Result = ToolsResult;
 }
 
-/// `mcp/call`: call a mod-contributed tool. A tool that no longer exists is
+/// `mcp/call`: call one of the daemon's tools. A tool that no longer exists is
 /// [`UNKNOWN_TOOL`](super::codes::UNKNOWN_TOOL).
 #[derive(Debug)]
 pub enum Call {}
@@ -141,7 +137,7 @@ impl Method for Call {
     type Result = CallResult;
 }
 
-/// `mcp/toolsChanged`: the mod-contributed tools changed. Live only.
+/// `mcp/toolsChanged`: the daemon's tools changed. Live only.
 #[derive(Debug)]
 pub enum ToolsChanged {}
 impl Topic for ToolsChanged {

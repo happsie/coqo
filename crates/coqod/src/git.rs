@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `git/*`: everyday git on a workspace root's repository (PLAN §7.7, issue
-//! #91), served from the `coqo.git` mod's service.
+//! #91), served from the `coqo.git` service.
 //!
-//! Every call resolves `coqo.git@1` from the mod registry, so a disabled
-//! git mod turns these methods off (they fail with `NOT_A_REPOSITORY`) and
-//! a mod providing the service replaces the built-in one. Calls run on
+//! Every call resolves `coqo.git@1` from the daemon's registries, so
+//! without the service these methods are off (they fail with
+//! `NOT_A_REPOSITORY`), and a later provider of the service replaces the
+//! built-in one. Calls run on
 //! blocking threads: reads use gix, writes the user's `git`.
 //!
 //! **`git/changes`** merges two sources per workspace: the workspace's
@@ -53,8 +54,8 @@ use futures_util::StreamExt as _;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use tokio::sync::{Notify, watch};
 
-use crate::mods::Mods;
 use crate::workspace::WorkspaceService;
+use coqo_kernel::Registries;
 
 /// Default context of `git/diff`, as `git diff`.
 const DEFAULT_CONTEXT: u32 = 3;
@@ -69,7 +70,7 @@ const RETAINED: usize = 256;
 #[derive(Debug)]
 pub struct GitService {
     workspaces: Arc<WorkspaceService>,
-    mods: Mods,
+    registries: Registries,
     debounce: Duration,
     watches: Mutex<HashMap<WorkspaceId, Weak<GitWatch>>>,
     /// Held while a watch starts, so two first subscribers share one.
@@ -97,20 +98,20 @@ pub(crate) fn error(e: GitError) -> ErrorObject {
 }
 
 impl GitService {
-    /// A service over `workspaces`, resolving `coqo.git@1` from `mods`.
-    pub fn new(workspaces: Arc<WorkspaceService>, mods: Mods) -> Arc<Self> {
-        Self::with_debounce(workspaces, mods, Duration::from_millis(100))
+    /// A service over `workspaces`, resolving `coqo.git@1` from `registries`.
+    pub fn new(workspaces: Arc<WorkspaceService>, registries: Registries) -> Arc<Self> {
+        Self::with_debounce(workspaces, registries, Duration::from_millis(100))
     }
 
     /// Like [`new`](Self::new), with the git-directory watch's debounce.
     pub fn with_debounce(
         workspaces: Arc<WorkspaceService>,
-        mods: Mods,
+        registries: Registries,
         debounce: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
             workspaces,
-            mods,
+            registries,
             debounce,
             watches: Mutex::default(),
             starting: tokio::sync::Mutex::new(()),
@@ -119,13 +120,13 @@ impl GitService {
     }
 
     fn git(&self) -> Result<Arc<Git>, ErrorObject> {
-        self.mods
+        self.registries
             .services
             .consume::<Git>(&Git::service_ref())
             .map_err(|e| {
                 ErrorObject::new(
                     codes::NOT_A_REPOSITORY,
-                    format!("git is not available: the coqo.git mod is not active ({e})"),
+                    format!("git is not available: the coqo.git service is not registered ({e})"),
                 )
             })
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Process supervisor for the daemon's children: language servers, agents,
-//! debug adapters and process mods (PLAN §4.3, §5).
+//! debug adapters (PLAN §4.3, §5).
 //!
 //! Each child:
 //!
@@ -14,8 +14,7 @@
 //! - reports its resident set size through
 //!   [`ChildHandle::resource_usage`] and [`Supervisor::snapshot`].
 //!
-//! Children that speak a protocol over stdio (LSP, ACP, DAP, the Coqo Mod
-//! Protocol) use [`ChildStdio::Protocol`]: each new instance hands its stdin
+//! Children that speak a protocol over stdio (LSP, ACP, DAP) use [`ChildStdio::Protocol`]: each new instance hands its stdin
 //! and stdout to the owner as a [`ChildIo`] via [`ChildHandle::next_io`].
 //!
 //! When the group leader exits, the rest of its process group is killed too,
@@ -1087,7 +1086,7 @@ pub struct TreeUsage {
 
 /// Resource usage of process `pid` and all its descendants (its children,
 /// their children, …): for the daemon, itself and its language servers,
-/// agents, terminals and process mods. `Ok(None)` if there is no such
+/// agents and terminals. `Ok(None)` if there is no such
 /// process, or the platform can't tell.
 ///
 /// On Linux this reads `/proc/<pid>/stat` of every process; on macOS it

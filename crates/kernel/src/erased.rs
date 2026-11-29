@@ -8,15 +8,16 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-/// A boxed, `Send` future. Mod and handler methods return it so the traits
-/// stay object safe (`Box<dyn Mod>`, `Arc<dyn CommandHandler>`).
+/// A boxed, `Send` future. Trait methods return it so the traits stay
+/// object safe (`Arc<dyn AgentProvider>`, say).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// A type-erased `Arc<T>`, where `T` may be unsized (`dyn Trait`).
 ///
 /// This is how service values and contributions cross the object-safe
-/// [`ModHost`](crate::ModHost) boundary. [`ModContext`](crate::ModContext)
-/// wraps and unwraps it for you, so mods normally never see it.
+/// [`ServiceRegistry`](crate::ServiceRegistry). Its typed
+/// [`provide`](crate::ServiceRegistry::provide) and
+/// [`consume`](crate::ServiceRegistry::consume) wrap and unwrap it for you.
 #[derive(Clone)]
 pub struct AnyArc {
     // Holds an `Arc<T>`, so unsized `T` works and `downcast` can hand back

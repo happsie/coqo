@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The error type mods and hosts exchange.
+//! The error type of the kernel's registries and services.
 
 use std::fmt;
 
@@ -8,14 +8,11 @@ use crate::id::{
     ContributionId, ContributionPointId, IdError, ProviderId, ServiceRef, ServiceVersion,
 };
 
-/// Why a mod call failed: activating, providing or consuming a service,
-/// contributing, or running a command.
-///
-/// Hosts map their own errors onto these variants so a mod sees the same
-/// errors whichever host runs it.
+/// Why registering with the kernel, consuming a service or calling one
+/// failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum ModError {
+pub enum KernelError {
     /// An id or service reference didn't parse.
     #[error(transparent)]
     Id(#[from] IdError),
@@ -42,7 +39,7 @@ pub enum ModError {
         /// Type the provider registered.
         actual: &'static str,
     },
-    /// The contribution point doesn't exist in this host.
+    /// The contribution point hasn't been declared.
     #[error("unknown contribution point `{0}`")]
     UnknownPoint(ContributionPointId),
     /// The point takes a different contribution type.
@@ -55,7 +52,7 @@ pub enum ModError {
         /// Type used in this call.
         requested: &'static str,
     },
-    /// Another mod already contributed this id to the point.
+    /// Another provider already contributed this id to the point.
     #[error("`{id}` is already contributed to `{point}` by `{existing}`")]
     DuplicateContribution {
         /// The point.
@@ -65,28 +62,25 @@ pub enum ModError {
         /// Who contributed it first.
         existing: ProviderId,
     },
-    /// No handler is registered for the command.
-    #[error("no handler for command `{0}`")]
-    UnknownCommand(ContributionId),
-    /// The host refused the call because the mod lacks a permission or didn't
-    /// declare the service in its manifest.
+    /// The call was refused, such as an alert raised under a source nobody
+    /// contributed.
     #[error("permission denied: {0}")]
     PermissionDenied(String),
     /// Anything else, with a message for the user and the logs.
     #[error("{0}")]
     Failed(String),
-    /// An error from the mod's own code or libraries.
+    /// An error from the caller's own code or libraries.
     #[error(transparent)]
     Other(Box<dyn std::error::Error + Send + Sync>),
 }
 
-impl ModError {
-    /// A [`ModError::Failed`] with `message`.
+impl KernelError {
+    /// A [`KernelError::Failed`] with `message`.
     pub fn failed(message: impl fmt::Display) -> Self {
         Self::Failed(message.to_string())
     }
 
-    /// Wraps any error as [`ModError::Other`].
+    /// Wraps any error as [`KernelError::Other`].
     pub fn other(error: impl std::error::Error + Send + Sync + 'static) -> Self {
         Self::Other(Box::new(error))
     }

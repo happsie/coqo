@@ -2,18 +2,18 @@
 
 //! `coqo.alerts@1`: raise alerts in the alert center (PLAN §7.9).
 //!
-//! A mod with something the user should know about (a review requested, CI
-//! failed, a trace run finished) declares an alert source on the
-//! `alert_sources` point ([`AlertSource`](crate::contrib::AlertSource), in
-//! its manifest or with [`ModContext::contribute`](crate::ModContext)), then
+//! A feature with something the user should know about (a review
+//! requested, CI failed, a trace run finished) contributes an alert source
+//! to the `alert_sources` point ([`AlertSource`](crate::contrib::AlertSource),
+//! with [`Registrar::contribute`](crate::Registrar::contribute)), then
 //! raises alerts under it through this service, which the daemon provides:
 //!
 //! ```
 //! # use std::sync::Arc;
-//! # use coqo_kernel::{ModContext, ModError};
+//! # use coqo_kernel::{KernelError, Registrar};
 //! use coqo_kernel::alerts::{AlertLevel, Alerts, RaiseAlert};
 //!
-//! fn ci_failed(cx: &ModContext, pr: u64) -> Result<(), ModError> {
+//! fn ci_failed(cx: &Registrar, pr: u64) -> Result<(), KernelError> {
 //!     let alerts = cx.consume::<dyn Alerts>()?;
 //!     alerts.raise(
 //!         RaiseAlert::new("ci.checks".parse()?, format!("pr-{pr}"), AlertLevel::Error,
@@ -30,7 +30,7 @@
 
 use crate::id::ContributionId;
 use crate::typed_service::Service;
-use crate::{ModError, ServiceVersion};
+use crate::{KernelError, ServiceVersion};
 
 /// How much an alert wants the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -126,10 +126,10 @@ pub trait Alerts: Send + Sync {
     /// Raise (or replace) the alert of its source and key. Fails if the
     /// source is not contributed to `alert_sources`. A muted source raises
     /// nothing.
-    fn raise(&self, alert: RaiseAlert) -> Result<(), ModError>;
+    fn raise(&self, alert: RaiseAlert) -> Result<(), KernelError>;
 
     /// The condition of `source`'s alert under `key` cleared.
-    fn resolve(&self, source: &ContributionId, key: &str) -> Result<(), ModError>;
+    fn resolve(&self, source: &ContributionId, key: &str) -> Result<(), KernelError>;
 }
 
 impl Service for dyn Alerts {

@@ -4,11 +4,11 @@
 //!
 //! A service is a Rust trait (or type) with an id and an interface version.
 //! Implement [`Service`] for the trait object to give it both, then provide
-//! and consume it through [`ModContext`](crate::ModContext):
+//! and consume it through a [`Registrar`](crate::Registrar):
 //!
 //! ```
 //! use std::sync::Arc;
-//! use coqo_kernel::{ModContext, ModError, Service, ServiceVersion};
+//! use coqo_kernel::{KernelError, Registrar, Registries, Service, ServiceVersion};
 //!
 //! /// `coqo.greeter@1`.
 //! pub trait Greeter: Send + Sync {
@@ -27,22 +27,22 @@
 //!     }
 //! }
 //!
-//! fn activate(cx: &ModContext) -> Result<(), ModError> {
-//!     cx.provide::<dyn Greeter>(Arc::new(English))?;
+//! fn register(cx: &Registrar) -> Result<(), KernelError> {
+//!     cx.provide::<dyn Greeter>(Arc::new(English));
 //!     let greeter = cx.consume::<dyn Greeter>()?;
 //!     assert_eq!(greeter.greet("Ada"), "Hello, Ada!");
 //!     Ok(())
 //! }
-//! # let host = coqo_kernel::testing::TestHost::new();
-//! # activate(&host.context("coqo.greeter".parse().unwrap())).unwrap();
+//! # let registries = Registries::new();
+//! # register(&registries.registrar("coqo.greeter".parse().unwrap())).unwrap();
 //! ```
 //!
 //! Bump the minor version when you add methods with defaults (consumers of an
 //! older minor still work) and the major version for anything incompatible:
 //! that is a new interface, and both majors can be provided side by side.
 //!
-//! A service has at most one active provider per major version, and a mod
-//! can replace a built-in provider. When several implementations must
+//! A service has at most one active provider per major version: the one
+//! registered last. When several implementations must
 //! coexist (agent providers, say), contribute each one to a contribution
 //! point instead.
 

@@ -63,7 +63,7 @@ pub trait AgentFs: Send + Sync + 'static {
 }
 
 /// An [`AgentFs`] that can be set after the provider is built: built-in
-/// provider mods activate before the daemon's buffers exist. Cheap to clone;
+/// providers register before the daemon's buffers exist. Cheap to clone;
 /// clones share the slot. Until it is set, files come from disk.
 #[derive(Clone, Default)]
 pub struct FsHandle(Arc<RwLock<Option<Arc<dyn AgentFs>>>>);

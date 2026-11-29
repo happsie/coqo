@@ -2,34 +2,31 @@
 
 //! Contribution registry keyed by contribution point (PLAN §5).
 //!
-//! The owner of a contribution point (the UI for `views.sidebar`, the command
-//! system for `commands`, …) [declares](ContributionRegistry::declare_point) it
-//! with the Rust type its contributions carry. Mods then
+//! The owner of a contribution point (the settings service for `settings`,
+//! the session manager for `agent_providers`, …)
+//! [declares](ContributionRegistry::declare_point) it with the Rust type its
+//! contributions carry. Built-in features then
 //! [contribute](ContributionRegistry::contribute) values under an id that is
-//! unique within the point, and the owner reads them back with
-//! [`contributions`](ContributionRegistry::contributions).
-//!
-//! Contributions from process and WASM mods arrive as data, so their points
-//! will typically use a serde type (or a JSON value); core mods can use any
-//! `Send + Sync` type.
+//! unique within the point, usually through a
+//! [`Registrar`](crate::Registrar), and the owner reads them back with
+//! [`contributions`](ContributionRegistry::contributions). A value can be
+//! any `Send + Sync` type.
 //!
 //! Points with a [`ContributionPoint`] marker type (every point in
 //! [`coqo_kernel::points`], and any a crate defines the same way) have typed
 //! shorthands: [`declare`](ContributionRegistry::declare),
 //! [`contributions_of`](ContributionRegistry::contributions_of) and
 //! [`get_of`](ContributionRegistry::get_of).
-//! [`declare_mod_api_points`](ContributionRegistry::declare_mod_api_points)
-//! declares all of `coqo_kernel::points`. Mods contribute through the
-//! type-erased [`contribute_any`](ContributionRegistry::contribute_any),
-//! which the kernel's [`ModHost`](coqo_kernel::ModHost) uses.
+//! [`declare_kernel_points`](ContributionRegistry::declare_kernel_points)
+//! declares all of `coqo_kernel::points`.
 
 use std::any::{Any, TypeId, type_name};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
+use crate::KernelError;
 use crate::points::{self, ContributionPoint};
-use crate::{AnyArc, ModError};
 use tokio::sync::watch;
 
 use crate::id::{ContributionId, ContributionPointId, ProviderId};
@@ -63,15 +60,15 @@ pub enum ContributionError {
     },
 }
 
-impl From<ContributionError> for ModError {
+impl From<ContributionError> for KernelError {
     fn from(e: ContributionError) -> Self {
         match e {
-            ContributionError::UnknownPoint(point) => ModError::UnknownPoint(point),
+            ContributionError::UnknownPoint(point) => KernelError::UnknownPoint(point),
             ContributionError::TypeMismatch {
                 point,
                 declared,
                 requested,
-            } => ModError::ContributionTypeMismatch {
+            } => KernelError::ContributionTypeMismatch {
                 point,
                 declared,
                 requested,
@@ -80,7 +77,7 @@ impl From<ContributionError> for ModError {
                 point,
                 id,
                 existing,
-            } => ModError::DuplicateContribution {
+            } => KernelError::DuplicateContribution {
                 point,
                 id,
                 existing,
@@ -116,20 +113,9 @@ struct Entry {
     value: Arc<dyn Any + Send + Sync>,
 }
 
-/// Turns an erased `Arc<T>` into the registry's `Arc<dyn Any>` holding a
-/// `T`, if it holds the point's type.
-type Unerase = fn(&AnyArc) -> Option<Arc<dyn Any + Send + Sync>>;
-
-fn unerase<T: Send + Sync + 'static>(value: &AnyArc) -> Option<Arc<dyn Any + Send + Sync>> {
-    value
-        .downcast::<T>()
-        .map(|v| v as Arc<dyn Any + Send + Sync>)
-}
-
 struct Point {
     type_id: TypeId,
     type_name: &'static str,
-    unerase: Unerase,
     /// In registration order.
     entries: Vec<Entry>,
 }
@@ -197,7 +183,6 @@ impl ContributionRegistry {
             Point {
                 type_id: TypeId::of::<T>(),
                 type_name: type_name::<T>(),
-                unerase: unerase::<T>,
                 entries: Vec::new(),
             },
         );
@@ -211,33 +196,16 @@ impl ContributionRegistry {
         self.declare_point::<P::Value>(P::id())
     }
 
-    /// Declares every contribution point of the mod API
-    /// ([`coqo_kernel::points::ALL`]) with its value type. The kernel's mod
-    /// host does this when it is created. Idempotent.
-    pub fn declare_mod_api_points(&self) -> Result<(), ContributionError> {
+    /// Declares every contribution point of the kernel
+    /// ([`coqo_kernel::points::ALL`]) with its value type.
+    /// [`Registries::new`](crate::Registries::new) does this. Idempotent.
+    pub fn declare_kernel_points(&self) -> Result<(), ContributionError> {
         // Keep in step with `crate::points`; a test checks the ids
         // against `points::ALL`.
-        self.declare::<points::Commands>()?;
-        self.declare::<points::CommandHandlers>()?;
-        self.declare::<points::Keybindings>()?;
-        self.declare::<points::Menus>()?;
         self.declare::<points::Settings>()?;
         self.declare::<points::SettingsSections>()?;
-        self.declare::<points::SidebarViews>()?;
-        self.declare::<points::PanelViews>()?;
-        self.declare::<points::TabViews>()?;
-        self.declare::<points::RailViews>()?;
-        self.declare::<points::StatusItems>()?;
-        self.declare::<points::Languages>()?;
-        self.declare::<points::LspServers>()?;
-        self.declare::<points::DebugAdapters>()?;
-        self.declare::<points::McpTools>()?;
-        self.declare::<points::McpToolHandlers>()?;
         self.declare::<points::AgentProviders>()?;
-        self.declare::<points::SlashCommands>()?;
-        self.declare::<points::ContextProviders>()?;
         self.declare::<points::AlertSources>()?;
-        self.declare::<points::Themes>()?;
         Ok(())
     }
 
@@ -259,26 +227,6 @@ impl ContributionRegistry {
         self.insert(point, provider, id, |p| {
             p.check::<T>(point)?;
             Ok(Arc::new(value))
-        })
-    }
-
-    /// [`contribute`](Self::contribute) with a type-erased value: an
-    /// [`AnyArc`] holding an `Arc` of the point's value type, as mods hand it
-    /// to the [`ModHost`](coqo_kernel::ModHost). The registry keeps that
-    /// `Arc`, so readers get the mod's own value back.
-    pub fn contribute_any(
-        &self,
-        point: &ContributionPointId,
-        provider: ProviderId,
-        id: ContributionId,
-        value: &AnyArc,
-    ) -> Result<(), ContributionError> {
-        self.insert(point, provider, id, |p| {
-            (p.unerase)(value).ok_or_else(|| ContributionError::TypeMismatch {
-                point: point.clone(),
-                declared: p.type_name,
-                requested: value.type_name(),
-            })
         })
     }
 
@@ -397,8 +345,7 @@ impl ContributionRegistry {
         removed
     }
 
-    /// Removes every contribution `provider` made, e.g. when its mod is
-    /// disabled. Declared points stay. Returns how many were removed.
+    /// Removes every contribution `provider` made. Declared points stay. Returns how many were removed.
     pub fn withdraw_provider(&self, provider: &ProviderId) -> usize {
         let mut points = self.points.write().unwrap_or_else(PoisonError::into_inner);
         let mut removed = 0;
@@ -618,63 +565,14 @@ mod tests {
     }
 
     #[test]
-    fn declares_every_mod_api_point() {
+    fn declares_every_kernel_point() {
         let registry = ContributionRegistry::new();
-        registry.declare_mod_api_points().unwrap();
-        registry.declare_mod_api_points().unwrap();
+        registry.declare_kernel_points().unwrap();
+        registry.declare_kernel_points().unwrap();
         let mut declared: Vec<String> = registry.points().iter().map(|p| p.to_string()).collect();
         let mut all: Vec<String> = points::ALL.iter().map(|p| (*p).to_owned()).collect();
         declared.sort();
         all.sort();
         assert_eq!(declared, all);
-    }
-
-    #[test]
-    fn erased_contributions_keep_the_arc_and_check_the_type() {
-        let registry = ContributionRegistry::new();
-        registry.declare::<points::Commands>().unwrap();
-        let command = Arc::new(crate::contrib::Command::new(cid("x"), "X"));
-        registry
-            .contribute_any(
-                &point("commands"),
-                pid("a"),
-                cid("x"),
-                &AnyArc::new(Arc::clone(&command)),
-            )
-            .unwrap();
-        let got = registry
-            .get_of::<points::Commands>(&cid("x"))
-            .unwrap()
-            .unwrap();
-        assert!(Arc::ptr_eq(&got.value, &command));
-
-        let err = registry
-            .contribute_any(
-                &point("commands"),
-                pid("a"),
-                cid("y"),
-                &AnyArc::from_value(7_u32),
-            )
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            ContributionError::TypeMismatch {
-                requested: "u32",
-                ..
-            }
-        ));
-        assert!(matches!(
-            ModError::from(err),
-            ModError::ContributionTypeMismatch { .. }
-        ));
-        assert_eq!(
-            registry.contribute_any(
-                &point("nope"),
-                pid("a"),
-                cid("x"),
-                &AnyArc::from_value(1_u8)
-            ),
-            Err(ContributionError::UnknownPoint(point("nope")))
-        );
     }
 }

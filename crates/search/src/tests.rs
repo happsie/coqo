@@ -40,8 +40,13 @@ fn run(m: &Matcher, root: &Path, overlay: &Overlay) -> (Found, Summary) {
 }
 
 #[test]
-fn the_manifest_is_valid() {
-    assert_eq!(manifest().id.as_str(), "coqo.search");
+fn register_provides_the_search_service() {
+    use coqo_kernel::{Registries, Service as _};
+
+    let registries = Registries::new();
+    register(&registries).unwrap();
+    let service = registries.services.resolve(&Search::service_ref()).unwrap();
+    assert_eq!(service.provider.as_str(), PROVIDER);
 }
 
 #[test]

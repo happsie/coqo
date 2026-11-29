@@ -6,7 +6,7 @@
 //! The daemon's alert engine turns what happens into [`Alert`]s: an agent
 //! session asking for permission, waiting on a question or blocked (all
 //! [`AlertKind::NeedsYou`]), failing ([`AlertKind::Error`]) or finishing a
-//! turn ([`AlertKind::Done`]), and whatever mods' alert sources raise. It
+//! turn ([`AlertKind::Done`]), and whatever contributed alert sources raise. It
 //! keeps them in `coqo.db`, so they are there when a UI attaches after
 //! being closed.
 //!
@@ -170,7 +170,7 @@ pub struct Alert {
     pub session: Option<SessionId>,
     /// The source that raised it: a core source (`agents.permission`,
     /// `agents.skeleton`, `agents.question`, `agents.blocked`, `agents.error`, `agents.done`)
-    /// or a mod's alert source id.
+    /// or a contributed alert source's id.
     pub source: String,
     /// The source's key for it: raising under the same source and key
     /// replaces it. A session's id for the agent sources.
@@ -315,7 +315,7 @@ pub struct AlertSourceInfo {
 pub struct AlertSettingsInfo {
     /// The settings.
     pub settings: AlertSettings,
-    /// Every source: the core ones, then mods', by id.
+    /// Every source: the core ones, then contributed ones, by id.
     pub sources: Vec<AlertSourceInfo>,
 }
 

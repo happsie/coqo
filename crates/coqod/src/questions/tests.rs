@@ -13,10 +13,7 @@ use coqo_agents::model::{
     AgentState, ContentBlock, CreateSessionParams, PromptParams, SessionInfo, SessionParams,
     SessionUpdate, StopReason,
 };
-use coqo_agents::register_provider;
 use coqo_agents::testing::{ScriptedProvider, Step};
-use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
-use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
 use coqo_mcp::{BridgeError, BridgeOptions, Exit, ToolRegistry};
 use coqo_protocol::methods::agents as agm;
 use coqo_protocol::methods::buffer::{self as bufm, EditParams, TextEdit};
@@ -39,40 +36,11 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::daemon::DaemonContext;
-use crate::mods::Mods;
-use crate::mods::tests::test_builtins;
 use crate::routes;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 const MAIN_RS: &str = "struct Circle { r: f64 }\n\nimpl Circle {\n    fn area(&self) -> f64 {\n        3.14 * self.r * self.r\n    }\n}\n\nfn main() {}\n";
-
-/// A provider mod whose sessions run turns the test scripts.
-struct FakeAgent(ScriptedProvider);
-
-impl Mod for FakeAgent {
-    fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
-        let provider = Arc::new(self.0.clone());
-        Box::pin(async move {
-            let info = AgentProviderInfo {
-                id: "fake".parse()?,
-                name: "Fake agent".into(),
-                kind: AgentProviderKind::Native,
-                description: None,
-            };
-            register_provider(&cx, info, provider)
-        })
-    }
-}
-
-const FAKE_MANIFEST: &str = r#"
-    id = "test.fake-agent"
-    name = "Fake agent"
-    version = "0.1.0"
-    engine = "^0.0"
-    tier = "core"
-    activation = ["startup"]
-"#;
 
 /// The daemon's router over data in `dir`, served in-process.
 struct Daemon {
@@ -82,11 +50,7 @@ struct Daemon {
 
 impl Daemon {
     async fn start(dir: &Path, agent: &ScriptedProvider) -> Self {
-        let mut ctx = routes::tests::context(dir);
-        ctx.mods = Mods::load(
-            test_builtins(&dir.join("mods")).with(FAKE_MANIFEST, FakeAgent(agent.clone())),
-        );
-        ctx.mods.start().await;
+        let ctx = routes::tests::context_with(dir, agent.clone());
         let mut config = ServerConfig::new("coqod", "test");
         config.authenticator = Some(Arc::new(ctx.auth.clone()));
         let server = Server::new(routes::router(&ctx).unwrap(), config);
@@ -117,7 +81,6 @@ impl Daemon {
 
     async fn stop(self) {
         self.ctx.shutdown.cancel();
-        self.ctx.mods.shutdown().await;
     }
 }
 

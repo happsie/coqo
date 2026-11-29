@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coqo_git::testing::Fixture;
-use coqo_kernel::mods::BuiltinMods;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::git::{
     self as gm, DiffSide, FileChange, GitChangeKind, LineKind, LineSelection, RepoParams,
@@ -23,8 +22,8 @@ use futures_util::StreamExt as _;
 use tempfile::TempDir;
 
 use super::{GitService, classify, register};
-use crate::mods::Mods;
 use crate::workspace::{self, Trash, WatchConfig, WorkspaceService};
+use coqo_kernel::Registries;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -47,12 +46,10 @@ async fn harness(with_git: bool) -> Harness {
             .with_trash(Trash::Folder(data.path().join("bin"))),
     );
     let ws_handle = Arc::clone(&workspaces);
-    let mut builtins = BuiltinMods::new();
+    let mods = Registries::new();
     if with_git {
-        builtins = builtins.with(coqo_git::MANIFEST, coqo_git::GitMod::default());
+        coqo_git::register(&mods, coqo_git::GitOptions::default()).unwrap();
     }
-    let mods = Mods::load(builtins);
-    mods.start().await;
     let git = GitService::with_debounce(Arc::clone(&workspaces), mods, Duration::from_millis(50));
     let router = workspace::register(Router::new(), workspaces);
     let router = register(router, git);

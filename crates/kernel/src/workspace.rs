@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Workspace conventions the kernel and mods share, so a mod that walks a
+//! Workspace conventions shared across crates, so a feature that walks a
 //! root (search, say) skips what the file tree, the watcher and the file
 //! index skip (ADR 0027).
 

@@ -52,13 +52,13 @@ mod provider;
 use std::sync::Arc;
 
 use coqo_agents::register_provider;
-use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
-use coqo_kernel::{BoxFuture, Manifest, Mod, ModContext, ModError};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind, Setting, SettingsSection};
+use coqo_kernel::{KernelError, Registries};
 
 pub use provider::{ClaudeOptions, ClaudeProvider, status};
 
-/// The mod's `coqo.mod.toml`.
-pub const MANIFEST: &str = include_str!("../coqo.mod.toml");
+/// Who registers the provider and the `claude` settings.
+pub const PROVIDER: &str = "coqo.claude";
 
 /// The provider id.
 pub const PROVIDER_ID: &str = coqo_agents::model::CLAUDE_PROVIDER_ID;
@@ -113,11 +113,6 @@ pub fn guide() -> String {
         .to_owned()
 }
 
-/// The parsed, validated [`MANIFEST`].
-pub fn manifest() -> Manifest {
-    Manifest::from_toml_str(MANIFEST).expect("coqo.claude's manifest is valid")
-}
-
 /// The provider's metadata in `agent_providers`.
 pub fn provider_info() -> AgentProviderInfo {
     AgentProviderInfo {
@@ -128,46 +123,88 @@ pub fn provider_info() -> AgentProviderInfo {
     }
 }
 
-/// The mod: registers [`ClaudeProvider`] as `claude-acp`.
-#[derive(Debug)]
-pub struct ClaudeMod {
-    options: ClaudeOptions,
+/// The `claude` settings section and its fields. The daemon reads them at
+/// startup to build [`ClaudeOptions`].
+fn register_settings(cx: &coqo_kernel::Registrar) -> Result<(), KernelError> {
+    cx.register_settings(
+        SettingsSection::new("claude".parse()?, "Claude Code")
+            .with_description(
+                "Coqo starts your own, unmodified Claude Code and you sign in there \
+                 (claude /login). These are read when Coqo's daemon starts, so a change \
+                 applies once it restarts.",
+            )
+            .with_order(30),
+        [
+            Setting::boolean(
+                PLAN_LOGINS_SETTING.parse()?,
+                "Use Claude plan logins through ACP",
+                true,
+            )
+            .with_description(
+                "Let the Claude ACP adapter use the Claude.ai subscription login of your own \
+                 `claude`. Turn it off to use only API keys and cloud providers (the adapter \
+                 then runs with --hide-claude-auth).",
+            ),
+            Setting::boolean(
+                GUIDE_SETTING.parse()?,
+                "Append Coqo's operating guide to Claude's system prompt",
+                true,
+            )
+            .with_description(
+                "Add a short guide on when to use Coqo's editor tools (editor_context, \
+                 ask_question, set_status, ...) to Claude Code's own system prompt. Claude \
+                 Code keeps its own prompt, your CLAUDE.md and settings. COQO_CLAUDE_GUIDE=0 \
+                 in the daemon's environment also turns it off.",
+            ),
+            Setting::boolean(
+                PLUGIN_SETTING.parse()?,
+                "Load Coqo's Claude Code plugin",
+                true,
+            )
+            .with_description(
+                "Load Coqo's own Claude Code plugin (the coqo-walkthrough skill and \
+                 /coqo:walkthrough) into Coqo's Claude sessions. Coqo keeps it in its data \
+                 directory and passes it per session; nothing is installed into your Claude \
+                 Code configuration. COQO_CLAUDE_PLUGIN=0 in the daemon's environment also \
+                 turns it off.",
+            ),
+        ],
+    )
 }
 
-impl ClaudeMod {
-    /// The mod, with the provider's `options`.
-    pub fn new(options: ClaudeOptions) -> Self {
-        Self { options }
-    }
-}
-
-impl Mod for ClaudeMod {
-    fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
-        Box::pin(async move {
-            let provider = ClaudeProvider::new(self.options.clone());
-            register_provider(&cx, provider_info(), Arc::new(provider))
-        })
-    }
+/// Registers the `claude` settings and [`ClaudeProvider`] as `claude-acp`,
+/// with the provider's `options`. Called once, at daemon startup.
+pub fn register(registries: &Registries, options: ClaudeOptions) -> Result<(), KernelError> {
+    let cx = registries.registrar(PROVIDER.parse()?);
+    register_settings(&cx)?;
+    register_provider(&cx, provider_info(), Arc::new(ClaudeProvider::new(options)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coqo_kernel::manifest::Tier;
 
     #[test]
-    fn the_manifest_is_a_core_mod_with_the_plan_logins_setting() {
-        let m = manifest();
-        assert_eq!(m.id.as_str(), "coqo.claude");
-        assert_eq!(m.tier, Tier::Core);
-        assert!(MANIFEST.contains(PLAN_LOGINS_SETTING));
-        assert!(MANIFEST.contains(PLUGIN_SETTING));
+    fn register_adds_the_claude_settings() {
+        let registries = Registries::new();
+        let cx = registries.registrar(PROVIDER.parse().unwrap());
+        register_settings(&cx).unwrap();
+        let settings = registries
+            .contributions
+            .contributions_of::<coqo_kernel::points::Settings>()
+            .unwrap();
+        let keys: Vec<_> = settings.iter().map(|c| c.value.key.as_str()).collect();
+        assert_eq!(keys, [PLAN_LOGINS_SETTING, GUIDE_SETTING, PLUGIN_SETTING]);
+        assert!(
+            settings
+                .iter()
+                .all(|c| c.value.default == Some(true.into()) && c.provider.as_str() == PROVIDER)
+        );
     }
 
     #[test]
     fn the_guide_is_versioned_short_and_names_every_core_tool() {
         assert!(guide_version() >= 1, "{GUIDE_SOURCE}");
-        assert!(MANIFEST.contains(GUIDE_SETTING));
         let text = guide();
         assert!(!text.contains("<!--"), "{text}");
         // It costs context on every turn. v6 (#281) grew it by the

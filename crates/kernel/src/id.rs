@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Identifiers for mods, services and contributions.
+//! Identifiers for providers, services and contributions.
 //!
 //! These are plain, serialisable value types. The kernel's service and
 //! contribution registries use them too and re-export them as
@@ -130,10 +130,8 @@ name_type!(
 );
 
 name_type!(
-    /// Who provides services or contributions: a mod id such as `coqo.git`.
-    ///
-    /// Built-in providers are ordinary ids too; whether a provider is built in
-    /// is recorded separately by the host (the kernel's `ProviderKind`).
+    /// Who provides services or contributions: a built-in feature's id such
+    /// as `coqo.git`.
     ProviderId,
     "provider id"
 );

@@ -12,8 +12,8 @@ use coqo_agents::model::{self as agm, CreateSessionParams, SessionId};
 use coqo_agents::register_provider;
 use coqo_agents::testing::ScriptedProvider;
 use coqo_client::DaemonPaths;
+use coqo_kernel::Registries;
 use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
-use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
 use coqo_protocol::methods::buffer::{
     self as bufm, BufferId, ChangesParams, EditParams, OpenResult, ReplicaId, TextEdit,
 };
@@ -33,10 +33,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::router;
 use crate::auth::Auth;
+use crate::builtins::tests::test_registries;
 use crate::daemon::DaemonContext;
 use crate::lifecycle::{Activity, IdlePolicy};
-use crate::mods::Mods;
-use crate::mods::tests::test_builtins;
 
 /// The routes a session token may call, and how each binds it to its own
 /// workspace. Every entry widens what an agent's `coqod mcp` can reach, so
@@ -77,40 +76,32 @@ const SESSION_ROUTES: &[(&str, AccessKind)] = &[
     ("workspace/getState", AccessKind::Workspace),
 ];
 
-/// A built-in test mod (in the test daemons' mod table) that registers a
-/// scripted agent provider, `fake`, once the mods start.
-pub(crate) const FAKE_AGENT_MANIFEST: &str = r#"
-id = "test.fake-agent"
-name = "Fake agent"
-version = "0.1.0"
-engine = "^0.0"
-tier = "core"
-activation = ["startup"]
-"#;
+/// Registers `agent` as the scripted agent provider `fake`, as the test
+/// daemons have it.
+pub(crate) fn register_fake_agent(registries: &Registries, agent: ScriptedProvider) {
+    let info = AgentProviderInfo {
+        id: "fake".parse().unwrap(),
+        name: "Fake agent".into(),
+        kind: AgentProviderKind::Native,
+        description: None,
+    };
+    let cx = registries.registrar("test.fake-agent".parse().unwrap());
+    register_provider(&cx, info, Arc::new(agent)).unwrap();
+}
 
-/// The mod behind [`FAKE_AGENT_MANIFEST`].
-pub(crate) struct FakeAgent(pub ScriptedProvider);
-
-impl Mod for FakeAgent {
-    fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
-        Box::pin(async move {
-            let info = AgentProviderInfo {
-                id: "fake".parse()?,
-                name: "Fake agent".into(),
-                kind: AgentProviderKind::Native,
-                description: None,
-            };
-            register_provider(&cx, info, std::sync::Arc::new(self.0.clone()))
-        })
-    }
+/// The daemon's registries with data in `dir`, and `agent` as the `fake`
+/// provider.
+pub(crate) fn test_registries_with(dir: &Path, agent: ScriptedProvider) -> Registries {
+    let registries = test_registries(dir);
+    register_fake_agent(&registries, agent);
+    registries
 }
 
 pub(crate) fn context(dir: &Path) -> DaemonContext {
     context_with(dir, ScriptedProvider::new())
 }
 
-/// A test daemon's context whose `fake` agent provider (once its mods
-/// start) is `agent`.
+/// A test daemon's context whose `fake` agent provider is `agent`.
 pub(crate) fn context_with(dir: &Path, agent: ScriptedProvider) -> DaemonContext {
     let activity = Activity::new();
     DaemonContext {
@@ -122,14 +113,7 @@ pub(crate) fn context_with(dir: &Path, agent: ScriptedProvider) -> DaemonContext
         shutdown: CancellationToken::new(),
         started_at: SystemTime::now(),
         started: tokio::time::Instant::now(),
-        mods: Mods::load(
-            test_builtins(&dir.join("mods"))
-                .with(
-                    crate::mcp_tools::tests::PROBE_MANIFEST,
-                    crate::mcp_tools::tests::Probe,
-                )
-                .with(FAKE_AGENT_MANIFEST, FakeAgent(agent)),
-        ),
+        registries: test_registries_with(&dir.join("data"), agent),
         auth: Auth::generate().unwrap(),
         agent_fs: coqo_acp_host::FsHandle::new(),
         agent_terminals: coqo_acp_host::TerminalHandle::new(),
@@ -379,8 +363,8 @@ fn probes(
             json!({
                 "workspace": ws.id,
                 "session": session,
-                "name": crate::mcp_tools::tests::PROBE_TOOL,
-                "arguments": { "text": "probe" },
+                "name": "lsp_workspace_symbols",
+                "arguments": { "query": "probe" },
             }),
         ),
         // The question `questions/watch` follows is the one this creates.
@@ -558,7 +542,6 @@ async fn call(
 #[tokio::test]
 async fn a_session_token_reaches_only_its_own_workspace() {
     let daemon = Daemon::start();
-    daemon.ctx.mods.start().await;
     let admin = daemon.connect(daemon.ctx.auth.daemon_token()).await;
     let (a_dir, a) = workspace(&admin, "a.txt").await;
     let (b_dir, b) = workspace(&admin, "b.txt").await;

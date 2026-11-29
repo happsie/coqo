@@ -14,7 +14,6 @@ use coqo_githost::{
     CommentId as HostCommentId, CommentState, DiffSide as HostSide, GitHost, ProviderKind, RepoRef,
     ReviewThread, ThreadComment, ThreadId as HostThreadId, ThreadSubject, Verdict,
 };
-use coqo_kernel::mods::BuiltinMods;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::inbox as im;
 use coqo_protocol::methods::prs::{
@@ -32,9 +31,9 @@ use coqo_storage::DataDirs;
 
 use super::{ThreadService, register};
 use crate::git::GitService;
-use crate::mods::Mods;
 use crate::pr_view::testing::{Call, MockHost, details, user};
 use crate::workspace::WorkspaceService;
+use coqo_kernel::Registries;
 
 const HOST: &str = "github.com";
 
@@ -138,7 +137,7 @@ struct Harness {
 
 async fn harness(data: &Path, host: &Arc<MockHost>) -> Harness {
     let workspaces = Arc::new(WorkspaceService::open(DataDirs::at(data)).unwrap());
-    let mods = Mods::load(BuiltinMods::new());
+    let mods = Registries::new();
     let git = GitService::new(Arc::clone(&workspaces), mods);
     let svc = ThreadService::open(&DataDirs::at(data).global_db(), workspaces, git, None).unwrap();
     let registry = Arc::new(HostRegistry::new());

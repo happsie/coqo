@@ -295,16 +295,8 @@ impl InboxDaemon {
         let stop = CancellationToken::new();
         let entered = runtime.enter();
         let workspaces = Arc::new(coqod::workspace::WorkspaceService::open(data).unwrap());
-        let mods = coqod::mods::Mods::load(
-            coqo_kernel::mods::BuiltinMods::new()
-                .with(coqo_git::MANIFEST, coqo_git::GitMod::default()),
-        );
-        runtime.block_on(mods.start());
-        let (started, stop_mods) = (mods.clone(), stop.clone());
-        runtime.spawn(async move {
-            stop_mods.cancelled().await;
-            started.shutdown().await;
-        });
+        let mods = coqo_kernel::Registries::new();
+        coqo_git::register(&mods, coqo_git::GitOptions::default()).unwrap();
         let git = coqod::git::GitService::new(Arc::clone(&workspaces), mods);
         let fake = FakeInbox::new(snapshot);
         let router = coqod::git::register(Router::new(), git);

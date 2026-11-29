@@ -6,7 +6,7 @@
 //! - [`AgentProvider`] / [`ProviderSession`]: what an agent runtime
 //!   implements (ACP host #54, Claude #56, terminal mode #57, native loop
 //!   #55). Shaped by ACP (ADR 0005), provider-neutral.
-//! - [`AgentProviderImpls`] and [`register_provider`]: how a provider mod
+//! - [`AgentProviderImpls`] and [`register_provider`]: how a provider
 //!   registers; [`ProviderRegistry`]: how the manager finds providers.
 //! - [`SessionManager`]: daemon-owned sessions. Turns run in the daemon
 //!   whether or not a UI is attached; every update is persisted
@@ -23,36 +23,25 @@
 //!   wire types are in [`coqo_protocol::methods::agents`].
 //! - [`testing::ScriptedProvider`]: a scripted fake provider.
 //!
-//! # A provider mod
+//! # Registering a provider
 //!
 //! ```
 //! use std::sync::Arc;
-//! use coqo_agents::{register_provider, testing::ScriptedProvider};
+//! use coqo_agents::{ProviderRegistry, register_provider, testing::ScriptedProvider};
 //! use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
-//! use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
+//! use coqo_kernel::Registries;
 //!
-//! struct FakeAgentMod;
-//!
-//! impl Mod for FakeAgentMod {
-//!     fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
-//!         Box::pin(async move {
-//!             let info = AgentProviderInfo {
-//!                 id: "fake".parse()?,
-//!                 name: "Fake agent".into(),
-//!                 kind: AgentProviderKind::Native,
-//!                 description: None,
-//!             };
-//!             register_provider(&cx, info, Arc::new(ScriptedProvider::new()))
-//!         })
-//!     }
-//! }
-//!
-//! # use coqo_agents::ProviderRegistry;
-//! # use coqo_kernel::testing::{TestHost, block_on};
-//! let host = TestHost::new();
-//! block_on(FakeAgentMod.activate(host.context("fake-agent".parse()?)))?;
-//! assert!(host.provider("fake").is_some());
-//! assert!(host.providers()[0].available);
+//! let registries = Registries::new();
+//! let info = AgentProviderInfo {
+//!     id: "fake".parse()?,
+//!     name: "Fake agent".into(),
+//!     kind: AgentProviderKind::Native,
+//!     description: None,
+//! };
+//! let cx = registries.registrar("fake-agent".parse()?);
+//! register_provider(&cx, info, Arc::new(ScriptedProvider::new()))?;
+//! assert!(registries.contributions.provider("fake").is_some());
+//! assert!(registries.contributions.providers()[0].available);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 

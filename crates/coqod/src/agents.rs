@@ -13,13 +13,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use coqo_acp_host::AgentFs;
-use coqo_agents::model::{ProviderInfo, SessionId};
-use coqo_agents::{
-    AgentProvider, AgentProviderImpls, KeepAlive, ManagerOptions, ProviderRegistry, SessionManager,
-    SessionStore, provider_info,
-};
-use coqo_kernel::ContributionRegistry;
-use coqo_kernel::points;
+use coqo_agents::model::SessionId;
+use coqo_agents::{KeepAlive, ManagerOptions, SessionManager, SessionStore};
 use coqo_protocol::Router;
 
 use crate::buffers::BufferService;
@@ -96,38 +91,6 @@ impl AgentFs for BufferFs {
     }
 }
 
-/// Agent providers registered by mods: metadata in `agent_providers`,
-/// runtimes in `agent_provider_impls` (see `coqo_agents::register_provider`).
-/// Read on every lookup, so a mod enabled, disabled or reloaded takes
-/// effect for the next session.
-#[derive(Debug, Clone)]
-pub struct ModProviders(pub Arc<ContributionRegistry>);
-
-impl ModProviders {
-    fn runtime(&self, id: &str) -> Option<Arc<dyn AgentProvider>> {
-        let id = id.parse().ok()?;
-        let c = self.0.get_of::<AgentProviderImpls>(&id).ok()??;
-        Some(Arc::clone(&*c.value))
-    }
-}
-
-impl ProviderRegistry for ModProviders {
-    fn providers(&self) -> Vec<ProviderInfo> {
-        let infos = self
-            .0
-            .contributions_of::<points::AgentProviders>()
-            .unwrap_or_default();
-        infos
-            .iter()
-            .map(|c| provider_info(&c.value, self.runtime(c.id.as_str()).as_ref()))
-            .collect()
-    }
-
-    fn provider(&self, id: &str) -> Option<Arc<dyn AgentProvider>> {
-        self.runtime(id)
-    }
-}
-
 /// Opens the session manager on the daemon's global database, reporting
 /// what sessions do to `provenance`. Running turns are ended as interrupted
 /// when the daemon shuts down (and, after a crash, when it next starts).
@@ -139,7 +102,8 @@ pub fn open(
     let path = ctx.data.global_db();
     let store = SessionStore::open(&path)
         .with_context(|| format!("cannot open agent sessions in {}", path.display()))?;
-    let providers = Arc::new(ModProviders(Arc::clone(&ctx.mods.contributions)));
+    // The providers the built-ins registered (`coqo_agents::register_provider`).
+    let providers = Arc::clone(&ctx.registries.contributions);
     let options = ManagerOptions {
         keep_alive: Some(Arc::new(ActivityKeepAlive(ctx.activity.clone()))),
         // The `coqo-editor` MCP server (`coqod mcp`) in every session.
@@ -169,44 +133,16 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mods::Mods;
-    use crate::mods::tests::test_builtins;
-    use coqo_agents::register_provider;
+    use crate::builtins::tests::test_registries;
+    use coqo_agents::ProviderRegistry as _;
     use coqo_agents::testing::ScriptedProvider;
-    use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
-    use coqo_kernel::{BoxFuture, Mod, ModContext, ModError};
 
-    struct FakeAgentMod;
-
-    impl Mod for FakeAgentMod {
-        fn activate(&self, cx: ModContext) -> BoxFuture<'_, Result<(), ModError>> {
-            Box::pin(async move {
-                let info = AgentProviderInfo {
-                    id: "fake".parse()?,
-                    name: "Fake agent".into(),
-                    kind: AgentProviderKind::Native,
-                    description: None,
-                };
-                register_provider(&cx, info, Arc::new(ScriptedProvider::new()))
-            })
-        }
-    }
-
-    const FAKE_MANIFEST: &str = r#"
-        id = "test.fake-agent"
-        name = "Fake agent"
-        version = "0.1.0"
-        engine = "^0.0"
-        tier = "core"
-        activation = ["startup"]
-    "#;
-
-    #[tokio::test]
-    async fn providers_come_from_mods() {
+    #[test]
+    fn providers_come_from_the_registries() {
         let dir = tempfile::tempdir().unwrap();
-        let mods = Mods::load(test_builtins(dir.path()).with(FAKE_MANIFEST, FakeAgentMod));
-        mods.start().await;
-        let providers = ModProviders(Arc::clone(&mods.contributions));
+        let registries = test_registries(dir.path());
+        crate::routes::tests::register_fake_agent(&registries, ScriptedProvider::new());
+        let providers = Arc::clone(&registries.contributions);
         let listed = providers.providers();
         let fake = listed.iter().find(|p| p.id == "fake").expect("{listed:?}");
         assert!(fake.available);
@@ -220,10 +156,6 @@ mod tests {
         assert!(claude.status.is_some());
         assert!(providers.provider("fake").is_some());
         assert!(providers.provider("other").is_none());
-
-        mods.shutdown().await;
-        assert!(providers.provider("fake").is_none());
-        assert!(providers.providers().is_empty());
     }
 
     #[test]

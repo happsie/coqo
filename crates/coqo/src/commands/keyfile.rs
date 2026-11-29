@@ -13,8 +13,7 @@
 //! "terminal.new" = []                       # unbound
 //! ```
 //!
-//! Keys use the mod manifest's syntax (`coqo_kernel::contrib::Keybinding`):
-//! chords separated by spaces, each chord modifiers and a key joined by `+`
+//! Keys use Coqo's own syntax: chords separated by spaces, each chord modifiers and a key joined by `+`
 //! (`mod+k mod+s`). `mod` is `cmd` on macOS and `ctrl` elsewhere. GPUI's
 //! own spelling (`ctrl-shift-p`) is accepted too. A command keeps its own
 //! context: a diff command bound here still only works in the diff.
@@ -122,7 +121,7 @@ fn split_chord(chord: &str, sep: char) -> Vec<String> {
     parts
 }
 
-/// Keys in the manifest syntax (`mod+shift+p`, `mod+k mod+s`) or GPUI's
+/// Keys in Coqo's syntax (`mod+shift+p`, `mod+k mod+s`) or GPUI's
 /// (`ctrl-shift-p`) as GPUI keystrokes (`ctrl-shift-p`). Modifiers are
 /// `ctrl`, `alt` (or `option`), `shift`, `cmd` (or `super`, `win`) and `mod`
 /// (`cmd` on macOS, `ctrl` elsewhere).

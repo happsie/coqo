@@ -27,9 +27,11 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use coqo_kernel::Registries;
+
 use crate::auth::{self, Auth};
+use crate::builtins;
 use crate::lifecycle::{Activity, IdlePhase, IdlePolicy, idle_monitor};
-use crate::mods::{self, Mods};
 use crate::routes;
 use crate::updates::UpdatesConfig;
 use crate::workspace::Trash;
@@ -75,14 +77,14 @@ pub struct DaemonContext {
     pub started_at: SystemTime,
     /// When the daemon started, for uptime.
     pub started: Instant,
-    /// The kernel registries and the mods running on them. Startup mods
-    /// are active before services register their routes.
-    pub mods: Mods,
+    /// The kernel registries, with the built-in features registered
+    /// ([`builtins::registries`]) before services register their routes.
+    pub registries: Registries,
     /// The session tokens the daemon accepts. Services mint scoped tokens
     /// here ([`Auth::mint_session`]) for `coqod mcp`.
     pub auth: Auth,
     /// Where ACP agents read and write files: set to the daemon's buffers
-    /// once they exist ([`routes::router`]), since provider mods activate
+    /// once they exist ([`routes::router`]), since agent providers register
     /// first.
     pub agent_fs: coqo_acp_host::FsHandle,
     /// Where ACP agents' `terminal/*` commands run: set to the daemon's
@@ -386,13 +388,7 @@ async fn serve_inner(
     let agent_terminals = coqo_acp_host::TerminalHandle::new();
     let _unlink = UnlinkAgentHandles(agent_fs.clone(), agent_terminals.clone());
     let startup_settings = crate::settings::startup_values(&config_dir);
-    let mods = Mods::load(mods::builtins(
-        &data,
-        &agent_fs,
-        &agent_terminals,
-        &startup_settings,
-    ));
-    mods.start().await;
+    let registries = builtins::registries(&data, &agent_fs, &agent_terminals, &startup_settings);
     let ctx = DaemonContext {
         paths: paths.clone(),
         data,
@@ -402,7 +398,7 @@ async fn serve_inner(
         shutdown: shutdown.clone(),
         started_at: SystemTime::now(),
         started: Instant::now(),
-        mods,
+        registries,
         auth: auth.clone(),
         agent_fs,
         agent_terminals,
@@ -495,7 +491,6 @@ async fn serve_inner(
     remove_socket(&paths.socket());
     auth::remove_token_file(&lock.dir);
     shutdown.cancel();
-    ctx.mods.shutdown().await;
     tokio::time::sleep(SHUTDOWN_GRACE).await;
     connections.shutdown().await;
     drop(lock);

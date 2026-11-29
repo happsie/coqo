@@ -168,7 +168,6 @@ impl Env {
         );
         ctx.git_hosts
             .insert(Arc::clone(&host) as Arc<dyn coqo_githost::GitHost>);
-        ctx.mods.start().await;
         let mut config = ServerConfig::new("coqod", "test");
         config.authenticator = Some(Arc::new(ctx.auth.clone()));
         let server = Server::new(crate::routes::router(&ctx).unwrap(), config);

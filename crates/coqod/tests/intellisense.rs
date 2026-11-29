@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use coqo_kernel::mods::BuiltinMods;
+use coqo_kernel::Registries;
 use coqo_lsp_client::registry::{DocumentFilter, InstallRecipe, RootMode};
 use coqo_lsp_client::{BoxFuture, ManagerConfig, Registry, ServerDef};
 use coqo_protocol::methods::codes;
@@ -27,7 +27,6 @@ use coqod::intellisense::{
     RefusalReason, ServerInstaller,
 };
 use coqod::lsp::LspService;
-use coqod::mods::Mods;
 use coqod::settings::SettingsService;
 use coqod::workspace::WorkspaceService;
 use tokio_util::sync::CancellationToken;
@@ -272,11 +271,8 @@ impl Env {
             }
         };
         let shutdown = CancellationToken::new();
-        let mods = Mods::load(BuiltinMods::new().with(
-            coqod::settings::workbench::MANIFEST,
-            coqod::settings::workbench::WorkbenchSettings,
-        ));
-        mods.start().await;
+        let mods = Registries::new();
+        coqod::settings::workbench::register(&mods).unwrap();
         let settings = SettingsService::open(
             &dir.path().join("config"),
             Some(mods),

@@ -8,14 +8,14 @@
 //! - [`lifecycle`]: attached clients, busy guards and the idle policy.
 //! - [`routes`]: **where services register their protocol routes.**
 //! - [`methods`]: `daemon/status` and `daemon/shutdown`.
-//! - [`mods`]: **where built-in mods are listed**; loaded and activated at
-//!   startup, deactivated at shutdown.
+//! - [`builtins`]: **where built-in features register** their services and
+//!   contributions with the kernel registries, once at startup.
 //! - [`agents`]: daemon-owned agent sessions (`agents/*`, `sessions/*`).
 //! - [`editor`]: what the user's editor windows show (`editor/*`): the
 //!   context UI windows publish, and reveal requests for them.
 //! - [`editor_mcp`]: the `coqo-editor` MCP server agents get (`coqod mcp`):
 //!   its launch spec, one-time tokens and revocation on session close.
-//! - [`mcp_tools`]: the MCP tools mods contribute (`mcp/*`), which the
+//! - [`mcp_tools`]: the MCP tools the daemon runs (`mcp/*`), which the
 //!   `coqod mcp` bridge offers next to its core tools.
 //! - [`questions`]: questions and notes agents pin to code
 //!   (`questions/*`), their anchors kept on the code, and the answers.
@@ -34,8 +34,6 @@
 //! - [`updates`]: the in-app updater (`update/*`) and
 //!   `daemon/restartWhenIdle` (ADR 0031).
 //! - [`cli`]: command-line arguments.
-//! - [`commands`]: the commands mods contribute (`commands/*`), for the
-//!   UI's command palette and keybindings.
 //! - [`inbox`]: the PR Inbox (`inbox/*`): polls every signed-in code-host
 //!   account, keeps the last snapshot, maps rows to local clones, alerts.
 //! - [`git`]: `git/*`, everyday git on a root's repository, from the
@@ -66,9 +64,9 @@ pub mod ai_review;
 pub mod alerts;
 pub mod auth;
 pub mod buffers;
+pub mod builtins;
 pub mod cli;
 pub mod code_hosts;
-pub mod commands;
 pub mod daemon;
 pub mod editor;
 pub mod editor_mcp;
@@ -82,7 +80,6 @@ pub mod lsp;
 pub mod lsp_tools;
 pub mod mcp_tools;
 pub mod methods;
-pub mod mods;
 pub mod path_moves;
 pub mod pr_attach;
 pub mod pr_view;

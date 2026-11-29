@@ -89,7 +89,7 @@ pub struct DaemonStatus {
     /// The idle policy and where the daemon is in it.
     pub idle: IdleStatus,
     /// The memory the daemon and every process it started (language
-    /// servers, agents, terminals, process mods) use. Absent when the
+    /// servers, agents, terminals) use. Absent when the
     /// platform can't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemoryUsage>,

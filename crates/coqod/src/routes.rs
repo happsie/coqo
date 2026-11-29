@@ -38,8 +38,8 @@ use crate::threads::{self, ThreadService};
 use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
-    agents, ai_review, alerts, code_hosts, commands, file_ops, inbox, intellisense, langservers,
-    lsp, lsp_tools, methods, path_moves, pr_view, pr_walkthrough, pr_worktree, secrets, terminal,
+    agents, ai_review, alerts, code_hosts, file_ops, inbox, intellisense, langservers, lsp,
+    lsp_tools, methods, path_moves, pr_view, pr_walkthrough, pr_worktree, secrets, terminal,
     updates,
 };
 
@@ -52,8 +52,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = secrets::register(router, ctx.secrets.clone());
     code_hosts::keep_git_hosts(&ctx.code_hosts, ctx.git_hosts.clone(), ctx.shutdown.clone());
     let router = code_hosts::register(router, ctx.code_hosts.clone(), ctx.shutdown.clone());
-    let router = commands::register(router, ctx.mods.clone());
-    let mcp_tool_service = McpToolService::new(ctx.mods.clone(), ctx.shutdown.clone());
+    let mcp_tool_service = McpToolService::new();
     let router = mcp_tools::register(router, Arc::clone(&mcp_tool_service));
     // Services, one line each.
     let workspaces =
@@ -61,7 +60,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = workspace::register(router, Arc::clone(&workspaces));
     let settings_service = SettingsService::open(
         &ctx.config_dir,
-        Some(ctx.mods.clone()),
+        Some(ctx.registries.clone()),
         Some(Arc::clone(&workspaces)),
         settings::POLL,
         ctx.shutdown.clone(),
@@ -85,7 +84,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         router,
         SkeletonModes::new(sessions.clone(), &settings_service, ctx.shutdown.clone()),
     );
-    let git_service = GitService::new(Arc::clone(&workspaces), ctx.mods.clone());
+    let git_service = GitService::new(Arc::clone(&workspaces), ctx.registries.clone());
     let router = git::register(router, Arc::clone(&git_service));
     let buffers = BufferService::new(
         Arc::clone(&workspaces),
@@ -216,7 +215,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         SearchService::new(
             Arc::clone(&workspaces),
             Arc::clone(&buffers),
-            ctx.mods.clone(),
+            ctx.registries.clone(),
         ),
     );
     // Language servers (#47): they mirror the open buffers and write

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `search/*`: project search and replace (PLAN §7.1, issue #45), from the
-//! `coqo.search` mod.
+//! `coqo.search` service.
 //!
 //! - [`Run`] (`search/run`) is a topic: subscribing starts a search of the
 //!   workspace's roots and streams [`SearchEvent::Files`] batches as files
