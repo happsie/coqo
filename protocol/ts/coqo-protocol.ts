@@ -6628,6 +6628,14 @@ export type UpdateState = {
   /** The version installed. */
   version: string;
 } | {
+  /** When GitHub answered, in ms since the Unix epoch. */
+  checkedAtMs: number;
+  kind: "limited";
+  /** What happened, for people. */
+  message: string;
+  /** When the daemon checks again, in ms since the Unix epoch. */
+  retryAtMs: number;
+} | {
   /** When, in ms since the Unix epoch. */
   checkedAtMs: number;
   kind: "failed";

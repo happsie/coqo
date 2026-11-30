@@ -79,12 +79,30 @@ pub fn item_label(
         _ if busy == Some(Busy::Checking) => (Tone::Busy, "Checking for updates…".into()),
         UpdateState::Checking => (Tone::Busy, "Checking for updates…".into()),
         UpdateState::Off { message, .. } => (Tone::Muted, message.clone()),
+        UpdateState::Limited { .. } => (Tone::Muted, "Checking for updates later".into()),
         UpdateState::Failed { .. } => (Tone::Failed, "Update check failed".into()),
         _ => (
             Tone::Muted,
             format!("Coqo v{} is up to date", status.current),
         ),
     })
+}
+
+/// When the daemon checks again after GitHub limited a check, from
+/// `now_ms`: "The next check is in about 40 minutes."
+pub fn next_check_text(retry_at_ms: u64, now_ms: u64) -> String {
+    let minutes = retry_at_ms.saturating_sub(now_ms).div_ceil(60_000);
+    match minutes {
+        0 | 1 => "The next check is in a minute.".into(),
+        2..90 => format!("The next check is in about {minutes} minutes."),
+        _ => {
+            let hours = (minutes + 30) / 60;
+            format!(
+                "The next check is in about {hours} hour{}.",
+                if hours == 1 { "" } else { "s" }
+            )
+        }
+    }
 }
 
 /// "Restarting the daemon when agents are idle (N running)".
@@ -439,6 +457,35 @@ fn card(updates: &Entity<Updates>, cx: &App) -> AnyElement {
                     .child(
                         row().child(
                             button("update-check", "Try again", false, cx)
+                                .on_click(on(Updates::check))
+                                .test_support(),
+                        ),
+                    );
+            }
+            Some(UpdateState::Limited {
+                message,
+                retry_at_ms,
+                ..
+            }) => {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                body = body
+                    .child(title("Coqo will check for updates later".into()))
+                    .child(
+                        div()
+                            .id("update-limited")
+                            .test_support()
+                            .text_size(m.text_sm)
+                            .text_color(p.text_muted.hsla())
+                            .child(format!(
+                                "{message}. {}",
+                                next_check_text(*retry_at_ms, now_ms)
+                            )),
+                    )
+                    .child(
+                        row().child(
+                            button("update-check", "Check now", false, cx)
                                 .on_click(on(Updates::check))
                                 .test_support(),
                         ),

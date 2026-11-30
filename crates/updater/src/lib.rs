@@ -2,8 +2,10 @@
 
 //! `coqo-updater`: Coqo's in-app updater (issue #349, ADR 0031).
 //!
-//! The daemon is the only checker: it asks GitHub Releases for the newest
-//! release ([`Updater::check`]), downloads its signed `manifest.json` and
+//! The daemon is the only checker: it finds the newest release on
+//! github.com without the REST API ([`Updater::check`]: the
+//! `releases/latest/download` redirect, or the releases Atom feed on the
+//! pre channel), downloads its signed `manifest.json` and
 //! this target's archive into `<data>/updates/<version>/`, verifies both
 //! minisign signatures against the public key compiled into this build
 //! ([`TrustedKey::release`]) and the archive's sha256 and size against the
@@ -15,7 +17,8 @@
 //! - [`key`]: the release public key, and the placeholder that refuses all.
 //! - [`verify`]: minisign signatures and sha256.
 //! - [`manifest`]: the signed `manifest.json`.
-//! - [`release`]: GitHub's release JSON, versions and channels.
+//! - [`release`]: release tags, the releases Atom feed, versions and
+//!   channels.
 //! - [`http`]: the HTTPS client (only a `User-Agent` and, when polling, an
 //!   `If-None-Match`).
 //! - [`install`]: where Coqo is installed (or that it is a development
@@ -78,8 +81,8 @@ pub enum UpdateError {
     /// verified and nothing is installed.
     #[error("this build has no release key, so it can't verify updates")]
     NoReleaseKey,
-    /// The request failed (offline, DNS, TLS, timeout).
-    #[error("cannot reach {what}: {message}")]
+    /// The request failed (offline, DNS, TLS, a proxy, a timeout).
+    #[error("couldn't reach {what}: {message}")]
     Network {
         /// What was being fetched.
         what: String,
@@ -93,6 +96,16 @@ pub enum UpdateError {
         what: String,
         /// The HTTP status.
         status: u16,
+        /// When to ask again, from a `403`'s or `429`'s `retry-after` or
+        /// `x-ratelimit-reset`.
+        retry_at: Option<std::time::SystemTime>,
+    },
+    /// GitHub limits requests from this network (a `403` or `429`). Not a
+    /// failure of the release: ask again at `retry_at`.
+    #[error("GitHub is limiting update checks from this network; Coqo will try again later")]
+    RateLimited {
+        /// When to ask again.
+        retry_at: std::time::SystemTime,
     },
     /// The response or the release is not what the release format says.
     #[error("{0}")]

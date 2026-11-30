@@ -230,3 +230,63 @@ async fn restart_now_does_not_wait() {
     assert!(daemon.ctx.shutdown.is_cancelled());
     daemon.stop().await;
 }
+
+/// A rate limit from GitHub is not a failure: the state says so calmly,
+/// with when the next check runs, and the check loop waits until then.
+#[test]
+fn a_rate_limit_is_a_calm_state_and_the_next_check_waits_for_it() {
+    use std::time::UNIX_EPOCH;
+
+    use coqo_updater::UpdateError;
+
+    use super::{after_error, next_wait};
+
+    let now_ms = 1_800_000_000_000;
+    let limited = UpdateError::RateLimited {
+        retry_at: UNIX_EPOCH + Duration::from_millis(now_ms + 30 * 60 * 1000),
+    };
+    let state = after_error(&limited, None, now_ms);
+    assert_eq!(
+        state,
+        UpdateState::Limited {
+            message:
+                "GitHub is limiting update checks from this network; Coqo will try again later"
+                    .into(),
+            retry_at_ms: now_ms + 30 * 60 * 1000,
+            checked_at_ms: now_ms,
+        }
+    );
+    assert_eq!(next_wait(&state, now_ms), Duration::from_secs(30 * 60));
+    // Never sooner than a minute, never later than the usual 6 hours.
+    assert_eq!(
+        next_wait(&state, now_ms + 30 * 60 * 1000),
+        Duration::from_secs(60)
+    );
+    let far = UpdateState::Limited {
+        message: String::new(),
+        retry_at_ms: now_ms + 3 * 86_400_000,
+        checked_at_ms: now_ms,
+    };
+    assert_eq!(next_wait(&far, now_ms), Duration::from_secs(6 * 60 * 60));
+    let up_to_date = UpdateState::UpToDate {
+        checked_at_ms: Some(now_ms),
+    };
+    assert_eq!(
+        next_wait(&up_to_date, now_ms),
+        Duration::from_secs(6 * 60 * 60)
+    );
+
+    // Anything else is still a failure, with the release it was about.
+    let offline = UpdateError::Network {
+        what: "github.com".into(),
+        message: "connection refused".into(),
+    };
+    assert_eq!(
+        after_error(&offline, Some("0.4.0".into()), now_ms),
+        UpdateState::Failed {
+            message: "couldn't reach github.com: connection refused".into(),
+            version: Some("0.4.0".into()),
+            checked_at_ms: now_ms,
+        }
+    );
+}

@@ -2,14 +2,17 @@
 
 //! The updater end to end against a local fake release server: a fixture
 //! release (`manifest.json`, an archive, their minisign signatures) signed
-//! with a key made for the test run, served over plain HTTP on 127.0.0.1.
-//! Nothing here contacts GitHub.
+//! with a key made for the test run, served over plain HTTP on 127.0.0.1,
+//! the way github.com serves it (the `releases/latest/download` redirect,
+//! the releases Atom feed, downloads behind a redirect). Nothing here
+//! contacts GitHub, and nothing uses its REST API.
 
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use blake2::Digest as _;
@@ -24,7 +27,7 @@ use tokio::net::TcpListener;
 
 use crate::check::{Offer, Updater, UpdaterConfig};
 use crate::install::{self, Install, Os};
-use crate::release::Channel;
+use crate::release::{Channel, Release};
 use crate::verify::sha256_hex;
 use crate::{TrustedKey, UpdateError};
 
@@ -121,6 +124,8 @@ struct Server {
     base: String,
     routes: Arc<Mutex<HashMap<String, Route>>>,
     log: Arc<Mutex<Vec<Logged>>>,
+    /// The versions in the releases feed, newest first.
+    feed: Arc<Mutex<Vec<String>>>,
 }
 
 impl Server {
@@ -131,6 +136,7 @@ impl Server {
             base,
             routes: Arc::default(),
             log: Arc::default(),
+            feed: Arc::default(),
         };
         let s = server.clone();
         tokio::spawn(async move {
@@ -207,6 +213,57 @@ impl Server {
 
     fn download_path(tag: &str, name: &str) -> String {
         format!("/happsie/coqo/releases/download/{tag}/{name}")
+    }
+
+    /// Where the latest release is found.
+    const LATEST: &str = "/happsie/coqo/releases/latest/download/manifest.json";
+    /// The releases Atom feed.
+    const FEED: &str = "/happsie/coqo/releases.atom";
+
+    /// Point `releases/latest/download/manifest.json` at `location`.
+    fn latest_to(&self, location: &str) {
+        self.route(
+            Self::LATEST,
+            Route {
+                status: 302,
+                headers: vec![("Location".into(), location.to_owned())],
+                ..Route::ok("")
+            },
+        );
+    }
+
+    /// Add `version` to the top of the releases feed, as github.com lists
+    /// it (notes as escaped HTML; a tag that is not a version among them).
+    fn add_to_feed(&self, version: &str) {
+        let mut feed = self.feed.lock().unwrap();
+        feed.retain(|v| v != version);
+        feed.insert(0, version.to_owned());
+        let mut xml = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <feed xmlns=\"http://www.w3.org/2005/Atom\" xml:lang=\"en-US\">\n\
+             <id>tag:github.com,2008:https://github.com/happsie/coqo/releases</id>\n\
+             <title>Release notes from coqo</title>\n\
+             <entry><id>tag:github.com,2008:Repository/1/nightly</id><title>Nightly</title></entry>\n",
+        );
+        for v in feed.iter() {
+            xml.push_str(&format!(
+                "<entry><id>tag:github.com,2008:Repository/1/v{v}</id>\
+                 <updated>2026-11-28T12:00:00Z</updated>\
+                 <link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/happsie/coqo/releases/tag/v{v}\"/>\
+                 <title>Coqo {v}</title>\
+                 <content type=\"html\">&lt;p&gt;What&amp;#39;s new in {v}.&lt;/p&gt;</content></entry>\n"
+            ));
+        }
+        xml.push_str("</feed>\n");
+        let etag = format!("W/\"feed-{}\"", sha256_hex(xml.as_bytes()));
+        drop(feed);
+        self.route(
+            Self::FEED,
+            Route {
+                etag: Some(etag),
+                ..Route::ok(xml)
+            },
+        );
     }
 }
 
@@ -286,13 +343,15 @@ struct Faults {
     manifest_version: Option<String>,
     /// Sign legacy (not prehashed).
     legacy: bool,
-    /// Mark it a pre-release on GitHub.
+    /// Mark it a pre-release on GitHub: in the feed, but not the latest.
     prerelease: bool,
+    /// The manifest is changed after it was signed.
+    tampered_manifest: bool,
 }
 
-/// Publish `version` for `target` on `server`: the release JSON at
-/// `releases/latest` (and in `releases`), the manifest and the archive
-/// (behind a redirect, as GitHub's are) with their signatures.
+/// Publish `version` for `target` on `server`: the latest release (unless
+/// a pre-release) and the top of the releases feed, the manifest and the
+/// archive (behind a redirect, as GitHub's are) with their signatures.
 fn publish(
     server: &Server,
     key: &TestKey,
@@ -322,39 +381,27 @@ fn publish(
     } else {
         key.sign(&manifest, prehashed)
     };
+    let manifest = if faults.tampered_manifest {
+        String::from_utf8(manifest)
+            .unwrap()
+            .replace(&sha, &sha256_hex(b"a trojan"))
+            .into_bytes()
+    } else {
+        manifest
+    };
     let archive_sig = if faults.archive_signed_by_other {
         other.sign(&archive_bytes, prehashed)
     } else {
         key.sign(&archive_bytes, prehashed)
     };
-    let url = |n: &str| format!("{}{}", server.base, Server::download_path(&tag, n));
-    let release = json!({
-        "tag_name": tag,
-        "name": format!("Coqo {version}"),
-        "body": format!("What's new in {version}."),
-        "draft": false,
-        "prerelease": faults.prerelease,
-        "html_url": format!("https://github.com/happsie/coqo/releases/tag/{tag}"),
-        "published_at": "2026-11-28T12:00:00Z",
-        "assets": [
-            {"name": "manifest.json", "browser_download_url": url("manifest.json"), "size": manifest.len()},
-            {"name": "manifest.json.minisig", "browser_download_url": url("manifest.json.minisig"), "size": 1},
-            {"name": name, "browser_download_url": url(&name), "size": archive_bytes.len()},
-            {"name": format!("{name}.minisig"), "browser_download_url": url(&format!("{name}.minisig")), "size": 1},
-        ],
-    });
-    let body = serde_json::to_vec(&release).unwrap();
-    server.route(
-        "/repos/happsie/coqo/releases/latest",
-        Route {
-            etag: Some(format!("\"{version}\"")),
-            ..Route::ok(body)
-        },
-    );
-    server.route(
-        "/repos/happsie/coqo/releases?per_page=20",
-        Route::ok(serde_json::to_vec(&json!([release])).unwrap()),
-    );
+    if !faults.prerelease {
+        server.latest_to(&format!(
+            "{}{}",
+            server.base,
+            Server::download_path(&tag, "manifest.json")
+        ));
+    }
+    server.add_to_feed(version);
     server.route(
         &Server::download_path(&tag, "manifest.json"),
         Route::ok(manifest),
@@ -449,15 +496,16 @@ impl Env {
 }
 
 /// Every request carries only a `Host`, the updater's `User-Agent` and, on
-/// a release poll, an `If-None-Match`.
+/// a feed poll, an `If-None-Match`; none goes to the REST API.
 fn assert_only_the_user_agent(log: &[Logged], version: &str) {
     assert!(!log.is_empty());
     for request in log {
+        assert!(!request.path.starts_with("/repos/"), "{request:?}");
         for (name, value) in &request.headers {
             match name.as_str() {
                 "host" => {}
                 "user-agent" => assert_eq!(value, &format!("coqo-updater/{version}")),
-                "if-none-match" => assert!(request.path.contains("/releases"), "{request:?}"),
+                "if-none-match" => assert_eq!(request.path, Server::FEED, "{request:?}"),
                 other => panic!("{} sent the header {other}: {value}", request.path),
             }
         }
@@ -470,8 +518,8 @@ fn assert_only_the_user_agent(log: &[Logged], version: &str) {
 
 // ---- tests ---------------------------------------------------------------------------------
 
-/// Acceptance: detects an update, downloads, verifies and swaps, keeping
-/// the previous version; polling again is a `304`.
+/// Acceptance: detects an update through the `releases/latest/download`
+/// redirect, downloads, verifies and swaps, keeping the previous version.
 #[tokio::test]
 async fn detects_downloads_verifies_and_swaps_an_app() {
     let env = Env::new().await;
@@ -496,6 +544,14 @@ async fn detects_downloads_verifies_and_swaps_an_app() {
     assert_eq!(offer.version, Version::parse("0.2.0").unwrap());
     let prepared = updater.prepare(&offer).await.unwrap();
     assert_eq!(prepared.notes, "What's new in 0.2.0.");
+    assert_eq!(
+        prepared.url.as_deref(),
+        Some("https://github.com/happsie/coqo/releases/tag/v0.2.0")
+    );
+    assert_eq!(
+        prepared.published_at.as_deref(),
+        Some("2026-11-28T12:00:00Z")
+    );
     let staged = install.staged().unwrap();
     assert_eq!(staged, app.with_file_name("Coqo.app.new"));
     assert_eq!(
@@ -528,19 +584,22 @@ async fn detects_downloads_verifies_and_swaps_an_app() {
     );
     assert_eq!(pending.install, app);
 
-    // Polling again sends the ETag and gets a 304, with the same answer.
+    // Polling again is the same one redirect, with the same answer.
     let again = updater.check(Channel::Stable).await.unwrap().unwrap();
     assert_eq!(again.version, offer.version);
     let log = env.server.log();
-    let polls: Vec<_> = log
-        .iter()
-        .filter(|r| r.path.ends_with("/releases/latest"))
-        .collect();
-    assert_eq!(polls.len(), 2);
-    assert!(
-        polls[1]
-            .headers
-            .contains(&("if-none-match".into(), "\"0.2.0\"".into()))
+    let paths: Vec<_> = log.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths[0], Server::LATEST, "{paths:?}");
+    assert_eq!(
+        paths.iter().filter(|p| **p == Server::LATEST).count(),
+        2,
+        "{paths:?}"
+    );
+    // The manifest comes from the tag the redirect named.
+    assert_eq!(
+        paths[1],
+        Server::download_path("v0.2.0", "manifest.json"),
+        "{paths:?}"
     );
     assert!(
         log.iter().any(|r| r.path.starts_with("/objects/")),
@@ -693,14 +752,14 @@ async fn refuses_downgrades_and_pre_releases_off_the_pre_channel() {
         archive(TARGET, "0.1.0", |_| {}),
         Faults::default(),
     );
-    let raw: crate::release::GithubRelease = serde_json::from_slice(
-        &env.server.routes.lock().unwrap()["/repos/happsie/coqo/releases/latest"].body,
-    )
-    .unwrap();
     let e = updater
         .prepare(&Offer {
             version: Version::parse("0.1.0").unwrap(),
-            release: raw,
+            release: Release {
+                tag: "v0.1.0".into(),
+                notes: None,
+                published_at: None,
+            },
         })
         .await
         .unwrap_err();
@@ -992,9 +1051,10 @@ async fn unsafe_archives_are_refused() {
     }
 }
 
-/// Asset URLs must be this repository's release downloads.
+/// The latest release must be one of this repository's release downloads,
+/// and the tag a version: it goes into the download URLs.
 #[tokio::test]
-async fn assets_come_only_from_the_repositorys_releases() {
+async fn the_latest_release_is_only_this_repositorys() {
     let env = Env::new().await;
     let install = installed(&env.home, TARGET, "0.1.0");
     publish(
@@ -1005,18 +1065,251 @@ async fn assets_come_only_from_the_repositorys_releases() {
         archive(TARGET, "0.2.0", |_| {}),
         Faults::default(),
     );
-    let path = "/repos/happsie/coqo/releases/latest";
-    let mut release: serde_json::Value =
-        serde_json::from_slice(&env.server.routes.lock().unwrap()[path].body).unwrap();
-    release["assets"][0]["browser_download_url"] = json!("https://example.com/manifest.json");
-    env.server
-        .route(path, Route::ok(serde_json::to_vec(&release).unwrap()));
     let updater = env.updater(install, "0.1.0", TARGET);
-    let offer = updater.check(Channel::Stable).await.unwrap().unwrap();
-    let e = updater.prepare(&offer).await.unwrap_err();
+    let base = &env.server.base;
+    env.server.latest_to(&format!(
+        "{base}/someone/else/releases/download/v0.2.0/manifest.json"
+    ));
+    let e = updater.check(Channel::Stable).await.unwrap_err();
     assert!(
         e.to_string()
-            .contains("not a happsie/coqo release download"),
+            .contains("not to a happsie/coqo release download"),
         "{e}"
     );
+    env.server.latest_to(&format!(
+        "{base}/happsie/coqo/releases/download/v0.2.0/../../x/manifest.json"
+    ));
+    let e = updater.check(Channel::Stable).await.unwrap_err();
+    assert!(matches!(e, UpdateError::Format(_)), "{e}");
+    env.server.latest_to(&format!(
+        "{base}/happsie/coqo/releases/download/nightly/manifest.json"
+    ));
+    let e = updater.check(Channel::Stable).await.unwrap_err();
+    assert!(e.to_string().contains("is not a version"), "{e}");
+    // An offer whose tag is not exactly its version is refused before any
+    // download.
+    let before = env.server.log().len();
+    let e = updater
+        .prepare(&Offer {
+            version: Version::parse("0.2.0").unwrap(),
+            release: Release {
+                tag: "v0.2.0/../../../evil".into(),
+                notes: None,
+                published_at: None,
+            },
+        })
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("is not v0.2.0"), "{e}");
+    assert_eq!(env.server.log().len(), before);
+}
+
+/// Acceptance: a manifest changed after it was signed is refused.
+#[tokio::test]
+async fn a_tampered_manifest_is_refused() {
+    let (e, _) = refused(Faults {
+        tampered_manifest: true,
+        ..Faults::default()
+    })
+    .await;
+    assert!(
+        matches!(&e, UpdateError::BadSignature { what } if what == "manifest.json"),
+        "{e}"
+    );
+}
+
+/// Acceptance: the pre channel finds the newest version in the releases
+/// Atom feed (skipping tags that are not versions), polls it with its
+/// `ETag`, and takes the notes from it.
+#[tokio::test]
+async fn the_pre_channel_reads_the_releases_feed() {
+    let env = Env::new().await;
+    let install = installed(&env.home, TARGET, "0.2.0");
+    for (version, prerelease) in [("0.2.1", false), ("0.3.0-rc.1", true)] {
+        publish(
+            &env.server,
+            &env.key,
+            version,
+            TARGET,
+            archive(TARGET, version, |_| {}),
+            Faults {
+                prerelease,
+                ..Faults::default()
+            },
+        );
+    }
+    let updater = env.updater(install.clone(), "0.2.0", TARGET);
+    // Stable takes the latest release, never the pre-release.
+    let stable = updater.check(Channel::Stable).await.unwrap().unwrap();
+    assert_eq!(stable.version.to_string(), "0.2.1");
+    let offer = updater.check(Channel::Pre).await.unwrap().unwrap();
+    assert_eq!(offer.version.to_string(), "0.3.0-rc.1");
+    assert_eq!(offer.release.tag, "v0.3.0-rc.1");
+    let prepared = updater.prepare(&offer).await.unwrap();
+    assert_eq!(prepared.version.to_string(), "0.3.0-rc.1");
+    assert_eq!(prepared.notes, "What's new in 0.3.0-rc.1.");
+    assert_eq!(
+        fs::read_to_string(install.staged().unwrap().join("Contents/MacOS/coqo")).unwrap(),
+        "coqo 0.3.0-rc.1"
+    );
+    // Polling again sends the feed's ETag and gets a 304, with the same
+    // answer.
+    let again = updater.check(Channel::Pre).await.unwrap().unwrap();
+    assert_eq!(again.version, offer.version);
+    let log = env.server.log();
+    let feeds: Vec<_> = log.iter().filter(|r| r.path == Server::FEED).collect();
+    assert_eq!(feeds.len(), 2, "{log:?}");
+    assert!(
+        feeds[1]
+            .headers
+            .iter()
+            .any(|(k, v)| k == "if-none-match" && v.starts_with("W/\"feed-")),
+        "{:?}",
+        feeds[1]
+    );
+    assert_only_the_user_agent(&log, "0.2.0");
+}
+
+fn secs(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// Acceptance: a `403` or `429` is not a failure but a back-off: until the
+/// server's `x-ratelimit-reset` or `retry-after`, else an hour.
+#[tokio::test]
+async fn rate_limits_become_a_back_off_until_the_servers_time() {
+    let env = Env::new().await;
+    let install = installed(&env.home, TARGET, "0.1.0");
+    let updater = env.updater(install, "0.1.0", TARGET);
+    let limited = |headers: Vec<(String, String)>, status: u16| Route {
+        status,
+        headers,
+        ..Route::ok("{\"message\":\"API rate limit exceeded\"}")
+    };
+    let retry_at = |e: UpdateError| match e {
+        UpdateError::RateLimited { retry_at } => retry_at,
+        other => panic!("not a back-off: {other}"),
+    };
+
+    // GitHub's rate limit: `x-ratelimit-remaining: 0` and the reset time.
+    let reset = secs(SystemTime::now()) + 1800;
+    env.server.route(
+        Server::LATEST,
+        limited(
+            vec![
+                ("x-ratelimit-limit".into(), "60".into()),
+                ("x-ratelimit-remaining".into(), "0".into()),
+                ("x-ratelimit-reset".into(), reset.to_string()),
+            ],
+            403,
+        ),
+    );
+    let e = updater.check(Channel::Stable).await.unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "GitHub is limiting update checks from this network; Coqo will try again later"
+    );
+    assert_eq!(secs(retry_at(e)), reset);
+
+    // A 429 with `retry-after`, on the pre channel's feed.
+    env.server.route(
+        Server::FEED,
+        limited(vec![("Retry-After".into(), "120".into())], 429),
+    );
+    let before = SystemTime::now();
+    let at = retry_at(updater.check(Channel::Pre).await.unwrap_err());
+    let wait = at.duration_since(before).unwrap();
+    assert!(
+        (Duration::from_secs(119)..=Duration::from_secs(122)).contains(&wait),
+        "{wait:?}"
+    );
+
+    // A 403 that does not say: an hour.
+    env.server.route(Server::LATEST, limited(Vec::new(), 403));
+    let before = SystemTime::now();
+    let at = retry_at(updater.check(Channel::Stable).await.unwrap_err());
+    let wait = at.duration_since(before).unwrap();
+    assert!(
+        (Duration::from_secs(3599)..=Duration::from_secs(3602)).contains(&wait),
+        "{wait:?}"
+    );
+
+    // A reset in the past or days away is kept between a minute and a day.
+    let now = SystemTime::now();
+    let past = crate::check::back_off_until(Some(now - Duration::from_secs(5)), now);
+    assert_eq!(past.duration_since(now).unwrap(), Duration::from_secs(60));
+    let far = crate::check::back_off_until(Some(now + Duration::from_secs(9 * 86_400)), now);
+    assert_eq!(
+        far.duration_since(now).unwrap(),
+        Duration::from_secs(86_400)
+    );
+}
+
+/// A server that cannot be reached is "couldn't reach github.com".
+#[tokio::test]
+async fn an_unreachable_server_says_github_com() {
+    let env = Env::new().await;
+    let install = installed(&env.home, TARGET, "0.1.0");
+    // A port nothing listens on.
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let updater = Updater::for_tests(
+        UpdaterConfig {
+            current: Version::parse("0.1.0").unwrap(),
+            data_dir: env.data.clone(),
+            install,
+        },
+        env.key.trusted(),
+        TARGET,
+        &base,
+    );
+    let e = updater.check(Channel::Stable).await.unwrap_err();
+    assert!(matches!(e, UpdateError::Network { .. }), "{e}");
+    assert!(
+        e.to_string().starts_with("couldn't reach github.com: "),
+        "{e}"
+    );
+}
+
+/// Acceptance: a redirect to plain `http` is refused, for the latest
+/// release and for a download (the test client allows `http` only to
+/// loopback; the real one never: see `http::tests`).
+#[tokio::test]
+async fn redirects_to_http_are_refused() {
+    let env = Env::new().await;
+    let install = installed(&env.home, TARGET, "0.1.0");
+    publish(
+        &env.server,
+        &env.key,
+        "0.2.0",
+        TARGET,
+        archive(TARGET, "0.2.0", |_| {}),
+        Faults::default(),
+    );
+    let updater = env.updater(install.clone(), "0.1.0", TARGET);
+    let offer = updater.check(Channel::Stable).await.unwrap().unwrap();
+
+    env.server
+        .latest_to("http://github.example/happsie/coqo/releases/download/v0.2.0/manifest.json");
+    let e = updater.check(Channel::Stable).await.unwrap_err();
+    assert!(e.to_string().contains("only https URLs are fetched"), "{e}");
+
+    // GitHub's storage redirect, downgraded to http.
+    let name = "coqo-0.2.0-aarch64-apple-darwin.tar.gz";
+    env.server.route(
+        &Server::download_path("v0.2.0", name),
+        Route {
+            status: 302,
+            headers: vec![(
+                "Location".into(),
+                format!("http://release-assets.example/{name}"),
+            )],
+            ..Route::ok("")
+        },
+    );
+    let e = updater.prepare(&offer).await.unwrap_err();
+    assert!(e.to_string().contains("only https URLs are fetched"), "{e}");
+    assert!(!install.staged().unwrap().exists());
+    assert_eq!(ui_text(&install), "coqo 0.1.0");
 }
