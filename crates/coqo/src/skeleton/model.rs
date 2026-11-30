@@ -176,6 +176,9 @@ pub struct Row {
     pub probe: Option<String>,
     /// Decisions whose chip is on this row (ids).
     pub decisions: Vec<String>,
+    /// Set when the row is in the open decision's range: whether it is the
+    /// range's first row and whether it is its last.
+    pub range: Option<(bool, bool)>,
 }
 
 impl Row {
@@ -185,6 +188,7 @@ impl Row {
             element,
             probe: None,
             decisions: Vec::new(),
+            range: None,
         }
     }
 }
@@ -427,6 +431,47 @@ fn ghost_key(compare: Compare, s: &Skeleton, g: &Ghost) -> String {
         "{c}:step:{}:{}:{:?}",
         s.elements[g.element].id, g.step, g.change
     )
+}
+
+/// Mark the open decision's range: every row of the elements it is about
+/// (their changed lines, their current steps) and its own host row.
+fn mark_range(input: &Input, out: &mut Rows) {
+    let Some(open) = input.open_decision else {
+        return;
+    };
+    let Some(d) = input.skeleton.decisions.iter().find(|d| d.id == open) else {
+        return;
+    };
+    let elements: Vec<usize> = input
+        .skeleton
+        .elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| d.element_refs.contains(&e.id))
+        .map(|(ix, _)| ix)
+        .collect();
+    let in_range: Vec<usize> = out
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.decisions.iter().any(|x| x == open)
+                || (r.probe.is_some()
+                    && r.element.is_some_and(|e| elements.contains(&e))
+                    && match &r.kind {
+                        RowKind::Line { .. } => true,
+                        RowKind::Ghost(g) => g.is_current(),
+                        _ => false,
+                    })
+        })
+        .map(|(ix, _)| ix)
+        .collect();
+    let (Some(&first), Some(&last)) = (in_range.first(), in_range.last()) else {
+        return;
+    };
+    for ix in in_range {
+        out.rows[ix].range = Some((ix == first, ix == last));
+    }
 }
 
 /// Build the rows. See the module docs.
@@ -686,6 +731,7 @@ pub fn rows(input: &Input) -> Rows {
         }
         out.rows.push(Row::new(RowKind::End(fi), None));
     }
+    mark_range(input, &mut out);
     // Probes by element: in r2 against r1 only what changed counts; a flow
     // whose steps did not change counts all of them.
     for row in &out.rows {
