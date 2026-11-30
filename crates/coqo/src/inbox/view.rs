@@ -535,9 +535,9 @@ impl InboxTab {
             Vec::new()
         };
         if people.is_empty() {
-            facts = facts.children(row.author.clone().map(|a| fact(a)));
+            facts = facts.children(row.author.clone().map(fact));
         } else {
-            facts = facts.children(people.into_iter().map(|t| fact(t)));
+            facts = facts.children(people.into_iter().map(fact));
         }
         if let Some((glyph, text, color)) = checks_text(row, cx) {
             facts = facts.child(
