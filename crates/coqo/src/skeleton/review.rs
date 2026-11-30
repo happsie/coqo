@@ -2332,7 +2332,10 @@ impl SkeletonReview {
             .test_support()
             .track_scroll(&self.outline_scroll)
             .overflow_y_scroll()
-            .flex_none()
+            // 300 px, but it gives way in a narrow tab so the stubs keep
+            // some width (a fixed 300 px left them none).
+            .flex_shrink_1()
+            .min_w(px(140.))
             .w(px(300.))
             .h_full()
             .p(px(12.))

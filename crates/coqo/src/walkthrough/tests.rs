@@ -1668,3 +1668,78 @@ fn file_steps_screenshots() {
         println!("wrote {}", path.display());
     }
 }
+
+// ---- small windows --------------------------------------------------------------------
+
+/// The elements of `ids` that are drawn stack top to bottom without
+/// painting over each other, and none leaves the window sideways.
+fn assert_stacked(window: &mut Window, ids: &[ElementId], what: &str) {
+    let view = window.viewport_size();
+    let mut found: Vec<(ElementId, coqo_ui::gpui::Bounds<coqo_ui::gpui::Pixels>)> = ids
+        .iter()
+        .filter_map(|id| Some((id.clone(), window.try_find(id.clone())?.bounds())))
+        .collect();
+    assert!(
+        found.len() >= 2,
+        "{what}: only {} of {ids:?} drawn",
+        found.len()
+    );
+    found.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap());
+    for pair in found.windows(2) {
+        assert!(
+            pair[0].1.bottom() <= pair[1].1.top() + px(0.5),
+            "{what}: {:?} {:?} paints over {:?} {:?}",
+            pair[0].0,
+            pair[0].1,
+            pair[1].0,
+            pair[1].1
+        );
+    }
+    for (id, b) in &found {
+        assert!(
+            b.right() <= view.width + px(0.5),
+            "{what}: {id:?} {b:?} leaves the window"
+        );
+    }
+}
+
+#[test]
+fn small_windows_stack_the_panel_cards_and_the_player_nav_instead_of_overlapping() {
+    let provider = ScriptedProvider::new().turn(say("Because AC1 counts units."));
+    let (_tmp, project, daemon) = agent_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_session, id) = published(&mut ui, &daemon, &project);
+    ui.wait_for("the panel", |ui| ui.exists("chat-session-cards"));
+    for (w, h) in [(900., 600.), (700., 500.)] {
+        ui.frame(|window, _| window.resize(size(px(w), px(h))));
+        ui.wait_for("the panel cards", |ui| ui.exists("chat-walkthroughs"));
+        ui.frame(|window, _| {
+            let cards = ["chat-criteria", "chat-walkthroughs", "chat-rules"]
+                .map(|id| ElementId::Name(id.into()));
+            assert_stacked(window, &cards, &format!("{w}x{h} session panel"));
+            // The cards sit inside the panel, which scrolls.
+            let panel = window.find("chat-session-panel").bounds();
+            assert!(panel.bottom() <= window.viewport_size().height);
+        });
+    }
+
+    // The player's nav: the steps and the criteria.
+    let dock = ui.dock();
+    let open_id = id.clone();
+    let (workspace, _) = ui.place().unwrap();
+    ui.frame(|window, cx| {
+        super::open(&dock, workspace, open_id, None, window, cx);
+    });
+    ui.wait_for("the player", |ui| ui.player(&id).is_some());
+    for (w, h) in [(900., 600.), (700., 500.)] {
+        ui.frame(|window, _| window.resize(size(px(w), px(h))));
+        ui.wait_for("the nav", |ui| ui.exists("walkthrough-criteria"));
+        ui.frame(|window, _| {
+            let ids =
+                ["walkthrough-steps", "walkthrough-criteria"].map(|id| ElementId::Name(id.into()));
+            assert_stacked(window, &ids, &format!("{w}x{h} walkthrough nav"));
+            let nav = window.find("walkthrough-nav").bounds();
+            assert!(nav.bottom() <= window.viewport_size().height);
+        });
+    }
+}
