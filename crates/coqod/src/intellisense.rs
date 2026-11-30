@@ -84,12 +84,55 @@ pub const AGENT_IDLE_MINUTES: &str = "intellisense.agent_idle_minutes";
 /// `intellisense.jvm_free_servers`: experimental. Registers the free JVM
 /// servers (jdtls, kotlin-lsp) beside the IntelliJ server. Off: JVM is
 /// JetBrains-only in v1 (ADR 0047, #515); they come "Later - after v1"
-/// (#82, #83). Read when the daemon starts.
+/// (#82, #83). It applies at once ([`Gate`], #557): the daemon always
+/// knows them, and offers them only while it is on.
 pub const JVM_FREE_SERVERS: &str = "intellisense.jvm_free_servers";
 
 /// The built-in servers, with the free JVM ones only when `free_jvm`.
 pub fn builtin_registry(free_jvm: bool) -> Registry {
     Registry::builtin_with(free_jvm)
+}
+
+/// Servers offered (in the bolt, Settings' server choices and Language
+/// servers) only while a user setting is on. The daemon's registry holds
+/// them either way, so the setting applies without a restart (#557).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gate {
+    /// The boolean user setting (`intellisense.jvm_free_servers`).
+    pub setting: String,
+    /// Its title in Settings, for the row that names a gated server.
+    pub title: String,
+    /// The servers it offers.
+    pub servers: Vec<String>,
+}
+
+impl Gate {
+    /// The free JVM servers behind [`JVM_FREE_SERVERS`].
+    pub fn free_jvm() -> Self {
+        Self {
+            setting: JVM_FREE_SERVERS.to_owned(),
+            title: "Experimental: free JVM servers".to_owned(),
+            servers: vec![
+                coqo_lsp_client::lang::java::ID.to_owned(),
+                coqo_lsp_client::lang::kotlin::ID.to_owned(),
+            ],
+        }
+    }
+}
+
+/// The servers `gates` hide now: those of each gate whose setting is not
+/// on, as `settings` reads it.
+pub fn hidden_servers(settings: Option<&SettingsService>, gates: &[Gate]) -> HashSet<String> {
+    gates
+        .iter()
+        .filter(|g| {
+            !settings
+                .and_then(|s| s.set_value(None, &g.setting))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        })
+        .flat_map(|g| g.servers.iter().cloned())
+        .collect()
 }
 
 /// The default of [`AGENT_IDLE_MINUTES`].
@@ -401,6 +444,9 @@ pub struct IntellisenseConfig {
     pub sweep_every: Duration,
     /// Overrides [`AGENT_IDLE_MINUTES`].
     pub agent_idle: Option<Duration>,
+    /// Servers offered only while a setting is on (the daemon's:
+    /// [`Gate::free_jvm`]).
+    pub gates: Vec<Gate>,
 }
 
 impl Default for IntellisenseConfig {
@@ -408,6 +454,7 @@ impl Default for IntellisenseConfig {
         Self {
             sweep_every: Duration::from_secs(30),
             agent_idle: None,
+            gates: Vec::new(),
         }
     }
 }
@@ -458,7 +505,9 @@ pub struct IntellisenseService {
     workspaces: Arc<WorkspaceService>,
     settings: Option<Arc<SettingsService>>,
     installer: Arc<dyn ServerInstaller>,
-    languages: Vec<Language>,
+    /// Every language with every server of the registry, gated ones too;
+    /// [`languages`](Self::languages) are the ones offered now.
+    all: Vec<Language>,
     config: IntellisenseConfig,
     state: Mutex<HashMap<WorkspaceId, Ws>>,
     /// Serializes the decisions to start and stop servers.
@@ -478,13 +527,13 @@ impl IntellisenseService {
         config: IntellisenseConfig,
         shutdown: CancellationToken,
     ) -> Arc<Self> {
-        let languages = languages(lsp.manager().registry());
+        let all = languages(lsp.manager().registry());
         let svc = Arc::new(Self {
             lsp,
             workspaces,
             settings,
             installer,
-            languages,
+            all,
             config,
             state: Mutex::default(),
             apply: tokio::sync::Mutex::new(()),
@@ -499,13 +548,46 @@ impl IntellisenseService {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn language(&self, id: &str) -> Result<&Language, ErrorObject> {
-        self.languages.iter().find(|l| l.id == id).ok_or_else(|| {
-            ErrorObject::new(
-                codes::LSP_NO_SERVER,
-                format!("no language server for `{id}`"),
-            )
-        })
+    /// The servers the gates hide now.
+    fn hidden(&self) -> HashSet<String> {
+        hidden_servers(self.settings.as_deref(), &self.config.gates)
+    }
+
+    /// The languages offered now: each with the servers no gate hides
+    /// (#557). A language left with none is not offered.
+    fn languages(&self) -> Vec<Language> {
+        let hidden = self.hidden();
+        self.all
+            .iter()
+            .filter_map(|l| {
+                let mut lang = l.clone();
+                lang.servers.retain(|s| !hidden.contains(&s.id));
+                (!lang.servers.is_empty()).then_some(lang)
+            })
+            .collect()
+    }
+
+    /// The language `id` as offered now.
+    fn language(&self, id: &str) -> Result<Language, ErrorObject> {
+        self.languages()
+            .into_iter()
+            .find(|l| l.id == id)
+            .ok_or_else(|| {
+                ErrorObject::new(
+                    codes::LSP_NO_SERVER,
+                    format!("no language server for `{id}`"),
+                )
+            })
+    }
+
+    /// Every server of language `id`, gated ones too: what turning it off,
+    /// or picking another, stops.
+    fn every_server(&self, id: &str) -> Vec<Arc<ServerDef>> {
+        self.all
+            .iter()
+            .find(|l| l.id == id)
+            .map(|l| l.servers.clone())
+            .unwrap_or_default()
     }
 
     fn changes(&self, workspace: &WorkspaceId) -> Arc<SeqLog<LanguagesChanged>> {
@@ -676,7 +758,7 @@ impl IntellisenseService {
                     }
                 };
                 if let Some(server) = server
-                    && let Some(lang) = svc.languages.iter().find(|l| l.serves(&server))
+                    && let Some(lang) = svc.all.iter().find(|l| l.serves(&server))
                 {
                     svc.changed(&workspace, Some(&lang.id));
                 }
@@ -686,7 +768,7 @@ impl IntellisenseService {
 
     /// Start or stop every language's server as it should be.
     async fn apply_all(&self, workspace: &WorkspaceId) {
-        let ids: Vec<String> = self.languages.iter().map(|l| l.id.clone()).collect();
+        let ids: Vec<String> = self.all.iter().map(|l| l.id.clone()).collect();
         for id in ids {
             self.apply(workspace, &id).await;
         }
@@ -705,14 +787,16 @@ impl IntellisenseService {
             .get(workspace)
             .is_some_and(|w| w.woken.contains_key(language));
         let manager = self.lsp.manager();
-        self.apply_companions(workspace, lang, on || awake).await;
+        self.apply_companions(workspace, &lang, on || awake).await;
+        // Gated ones too: a server whose gate closed stops (#557).
+        let every = self.every_server(language);
         if on || awake {
-            let Some(server) = self.pick(workspace, lang).await else {
+            let Some(server) = self.pick(workspace, &lang).await else {
                 return;
             };
             // The other servers of the language stay off, unless another
             // language runs one.
-            for s in &lang.servers {
+            for s in &every {
                 if s.id != server.id
                     && manager.is_enabled(&workspace.0, &s.id)
                     && !self.held_by_other(workspace, language, &s.id).await
@@ -738,7 +822,7 @@ impl IntellisenseService {
                 }
             }
         } else {
-            for s in &lang.servers {
+            for s in &every {
                 // A server Java and Kotlin share stays up while either is on.
                 if manager.is_enabled(&workspace.0, &s.id)
                     && !self.held_by_other(workspace, language, &s.id).await
@@ -786,7 +870,7 @@ impl IntellisenseService {
     /// Whether a language other than `language` that is on or awake in
     /// `workspace` runs `server`.
     async fn held_by_other(&self, workspace: &WorkspaceId, language: &str, server: &str) -> bool {
-        for other in &self.languages {
+        for other in &self.languages() {
             if other.id == language || !other.serves(server) {
                 continue;
             }
@@ -843,6 +927,29 @@ impl IntellisenseService {
             .filter(|id| lang.serves(id))
     }
 
+    /// Why the server picked for `lang` in Settings doesn't run: a gate
+    /// hides it (kotlin-lsp, with the free JVM servers off). `None` when
+    /// the pick is offered, or there is none.
+    fn gated_choice(&self, lang: &Language, running: &str) -> Option<String> {
+        let picked = self
+            .setting(None, &server_setting(&lang.id))?
+            .as_str()?
+            .to_owned();
+        if lang.serves(&picked) {
+            return None;
+        }
+        let gate = self
+            .config
+            .gates
+            .iter()
+            .find(|g| g.servers.contains(&picked))?;
+        Some(format!(
+            "{picked} is picked for {} in Settings, but it runs only with \"{}\" on \
+             (Settings, Intellisense). {running} runs instead.",
+            lang.name, gate.title,
+        ))
+    }
+
     // ---- reading -------------------------------------------------------------------
 
     async fn counts(
@@ -872,7 +979,7 @@ impl IntellisenseService {
         let (counts, ready) = self.counts(workspace).await?;
         let infos = self.lsp.manager().servers(&workspace.0).await;
         let mut languages = Vec::new();
-        for lang in &self.languages {
+        for lang in &self.languages() {
             let files: u64 = lang.extensions.iter().filter_map(|e| counts.get(e)).sum();
             let info = self.row(workspace, lang, &infos, files).await;
             if files > 0 || info.on || info.woken_by_agent || info.state != LanguageState::Sleeping
@@ -995,7 +1102,8 @@ impl IntellisenseService {
                     .iter()
                     .find(|i| i.state == ServerState::Failed)
                     .and_then(|i| i.message.clone())
-            });
+            })
+            .or_else(|| self.gated_choice(lang, &server.id));
         LanguageInfo {
             id: lang.id.clone(),
             name: lang.name.clone(),
@@ -1036,7 +1144,7 @@ impl IntellisenseService {
         workspace: &WorkspaceId,
         language: &str,
     ) -> Result<LanguageInfo, ErrorObject> {
-        let lang = self.language(language)?.clone();
+        let lang = self.language(language)?;
         let (counts, _) = self.counts(workspace).await?;
         let files = lang.extensions.iter().filter_map(|e| counts.get(e)).sum();
         let infos = self.lsp.manager().servers(&workspace.0).await;
@@ -1052,7 +1160,7 @@ impl IntellisenseService {
         language: &str,
         on: bool,
     ) -> Result<LanguageInfo, ErrorObject> {
-        let lang = self.language(language)?.clone();
+        let lang = self.language(language)?;
         self.ensure(workspace).await?;
         let switches = {
             let mut st = self.state();
@@ -1111,7 +1219,7 @@ impl IntellisenseService {
         if !self.installer.can_install(&server) {
             return Err(cannot_install(&server));
         }
-        let lang = self.language(language)?.clone();
+        let lang = self.language(language)?;
         let companions = self.missing_companions(workspace, &lang).await;
         self.spawn_install(
             workspace.clone(),
@@ -1241,7 +1349,7 @@ impl IntellisenseService {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
         let lang = ext.and_then(|e| {
-            self.languages
+            self.languages()
                 .iter()
                 .find(|l| l.extensions.contains(&e))
                 .map(|l| l.id.clone())
@@ -1263,7 +1371,7 @@ impl IntellisenseService {
         workspace: &WorkspaceId,
         language: &str,
     ) -> Result<AgentAccess, AgentRefusal> {
-        let Ok(lang) = self.language(language).cloned() else {
+        let Ok(lang) = self.language(language) else {
             return Err(AgentRefusal {
                 reason: RefusalReason::NoLanguage,
                 language: Some(language.to_owned()),

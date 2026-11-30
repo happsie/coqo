@@ -65,7 +65,7 @@ The server's documents are `java` (`*.java`) and `kotlin` (`*.kt`, `*.kts`), and
 
 ### JetBrains only in v1 (#515)
 
-JDT LS and kotlin-lsp stay in the code and their tests, but `Registry::builtin()` doesn't register them: they are not in the bolt, Settings → Language servers or the install recipes. The experimental user setting `intellisense.jvm_free_servers` (default off, read when the daemon starts) registers them after the IntelliJ server ("Later, after v1", #82, #83). The settings schema always holds their keys (`intellisense.java.server`, `lsp.jdtls.command`), so a stored value stays valid either way.
+JDT LS and kotlin-lsp stay in the code and their tests, but `Registry::builtin()` doesn't register them: they are not in the bolt, Settings → Language servers or the install recipes. The experimental user setting `intellisense.jvm_free_servers` (default off) offers them after the IntelliJ server ("Later, after v1", #82, #83). It applies at once (#557): the daemon's manager always registers them, and a gate (`intellisense::Gate`) leaves them out of the bolt's rows and Settings → Language servers while the setting is off; turning it off stops a free server that runs. A row whose picked server is gated says so in its message ("kotlin-lsp is picked for Kotlin in Settings, but it runs only with … on") and runs the IntelliJ server meanwhile. The settings schema always holds their keys (`intellisense.java.server`, `lsp.jdtls.command`), so a stored value stays valid either way.
 
 ### Does IDEA Ultimate ship the launcher? (#515)
 

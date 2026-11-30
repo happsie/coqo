@@ -266,7 +266,8 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
         )
         .with_description(
             "Later, after v1: also offer JDT LS and kotlin-lsp for Java and Kotlin. Off, \
-             JVM is JetBrains' IntelliJ server only. Applies when the daemon restarts.",
+             JVM is JetBrains' IntelliJ server only, whatever Java and Kotlin's server \
+             says. Applies at once.",
         )
         .user_only(),
     );

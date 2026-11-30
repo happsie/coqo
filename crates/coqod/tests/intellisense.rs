@@ -163,6 +163,7 @@ struct Env {
     lsp: Arc<LspService>,
     svc: Arc<IntellisenseService>,
     client: Client,
+    settings: Arc<SettingsService>,
     shutdown: CancellationToken,
 }
 
@@ -176,6 +177,8 @@ struct Options {
     installer: Option<Arc<dyn ServerInstaller>>,
     agent_idle: Option<Duration>,
     registry: Option<Registry>,
+    /// The daemon's are [`intellisense::Gate::free_jvm`].
+    gates: Vec<intellisense::Gate>,
 }
 
 impl Default for Options {
@@ -184,6 +187,7 @@ impl Default for Options {
             installer: None,
             agent_idle: Some(Duration::from_secs(3600)),
             registry: None,
+            gates: Vec::new(),
         }
     }
 }
@@ -307,11 +311,12 @@ impl Env {
         let svc = IntellisenseService::new(
             Arc::clone(&lsp),
             Arc::clone(&workspaces),
-            Some(settings),
+            Some(Arc::clone(&settings)),
             options.installer.unwrap_or_else(|| Arc::new(NoInstaller)),
             IntellisenseConfig {
                 sweep_every: Duration::from_secs(3600),
                 agent_idle: options.agent_idle,
+                gates: options.gates,
             },
             shutdown.clone(),
         );
@@ -329,6 +334,7 @@ impl Env {
             lsp,
             svc,
             client,
+            settings,
             shutdown,
         }
     }
@@ -336,6 +342,11 @@ impl Env {
     /// Stop the daemon's services cleanly and start them again over the
     /// same data and workspace.
     async fn restart(self) -> Self {
+        self.restart_with(Options::default()).await
+    }
+
+    /// [`restart`](Self::restart) with `options`.
+    async fn restart_with(self, options: Options) -> Self {
         let (dir, root, ws) = (
             Arc::clone(&self.dir),
             self.root.clone(),
@@ -346,12 +357,39 @@ impl Env {
         let lsp = Arc::clone(&self.lsp);
         drop(self);
         let deadline = Instant::now() + TIMEOUT;
-        while lsp.manager().is_enabled(&ws.0, "kotlin-lsp") {
+        let manager = lsp.manager();
+        while manager
+            .registry()
+            .all()
+            .iter()
+            .any(|d| manager.is_enabled(&ws.0, &d.id))
+        {
             assert!(Instant::now() < deadline, "the servers did not stop");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         drop(lsp);
-        Self::start(dir, root, Some(ws), Options::default()).await
+        Self::start(dir, root, Some(ws), options).await
+    }
+
+    /// Pick `language`'s server in the user's settings, as Settings does.
+    async fn choose(&self, language: &str, server: &str) {
+        self.user_setting(
+            &intellisense::server_setting(language),
+            serde_json::json!(server),
+        )
+        .await;
+    }
+
+    /// Set `key` in the user's settings, as Settings does.
+    async fn user_setting(&self, key: &str, value: serde_json::Value) {
+        self.settings
+            .set(coqo_protocol::methods::settings::SetParams {
+                key: key.into(),
+                value: Some(value),
+                workspace: None,
+            })
+            .await
+            .unwrap();
     }
 
     async fn list(&self) -> ism::ListResult {
@@ -990,4 +1028,115 @@ async fn an_explicit_server_choice_never_falls_back() {
     assert!(!m.is_enabled(&env.workspace.0, "jdtls"));
     assert!(!m.is_enabled(&env.workspace.0, "kotlin-lsp"));
     assert!(!m.is_enabled(&env.workspace.0, "intellij-server"));
+}
+
+/// Wait until `language`'s row runs `server`, ready, and return the row.
+async fn wait_on(env: &Env, language: &str, server: &str) -> LanguageInfo {
+    env.wait_row(language, &format!("ready on {server}"), |r| {
+        r.server == server && r.state == LanguageState::Ready
+    })
+    .await
+}
+
+/// Picking a JVM row's server in Settings, with both rows on, moves the
+/// row at once: the old server stops unless the other row still runs it,
+/// the new one starts on the project's root, the IntelliJ server's one
+/// process serves both rows when both pick it, and the choice survives a
+/// restart (#557).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn switching_a_jvm_rows_server_moves_it_and_keeps_the_other() {
+    let options = || Options {
+        registry: Some(intellij_registry(true)),
+        ..Options::default()
+    };
+    let env = Env::new(None, None, options()).await;
+    env.set("java", true).await;
+    env.set("kotlin", true).await;
+    wait_on(&env, "java", "intellij-server").await;
+    wait_on(&env, "kotlin", "intellij-server").await;
+    let intellij = env.pid("intellij-server").expect("one process");
+    let m = Arc::clone(env.lsp.manager());
+    let ws = env.workspace.0.clone();
+
+    // Kotlin to kotlin-lsp: Java keeps the IntelliJ server.
+    env.choose("kotlin", "kotlin-lsp").await;
+    wait_on(&env, "kotlin", "kotlin-lsp").await;
+    assert!(env.pid("kotlin-lsp").is_some(), "on the project's root");
+    assert_eq!(
+        wait_on(&env, "java", "intellij-server").await.server,
+        "intellij-server"
+    );
+    assert_eq!(env.pid("intellij-server"), Some(intellij), "Java holds it");
+
+    // Java to JDT LS: nothing runs the IntelliJ server any more.
+    env.choose("java", "jdtls").await;
+    wait_on(&env, "java", "jdtls").await;
+    wait_gone(intellij).await;
+    assert!(!m.is_enabled(&ws, "intellij-server"));
+    let kotlin_lsp = env.pid("kotlin-lsp").expect("still runs");
+    let jdtls = env.pid("jdtls").expect("on the project's root");
+
+    // Both back to the IntelliJ server: one new process for both rows.
+    env.choose("java", "intellij-server").await;
+    env.choose("kotlin", "intellij-server").await;
+    wait_on(&env, "java", "intellij-server").await;
+    wait_on(&env, "kotlin", "intellij-server").await;
+    wait_gone(jdtls).await;
+    wait_gone(kotlin_lsp).await;
+    assert!(!m.is_enabled(&ws, "jdtls") && !m.is_enabled(&ws, "kotlin-lsp"));
+    let intellij = env.pid("intellij-server").expect("one process");
+
+    // The choice and the switches survive a restart.
+    env.choose("kotlin", "kotlin-lsp").await;
+    wait_on(&env, "kotlin", "kotlin-lsp").await;
+    let env = env.restart_with(options()).await;
+    wait_on(&env, "java", "intellij-server").await;
+    wait_on(&env, "kotlin", "kotlin-lsp").await;
+    assert_ne!(env.pid("intellij-server"), Some(intellij), "a new daemon");
+}
+
+/// `intellisense.jvm_free_servers` applies at once (#557): off, a Kotlin
+/// row with kotlin-lsp picked runs the IntelliJ server and says why; on,
+/// it moves to kotlin-lsp; off again, back, with kotlin-lsp stopped. No
+/// restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_free_jvm_servers_apply_without_a_restart() {
+    let user = "[intellisense.kotlin]\nserver = \"kotlin-lsp\"\n";
+    let env = Env::new(
+        Some(user),
+        None,
+        Options {
+            registry: Some(intellij_registry(true)),
+            gates: vec![intellisense::Gate::free_jvm()],
+            ..Options::default()
+        },
+    )
+    .await;
+    let list = env.list().await;
+    let java = list.languages.iter().find(|l| l.id == "java").unwrap();
+    assert_eq!(java.server, "intellij-server", "jdtls is not offered");
+    env.set("kotlin", true).await;
+    let kotlin = wait_on(&env, "kotlin", "intellij-server").await;
+    let message = kotlin.message.expect("why not kotlin-lsp");
+    assert!(
+        message.starts_with("kotlin-lsp is picked for Kotlin in Settings, but it runs only with \"Experimental: free JVM servers\" on"),
+        "{message}"
+    );
+    let m = Arc::clone(env.lsp.manager());
+    let ws = env.workspace.0.clone();
+    assert!(!m.is_enabled(&ws, "kotlin-lsp"));
+    let intellij = env.pid("intellij-server").expect("runs");
+
+    env.user_setting(intellisense::JVM_FREE_SERVERS, serde_json::json!(true))
+        .await;
+    let kotlin = wait_on(&env, "kotlin", "kotlin-lsp").await;
+    assert_eq!(kotlin.message, None);
+    wait_gone(intellij).await;
+    let kotlin_lsp = env.pid("kotlin-lsp").expect("runs");
+
+    env.user_setting(intellisense::JVM_FREE_SERVERS, serde_json::json!(false))
+        .await;
+    wait_on(&env, "kotlin", "intellij-server").await;
+    wait_gone(kotlin_lsp).await;
+    assert!(!m.is_enabled(&ws, "kotlin-lsp"));
 }

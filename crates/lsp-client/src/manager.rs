@@ -364,6 +364,9 @@ struct State {
     /// By server and the project folders looked in.
     resolved: HashMap<(String, Vec<PathBuf>), (Option<String>, Resolution)>,
     versions: HashMap<PathBuf, Option<String>>,
+    /// [`LspManager::shutdown`] began: nothing starts any more, so a start
+    /// racing it can't leave a server running past it.
+    closing: bool,
 }
 
 /// Every language server of every workspace.
@@ -646,6 +649,16 @@ impl LspManager {
         }
         let projects: Vec<PathBuf> = {
             let mut st = self.state();
+            // Checked under the same lock `shutdown` takes its list in.
+            if st.closing {
+                return Err(err(
+                    codes::LSP_NOT_RUNNING,
+                    format!(
+                        "not starting {}: the language servers are shutting down",
+                        def.name
+                    ),
+                ));
+            }
             st.enabled.insert((workspace.to_owned(), def.id.clone()));
             // Instances that are down (missing, failed) start afresh.
             st.instances.retain(|k, i| {
@@ -722,7 +735,11 @@ impl LspManager {
 
     /// Stop everything (the daemon is exiting).
     pub async fn shutdown(&self) {
-        let pairs: Vec<(String, String)> = self.state().enabled.iter().cloned().collect();
+        let pairs: Vec<(String, String)> = {
+            let mut st = self.state();
+            st.closing = true;
+            st.enabled.iter().cloned().collect()
+        };
         for (w, s) in pairs {
             let _ = self.stop(&w, &s).await;
         }
