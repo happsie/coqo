@@ -108,6 +108,60 @@ tests) unless the test is about half-written files.
   (#313). `TempDir` and the test daemon must drop at the end of the test.
 - Tests run in parallel (`--test-threads` defaults to the CPU count) and in
   any order. A test must pass alone, and alongside every other test.
+- CI runs the tests with [nextest](https://nexte.st), one process per test;
+  the stress workflow and most local runs use `cargo test`, many tests per
+  process. A test must pass both ways.
+
+## Running tests quickly
+
+Build and run only what you changed, then let CI run the rest:
+
+```sh
+nice -n 19 cargo test -p coqo skeleton::            # one crate, one module
+nice -n 19 cargo test -p coqod --test lifecycle     # one integration-test file
+nice -n 19 cargo test -p coqo-ui --lib fold_tests   # a library's unit tests
+```
+
+`-p` builds that crate's tests and nothing else. The UI tests are in the
+`coqo` binary crate, and its module names (`skeleton::`, `files::`,
+`diff::tests::view::`) are good filters.
+
+To run everything the way CI does, use nextest:
+
+```sh
+cargo install cargo-nextest --locked        # once; or a prebuilt binary from nexte.st
+nice -n 19 cargo nextest run --workspace    # every crate's tests, side by side
+nice -n 19 cargo test --workspace --doc     # nextest doesn't run doctests
+```
+
+nextest runs the tests of all crates at once, where `cargo test` runs one
+test binary after another. On a busy 12-core machine the whole suite took
+23 s that way, against 33 s with `cargo test`. Its settings are in
+`.config/nextest.toml`, and they are the CI's:
+
+- no retries;
+- a test still running after 3 minutes is stopped and fails;
+- the tests with a wall-clock budget that used to run in a small binary of
+  their own (`coqo-anchors::perf`, `coqo-buffers::latency`,
+  `coqo-storage::replay_budget`, and the LSP manager's overhead test) run
+  alone.
+
+Builds:
+
+- Dependencies are built with `opt-level = 1` in dev and test builds
+  (`Cargo.toml`). The UI tests spend most of their time in GPUI, tree-sitter
+  and SQLite, and at `-O0` the suite needed 3.9 times the CPU. The first build
+  after a dependency changes is slower; after that, nothing is.
+- Linux already links with `rust-lld`, the default since Rust 1.90. mold
+  links the largest test binary in 0.75 s instead of 1.3 s, which isn't
+  worth setting up, so neither CI nor this repository uses it.
+- A shared compiler cache helps when you have several worktrees: install
+  [sccache](https://github.com/mozilla/sccache) and set
+  `build.rustc-wrapper = "sccache"` in your own `~/.cargo/config.toml`. The
+  repository has no `.cargo/config.toml`, because nothing in one would suit
+  every machine.
+- On a shared or busy machine, `nice -n 19` and `CARGO_BUILD_JOBS` keep a
+  build from starving everything else.
 
 ## Real language servers
 
