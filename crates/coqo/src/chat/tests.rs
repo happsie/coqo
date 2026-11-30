@@ -46,7 +46,7 @@ use tokio::{runtime::Runtime, sync::Notify};
 use super::{
     KIND,
     list::ChatList,
-    tab::{ChatTab, config_label, editor_tools_label},
+    tab::{ChatTab, editor_tools_label},
     transcript::{Entry, NoticeKind},
 };
 use crate::{
@@ -1317,13 +1317,13 @@ fn the_mode_dropdown_switches_the_mode() {
     let fixture = Fixture::new(ScriptedProvider::new());
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for("the modes", |ui| ui.shows("chat-mode"));
-    ui.frame(|window, cx| window.click("chat-mode", cx));
+    ui.wait_for("the modes", |ui| ui.shows("chat-session"));
+    ui.frame(|window, cx| window.click("chat-session", cx));
     assert!(ui.shows("chat-mode-option-default"));
-    // A second click on the chip closes it again.
-    ui.frame(|window, cx| window.click("chat-mode", cx));
+    // A second click on the button closes it again.
+    ui.frame(|window, cx| window.click("chat-session", cx));
     assert!(!ui.shows("chat-menu"));
-    ui.frame(|window, cx| window.click("chat-mode", cx));
+    ui.frame(|window, cx| window.click("chat-session", cx));
     ui.frame(|window, cx| window.click(name("chat-mode-option-plan"), cx));
     ui.wait_for("setMode", |ui| {
         fixture
@@ -1339,9 +1339,8 @@ fn the_mode_dropdown_switches_the_mode() {
             })
     });
     assert!(!ui.shows("chat-menu"));
-    // The keyboard works in the dropdown too: back to Manual.
-    ui.frame(|window, cx| window.click("chat-mode", cx));
-    ui.press("up");
+    // The keyboard works in the menu too: the first row is Manual.
+    ui.frame(|window, cx| window.click("chat-session", cx));
     ui.press("enter");
     ui.wait_for("setMode default", |_| {
         fixture
@@ -1363,8 +1362,14 @@ fn option_value(ui: &mut Ui, chat: &Entity<ChatTab>, id: &str) -> Option<String>
     })
 }
 
+/// The label of the model chip (`None` while the chat shows none).
+fn model_chip(ui: &mut Ui) -> Option<String> {
+    let chat = ui.chat();
+    ui.cx.read(|cx| chat.read(cx).model_chip_label())
+}
+
 #[test]
-fn config_option_chips_pick_a_model_an_effort_and_fast_mode() {
+fn the_model_menu_picks_a_model_and_an_effort_and_the_session_menu_flips_fast_mode() {
     let provider = ScriptedProvider::new().on_start([
         AgentUpdate::Modes(test_modes()),
         AgentUpdate::ConfigOptions(test_config_options()),
@@ -1372,25 +1377,23 @@ fn config_option_chips_pick_a_model_an_effort_and_fast_mode() {
     let fixture = Fixture::new(provider);
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for("the config chips", |ui| ui.shows("chat-config-model"));
-    assert!(ui.shows("chat-config-effort") && ui.shows("chat-config-fast"));
-    // No mode option here: the mode chip stays. The model chip replaces the
-    // read-only label.
-    assert!(ui.shows("chat-mode"));
-    assert!(!ui.shows("chat-model"));
-    let labels: Vec<String> = ui.cx.read(|cx| {
-        chat.read(cx)
-            .transcript()
-            .config_options
-            .iter()
-            .map(config_label)
-            .collect()
-    });
-    assert_eq!(labels, ["Opus", "Effort: Medium", "Fast mode: Off"]);
-
-    // The model, by mouse.
-    ui.frame(|window, cx| window.click("chat-config-model", cx));
+    ui.wait_for("the model chip", |ui| ui.shows("chat-config"));
+    // One chip for the model and the effort, one button for the rest: no
+    // chip per option, and the read-only model label is gone.
+    assert_eq!(model_chip(&mut ui).as_deref(), Some("Opus · Medium"));
+    for gone in [
+        "chat-config-effort",
+        "chat-config-fast",
+        "chat-mode",
+        "chat-model",
+    ] {
+        assert!(!ui.shows(gone), "{gone}");
+    }
+    // The model, by mouse: both sections are in the one menu, and picking
+    // closes it.
+    ui.frame(|window, cx| window.click("chat-config", cx));
     assert!(ui.shows("chat-config-option-model-opus"));
+    assert!(ui.shows("chat-config-option-effort-low"));
     ui.frame(|window, cx| window.click(name("chat-config-option-model-sonnet"), cx));
     ui.wait_for("the model", |ui| {
         fixture.provider.calls().contains(&Call::SetConfigOption(
@@ -1399,11 +1402,14 @@ fn config_option_chips_pick_a_model_an_effort_and_fast_mode() {
         )) && option_value(ui, &chat, "model").as_deref() == Some("Sonnet")
     });
     assert!(!ui.shows("chat-menu"));
+    assert_eq!(model_chip(&mut ui).as_deref(), Some("Sonnet · Medium"));
 
-    // The effort, by keyboard: Medium, Down to High, Enter.
-    ui.frame(|window, cx| window.click("chat-config-effort", cx));
-    assert!(ui.shows("chat-config-option-effort-low"));
-    ui.press("down");
+    // The effort, by keyboard: the menu opens on Sonnet; Down to Low,
+    // Medium, High, Enter.
+    ui.frame(|window, cx| window.click("chat-config", cx));
+    for _ in 0..3 {
+        ui.press("down");
+    }
     ui.press("enter");
     ui.wait_for("the effort", |ui| {
         fixture.provider.calls().contains(&Call::SetConfigOption(
@@ -1411,8 +1417,11 @@ fn config_option_chips_pick_a_model_an_effort_and_fast_mode() {
             ConfigValue::Value("high".into()),
         )) && option_value(ui, &chat, "effort").as_deref() == Some("High")
     });
+    assert!(!ui.shows("chat-menu"));
+    assert_eq!(model_chip(&mut ui).as_deref(), Some("Sonnet · High"));
 
-    // Fast mode is a toggle.
+    // Fast mode is a switch in the session menu, which stays open.
+    ui.frame(|window, cx| window.click("chat-session", cx));
     ui.frame(|window, cx| window.click("chat-config-fast", cx));
     ui.wait_for("fast mode", |ui| {
         option_value(ui, &chat, "fast").as_deref() == Some("On")
@@ -1421,6 +1430,12 @@ fn config_option_chips_pick_a_model_an_effort_and_fast_mode() {
         "fast".into(),
         ConfigValue::Boolean(true)
     )));
+    assert!(ui.shows("chat-menu"));
+    ui.frame(|window, cx| window.click("chat-config-fast", cx));
+    ui.wait_for("fast mode off", |ui| {
+        option_value(ui, &chat, "fast").as_deref() == Some("Off")
+    });
+    assert!(ui.shows("chat-menu"));
 
     // The agent changes one itself: the chip follows. The turn header shows
     // the model the turn ran with.
@@ -1436,6 +1451,7 @@ fn config_option_chips_pick_a_model_an_effort_and_fast_mode() {
     ui.wait_for("the agent's change", |ui| {
         option_value(ui, &chat, "effort").as_deref() == Some("Low") && !running(ui, &chat)
     });
+    assert_eq!(model_chip(&mut ui).as_deref(), Some("Sonnet · Low"));
     let header = ui
         .entries(&chat)
         .into_iter()
@@ -1445,6 +1461,72 @@ fn config_option_chips_pick_a_model_an_effort_and_fast_mode() {
         })
         .expect("a turn header");
     assert_eq!(header.as_deref(), Some("Sonnet"));
+}
+
+#[test]
+fn the_menus_only_offer_what_the_session_advertises() {
+    // A session with a model and nothing else.
+    let provider = ScriptedProvider::new().on_start([AgentUpdate::ConfigOptions(
+        test_config_options().into_iter().take(1).collect(),
+    )]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let _chat = ui.new_chat();
+    ui.wait_for("the model chip", |ui| ui.shows("chat-config"));
+    assert_eq!(model_chip(&mut ui).as_deref(), Some("Opus"));
+    ui.frame(|window, cx| window.click("chat-config", cx));
+    assert!(ui.shows("chat-config-option-model-sonnet"));
+    assert!(!ui.shows("chat-config-option-effort-low"));
+    ui.frame(|window, cx| window.click("chat-config", cx));
+    // No fast mode and no session modes: just the skeleton choice.
+    ui.frame(|window, cx| window.click("chat-session", cx));
+    assert!(!ui.shows("chat-config-fast"));
+    assert!(!ui.shows("chat-mode-option-plan"));
+    assert!(ui.shows("chat-skeleton-option-auto"));
+
+    // A session with no options at all has no model chip.
+    let bare = Fixture::new(ScriptedProvider::new());
+    let mut ui = open_ui(&bare, MemoryLayoutStore::default());
+    let _chat = ui.new_chat();
+    ui.wait_for("the session button", |ui| ui.shows("chat-session"));
+    assert!(!ui.shows("chat-config"));
+}
+
+#[test]
+fn the_composer_row_fits_a_narrow_window() {
+    use coqo_ui::gpui::{px, size};
+    let provider = ScriptedProvider::new().on_start([
+        AgentUpdate::Modes(test_modes()),
+        AgentUpdate::ConfigOptions(test_config_options()),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let _chat = ui.new_chat();
+    ui.wait_for("the model chip", |ui| ui.shows("chat-config"));
+    for width in [1440., 900., 700.] {
+        ui.frame(|window, _| window.resize(size(px(width), px(900.))));
+        ui.cx.run_until_parked();
+        let (composer, send, controls) = ui.frame(|window, _| {
+            let composer = window.find("chat-composer").bounds();
+            let send = window.find("chat-send").bounds();
+            let controls: Vec<_> = ["chat-provider", "chat-config", "chat-session"]
+                .map(|id| (id, window.find(id).bounds()))
+                .into();
+            (composer, send, controls)
+        });
+        for (id, b) in controls {
+            assert!(
+                b.left() >= composer.left() && b.right() <= composer.right(),
+                "{id} leaves the composer at {width}: {b:?} in {composer:?}"
+            );
+            // The same line as Send: nothing wrapped under it.
+            assert!(
+                b.top() < send.bottom() && b.bottom() > send.top(),
+                "{id} wrapped at {width}: {b:?}, send {send:?}"
+            );
+        }
+        assert!(send.right() <= composer.right(), "send at {width}");
+    }
 }
 
 #[test]
@@ -1476,9 +1558,17 @@ fn a_mode_config_option_replaces_the_mode_chip() {
     let fixture = Fixture::new(provider);
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for("the mode option", |ui| ui.shows("chat-config-mode"));
-    assert!(!ui.shows("chat-mode"));
-    ui.frame(|window, cx| window.click("chat-config-mode", cx));
+    ui.wait_for("the mode option", |ui| {
+        ui.cx.read(|cx| {
+            chat.read(cx)
+                .transcript()
+                .config_options
+                .iter()
+                .any(|o| o.id == "mode")
+        })
+    });
+    ui.frame(|window, cx| window.click("chat-session", cx));
+    assert!(!ui.shows("chat-mode-option-plan"));
     ui.frame(|window, cx| window.click(name("chat-config-option-mode-plan"), cx));
     ui.wait_for("the mode", |ui| {
         ui.cx.read(|cx| {
@@ -1859,6 +1949,8 @@ fn chat_screenshots() {
         ("setup-dark", Appearance::Dark, false),
         ("settings-dark", Appearance::Dark, false),
         ("settings-light", Appearance::Light, false),
+        ("session-dark", Appearance::Dark, false),
+        ("session-light", Appearance::Light, false),
         ("rename-tab-dark", Appearance::Dark, false),
         ("rename-row-light", Appearance::Light, false),
         ("ended-dark", Appearance::Dark, false),
@@ -2027,7 +2119,7 @@ fn chat_screenshots() {
     for (name, appearance, composing) in shots {
         let setup = name.starts_with("setup");
         let mut updates = updates.clone();
-        if name.starts_with("settings") {
+        if !setup {
             // Claude's session config options: Model, Effort, Fast mode on,
             // Mode; the model dropdown open.
             updates.push(SessionUpdate::ConfigOptions {
@@ -2035,6 +2127,7 @@ fn chat_screenshots() {
             });
         }
         let settings = name.starts_with("settings");
+        let session_menu = name.starts_with("session");
         let (ended, history) = (name == "ended-dark", name == "history-light");
         if ended || history {
             updates = short(ended);
@@ -2134,7 +2227,10 @@ fn chat_screenshots() {
                     chat.apply((1..).zip(updates).collect(), cx);
                     chat.set_preview_rules(rules, cx);
                     if settings {
-                        chat.set_preview_config_menu("model");
+                        chat.set_preview_model_menu(cx);
+                    }
+                    if session_menu {
+                        chat.set_preview_session_menu();
                     }
                     if composing {
                         // An @-mention chip, and the popover for `@ship`.
@@ -3304,10 +3400,10 @@ fn the_skeleton_chip_sets_the_chats_own_mode() {
     let fixture = Fixture::new(ScriptedProvider::new());
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let _chat = ui.new_chat();
-    ui.wait_for("the skeleton chip", |ui| ui.shows("chat-skeleton"));
+    ui.wait_for("the session menu", |ui| ui.shows("chat-session"));
     // The setting's default shows until the chat chooses.
     assert_eq!(ui.listed()[0].skeleton_mode, None);
-    ui.frame(|window, cx| window.click("chat-skeleton", cx));
+    ui.frame(|window, cx| window.click("chat-session", cx));
     for mode in ["always", "auto", "never"] {
         assert!(ui.shows(&format!("chat-skeleton-option-{mode}")), "{mode}");
     }
@@ -3325,7 +3421,7 @@ fn the_skeleton_chip_sets_the_chats_own_mode() {
     );
 
     // Always, before the first prompt: the agent goes to plan mode.
-    ui.frame(|window, cx| window.click("chat-skeleton", cx));
+    ui.frame(|window, cx| window.click("chat-session", cx));
     ui.frame(|window, cx| window.click(name("chat-skeleton-option-always"), cx));
     ui.wait_for("plan mode", |ui| {
         ui.listed()[0].skeleton_mode == Some(SkeletonMode::Always)

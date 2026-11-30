@@ -26,6 +26,7 @@ icons!(
     "columns-2",
     "git-branch",
     "folder",
+    "sliders-horizontal",
     "x",
     "rows-2",
     "sparkles",

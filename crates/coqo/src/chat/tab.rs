@@ -25,7 +25,6 @@ mod skeletons;
 mod walkthroughs;
 
 #[cfg(test)]
-pub(crate) use composer::config_label;
 #[cfg(test)]
 pub(crate) use walkthroughs::{coverage_label, published_label};
 
