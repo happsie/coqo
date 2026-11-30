@@ -12,16 +12,16 @@
 //! - **Slash commands:** `/` at the start opens the session's
 //!   `available_commands` (the agent's commands and the user's own skills).
 //!   Tab or Enter completes `/name `; it is sent as text, as ACP expects.
-//! - **Provider, settings, mode, model:** until the first prompt the
-//!   provider chip is a dropdown, and picking another provider replaces the
-//!   chat's empty session with a new one on that provider, in the same tab.
-//!   After the first prompt it is a label: start a new chat to use another
-//!   provider. Then one chip per session config option, in the agent's
-//!   order (`sessions/setConfigOption`): a dropdown for a select (the model
-//!   as "Opus", others as "Effort: High"), a toggle for a boolean ("Fast
-//!   mode"). The mode chip is a dropdown (`sessions/setMode`) unless a
-//!   `mode` config option stands in for it. Without a `model` option the
-//!   model is a label, from the provider's usage reports.
+//! - **Provider, model, session:** until the first prompt the provider
+//!   chip is a dropdown, and picking another provider replaces the chat's
+//!   empty session with a new one on that provider, in the same tab. After
+//!   the first prompt it is a label: start a new chat to use another
+//!   provider. The **model chip** ("Opus · Medium") opens one menu with a
+//!   section per select config option the session advertises
+//!   (`sessions/setConfigOption`). The **session button** opens the boolean
+//!   options as switches (they stay open), the mode as a radio group
+//!   (`sessions/setMode`, or the `mode` option) and the skeleton mode. Both
+//!   menus are built from what the session advertises, nothing else.
 //! - **Keys:** while a popover is open, Up and Down choose, Enter and Tab
 //!   accept and Esc closes it. Up in an empty composer recalls the last
 //!   prompt; Up and Down then step through the earlier ones.
@@ -34,8 +34,8 @@ use std::{
 
 use coqo_protocol::methods::{
     agents::{
-        AvailableCommand, Close, ConfigOptionKind, ConfigOptionValue, ConfigValue, ContentBlock,
-        Create, CreateSessionParams, Prompt, PromptParams, ProviderInfo, Reopen, Retry,
+        AvailableCommand, Close, ConfigOptionKind, ConfigValue, ContentBlock, Create,
+        CreateSessionParams, Prompt, PromptParams, ProviderInfo, Reopen, Retry,
         SessionConfigOption, SessionInfo, SessionParams, SetConfigOption, SetConfigOptionParams,
         SetMode, SetModeParams, SetSkeletonMode, SetSkeletonModeParams, config_category,
     },
@@ -50,10 +50,10 @@ use coqo_ui::{
         AnyElement, App, Context, Focusable as _, FontWeight, HighlightStyle, Hsla,
         InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
         SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, deferred,
-        div, prelude::FluentBuilder as _, px, relative,
+        div, prelude::FluentBuilder as _, px, relative, white,
     },
     input::{Mention, MentionSpan, PromptKey},
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, section_label},
+    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, section_label, tooltip},
 };
 use futures_util::future::join_all;
 
@@ -139,12 +139,11 @@ pub enum Popover {
     },
     /// The provider dropdown.
     Provider { selected: usize },
-    /// The mode dropdown.
-    Mode { selected: usize },
-    /// The skeleton mode dropdown (`skeleton.mode`, for this chat).
-    Skeleton { selected: usize },
-    /// The dropdown of the select config option `id` (model, effort, …).
-    Config { id: String, selected: usize },
+    /// The model menu: a section per select option the session advertises
+    /// (model, effort, …).
+    Model { selected: usize },
+    /// The session menu: toggles, the mode and the skeleton mode.
+    Session { selected: usize },
 }
 
 impl Popover {
@@ -153,9 +152,8 @@ impl Popover {
             Self::Mention { selected, .. }
             | Self::Command { selected, .. }
             | Self::Provider { selected }
-            | Self::Mode { selected }
-            | Self::Skeleton { selected }
-            | Self::Config { selected, .. } => *selected,
+            | Self::Model { selected }
+            | Self::Session { selected } => *selected,
         }
     }
 
@@ -164,29 +162,65 @@ impl Popover {
             Self::Mention { selected, .. }
             | Self::Command { selected, .. }
             | Self::Provider { selected }
-            | Self::Mode { selected }
-            | Self::Skeleton { selected }
-            | Self::Config { selected, .. } => *selected = ix,
+            | Self::Model { selected }
+            | Self::Session { selected } => *selected = ix,
         }
     }
 
     fn is_menu(&self) -> bool {
         matches!(
             self,
-            Self::Provider { .. } | Self::Mode { .. } | Self::Skeleton { .. } | Self::Config { .. }
+            Self::Provider { .. } | Self::Model { .. } | Self::Session { .. }
         )
     }
 
     /// Whether `self` and `other` are the same dropdown.
     fn same_menu(&self, other: &Self) -> bool {
-        match (self, other) {
+        matches!(
+            (self, other),
             (Self::Provider { .. }, Self::Provider { .. })
-            | (Self::Mode { .. }, Self::Mode { .. })
-            | (Self::Skeleton { .. }, Self::Skeleton { .. }) => true,
-            (Self::Config { id: a, .. }, Self::Config { id: b, .. }) => a == b,
-            _ => false,
-        }
+                | (Self::Model { .. }, Self::Model { .. })
+                | (Self::Session { .. }, Self::Session { .. })
+        )
     }
+}
+
+/// What a row of the model or session menu does when picked.
+#[derive(Clone, Debug, PartialEq)]
+enum RowKind {
+    /// Set the select config option `config` to `value`.
+    Value { config: String, value: String },
+    /// Flip the boolean config option `config`, currently `on`.
+    Toggle { config: String, on: bool },
+    /// Switch the session mode (`sessions/setMode`).
+    Mode(String),
+    /// Choose the chat's skeleton mode.
+    Skeleton(SkeletonMode),
+}
+
+/// One row of the model or session menu.
+#[derive(Clone, Debug)]
+struct MenuRow {
+    kind: RowKind,
+    /// The section label above the first row of a section.
+    section: String,
+    name: String,
+    detail: Option<String>,
+    /// Checked (a single choice) or switched on (a toggle).
+    current: bool,
+}
+
+/// How many section labels sit above row `ix` (inclusive) in `rows`.
+fn labels_through(rows: &[MenuRow], ix: usize) -> usize {
+    let mut last = None;
+    rows.iter()
+        .take(ix + 1)
+        .filter(|r| {
+            let new = last != Some(&r.section);
+            last = Some(&r.section);
+            new
+        })
+        .count()
 }
 
 /// The skeleton modes the chip offers, with what each does.
@@ -208,38 +242,6 @@ const SKELETON_MODES: [(SkeletonMode, &str, &str); 3] = [
         "The skeleton tool isn't offered in this chat.",
     ),
 ];
-
-/// The chip's name for `mode`.
-fn skeleton_name(mode: SkeletonMode) -> &'static str {
-    SKELETON_MODES
-        .iter()
-        .find(|(m, ..)| *m == mode)
-        .map_or("Auto", |(_, name, _)| name)
-}
-
-/// The entries of the select config option `id`, if the session has it.
-fn config_entries<'a>(options: &'a [SessionConfigOption], id: &str) -> &'a [ConfigOptionValue] {
-    options
-        .iter()
-        .find(|o| o.id == id)
-        .and_then(|o| match &o.kind {
-            ConfigOptionKind::Select { options, .. } => Some(options.as_slice()),
-            ConfigOptionKind::Boolean { .. } => None,
-        })
-        .unwrap_or_default()
-}
-
-/// A config option's chip label: the model by itself ("Opus", as board 1),
-/// the mode as the mode chip says it ("Mode: Plan"), anything else as
-/// "Effort: High".
-pub fn config_label(option: &SessionConfigOption) -> String {
-    let value = option.value_name();
-    if option.is(config_category::MODEL) {
-        value
-    } else {
-        format!("{}: {value}", option.name)
-    }
-}
 
 /// Where a mentioned file lives, for embedding its contents.
 #[derive(Clone, Debug)]
@@ -639,26 +641,22 @@ impl ChatTab {
             && self.providers.iter().filter(|p| p.available).count() > 1
     }
 
-    /// Open the dropdown of the select config option `id` (screenshots).
+    /// Open the model menu (screenshots).
     #[cfg(test)]
-    pub fn set_preview_config_menu(&mut self, id: &str) {
+    pub fn set_preview_model_menu(&mut self, cx: &App) {
+        let menu = Popover::Model { selected: 0 };
         let selected = self
-            .transcript
-            .config_options
+            .menu_rows(&menu, cx)
             .iter()
-            .find(|o| o.id == id)
-            .and_then(|o| match &o.kind {
-                ConfigOptionKind::Select {
-                    current_value,
-                    options,
-                } => options.iter().position(|e| &e.value == current_value),
-                ConfigOptionKind::Boolean { .. } => None,
-            })
+            .position(|r| r.current)
             .unwrap_or(0);
-        self.popover = Some(Popover::Config {
-            id: id.into(),
-            selected,
-        });
+        self.popover = Some(Popover::Model { selected });
+    }
+
+    /// Open the session menu (screenshots).
+    #[cfg(test)]
+    pub fn set_preview_session_menu(&mut self) {
+        self.popover = Some(Popover::Session { selected: 0 });
     }
 
     /// Use `paths` under `root` as the workspace's files, without a daemon
@@ -818,22 +816,139 @@ impl ChatTab {
         self.composer.update(cx, |c, _| c.set_capture(capture));
     }
 
-    fn popover_len(&self) -> usize {
+    fn popover_len(&self, cx: &App) -> usize {
         match &self.popover {
             Some(Popover::Mention { matches, .. }) => matches.len(),
             Some(Popover::Command { matches, .. }) => matches.len(),
             Some(Popover::Provider { .. }) => self.providers.len(),
-            Some(Popover::Mode { .. }) => self
-                .transcript
-                .modes
-                .as_ref()
-                .map_or(0, |m| m.available_modes.len()),
-            Some(Popover::Skeleton { .. }) => SKELETON_MODES.len(),
-            Some(Popover::Config { id, .. }) => {
-                config_entries(&self.transcript.config_options, id).len()
+            Some(menu @ (Popover::Model { .. } | Popover::Session { .. })) => {
+                self.menu_rows(menu, cx).len()
             }
             None => 0,
         }
+    }
+
+    /// The select config options the model menu offers: everything the
+    /// session advertises but the mode (the session menu has that).
+    fn model_options(&self) -> impl Iterator<Item = &SessionConfigOption> {
+        self.transcript.config_options.iter().filter(|o| {
+            !o.is(config_category::MODE)
+                && matches!(&o.kind, ConfigOptionKind::Select { options, .. } if !options.is_empty())
+        })
+    }
+
+    /// The model chip's label: the current value of each option in the
+    /// model menu, as "Opus · Medium".
+    pub(crate) fn model_chip_label(&self) -> Option<String> {
+        let values: Vec<String> = self
+            .model_options()
+            .map(SessionConfigOption::value_name)
+            .collect();
+        (!values.is_empty()).then(|| values.join(" · "))
+    }
+
+    /// The mode shown next to the session menu's icon.
+    fn mode_badge(&self) -> Option<String> {
+        let tr = &self.transcript;
+        tr.config_options
+            .iter()
+            .find(|o| o.is(config_category::MODE))
+            .map(SessionConfigOption::value_name)
+            .or_else(|| tr.mode_name().map(str::to_owned))
+    }
+
+    /// The rows of the model or session menu, built from what the session
+    /// advertises.
+    fn menu_rows(&self, menu: &Popover, cx: &App) -> Vec<MenuRow> {
+        let tr = &self.transcript;
+        let mut rows = Vec::new();
+        match menu {
+            Popover::Model { .. } => {
+                for option in self.model_options() {
+                    let ConfigOptionKind::Select {
+                        current_value,
+                        options,
+                    } = &option.kind
+                    else {
+                        continue;
+                    };
+                    for entry in options {
+                        rows.push(MenuRow {
+                            kind: RowKind::Value {
+                                config: option.id.clone(),
+                                value: entry.value.clone(),
+                            },
+                            section: entry.group.clone().unwrap_or_else(|| option.name.clone()),
+                            name: entry.name.clone(),
+                            detail: entry.description.clone(),
+                            current: &entry.value == current_value,
+                        });
+                    }
+                }
+            }
+            Popover::Session { .. } => {
+                for option in &tr.config_options {
+                    if let ConfigOptionKind::Boolean { current_value } = &option.kind {
+                        rows.push(MenuRow {
+                            kind: RowKind::Toggle {
+                                config: option.id.clone(),
+                                on: *current_value,
+                            },
+                            section: "Settings".into(),
+                            name: option.name.clone(),
+                            detail: option.description.clone(),
+                            current: *current_value,
+                        });
+                    }
+                }
+                let mode_option = tr
+                    .config_options
+                    .iter()
+                    .find(|o| o.is(config_category::MODE));
+                if let Some(option) = mode_option {
+                    if let ConfigOptionKind::Select {
+                        current_value,
+                        options,
+                    } = &option.kind
+                    {
+                        for entry in options {
+                            rows.push(MenuRow {
+                                kind: RowKind::Value {
+                                    config: option.id.clone(),
+                                    value: entry.value.clone(),
+                                },
+                                section: option.name.clone(),
+                                name: entry.name.clone(),
+                                detail: entry.description.clone(),
+                                current: &entry.value == current_value,
+                            });
+                        }
+                    }
+                } else if let Some(modes) = &tr.modes {
+                    for mode in &modes.available_modes {
+                        rows.push(MenuRow {
+                            kind: RowKind::Mode(mode.id.clone()),
+                            section: "Mode".into(),
+                            name: mode.name.clone(),
+                            detail: mode.description.clone(),
+                            current: mode.id == modes.current_mode_id,
+                        });
+                    }
+                }
+                let (current, _) = self.skeleton_mode(cx);
+                for (mode, name, detail) in SKELETON_MODES {
+                    rows.push(MenuRow {
+                        kind: RowKind::Skeleton(mode),
+                        section: "Skeleton first".into(),
+                        name: name.into(),
+                        detail: Some(detail.into()),
+                        current: mode == current,
+                    });
+                }
+            }
+            _ => {}
+        }
+        rows
     }
 
     /// Close the popover. `dismiss` keeps a completion closed until the text
@@ -868,14 +983,14 @@ impl ChatTab {
             }
             return;
         }
-        let len = self.popover_len();
+        let len = self.popover_len(cx);
         match key {
             PromptKey::Up | PromptKey::Down if len > 0 => {
                 if let Some(p) = &mut self.popover {
                     let step = if key == PromptKey::Up { len - 1 } else { 1 };
                     p.set_selected((p.selected() + step) % len);
                 }
-                self.reveal_selected();
+                self.reveal_selected(cx);
                 cx.notify();
             }
             PromptKey::Accept | PromptKey::Complete => {
@@ -898,6 +1013,22 @@ impl ChatTab {
 
     /// Pick row `ix` of the popover.
     fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // A toggle flips and the menu stays open.
+        if let Some(menu @ Popover::Session { .. }) = &self.popover
+            && let Some(MenuRow {
+                kind: RowKind::Toggle { config, on },
+                ..
+            }) = self.menu_rows(menu, cx).into_iter().nth(ix)
+        {
+            if let Some(p) = &mut self.popover {
+                p.set_selected(ix);
+            }
+            self.set_config_option(config, ConfigValue::Boolean(!on), cx);
+            let focus = self.composer.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+            return;
+        }
         let Some(popover) = self.popover.take() else {
             return;
         };
@@ -929,28 +1060,9 @@ impl ChatTab {
                     self.switch_provider(id, window, cx);
                 }
             }
-            Popover::Mode { .. } => {
-                let mode = self
-                    .transcript
-                    .modes
-                    .as_ref()
-                    .and_then(|m| m.available_modes.get(ix))
-                    .map(|m| m.id.clone());
-                if let Some(mode) = mode {
-                    self.set_mode(mode, cx);
-                }
-            }
-            Popover::Skeleton { .. } => {
-                if let Some((mode, ..)) = SKELETON_MODES.get(ix) {
-                    self.set_skeleton_mode(*mode, cx);
-                }
-            }
-            Popover::Config { id, .. } => {
-                let value = config_entries(&self.transcript.config_options, &id)
-                    .get(ix)
-                    .map(|e| e.value.clone());
-                if let Some(value) = value {
-                    self.set_config_option(id, ConfigValue::Value(value), cx);
+            menu @ (Popover::Model { .. } | Popover::Session { .. }) => {
+                if let Some(row) = self.menu_rows(&menu, cx).into_iter().nth(ix) {
+                    self.apply_row(row.kind, cx);
                 }
             }
         }
@@ -1231,6 +1343,20 @@ impl ChatTab {
     }
 
     /// Switch the session's mode.
+    /// Do what a menu row says, through the same requests the chips used.
+    fn apply_row(&mut self, kind: RowKind, cx: &mut Context<Self>) {
+        match kind {
+            RowKind::Value { config, value } => {
+                self.set_config_option(config, ConfigValue::Value(value), cx);
+            }
+            RowKind::Toggle { config, on } => {
+                self.set_config_option(config, ConfigValue::Boolean(!on), cx);
+            }
+            RowKind::Mode(mode) => self.set_mode(mode, cx),
+            RowKind::Skeleton(mode) => self.set_skeleton_mode(mode, cx),
+        }
+    }
+
     pub(super) fn set_mode(&mut self, mode: String, cx: &mut Context<Self>) {
         if self.transcript.modes.as_ref().map(|m| &m.current_mode_id) == Some(&mode) {
             return;
@@ -1410,7 +1536,7 @@ impl ChatTab {
     fn toggle_menu(&mut self, menu: Popover, window: &mut Window, cx: &mut Context<Self>) {
         let same = self.popover.as_ref().is_some_and(|p| p.same_menu(&menu));
         self.popover = (!same).then_some(menu);
-        self.reveal_selected();
+        self.reveal_selected(cx);
         self.sync_capture(cx);
         let focus = self.composer.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -1418,25 +1544,15 @@ impl ChatTab {
     }
 
     /// Scroll an open dropdown so its selected row shows.
-    fn reveal_selected(&self) {
+    fn reveal_selected(&self, cx: &App) {
         let Some(menu) = self.popover.as_ref().filter(|p| p.is_menu()) else {
             return;
         };
         let selected = menu.selected();
-        // A config option's group labels are rows of the list too.
+        // A menu's section labels are rows of the list too.
         let labels = match menu {
-            Popover::Config { id, .. } => {
-                let entries = config_entries(&self.transcript.config_options, id);
-                let mut group = None;
-                entries
-                    .iter()
-                    .take(selected + 1)
-                    .filter(|e| {
-                        let new = e.group.is_some() && e.group != group;
-                        group.clone_from(&e.group);
-                        new
-                    })
-                    .count()
+            Popover::Model { .. } | Popover::Session { .. } => {
+                labels_through(&self.menu_rows(menu, cx), selected)
             }
             _ => 0,
         };
@@ -1468,6 +1584,28 @@ fn highlighted(text: &str, offset: usize, positions: &[usize], color: Hsla) -> S
 /// The first row to show so that `selected` is visible.
 fn window_start(selected: usize) -> usize {
     (selected + 1).saturating_sub(VISIBLE)
+}
+
+/// A small on/off switch for a toggle row.
+fn switch(on: bool, cx: &App) -> AnyElement {
+    let p = cx.tokens().palette.clone();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .mt(px(2.))
+        .w(px(28.))
+        .h(px(16.))
+        .px(px(2.))
+        .rounded_full()
+        .bg(if on {
+            p.sage.hsla()
+        } else {
+            p.text_subtle.alpha(0.4)
+        })
+        .when(on, |d| d.justify_end())
+        .child(div().w(px(12.)).h(px(12.)).rounded_full().bg(white()))
+        .into_any_element()
 }
 
 impl ChatTab {
@@ -1728,89 +1866,68 @@ impl ChatTab {
                     self.render_hint("Applies to this chat until you send the first message", cx),
                 );
             }
-            Popover::Mode { .. } => {
-                if let Some(modes) = &self.transcript.modes {
-                    for (ix, mode) in modes.available_modes.iter().enumerate() {
-                        list = list.child(row(
-                            format!("chat-mode-option-{}", mode.id),
-                            ix,
-                            mode.id == modes.current_mode_id,
-                            true,
-                            mode.name.clone(),
-                            mode.description.clone(),
-                            self,
-                            cx,
-                        ));
-                    }
+            Popover::Model { .. } | Popover::Session { .. } => {
+                let rows = self.menu_rows(popover_state, cx);
+                let session = matches!(popover_state, Popover::Session { .. });
+                if session {
+                    card = card.w(px(340.));
                 }
-                card = card.child(list);
-            }
-            Popover::Skeleton { .. } => {
-                let (current, _) = self.skeleton_mode(cx);
-                card = card.w(px(380.)).child(
-                    div()
-                        .px(px(16.))
-                        .pt(px(4.))
-                        .pb(px(4.))
-                        .child(section_label("Skeleton first", cx)),
-                );
-                for (ix, (mode, name, detail)) in SKELETON_MODES.iter().enumerate() {
-                    list = list.child(row(
-                        format!("chat-skeleton-option-{}", mode.as_str()),
-                        ix,
-                        *mode == current,
-                        true,
-                        (*name).to_owned(),
-                        Some((*detail).to_owned()),
-                        self,
-                        cx,
-                    ));
-                }
-                card = card
-                    .child(list)
-                    .child(self.render_hint(self.skeleton_default_line(cx), cx));
-            }
-            Popover::Config { id, .. } => {
-                let option = self.transcript.config_options.iter().find(|o| &o.id == id);
-                let current = option.map(SessionConfigOption::value);
-                let mut group = None;
-                for (ix, entry) in config_entries(&self.transcript.config_options, id)
-                    .iter()
-                    .enumerate()
-                {
-                    // Grouped entries get their group's name above them.
-                    if entry.group.is_some() && entry.group != group {
-                        group.clone_from(&entry.group);
+                let mut section: Option<String> = None;
+                for (ix, r) in rows.iter().enumerate() {
+                    // A section's name sits above its first row.
+                    if section.as_ref() != Some(&r.section) {
+                        section = Some(r.section.clone());
                         list = list.child(
                             div()
                                 .px(px(10.))
                                 .pt(px(if ix == 0 { 4. } else { 10. }))
                                 .pb(px(4.))
-                                .child(section_label(entry.group.clone().unwrap_or_default(), cx)),
+                                .child(section_label(r.section.clone(), cx)),
                         );
                     }
-                    list = list.child(row(
-                        format!("chat-config-option-{id}-{}", entry.value),
-                        ix,
-                        current.as_ref() == Some(&ConfigValue::Value(entry.value.clone())),
-                        true,
-                        entry.name.clone(),
-                        entry.description.clone(),
-                        self,
-                        cx,
-                    ));
+                    let id = match &r.kind {
+                        RowKind::Value { config, value } => {
+                            format!("chat-config-option-{config}-{value}")
+                        }
+                        RowKind::Toggle { config, .. } => format!("chat-config-{config}"),
+                        RowKind::Mode(mode) => format!("chat-mode-option-{mode}"),
+                        RowKind::Skeleton(mode) => {
+                            format!("chat-skeleton-option-{}", mode.as_str())
+                        }
+                    };
+                    let toggle = matches!(r.kind, RowKind::Toggle { .. });
+                    list = list.child(
+                        self.render_row(id.into(), ix, ix == selected, cx)
+                            .items_start()
+                            .child(
+                                div()
+                                    .pt(px(2.))
+                                    .w(px(14.))
+                                    .flex_none()
+                                    .when(r.current && !toggle, |d| {
+                                        d.child(icon(Icon::Check, px(13.), p.sage.hsla()))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().text_color(p.text.hsla()).child(r.name.clone()))
+                                    .children(r.detail.clone().map(|d| {
+                                        div()
+                                            .text_size(m.text_xs)
+                                            .text_color(p.text_subtle.hsla())
+                                            .child(d)
+                                    })),
+                            )
+                            .when(toggle, |d| d.child(switch(r.current, cx))),
+                    );
                 }
                 card = card.child(list);
-                if let Some(description) = option.and_then(|o| o.description.clone()) {
-                    card = card.child(
-                        div()
-                            .px(px(16.))
-                            .pt(px(4.))
-                            .pb(px(10.))
-                            .text_size(m.text_label)
-                            .text_color(p.text_subtle.hsla())
-                            .child(description),
-                    );
+                if session {
+                    card = card.child(self.render_hint(self.skeleton_default_line(cx), cx));
                 }
             }
             _ => return None,
@@ -1829,25 +1946,16 @@ impl ChatTab {
         )
     }
 
-    /// A footer chip; `menu` makes it a dropdown trigger.
+    /// A footer chip; `menu` makes it a dropdown trigger. `lead` is an icon
+    /// before the label, `tip` the tooltip (the whole label, as the chip
+    /// truncates it).
     fn render_chip(
         &self,
         id: impl Into<SharedString>,
         label: String,
+        lead: Option<Icon>,
         menu: Option<Popover>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        self.render_chip_tinted(id, label, menu, false, cx)
-    }
-
-    /// [`render_chip`](Self::render_chip); `skeleton` paints it in the
-    /// skeleton's blue, as a toggle chip is in its on-state.
-    fn render_chip_tinted(
-        &self,
-        id: impl Into<SharedString>,
-        label: String,
-        menu: Option<Popover>,
-        skeleton: bool,
+        tip: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id: SharedString = id.into();
@@ -1858,33 +1966,40 @@ impl ChatTab {
                 .as_ref()
                 .is_some_and(|open| open.same_menu(menu))
         });
-        let base = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(m.radius_control)
-            .text_size(m.text_sm);
-        let chip = if skeleton {
-            base.bg(p.blue.alpha(0.14))
-                .border_1()
-                .border_color(p.blue.alpha(0.45))
-                .text_color(p.blue.hsla())
-        } else {
-            raised(base.text_color(p.text.hsla()), cx)
-        }
+        let chip = raised(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .min_w_0()
+                .px(px(10.))
+                .py(px(5.))
+                .rounded(m.radius_control)
+                .text_size(m.text_sm)
+                .text_color(p.text.hsla()),
+            cx,
+        )
         .id(id)
         .test_support()
-        .child(label);
+        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+        .children(lead.map(|i| icon(i, px(13.), p.text_muted.hsla())))
+        .when(!label.is_empty(), |d| {
+            d.child(div().min_w_0().truncate().child(label))
+        });
         let Some(menu) = menu else {
-            return chip.into_any_element();
+            return div().flex().min_w_0().child(chip).into_any_element();
         };
         div()
             .relative()
+            .flex()
+            .min_w_0()
             .child(
                 chip.cursor_pointer()
-                    .child(icon(Icon::ChevronDown, px(12.), p.text_muted.hsla()))
+                    .child(div().flex_none().child(icon(
+                        Icon::ChevronDown,
+                        px(12.),
+                        p.text_muted.hsla(),
+                    )))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &coqo_ui::gpui::MouseDownEvent, window, cx| {
@@ -1901,86 +2016,6 @@ impl ChatTab {
             )
             .when(open, |d| d.children(self.render_menu(cx)))
             .into_any_element()
-    }
-
-    /// A toggle chip for a boolean config option (Fast mode): sage while on.
-    fn render_toggle(&self, option: &SessionConfigOption, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let on = option.value() == ConfigValue::Boolean(true);
-        let glyph = if option.is(config_category::SPEED) {
-            Icon::Zap
-        } else if on {
-            Icon::Check
-        } else {
-            Icon::Circle
-        };
-        let base = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(m.radius_control)
-            .text_size(m.text_sm);
-        let chip = if on {
-            base.bg(p.sage.alpha(0.16))
-                .border_1()
-                .border_color(p.sage.alpha(0.4))
-                .text_color(p.sage.hsla())
-        } else {
-            raised(base, cx).text_color(p.text_muted.hsla())
-        };
-        let color = if on {
-            p.sage.hsla()
-        } else {
-            p.text_subtle.hsla()
-        };
-        let id = option.id.clone();
-        chip.id(SharedString::from(format!("chat-config-{}", option.id)))
-            .test_support()
-            .cursor_pointer()
-            .child(icon(glyph, px(12.), color))
-            .child(option.name.clone())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &coqo_ui::gpui::MouseDownEvent, _, cx| {
-                    // Keep the focus in the composer.
-                    cx.stop_propagation();
-                    this.set_config_option(id.clone(), ConfigValue::Boolean(!on), cx);
-                }),
-            )
-            .into_any_element()
-    }
-
-    /// One chip per config option, in the agent's order: a dropdown for a
-    /// select, a toggle for a boolean.
-    fn render_config_chips(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let options = self.transcript.config_options.clone();
-        options
-            .iter()
-            .map(|option| match &option.kind {
-                ConfigOptionKind::Select {
-                    current_value,
-                    options: entries,
-                } => {
-                    let selected = entries
-                        .iter()
-                        .position(|e| &e.value == current_value)
-                        .unwrap_or(0);
-                    self.render_chip(
-                        format!("chat-config-{}", option.id),
-                        config_label(option),
-                        Some(Popover::Config {
-                            id: option.id.clone(),
-                            selected,
-                        }),
-                        cx,
-                    )
-                }
-                ConfigOptionKind::Boolean { .. } => self.render_toggle(option, cx),
-            })
-            .collect()
     }
 
     pub(super) fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2001,63 +2036,76 @@ impl ChatTab {
                 .and_then(|i| self.providers.iter().position(|p| p.id == i.provider))
                 .unwrap_or(0),
         });
+        let tr = &self.transcript;
+        // One row that never wraps: its chips truncate instead.
         let mut row = div()
             .flex()
-            .flex_wrap()
             .items_center()
             .gap(px(8.))
+            .min_w_0()
             .text_size(m.text_sm)
             .text_color(p.text_muted.hsla())
-            .child(self.render_chip("chat-provider", provider, provider_menu, cx))
-            .children(self.render_config_chips(cx));
-        let tr = &self.transcript;
-        // A `mode` config option's chip stands in for the mode chip.
-        if let (Some(mode), Some(modes), false) =
-            (tr.mode_name(), tr.modes.as_ref(), tr.has_mode_option())
-        {
-            let selected = modes
-                .available_modes
-                .iter()
-                .position(|m| m.id == modes.current_mode_id)
-                .unwrap_or(0);
-            row = row.child(self.render_chip(
-                "chat-mode",
-                format!("Mode: {mode}"),
-                Some(Popover::Mode { selected }),
+            .child(self.render_chip(
+                "chat-provider",
+                provider.clone(),
+                None,
+                provider_menu,
+                provider,
                 cx,
             ));
-        }
-        // The skeleton mode: blue while skeletons are on, muted for `never`.
-        let (skeleton, _) = self.skeleton_mode(cx);
-        let selected = SKELETON_MODES
-            .iter()
-            .position(|(m, ..)| *m == skeleton)
-            .unwrap_or(0);
-        row = row.child(self.render_chip_tinted(
-            "chat-skeleton",
-            format!("Skeleton: {}", skeleton_name(skeleton)),
-            Some(Popover::Skeleton { selected }),
-            skeleton != SkeletonMode::Never,
-            cx,
-        ));
-        // Without a model option the model is a label, from usage reports.
-        if let (None, Some(model)) = (
-            tr.model_option(),
-            tr.usage.as_ref().and_then(|u| u.model.clone()),
-        ) {
+        // The model and the settings that go with it, in one menu.
+        if let Some(label) = self.model_chip_label() {
+            row = row.child(
+                self.render_chip(
+                    "chat-config",
+                    label.clone(),
+                    None,
+                    Some(Popover::Model {
+                        selected: self
+                            .menu_rows(&Popover::Model { selected: 0 }, cx)
+                            .iter()
+                            .position(|r| r.current)
+                            .unwrap_or(0),
+                    }),
+                    label,
+                    cx,
+                ),
+            );
+        } else if let Some(model) = tr.usage.as_ref().and_then(|u| u.model.clone()) {
+            // Without a model option the model is a label, from usage reports.
             row = row.child(
                 div()
                     .id("chat-model")
                     .test_support()
+                    .min_w_0()
+                    .truncate()
                     .px(px(4.))
                     .child(model),
             );
         }
+        // Toggles, the mode and the skeleton mode, in another. The mode
+        // stays in view as the button's label.
+        let badge = self.mode_badge().unwrap_or_default();
+        let tip = if badge.is_empty() {
+            "Session settings".to_owned()
+        } else {
+            format!("Session settings · {badge}")
+        };
+        row = row.child(self.render_chip(
+            "chat-session",
+            badge,
+            Some(Icon::SlidersHorizontal),
+            Some(Popover::Session { selected: 0 }),
+            tip,
+            cx,
+        ));
         if let Some(billing) = billing_label(tr) {
             row = row.child(
                 div()
                     .id("chat-billing")
                     .test_support()
+                    .min_w_0()
+                    .truncate()
                     .text_color(p.text_subtle.hsla())
                     .child(billing),
             );
@@ -2067,6 +2115,8 @@ impl ChatTab {
                 div()
                     .id("chat-usage")
                     .test_support()
+                    .min_w_0()
+                    .truncate()
                     .text_color(p.text_subtle.hsla())
                     .child(usage),
             );
@@ -2074,6 +2124,7 @@ impl ChatTab {
         row = row.child(div().flex_1());
         let button = div()
             .flex()
+            .flex_none()
             .items_center()
             .gap(px(6.))
             .px(px(18.))

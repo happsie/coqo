@@ -85,11 +85,13 @@ pub enum Icon {
     Variable,
     /// A `T`: an interface, trait or type alias.
     Type,
+    /// Three sliders: a menu of session settings.
+    SlidersHorizontal,
 }
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 54] = [
+    pub const ALL: [Icon; 55] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -144,6 +146,7 @@ impl Icon {
         Icon::Braces,
         Icon::Variable,
         Icon::Type,
+        Icon::SlidersHorizontal,
     ];
 
     pub(crate) fn path(self) -> &'static str {
@@ -202,6 +205,7 @@ impl Icon {
             Icon::Braces => "icons/braces.svg",
             Icon::Variable => "icons/variable.svg",
             Icon::Type => "icons/type.svg",
+            Icon::SlidersHorizontal => "icons/sliders-horizontal.svg",
         }
     }
 }

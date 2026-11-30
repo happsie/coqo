@@ -71,7 +71,11 @@ The agent's own question tools show as a **question card** in the transcript: Cl
 
 ## Composer
 
-A `surface` field with an 18 px radius (`chat/tab/composer.rs`). **Enter** sends, **Shift+Enter** adds a line, **Esc** (or the **Stop** button that replaces **Send** while a turn runs) cancels the turn. The placeholder says "Message the agent. @ to mention, / for commands and skills". Below the text: the provider chip, a chip for each of the session's settings (model, effort, Fast mode, mode, …), the billing source from the provider's auth status, and context use. Cost appears only when it is a real charge (API key or cloud billing).
+A `surface` field with an 18 px radius (`chat/tab/composer.rs`). **Enter** sends, **Shift+Enter** adds a line, **Esc** (or the **Stop** button that replaces **Send** while a turn runs) cancels the turn. The placeholder says "Message the agent. @ to mention, / for commands and skills". Below the text is one row that never wraps (#530): the provider chip, a **model chip**, a **session button**, the billing source from the provider's auth status, context use, and **Send** / **Stop** on the right. Cost appears only when it is a real charge (API key or cloud billing). A label that doesn't fit is cut with an ellipsis and has a tooltip with the whole text.
+
+- **Model chip** ("Opus · Medium"): the current value of every select config option the session advertises except the mode, in the agent's order. It opens one menu with a section per option (Model, Effort, …): a check on the current value, the agent's description under each entry in `text_subtle`. Picking a row sends `sessions/setConfigOption` and closes the menu; Up, Down and Enter work in it. A session with no select options has no chip (the model from usage reports shows as a plain label).
+- **Session button** (sliders icon, with the mode's name as its label, so "Plan" is visible without opening it): the session menu holds the boolean config options the session advertises (Fast mode, ultracode, thinking, …) as switch rows that flip on a click and leave the menu open, then the **Mode** as a radio group (`sessions/setMode`, or the `mode` config option when the agent has one), then **Skeleton first** (Always, Auto, Never), with where the default comes from under it. Mode and skeleton close the menu on a pick.
+- Nothing is hard-coded: an option the session doesn't advertise isn't in either menu.
 
 ![The @-mention popover over the composer, dark](screenshots/composer-dark.png)
 
@@ -85,7 +89,9 @@ A `surface` field with an 18 px radius (`chat/tab/composer.rs`). **Enter** sends
 - **Model.** Without a `model` option, the model is a read-only label from the provider's usage reports.
 - **Kept across restarts.** The daemon keeps each session's options. When a session resumes (a daemon restart, an agent crash) and the agent reports a value it forgot (Claude's adapter keeps the model but not the effort), the daemon sets it again.
 
-![The settings chips with the model dropdown open, dark](screenshots/settings-dark.png)
+![The model menu open, dark](screenshots/settings-dark.png)
+![The session menu open, dark](screenshots/session-dark.png)
+![The session menu open, light](screenshots/session-light.png)
 - **History.** Up in an empty composer recalls the last prompt you sent in this chat, with its mention chips; Up and Down step through earlier ones, and Down past the newest empties the field. Editing the recalled text ends the recall.
 
 Popovers and dropdowns share one card: `surface`, a `border_strong` hairline, a 14 px radius and the deep drop shadow of the bolt popover (`widgets::popover`). The selected row is `surface_selected` with a 10 px radius; a hint line in `text_subtle` 11 px closes the card. A dropdown's list stops growing at 360 px and scrolls (Claude offers a dozen models), keeping the keyboard's choice in view.
@@ -127,6 +133,6 @@ A chat tab saves only its session id. When it comes back (a new window, a restar
 
 ![The @-mention popover, light](screenshots/composer-light.png)
 
-![The settings chips with the model dropdown open, light](screenshots/settings-light.png)
+![The model menu open, light](screenshots/settings-light.png)
 
 To regenerate the screenshots, run `COQO_SHOT_DIR=<dir> cargo test -p coqo -- --ignored chat_screenshots` (offscreen, needs a GPU) and downscale the 2× PNGs to 1440×900 as `chat-<appearance>.png`, `composer-<appearance>.png`, `settings-<appearance>.png`, `question-<appearance>.png`, `plan-<appearance>.png` and `setup-dark.png`.

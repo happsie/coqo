@@ -644,14 +644,6 @@ impl Transcript {
             .find(|o| o.is(config_category::MODEL))
     }
 
-    /// Whether a `mode` config option stands in for the modes (its chip
-    /// replaces the mode chip).
-    pub fn has_mode_option(&self) -> bool {
-        self.config_options
-            .iter()
-            .any(|o| o.is(config_category::MODE))
-    }
-
     /// The model to show: the chosen one, else the one the provider's usage
     /// reports name.
     pub fn model_name(&self) -> Option<String> {
