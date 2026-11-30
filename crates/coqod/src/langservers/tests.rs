@@ -231,6 +231,7 @@ impl Fixture {
                 platform: "linux-x64".into(),
                 probe: false,
                 home: None,
+                gates: Vec::new(),
             },
             Ok(Http::loopback_for_tests("test")),
             None,
@@ -254,6 +255,41 @@ async fn install(svc: &LangServers, def: &ServerDef) -> Result<String, ErrorObje
     tokio::time::timeout(TIMEOUT, svc.install_now(Arc::new(def.clone()), None))
         .await
         .expect("the install finished")
+}
+
+/// A server behind a gate whose setting is not on is not listed (the free
+/// JVM servers with `intellisense.jvm_free_servers` off, #557).
+#[tokio::test]
+async fn a_gated_server_is_listed_only_while_its_gate_is_open() {
+    let fx = Fixture::new();
+    let mut registry = Registry::empty();
+    for id in ["intellij-server", "kotlin-lsp"] {
+        registry.add(ServerDef::new(id, id, id, doc()));
+    }
+    let svc = LangServers::new(
+        LangServersConfig {
+            root: fx.root.clone(),
+            registry,
+            env: runtime::Env {
+                path: Some(fx.bin.clone().into_os_string()),
+                java_home: None,
+            },
+            platform: "linux-x64".into(),
+            probe: false,
+            home: None,
+            gates: vec![crate::intellisense::Gate::free_jvm()],
+        },
+        Ok(Http::loopback_for_tests("test")),
+        None,
+    );
+    let ids: Vec<String> = svc
+        .list(None)
+        .await
+        .servers
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(ids, ["intellij-server"]);
 }
 
 async fn row(svc: &LangServers, id: &str) -> ManagedServer {

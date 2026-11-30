@@ -220,13 +220,12 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     );
     // Language servers (#47): they mirror the open buffers and write
     // through them.
-    let free_jvm = settings_service
-        .set_value(None, intellisense::JVM_FREE_SERVERS)
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    // Every server, the free JVM ones too: the gate offers those only while
+    // `intellisense.jvm_free_servers` is on, and applies at once (#557).
+    let gates = vec![intellisense::Gate::free_jvm()];
     let lsp_service = lsp::LspService::new(
         coqo_lsp_client::ManagerConfig {
-            registry: intellisense::builtin_registry(free_jvm),
+            registry: intellisense::builtin_registry(true),
             // rust-analyzer's target dirs live here (#453).
             data_dir: Some(ctx.data.root().to_path_buf()),
             // The user's own installs in known places (the IntelliJ server in
@@ -248,8 +247,9 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let langservers_service = langservers::LangServers::for_daemon(
         ctx.data.root().join("language-servers"),
         Some(Arc::clone(&settings_service)),
-        free_jvm,
+        gates.clone(),
     );
+    langservers_service.follow_gates(ctx.shutdown.clone());
     langservers_service.attach(Arc::clone(lsp_service.manager()));
     langservers_service.attach_workspaces(Arc::clone(&workspaces));
     let router = langservers::register(router, langservers_service.clone());
@@ -259,7 +259,10 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Arc::clone(&workspaces),
         Some(Arc::clone(&settings_service)),
         Arc::new(langservers_service),
-        intellisense::IntellisenseConfig::default(),
+        intellisense::IntellisenseConfig {
+            gates,
+            ..intellisense::IntellisenseConfig::default()
+        },
         ctx.shutdown.clone(),
     );
     let router = intellisense::register(router, Arc::clone(&intellisense_service));
