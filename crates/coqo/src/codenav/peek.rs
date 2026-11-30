@@ -351,6 +351,7 @@ impl Render for Peek {
             .id("nav-peek")
             .test_support()
             .key_context(CONTEXT)
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PeekEvent::Dismissed)))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .w(px(WIDTH))

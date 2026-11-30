@@ -187,6 +187,9 @@ impl WorktreeSwitcher {
         cx: &mut Context<Self>,
     ) -> Self {
         let git = GitModel::for_window(window, cx);
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            this.close(cx);
+        });
         let mut subscriptions = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
             // Worktrees made or removed anywhere: list them again.

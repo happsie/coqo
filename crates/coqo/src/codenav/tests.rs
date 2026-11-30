@@ -36,7 +36,7 @@ use coqo_ui::{
     editor::CodeEditor,
     gpui::{
         AnyWindowHandle, App, AppContext as _, Bounds, Entity, Modifiers, Point, VisualTestContext,
-        Window, WindowBounds, WindowOptions, px, size,
+        Window, WindowBounds, WindowOptions, point, px, size,
     },
     serde_json::json,
     test::{TestAppContext, TestWindowExt as _},
@@ -362,6 +362,54 @@ fn several_implementations_open_a_picker_across_languages() {
     ui.wait_for("back in Cart.kt", |ui| {
         ui.active_tab::<FileEditor>().is_some()
     });
+}
+
+#[test]
+fn a_click_outside_the_picker_closes_it_and_one_inside_does_not() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Implementation);
+    let nav = ui.navigator();
+    ui.wait_for("the picker", |ui| {
+        ui.cx.read(|cx| nav.read(cx).picker().is_some())
+    });
+    // On its padding, clear of the rows.
+    ui.frame(|window, cx| window.click_at("nav-picker", point(px(2.), px(2.)), cx));
+    assert!(ui.cx.read(|cx| nav.read(cx).picker().is_some()));
+    ui.frame(|window, cx| window.click("sidebar", cx));
+    ui.wait_for("the picker to close", |ui| {
+        ui.cx.read(|cx| nav.read(cx).picker().is_none())
+    });
+}
+
+#[test]
+fn a_click_outside_the_peek_closes_it_and_losing_the_window_focus_does_too() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, rat(CART, "total") + 1);
+    let nav = ui.navigator();
+    for outside in ["click", "focus"] {
+        ui.frame(|window, cx| window.dispatch_action(Box::new(super::PeekDefinition), cx));
+        ui.wait_for("the peek", |ui| {
+            ui.cx.read(|cx| nav.read(cx).peek_card().is_some())
+        });
+        ui.frame(|window, cx| window.click_at("nav-peek", point(px(2.), px(2.)), cx));
+        assert!(
+            ui.cx.read(|cx| nav.read(cx).peek_card().is_some()),
+            "a click inside keeps it"
+        );
+        if outside == "click" {
+            ui.frame(|window, cx| window.click("sidebar", cx));
+        } else {
+            ui.cx.update(coqo_ui::dismiss::window_deactivated);
+        }
+        ui.wait_for("the peek to close", |ui| {
+            ui.cx.read(|cx| nav.read(cx).peek_card().is_none())
+        });
+    }
 }
 
 #[test]

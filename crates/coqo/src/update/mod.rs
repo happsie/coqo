@@ -171,6 +171,9 @@ fn update_dir() -> Option<UpdateDir> {
 
 impl Updates {
     fn new(install: Install, cx: &mut Context<Self>) -> Self {
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            this.close(cx);
+        });
         let mut this = Self {
             install,
             status: None,

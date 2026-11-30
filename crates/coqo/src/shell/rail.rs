@@ -157,6 +157,11 @@ impl std::fmt::Debug for Rail {
 impl Rail {
     /// The rail of the window showing `workspaces`.
     pub fn new(workspaces: Entity<Workspaces>, cx: &mut Context<Self>) -> Self {
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            this.close_menu(cx);
+            this.close_alerts(cx);
+            this.finish_rename(false, cx);
+        });
         let mut subscriptions = vec![cx.observe(&workspaces, |_, _, cx| cx.notify())];
         if let Some(known) = KnownWorkspaces::global(cx) {
             subscriptions.push(cx.observe(&known, |this, known, cx| {

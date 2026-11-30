@@ -16,7 +16,11 @@
 //! saved under the window's local key (`"default"`); the first workspace
 //! opened that has no layout of its own adopts it.
 
-use std::{collections::HashMap, rc::Rc, time::Duration};
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use coqo_protocol::methods::{
     agents::SessionId,
@@ -143,6 +147,9 @@ pub struct Shell {
     context: ContextPublisher,
     /// The command palette, while open.
     palette: Option<(Entity<Palette>, Subscription)>,
+    /// When the palette last closed: the click on the top bar's search that
+    /// closed it by landing outside it must not open it again.
+    palette_closed_at: Option<Instant>,
     /// The alert shown as a toast, if any.
     toast: Option<Alert>,
     _toast_timer: Option<Task<()>>,
@@ -204,6 +211,9 @@ impl Shell {
             }),
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.context.set_focused(window.is_window_active());
+                if !window.is_window_active() {
+                    this.window_deactivated(window, cx);
+                }
                 ContextPublisher::schedule(this, cx);
             }),
             cx.observe(&workspaces, |_, _, cx| cx.notify()),
@@ -302,6 +312,7 @@ impl Shell {
             pane_views: HashMap::new(),
             pending_save: None,
             palette: None,
+            palette_closed_at: None,
             toast: None,
             _toast_timer: None,
             pending_alert: None,
@@ -578,6 +589,14 @@ impl Shell {
         self.palette.as_ref().map(|(p, _)| p)
     }
 
+    /// The window lost the focus: transient popups don't outlive it.
+    pub fn window_deactivated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(palette) = self.palette.as_ref().map(|(p, _)| p.clone()) {
+            palette.update(cx, |palette, cx| palette.close(window, cx));
+        }
+        coqo_ui::dismiss::window_deactivated(cx);
+    }
+
     /// Open the command palette with `text` in its field (`>` for the
     /// commands, `""` for the default mode). Asked again for the mode it
     /// shows, it closes; for another mode, it switches.
@@ -624,6 +643,7 @@ impl Shell {
         let closed = cx.subscribe(&palette, |this, _, event, cx| match event {
             PaletteEvent::Closed => {
                 this.palette = None;
+                this.palette_closed_at = Some(Instant::now());
                 cx.notify();
             }
         });
@@ -1546,6 +1566,10 @@ fn new_dock(layout: Option<&WorkbenchLayout>, window: &mut Window, cx: &mut App)
     })
 }
 
+/// A click on the top bar's search this soon after the palette closed is the
+/// click that closed it, from outside: it must not open it again.
+const PALETTE_REOPEN_GUARD: Duration = Duration::from_millis(250);
+
 fn top_bar(
     workspace_name: Option<SharedString>,
     palette: Option<Entity<Palette>>,
@@ -1591,7 +1615,15 @@ fn top_bar(
         .cursor_pointer()
         .on_click(|_, window, cx| {
             if let Some(shell) = Shell::of_window(window.window_handle(), cx) {
-                shell.update(cx, |shell, cx| shell.toggle_palette("", window, cx));
+                shell.update(cx, |shell, cx| {
+                    let just_closed = shell
+                        .palette_closed_at
+                        .is_some_and(|t| t.elapsed() < PALETTE_REOPEN_GUARD);
+                    if shell.palette.is_none() && just_closed {
+                        return;
+                    }
+                    shell.toggle_palette("", window, cx)
+                });
             }
         })
         .w_full()

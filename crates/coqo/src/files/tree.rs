@@ -317,6 +317,9 @@ const DELETE_KEY_LABEL: &str = "Del";
 
 impl FileTree {
     pub fn new(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            this.close_menu(cx);
+        });
         let mut subscriptions = Vec::new();
         let workspaces = Workspaces::for_window(window, cx);
         if let Some(workspaces) = &workspaces {
