@@ -370,7 +370,7 @@ impl Palette {
             PromptInputEvent::Key(PromptKey::Dismiss) | PromptInputEvent::Cancel => {
                 this.close(window, cx)
             }
-            PromptInputEvent::Key(PromptKey::Complete) => {}
+            PromptInputEvent::Key(PromptKey::Complete | PromptKey::Left | PromptKey::Right) => {}
         });
         let mut this = Self {
             input,
