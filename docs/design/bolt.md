@@ -20,7 +20,7 @@ When the workspace has no language with a server, the tooltip says why.
 The popover opens under the button, aligned to its right edge. It is 360 px wide on `surface`, with the panel radius (16 px), 16 px padding and 12 px between blocks. A click outside closes it. It shows, from the top:
 
 - **Header:** "Language intelligence" (14 px, semibold), then one line in `text_muted` that syntax highlighting is always on.
-- **One row per language,** with 6 px between rows. A row has a 12 px radius and 10 × 12 px padding. Its fill is `surface_selected` when the language runs and `surface_strong` when it doesn't. Each row has:
+- **One row per language,** with 6 px between rows. A row has a 12 px radius and 8 × 12 px padding. Its fill is `surface_selected` when the language runs and `surface_strong` when it doesn't. Each row has:
   - **A 28 px glyph tile** (8 px radius) with the file glyph's letter in its accent: `K` lavender, `J` peach, `Go` blue. The tile is `surface` mixed 18 % with that accent.
   - **The name** (semibold, truncated), then **one short state word** in `text_xs`, `text_subtle`, never wrapped: `ready`, `sleeping`, `starting`, `indexing 40%`, `installing 40%`, `missing`, or `stopped` (in `rose`). A row is one line, 44 px tall.
   - **A switch:** a 42 × 24 track. When on, the track is `bolt` and the knob is `ground`, on the right. When off, the track is `border_strong` and the knob is `text_muted`, on the left.
