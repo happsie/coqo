@@ -62,6 +62,7 @@ icons!(
     "history",
     "undo-2",
     "lock",
+    "pin",
     "list-tree",
     "git-pull-request",
     "box",

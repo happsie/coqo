@@ -171,7 +171,7 @@ impl Ui {
         self.cx.read(|cx| {
             switcher
                 .read(cx)
-                .worktrees()
+                .ordered_worktrees(cx)
                 .iter()
                 .map(|w| {
                     let name = Path::new(&w.path)
@@ -726,4 +726,116 @@ fn worktrees_an_agent_makes_appear_live_with_its_work() {
     ui.repo.git(&["worktree", "remove", &agent_str]);
     ui.wait_for("the row to go", |ui| ui.listed().len() == 1);
     assert!(ui.shows("worktree-popover"));
+}
+
+fn wt(path: &str, main: bool) -> coqo_protocol::methods::git::Worktree {
+    coqo_protocol::methods::git::Worktree {
+        path: path.into(),
+        branch: Some(path.rsplit('/').next().unwrap().into()),
+        head: None,
+        main,
+        locked: false,
+        lock_reason: None,
+        lock_pid_alive: false,
+        prunable: false,
+        changes: None,
+    }
+}
+
+fn names(list: &[coqo_protocol::methods::git::Worktree]) -> Vec<&str> {
+    list.iter()
+        .map(|w| w.path.rsplit('/').next().unwrap())
+        .collect()
+}
+
+#[test]
+fn pinned_worktrees_come_first_then_the_rest_by_last_use() {
+    let list = [
+        wt("/r/main", true),
+        wt("/r/a", false),
+        wt("/r/b", false),
+        wt("/r/c", false),
+        wt("/r/never", false),
+    ];
+    let used = |p: &str| match p {
+        "/r/a" => 10,
+        "/r/b" => 30,
+        "/r/c" => 20,
+        "/r/main" => 5,
+        _ => 0,
+    };
+    // Nothing pinned: newest first, never-opened last (git's order kept).
+    let none = super::ordered(&list, |_| false, used);
+    assert_eq!(names(&none), ["b", "c", "a", "main", "never"]);
+    // Pins lead, in last-use order among themselves, whatever their age.
+    let pinned = super::ordered(&list, |p| p == "/r/never" || p == "/r/a", used);
+    assert_eq!(names(&pinned), ["a", "never", "b", "c", "main"]);
+}
+
+#[test]
+fn pins_persist_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ui/pinned-worktrees.json");
+    let cx = TestAppContext::single();
+    cx.update(|cx| {
+        super::keep_pinned_in(file.clone(), cx);
+        assert!(!super::PinnedWorktrees::is_pinned("/r/a", cx));
+        super::PinnedWorktrees::toggle("/r/a", cx);
+        super::PinnedWorktrees::toggle("/r/b", cx);
+        super::PinnedWorktrees::toggle("/r/b", cx);
+    });
+    // A new process: a fresh app loads the same file.
+    let again = TestAppContext::single();
+    again.update(|cx| {
+        super::keep_pinned_in(file.clone(), cx);
+        assert!(super::PinnedWorktrees::is_pinned("/r/a", cx));
+        assert!(!super::PinnedWorktrees::is_pinned("/r/b", cx));
+    });
+}
+
+#[test]
+fn a_long_list_scrolls_inside_a_small_window_and_the_pin_moves_a_row_up() {
+    let provider = ScriptedProvider::new();
+    let mut ui = open(&provider);
+    let main = ui.current_folder().unwrap();
+    let list = coqo_protocol::methods::git::WorktreesResult {
+        worktrees: std::iter::once(wt(main.to_str().unwrap(), true))
+            .chain((0..40).map(|i| wt(&format!("/elsewhere/feature-{i:02}"), false)))
+            .collect(),
+        worktrees_dir: "/elsewhere".into(),
+    };
+    let switcher = ui.switcher();
+    for (w, h) in [(900., 600.), (700., 500.)] {
+        ui.frame(|window, _| window.resize(size(px(w), px(h))));
+        ui.cx
+            .update_window(ui.window, |_, _, cx| {
+                switcher.update(cx, |s, cx| s.set_for_tests(list.clone(), true, cx));
+            })
+            .unwrap();
+        ui.wait_for("the long list", |ui| ui.shows("worktree-rows"));
+        ui.frame(|window, _| {
+            let view = window.viewport_size();
+            let card = window.find("worktree-popover").bounds();
+            let rows = window.find("worktree-rows").bounds();
+            assert!(card.bottom() <= view.height, "{w}x{h}: card {card:?}");
+            assert!(card.right() <= view.width, "{w}x{h}: card {card:?}");
+            assert!(rows.size.height <= px(360.), "{w}x{h}: rows {rows:?}");
+            // The footer ("New worktree…") is below the rows, not over them.
+            let footer = window.find("worktree-new").bounds();
+            assert!(
+                footer.top() >= rows.bottom(),
+                "{w}x{h}: {footer:?} {rows:?}"
+            );
+        });
+    }
+    // Pinning the last worktree puts it right under the main one (last
+    // used ties keep git's order, main first).
+    ui.frame(|window, cx| window.click(("worktree-pin", 3usize), cx));
+    ui.wait_for("the pin", |ui| {
+        ui.cx.read(|cx| {
+            ui.switcher().read(cx).ordered_worktrees(cx)[0]
+                .path
+                .ends_with("feature-02")
+        })
+    });
 }

@@ -71,6 +71,8 @@ pub enum Icon {
     CaretDown,
     /// A padlock: something locked.
     Lock,
+    /// A pushpin: pinned.
+    Pin,
     /// An indented list: a skeleton (its review tab, the chat card).
     ListTree,
     /// A pull request: the PR inbox (its rail button and tab).
@@ -91,7 +93,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 55] = [
+    pub const ALL: [Icon; 56] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -139,6 +141,7 @@ impl Icon {
         Icon::CaretUp,
         Icon::CaretDown,
         Icon::Lock,
+        Icon::Pin,
         Icon::ListTree,
         Icon::GitPullRequest,
         Icon::Box,
@@ -198,6 +201,7 @@ impl Icon {
             Icon::CaretUp => "icons/caret-up.svg",
             Icon::CaretDown => "icons/caret-down.svg",
             Icon::Lock => "icons/lock.svg",
+            Icon::Pin => "icons/pin.svg",
             Icon::ListTree => "icons/list-tree.svg",
             Icon::GitPullRequest => "icons/git-pull-request.svg",
             Icon::Box => "icons/box.svg",
