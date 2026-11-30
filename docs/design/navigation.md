@@ -24,7 +24,10 @@ This page covers code navigation (PLAN §7.1, #451): go to definition, declarati
   - The language chip is the language's accent at 14% behind its name: Kotlin `lavender`, Java `peach`, TypeScript `blue`. Mixed Java and Kotlin results show side by side (ADR 0041); a `.class` counts as Java.
   - The selected row is `surface_selected`; hover is `surface_strong`. Up/Down move, Enter opens, Escape closes and returns the focus to the editor.
 - **References** open a tab, "References to total", built like the Search pane's results: a section label "3 REFERENCES IN 2 FILES", file rows (chevron, glyph, name, folder, language chip, count pill) that fold, and reference rows indented 26 px with the line in mono and the symbol on `sand` 28%, the line number on the right. Workspace files come first, then documents outside it. A click opens the reference.
-- **Nothing found:** a notice, "No definition found".
+- **Nothing found:** a notice, never nothing (#516):
+  - "No definition found";
+  - "No definition found. <what the server says>" when the language's server runs but said what keeps it from working (its bolt row reads "problem" in `rose`; "The Gradle import of the project failed…", "rust-analyzer: Failed to load workspaces.");
+  - "Could not find the definition: <server>: <its error>" when the server failed or timed out.
 
 ## Peek
 
@@ -73,6 +76,13 @@ Language servers start only from the ⚡ bolt (#48). When the file's server is n
 
 - The fallback answers if it can: the symbol index (#301, `symbols/definitionAt` and `symbols/referencesAt`) finds definitions and references by name, scope and imports in the workspace. One definition opens at once; several open the picker, and its picker and references tab say "approximate" in `sand`. It knows no types: type definitions, implementations and the hierarchies only say intellisense is off.
 - A notice says "Intellisense is off for Kotlin" (": these results are approximate" when the fallback answered), with a ⚡ in `bolt`, a "Turn on intellisense" link in `bolt` that opens the bolt's popover, and a close button. It goes away after 8 seconds.
+
+## While the server loads
+
+A server that is starting answers nothing until it is up, and one still loading the project may not know the symbol yet (#516):
+
+- **Starting** (or asleep and about to wake): the fallback answers first. When it finds something, that shows, approximate, with "The Kotlin server is starting: these results are approximate". When it finds nothing, the request waits for the server, with the "Finding…" chip.
+- **Loading the project** (`indexing`): the server is asked. An answer opens as usual. No answer falls back to the index: "The Kotlin server is still loading the project: these results are approximate", or "No definition found yet. The Kotlin server is still loading the project".
 
 ## History
 

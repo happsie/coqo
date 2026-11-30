@@ -27,7 +27,7 @@
 //!   registration for `**/*.conf`, and a `workspace/configuration` request.
 //!
 //! Scripted behaviour: hovering the word `slow` takes five seconds unless
-//! cancelled; a change inserting `CRASH_NOW` makes it exit with code 3.
+//! cancelled; the definition of `BROKEN` is an error; a change inserting `CRASH_NOW` makes it exit with code 3.
 //! Test-only requests: `mock/documentText {uri}` → `{text, version}`,
 //! `mock/state` → `{config, init_options, cancelled, log, args}` (every
 //! method received, and its command-line arguments), `mock/notify {method,
@@ -35,7 +35,9 @@
 //! `line` to stderr.
 //!
 //! Flags: `--name <id>`, `--encoding utf-8|utf-16` (it picks it if the
-//! client offers it), `--sync incremental|full`.
+//! client offers it), `--sync incremental|full`, `--on-initialized
+//! <{method, params}>` (repeatable: notifications it sends once
+//! initialized).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -78,6 +80,9 @@ struct Mock {
     init_options: Mutex<Value>,
     cancelled: Mutex<Vec<Value>>,
     running: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Notifications (`{method, params}`) it sends once initialized, after
+    /// its own (`--on-initialized`).
+    on_initialized: Vec<Value>,
     waiting: Mutex<HashMap<String, mpsc::Sender<Value>>>,
     next: AtomicU64,
 }
@@ -464,6 +469,10 @@ impl Mock {
             }
             "textDocument/definition" => {
                 let (uri, word, l, a, b) = word!(self, params);
+                if word == "BROKEN" {
+                    self.send(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "internal error: BROKEN"}}));
+                    return None;
+                }
                 let origin = {
                     let docs = self.docs();
                     self.range(&docs[&uri].text, l, a, b)
@@ -937,6 +946,10 @@ impl Mock {
                     {
                         *me.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
                     }
+                    for n in &me.on_initialized {
+                        let method = n.get("method").and_then(Value::as_str).unwrap_or("");
+                        me.notify(method, n.get("params").cloned().unwrap_or(Value::Null));
+                    }
                 });
             }
             "exit" => std::process::exit(0),
@@ -1037,6 +1050,11 @@ pub fn run(args: &[String]) {
         init_options: Mutex::new(Value::Null),
         cancelled: Mutex::default(),
         running: Mutex::default(),
+        on_initialized: args
+            .windows(2)
+            .filter(|w| w[0] == "--on-initialized")
+            .filter_map(|w| serde_json::from_str(&w[1]).ok())
+            .collect(),
         waiting: Mutex::default(),
         next: AtomicU64::new(1),
     });

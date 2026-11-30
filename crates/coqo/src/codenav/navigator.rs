@@ -10,18 +10,19 @@ use std::time::Duration;
 
 use coqo_protocol::methods::{
     codes,
-    lsp::{self as lspm, AtParams, Location, NavResult, ReferencesParams, Target},
+    intellisense::{LanguageInfo, LanguageState},
+    lsp::{self as lspm, AtParams, Location, NavResult, ReferencesParams, ServerProblem, Target},
     workspace::WorkspaceId,
 };
 use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, Dock},
     gpui::{
-        AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter,
-        FocusHandle, Focusable, FontWeight, Global, InteractiveElement as _, IntoElement,
-        KeyDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
-        deferred, div, px,
+        AnyElement, AnyWindowHandle, App, AppContext as _, AsyncWindowContext, Context, Entity,
+        EventEmitter, FocusHandle, Focusable, FontWeight, Global, InteractiveElement as _,
+        IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+        Window, deferred, div, px,
     },
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, popover},
 };
@@ -106,14 +107,72 @@ impl std::fmt::Debug for Navigator {
 
 /// A request's outcome, before it is shown.
 enum Answer {
-    Found(Vec<Location>),
+    /// The servers' answer (the symbol's own definition left out of a
+    /// definition), what failed, and what the language's server says keeps
+    /// it from working (its bolt row's message).
+    Found {
+        locations: Vec<Location>,
+        problems: Vec<ServerProblem>,
+        said: Option<String>,
+    },
     /// No server runs for the file; the fallback's answer, if it has one.
     NoServer {
         language: Option<&'static str>,
         approximate: Option<Vec<Location>>,
     },
+    /// The language's server is still starting or loading the project and
+    /// had no answer (#516); the fallback's, if it has one.
+    Loading {
+        language: String,
+        starting: bool,
+        approximate: Option<Vec<Location>>,
+    },
     Failed(String),
     Superseded,
+}
+
+/// Whether `lang`'s server is on but not ready yet: `Some(true)` while it
+/// starts (it answers nothing until it is up), `Some(false)` while it
+/// loads the project (its answers may be missing).
+fn loading(lang: &LanguageInfo) -> Option<bool> {
+    if !crate::intellisense::is_running(lang) {
+        return None;
+    }
+    match lang.state {
+        LanguageState::Sleeping | LanguageState::Starting => Some(true),
+        LanguageState::Indexing => Some(false),
+        _ => None,
+    }
+}
+
+/// The file name of a `/`-separated path.
+fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
+/// The fallback's (#301) answer for `kind` at `origin`.
+async fn approximate(
+    this: &WeakEntity<Navigator>,
+    kind: NavKind,
+    origin: &Origin,
+    cx: &mut AsyncWindowContext,
+) -> Option<Vec<Location>> {
+    let task = this
+        .update(cx, |_, cx| fallback::fallback(cx).locate(kind, origin, cx))
+        .ok()?;
+    task.await
+}
+
+/// `locations` worth going to: the symbol's own definition is no answer to
+/// "go to definition".
+fn useful(kind: NavKind, origin: &Origin, locations: Vec<Location>) -> Vec<Location> {
+    if kind == NavKind::References {
+        return locations;
+    }
+    locations
+        .into_iter()
+        .filter(|l| !is_at(l, origin))
+        .collect()
 }
 
 impl Navigator {
@@ -208,29 +267,70 @@ impl Navigator {
             })
             .ok();
         }));
+        let (ws, file) = (origin.workspace.clone(), file_name(&origin.path));
+        let at_start = crate::intellisense::language_for_file(cx, &ws, &file);
         self._request = Some(cx.spawn_in(window, async move |this, cx| {
-            let answer = match request.await {
-                Ok(result) => Answer::Found(result.locations),
-                Err(e) => match e.code() {
-                    Some(codes::LSP_CANCELLED) => Answer::Superseded,
-                    Some(
-                        codes::LSP_NOT_RUNNING | codes::LSP_NO_SERVER | codes::LSP_SERVER_MISSING,
-                    ) => {
-                        let task = this
-                            .update(cx, |_, cx| fallback::fallback(cx).locate(kind, &origin, cx))
-                            .ok();
-                        let approximate = match task {
-                            Some(task) => task.await,
-                            None => None,
+            let answer = 'answer: {
+                // A server still starting answers nothing until it is up
+                // (a JVM server: many seconds): the index answers meanwhile.
+                if let Some(lang) = at_start.filter(|l| loading(l) == Some(true)) {
+                    let found = approximate(&this, kind, &origin, cx).await;
+                    if found.as_ref().is_some_and(|l| !l.is_empty()) {
+                        break 'answer Answer::Loading {
+                            language: lang.name,
+                            starting: true,
+                            approximate: found,
                         };
-                        Answer::NoServer {
-                            language: coqo_syntax::Language::for_path(&origin.path)
-                                .map(coqo_syntax::Language::name),
-                            approximate,
+                    }
+                }
+                match request.await {
+                    Ok(result) => {
+                        let locations = useful(kind, &origin, result.locations);
+                        if !locations.is_empty() {
+                            break 'answer Answer::Found {
+                                locations,
+                                problems: Vec::new(),
+                                said: None,
+                            };
+                        }
+                        // Nothing: a server still loading the project may
+                        // not know yet; one that failed to load says why.
+                        let lang = this
+                            .update(cx, |_, cx| {
+                                crate::intellisense::language_for_file(cx, &ws, &file)
+                            })
+                            .ok()
+                            .flatten();
+                        if let Some(lang) = lang.as_ref()
+                            && let Some(starting) = loading(lang)
+                        {
+                            let found = approximate(&this, kind, &origin, cx).await;
+                            break 'answer Answer::Loading {
+                                language: lang.name.clone(),
+                                starting,
+                                approximate: found,
+                            };
+                        }
+                        Answer::Found {
+                            locations,
+                            problems: result.problems,
+                            said: lang.and_then(|l| l.message),
                         }
                     }
-                    _ => Answer::Failed(e.to_string()),
-                },
+                    Err(e) => match e.code() {
+                        Some(codes::LSP_CANCELLED) => Answer::Superseded,
+                        Some(
+                            codes::LSP_NOT_RUNNING
+                            | codes::LSP_NO_SERVER
+                            | codes::LSP_SERVER_MISSING,
+                        ) => Answer::NoServer {
+                            language: coqo_syntax::Language::for_path(&origin.path)
+                                .map(coqo_syntax::Language::name),
+                            approximate: approximate(&this, kind, &origin, cx).await,
+                        },
+                        _ => Answer::Failed(e.to_string()),
+                    },
+                }
             };
             this.update_in(cx, |this, window, cx| {
                 if this.generation != generation {
@@ -312,17 +412,67 @@ impl Navigator {
                     _ => return,
                 }
             }
-            Answer::Found(locations) => (locations, false),
+            Answer::Loading {
+                language,
+                starting,
+                approximate,
+            } => {
+                let approximate = useful(kind, &origin, approximate.unwrap_or_default());
+                let busy = if starting {
+                    format!("The {language} server is starting")
+                } else {
+                    format!("The {language} server is still loading the project")
+                };
+                let text = if approximate.is_empty() {
+                    format!("No {} found yet. {busy}", kind.noun())
+                } else {
+                    format!("{busy}: these results are approximate")
+                };
+                self.show_notice(
+                    NavNotice {
+                        text: text.into(),
+                        bolt: false,
+                    },
+                    window,
+                    cx,
+                );
+                if approximate.is_empty() {
+                    return;
+                }
+                (approximate, true)
+            }
+            Answer::Found {
+                locations,
+                problems,
+                said,
+            } => {
+                let quiet = kind == NavKind::References && problems.is_empty() && said.is_none();
+                if locations.is_empty() && !quiet {
+                    // Never nothing: what failed, or why the server knows
+                    // nothing (#516).
+                    let noun = kind.noun();
+                    let text = match (problems.first(), said) {
+                        (Some(p), _) => {
+                            format!("Could not find the {noun}: {}: {}", p.server, p.message)
+                        }
+                        (None, Some(said)) => format!("No {noun} found. {said}"),
+                        (None, None) => format!("No {noun} found"),
+                    };
+                    self.peek_at = None;
+                    self.show_notice(
+                        NavNotice {
+                            text: text.into(),
+                            bolt: false,
+                        },
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                (locations, false)
+            }
         };
-        // The symbol's own definition is no answer to "go to definition".
-        let locations: Vec<Location> = if kind == NavKind::References {
-            locations
-        } else {
-            locations
-                .into_iter()
-                .filter(|l| !is_at(l, &origin))
-                .collect()
-        };
+        let locations = useful(kind, &origin, locations);
         if kind == NavKind::References {
             let notice = self.notice().cloned();
             self.open_results(&origin, locations, approximate, window, cx);

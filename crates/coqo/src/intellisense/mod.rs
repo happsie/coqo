@@ -135,6 +135,25 @@ pub fn on_for_file(cx: &App, workspace: &WorkspaceId, file_name: &str) -> bool {
     })
 }
 
+/// The bolt's row for `file_name`'s language in `workspace`, if the
+/// language has a server.
+pub fn language_for_file(
+    cx: &App,
+    workspace: &WorkspaceId,
+    file_name: &str,
+) -> Option<LanguageInfo> {
+    let ext = file_name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())?;
+    Bolt::global(cx)?
+        .read(cx)
+        .list(workspace)?
+        .languages
+        .iter()
+        .find(|lang| lang.extensions.contains(&ext))
+        .cloned()
+}
+
 /// Whether the language is on (or awake for an agent) and its server can
 /// run.
 pub fn is_running(lang: &LanguageInfo) -> bool {
@@ -512,10 +531,22 @@ pub fn detail(lang: &LanguageInfo) -> String {
     parts.join(" · ")
 }
 
+/// Whether the row needs the user's eye: its server stopped, or it runs but
+/// says what keeps it from working (a project that failed to load, #522).
+pub fn needs_attention(lang: &LanguageInfo) -> bool {
+    match lang.state {
+        LanguageState::Failed => true,
+        LanguageState::Ready | LanguageState::Indexing => lang.message.is_some(),
+        _ => false,
+    }
+}
+
 /// The row's one short state word: "ready", "indexing 40%", "sleeping",
-/// "missing". The rest is [`row_tooltip`].
+/// "missing", "problem" (ready, but its server says what is wrong). The
+/// rest is [`row_tooltip`].
 pub fn state_word(lang: &LanguageInfo) -> String {
     match lang.state {
+        LanguageState::Ready if lang.message.is_some() => "problem".to_owned(),
         LanguageState::Sleeping => "sleeping".to_owned(),
         LanguageState::Starting => "starting".to_owned(),
         LanguageState::Indexing => match lang.progress.as_ref().and_then(|p| p.percentage) {
