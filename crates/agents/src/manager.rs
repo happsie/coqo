@@ -88,6 +88,32 @@ pub type McpServerSource = Arc<dyn Fn(&SessionInfo) -> Vec<McpServer> + Send + S
 /// to a channel).
 pub type UpdateObserver = Arc<dyn Fn(&SessionInfo, &SessionUpdate) + Send + Sync>;
 
+/// Something a daemon service tells the agent with a session's next prompt,
+/// out of the transcript ([`SessionManager::add_prompt_notes`]): the outcome
+/// of a skeleton review the agent stopped waiting for, say.
+pub struct PromptNote {
+    /// The text, sent before the prompt.
+    pub text: String,
+    /// Called once the prompt went out with the note in it; dropped
+    /// uncalled if it did not (a turn already running, say).
+    pub sent: Box<dyn FnOnce() + Send>,
+}
+
+impl fmt::Debug for PromptNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PromptNote")
+            .field("text", &self.text)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Gives a session's next prompt its [`PromptNote`]. Called before the
+/// turn starts, never under a session's lock.
+pub trait PromptNotes: Send + Sync {
+    /// The note for `session`'s next prompt, if any.
+    fn note(&self, session: &SessionId) -> Option<PromptNote>;
+}
+
 /// Optional parts of a [`SessionManager`].
 #[derive(Clone, Default)]
 pub struct ManagerOptions {
@@ -151,6 +177,8 @@ struct Inner {
     /// Set by [`SessionManager::shutdown`]: provider sessions' reports are
     /// dropped from then on. Read under a session's lock.
     stopped: AtomicBool,
+    /// What adds notes to a prompt ([`SessionManager::add_prompt_notes`]).
+    notes: Mutex<Vec<Weak<dyn PromptNotes>>>,
 }
 
 struct Session {
@@ -1081,6 +1109,7 @@ impl SessionManager {
             changes: Mutex::new(change_head),
             changes_tx: broadcast::channel(CHANGE_CHANNEL).0,
             stopped: AtomicBool::new(false),
+            notes: Mutex::default(),
         });
         for id in inner.store.running()? {
             let s = inner.session(&id)?;
@@ -1093,6 +1122,12 @@ impl SessionManager {
             inner.interrupt(&s, &mut st, INTERRUPTED)?;
         }
         Ok(Self { inner })
+    }
+
+    /// Let `notes` add a note to each prompt, before the user's words and
+    /// out of the transcript. Held weakly.
+    pub fn add_prompt_notes(&self, notes: Weak<dyn PromptNotes>) {
+        lock(&self.inner.notes).push(notes);
     }
 
     /// Every provider.
@@ -1280,14 +1315,17 @@ impl SessionManager {
             Some(origin) => inner.context(&origin)?,
             None => None,
         };
-        let sent = match context {
-            Some(context) => {
-                let mut sent = vec![ContentBlock::text(context)];
-                sent.extend(content.iter().cloned());
-                sent
-            }
-            None => content.clone(),
+        // What a service tells the agent goes before the user's words.
+        let notes: Vec<PromptNote> = {
+            let sources: Vec<_> = lock(&inner.notes)
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect();
+            sources.iter().filter_map(|n| n.note(id)).collect()
         };
+        let mut sent: Vec<ContentBlock> = context.into_iter().map(ContentBlock::text).collect();
+        sent.extend(notes.iter().map(|n| ContentBlock::text(n.text.clone())));
+        sent.extend(content.iter().cloned());
 
         let (turn, seq) = {
             let mut st = lock(&s.state);
@@ -1314,6 +1352,9 @@ impl SessionManager {
             }
             (turn, seq)
         };
+        for note in notes {
+            (note.sent)();
+        }
 
         let task_inner = Arc::clone(inner);
         tokio::spawn(async move {

@@ -40,7 +40,9 @@
 //! The user ends it with [`Approve`] (which writes the approved stubs into
 //! the worktree, all of them or none, and switches the session out of the
 //! provider's read-only mode before the agent hears of it) or [`SendBack`]
-//! (nothing is written). A cancelled turn or a closed session abandons it.
+//! (nothing is written). A closed session abandons it. A stopped turn does
+//! not: the revision stays under review, and an outcome no tool call waited
+//! for reaches the agent with the session's next prompt.
 //!
 //! # The user's edits
 //!

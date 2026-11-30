@@ -1609,19 +1609,90 @@ async fn sending_back_returns_the_comments_and_edits_and_leaves_the_worktree() {
     daemon.stop().await;
 }
 
+/// The text of each prompt the agent got, in order.
+fn prompts(provider: &ScriptedProvider) -> Vec<String> {
+    use coqo_agents::testing::Call;
+
+    provider
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::Prompt(content) => Some(
+                content
+                    .iter()
+                    .filter_map(|b| match b {
+                        agm::ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the user said in each of the session's turns (the transcript).
+async fn user_messages(ui: &Client, session: &agm::SessionId) -> Vec<String> {
+    let mut feed = ui
+        .subscribe::<agm::Updates>(
+            SessionParams {
+                session: session.clone(),
+            },
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let head = ui
+        .request::<agm::Get>(SessionParams {
+            session: session.clone(),
+        })
+        .await
+        .unwrap()
+        .head;
+    let mut said = Vec::new();
+    while let Ok(Some(Ok(u))) = tokio::time::timeout(TIMEOUT, feed.next()).await {
+        if let SessionUpdate::UserMessage { content } = &u.event {
+            for b in content {
+                if let agm::ContentBlock::Text { text } = b {
+                    said.push(text.clone());
+                }
+            }
+        }
+        if u.seq >= head {
+            break;
+        }
+    }
+    said
+}
+
+/// Wait until `session`'s turn has ended and it waits on the user again.
+async fn waiting_again(ui: &Client, session: &agm::SessionId) {
+    until("the session to wait for the review again", async || {
+        let snap = ui
+            .request::<agm::Get>(SessionParams {
+                session: session.clone(),
+            })
+            .await
+            .unwrap();
+        (!snap.running && snap.info.state == AgentState::NeedsInput).then_some(())
+    })
+    .await;
+}
+
+/// #560: the user stops the turn while Claude waits on its skeleton. The
+/// skeleton stays under review, the user can still approve it, the stubs
+/// are written, and the outcome reaches the agent as its next turn.
 #[tokio::test]
-async fn a_cancelled_turn_or_a_closed_session_abandons_the_proposal() {
+async fn a_stopped_turn_keeps_the_skeleton_and_the_next_turn_hears_the_outcome() {
     use coqo_agents::testing::Step;
 
     let running = Arc::new(Notify::new());
     let provider = ScriptedProvider::new().turn([Step::Wait(Arc::clone(&running))]);
     let data = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start_with(data.path(), provider).await;
+    let daemon = Daemon::start_with(data.path(), provider.clone()).await;
     let ui = daemon.ui().await;
     let (dir, ws) = project(&ui).await;
-    let before = snapshot(dir.path());
-
-    // A turn cancelled while its skeleton is under review.
     let s = session(&ui, &dir, &ws).await;
     let sid = agm::SessionId(s.clone());
     ui.request::<agm::Prompt>(agm::PromptParams {
@@ -1632,26 +1703,213 @@ async fn a_cancelled_turn_or_a_closed_session_abandons_the_proposal() {
     .unwrap();
     let agent = daemon.agent(&ws, &s).await;
     let one = propose(&agent, &ws, &s, draft()).await.unwrap();
-    review_all(&ui, &one).await;
+    // The agent's tool call waits on it, and is still subscribed when the
+    // turn is stopped (as a cancelled MCP call may be).
+    let _tool_call = agent
+        .subscribe::<skm::Watch>(
+            WatchSkeletonParams {
+                workspace: ws.id.clone(),
+                session: s.clone(),
+                id: one.id.clone(),
+                revision: Some(1),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+    // Stop (or Escape in the composer) while the skeleton waits.
     ui.request::<agm::Cancel>(SessionParams {
         session: sid.clone(),
     })
     .await
     .unwrap();
-    let gone = until(
-        "the cancelled turn's skeleton to be abandoned",
-        async || {
-            let s = get(&ui, &one.id, 1).await;
-            (s.state == SkeletonState::Abandoned).then_some(s)
-        },
-    )
+    waiting_again(&ui, &sid).await;
+    assert_eq!(get(&ui, &one.id, 1).await.state, SkeletonState::Proposed);
+    assert!(
+        info(&ui, &s)
+            .await
+            .state_reason
+            .unwrap()
+            .contains("skeleton")
+    );
+
+    // The user asks something meanwhile: the agent is told the skeleton
+    // still waits, and the user's message is all the transcript shows.
+    ui.request::<agm::Prompt>(agm::PromptParams {
+        session: sid.clone(),
+        content: vec![agm::ContentBlock::text("Why a new file?")],
+    })
+    .await
+    .unwrap();
+    waiting_again(&ui, &sid).await;
+    let asked = prompts(&provider).pop().unwrap();
+    assert!(asked.contains("is still under review"), "{asked}");
+    assert!(asked.ends_with("Why a new file?"), "{asked}");
+    assert_eq!(get(&ui, &one.id, 1).await.state, SkeletonState::Proposed);
+
+    // Approving still writes the stubs, and the idle session's next turn
+    // carries the outcome as the tool result would have said it.
+    review_all(&ui, &one).await;
+    let done = ui.request::<skm::Approve>(approve(&one)).await.unwrap();
+    assert_eq!(done.state, SkeletonState::Approved);
+    assert!(dir.path().join("src/refund.rs").exists());
+    let told = until("the outcome to reach the agent", async || {
+        let p = prompts(&provider);
+        (p.len() == 3).then(|| p[2].clone())
+    })
     .await;
-    let o = gone.outcome.unwrap();
-    assert_eq!(o.verdict, SkeletonVerdict::Abandoned);
-    assert!(o.note.unwrap().contains("cancelled"));
-    assert!(o.written.is_empty());
-    let e = rpc(ui.request::<skm::Approve>(approve(&one)).await);
-    assert_eq!(e.code, codes::SKELETON_CLOSED);
+    assert!(told.contains("The user approved skeleton"), "{told}");
+    assert!(told.contains("Coqo wrote the approved stubs"), "{told}");
+    assert!(told.contains("src/refund.rs"), "{told}");
+    until("the delivering turn to end", async || {
+        let snap = ui
+            .request::<agm::Get>(SessionParams {
+                session: sid.clone(),
+            })
+            .await
+            .unwrap();
+        (!snap.running && snap.turns == 3).then_some(())
+    })
+    .await;
+    let said = user_messages(&ui, &sid).await;
+    assert_eq!(
+        said.last().unwrap(),
+        "I approved the skeleton \u{201c}Partial refunds\u{201d} (revision 1) in Coqo."
+    );
+    assert!(!said.iter().any(|m| m.contains("[Coqo]")), "{said:?}");
+
+    // Once heard, the next prompt says nothing more of it.
+    ui.request::<agm::Prompt>(agm::PromptParams {
+        session: sid.clone(),
+        content: vec![agm::ContentBlock::text("Thanks")],
+    })
+    .await
+    .unwrap();
+    let last = until("the fourth prompt", async || {
+        let p = prompts(&provider);
+        (p.len() == 4).then(|| p[3].clone())
+    })
+    .await;
+    assert_eq!(last, "Thanks");
+    daemon.stop().await;
+}
+
+/// #560: an outcome a waiting tool call of the running turn heard is not
+/// sent again; one sent back while the agent's turn runs on without
+/// waiting goes out when that turn ends.
+#[tokio::test]
+async fn an_outcome_goes_to_the_agent_once() {
+    use coqo_agents::testing::Step;
+
+    let first = Arc::new(Notify::new());
+    let second = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new()
+        .turn([Step::Wait(Arc::clone(&first))])
+        .turn([Step::Wait(Arc::clone(&second))]);
+    let data = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start_with(data.path(), provider.clone()).await;
+    let ui = daemon.ui().await;
+    let (dir, ws) = project(&ui).await;
+    let s = session(&ui, &dir, &ws).await;
+    let sid = agm::SessionId(s.clone());
+    let prompt = async |text: &str| {
+        ui.request::<agm::Prompt>(agm::PromptParams {
+            session: sid.clone(),
+            content: vec![agm::ContentBlock::text(text)],
+        })
+        .await
+        .unwrap()
+    };
+    let turn_ended = async |turns: u64| {
+        until("the turn to end", async || {
+            let snap = ui
+                .request::<agm::Get>(SessionParams {
+                    session: sid.clone(),
+                })
+                .await
+                .unwrap();
+            (!snap.running && snap.turns == turns).then_some(())
+        })
+        .await;
+    };
+    let agent = daemon.agent(&ws, &s).await;
+    let watch = async |sk: &Skeleton| {
+        agent
+            .subscribe::<skm::Watch>(
+                WatchSkeletonParams {
+                    workspace: ws.id.clone(),
+                    session: s.clone(),
+                    id: sk.id.clone(),
+                    revision: Some(sk.revision),
+                },
+                None,
+            )
+            .await
+            .unwrap()
+    };
+
+    // Turn 1: the tool call waits and hears it sent back.
+    prompt("Partial refunds").await;
+    let one = propose(&agent, &ws, &s, draft()).await.unwrap();
+    let mut tool_call = watch(&one).await;
+    ui.request::<skm::SendBack>(skm::SendBackSkeletonParams {
+        id: one.id.clone(),
+        revision: 1,
+        note: Some("Smaller, please".into()),
+        comments: vec![],
+    })
+    .await
+    .unwrap();
+    let heard = until("the tool call to hear it", async || {
+        let s = tokio::time::timeout(TIMEOUT, tool_call.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .event;
+        (!s.state.is_open()).then_some(s)
+    })
+    .await;
+    assert_eq!(heard.state, SkeletonState::ChangesRequested);
+    first.notify_one();
+    turn_ended(1).await;
+
+    // Turn 2: r2 is proposed with `wait: false` (no tool call waits) and
+    // sent back while the turn runs on: it goes out when the turn ends.
+    prompt("Go on").await;
+    let two = propose(&agent, &ws, &s, draft()).await.unwrap();
+    assert_eq!(two.revision, 2);
+    ui.request::<skm::SendBack>(skm::SendBackSkeletonParams {
+        id: two.id.clone(),
+        revision: 2,
+        note: Some("Even smaller".into()),
+        comments: vec![],
+    })
+    .await
+    .unwrap();
+    assert_eq!(prompts(&provider).len(), 2, "not while the turn runs");
+    second.notify_one();
+    let told = until("r2's outcome to reach the agent", async || {
+        let p = prompts(&provider);
+        (p.len() == 3).then(|| p[2].clone())
+    })
+    .await;
+    assert!(told.contains("revision 2"), "{told}");
+    assert!(told.contains("Even smaller"), "{told}");
+    assert!(!told.contains("Smaller, please"), "r1 was heard: {told}");
+    turn_ended(3).await;
+    assert_eq!(prompts(&provider).len(), 3);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_closed_session_abandons_the_proposal() {
+    let data = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(data.path()).await;
+    let ui = daemon.ui().await;
+    let (dir, ws) = project(&ui).await;
+    let before = snapshot(dir.path());
 
     // A session closed while its skeleton is under review (no turn ran).
     let other = session(&ui, &dir, &ws).await;

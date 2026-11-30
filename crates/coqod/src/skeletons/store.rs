@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Skeletons in the global database (`skeletons`, global migrations 17
-//! and 19): one row per revision, every revision kept, the document with
-//! its review state and outcome, and the user's draft edits beside it.
+//! Skeletons in the global database (`skeletons`, global migrations 17,
+//! 19 and 23): one row per revision, every revision kept, the document with
+//! its review state and outcome, the user's draft edits beside it, and
+//! whether its outcome still has to reach the agent (`unheard`).
 
 use std::path::Path;
 
@@ -161,6 +162,28 @@ impl Store {
         let rows = stmt.query_map(params![session.0, SkeletonState::Proposed.as_str()], |r| {
             r.get(0)
         })?;
+        decode(rows)
+    }
+
+    /// Mark whether a revision's outcome still has to reach its agent
+    /// (migration 23).
+    pub fn set_unheard(&self, id: &SkeletonId, revision: u32, unheard: bool) -> Result<()> {
+        self.db.connection().execute(
+            "UPDATE skeletons SET unheard = ?3 WHERE id = ?1 AND revision = ?2",
+            params![id.0, revision, unheard],
+        )?;
+        Ok(())
+    }
+
+    /// A session's revisions whose outcome has not reached its agent yet,
+    /// oldest first.
+    pub fn unheard_of_session(&self, session: &SessionId) -> Result<Vec<Skeleton>> {
+        let conn = self.db.connection();
+        let mut stmt = conn.prepare_cached(
+            "SELECT document FROM skeletons WHERE session = ?1 AND unheard = 1
+             ORDER BY created_at, revision",
+        )?;
+        let rows = stmt.query_map(params![session.0], |r| r.get(0))?;
         decode(rows)
     }
 

@@ -63,8 +63,8 @@ mod tool_use;
 
 pub use error::AgentError;
 pub use manager::{
-    ManagerOptions, McpServerSource, SKELETON_FIRST, SessionManager, SkeletonDefault,
-    UpdateObserver,
+    ManagerOptions, McpServerSource, PromptNote, PromptNotes, SKELETON_FIRST, SessionManager,
+    SkeletonDefault, UpdateObserver,
 };
 pub use provider::{
     AgentProvider, AgentUpdate, KeepAlive, McpServer, PermissionAsk, ProviderError,
