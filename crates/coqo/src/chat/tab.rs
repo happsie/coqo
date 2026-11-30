@@ -1201,11 +1201,7 @@ impl ChatTab {
         let call = &tool.call;
         let open = self.expanded.contains(&ix);
         let (added, removed) = tool.counts();
-        let title = if call.title.is_empty() {
-            "Tool call".to_owned()
-        } else {
-            call.title.clone()
-        };
+        let title = tool_title(call);
         let status: AnyElement = match call.status {
             ToolCallStatus::Failed => div()
                 .flex()
@@ -2042,17 +2038,60 @@ fn billing_label(t: &Transcript) -> Option<String> {
     Some(format!("Billing: {label}"))
 }
 
-/// Context use, and cost where it is a real charge.
-fn usage_label(t: &Transcript) -> Option<String> {
+/// The title of the tool call the Claude adapter reports a context
+/// compaction as (`_meta.claudeCode.toolName` is `compact`).
+const COMPACTION_TITLE: &str = "Compact conversation";
+
+/// What a tool call's row says: its title, except for the compaction
+/// Claude Code reports as a tool call.
+fn tool_title(call: &coqo_protocol::methods::agents::ToolCall) -> String {
+    if call.title.is_empty() {
+        "Tool call".to_owned()
+    } else if call.title == COMPACTION_TITLE {
+        match call.status {
+            ToolCallStatus::Completed => "Context compacted".to_owned(),
+            ToolCallStatus::Failed => "Compacting the context failed".to_owned(),
+            _ => "Compacting the context…".to_owned(),
+        }
+    } else {
+        call.title.clone()
+    }
+}
+
+/// How full the context is, 0 to 1, when the session reports the used
+/// tokens and the context size.
+fn context_fill(t: &Transcript) -> Option<f32> {
     let usage = t.usage.as_ref()?;
-    let mut parts = Vec::new();
     match (usage.used_tokens, usage.context_size) {
-        (Some(used), Some(size)) => parts.push(format!(
-            "{} / {} tokens",
+        (Some(used), Some(size)) if size > 0 => Some((used as f64 / size as f64).min(1.0) as f32),
+        _ => None,
+    }
+}
+
+/// The tokens behind the context fill, for its tooltip. The adapter reports
+/// the used tokens and the context size; it doesn't report where Claude Code
+/// auto-compacts, so no threshold is shown.
+fn context_tip(t: &Transcript) -> Option<String> {
+    let usage = t.usage.as_ref()?;
+    match (usage.used_tokens, usage.context_size) {
+        (Some(used), Some(size)) => Some(format!(
+            "{} of {} tokens in context. Claude Code compacts it automatically near the limit.",
             format_tokens(used),
             format_tokens(size)
         )),
-        (Some(used), None) => parts.push(format!("{} tokens", format_tokens(used))),
+        (Some(used), None) => Some(format!("{} tokens in context", format_tokens(used))),
+        _ => None,
+    }
+}
+
+/// Context use (a percentage when the size is known), and cost where it is
+/// a real charge.
+fn usage_label(t: &Transcript) -> Option<String> {
+    let usage = t.usage.as_ref()?;
+    let mut parts = Vec::new();
+    match (context_fill(t), usage.used_tokens) {
+        (Some(fill), _) => parts.push(format!("{}% of context", (fill * 100.0).round())),
+        (None, Some(used)) => parts.push(format!("{} tokens", format_tokens(used))),
         _ => {}
     }
     // On a plan login the SDK's cost is notional, not a charge.

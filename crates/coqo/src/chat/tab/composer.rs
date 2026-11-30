@@ -57,7 +57,7 @@ use coqo_ui::{
 };
 use futures_util::future::join_all;
 
-use super::{ChatTab, Transcript, billing_label, usage_label};
+use super::{ChatTab, Transcript, billing_label, context_fill, context_tip, usage_label};
 use crate::{
     chat::{
         SIGN_IN_HELP, SessionSwitched, StartFromChat, diff::file_name, list::ChatList,
@@ -2523,14 +2523,41 @@ impl ChatTab {
             );
         }
         if let Some(usage) = usage_label(tr) {
+            let tip = context_tip(tr);
+            let bar = context_fill(tr).map(|fill| {
+                // Sand past 80%, rose past 92%: Claude Code compacts near
+                // the limit.
+                let color = if fill > 0.92 {
+                    p.rose.hsla()
+                } else if fill > 0.8 {
+                    p.sand.hsla()
+                } else {
+                    p.text_subtle.hsla()
+                };
+                div()
+                    .id("chat-context-bar")
+                    .test_support()
+                    .flex_none()
+                    .w(px(28.))
+                    .h(px(4.))
+                    .rounded(px(2.))
+                    .bg(p.surface_strong.hsla())
+                    .child(div().h_full().w(relative(fill)).rounded(px(2.)).bg(color))
+            });
             row = row.child(
                 div()
                     .id("chat-usage")
                     .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
                     .min_w_0()
-                    .truncate()
                     .text_color(p.text_subtle.hsla())
-                    .child(usage),
+                    .children(bar)
+                    .child(div().truncate().child(usage))
+                    .when_some(tip, |d, tip| {
+                        d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                    }),
             );
         }
         row = row.child(div().flex_1());
@@ -2609,6 +2636,49 @@ mod tests {
         // Room nowhere: the roomier side.
         assert_eq!(submenu_side(100., 400., 500., 260.), Side::Right);
         assert_eq!(submenu_side(200., 700., 800., 260.), Side::Left);
+    }
+
+    #[test]
+    fn the_context_shows_its_fill_and_never_a_made_up_threshold() {
+        use super::super::{context_fill, context_tip, usage_label};
+        let mut t = Transcript::default();
+        assert_eq!(usage_label(&t), None);
+        t.usage = Some(coqo_protocol::methods::agents::Usage {
+            used_tokens: Some(124_000),
+            context_size: Some(200_000),
+            ..Default::default()
+        });
+        assert_eq!(context_fill(&t), Some(0.62));
+        assert_eq!(usage_label(&t).as_deref(), Some("62% of context"));
+        let tip = context_tip(&t).unwrap();
+        assert!(tip.starts_with("124k of 200k tokens"), "{tip}");
+        assert!(!tip.contains('%'), "no threshold is reported: {tip}");
+        // Without the size, the tokens only.
+        t.usage.as_mut().unwrap().context_size = None;
+        assert_eq!(context_fill(&t), None);
+        assert_eq!(usage_label(&t).as_deref(), Some("124k tokens"));
+    }
+
+    #[test]
+    fn a_compaction_reads_as_context_compacted() {
+        use super::super::tool_title;
+        use coqo_protocol::methods::agents::{ToolCall, ToolCallId, ToolCallStatus, ToolKind};
+        let mut call = ToolCall {
+            id: ToolCallId("c".into()),
+            title: "Compact conversation".into(),
+            name: None,
+            kind: ToolKind::Think,
+            status: ToolCallStatus::InProgress,
+            content: vec![],
+            locations: vec![],
+            raw_input: None,
+            raw_output: None,
+        };
+        assert_eq!(tool_title(&call), "Compacting the context…");
+        call.status = ToolCallStatus::Completed;
+        assert_eq!(tool_title(&call), "Context compacted");
+        call.title = "Read".into();
+        assert_eq!(tool_title(&call), "Read");
     }
 
     #[test]
