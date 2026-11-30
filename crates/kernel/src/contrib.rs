@@ -118,6 +118,10 @@ pub struct Setting {
     /// Who may set it (default: the user and each workspace).
     #[serde(default, skip_serializing_if = "SettingScope::is_default")]
     pub scope: SettingScope,
+    /// Keys it had before, oldest first. A file that still uses one is read
+    /// as this setting, and the next write moves it here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former_keys: Vec<String>,
 }
 
 impl Setting {
@@ -132,6 +136,7 @@ impl Setting {
             minimum: None,
             maximum: None,
             scope: SettingScope::default(),
+            former_keys: Vec::new(),
         }
     }
 
@@ -192,6 +197,12 @@ impl Setting {
     /// Makes it a user-only setting ([`SettingScope::User`]).
     pub fn user_only(mut self) -> Self {
         self.scope = SettingScope::User;
+        self
+    }
+
+    /// Adds a key the setting had before (see [`former_keys`](Self::former_keys)).
+    pub fn with_former_key(mut self, key: impl Into<String>) -> Self {
+        self.former_keys.push(key.into());
         self
     }
 

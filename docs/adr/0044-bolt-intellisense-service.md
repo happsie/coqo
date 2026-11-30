@@ -28,7 +28,7 @@ PLAN §7.1.1 had the service as part of an `lsp` mod. Mods are set aside for now
 
 **On or off.** The first match in this order wins:
 1. the bolt's switch for the workspace, kept in the workspace's state (`intellisense.switches`), so it survives restarts;
-2. `intellisense.<language>` in the workspace's `.coqo/settings.toml`;
+2. `intellisense.<language>.enabled` in the workspace's `.coqo/settings.toml` (until #556 the switch was `intellisense.<language>`, which made the language's table a value, so `intellisense.<language>.server` could not be saved beside it: the old key is still read, and the next write moves it);
 3. the same key in the user's `settings.toml`;
 4. off.
 
