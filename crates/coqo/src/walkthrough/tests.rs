@@ -31,7 +31,7 @@ use coqo_ui::{
     editor::OverlayAnchor,
     gpui::{
         AnyWindowHandle, App, Bounds, ElementId, Entity, Focusable as _, Keystroke, Point, Window,
-        WindowBounds, WindowOptions, px, size,
+        WindowBounds, WindowOptions, point, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
 };
@@ -371,6 +371,15 @@ fn the_chat_card_opens_the_player_with_the_step_popover_at_the_code() {
     let provider = ScriptedProvider::new().turn(say("Because AC1 counts units."));
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    // The sidebar the user would have dragged to 260 px: the editor beside
+    // it is wide enough that the step card, with its question field open,
+    // keeps its place (in a narrower editor the card's placement does not
+    // settle, #587).
+    ui.frame(|window, cx| {
+        let width = window.find("sidebar").bounds().size.width;
+        let from = window.find("sidebar-handle").bounds().center();
+        window.drag(from, point(from.x - (width - px(260.)), from.y), cx);
+    });
     let (session, id) = published(&mut ui, &daemon, &project);
 
     // The card is in the transcript; a click opens the player.

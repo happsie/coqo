@@ -207,7 +207,8 @@ fn renders_board_one_chrome() {
         // 10 px window padding, fixed rail and sidebar widths, main takes the rest.
         assert_eq!(rail.left(), px(10.));
         assert_eq!(rail.size.width, px(52.));
-        assert_eq!(sidebar.size.width, px(250.));
+        // The default, widened to what the tab strip needs.
+        assert!(sidebar.size.width >= px(250.));
         assert_eq!(main.right(), px(1430.));
         assert!(main.size.width > px(1000.));
         // One group fills the tab area as one floating panel.
@@ -406,9 +407,10 @@ fn dragging_the_gap_between_groups_resizes_the_split() {
 #[test]
 fn dragging_the_sidebar_edge_resizes_it_within_limits() {
     let mut h = open(Appearance::Dark);
+    let before = h.bounds("sidebar").size.width;
     let from = h.bounds("sidebar-handle").center();
     h.drag(from, point(from.x + px(100.), from.y));
-    assert_eq!(h.bounds("sidebar").size.width, px(350.));
+    assert_eq!(h.bounds("sidebar").size.width, before + px(100.));
     let from = h.bounds("sidebar-handle").center();
     h.drag(from, point(px(20.), from.y));
     assert_eq!(h.bounds("sidebar").size.width, px(180.));
@@ -432,6 +434,7 @@ fn layout_restores_after_restart() {
         );
         d.open_tab(note("todo.md", cx), window, cx);
     });
+    let before = first.bounds("sidebar").size.width;
     let from = first.bounds("sidebar-handle").center();
     first.drag(from, point(from.x + px(40.), from.y));
     first.frame(|window, cx| window.click("sidebar-git", cx));
@@ -441,14 +444,14 @@ fn layout_restores_after_restart() {
         store.load(DEFAULT_WORKSPACE).unwrap().as_ref(),
         Some(&saved)
     );
-    assert_eq!(saved.sidebar.width, 290.);
+    assert_eq!(saved.sidebar.width, (before + px(40.)).as_f32());
     assert_eq!(saved.sidebar.pane.as_deref(), Some("git"));
 
     // A fresh UI against the same store comes back the same.
     let mut second = open_with(store, Appearance::Dark);
     assert_eq!(second.layout(), saved);
     assert_eq!(second.tab_kinds(), [vec!["welcome"], vec!["note", "note"]]);
-    assert_eq!(second.bounds("sidebar").size.width, px(290.));
+    assert_eq!(second.bounds("sidebar").size.width, before + px(40.));
     assert!(second.frame(|window, _| window.find("sidebar-git-pane").visible()));
     let groups = second.groups();
     assert_eq!(
@@ -588,4 +591,66 @@ fn sidebar_panes_are_registered_and_open_tabs() {
         assert!(window.find("sidebar-git-pane").visible());
         assert!(window.try_find("opener").is_none());
     });
+}
+
+/// A pane that only exists to make the tab strip longer.
+struct EmptyPane;
+
+impl Render for EmptyPane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[test]
+fn the_sidebar_opens_wide_enough_for_all_its_tabs() {
+    let mut h = open(Appearance::Dark);
+    let default = h.bounds("sidebar").size.width;
+
+    // More and longer tabs than 250 px holds: the sidebar opens as wide as
+    // the strip needs, and no tab is pushed out by the edge.
+    h.cx.update(|cx| {
+        for (ix, title) in ["Source control", "Pull requests", "Problems and alerts"]
+            .into_iter()
+            .enumerate()
+        {
+            SidebarPanes::register(
+                cx,
+                SidebarPane::new(format!("long-{ix}"), title, 100 + ix as i32, |_, _, cx| {
+                    cx.new(|_| EmptyPane).into()
+                }),
+            );
+        }
+    });
+    h.frame(|_, _| ());
+    let wide = h.bounds("sidebar").size.width;
+    // The panes of the window already need more than 250 px; it grows to
+    // 300 px at most, and the extra tabs shrink with an ellipsis past it.
+    assert!(default > px(250.), "{default:?} fits the panes' tabs");
+    assert_eq!(wide, px(300.).min(wide.max(default)));
+    assert!(wide <= px(300.), "the default grows to 300 px at most");
+    let sidebar = h.bounds("sidebar");
+    let ids = [
+        "sidebar-git",
+        "sidebar-long-0",
+        "sidebar-long-1",
+        "sidebar-long-2",
+    ];
+    let mut right = sidebar.left();
+    for id in ids {
+        let tab = h.bounds(id);
+        assert!(
+            tab.left() >= right && tab.right() <= sidebar.right(),
+            "{id} {tab:?} overlaps its neighbour or leaves the sidebar {sidebar:?}"
+        );
+        right = tab.right();
+    }
+    // A width the user chose is kept as it is, narrower tabs and all, and
+    // can go past the default's limit.
+    let from = h.bounds("sidebar-handle").center();
+    h.drag(from, point(from.x + px(150.), from.y));
+    assert_eq!(h.bounds("sidebar").size.width, wide + px(150.));
+    let from = h.bounds("sidebar-handle").center();
+    h.drag(from, point(px(20.), from.y));
+    assert_eq!(h.bounds("sidebar").size.width, px(180.));
 }

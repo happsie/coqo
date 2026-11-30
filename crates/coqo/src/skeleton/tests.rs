@@ -175,6 +175,18 @@ fn open_ui(project: &Path, daemon: &AgentDaemon) -> Ui {
     ui.cx
         .update_window(ui.window, |_, window, _| window.activate_window())
         .unwrap();
+    // A fixed sidebar (the default grows with its tabs, and these tests click
+    // by position in the review beside it).
+    ui.frame(|window, cx| {
+        use coqo_ui::test::TestWindowExt as _;
+        let width = window.find("sidebar").bounds().size.width;
+        let from = window.find("sidebar-handle").bounds().center();
+        window.drag(
+            from,
+            coqo_ui::gpui::point(from.x - (width - px(260.)), from.y),
+            cx,
+        );
+    });
     ui
 }
 

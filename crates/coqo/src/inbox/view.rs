@@ -515,17 +515,29 @@ impl InboxTab {
         let selected = self.selected.as_ref() == Some(&row.id);
         let now = now_ms();
         let meta = |s: Div| s.text_size(m.text_xs).text_color(p.text_muted.hsla());
+        // One fact of the last line: whole, or cut with an ellipsis when the
+        // row is narrower than it.
+        let fact = |text: String| div().max_w_full().min_w_0().truncate().child(text);
         let review_section = row.sections.first() == Some(&SectionKey::ReviewRequested);
-        let mut facts = div().flex().flex_1().min_w_0().items_center().gap(px(10.));
+        let mut facts = div()
+            .id(ElementId::Name(format!("inbox-facts-{}", row.id).into()))
+            .test_support()
+            .flex()
+            .flex_wrap()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap_x(px(10.))
+            .gap_y(px(2.));
         let people = if review_section {
             teams(row)
         } else {
             Vec::new()
         };
         if people.is_empty() {
-            facts = facts.children(row.author.clone().map(|a| div().flex_none().child(a)));
+            facts = facts.children(row.author.clone().map(fact));
         } else {
-            facts = facts.children(people.into_iter().map(|t| div().flex_none().child(t)));
+            facts = facts.children(people.into_iter().map(fact));
         }
         if let Some((glyph, text, color)) = checks_text(row, cx) {
             facts = facts.child(
@@ -536,7 +548,7 @@ impl InboxTab {
                     .gap(px(4.))
                     .text_color(color.hsla())
                     .child(icon(glyph, px(11.), color.hsla()))
-                    .child(text),
+                    .child(div().max_w(px(220.)).truncate().child(text)),
             );
         }
         if row.additions > 0 || row.deletions > 0 {
@@ -550,6 +562,8 @@ impl InboxTab {
             facts = facts.child(div().flex_none().text_color(color.hsla()).child(text));
         }
         let action = self.render_local(row, cx);
+        let full_title: SharedString = row.title.clone().into();
+        let full_repo: SharedString = format!("{} #{}", row.repo, row.number).into();
         let open = row.clone();
         let ring = p.surface_selected.mix(p.sage, 0.35);
         div()
@@ -559,6 +573,7 @@ impl InboxTab {
             .child(
                 div()
                     .id(("inbox-card", 0usize))
+                    .test_support()
                     .flex()
                     .flex_col()
                     .gap(px(5.))
@@ -583,8 +598,12 @@ impl InboxTab {
                             .gap(px(10.))
                             .child(
                                 div()
+                                    .id(ElementId::Name(format!("inbox-repo-{}", row.id).into()))
+                                    .test_support()
+                                    .min_w_0()
                                     .truncate()
-                                    .child(format!("{} #{}", row.repo, row.number)),
+                                    .child(full_repo.clone())
+                                    .tooltip(move |_, cx| tooltip(full_repo.clone(), cx)),
                             )
                             .child(div().flex_none().child(age(row.updated_at, now))),
                     )
@@ -608,7 +627,15 @@ impl InboxTab {
                                         .bg(p.blue.hsla()),
                                 )
                             })
-                            .child(div().min_w_0().truncate().child(row.title.clone()))
+                            .child(
+                                div()
+                                    .id(ElementId::Name(format!("inbox-title-{}", row.id).into()))
+                                    .test_support()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(row.title.clone())
+                                    .tooltip(move |_, cx| tooltip(full_title.clone(), cx)),
+                            )
                             .when(row.draft, |d| {
                                 d.child(
                                     div()
@@ -626,9 +653,14 @@ impl InboxTab {
                     )
                     .child(
                         meta(div())
+                            .id(ElementId::Name(format!("inbox-meta-{}", row.id).into()))
+                            .test_support()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap(px(10.))
+                            .justify_between()
+                            .gap_x(px(16.))
+                            .gap_y(px(4.))
                             .child(facts)
                             .child(action),
                     ),

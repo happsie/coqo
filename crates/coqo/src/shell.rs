@@ -87,6 +87,11 @@ pub const DEFAULT_WORKSPACE: &str = "default";
 const SAVE_DELAY: Duration = Duration::from_millis(300);
 const SIDEBAR_MIN: Pixels = px(180.);
 const SIDEBAR_MAX: Pixels = px(520.);
+/// How wide the default sidebar grows to fit its tabs: the editor beside it
+/// keeps its room (the in-code cards need it, #587). A drag goes further.
+const SIDEBAR_AUTO_MAX: Pixels = px(300.);
+/// The sidebar tabs' side padding.
+const SIDEBAR_TAB_PAD: f32 = 8.;
 
 /// Register the built-in tab kinds, chrome items and sidebar panes. Call once
 /// after `coqo_ui::init`.
@@ -1088,6 +1093,20 @@ impl Shell {
         }
     }
 
+    /// The sidebar's width on screen. A width the user dragged to is kept
+    /// as it is (the tab titles shorten with an ellipsis when it is
+    /// narrow). The default, which is also what a layout saved without a
+    /// drag holds, gives way to what the tab strip needs, so the tabs are
+    /// whole when a workspace opens.
+    fn shown_sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
+        let default = cx.tokens().metrics.sidebar_width;
+        if self.sidebar_width == default {
+            default.max(sidebar_fit(window, cx).min(SIDEBAR_AUTO_MAX))
+        } else {
+            self.sidebar_width
+        }
+    }
+
     fn select_pane(&mut self, id: SharedString, cx: &mut Context<Self>) {
         if self.sidebar_pane.as_ref() != Some(&id) {
             self.sidebar_pane = Some(id);
@@ -1515,6 +1534,8 @@ impl Shell {
                 )
                 .flex_shrink_1()
                 .min_w_0()
+                // Tighter than the dock's tabs: five of them fit a sidebar.
+                .px(px(SIDEBAR_TAB_PAD))
                 // The badge brings its own spacing, so one with nothing to
                 // show takes no room.
                 .gap_0()
@@ -1531,7 +1552,7 @@ impl Shell {
         panel(p.panel_raised, cx)
             .id("sidebar")
             .test_support()
-            .w(self.sidebar_width)
+            .w(self.shown_sidebar_width(window, cx))
             .flex_none()
             .child(self.switcher.clone())
             .child(strip)
@@ -1558,6 +1579,33 @@ impl Shell {
             )
             .into_any_element()
     }
+}
+
+/// The width the sidebar's tab strip needs to show every title whole
+/// (titles are measured in the semibold the selected tab uses; a pane with
+/// a badge gets room for one), at most [`SIDEBAR_MAX`].
+fn sidebar_fit(window: &Window, cx: &App) -> Pixels {
+    use coqo_ui::gpui::{FontWeight, TextRun};
+    let t = cx.tokens();
+    let m = &t.metrics;
+    let panes = SidebarPanes::all(cx);
+    let style = window.text_style();
+    let mut need = px(0.);
+    for pane in &panes {
+        let mut run: TextRun = style.to_run(pane.title.len());
+        run.font.weight = FontWeight::SEMIBOLD;
+        let line = window
+            .text_system()
+            .shape_line(pane.title.clone(), m.text_sm, &[run], None);
+        // The padding and the 1 px border on each side.
+        need += line.width + px(2. * SIDEBAR_TAB_PAD + 2.);
+        if pane.badge.is_some() {
+            need += px(26.);
+        }
+    }
+    // The strip's own gaps (4 px) and its padding, and the panel's border.
+    need += px(4.) * panes.len().saturating_sub(1) as f32 + m.gap * 2. + px(2.);
+    need.min(SIDEBAR_MAX)
 }
 
 fn region(id: &'static str, el: Div) -> AnyElement {
