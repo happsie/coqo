@@ -24,7 +24,7 @@ use std::ops::Range;
 
 use gpui_kit::component::input::{
     Enter, Escape, IndentInline, InlineToken, Input, InputContent, InputEvent, InputState,
-    MoveDown, MoveUp, Textarea, TextareaState,
+    MoveDown, MoveLeft, MoveRight, MoveUp, Textarea, TextareaState,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -65,6 +65,10 @@ pub enum PromptKey {
     Complete,
     /// `Escape` (only while capturing).
     Dismiss,
+    /// `Left` (only while capturing sideways).
+    Left,
+    /// `Right` (only while capturing sideways).
+    Right,
 }
 
 /// An atomic chip in the text, such as `@src/main.rs`.
@@ -93,6 +97,8 @@ pub struct PromptInput {
     state: Entity<TextareaState>,
     /// Popover keys go to the owner.
     capture: bool,
+    /// `Left` and `Right` go to the owner too (a menu with submenus).
+    capture_sideways: bool,
     /// The text last set by [`Self::recall`], while it is unchanged.
     recalled: Option<SharedString>,
     /// `Up` / `Down` at the first / last line are reported.
@@ -148,6 +154,7 @@ impl PromptInput {
         Self {
             state,
             capture: false,
+            capture_sideways: false,
             recalled: None,
             edge_keys: false,
             _events: events,
@@ -283,6 +290,12 @@ impl PromptInput {
         self.capture = capture;
     }
 
+    /// While on (and capturing), `Left` and `Right` are reported as well,
+    /// instead of moving the cursor.
+    pub fn set_capture_sideways(&mut self, on: bool) {
+        self.capture_sideways = on;
+    }
+
     /// Whether keys are captured.
     pub fn is_capturing(&self) -> bool {
         self.capture
@@ -296,6 +309,9 @@ impl PromptInput {
     }
 
     fn key(&self, key: PromptKey, cx: &App) -> bool {
+        if matches!(key, PromptKey::Left | PromptKey::Right) {
+            return self.capture && self.capture_sideways;
+        }
         if self.capture {
             return true;
         }
@@ -333,6 +349,12 @@ impl Render for PromptInput {
             )
             .capture_action(
                 cx.listener(|this, _: &MoveDown, _, cx| this.capture_key(PromptKey::Down, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &MoveLeft, _, cx| this.capture_key(PromptKey::Left, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &MoveRight, _, cx| this.capture_key(PromptKey::Right, cx)),
             )
             .capture_action(cx.listener(|this, enter: &Enter, _, cx| {
                 if !enter.shift && !enter.secondary {
@@ -572,6 +594,21 @@ mod tests {
         h.press("enter");
         assert!(h.events.borrow().contains(&PromptInputEvent::Submit));
         assert_eq!(h.text(), "ab", "a submitting Enter adds no newline");
+    }
+
+    #[test]
+    fn left_and_right_are_reported_only_when_captured_sideways() {
+        let mut h = open();
+        h.with(|i, window, cx| i.set_text("ab", window, cx));
+        h.with(|i, _, _| i.set_capture(true));
+        h.press("left");
+        h.press("right");
+        assert_eq!(h.keys(), [], "moves the cursor");
+        h.with(|i, _, _| i.set_capture_sideways(true));
+        h.press("left");
+        h.press("right");
+        assert_eq!(h.keys(), [PromptKey::Left, PromptKey::Right]);
+        assert_eq!(h.text(), "ab");
     }
 
     #[test]

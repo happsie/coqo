@@ -73,6 +73,10 @@ const COLUMN: f32 = 760.;
 /// Lines of tool output shown when a tool call is expanded.
 const MAX_OUTPUT_LINES: usize = 40;
 
+/// Where a menu was painted and how wide the window is.
+type MenuGeometry =
+    std::rc::Rc<std::cell::Cell<Option<(coqo_ui::gpui::Bounds<coqo_ui::gpui::Pixels>, f32)>>>;
+
 /// A chat session's tab.
 pub struct ChatTab {
     session: SessionId,
@@ -96,6 +100,11 @@ pub struct ChatTab {
     closed_by: Option<coqo_ui::gpui::Point<coqo_ui::gpui::Pixels>>,
     /// Scrolls a long dropdown (Claude offers a dozen models).
     menu_scroll: coqo_ui::gpui::ScrollHandle,
+    /// Scrolls the open submenu.
+    sub_scroll: coqo_ui::gpui::ScrollHandle,
+    /// Where the open model or session menu was last painted, and the
+    /// window's size: which side its submenu opens on.
+    menu_geometry: MenuGeometry,
     /// The workspace's files, for @-mentions.
     files: composer::FileIndex,
     /// Mentioned files by URI, for embedding their contents.
@@ -186,6 +195,8 @@ impl ChatTab {
             dismissed: None,
             closed_by: None,
             menu_scroll: coqo_ui::gpui::ScrollHandle::new(),
+            sub_scroll: coqo_ui::gpui::ScrollHandle::new(),
+            menu_geometry: std::rc::Rc::default(),
             files: composer::FileIndex::default(),
             targets: HashMap::new(),
             history: None,

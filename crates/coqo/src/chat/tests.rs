@@ -1319,11 +1319,16 @@ fn the_mode_dropdown_switches_the_mode() {
     let chat = ui.new_chat();
     ui.wait_for("the modes", |ui| ui.shows("chat-session"));
     ui.frame(|window, cx| window.click("chat-session", cx));
+    // The menu has a row for the mode; its values are behind it.
+    assert!(ui.shows("chat-menu-item-mode"));
+    assert!(!ui.shows("chat-mode-option-default"));
+    ui.frame(|window, cx| window.click("chat-menu-item-mode", cx));
     assert!(ui.shows("chat-mode-option-default"));
     // A second click on the button closes it again.
     ui.frame(|window, cx| window.click("chat-session", cx));
     assert!(!ui.shows("chat-menu"));
     ui.frame(|window, cx| window.click("chat-session", cx));
+    ui.frame(|window, cx| window.click("chat-menu-item-mode", cx));
     ui.frame(|window, cx| window.click(name("chat-mode-option-plan"), cx));
     ui.wait_for("setMode", |ui| {
         fixture
@@ -1339,8 +1344,12 @@ fn the_mode_dropdown_switches_the_mode() {
             })
     });
     assert!(!ui.shows("chat-menu"));
-    // The keyboard works in the menu too: the first row is Manual.
+    // The keyboard works in the menu too: Enter opens the submenu on the
+    // current mode (Plan); Up to Manual, Enter.
     ui.frame(|window, cx| window.click("chat-session", cx));
+    ui.press("enter");
+    assert!(ui.shows("chat-mode-option-default"));
+    ui.press("up");
     ui.press("enter");
     ui.wait_for("setMode default", |_| {
         fixture
@@ -1389,11 +1398,21 @@ fn the_model_menu_picks_a_model_and_an_effort_and_the_session_menu_flips_fast_mo
     ] {
         assert!(!ui.shows(gone), "{gone}");
     }
-    // The model, by mouse: both sections are in the one menu, and picking
-    // closes it.
+    // The model, by mouse: one row per option, each opening its values
+    // beside it; picking closes the menu.
     ui.frame(|window, cx| window.click("chat-config", cx));
+    assert!(ui.shows("chat-menu-item-model"));
+    assert!(ui.shows("chat-menu-item-effort"));
+    assert!(!ui.shows("chat-config-option-model-opus"));
+    ui.frame(|window, cx| window.click("chat-menu-item-model", cx));
+    assert!(ui.shows("chat-submenu"));
     assert!(ui.shows("chat-config-option-model-opus"));
+    assert!(!ui.shows("chat-config-option-effort-low"));
+    // Another row's submenu replaces it.
+    ui.frame(|window, cx| window.click("chat-menu-item-effort", cx));
     assert!(ui.shows("chat-config-option-effort-low"));
+    assert!(!ui.shows("chat-config-option-model-opus"));
+    ui.frame(|window, cx| window.click("chat-menu-item-model", cx));
     ui.frame(|window, cx| window.click(name("chat-config-option-model-sonnet"), cx));
     ui.wait_for("the model", |ui| {
         fixture.provider.calls().contains(&Call::SetConfigOption(
@@ -1404,12 +1423,17 @@ fn the_model_menu_picks_a_model_and_an_effort_and_the_session_menu_flips_fast_mo
     assert!(!ui.shows("chat-menu"));
     assert_eq!(model_chip(&mut ui).as_deref(), Some("Sonnet · Medium"));
 
-    // The effort, by keyboard: the menu opens on Sonnet; Down to Low,
-    // Medium, High, Enter.
+    // The effort, by keyboard: Down to the Effort row, Right opens it on
+    // Medium; Left closes it, Right opens it again; Down to High, Enter.
     ui.frame(|window, cx| window.click("chat-config", cx));
-    for _ in 0..3 {
-        ui.press("down");
-    }
+    ui.press("down");
+    ui.press("right");
+    assert!(ui.shows("chat-config-option-effort-low"));
+    ui.press("left");
+    assert!(!ui.shows("chat-config-option-effort-low"));
+    assert!(ui.shows("chat-menu"), "Left closes only the submenu");
+    ui.press("right");
+    ui.press("down");
     ui.press("enter");
     ui.wait_for("the effort", |ui| {
         fixture.provider.calls().contains(&Call::SetConfigOption(
@@ -1422,6 +1446,7 @@ fn the_model_menu_picks_a_model_and_an_effort_and_the_session_menu_flips_fast_mo
 
     // Fast mode is a switch in the session menu, which stays open.
     ui.frame(|window, cx| window.click("chat-session", cx));
+    assert!(ui.shows("chat-menu-item-mode") && ui.shows("chat-menu-item-skeleton"));
     ui.frame(|window, cx| window.click("chat-config-fast", cx));
     ui.wait_for("fast mode", |ui| {
         option_value(ui, &chat, "fast").as_deref() == Some("On")
@@ -1475,13 +1500,18 @@ fn the_menus_only_offer_what_the_session_advertises() {
     ui.wait_for("the model chip", |ui| ui.shows("chat-config"));
     assert_eq!(model_chip(&mut ui).as_deref(), Some("Opus"));
     ui.frame(|window, cx| window.click("chat-config", cx));
+    assert!(ui.shows("chat-menu-item-model"));
+    assert!(!ui.shows("chat-menu-item-effort"));
+    ui.frame(|window, cx| window.click("chat-menu-item-model", cx));
     assert!(ui.shows("chat-config-option-model-sonnet"));
     assert!(!ui.shows("chat-config-option-effort-low"));
     ui.frame(|window, cx| window.click("chat-config", cx));
     // No fast mode and no session modes: just the skeleton choice.
     ui.frame(|window, cx| window.click("chat-session", cx));
     assert!(!ui.shows("chat-config-fast"));
-    assert!(!ui.shows("chat-mode-option-plan"));
+    assert!(!ui.shows("chat-menu-item-mode"));
+    assert!(ui.shows("chat-menu-item-skeleton"));
+    ui.frame(|window, cx| window.click("chat-menu-item-skeleton", cx));
     assert!(ui.shows("chat-skeleton-option-auto"));
 
     // A session with no options at all has no model chip.
@@ -1569,6 +1599,7 @@ fn a_mode_config_option_replaces_the_mode_chip() {
     });
     ui.frame(|window, cx| window.click("chat-session", cx));
     assert!(!ui.shows("chat-mode-option-plan"));
+    ui.frame(|window, cx| window.click("chat-menu-item-mode", cx));
     ui.frame(|window, cx| window.click(name("chat-config-option-mode-plan"), cx));
     ui.wait_for("the mode", |ui| {
         ui.cx.read(|cx| {
@@ -3404,6 +3435,7 @@ fn the_skeleton_chip_sets_the_chats_own_mode() {
     // The setting's default shows until the chat chooses.
     assert_eq!(ui.listed()[0].skeleton_mode, None);
     ui.frame(|window, cx| window.click("chat-session", cx));
+    ui.frame(|window, cx| window.click("chat-menu-item-skeleton", cx));
     for mode in ["always", "auto", "never"] {
         assert!(ui.shows(&format!("chat-skeleton-option-{mode}")), "{mode}");
     }
@@ -3422,6 +3454,7 @@ fn the_skeleton_chip_sets_the_chats_own_mode() {
 
     // Always, before the first prompt: the agent goes to plan mode.
     ui.frame(|window, cx| window.click("chat-session", cx));
+    ui.frame(|window, cx| window.click("chat-menu-item-skeleton", cx));
     ui.frame(|window, cx| window.click(name("chat-skeleton-option-always"), cx));
     ui.wait_for("plan mode", |ui| {
         ui.listed()[0].skeleton_mode == Some(SkeletonMode::Always)
@@ -3430,4 +3463,51 @@ fn the_skeleton_chip_sets_the_chats_own_mode() {
                 .calls()
                 .contains(&Call::SetMode("plan".into()))
     });
+}
+
+#[test]
+fn a_submenu_closes_on_escape_before_the_menu_and_stays_inside_the_window() {
+    use coqo_ui::gpui::{px, size};
+    let provider = ScriptedProvider::new().on_start([
+        AgentUpdate::Modes(test_modes()),
+        AgentUpdate::ConfigOptions(test_config_options()),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let _chat = ui.new_chat();
+    ui.wait_for("the model chip", |ui| ui.shows("chat-config"));
+
+    // Escape closes the submenu first, then the menu.
+    ui.frame(|window, cx| window.click("chat-config", cx));
+    ui.press("enter");
+    assert!(ui.shows("chat-submenu"));
+    ui.press("escape");
+    assert!(!ui.shows("chat-submenu"));
+    assert!(ui.shows("chat-menu"));
+    ui.press("escape");
+    assert!(!ui.shows("chat-menu"));
+
+    // Whatever the width, the submenu fits in the window: on the right of
+    // the menu, or flipped to its left.
+    for width in [1440., 900., 700.] {
+        ui.frame(|window, _| window.resize(size(px(width), px(900.))));
+        ui.cx.run_until_parked();
+        ui.frame(|window, cx| window.click("chat-config", cx));
+        ui.frame(|window, cx| window.click("chat-menu-item-model", cx));
+        let (menu, sub) = ui.frame(|window, _| {
+            (
+                window.find("chat-menu").bounds(),
+                window.find("chat-submenu").bounds(),
+            )
+        });
+        assert!(
+            sub.left() >= px(0.) && sub.right() <= px(width),
+            "at {width}: {sub:?}"
+        );
+        assert!(
+            sub.right() <= menu.left() || sub.left() >= menu.right(),
+            "at {width}: the submenu doesn't cover the menu: {sub:?} {menu:?}"
+        );
+        ui.frame(|window, cx| window.click("chat-config", cx));
+    }
 }

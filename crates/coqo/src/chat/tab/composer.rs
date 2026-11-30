@@ -49,8 +49,8 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, Context, Focusable as _, FontWeight, HighlightStyle, Hsla,
         InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Point,
-        SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, deferred,
-        div, prelude::FluentBuilder as _, px, relative, white,
+        SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Window, canvas,
+        deferred, div, prelude::FluentBuilder as _, px, relative, white,
     },
     input::{Mention, MentionSpan, PromptKey},
     widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, section_label, tooltip},
@@ -139,11 +139,13 @@ pub enum Popover {
     },
     /// The provider dropdown.
     Provider { selected: usize },
-    /// The model menu: a section per select option the session advertises
-    /// (model, effort, …).
-    Model { selected: usize },
-    /// The session menu: toggles, the mode and the skeleton mode.
-    Session { selected: usize },
+    /// The model menu: a row per select option the session advertises
+    /// (model, effort, …), each opening a submenu of its values. `sub` is
+    /// the highlighted value while the submenu of row `selected` is open.
+    Model { selected: usize, sub: Option<usize> },
+    /// The session menu: toggles, and the mode and the skeleton mode as
+    /// submenus.
+    Session { selected: usize, sub: Option<usize> },
 }
 
 impl Popover {
@@ -152,8 +154,27 @@ impl Popover {
             Self::Mention { selected, .. }
             | Self::Command { selected, .. }
             | Self::Provider { selected }
-            | Self::Model { selected }
-            | Self::Session { selected } => *selected,
+            | Self::Model { selected, .. }
+            | Self::Session { selected, .. } => *selected,
+        }
+    }
+
+    /// Whether this is the model or session menu, the ones with submenus.
+    fn has_items(&self) -> bool {
+        matches!(self, Self::Model { .. } | Self::Session { .. })
+    }
+
+    /// The highlighted value of the open submenu, if one is open.
+    fn sub(&self) -> Option<usize> {
+        match self {
+            Self::Model { sub, .. } | Self::Session { sub, .. } => *sub,
+            _ => None,
+        }
+    }
+
+    fn set_sub(&mut self, ix: Option<usize>) {
+        if let Self::Model { sub, .. } | Self::Session { sub, .. } = self {
+            *sub = ix;
         }
     }
 
@@ -162,8 +183,8 @@ impl Popover {
             Self::Mention { selected, .. }
             | Self::Command { selected, .. }
             | Self::Provider { selected }
-            | Self::Model { selected }
-            | Self::Session { selected } => *selected = ix,
+            | Self::Model { selected, .. }
+            | Self::Session { selected, .. } => *selected = ix,
         }
     }
 
@@ -198,16 +219,57 @@ enum RowKind {
     Skeleton(SkeletonMode),
 }
 
-/// One row of the model or session menu.
+/// One row of the model or session menu: a value of an option, or a toggle.
 #[derive(Clone, Debug)]
 struct MenuRow {
     kind: RowKind,
-    /// The section label above the first row of a section.
+    /// The option it belongs to (its config id, `mode`, `skeleton`), or the
+    /// toggle's config id.
+    key: String,
+    /// The option's name ("Model", "Effort"), or the toggle's name.
+    title: String,
+    /// The heading above the first value of a group, in the submenu.
     section: String,
     name: String,
     detail: Option<String>,
     /// Checked (a single choice) or switched on (a toggle).
     current: bool,
+}
+
+/// A row of the model or session menu itself.
+#[derive(Clone, Debug)]
+enum MenuItem {
+    /// A switch.
+    Toggle(MenuRow),
+    /// An option, with its values in a submenu beside the row.
+    Submenu {
+        key: String,
+        title: String,
+        /// The current value's name.
+        value: String,
+        rows: Vec<MenuRow>,
+    },
+}
+
+/// How wide a submenu is.
+const SUBMENU_W: f32 = 260.;
+
+/// Which side of the menu a submenu opens on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Right,
+    Left,
+}
+
+/// The side a submenu of width `sub_w` opens on, for a menu spanning
+/// `left..right` in a window `window_w` wide: right, unless it doesn't fit
+/// there and fits better on the left.
+fn submenu_side(left: f32, right: f32, window_w: f32, sub_w: f32) -> Side {
+    if right + sub_w <= window_w || window_w - right >= left {
+        Side::Right
+    } else {
+        Side::Left
+    }
 }
 
 /// How many section labels sit above row `ix` (inclusive) in `rows`.
@@ -644,19 +706,20 @@ impl ChatTab {
     /// Open the model menu (screenshots).
     #[cfg(test)]
     pub fn set_preview_model_menu(&mut self, cx: &App) {
-        let menu = Popover::Model { selected: 0 };
-        let selected = self
-            .menu_rows(&menu, cx)
-            .iter()
-            .position(|r| r.current)
-            .unwrap_or(0);
-        self.popover = Some(Popover::Model { selected });
+        let _ = cx;
+        self.popover = Some(Popover::Model {
+            selected: 0,
+            sub: None,
+        });
     }
 
     /// Open the session menu (screenshots).
     #[cfg(test)]
     pub fn set_preview_session_menu(&mut self) {
-        self.popover = Some(Popover::Session { selected: 0 });
+        self.popover = Some(Popover::Session {
+            selected: 0,
+            sub: None,
+        });
     }
 
     /// Use `paths` under `root` as the workspace's files, without a daemon
@@ -813,7 +876,11 @@ impl ChatTab {
             Some(_) => true,
             None => false,
         };
-        self.composer.update(cx, |c, _| c.set_capture(capture));
+        let sideways = self.popover.as_ref().is_some_and(Popover::has_items);
+        self.composer.update(cx, |c, _| {
+            c.set_capture(capture);
+            c.set_capture_sideways(sideways);
+        });
     }
 
     fn popover_len(&self, cx: &App) -> usize {
@@ -822,7 +889,7 @@ impl ChatTab {
             Some(Popover::Command { matches, .. }) => matches.len(),
             Some(Popover::Provider { .. }) => self.providers.len(),
             Some(menu @ (Popover::Model { .. } | Popover::Session { .. })) => {
-                self.menu_rows(menu, cx).len()
+                self.menu_items(menu, cx).len()
             }
             None => 0,
         }
@@ -878,6 +945,8 @@ impl ChatTab {
                                 config: option.id.clone(),
                                 value: entry.value.clone(),
                             },
+                            key: option.id.clone(),
+                            title: option.name.clone(),
                             section: entry.group.clone().unwrap_or_else(|| option.name.clone()),
                             name: entry.name.clone(),
                             detail: entry.description.clone(),
@@ -894,6 +963,8 @@ impl ChatTab {
                                 config: option.id.clone(),
                                 on: *current_value,
                             },
+                            key: option.id.clone(),
+                            title: option.name.clone(),
                             section: "Settings".into(),
                             name: option.name.clone(),
                             detail: option.description.clone(),
@@ -917,6 +988,8 @@ impl ChatTab {
                                     config: option.id.clone(),
                                     value: entry.value.clone(),
                                 },
+                                key: "mode".into(),
+                                title: "Mode".into(),
                                 section: option.name.clone(),
                                 name: entry.name.clone(),
                                 detail: entry.description.clone(),
@@ -928,6 +1001,8 @@ impl ChatTab {
                     for mode in &modes.available_modes {
                         rows.push(MenuRow {
                             kind: RowKind::Mode(mode.id.clone()),
+                            key: "mode".into(),
+                            title: "Mode".into(),
                             section: "Mode".into(),
                             name: mode.name.clone(),
                             detail: mode.description.clone(),
@@ -939,7 +1014,9 @@ impl ChatTab {
                 for (mode, name, detail) in SKELETON_MODES {
                     rows.push(MenuRow {
                         kind: RowKind::Skeleton(mode),
-                        section: "Skeleton first".into(),
+                        key: "skeleton".into(),
+                        title: "Skeleton".into(),
+                        section: "Skeleton".into(),
                         name: name.into(),
                         detail: Some(detail.into()),
                         current: mode == current,
@@ -949,6 +1026,170 @@ impl ChatTab {
             _ => {}
         }
         rows
+    }
+
+    /// The rows of the model or session menu: a switch per toggle, a row
+    /// per option with its values behind it.
+    fn menu_items(&self, menu: &Popover, cx: &App) -> Vec<MenuItem> {
+        let mut items: Vec<MenuItem> = Vec::new();
+        for row in self.menu_rows(menu, cx) {
+            if matches!(row.kind, RowKind::Toggle { .. }) {
+                items.push(MenuItem::Toggle(row));
+                continue;
+            }
+            if let Some(MenuItem::Submenu {
+                key, value, rows, ..
+            }) = items.last_mut()
+                && *key == row.key
+            {
+                if row.current {
+                    value.clone_from(&row.name);
+                }
+                rows.push(row);
+                continue;
+            }
+            items.push(MenuItem::Submenu {
+                key: row.key.clone(),
+                title: row.title.clone(),
+                value: if row.current {
+                    row.name.clone()
+                } else {
+                    String::new()
+                },
+                rows: vec![row],
+            });
+        }
+        items
+    }
+
+    /// The values of the submenu of menu row `item`, if it is one.
+    fn submenu_rows(&self, menu: &Popover, item: usize, cx: &App) -> Vec<MenuRow> {
+        match self.menu_items(menu, cx).into_iter().nth(item) {
+            Some(MenuItem::Submenu { rows, .. }) => rows,
+            _ => Vec::new(),
+        }
+    }
+
+    /// Open the submenu of menu row `item` (a toggle has none), on its
+    /// current value.
+    fn open_submenu(&mut self, item: usize, cx: &mut Context<Self>) {
+        let Some(menu) = self.popover.clone().filter(Popover::has_items) else {
+            return;
+        };
+        let rows = self.submenu_rows(&menu, item, cx);
+        let at = rows.iter().position(|r| r.current).unwrap_or(0);
+        if let Some(p) = &mut self.popover {
+            p.set_selected(item);
+            p.set_sub((!rows.is_empty()).then_some(at));
+        }
+        self.reveal_sub(cx);
+        cx.notify();
+    }
+
+    /// A key in the model or session menu: Up and Down move through the
+    /// rows, or the values of the open submenu; Right and Enter open one,
+    /// Left and Escape close it.
+    fn on_menu_key(&mut self, key: PromptKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.popover.clone().filter(Popover::has_items) else {
+            return;
+        };
+        let items = self.menu_items(&menu, cx);
+        let selected = menu.selected().min(items.len().saturating_sub(1));
+        match (key, menu.sub()) {
+            (PromptKey::Up | PromptKey::Down, None) if !items.is_empty() => {
+                let step = if key == PromptKey::Up {
+                    items.len() - 1
+                } else {
+                    1
+                };
+                if let Some(p) = &mut self.popover {
+                    p.set_selected((selected + step) % items.len());
+                }
+                self.reveal_selected(cx);
+            }
+            (PromptKey::Up | PromptKey::Down, Some(at)) => {
+                let len = self.submenu_rows(&menu, selected, cx).len().max(1);
+                let step = if key == PromptKey::Up { len - 1 } else { 1 };
+                if let Some(p) = &mut self.popover {
+                    p.set_sub(Some((at + step) % len));
+                }
+                self.reveal_sub(cx);
+            }
+            (PromptKey::Right | PromptKey::Accept | PromptKey::Complete, None) => {
+                match items.get(selected) {
+                    Some(MenuItem::Submenu { .. }) => self.open_submenu(selected, cx),
+                    Some(MenuItem::Toggle(_)) if key != PromptKey::Right => {
+                        self.pick(selected, window, cx);
+                    }
+                    _ => {}
+                }
+            }
+            (PromptKey::Accept | PromptKey::Complete, Some(at)) => {
+                self.pick_option(selected, at, window, cx);
+            }
+            (PromptKey::Left | PromptKey::Dismiss, Some(_)) => {
+                if let Some(p) = &mut self.popover {
+                    p.set_sub(None);
+                }
+            }
+            (PromptKey::Dismiss, None) => self.close_popover(true, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The pointer is on menu row `ix`: an option opens its submenu, a
+    /// toggle closes any.
+    fn hover_item(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(menu) = self.popover.clone().filter(Popover::has_items) else {
+            return;
+        };
+        if menu.selected() == ix && menu.sub().is_some() {
+            return;
+        }
+        match self.menu_items(&menu, cx).get(ix) {
+            Some(MenuItem::Submenu { .. }) => self.open_submenu(ix, cx),
+            Some(MenuItem::Toggle(_)) => {
+                if let Some(p) = &mut self.popover {
+                    p.set_selected(ix);
+                    p.set_sub(None);
+                }
+                cx.notify();
+            }
+            None => {}
+        }
+    }
+
+    /// The pointer is on value `opt` of the open submenu.
+    fn hover_option(&mut self, opt: usize, cx: &mut Context<Self>) {
+        if let Some(p) = self
+            .popover
+            .as_mut()
+            .filter(|p| p.sub().is_some_and(|s| s != opt))
+        {
+            p.set_sub(Some(opt));
+            cx.notify();
+        }
+    }
+
+    /// Choose value `opt` of menu row `item`, and close the menu.
+    fn pick_option(
+        &mut self,
+        item: usize,
+        opt: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.popover.take().filter(Popover::has_items) else {
+            return;
+        };
+        self.sync_capture(cx);
+        if let Some(row) = self.submenu_rows(&menu, item, cx).into_iter().nth(opt) {
+            self.apply_row(row.kind, cx);
+        }
+        let focus = self.composer.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     /// Close the popover. `dismiss` keeps a completion closed until the text
@@ -983,6 +1224,10 @@ impl ChatTab {
             }
             return;
         }
+        if self.popover.as_ref().is_some_and(Popover::has_items) {
+            self.on_menu_key(key, window, cx);
+            return;
+        }
         let len = self.popover_len(cx);
         match key {
             PromptKey::Up | PromptKey::Down if len > 0 => {
@@ -1004,7 +1249,12 @@ impl ChatTab {
 
     /// Escape from the composer: close the popover, or stop the turn.
     pub(super) fn on_composer_cancel(&mut self, cx: &mut Context<Self>) {
-        if self.popover.is_some() {
+        if self.popover.as_ref().is_some_and(|p| p.sub().is_some()) {
+            if let Some(p) = &mut self.popover {
+                p.set_sub(None);
+            }
+            cx.notify();
+        } else if self.popover.is_some() {
             self.close_popover(true, cx);
         } else {
             self.cancel(cx);
@@ -1013,20 +1263,33 @@ impl ChatTab {
 
     /// Pick row `ix` of the popover.
     fn pick(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // A toggle flips and the menu stays open.
-        if let Some(menu @ Popover::Session { .. }) = &self.popover
-            && let Some(MenuRow {
-                kind: RowKind::Toggle { config, on },
-                ..
-            }) = self.menu_rows(menu, cx).into_iter().nth(ix)
-        {
-            if let Some(p) = &mut self.popover {
-                p.set_selected(ix);
+        // In the model and session menus a toggle flips (the menu stays
+        // open), and an option opens or closes its submenu.
+        if let Some(menu) = self.popover.clone().filter(Popover::has_items) {
+            match self.menu_items(&menu, cx).into_iter().nth(ix) {
+                Some(MenuItem::Toggle(MenuRow {
+                    kind: RowKind::Toggle { config, on },
+                    ..
+                })) => {
+                    if let Some(p) = &mut self.popover {
+                        p.set_selected(ix);
+                        p.set_sub(None);
+                    }
+                    self.set_config_option(config, ConfigValue::Boolean(!on), cx);
+                    let focus = self.composer.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                    cx.notify();
+                }
+                Some(MenuItem::Submenu { .. }) => {
+                    // Hovering opened it already; a click keeps it open.
+                    if menu.selected() != ix || menu.sub().is_none() {
+                        self.open_submenu(ix, cx);
+                    }
+                    let focus = self.composer.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
+                _ => {}
             }
-            self.set_config_option(config, ConfigValue::Boolean(!on), cx);
-            let focus = self.composer.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
-            cx.notify();
             return;
         }
         let Some(popover) = self.popover.take() else {
@@ -1060,11 +1323,7 @@ impl ChatTab {
                     self.switch_provider(id, window, cx);
                 }
             }
-            menu @ (Popover::Model { .. } | Popover::Session { .. }) => {
-                if let Some(row) = self.menu_rows(&menu, cx).into_iter().nth(ix) {
-                    self.apply_row(row.kind, cx);
-                }
-            }
+            Popover::Model { .. } | Popover::Session { .. } => {}
         }
         let focus = self.composer.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -1544,19 +1803,25 @@ impl ChatTab {
     }
 
     /// Scroll an open dropdown so its selected row shows.
-    fn reveal_selected(&self, cx: &App) {
+    fn reveal_selected(&self, _cx: &App) {
         let Some(menu) = self.popover.as_ref().filter(|p| p.is_menu()) else {
             return;
         };
-        let selected = menu.selected();
-        // A menu's section labels are rows of the list too.
-        let labels = match menu {
-            Popover::Model { .. } | Popover::Session { .. } => {
-                labels_through(&self.menu_rows(menu, cx), selected)
-            }
-            _ => 0,
+        self.menu_scroll.scroll_to_item(menu.selected());
+    }
+
+    /// Scroll the open submenu so its highlighted value shows.
+    fn reveal_sub(&self, cx: &App) {
+        let Some(menu) = self.popover.as_ref().filter(|p| p.has_items()) else {
+            return;
         };
-        self.menu_scroll.scroll_to_item(selected + labels);
+        let Some(at) = menu.sub() else {
+            return;
+        };
+        // The group headings are rows of the list too.
+        let rows = self.submenu_rows(menu, menu.selected(), cx);
+        self.sub_scroll
+            .scroll_to_item(at + labels_through(&rows, at));
     }
 }
 
@@ -1615,7 +1880,11 @@ impl ChatTab {
         ix: usize,
         selected: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + coqo_ui::gpui::ParentElement + coqo_ui::gpui::Styled + use<> {
+    ) -> impl IntoElement
+    + coqo_ui::gpui::ParentElement
+    + coqo_ui::gpui::Styled
+    + coqo_ui::gpui::StatefulInteractiveElement
+    + use<> {
         let p = cx.tokens().palette.clone();
         div()
             .id(coqo_ui::gpui::ElementId::Name(id))
@@ -1798,13 +2067,9 @@ impl ChatTab {
             .test_support()
             .w(px(300.))
             .py(px(6.))
-            .text_size(m.text_sm)
-            .on_mouse_down_out(
-                cx.listener(|this, e: &coqo_ui::gpui::MouseDownEvent, _, cx| {
-                    this.closed_by = Some(e.position);
-                    this.close_popover(false, cx);
-                }),
-            );
+            .text_size(m.text_sm);
+        // The open submenu, beside the card.
+        let mut sub_el: Option<AnyElement> = None;
         // At most about seven rows with descriptions, then it scrolls.
         let mut list = div()
             .id("chat-menu-list")
@@ -1867,79 +2132,228 @@ impl ChatTab {
                 );
             }
             Popover::Model { .. } | Popover::Session { .. } => {
-                let rows = self.menu_rows(popover_state, cx);
+                let items = self.menu_items(popover_state, cx);
                 let session = matches!(popover_state, Popover::Session { .. });
                 if session {
                     card = card.w(px(340.));
                 }
-                let mut section: Option<String> = None;
-                for (ix, r) in rows.iter().enumerate() {
-                    // A section's name sits above its first row.
-                    if section.as_ref() != Some(&r.section) {
-                        section = Some(r.section.clone());
-                        list = list.child(
-                            div()
-                                .px(px(10.))
-                                .pt(px(if ix == 0 { 4. } else { 10. }))
-                                .pb(px(4.))
-                                .child(section_label(r.section.clone(), cx)),
-                        );
-                    }
-                    let id = match &r.kind {
-                        RowKind::Value { config, value } => {
-                            format!("chat-config-option-{config}-{value}")
-                        }
-                        RowKind::Toggle { config, .. } => format!("chat-config-{config}"),
-                        RowKind::Mode(mode) => format!("chat-mode-option-{mode}"),
-                        RowKind::Skeleton(mode) => {
-                            format!("chat-skeleton-option-{}", mode.as_str())
-                        }
-                    };
-                    let toggle = matches!(r.kind, RowKind::Toggle { .. });
-                    list = list.child(
-                        self.render_row(id.into(), ix, ix == selected, cx)
-                            .items_start()
+                for (ix, item) in items.iter().enumerate() {
+                    list = list.child(match item {
+                        MenuItem::Toggle(r) => {
+                            let tip = r.detail.clone();
+                            self.render_row(
+                                format!("chat-config-{}", r.key).into(),
+                                ix,
+                                ix == selected,
+                                cx,
+                            )
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.hover_item(ix, cx);
+                                }
+                            }))
+                            .when_some(tip, |d, tip| {
+                                d.tooltip(move |_, cx| tooltip(tip.clone(), cx))
+                            })
                             .child(
                                 div()
-                                    .pt(px(2.))
-                                    .w(px(14.))
-                                    .flex_none()
-                                    .when(r.current && !toggle, |d| {
-                                        d.child(icon(Icon::Check, px(13.), p.sage.hsla()))
-                                    }),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(p.text.hsla())
+                                    .child(r.title.clone()),
                             )
+                            .child(switch(r.current, cx))
+                            .into_any_element()
+                        }
+                        MenuItem::Submenu {
+                            key, title, value, ..
+                        } => self
+                            .render_row(
+                                format!("chat-menu-item-{key}").into(),
+                                ix,
+                                ix == selected,
+                                cx,
+                            )
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    this.hover_item(ix, cx);
+                                }
+                            }))
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(div().text_color(p.text.hsla()).child(r.name.clone()))
-                                    .children(r.detail.clone().map(|d| {
+                                    .gap(px(6.))
+                                    .child(
                                         div()
-                                            .text_size(m.text_xs)
-                                            .text_color(p.text_subtle.hsla())
-                                            .child(d)
-                                    })),
+                                            .flex_none()
+                                            .text_color(p.text.hsla())
+                                            .child(title.clone()),
+                                    )
+                                    .child(div().text_color(p.text_subtle.hsla()).child("·"))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(p.text_muted.hsla())
+                                            .child(value.clone()),
+                                    ),
                             )
-                            .when(toggle, |d| d.child(switch(r.current, cx))),
+                            .child(icon(Icon::ChevronRight, px(12.), p.text_muted.hsla()))
+                            .into_any_element(),
+                    });
+                }
+                // The submenu of the highlighted row, when open.
+                let open_rows = popover_state
+                    .sub()
+                    .map(|at| (at, selected, self.submenu_rows(popover_state, selected, cx)));
+                if let Some((at, item, rows)) = open_rows.filter(|(_, _, rows)| !rows.is_empty()) {
+                    let mut values = div()
+                        .id("chat-submenu-list")
+                        .flex()
+                        .flex_col()
+                        .px(px(6.))
+                        .max_h(px(360.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.sub_scroll);
+                    let mut heading: Option<String> = None;
+                    for (opt, r) in rows.iter().enumerate() {
+                        // A group's name sits above its first value.
+                        if r.section != r.title && heading.as_ref() != Some(&r.section) {
+                            values = values.child(
+                                div()
+                                    .px(px(10.))
+                                    .pt(px(if opt == 0 { 4. } else { 10. }))
+                                    .pb(px(4.))
+                                    .child(section_label(r.section.clone(), cx)),
+                            );
+                        }
+                        heading = Some(r.section.clone());
+                        let id = match &r.kind {
+                            RowKind::Value { config, value } => {
+                                format!("chat-config-option-{config}-{value}")
+                            }
+                            RowKind::Toggle { config, .. } => format!("chat-config-{config}"),
+                            RowKind::Mode(mode) => format!("chat-mode-option-{mode}"),
+                            RowKind::Skeleton(mode) => {
+                                format!("chat-skeleton-option-{}", mode.as_str())
+                            }
+                        };
+                        values = values.child(
+                            div()
+                                .id(coqo_ui::gpui::ElementId::Name(id.into()))
+                                .test_support()
+                                .flex()
+                                .items_start()
+                                .gap(px(10.))
+                                .px(px(10.))
+                                .py(px(6.))
+                                .rounded(px(10.))
+                                .cursor_pointer()
+                                .when(Some(opt) == Some(at), |d| d.bg(p.surface_selected.hsla()))
+                                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                    if *hovered {
+                                        this.hover_option(opt, cx);
+                                    }
+                                }))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.pick_option(item, opt, window, cx);
+                                }))
+                                .child(
+                                    div()
+                                        .pt(px(2.))
+                                        .w(px(14.))
+                                        .flex_none()
+                                        .when(r.current, |d| {
+                                            d.child(icon(Icon::Check, px(13.), p.sage.hsla()))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div().text_color(p.text.hsla()).child(r.name.clone()),
+                                        )
+                                        .children(r.detail.clone().map(|d| {
+                                            div()
+                                                .text_size(m.text_xs)
+                                                .text_color(p.text_subtle.hsla())
+                                                .child(d)
+                                        })),
+                                ),
+                        );
+                    }
+                    sub_el = Some(
+                        popover(cx)
+                            .id("chat-submenu")
+                            .test_support()
+                            .flex_none()
+                            .w(px(SUBMENU_W))
+                            .py(px(6.))
+                            .text_size(m.text_sm)
+                            .child(values)
+                            .into_any_element(),
                     );
                 }
-                card = card.child(list);
+                // Where the card is painted, for the side the submenu opens on.
+                let geometry = self.menu_geometry.clone();
+                card = card.relative().child(list).child(
+                    canvas(
+                        move |bounds, window, _| {
+                            geometry.set(Some((bounds, f32::from(window.bounds().size.width))));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                );
                 if session {
                     card = card.child(self.render_hint(self.skeleton_default_line(cx), cx));
                 }
             }
             _ => return None,
         }
+        // The submenu opens beside the card, on the side with room. When it
+        // is on the left, the row shifts left by its width, so the card
+        // stays where it is.
+        let side = self
+            .menu_geometry
+            .get()
+            .map_or(Side::Right, |(b, window_w)| {
+                submenu_side(
+                    f32::from(b.left()),
+                    f32::from(b.right()),
+                    window_w,
+                    SUBMENU_W,
+                )
+            });
+        let left = sub_el.is_some() && side == Side::Left;
         Some(
             deferred(
                 div()
                     .absolute()
-                    .left_0()
+                    .left(if left { px(-SUBMENU_W) } else { px(0.) })
                     .bottom(relative(1.))
                     .pb(px(6.))
-                    .child(card),
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .on_mouse_down_out(cx.listener(
+                                |this, e: &coqo_ui::gpui::MouseDownEvent, _, cx| {
+                                    this.closed_by = Some(e.position);
+                                    this.close_popover(false, cx);
+                                },
+                            ))
+                            .when(left, |d| d.children(sub_el.take()))
+                            .child(card)
+                            .when(!left, |d| d.children(sub_el.take())),
+                    ),
             )
             .with_priority(2)
             .into_any_element(),
@@ -2055,22 +2469,17 @@ impl ChatTab {
             ));
         // The model and the settings that go with it, in one menu.
         if let Some(label) = self.model_chip_label() {
-            row = row.child(
-                self.render_chip(
-                    "chat-config",
-                    label.clone(),
-                    None,
-                    Some(Popover::Model {
-                        selected: self
-                            .menu_rows(&Popover::Model { selected: 0 }, cx)
-                            .iter()
-                            .position(|r| r.current)
-                            .unwrap_or(0),
-                    }),
-                    label,
-                    cx,
-                ),
-            );
+            row = row.child(self.render_chip(
+                "chat-config",
+                label.clone(),
+                None,
+                Some(Popover::Model {
+                    selected: 0,
+                    sub: None,
+                }),
+                label,
+                cx,
+            ));
         } else if let Some(model) = tr.usage.as_ref().and_then(|u| u.model.clone()) {
             // Without a model option the model is a label, from usage reports.
             row = row.child(
@@ -2095,7 +2504,10 @@ impl ChatTab {
             "chat-session",
             badge,
             Some(Icon::SlidersHorizontal),
-            Some(Popover::Session { selected: 0 }),
+            Some(Popover::Session {
+                selected: 0,
+                sub: None,
+            }),
             tip,
             cx,
         ));
@@ -2186,6 +2598,17 @@ mod tests {
         // Smart case.
         assert!(fuzzy("Main", "src/main.rs").is_none());
         assert!(fuzzy("main", "src/Main.rs").is_some());
+    }
+
+    #[test]
+    fn a_submenu_opens_on_the_side_with_room() {
+        // Room on the right.
+        assert_eq!(submenu_side(300., 600., 1000., 260.), Side::Right);
+        // None there, room on the left.
+        assert_eq!(submenu_side(300., 600., 700., 260.), Side::Left);
+        // Room nowhere: the roomier side.
+        assert_eq!(submenu_side(100., 400., 500., 260.), Side::Right);
+        assert_eq!(submenu_side(200., 700., 800., 260.), Side::Left);
     }
 
     #[test]
