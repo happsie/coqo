@@ -179,3 +179,28 @@ fn hover_on_a_plain_symbol_asks_and_closes_with_nothing_to_say() {
     h.type_text("x");
     assert!(h.cx.read(|cx| h.editor.read(cx).hover_card().is_none()));
 }
+
+#[test]
+fn the_hover_card_stays_inside_a_narrow_editor_and_wraps_long_words() {
+    let text = format!(
+        "fn main() {{\n    let {} = undefined;\n}}\n",
+        "x".repeat(14)
+    );
+    let mut h = super::tests::open_sized(&text, 320., 400.);
+    let undefined = span(&text, "undefined");
+    let mut d = error(undefined.clone());
+    d.message = "y".repeat(300).into();
+    set(&mut h, "s", vec![d]);
+    h.frame();
+    rest_on(&mut h, undefined);
+    let frame = h.cx.read(|cx| h.editor.read(cx).overlays.frame()).unwrap();
+    let card = h.find("hover-card").expect("a card");
+    assert!(
+        card.origin.x >= frame.origin.x && card.right() <= frame.right(),
+        "{card:?} in {frame:?}"
+    );
+    assert!(
+        card.size.height > px(60.),
+        "the long word wrapped: {card:?}"
+    );
+}

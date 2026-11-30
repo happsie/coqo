@@ -307,7 +307,7 @@ impl CodeEditor {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let left = (first.origin.x - frame.origin.x)
-            .min(frame.size.width - px(MAX_WIDTH) - px(8.))
+            .min(frame.size.width - px(MAX_WIDTH).min(frame.size.width - px(8.)) - px(8.))
             .max(px(4.));
         let below = last.origin.y + last.size.height - frame.origin.y;
         let above = first.origin.y - frame.origin.y;
@@ -431,8 +431,8 @@ impl CodeEditor {
             .test_support()
             .absolute()
             .left(left)
-            .max_w(px(MAX_WIDTH))
-            .min_w(px(160.))
+            .max_w(px(MAX_WIDTH).min(frame.size.width - px(8.)))
+            .min_w(px(160.).min(frame.size.width - px(8.)))
             .occlude()
             .on_mouse_move(cx.listener(|this, e: &gpui_kit::MouseMoveEvent, _, cx| {
                 this.hover.pointer.set(Some(e.position));
