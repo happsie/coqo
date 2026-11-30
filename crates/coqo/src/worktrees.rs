@@ -43,9 +43,10 @@ use coqo_protocol::methods::{
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-        IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-        Styled as _, Subscription, Task, Window, deferred, div, prelude::FluentBuilder as _, px,
+        AnyElement, App, AppContext as _, Context, Entity, FontWeight, Global,
+        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
+        prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, tooltip},
@@ -169,6 +170,71 @@ impl std::fmt::Debug for WorktreeSwitcher {
             .field("error", &self.error)
             .finish_non_exhaustive()
     }
+}
+
+/// The worktrees the user pinned, by folder: they sit first in the
+/// switcher's list. A GPUI global, kept in a file of the UI's data dir.
+#[derive(Debug, Clone, Default)]
+pub struct PinnedWorktrees {
+    paths: Vec<String>,
+    /// Where they are kept, once set (tests keep them in memory).
+    file: Option<std::path::PathBuf>,
+}
+
+impl Global for PinnedWorktrees {}
+
+/// Keep the pinned worktrees in `file` (and load what is there). Call once
+/// at start; tests leave it out.
+pub fn keep_pinned_in(file: std::path::PathBuf, cx: &mut App) {
+    let paths: Vec<String> = std::fs::read(&file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    cx.set_global(PinnedWorktrees {
+        paths,
+        file: Some(file),
+    });
+}
+
+impl PinnedWorktrees {
+    /// Whether the worktree at `path` is pinned.
+    pub fn is_pinned(path: &str, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|p| p.paths.iter().any(|q| q == path))
+    }
+
+    /// Pin the worktree at `path`, or unpin it when it is pinned.
+    pub fn toggle(path: &str, cx: &mut App) {
+        let this = cx.default_global::<Self>();
+        match this.paths.iter().position(|q| q == path) {
+            Some(ix) => {
+                this.paths.remove(ix);
+            }
+            None => this.paths.push(path.to_owned()),
+        }
+        if let Some(file) = &this.file {
+            let bytes = serde_json::to_vec(&this.paths).unwrap_or_default();
+            if let Some(dir) = file.parent() {
+                std::fs::create_dir_all(dir).ok();
+            }
+            if let Err(err) = std::fs::write(file, bytes) {
+                eprintln!("coqo: couldn't save the pinned worktrees: {err}");
+            }
+        }
+    }
+}
+
+/// The list's order: pinned worktrees first, then the rest by when their
+/// workspace was last opened (`last_used`, newest first; 0 for one never
+/// opened). Ties keep the order git listed them in.
+pub fn ordered(
+    worktrees: &[Worktree],
+    is_pinned: impl Fn(&str) -> bool,
+    last_used: impl Fn(&str) -> i64,
+) -> Vec<Worktree> {
+    let mut list = worktrees.to_vec();
+    list.sort_by_key(|wt| (!is_pinned(&wt.path), std::cmp::Reverse(last_used(&wt.path))));
+    list
 }
 
 /// The folder name of `path`, which names a worktree in the list.
@@ -554,12 +620,7 @@ impl WorktreeSwitcher {
     /// Click the trash of row `ix`, for screenshots.
     #[cfg(test)]
     pub fn ask_remove_for_tests(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(wt) = self
-            .list
-            .as_ref()
-            .and_then(|l| l.worktrees.get(ix))
-            .cloned()
-        {
+        if let Some(wt) = self.ordered_worktrees(cx).get(ix).cloned() {
             self.ask_remove(&wt, cx);
         }
     }
@@ -627,7 +688,7 @@ fn state_of(path: &str, cx: &App) -> (Option<Badge>, Option<Dot>) {
 }
 
 impl Render for WorktreeSwitcher {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(current) = self.current(cx) else {
             return div().into_any_element();
         };
@@ -703,7 +764,10 @@ impl Render for WorktreeSwitcher {
         .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)));
         let mut slot = div().relative().child(button);
         if self.open {
-            slot = slot.child(self.render_list(&root, cx));
+            // What the card spends on rows: the window less the card's header,
+            // footer, form or removal card and the top bar above it.
+            let rows = (window.viewport_size().height - px(260.)).clamp(px(96.), px(360.));
+            slot = slot.child(self.render_list(&root, rows, cx));
         }
         div()
             .id("worktree-header")
@@ -728,12 +792,27 @@ impl Render for WorktreeSwitcher {
 }
 
 impl WorktreeSwitcher {
-    fn render_list(&self, current: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// The worktrees in the order the list shows them: [`ordered`].
+    pub fn ordered_worktrees(&self, cx: &App) -> Vec<Worktree> {
+        let known = KnownWorkspaces::global(cx);
+        ordered(
+            self.worktrees(),
+            |path| PinnedWorktrees::is_pinned(path, cx),
+            |path| {
+                known
+                    .as_ref()
+                    .and_then(|k| k.read(cx).on_folder(path).map(|w| w.last_opened_at))
+                    .unwrap_or(0)
+            },
+        )
+    }
+
+    fn render_list(&self, current: &str, max_rows: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let light = t.appearance == coqo_ui::Appearance::Light;
         let rows: Vec<AnyElement> = self
-            .worktrees()
+            .ordered_worktrees(cx)
             .iter()
             .enumerate()
             .map(|(ix, wt)| self.render_row(ix, wt, wt.path == current, light, cx))
@@ -756,7 +835,18 @@ impl WorktreeSwitcher {
                     .text_color(p.text_subtle.hsla())
                     .child("WORKTREES"),
             )
-            .children(rows)
+            .child(
+                // Long lists scroll inside the card; the card never grows
+                // past the window.
+                div()
+                    .id("worktree-rows")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .max_h(max_rows)
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
             .when(self.list.is_none() && self.loading, |card| {
                 card.child(
                     div()
@@ -966,6 +1056,31 @@ impl WorktreeSwitcher {
                     .font_weight(FontWeight::BOLD)
                     .child(n.to_string())
             }))
+            .child({
+                let pinned = PinnedWorktrees::is_pinned(&wt.path, cx);
+                let pin_path = wt.path.clone();
+                div()
+                    .id(("worktree-pin", ix))
+                    .test_support()
+                    .flex_none()
+                    .p(px(3.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.surface.hsla()))
+                    .child(icon(
+                        Icon::Pin,
+                        px(13.),
+                        if pinned { p.blue } else { p.text_subtle }.hsla(),
+                    ))
+                    .tooltip(move |_, cx| {
+                        tooltip(if pinned { "Unpin" } else { "Pin to the top" }, cx)
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        PinnedWorktrees::toggle(&pin_path, cx);
+                        cx.notify();
+                    }))
+            })
             .children(lock.map(|lock| {
                 let tip = lock.tooltip();
                 div()
