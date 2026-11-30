@@ -130,7 +130,7 @@ fn the_text_says_what_board_one_says() {
     });
     assert_eq!(state_word(&woken), "indexing 40%");
     assert_eq!(
-        row_tooltip(&woken, Some("Installs x"), Some("Needs Go")),
+        row_tooltip(&woken, Some("Installs x"), Some("Needs Go"), None),
         "jdtls · indexing 40% · 300 MB · woken by an agent\nInstalls x\nNeeds Go"
     );
 }
@@ -387,13 +387,23 @@ fn intellij_missing() -> ListResult {
 #[test]
 fn a_server_the_user_brings_says_what_it_needs_and_links_its_docs() {
     let list = intellij_missing();
+    assert_eq!(state_word(&list.languages[0]), "missing");
     assert_eq!(
         detail(&list.languages[0]),
-        "intellij-server · Needs IntelliJ server"
+        "intellij-server · Needs JetBrains' IntelliJ server (your license)"
     );
+    // The row says only "missing"; the tooltip has what it needs and where
+    // Coqo looked (#515).
+    let tip = row_tooltip(
+        &list.languages[0],
+        None,
+        None,
+        Some("Looked in: lsp.intellij-server.command; PATH"),
+    );
+    assert!(tip.contains("Needs JetBrains' IntelliJ server"), "{tip}");
     assert!(
-        !detail(&list.languages[0]).contains("Looked"),
-        "no places in the bolt"
+        tip.contains("Looked in: lsp.intellij-server.command"),
+        "{tip}"
     );
     let mut ui = Ui::open(list);
     ui.click("bolt");

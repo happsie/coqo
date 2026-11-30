@@ -476,14 +476,6 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
-/// The bolt's short form of a server's `needs` label: "Needs JetBrains'
-/// IntelliJ server (your license)" becomes "Needs IntelliJ server". The
-/// places looked in are Settings' (Language servers), not the bolt's.
-pub fn short_needs(label: &str) -> String {
-    let head = label.split(" (").next().unwrap_or(label);
-    head.replace("JetBrains' ", "")
-}
-
 /// The row's second line: "kotlin-lsp · indexed · 1.4 GB", "jdtls ·
 /// sleeping · ~1.1 GB when on", "jdtls · Not installed".
 pub fn detail(lang: &LanguageInfo) -> String {
@@ -498,7 +490,7 @@ pub fn detail(lang: &LanguageInfo) -> String {
         LanguageState::Ready => "indexed".to_owned(),
         LanguageState::Failed => "stopped after crashes".to_owned(),
         LanguageState::Missing => match &lang.needs {
-            Some(needs) => short_needs(&needs.label),
+            Some(needs) => needs.label.clone(),
             None => "Not installed".to_owned(),
         },
         LanguageState::Installing => match lang.progress.as_ref().and_then(|p| p.percentage) {
@@ -541,11 +533,17 @@ pub fn state_word(lang: &LanguageInfo) -> String {
 }
 
 /// The row's tooltip: [`detail`], then what Install fetches, why it can't
-/// install, and the server's own words, one per line.
-pub fn row_tooltip(lang: &LanguageInfo, confirm: Option<&str>, blocked: Option<&str>) -> String {
+/// install, where a server you bring was looked for (#515), and the
+/// server's own words, one per line.
+pub fn row_tooltip(
+    lang: &LanguageInfo,
+    confirm: Option<&str>,
+    blocked: Option<&str>,
+    searched: Option<&str>,
+) -> String {
     let mut lines = vec![detail(lang)];
     lines.extend(
-        [confirm, blocked, lang.message.as_deref()]
+        [confirm, blocked, searched, lang.message.as_deref()]
             .into_iter()
             .flatten()
             .map(str::to_owned),

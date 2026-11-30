@@ -301,7 +301,16 @@ impl BoltItem {
         let confirm = managed.as_ref().and_then(confirm);
         // Everything the row leaves out: server, memory, what Install fetches,
         // why it can't, the server's own words.
-        let tip: SharedString = row_tooltip(lang, confirm.as_deref(), blocked.as_deref()).into();
+        let searched = managed
+            .as_ref()
+            .and_then(crate::settings::language_servers::searched);
+        let tip: SharedString = row_tooltip(
+            lang,
+            confirm.as_deref(),
+            blocked.as_deref(),
+            searched.as_deref(),
+        )
+        .into();
         let control = match (lang.state, &lang.needs) {
             // The user's own install and license: its docs, never Install.
             (LanguageState::Missing, Some(needs)) => {
