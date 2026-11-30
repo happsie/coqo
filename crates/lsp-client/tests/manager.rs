@@ -583,6 +583,25 @@ fn boundary(text: &str, mut i: usize) -> usize {
     i
 }
 
+/// Once the manager shuts down, nothing starts again: a start that races the
+/// shutdown (the bolt applying a settings change as the daemon exits) can't
+/// leave a server running past it (#557).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_starts_once_the_manager_shuts_down() {
+    let f = Fixture::new(
+        vec![mock_def("a", "ma", &[]), mock_def("b", "mb", &[])],
+        &[("mock.root", "")],
+    );
+    f.start("a").await;
+    f.mgr.shutdown().await;
+    assert!(!f.mgr.is_enabled(WS, "a"));
+    let e = f.mgr.start(WS, "b").await.unwrap_err();
+    assert_eq!(e.code, codes::LSP_NOT_RUNNING, "{}", e.message);
+    assert!(!f.mgr.is_enabled(WS, "b"));
+    assert!(f.mgr.start(WS, "a").await.is_err());
+    assert!(!f.mgr.is_enabled(WS, "a"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn incremental_sync_stays_exact_after_many_edits() {
     let start = "fn main() {\n    let x = \"héllo wörld 𝄞\";\n}\n";
