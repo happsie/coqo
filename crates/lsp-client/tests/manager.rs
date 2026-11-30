@@ -1251,6 +1251,71 @@ async fn progress_after_the_ready_signal_is_background_work() {
     f.wait_state("mock-b", ServerState::Ready).await;
 }
 
+/// An error a server shows ("Failed to load workspaces") becomes its
+/// instance's notice, so its row never reads plain "indexed" (#522); a
+/// warning does not, the first error stays, and a restart clears it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_error_a_server_shows_is_its_notice_until_it_restarts() {
+    async fn notice(f: &Fixture) -> Option<String> {
+        f.mgr.mgr_info().await.instances[0].notice.clone()
+    }
+    let show = |kind: u32, text: &str| json!({"method": "window/showMessage", "params": {"type": kind, "message": text}});
+    let f = Fixture::new(vec![mock_def("mock-a", "ma", &[])], &[("a.ma", A)]);
+    f.open("a.ma", A);
+    f.start("mock-a").await;
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+    f.raw("mock-a", "mock/notify", show(2, "just a warning"))
+        .await;
+    f.raw(
+        "mock-a",
+        "mock/notify",
+        show(1, "Failed to load workspaces"),
+    )
+    .await;
+    f.raw("mock-a", "mock/notify", show(1, "a later error"))
+        .await;
+    // Notifications are handled in order: once the last message is out,
+    // the notice is settled.
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .expect("events")
+            .unwrap()
+            .unwrap()
+            .event;
+        if matches!(&ev, LspEvent::Message { text, .. } if text == "a later error") {
+            break;
+        }
+    }
+    assert_eq!(
+        notice(&f).await.as_deref(),
+        Some("mock-a: Failed to load workspaces")
+    );
+    // It crashes and restarts: the new process has said nothing yet.
+    f.mgr
+        .change_doc(WS, &f.path("a.ma"), &[TextEdit::insert(0, "CRASH_NOW ")], 2)
+        .unwrap();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .expect("a restart")
+            .unwrap()
+            .unwrap()
+            .event;
+        if matches!(
+            ev,
+            LspEvent::State {
+                state: ServerState::Restarting,
+                ..
+            }
+        ) {
+            break;
+        }
+    }
+    f.wait_state("mock-a", ServerState::Ready).await;
+    assert_eq!(notice(&f).await, None);
+}
+
 /// What a server says keeps it from working becomes its instance's notice,
 /// in its own words (#460, ADR 0047): the IntelliJ server's licensing state
 /// sets it and a valid license clears it; a stderr line about its license

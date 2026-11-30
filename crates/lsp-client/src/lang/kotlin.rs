@@ -59,6 +59,8 @@ pub fn server() -> ServerDef {
         "/phase",
         &["FINISHED", "FAILED", "CANCELLED"],
     )
+    // A failed import in its own words (#522).
+    .notice(intellij::notice)
     .options(options())
     .configure(configure)
     .launch(launch)

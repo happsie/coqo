@@ -420,7 +420,38 @@ pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
             Some(None)
         }
         Said::Stderr(line) if about_terms(line) => Some(Some(with_note(line))),
+        Said::Notification { method, params } if method == IMPORT_STATE => {
+            (params.get("phase").and_then(Value::as_str) == Some("FAILED"))
+                .then(|| Some(import_failed(params)))
+        }
         _ => None,
+    }
+}
+
+/// "The Gradle import of the project failed…", from an
+/// `intellij/workspaceImportState` whose phase is `FAILED` (#522): the
+/// server is ready then, but knows nothing of the project's modules.
+fn import_failed(params: &Value) -> String {
+    let tool = params
+        .pointer("/folders/0/tool")
+        .and_then(Value::as_str)
+        .map(|t| {
+            let mut c = t.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                .unwrap_or_default()
+        })
+        .filter(|t| !t.is_empty());
+    match tool {
+        Some(t) => format!(
+            "The {t} import of the project failed: code in other modules and libraries may not \
+             resolve. The server's log says why."
+        ),
+        None => {
+            "The project import failed: code in other modules and libraries may not resolve. The \
+                 server's log says why."
+                .to_owned()
+        }
     }
 }
 
@@ -643,6 +674,34 @@ mod tests {
         }
         assert!(!ready.matches(IMPORT_STATE, &json!({ "phase": "IN_PROGRESS" })));
         assert!(!ready.matches("intellij/importLog", &json!({ "phase": "FINISHED" })));
+    }
+
+    /// A failed import is a notice (#522); a finished one says nothing, so a
+    /// license notice stays.
+    #[test]
+    fn a_failed_import_is_a_notice() {
+        let said = |params: Value| {
+            notice(&Said::Notification {
+                method: IMPORT_STATE,
+                params: &params,
+            })
+        };
+        let failed = said(json!({
+            "phase": "FAILED",
+            "folders": [{"folderUri": "file:///w/", "tool": "gradle", "status": "FAILED"}],
+        }));
+        let text = failed.flatten().unwrap();
+        assert!(
+            text.starts_with("The Gradle import of the project failed"),
+            "{text}"
+        );
+        assert!(
+            said(json!({"phase": "FAILED"}))
+                .flatten()
+                .unwrap()
+                .starts_with("The project import failed")
+        );
+        assert_eq!(said(json!({"phase": "FINISHED"})), None);
     }
 
     #[test]
