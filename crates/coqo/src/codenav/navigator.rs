@@ -118,14 +118,14 @@ enum Answer {
     /// No server runs for the file; the fallback's answer, if it has one.
     NoServer {
         language: Option<&'static str>,
-        approximate: Option<Vec<Location>>,
+        approximate: Option<fallback::Approximate>,
     },
     /// The language's server is still starting or loading the project and
     /// had no answer (#516); the fallback's, if it has one.
     Loading {
         language: String,
         starting: bool,
-        approximate: Option<Vec<Location>>,
+        approximate: Option<fallback::Approximate>,
     },
     Failed(String),
     Superseded,
@@ -156,11 +156,27 @@ async fn approximate(
     kind: NavKind,
     origin: &Origin,
     cx: &mut AsyncWindowContext,
-) -> Option<Vec<Location>> {
+) -> Option<fallback::Approximate> {
     let task = this
         .update(cx, |_, cx| fallback::fallback(cx).locate(kind, origin, cx))
         .ok()?;
     task.await
+}
+
+/// How the index's answer is labelled (#574): `None` for a definition it
+/// resolved (shown like a server's), `""` when it found nothing.
+fn index_label(kind: NavKind, found: &fallback::Approximate) -> Option<&'static str> {
+    if found.external {
+        return Some("it is defined outside the workspace");
+    }
+    if found.locations.is_empty() {
+        return Some("");
+    }
+    match kind {
+        NavKind::References => Some("these results are approximate"),
+        _ if found.resolved && found.locations.len() == 1 => None,
+        _ => Some("a best guess"),
+    }
 }
 
 /// `locations` worth going to: the symbol's own definition is no answer to
@@ -284,7 +300,10 @@ impl Navigator {
                 // (a JVM server: many seconds): the index answers meanwhile.
                 if let Some(lang) = at_start.filter(|l| loading(l) == Some(true)) {
                     let found = approximate(&this, kind, &origin, cx).await;
-                    if found.as_ref().is_some_and(|l| !l.is_empty()) {
+                    if found
+                        .as_ref()
+                        .is_some_and(|a| a.external || !a.locations.is_empty())
+                    {
                         break 'answer Answer::Loading {
                             language: lang.name,
                             starting: true,
@@ -402,53 +421,62 @@ impl Navigator {
                 approximate,
             } => {
                 let what = language.unwrap_or("this file");
-                let found = approximate.as_ref().is_some_and(|l| !l.is_empty());
-                let text = if found {
-                    format!("Intellisense is off for {what}: these results are approximate")
-                } else {
-                    format!("Intellisense is off for {what}")
-                };
-                self.show_notice(
-                    NavNotice {
-                        text: text.into(),
-                        bolt: true,
-                    },
-                    window,
-                    cx,
-                );
-                match approximate {
-                    Some(l) if !l.is_empty() => (l, true),
-                    _ => return,
+                let found = approximate.unwrap_or_default();
+                // A definition the index resolved is the answer: no label.
+                let label = index_label(kind, &found);
+                if let Some(label) = label {
+                    let text = match label {
+                        "" => format!("Intellisense is off for {what}"),
+                        label => format!("Intellisense is off for {what}: {label}"),
+                    };
+                    self.show_notice(
+                        NavNotice {
+                            text: text.into(),
+                            bolt: true,
+                        },
+                        window,
+                        cx,
+                    );
                 }
+                if found.locations.is_empty() {
+                    return;
+                }
+                (found.locations, label.is_some())
             }
             Answer::Loading {
                 language,
                 starting,
                 approximate,
             } => {
-                let approximate = useful(kind, &origin, approximate.unwrap_or_default());
+                let mut found = approximate.unwrap_or_default();
+                found.locations = useful(kind, &origin, std::mem::take(&mut found.locations));
                 let busy = if starting {
                     format!("The {language} server is starting")
                 } else {
                     format!("The {language} server is still loading the project")
                 };
-                let text = if approximate.is_empty() {
-                    format!("No {} found yet. {busy}", kind.noun())
-                } else {
-                    format!("{busy}: these results are approximate")
+                let label = index_label(kind, &found);
+                let text = match label {
+                    _ if found.locations.is_empty() && !found.external => {
+                        Some(format!("No {} found yet. {busy}", kind.noun()))
+                    }
+                    None => None,
+                    Some(label) => Some(format!("{busy}: {label}")),
                 };
-                self.show_notice(
-                    NavNotice {
-                        text: text.into(),
-                        bolt: false,
-                    },
-                    window,
-                    cx,
-                );
-                if approximate.is_empty() {
+                if let Some(text) = text {
+                    self.show_notice(
+                        NavNotice {
+                            text: text.into(),
+                            bolt: false,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                if found.locations.is_empty() {
                     return;
                 }
-                (approximate, true)
+                (found.locations, label.is_some())
             }
             Answer::Found {
                 locations,
@@ -1354,7 +1382,11 @@ impl Render for Picker {
                                 .test_support()
                                 .text_size(m.text_xs)
                                 .text_color(p.sand.hsla())
-                                .child("approximate"),
+                                .child(if self.kind == NavKind::References {
+                                    "approximate"
+                                } else {
+                                    "best guess"
+                                }),
                         )
                     })
                     .child(

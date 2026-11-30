@@ -1,6 +1,6 @@
 # 43. The workspace symbol index: tree-sitter definitions per workspace in the daemon, warm across restarts, with approximate definition and references
 
-- **Status:** Accepted
+- **Status:** Accepted; amended 2026-11-30 by #574 (a scoped resolver for Java and Kotlin, below)
 - **Date:** 2026-11-29
 - **Issue:** #301 (workspace symbol search), #205 (the `find_symbol` agent tool), and the fallback navigation #451 builds on (epic #39; PLAN §7.1, §7.1.1, §7.4). Amends [ADR 0025](0025-search-mod.md), which left symbol search as a follow-up in the `search` mod.
 
@@ -100,6 +100,8 @@ The files are small, so real repositories take longer per file. The build stays 
 
 ## Accuracy of the fallback navigation
 
+*This section describes the by-name heuristics. For Java and Kotlin they are now the last step after the resolver of the amendment below, and the misses it lists for those languages are fixed there.*
+
 It has no types, no build configuration and no overload resolution. What it gets right and wrong:
 
 - **Right:**
@@ -121,6 +123,151 @@ It has no types, no build configuration and no overload resolution. What it gets
 - **References by name** include every identifier with that name in the family, so a common method name (`get`, `run`) is noisy. That is why each reference is labelled `name` and the result `approximate`.
   - A locally scoped reference set (`scoped`) is exact within its file, member accesses aside.
 - The ⚡ bolt's language server is the precise answer. #451 uses these routes only when it is off, and says so in the UI.
+
+## Amendment (#574): a scoped, import- and type-aware resolver for Java and Kotlin
+
+v0.3.0's language servers broke on first real use, and navigation is the feature people reach for first. The maintainer asked to try navigation without a language server first: instant, never "loading", nothing installed. The by-name heuristics above are honest but noisy on exactly the calls that matter (`order.total()` with three `total` methods in the project). #574 adds a resolver over the same index that reads what the code *writes down*: imports, packages, declared types, supertypes, constructors and arity. It does no inference.
+
+### Resolution order
+
+For an identifier that is not on a definition's own name and not a local (those two steps stay first and unchanged), `coqo_symbols::resolve` works out what kind of site it is and resolves it:
+
+1. **Its kind of site**, from the language's adapter (`crates/symbols/src/lang/`):
+   - a path in an `import` or `package`;
+   - a type name (`Order`, `shop.Order`, `Order.Status`), and whether it is constructed (`new Order(1)`, Kotlin `Order(1)` or `: Base(1)`), with how many arguments;
+   - a member after a receiver (`x.name`, `x.name(…)`, `x::name`), with how many arguments;
+   - a bare name, called or not.
+2. **A bare name:** members of the enclosing types, innermost first, and their supertypes; then the file's top level.
+3. **A top-level name** (a type, a Kotlin top-level function):
+   1. the same file, nested types included where visible;
+   2. explicit imports and aliases (`import a.B`, `import a.B as C`, `import static a.B.m`);
+   3. the same package (for the default package, the same folder);
+   4. wildcard imports;
+   5. the language's implicit names, `java.lang.*` and Kotlin's default imports. These are **external**: there is nowhere in the workspace to go, so nothing jumps.
+4. **A member:** the receiver's type, then that type's members, breadth first through its supertypes and type aliases. Overloads are chosen by arity, with varargs and Kotlin default parameters taken into account. A constructor call goes to the constructor that fits; for a Kotlin class without one, it goes to the class. JVM interop works in both directions: Java `getTotal()` reaches Kotlin `val total`, and Kotlin `order.status` reaches Java `getStatus()`, preferring the getter. A member that isn't found while the supertype chain leaves the workspace, or one of `Object`/`Any`'s members, is external. If the type has no such member, Kotlin extension functions in scope come next, and they are never certain.
+5. **A receiver's type** comes from what is written:
+   - a local's or parameter's declared type;
+   - `var x = new T(…)`, or Kotlin `val x = T(…)`;
+   - a field's or property's declared type, or a Kotlin property initialized with `T(…)`;
+   - a method's declared return type, for chains like `repo.find(id).total()`;
+   - a cast (`(Order) x`, `x as Order`), `this`, `super`, or a type name (static access, Kotlin companion objects).
+   - An inferred type (a lambda parameter, `val x = compute()`, generics bound at the call) is **unknown**, and the by-name ranking of the old heuristics answers it.
+6. **The outcome:**
+   - `resolved` is set when each step was certain and exactly one definition remains;
+   - `external` is set when the name is in a library;
+   - otherwise several candidates fall through to the old ranking (a best guess).
+
+### What the index stores
+
+Per file, besides the definitions:
+
+- its package;
+- its imports, each with a path, an alias, and whether it is a wildcard or static.
+
+Per definition:
+
+- a `detail`: the declared type of a field or property, the return type of a function, the supertypes of a type, or the aliased type of an alias. A Kotlin extension function's receiver type is kept after the separator.
+- an `arity` byte: the parameter count, plus whether there are varargs or defaults.
+
+Java records' components are indexed as fields (the Java tags query gained them).
+
+Extraction runs once per file, in the index build, from the parse that already happens. The adapter reads the definition's node: `lang::definition_node` walks up from its name. Nothing else is parsed.
+
+The saved index format went from version 1 to 2. Its queries hash now includes `ADAPTERS_VERSION`, so a change to what an adapter extracts rebuilds saved indexes the same way a query change does.
+
+### Incremental updates
+
+Nothing new to keep up to date:
+
+- the index's files are replaced per file, as before;
+- open buffers lay their current text over the snapshot, as before;
+- a request resolves against that snapshot and overlay.
+
+The daemon keeps the last eight files it analyzed for navigation (`nav::Analyzed`: the parse, its symbols, and their facts), keyed by buffer revision or file stamp. A second click in the same file doesn't parse it again, and an edit makes a new revision, so the next click sees it. The overlay reuses that analysis instead of parsing the buffer a second time.
+
+### Per-language adapters
+
+`lang::Adapter` is the one place that knows a grammar:
+
+- `facts`: the package and imports;
+- `detail`: types, supertypes and arity;
+- `site`: the kind of site at an identifier;
+- `expr`: what a receiver expression is;
+- `binding_type`: a local's declared type, or its initializer;
+- `implicit`: the names the language imports by itself.
+
+Java and Kotlin share one JVM family, so Java resolves into Kotlin and the other way. TypeScript, Rust, Go and PHP keep the by-name heuristics until their adapters are written: one PR per language group, under #574 or its follow-ups.
+
+### References
+
+With the index at hand, `references_at` first resolves the definition under the cursor. If that is certain, each name-matched identifier in the family is checked with the same resolver, in its own file's language:
+
+- it resolves to that definition: `resolved`;
+- it resolves elsewhere (a local, another class's method of the same name, a library): left out;
+- the resolver can't tell (an inferred receiver): kept as `name`, a possible reference.
+
+A constructor stands for its class, so the references of `Order` include `new Order(…)`. Names that differ (Kotlin `val total` read from Java as `getTotal()`) aren't searched yet. When the definition isn't certain, references stay by name, as before.
+
+### In the UI and for agents
+
+- With the bolt off, or a server still loading, go to definition (Ctrl/Cmd+click, F12) acts on the outcome:
+  - a resolved definition jumps with no label, like a server's answer;
+  - a ranked one says "a best guess", and its picker is labelled "best guess";
+  - an external one says "it is defined outside the workspace" and doesn't jump.
+- References stay labelled approximate.
+- `find_references_approx` marks resolved references `(resolved)` and says how many were resolved and how many are possible. Its structured output carries each one's `confidence`.
+- Hover-lite (showing the declared type and signature from `detail`) needs a hover UI that Coqo doesn't have yet. It is left to a follow-up issue.
+
+### Measured accuracy
+
+The harness is `accuracy_jvm` in `crates/coqod/tests/real_servers.rs` (see docs/testing.md). It:
+
+- samples call, member and type sites in a project with a fixed seed;
+- asks JDT LS and kotlin-lsp (`intellisense.jvm_free_servers=true`, in a temp data dir) for the definition of each;
+- asks `symbols/definitionAt` through the daemon's socket;
+- compares the two by file and line.
+
+A site where the server's target is in a library counts as right only when the index doesn't jump. A site the server has no answer for isn't counted.
+
+| | checkout-service fixture (Java + Kotlin) | Apache Commons Lang 3.17.0 (Java, 500 files, 12.7k definitions) |
+|---|---|---|
+| Sites sampled | 300 | 300 |
+| **Overall top-1** | **98.7%** (296/300) | **93.7%** (281/300) |
+| Server's target in the workspace | 97.2% (105/108) | 85.5% (100/117) |
+| Server's target in a library, index doesn't jump | 99.5% (191/192) | 98.9% (181/183) |
+| Answers marked *resolved* that are right | **100%** of 104 | **98.9%** of 88 |
+| Unique name | 100% of 66 | 100% of 38 |
+| Ambiguous name | 92.9% of 42 | 78.5% of 79 |
+| By case: resolved through a declared receiver type | 100% (51/51) | 100% (42/42) |
+| By case: resolved as an enclosing type's member | 100% (2/2) | 100% (13/13) |
+| By case: resolved through imports, package or file | 100% (51/51) | 96.3% (26/27) |
+| By case: a local | n/a | 100% (6/6) |
+| By case: ranked guess (inferred or unknown types, same-arity overloads) | 25% (1/4) | 44.8% (13/29) |
+
+Where it is still wrong:
+
+- **Fixture:** a lambda parameter's record accessors (`lines.forEach(line -> line.sku())`). The parameter's type is inferred.
+- **Commons Lang:**
+  - overloads with the same arity that differ only by parameter types (`ArrayUtils.isSameLength(int[], int[])` against `(long[], long[])`, `insert`, `removeAll`, `nullToEmpty`). They are ranked, labelled a best guess, and listed in the picker;
+  - an anonymous class's `toString`.
+- **The one resolved answer that disagreed:** the qualifier `Functions` in `new Functions.FailableBiConsumer<…>() {}`. JDT LS answers the nested interface; the index answers the outer class.
+
+The reference answers come from JDT LS and kotlin-lsp, at Coqo's pinned versions. Commons Lang was cloned at test time into a scratch folder outside the repo and is not vendored.
+
+### Measured speed
+
+- **In-process,** release, `resolve_definitions_in_a_project` in `crates/symbols/tests/bench.rs`, on Commons Lang: 2,000 sites in 312 files. The largest files are around 9,000 lines.
+
+  | | p50 | p95 | p99 | max |
+  |---|---|---|---|---|
+  | No cache (parse and resolve each time) | 3.95 ms | 30.7 ms | 34.9 ms | 38.8 ms |
+  | First request in a file (parse, analyze, resolve; one per file, so large files weigh less than in the row above) | 0.81 ms | 6.5 ms | 12.3 ms | 38.6 ms |
+  | **Warm** (file analyzed) | **0.18 ms** | **2.7 ms** | 6.7 ms | 9.0 ms |
+
+- **Through the socket,** debug build, each site in a different file: on the fixture, p50 1.6 ms and p95 2.8 ms. On Commons Lang, p50 16 ms and p95 99 ms, dominated by parsing very large files in a debug build.
+- **Indexing Commons Lang** in-process, release: 500 files in 0.5 s.
+
+The warm budget (under 20 ms) holds with a wide margin. The first click in a very large file pays for one parse.
 
 ## Consequences
 

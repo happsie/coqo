@@ -13,6 +13,8 @@ class Sample [9-35]
     enum_member SLOW [27-27]
     method isFast [29-31]
   class Point [34-34]
+    field x [34-34]
+    field y [34-34]
 interface Marker [37-37]
 
 # symbols (kind qualified name)
@@ -28,6 +30,8 @@ enum_member Sample.Mode.FAST
 enum_member Sample.Mode.SLOW
 method Sample.Mode.isFast
 class Sample.Point
+field Sample.Point.x
+field Sample.Point.y
 interface Marker
 
 # folds (lines kind)

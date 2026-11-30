@@ -24,12 +24,14 @@
 mod file;
 mod fuzzy;
 mod index;
+mod lang;
 pub mod nav;
 pub mod persist;
+mod resolve;
 mod search;
 
 pub use file::{
-    FileSymbols, FileSymbolsBuilder, INDEXED_LANGUAGES, LineStarts, MAX_FILE_BYTES,
+    Arity, FileSymbols, FileSymbolsBuilder, INDEXED_LANGUAGES, Import, LineStarts, MAX_FILE_BYTES,
     MAX_SYMBOLS_PER_FILE, Pos, SymbolRef, family, indexed_language, is_indexed, is_searchable,
     kind_bit,
 };

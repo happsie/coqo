@@ -83,7 +83,15 @@ impl Ws {
         let listing = self.index.listing();
         let texts = &self.texts;
         let read = |k: &FileKey| texts.get(k).cloned();
-        references_at(&doc, &key, offset, &listing, &read, RefLimits::default())
+        references_at(
+            &doc,
+            &key,
+            offset,
+            &listing,
+            &read,
+            None,
+            RefLimits::default(),
+        )
     }
 }
 
@@ -176,13 +184,16 @@ fn java_finds_a_kotlin_class_and_its_method() {
             Confidence::Imported
         )]
     );
-    // `cart.total()`: both `total`s on the JVM, the imported Kotlin one
-    // first; the TypeScript one is another language family.
+    // `cart.total()`: the field `cart` is a `Cart`, so `total` is the Kotlin
+    // class's (#574), not `Order.total` nor the TypeScript one.
     let defs = ws.definition(JAVA, "total", 0);
-    assert_eq!(defs[0].0, "src/main/kotlin/shop/Cart.kt:4:Cart.total");
-    assert_eq!(defs[0].1, Confidence::Imported);
-    assert_eq!(defs[1].0, "src/main/java/billing/Order.java:4:Order.total");
-    assert_eq!(defs.len(), 2, "{defs:?}");
+    assert_eq!(
+        defs,
+        [(
+            "src/main/kotlin/shop/Cart.kt:4:Cart.total".to_owned(),
+            Confidence::Member
+        )]
+    );
 }
 
 #[test]
@@ -228,23 +239,20 @@ fn locals_declarations_and_this_file() {
             Confidence::Declaration
         )]
     );
-    // A call to a method of this file.
+    // A call to a method of the enclosing class.
     let defs = ws.definition(JAVA, "helper", 0);
     assert_eq!(
         defs,
         [(
             format!("{JAVA}:20:CheckoutService.helper"),
-            Confidence::SameFile
+            Confidence::Member
         )]
     );
     // `this.cart` is the field, not the parameter.
     let defs = ws.definition(JAVA, "cart", 2);
     assert_eq!(
-        defs[0],
-        (
-            format!("{JAVA}:6:CheckoutService.cart"),
-            Confidence::SameFile
-        )
+        defs,
+        [(format!("{JAVA}:6:CheckoutService.cart"), Confidence::Member)]
     );
 }
 

@@ -150,6 +150,30 @@ COQO_SMOKE_BUDGET=<seconds to reach ready, install included; default 600> \
   log (stderr and LSP messages) is under `<data>/lsp-logs/<server>/`. Both
   stay after the run.
 
+### Accuracy of navigation without a server (#574)
+
+`accuracy_jvm`, in the same file, measures how often the index's go to
+definition (`symbols/definitionAt`) lands where JDT LS or kotlin-lsp do. It
+samples call, member and type sites in a Java/Kotlin project with a fixed
+seed, then prints the overall top-1, a breakdown by case and by kind of
+site, the request latency, and every miss. The results are recorded in
+[ADR 0043](adr/0043-workspace-symbol-index.md).
+
+```sh
+COQO_REAL_SERVERS=1 \
+COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+COQO_ACCURACY_PROJECT=<a project; default fixtures/checkout-service> \
+COQO_ACCURACY_SAMPLE=<sites; default 300> \
+  nice -n 19 cargo test -p coqod --test real_servers accuracy_jvm -- --ignored --nocapture --test-threads=1
+```
+
+- Clone an open-source project to measure into a scratch folder outside
+  the repo, at test time. Never vendor it.
+- To compare with an older daemon, set `COQO_ACCURACY_COQOD` to its binary.
+- Its speed in-process, in release, is `resolve_definitions_in_a_project`
+  in `crates/symbols/tests/bench.rs` (`COQO_BENCH_PROJECT`, `COQO_BENCH_SITES`):
+  `cargo test --release -p coqo-symbols --test bench -- --ignored --nocapture`.
+
 ### JetBrains' IntelliJ server (Java and Kotlin, #460)
 
 The server is licensed to the user, and Coqo never accepts its EULA or

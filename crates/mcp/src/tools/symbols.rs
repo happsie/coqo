@@ -287,11 +287,14 @@ impl Tool for FindReferencesTool {
         ToolDefinition::new(
             FIND_REFERENCES,
             "Use it to find where an identifier is used across the workspace, approximately, \
-             from Coqo's syntax index: every identifier with that name in files of the same language family (Java \
+             from Coqo's syntax index: identifiers with that name in files of the same language family (Java \
              and Kotlin together, TS and JS together), comments and strings excluded; a local \
-             variable's are exact within its scope. No types, so a common method name also \
-             matches other classes' methods: check each before relying on it. Name the place \
-             with `path` and `line` (and `column` or `symbol`), or just `symbol`.",
+             variable's are exact within its scope. In Java and Kotlin each is checked against \
+             imports and declared types: `(resolved)` ones are certain, uses that resolve to \
+             something else are left out, and unmarked ones (e.g. on a lambda parameter) are \
+             possible. Elsewhere, no types: a common method name also matches other classes' \
+             methods, so check each before relying on it. Name the place with `path` and `line` \
+             (and `column` or `symbol`), or just `symbol`.",
         )
         .with_title("Find references (approximate)")
         .with_schema(json!({
@@ -376,14 +379,26 @@ impl Tool for FindReferencesTool {
             let Some(id) = &r.identifier else {
                 return Err(ToolError::Failed("no identifier at that position".into()));
             };
+            let resolved = r
+                .references
+                .iter()
+                .filter(|f| f.confidence == ReferenceConfidence::Resolved)
+                .count();
             let mut lines = vec![format!(
-                "{} references to `{}` ({}; approximate: by name, without types{}):",
+                "{} references to `{}` ({}{}):",
                 r.references.len(),
                 id.name,
                 if r.local {
-                    "a local, resolved in its scope"
+                    "a local, resolved in its scope".to_owned()
+                } else if resolved > 0 {
+                    format!(
+                        "{resolved} resolved through imports and declared types, {} possible",
+                        r.references.len() - resolved
+                    )
                 } else {
-                    "every identifier with that name in the language family"
+                    "approximate: every identifier with that name in the language family, \
+                     without types"
+                        .to_owned()
                 },
                 if r.indexing {
                     "; the index is still being built"
@@ -393,11 +408,16 @@ impl Tool for FindReferencesTool {
             )];
             for f in &r.references {
                 lines.push(format!(
-                    "{}:{}:{}{}  {}",
+                    "{}:{}:{}{}{}  {}",
                     absolute(&ws, f.root, &f.path),
                     f.range.start.line + 1,
                     f.range.start.character + 1,
                     if f.definition { " (definition)" } else { "" },
+                    if f.confidence == ReferenceConfidence::Resolved && !f.definition {
+                        " (resolved)"
+                    } else {
+                        ""
+                    },
                     f.preview.trim()
                 ));
             }
@@ -419,6 +439,7 @@ impl Tool for FindReferencesTool {
                         "definition": f.definition,
                         "confidence": match f.confidence {
                             ReferenceConfidence::Scoped => "scoped",
+                            ReferenceConfidence::Resolved => "resolved",
                             ReferenceConfidence::Name => "name",
                         },
                         "preview": f.preview,

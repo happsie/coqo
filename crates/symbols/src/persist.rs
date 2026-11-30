@@ -5,7 +5,7 @@
 //! The file is a small binary format: a magic, the format version, a hash
 //! of the bundled symbols queries (an index made by other queries is
 //! stale), the roots it was made for, then each file's key, stamp,
-//! language, string arena and records. Everything is little-endian and
+//! language, string arena, package, imports and records. Everything is little-endian and
 //! length-prefixed. A file that is truncated, from another version or for
 //! other roots loads as nothing: the index is rebuilt.
 
@@ -16,17 +16,22 @@ use std::sync::Arc;
 
 use coqo_syntax::Language;
 
-use crate::file::{FileSymbols, Pos, Record};
+use crate::file::{FileParts, FileSymbols, ImportRecord, Pos, Record};
 use crate::index::{FileKey, Stamp, SymbolIndex};
 
 const MAGIC: &[u8; 8] = b"COQOSYMS";
-const VERSION: u32 = 1;
+/// 2: packages, imports, and each symbol's detail and arity (#574).
+const VERSION: u32 = 2;
 
-/// A hash of every bundled language's symbols query, so a change to one
-/// invalidates saved indexes.
+/// A hash of every bundled language's symbols query and of the resolver
+/// adapters' version, so a change to either invalidates saved indexes.
 pub fn queries_hash() -> u64 {
     // FNV-1a: stable across runs and platforms, unlike `DefaultHasher`.
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in crate::lang::ADAPTERS_VERSION.to_le_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
     for lang in coqo_syntax::languages() {
         for b in lang.id().bytes().chain(lang.symbols_query().bytes()) {
             h ^= u64::from(b);
@@ -59,9 +64,23 @@ pub fn save(index: &SymbolIndex, roots: &[(u32, String)], path: &Path) -> io::Re
             put_str(&mut w, &key.path)?;
             put_u64(&mut w, entry.stamp.mtime_ns)?;
             put_u64(&mut w, entry.stamp.size)?;
-            let (arena, records) = entry.symbols.parts();
+            let FileParts {
+                arena,
+                records,
+                package,
+                imports,
+            } = entry.symbols.parts();
             put_str(&mut w, entry.symbols.language())?;
             put_str(&mut w, arena)?;
+            put_u32(&mut w, package.0)?;
+            put_u32(&mut w, package.1)?;
+            put_u32(&mut w, imports.len() as u32)?;
+            for i in imports {
+                for n in [i.path.0, i.path.1, i.alias.0, i.alias.1] {
+                    put_u32(&mut w, n)?;
+                }
+                w.write_all(&[i.flags])?;
+            }
             put_u32(&mut w, records.len() as u32)?;
             for r in records {
                 for n in [
@@ -76,10 +95,12 @@ pub fn save(index: &SymbolIndex, roots: &[(u32, String)], path: &Path) -> io::Re
                     r.end.character,
                     r.def_lines.0,
                     r.def_lines.1,
+                    r.detail.0,
+                    r.detail.1,
                 ] {
                     put_u32(&mut w, n)?;
                 }
-                w.write_all(&[r.kind])?;
+                w.write_all(&[r.kind, r.arity])?;
             }
         }
         w.flush()?;
@@ -115,14 +136,24 @@ pub fn load(path: &Path, roots: &[(u32, String)]) -> Option<SymbolIndex> {
         };
         let language = Language::by_id(r.str()?)?.id();
         let arena = r.str()?.to_owned();
+        let package = (r.u32()?, r.u32()?);
+        let n_imports = r.u32()? as usize;
+        let mut imports = Vec::with_capacity(n_imports.min(1 << 12));
+        for _ in 0..n_imports {
+            imports.push(ImportRecord {
+                path: (r.u32()?, r.u32()?),
+                alias: (r.u32()?, r.u32()?),
+                flags: r.take(1)?[0],
+            });
+        }
         let n = r.u32()? as usize;
         let mut records = Vec::with_capacity(n.min(1 << 16));
         for _ in 0..n {
-            let mut v = [0u32; 11];
+            let mut v = [0u32; 13];
             for x in &mut v {
                 *x = r.u32()?;
             }
-            let kind = r.take(1)?[0];
+            let [kind, arity] = r.take(2)?.try_into().ok()?;
             records.push(Record {
                 name: (v[0], v[1]),
                 container: (v[2], v[3]),
@@ -130,10 +161,12 @@ pub fn load(path: &Path, roots: &[(u32, String)]) -> Option<SymbolIndex> {
                 start: Pos::new(v[5], v[6]),
                 end: Pos::new(v[7], v[8]),
                 def_lines: (v[9], v[10]),
+                detail: (v[11], v[12]),
                 kind,
+                arity,
             });
         }
-        let symbols = FileSymbols::from_parts(language, arena, records)?;
+        let symbols = FileSymbols::from_parts(language, arena, records, package, imports)?;
         index.insert(FileKey { root, path }, stamp, Arc::new(symbols));
     }
     r.bytes.is_empty().then_some(index)
@@ -188,7 +221,7 @@ mod tests {
     fn round_trips_and_refuses_stale_or_damaged_files() {
         let java = Language::by_id("java").unwrap();
         let mut index = SymbolIndex::new();
-        let text = "package a;\nclass Checkout {\n  void place() {}\n  int total;\n}\n";
+        let text = "package a;\nimport b.Cart;\nimport c.*;\nclass Checkout extends Base {\n  Cart place(int n) {}\n  int total;\n}\n";
         index.insert(
             FileKey::new(1, "src/Checkout.java"),
             Stamp {
@@ -213,6 +246,12 @@ mod tests {
         let entry = loaded.get(&key).unwrap();
         assert_eq!(entry.stamp.mtime_ns, 42);
         assert_eq!(*entry.symbols, *index.get(&key).unwrap().symbols);
+        // The resolver's facts survive too.
+        assert_eq!(entry.symbols.package(), "a");
+        assert_eq!(entry.symbols.imports().count(), 2);
+        let place = entry.symbols.iter().find(|s| s.name() == "place").unwrap();
+        assert_eq!(place.detail(), "Cart");
+        assert_eq!(place.arity(), Some(crate::file::Arity::exact(1)));
 
         assert!(load(&path, &[(1, "/elsewhere".to_owned())]).is_none());
         let bytes = fs::read(&path).unwrap();

@@ -7,8 +7,10 @@
 //! [`ApproximateNav`] instead: by default [`SymbolIndex`], the daemon's
 //! tree-sitter symbol index (#301, `symbols/definitionAt` and
 //! `symbols/referencesAt`), which answers definitions and references by
-//! name, scope and imports inside the workspace. Its answers are shown
-//! labelled "approximate". It knows nothing of types: type definitions and
+//! scope, imports and declared types inside the workspace (#574). A
+//! definition it resolved is gone to like a server's; one it ranked by name
+//! is labelled a best guess, and one outside the workspace (a library) says
+//! so. References are labelled approximate. Type definitions and
 //! implementations get only the "intellisense is off" notice.
 //!
 //! The index counts columns in characters, the language servers in UTF-8
@@ -29,11 +31,31 @@ use coqo_ui::gpui::{App, AppContext as _, Global, Task};
 use super::{NavKind, Origin};
 use crate::{daemon::Daemon, workspace::Workspaces};
 
+/// What the fallback found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Approximate {
+    pub locations: Vec<Location>,
+    /// The one definition the index resolved (#574): not a guess.
+    pub resolved: bool,
+    /// Defined outside the workspace (a library): nothing to go to.
+    pub external: bool,
+}
+
+impl From<Vec<Location>> for Approximate {
+    /// Locations found by name: a guess.
+    fn from(locations: Vec<Location>) -> Self {
+        Self {
+            locations,
+            ..Self::default()
+        }
+    }
+}
+
 /// An approximate answer to a navigation request.
 pub trait ApproximateNav: 'static {
-    /// The locations for `kind` at `origin`; `None` when this source cannot
+    /// The answer for `kind` at `origin`; `None` when this source cannot
     /// answer that kind at all (type definitions, implementations).
-    fn locate(&self, kind: NavKind, origin: &Origin, cx: &mut App) -> Task<Option<Vec<Location>>>;
+    fn locate(&self, kind: NavKind, origin: &Origin, cx: &mut App) -> Task<Option<Approximate>>;
 }
 
 /// The daemon's symbol index (#301).
@@ -41,7 +63,7 @@ pub trait ApproximateNav: 'static {
 pub struct SymbolIndex;
 
 impl ApproximateNav for SymbolIndex {
-    fn locate(&self, kind: NavKind, origin: &Origin, cx: &mut App) -> Task<Option<Vec<Location>>> {
+    fn locate(&self, kind: NavKind, origin: &Origin, cx: &mut App) -> Task<Option<Approximate>> {
         let Some(daemon) = Daemon::global(cx) else {
             return Task::ready(None);
         };
@@ -54,20 +76,26 @@ impl ApproximateNav for SymbolIndex {
                 character: chars_before(&origin.line, origin.at.col as usize),
             },
         };
-        // (root, path, character range) of each answer.
-        type Found = Vec<(RootId, String, coqo_protocol::methods::editor::Range)>;
+        // (root, path, character range) of each answer; resolved; external.
+        type Found = (
+            Vec<(RootId, String, coqo_protocol::methods::editor::Range)>,
+            bool,
+            bool,
+        );
         let request: std::pin::Pin<Box<dyn Future<Output = Option<Found>> + Send>> = match kind {
             NavKind::Definition | NavKind::Declaration => {
                 let request = daemon.read(cx).request::<symm::DefinitionAt>(at);
                 Box::pin(async move {
                     let result = request.await.ok()?;
-                    Some(
+                    Some((
                         result
                             .definitions
                             .into_iter()
                             .map(|d| (d.root, d.path, d.range))
                             .collect(),
-                    )
+                        result.resolved,
+                        result.external,
+                    ))
                 })
             }
             NavKind::References => {
@@ -76,13 +104,15 @@ impl ApproximateNav for SymbolIndex {
                     .request::<symm::ReferencesAt>(symm::ReferencesParams { at, limit: None });
                 Box::pin(async move {
                     let result = request.await.ok()?;
-                    Some(
+                    Some((
                         result
                             .references
                             .into_iter()
                             .map(|r| (r.root, r.path, r.range))
                             .collect(),
-                    )
+                        false,
+                        false,
+                    ))
                 })
             }
             NavKind::TypeDefinition | NavKind::Implementation => return Task::ready(None),
@@ -101,7 +131,7 @@ impl ApproximateNav for SymbolIndex {
             })
             .unwrap_or_default();
         cx.background_spawn(async move {
-            let found = request.await?;
+            let (found, resolved, external) = request.await?;
             let mut files: HashMap<(RootId, String), Vec<String>> = HashMap::new();
             let locations = found
                 .into_iter()
@@ -128,7 +158,11 @@ impl ApproximateNav for SymbolIndex {
                     }
                 })
                 .collect();
-            Some(locations)
+            Some(Approximate {
+                locations,
+                resolved,
+                external,
+            })
         })
     }
 }

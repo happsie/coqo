@@ -1799,7 +1799,12 @@ async fn find_symbol_and_references_end_to_end() {
             ],
             "{r}"
         );
-        assert!(text(r).contains("approximate"), "{}", text(r));
+        // Checked by the resolver (#574): the call through `Cart cart`.
+        assert!(
+            text(r).contains("2 resolved through imports and declared types, 0 possible"),
+            "{}",
+            text(r)
+        );
     }
     // A name that is not on the line is the agent's mistake.
     let error = agent

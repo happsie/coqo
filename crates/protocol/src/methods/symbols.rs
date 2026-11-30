@@ -15,9 +15,12 @@
 //!   path filters. When a language server is on for a language, its
 //!   workspace symbols can be merged in (`source: "lsp"`).
 //! - **`symbols/definitionAt`**, **`symbols/referencesAt`**: the
-//!   *approximate* definition and references of the identifier at a
-//!   position, by name, scope and import heuristics: navigation's fallback
-//!   when no server runs. Every result says how it was found.
+//!   definition and references of the identifier at a position, without a
+//!   language server: navigation's fallback when no server runs. Java and
+//!   Kotlin go through a scoped resolver (locals, the enclosing types,
+//!   imports, the package, declared receiver types and supertypes, #574);
+//!   the other languages by name, scope and import heuristics. Every
+//!   result says how it was found, and whether it was resolved or ranked.
 //!
 //! Positions are 0-based lines and characters (Unicode scalar values), as
 //! in `editor/*`. Paths are root-relative and `/`-separated.
@@ -148,8 +151,9 @@ pub struct PositionParams {
     pub position: Position,
 }
 
-/// How a definition was found, most certain first. All are heuristics: the
-/// syntax layer knows names and scopes, not types.
+/// How a definition was found, most certain first. None involves a
+/// compiler: the resolver reads names, scopes, imports and the types the
+/// source writes down.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -159,6 +163,9 @@ pub enum Confidence {
     /// A local (parameter, binding, loop variable) visible from the
     /// position.
     Local,
+    /// A member of the receiver's declared type, of an enclosing type, or
+    /// of their supertypes.
+    Member,
     /// A definition of that name in the same file.
     SameFile,
     /// A definition the file imports (an import names its type or file).
@@ -215,8 +222,16 @@ pub struct DefinitionResult {
     /// The candidates, best first. Several when the name is defined in
     /// several places and nothing tells them apart.
     pub definitions: Vec<DefinitionLocation>,
-    /// Always `true`: found by heuristics, not a language server.
+    /// Always `true`: found without a language server.
     pub approximate: bool,
+    /// The scope, the imports and the declared types narrowed it to the one
+    /// definition. Otherwise the candidates are a ranked guess.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resolved: bool,
+    /// The name is defined outside the workspace (a library, the JDK), as
+    /// far as the file's imports and declared types tell: nothing to go to.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
     /// The index is still being built: candidates in files not read yet
     /// are missing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -244,9 +259,12 @@ pub struct ReferencesParams {
 pub enum ReferenceConfidence {
     /// An identifier in the scope of the local it refers to.
     Scoped,
+    /// An identifier that resolves to the same definition (Java, Kotlin).
+    Resolved,
     /// An identifier with the same name in a file of the same language
     /// family (Java and Kotlin; TypeScript, TSX and JavaScript). Never in a
-    /// comment or a string, but it may be another thing of that name.
+    /// comment or a string, but it may be another thing of that name: a
+    /// possible reference.
     Name,
 }
 
@@ -301,8 +319,8 @@ impl Method for Search {
     type Result = SearchResult;
 }
 
-/// `symbols/definitionAt`: the approximate definition of the identifier at
-/// a position (bolt off).
+/// `symbols/definitionAt`: the definition of the identifier at a position,
+/// without a language server (bolt off).
 #[derive(Debug)]
 pub enum DefinitionAt {}
 impl Method for DefinitionAt {

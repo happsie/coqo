@@ -205,3 +205,146 @@ fn query_one_million_symbols() {
         "the slowest query took {worst:?}"
     );
 }
+
+/// The Java and Kotlin files under `dir`, without build output.
+fn jvm_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || matches!(name.as_str(), "target" | "build" | "out") {
+            continue;
+        }
+        if p.is_dir() {
+            jvm_files(&p, out);
+        } else if name.ends_with(".java") || name.ends_with(".kt") {
+            out.push(p);
+        }
+    }
+}
+
+/// Go to definition through the resolver (#574) on the calls, member
+/// accesses and type references of a Java/Kotlin project: the parse of the
+/// file and the resolution, as the daemon does per request. Budget: 20 ms
+/// at p95.
+///
+/// `COQO_BENCH_PROJECT` picks the project (default: the checkout-service
+/// fixture); `COQO_BENCH_SITES` how many sites (default 2000).
+#[test]
+#[ignore = "a benchmark: run in release with --ignored"]
+fn resolve_definitions_in_a_project() {
+    use coqo_symbols::nav::{Analyzed, definition_at, definition_in};
+    use coqo_symbols::{Stamp, SymbolIndex, indexed_language};
+    use coqo_syntax::Document;
+    let root = std::env::var_os("COQO_BENCH_PROJECT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/checkout-service")
+        });
+    let want: usize = std::env::var("COQO_BENCH_SITES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2000);
+    let mut files = Vec::new();
+    jvm_files(&root, &mut files);
+    let mut index = SymbolIndex::new();
+    let mut texts = Vec::new();
+    let t = Instant::now();
+    for f in &files {
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let text = std::fs::read_to_string(f).unwrap();
+        let lang = indexed_language(&rel).unwrap();
+        index.insert(
+            FileKey::new(0, rel.as_str()),
+            Stamp::default(),
+            Arc::new(FileSymbols::extract(lang, &text)),
+        );
+        texts.push((rel, text));
+    }
+    println!(
+        "{} files, {} definitions, indexed in {:.0} ms",
+        index.files(),
+        index.symbols(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    let snapshot = index.snapshot();
+    // Sites: identifiers after a `.` or called, and type names.
+    let mut sites: Vec<(usize, usize)> = Vec::new();
+    for (i, (rel, text)) in texts.iter().enumerate() {
+        let doc = Document::new(indexed_language(rel).unwrap(), text.as_str());
+        let mut stack = vec![doc.tree().root_node()];
+        while let Some(n) = stack.pop() {
+            let mut c = n.walk();
+            stack.extend(n.children(&mut c));
+            let kind = n.kind();
+            if n.child_count() == 0
+                && (kind == "type_identifier"
+                    || (kind.ends_with("identifier")
+                        && n.parent().is_some_and(|p| {
+                            matches!(
+                                p.kind(),
+                                "method_invocation" | "field_access" | "navigation_suffix"
+                            )
+                        })))
+            {
+                sites.push((i, n.start_byte()));
+            }
+        }
+    }
+    // A deterministic spread over the project.
+    let step = (sites.len() / want.max(1)).max(1);
+    let sites: Vec<_> = sites.into_iter().step_by(step).take(want).collect();
+    // The first request in a file parses and analyzes it; the daemon keeps
+    // that per version of the text, so the next ones only resolve.
+    let mut analyzed: std::collections::HashMap<usize, Analyzed> = Default::default();
+    let (mut first, mut warm, mut cold) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, offset) in &sites {
+        let (rel, text) = &texts[*i];
+        let key = FileKey::new(0, rel.as_str());
+        let t0 = Instant::now();
+        let doc = Document::new(indexed_language(rel).unwrap(), text.as_str());
+        let out = definition_at(&doc, &key, *offset, &snapshot, &[], 20);
+        cold.push(t0.elapsed());
+        std::hint::black_box(out);
+        if !analyzed.contains_key(i) {
+            let t0 = Instant::now();
+            let a = Analyzed::new(Document::new(indexed_language(rel).unwrap(), text.as_str()));
+            let out = definition_in(&a, &key, *offset, &snapshot, &[], 20);
+            first.push(t0.elapsed());
+            std::hint::black_box(out);
+            analyzed.insert(*i, a);
+        }
+        let t0 = Instant::now();
+        let out = definition_in(&analyzed[i], &key, *offset, &snapshot, &[], 20);
+        warm.push(t0.elapsed());
+        std::hint::black_box(out);
+    }
+    let report = |what: &str, v: &mut Vec<Duration>| {
+        v.sort();
+        let q = |p: f64| v[((v.len() - 1) as f64 * p) as usize].as_secs_f64() * 1e3;
+        println!(
+            "{what:>10}: p50 {:6.2} ms, p95 {:6.2} ms, p99 {:6.2} ms, max {:6.2} ms",
+            q(0.5),
+            q(0.95),
+            q(0.99),
+            q(1.0)
+        );
+        q(0.95)
+    };
+    println!("{} sites in {} files", sites.len(), analyzed.len());
+    report("no cache", &mut cold);
+    report("1st in file", &mut first);
+    let p95 = report("warm", &mut warm);
+    assert!(
+        cfg!(debug_assertions) || p95 < 20.0,
+        "go to definition took {p95:.1} ms at p95"
+    );
+}
