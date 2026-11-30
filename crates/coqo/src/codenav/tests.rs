@@ -1196,7 +1196,9 @@ fn an_empty_answer_says_why_and_a_server_error_shows() {
 fn the_language_server_log_opens_and_the_server_restarts() {
     let mut ui = open_ui();
     let cart = ui.open("src/main/kotlin/Cart.kt");
-    // Off: nothing to restart, and it says so.
+    // Off: nothing to restart, and it says so, once the bolt knows the
+    // workspace's languages (before, it says it is still finding them: #545).
+    ui.wait_for("the bolt's languages", |ui| ui.kotlin().is_some());
     ui.put_cursor(&cart, 0);
     ui.frame(|window, cx| window.dispatch_action(Box::new(crate::intellisense::RestartServer), cx));
     ui.wait_for("the notice", |ui| ui.notice().is_some());
@@ -1230,4 +1232,21 @@ fn the_language_server_log_opens_and_the_server_restarts() {
     ui.wait_for("the restart", |ui| {
         ui.notice().as_deref() == Some("Restarting the Kotlin server")
     });
+}
+
+/// The bolt's popover closes when its window loses focus, like every
+/// transient popup (#540).
+#[test]
+fn the_bolt_closes_when_the_window_loses_focus() {
+    let ui = open_ui();
+    let window: coqo_ui::gpui::AnyWindowHandle = ui.window;
+    let bolt = ui
+        .cx
+        .read(crate::intellisense::Bolt::global)
+        .expect("the bolt");
+    ui.cx
+        .update(|cx| bolt.update(cx, |b, cx| b.toggle(window, cx)));
+    assert!(ui.cx.read(|cx| bolt.read(cx).is_open_in(window)));
+    ui.cx.update(coqo_ui::dismiss::window_deactivated);
+    assert!(!ui.cx.read(|cx| bolt.read(cx).is_open_in(window)));
 }

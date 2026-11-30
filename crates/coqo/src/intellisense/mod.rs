@@ -82,6 +82,7 @@ impl Global for GlobalBolt {}
 pub fn init(cx: &mut App) {
     let bolt = cx.new(|cx| {
         let mut bolt = Bolt::default();
+        coqo_ui::dismiss::on_window_deactivated(cx, Bolt::close);
         if let Some(daemon) = Daemon::global(cx) {
             bolt._daemon = Some(cx.subscribe(
                 &daemon,
@@ -186,6 +187,21 @@ coqo_ui::gpui::actions!(
     ]
 );
 
+/// Whether the bolt has `workspace`'s languages yet: until its first
+/// `intellisense/list` answers, a file's language is unknown, not absent.
+fn languages_known(cx: &App, workspace: &WorkspaceId) -> bool {
+    Bolt::global(cx).is_some_and(|b| b.read(cx).list(workspace).is_some())
+}
+
+/// What to say when `language_for_file` found nothing (#545).
+fn no_language(cx: &App, workspace: &WorkspaceId) -> String {
+    if languages_known(cx, workspace) {
+        "This file's language has no language server".into()
+    } else {
+        "Coqo is still finding this workspace's language servers".into()
+    }
+}
+
 /// Say `text` the way navigation does (a notice over the workbench).
 fn say(text: String, window: &mut Window, cx: &mut App) {
     if let Some(nav) = crate::codenav::Navigator::for_window(window, cx) {
@@ -202,22 +218,14 @@ pub fn show_log_for(workspace: &WorkspaceId, file_name: &str, window: &mut Windo
             window,
             cx,
         ),
-        None => say(
-            "This file's language has no language server".into(),
-            window,
-            cx,
-        ),
+        None => say(no_language(cx, workspace), window, cx),
     }
 }
 
 /// "Restart language server" for `file_name` in `workspace` (#516).
 pub fn restart_for(workspace: &WorkspaceId, file_name: &str, window: &mut Window, cx: &mut App) {
     let Some(lang) = language_for_file(cx, workspace, file_name) else {
-        say(
-            "This file's language has no language server".into(),
-            window,
-            cx,
-        );
+        say(no_language(cx, workspace), window, cx);
         return;
     };
     if !is_running(&lang) {
