@@ -533,11 +533,17 @@ pub fn state_word(lang: &LanguageInfo) -> String {
 }
 
 /// The row's tooltip: [`detail`], then what Install fetches, why it can't
-/// install, and the server's own words, one per line.
-pub fn row_tooltip(lang: &LanguageInfo, confirm: Option<&str>, blocked: Option<&str>) -> String {
+/// install, where a server you bring was looked for (#515), and the
+/// server's own words, one per line.
+pub fn row_tooltip(
+    lang: &LanguageInfo,
+    confirm: Option<&str>,
+    blocked: Option<&str>,
+    searched: Option<&str>,
+) -> String {
     let mut lines = vec![detail(lang)];
     lines.extend(
-        [confirm, blocked, lang.message.as_deref()]
+        [confirm, blocked, searched, lang.message.as_deref()]
             .into_iter()
             .flatten()
             .map(str::to_owned),

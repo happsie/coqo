@@ -18,7 +18,7 @@ PLAN §7.1.1 had the service as part of an `lsp` mod. Mods are set aside for now
 - `install{workspace, language}`
 - the topic `changes{workspace}`, live only: list again.
 
-**A language is one switch.** It covers the servers of the registry that share a first language id (`kotlin`). A language with several servers (PHP: phpactor, intelephense) runs the one the user picked (`intellisense.php.server`) if it is installed, else the first one installed.
+**A language is one switch.** It covers the servers of the registry that share a first language id (`kotlin`). A language with several servers (PHP: phpactor, intelephense) runs the one the user picked (`intellisense.php.server`), installed or not (a pick never falls back, #515: it shows as missing), else the first one installed.
 
 **Companions** (added with #49). A server with `companion_of: [<language>]` has no switch of its own, and the bolt doesn't list it. Examples are ESLint, Emmet and the HTML/CSS/JSON servers, which are companions of TypeScript.
 - It starts with its language when it is installed. A missing companion is skipped, and the language runs without it.

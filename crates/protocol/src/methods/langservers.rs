@@ -100,6 +100,14 @@ pub struct ManagedServer {
     /// Why the last install failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the user must bring, for a server Coqo never installs
+    /// (JetBrains' IntelliJ server).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<super::intellisense::Needs>,
+    /// Where it was looked for, when it is missing and Coqo never installs
+    /// it (#515).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tried: Vec<String>,
 }
 
 /// Params of [`List`] and [`Changes`].
@@ -224,6 +232,8 @@ mod tests {
             blocked: None,
             installing: None,
             error: None,
+            needs: None,
+            tried: vec![],
         };
         assert_eq!(
             serde_json::to_value(&s).unwrap(),

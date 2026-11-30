@@ -92,6 +92,10 @@ pub fn server() -> ServerDef {
     .virtual_docs(&["jar", "jrt"], None)
     .ready_when_any(IMPORT_STATE, "/phase", &["FINISHED", "FAILED", "CANCELLED"])
     .locate(known_installs)
+    .known_places(&[
+        "VS Code extension JetBrains.intellij-server: ~/.vscode, ~/.vscode-insiders, ~/.cursor, ~/.vscode-oss and ~/.windsurf, in extensions/",
+        "JetBrains Toolbox apps: ~/.local/share/JetBrains/Toolbox/apps and ~/Library/Application Support/JetBrains/Toolbox/apps",
+    ])
     .accept(accept)
     .notice(notice)
     .needs(NEEDS, DOCS)

@@ -79,7 +79,7 @@ struct Ui {
 }
 
 fn open_ui() -> Ui {
-    let fixture = Fixture::new();
+    let fixture = Fixture::with_free_jvm_servers();
     write(&fixture.project, "pom.xml", "<project/>\n");
     write(&fixture.project, "src/main/kotlin/Cart.kt", CART);
     write(&fixture.project, "src/main/kotlin/Order.kt", ORDER);

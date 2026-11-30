@@ -9485,6 +9485,17 @@
           "description": "Its name.",
           "type": "string"
         },
+        "needs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Needs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the user must bring, for a server Coqo never installs\n(JetBrains' IntelliJ server)."
+        },
         "offer": {
           "anyOf": [
             {
@@ -9509,6 +9520,13 @@
             "string",
             "null"
           ]
+        },
+        "tried": {
+          "description": "Where it was looked for, when it is missing and Coqo never installs\nit (#515).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "update": {
           "description": "The pinned version, when Coqo's install in use is another (a newer\nCoqo pins a newer one): offer Update.",

@@ -954,3 +954,40 @@ async fn without_the_intellij_server_a_users_free_server_runs_its_row() {
     assert_eq!(kotlin.server, "kotlin-lsp");
     assert_eq!(kotlin.needs, None);
 }
+
+/// The user chose the IntelliJ server for Java and Kotlin and has none: the
+/// rows say so, and neither JDT LS nor kotlin-lsp starts, though both are
+/// installed and the first one found would have run before (#515).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_explicit_server_choice_never_falls_back() {
+    let user = "[intellisense.java]\nserver = \"intellij-server\"\n\
+                [intellisense.kotlin]\nserver = \"intellij-server\"\n";
+    let env = Env::new(
+        Some(user),
+        None,
+        Options {
+            registry: Some(intellij_registry(false)),
+            ..Options::default()
+        },
+    )
+    .await;
+    for id in ["java", "kotlin"] {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            // Settings are read in the background.
+            let row = env.set(id, true).await;
+            if row.server == "intellij-server" {
+                assert_eq!(row.state, LanguageState::Missing, "{id}");
+                let needs = row.needs.expect("what it needs");
+                assert!(needs.label.starts_with("Needs JetBrains' IntelliJ server"));
+                break;
+            }
+            assert!(Instant::now() < deadline, "{id}: the choice did not apply");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let m = env.lsp.manager();
+    assert!(!m.is_enabled(&env.workspace.0, "jdtls"));
+    assert!(!m.is_enabled(&env.workspace.0, "kotlin-lsp"));
+    assert!(!m.is_enabled(&env.workspace.0, "intellij-server"));
+}
