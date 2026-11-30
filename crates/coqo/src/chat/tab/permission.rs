@@ -36,7 +36,7 @@ use coqo_ui::{
     },
     serde_json::Value,
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised, section_label},
+    widgets::{Icon, TestSupportExt as _, icon, primary, raised, section_label, tooltip},
 };
 
 use super::{ChatTab, kind_icon, option_rank};
@@ -703,7 +703,17 @@ impl ChatTab {
             .rounded(px(14.))
             .bg(p.panel_raised.hsla())
             .text_size(m.text_sm)
-            .child(section_label("Workspace rules", cx));
+            .child(section_label("Remembered permissions", cx))
+            .child(
+                div()
+                    .id("chat-rules-note")
+                    .test_support()
+                    .px_2()
+                    .text_color(p.text_muted.hsla())
+                    .child(SharedString::from(
+                        "Your saved answers to Claude's permission requests in this workspace.",
+                    )),
+            );
         if rules.is_empty() {
             card = card.child(
                 div()
@@ -749,6 +759,7 @@ impl ChatTab {
                             .cursor_pointer()
                             .hover(|d| d.bg(p.surface.hsla()))
                             .child(icon(Icon::X, px(12.), p.text_subtle.hsla()))
+                            .tooltip(|_, cx| tooltip("Forget this answer", cx))
                             .on_click(cx.listener(move |this, _, _, cx| this.delete_rule(id, cx))),
                     ),
             );

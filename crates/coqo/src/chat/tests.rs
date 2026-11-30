@@ -837,6 +837,7 @@ fn a_remembered_rule_answers_the_next_matching_request_without_a_card() {
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
     ui.wait_for("the empty rules list", |ui| ui.shows("chat-rules"));
+    assert!(ui.shows("chat-rules-note"), "the list says what it is");
 
     // Asked: tick "remember for this workspace", then allow once.
     ui.send(&chat, "Run the tests");
