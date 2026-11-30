@@ -98,6 +98,14 @@ pub fn highlight_spans(
     highlighter.styles(&(0..text.len()), &*theme)
 }
 
+/// Identifies the active syntax theme: it changes when the appearance (or
+/// the theme) does, so code that caches [`highlight_spans`] output can tell
+/// when its colours have gone stale.
+pub fn highlight_theme_id(cx: &App) -> usize {
+    use gpui_kit::component::Theme;
+    std::sync::Arc::as_ptr(&Theme::global(cx).highlight_theme) as *const () as usize
+}
+
 /// Like [`language_for_path`], falling back to the `#!` line of `text` (a
 /// script without an extension).
 pub fn language_for(path: &str, text: &str) -> Option<&'static str> {

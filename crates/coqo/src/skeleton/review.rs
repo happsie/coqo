@@ -157,6 +157,8 @@ pub struct SkeletonReview {
     previous: Option<Rc<Skeleton>>,
     files: Vec<StubFile>,
     styles: Vec<FileStyles>,
+    /// The syntax theme `styles` was computed with ([`coqo_ui::editor::highlight_theme_id`]).
+    styles_theme: usize,
     compare: Compare,
     rows: Rows,
     expanded: HashSet<(usize, usize)>,
@@ -221,6 +223,7 @@ impl SkeletonReview {
             previous: None,
             files: Vec::new(),
             styles: Vec::new(),
+            styles_theme: 0,
             compare: Compare::WorkingTree,
             rows: Rows::default(),
             expanded: HashSet::new(),
@@ -370,6 +373,51 @@ impl SkeletonReview {
 
     /// The header's second line: "r1 · proposed by Claude in "Partial
     /// refunds" · 3 files · 4 elements · …".
+    /// The header's subtitle: the revision, who proposed it and where it
+    /// stands. The counts are in the overview.
+    fn subtitle(&self, cx: &App) -> String {
+        let Some(s) = &self.skeleton else {
+            return String::new();
+        };
+        let agent = super::agent_name(s);
+        let who = if s.revision > 1 {
+            format!("{agent}'s answer to your review of r{}", s.revision - 1)
+        } else {
+            let chat = crate::chat::list::ChatList::global(cx)
+                .and_then(|l| l.read(cx).info(&s.created_by.session)?.title.clone());
+            match chat {
+                Some(chat) => format!("proposed by {agent} in \"{chat}\""),
+                None => format!("proposed by {agent}"),
+            }
+        };
+        let state = match s.state {
+            SkeletonState::Proposed => "nothing is written until you approve",
+            SkeletonState::Approved => "approved",
+            SkeletonState::ChangesRequested => "sent back",
+            SkeletonState::Superseded => "superseded by a newer revision",
+            SkeletonState::Abandoned => "abandoned",
+        };
+        format!("r{} · {who} · {state}", s.revision)
+    }
+
+    /// The counts of the overview: "3 files · 4 elements · 2 flow steps ·
+    /// 2 decisions".
+    pub fn overview_counts(&self) -> String {
+        let Some(s) = &self.skeleton else {
+            return String::new();
+        };
+        let mut parts = vec![
+            super::count(self.files.len(), "file", "files"),
+            super::count(s.elements.len(), "element", "elements"),
+        ];
+        let steps = super::step_count(s);
+        if steps > 0 {
+            parts.push(super::count(steps, "flow step", "flow steps"));
+        }
+        parts.push(super::count(s.decisions.len(), "decision", "decisions"));
+        parts.join(" · ")
+    }
+
     pub fn facts(&self, cx: &App) -> String {
         let Some(s) = &self.skeleton else {
             return String::new();
@@ -412,6 +460,32 @@ impl SkeletonReview {
     }
 
     /// The header's counters: (answered, decisions, seen, elements).
+    /// The colours of the stub diff's syntax highlights, for tests.
+    pub fn syntax_colors(&self) -> Vec<Hsla> {
+        let mut colors: Vec<Hsla> = Vec::new();
+        for side in self.styles.iter().flat_map(|f| [&f.old, &f.new]) {
+            for (_, style) in side.iter().flatten() {
+                if let Some(c) = style.color
+                    && !colors.contains(&c)
+                {
+                    colors.push(c);
+                }
+            }
+        }
+        colors
+    }
+
+    /// The rows that mark the open decision's range, for tests.
+    pub fn marked_rows(&self) -> Vec<usize> {
+        self.rows
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| self.marks_open_decision(&r.decisions))
+            .map(|(ix, _)| ix)
+            .collect()
+    }
+
     pub fn counts(&self) -> (usize, usize, usize, usize) {
         let Some(s) = &self.skeleton else {
             return (0, 0, 0, 0);
@@ -691,6 +765,7 @@ impl SkeletonReview {
                 match files {
                     Ok(files) => {
                         this.styles = files.iter().map(|f| file_styles(f, cx)).collect();
+                        this.styles_theme = coqo_ui::editor::highlight_theme_id(cx);
                         this.files = files;
                         this.rebuild(cx);
                         if this.pending_unseen {
@@ -2098,24 +2173,8 @@ impl SkeletonReview {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let agent = super::agent_name(s);
-        let facts = self.facts(cx);
-        let answered = s.decisions.iter().filter(|d| d.answer.is_some()).count();
-        let seen = s.elements.iter().filter(|e| self.is_seen(&e.id)).count();
-        let counter = |id: &'static str, n: usize, of: usize, what: &'static str| {
-            let color = if n >= of { p.sage } else { p.sand };
-            div()
-                .id(id)
-                .test_support()
-                .flex()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color.hsla())
-                        .child(format!("{n} of {of}")),
-                )
-                .child(what)
-        };
+        let facts = self.subtitle(cx);
+        let unseen = !self.gaps().unseen.is_empty() && s.state.is_open();
         let segment = |id: &'static str, label: String, which: Compare, cx: &mut Context<Self>| {
             let base = div()
                 .px(px(12.))
@@ -2151,7 +2210,6 @@ impl SkeletonReview {
                 .text_color(p.text_muted.hsla())
                 .child(format!("{who} in plan mode · read-only"))
         });
-        let unseen = !self.gaps().unseen.is_empty() && s.state.is_open();
         let compare = (s.revision > 1 && self.previous.is_some()).then(|| {
             let r = s.revision;
             div()
@@ -2207,41 +2265,71 @@ impl SkeletonReview {
                     ),
             )
             .children(plan)
+            .when(unseen, |d| {
+                d.child(
+                    div()
+                        .id("skeleton-next-unseen")
+                        .test_support()
+                        .text_size(px(12.))
+                        .text_color(p.blue.hsla())
+                        .cursor_pointer()
+                        .child("Next unseen")
+                        .on_click(cx.listener(|this, _, window, cx| this.next_unseen(window, cx))),
+                )
+            })
+            .children(compare)
+            .text_size(m.text_md)
+            .into_any_element()
+    }
+
+    /// What Claude intends and how big the change is, under the header: the
+    /// summary the agent proposed with, and the counts.
+    fn render_overview(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let summary = s.summary.trim().to_owned();
+        div()
+            .id("skeleton-overview")
+            .test_support()
+            .mx(px(12.))
+            .mb(px(10.))
+            .px(px(14.))
+            .py(px(10.))
+            .rounded(px(12.))
+            .bg(p.panel_raised.hsla())
+            .flex()
+            .flex_col()
+            .gap(px(4.))
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(14.))
-                    .text_size(px(12.))
-                    .text_color(p.text_muted.hsla())
-                    .child(counter(
-                        "skeleton-decisions-count",
-                        answered,
-                        s.decisions.len(),
-                        "decisions",
-                    ))
-                    .child(counter(
-                        "skeleton-seen-count",
-                        seen,
-                        s.elements.len(),
-                        "seen",
-                    ))
-                    .when(unseen, |d| {
-                        d.child(
-                            div()
-                                .id("skeleton-next-unseen")
-                                .test_support()
-                                .text_color(p.blue.hsla())
-                                .cursor_pointer()
-                                .child("Next unseen")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.next_unseen(window, cx)),
-                                ),
-                        )
-                    }),
+                    .items_baseline()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(section_label("Intent", cx).px_0())
+                    .child(
+                        div()
+                            .id("skeleton-overview-counts")
+                            .test_support()
+                            .text_size(px(12.))
+                            .text_color(p.text_muted.hsla())
+                            .child(self.overview_counts()),
+                    ),
             )
-            .children(compare)
-            .text_size(m.text_md)
+            .child(
+                div()
+                    .id("skeleton-overview-summary")
+                    .test_support()
+                    .max_h(px(66.))
+                    .overflow_hidden()
+                    .text_size(px(13.5))
+                    .line_height(px(22.))
+                    .text_color(p.text.hsla())
+                    .tooltip({
+                        let full = summary.clone();
+                        move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx)
+                    })
+                    .child(summary),
+            )
             .into_any_element()
     }
 
@@ -2402,22 +2490,6 @@ impl SkeletonReview {
                 }
             }
         }
-        if s.revision > 1 && s.state.is_open() {
-            let answers = s.decisions.iter().filter(|d| d.answer.is_some()).count();
-            list = list.child(
-                div()
-                    .mt(px(10.))
-                    .p(px(10.))
-                    .rounded(px(12.))
-                    .bg(p.surface.hsla())
-                    .text_size(px(12.))
-                    .text_color(p.text_muted.hsla())
-                    .child(format!(
-                        "Seen marks stay on unchanged elements; changed ones are to be seen again. {} carried over.",
-                        super::count(answers, "answer", "answers")
-                    )),
-            );
-        }
         if !s.decisions.is_empty() {
             let answered = s.decisions.iter().filter(|d| d.answer.is_some()).count();
             list = list.child(
@@ -2464,19 +2536,27 @@ impl SkeletonReview {
             .map(|d| d.answer.is_some())
             .collect::<Vec<_>>();
         let id = e.id.clone();
-        let tag_el = e
-            .shape
-            .as_ref()
-            .map(|sh| tag(super::change_tag(sh.change), tag_color(sh.change, cx)));
+        // Details are in the tooltip: the role, the change, who edited it.
+        let mut tip = vec![e.role.clone()];
+        if let Some(sh) = &e.shape {
+            tip.push(super::change_tag(sh.change).to_lowercase());
+        }
+        if changed {
+            tip.push(format!("changed in r{}", s.revision));
+        }
+        if edited {
+            tip.push("edited by you".to_owned());
+        }
+        let tip = tip.join(" · ");
         div()
             .id(("skeleton-outline-element", ix))
             .test_support()
             .flex()
-            .items_start()
+            .items_center()
             .gap(px(8.))
             .pl(px(22.))
             .pr(px(8.))
-            .py(px(6.))
+            .h(px(28.))
             .rounded(px(10.))
             .cursor_pointer()
             .when(current, |d| {
@@ -2488,6 +2568,7 @@ impl SkeletonReview {
                 d.border_1().border_color(p.blue.alpha(0.45))
             })
             .hover(|d| d.bg(p.surface.hsla()))
+            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
             .child(
                 div()
                     .flex_none()
@@ -2501,48 +2582,22 @@ impl SkeletonReview {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .font_family(m.font_mono.clone())
-                            .text_size(px(12.))
-                            .truncate()
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(4.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(11.5))
-                                    .text_color(p.text_muted.hsla())
-                                    .truncate()
-                                    .child(e.role.clone()),
-                            )
-                            .when(edited, |d| {
-                                d.child(
-                                    div()
-                                        .id(("skeleton-outline-edited", ix))
-                                        .test_support()
-                                        .flex_none()
-                                        .text_size(px(11.))
-                                        .text_color(p.text_subtle.hsla())
-                                        .child("· edited by you"),
-                                )
-                            }),
-                    ),
+                    .font_family(m.font_mono.clone())
+                    .text_size(px(12.5))
+                    .truncate()
+                    .child(label),
             )
-            .when(changed, |d| {
-                d.child(tag(format!("R{}", s.revision), p.blue.hsla()))
+            .when(edited, |d| {
+                d.child(
+                    div()
+                        .id(("skeleton-outline-edited", ix))
+                        .test_support()
+                        .flex_none()
+                        .text_size(px(11.))
+                        .text_color(p.blue.hsla())
+                        .child("edited"),
+                )
             })
-            .children(tag_el)
             .when(e.kind == skm::ElementKind::Shape && !open.is_empty(), |d| {
                 d.child(decision_mark(open.iter().all(|a| *a), cx))
             })
@@ -2588,18 +2643,22 @@ impl SkeletonReview {
             )))
             .test_support()
             .flex()
-            .items_start()
+            .items_center()
             .gap(px(8.))
             .pl(px(44.))
             .pr(px(8.))
-            .py(px(4.))
+            .h(px(26.))
             .rounded(px(10.))
             .cursor_pointer()
             .hover(|d| d.bg(p.surface.hsla()))
             .text_size(px(12.))
             .text_color(p.text_muted.hsla())
-            .child(div().mt(px(1.)).child(badge(k + 1, p.blue.hsla(), cx)))
-            .child(div().flex_1().min_w_0().child(text.to_owned()))
+            .tooltip({
+                let full = text.to_owned();
+                move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx)
+            })
+            .child(badge(k + 1, indicator(&p), cx))
+            .child(div().flex_1().min_w_0().truncate().child(text.to_owned()))
             .when(!marks.is_empty(), |d| {
                 d.child(decision_mark(marks.iter().all(|a| *a), cx))
             })
@@ -2615,7 +2674,7 @@ impl SkeletonReview {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let p = t.palette.clone();
         let answered = d.answer.is_some();
         let open = self.open_decision.as_deref() == Some(d.id.as_str());
         let place = d
@@ -2638,8 +2697,8 @@ impl SkeletonReview {
             .gap(px(10.))
             .items_start()
             .px(px(10.))
-            .py(px(9.))
-            .rounded(px(12.))
+            .py(px(6.))
+            .rounded(px(10.))
             .cursor_pointer()
             .text_size(px(12.5));
         let card = if open {
@@ -2653,34 +2712,33 @@ impl SkeletonReview {
                 .border_1()
                 .border_color(p.sand.alpha(0.3))
         };
-        card.child(decision_mark(answered, cx))
+        let tip = format!(
+            "{}\n{place}\n{}",
+            d.question.trim(),
+            answer_label(d).unwrap_or_else(|| "Not answered".to_owned())
+        );
+        card.items_center()
+            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+            .child(decision_mark(answered, cx))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(short(&d.question, 80))
-                    .child(
-                        div()
-                            .font_family(m.font_mono.clone())
-                            .text_size(px(11.))
-                            .text_color(p.text_subtle.hsla())
-                            .truncate()
-                            .child(place),
-                    )
-                    .child(match answer_label(d) {
-                        Some(a) => div()
-                            .text_size(px(11.5))
-                            .text_color(p.text_muted.hsla())
-                            .child(a),
-                        None => div()
-                            .text_size(px(11.5))
-                            .text_color(p.sand.hsla())
-                            .child("Not answered"),
-                    }),
+                    .truncate()
+                    .child(short(&d.question, 80)),
             )
+            .child(match answer_label(d) {
+                Some(a) => div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(p.sage.hsla())
+                    .child(a.split(" · ").next().unwrap_or("").to_owned()),
+                None => div()
+                    .flex_none()
+                    .text_size(px(11.5))
+                    .text_color(p.sand.hsla())
+                    .child("open"),
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.open_decision(&id, window, cx)))
             .into_any_element()
     }
@@ -2984,6 +3042,8 @@ impl SkeletonReview {
             LineKind::Context => (None, " ", p.text_subtle.hsla()),
         };
         let decided = !decisions.is_empty();
+        // The open decision's range: the walkthrough's sand bar and outline (#529).
+        let marked = self.marks_open_decision(decisions);
         let commented = l.new_line.is_some_and(|n| {
             self.comments.iter().any(|c| {
                 c.at == CommentAt::Line {
@@ -3041,8 +3101,18 @@ impl SkeletonReview {
                     .items_center()
                     .min_h(px(LINE_HEIGHT))
                     .when_some(bg, |d, bg| d.bg(bg))
-                    .when(decided, |d| d.bg(p.sand.alpha(0.13)))
+                    .when(decided, |d| {
+                        d.bg(p.sand.alpha(if marked { 0.10 } else { 0.07 }))
+                    })
                     .when(commented, |d| d.border_l_3().border_color(p.sand.hsla()))
+                    .when(marked, |d| {
+                        d.border_l_3()
+                            .border_color(p.sand.hsla())
+                            .border_t_1()
+                            .border_b_1()
+                            .border_r_1()
+                            .rounded_r(px(4.))
+                    })
                     .child(if decided {
                         div()
                             .flex_none()
@@ -3137,6 +3207,14 @@ impl SkeletonReview {
             .into_any_element()
     }
 
+    /// Whether one of `decisions` is the open popover's: its row is the
+    /// anchor range the popover marks.
+    fn marks_open_decision(&self, decisions: &[String]) -> bool {
+        self.open_decision
+            .as_deref()
+            .is_some_and(|open| decisions.iter().any(|d| d == open))
+    }
+
     fn render_chip(&self, s: &Skeleton, id: &str, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.tokens().palette.clone();
         let Some((k, d)) = s.decisions.iter().enumerate().find(|(_, d)| d.id == id) else {
@@ -3191,18 +3269,19 @@ impl SkeletonReview {
     ) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let vivid = indicator(&p);
         let (band, badge_color, struck) = match g.change {
-            StepChange::Same => (p.blue.alpha(0.07), p.blue.hsla(), false),
+            StepChange::Same => (vivid.opacity(0.10), vivid, false),
             StepChange::Added | StepChange::New => (
                 p.green.alpha(0.12),
                 if g.change == StepChange::Added {
                     p.green.hsla()
                 } else {
-                    p.blue.hsla()
+                    vivid
                 },
                 false,
             ),
-            StepChange::Removed | StepChange::Old => (p.rose.alpha(0.12), p.blue.hsla(), true),
+            StepChange::Removed | StepChange::Old => (p.rose.alpha(0.12), vivid, true),
         };
         // Indented as the code around it.
         let indent = self.files.get(g.file).map_or(0, |f| {
@@ -3248,14 +3327,14 @@ impl SkeletonReview {
                 .flex_wrap()
                 .items_baseline()
                 .gap(px(6.))
-                .border_l_1()
-                .border_dashed()
-                .border_color(p.blue.alpha(0.6))
-                .py(px(4.))
+                .border_l_2()
+                .border_color(vivid)
+                .py(px(5.))
                 .pl(px(10.))
                 .font_family(m.font_ui.clone())
-                .text_size(px(12.5))
-                .line_height(px(20.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .line_height(px(22.))
                 .text_color(if struck {
                     p.text_muted.hsla()
                 } else {
@@ -3364,10 +3443,19 @@ impl SkeletonReview {
                 div()
                     .flex()
                     .items_center()
-                    .min_h(px(28.))
+                    .min_h(px(32.))
                     .bg(band)
-                    .group_hover(group.clone(), |d| d.bg(p.blue.alpha(0.12)))
+                    .group_hover(group.clone(), |d| d.bg(vivid.opacity(0.18)))
                     .when(commented, |d| d.border_l_3().border_color(p.sand.hsla()))
+                    .when(self.marks_open_decision(decisions), |d| {
+                        d.bg(p.sand.alpha(0.10))
+                            .border_l_3()
+                            .border_color(p.sand.hsla())
+                            .border_t_1()
+                            .border_b_1()
+                            .border_r_1()
+                            .rounded_r(px(4.))
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -4272,6 +4360,15 @@ impl SkeletonReview {
 }
 
 /// A small flat button: a hairline, `text_muted`.
+/// The skeleton's indicator colour (step badges, the ghost rule and band):
+/// `blue` with its saturation raised, so it does not read as matte next to
+/// the muted palette. Same hue, still readable on both appearances.
+fn indicator(p: &coqo_ui::Palette) -> Hsla {
+    let mut c = p.blue.hsla();
+    c.s = (c.s.max(0.45) * 1.7).min(0.85);
+    c
+}
+
 fn flat_button(cx: &App) -> coqo_ui::gpui::Div {
     let p = &cx.tokens().palette;
     div()
@@ -4369,12 +4466,22 @@ impl Render for SkeletonReview {
                     ),
             );
         };
+        // The highlights carry the theme's colours: recompute them when the
+        // appearance changes, or the old ones stay (light text on a light
+        // panel, after the switch to light).
+        let theme = coqo_ui::editor::highlight_theme_id(cx);
+        if theme != self.styles_theme && !self.files.is_empty() {
+            self.styles = self.files.iter().map(|f| file_styles(f, cx)).collect();
+            self.styles_theme = theme;
+        }
         let header = self.render_header(&s, cx);
+        let overview = self.render_overview(&s, cx);
         let banners = self.render_banners(cx);
         let outline = self.render_outline(&s, cx);
         let rows = self.render_rows(&s, window, cx);
         let footer = self.render_footer(&s, cx);
         root.child(header)
+            .child(overview)
             .children(banners)
             .child(
                 div()
