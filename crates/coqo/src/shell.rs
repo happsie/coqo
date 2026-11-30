@@ -52,7 +52,7 @@ use crate::{
         self, AgentTarget,
         away::{self, BannerActions, Presence},
     },
-    alerts::{self, AlertCenter, Raised, TOAST_FOR},
+    alerts::{self, AlertCenter, Clicked, Raised, TOAST_FOR},
     chat,
     commands::{
         self,
@@ -273,6 +273,18 @@ impl Shell {
                 &center,
                 window,
                 |this, _, Raised(alert), window, cx| this.maybe_toast(alert, window, cx),
+            ));
+            subscriptions.push(cx.subscribe_in(
+                &center,
+                window,
+                |this, _, Clicked(alert), window, cx| {
+                    // One window answers: the app's active one.
+                    let active = Workspaces::global(cx).map(|w| w.entity_id());
+                    if active == Some(this.workspaces.entity_id()) {
+                        window.activate_window();
+                        this.open_alert(alert.clone(), window, cx);
+                    }
+                },
             ));
         }
         let focus = dock.read(cx).focus_handle(cx);
