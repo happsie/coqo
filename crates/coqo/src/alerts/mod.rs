@@ -17,13 +17,18 @@
 //! - Opening an alert marks it read, and so does showing its session's chat
 //!   in a focused window ([`AlertCenter::seen`]).
 
+pub mod notify;
 pub mod view;
 
 #[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
 
 use coqo_protocol::methods::agents::SessionId;
 use coqo_protocol::methods::alerts::{
@@ -53,12 +58,19 @@ pub struct BellBadge {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Raised(pub Alert);
 
+/// The user clicked an alert's OS notification: bring Coqo up and open it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clicked(pub Alert);
+
 /// Every alert not dismissed, kept current. See the module docs.
 pub struct AlertCenter {
     alerts: HashMap<AlertId, Alert>,
     do_not_disturb: bool,
     /// Sessions whose alerts are being marked read.
     marking: HashSet<SessionId>,
+    notifier: Arc<dyn notify::Notifier>,
+    clicks: mpsc::UnboundedSender<AlertId>,
+    _clicks: Task<()>,
     _feed: Entity<Resumable<AlertList, Alert>>,
     _subscriptions: Vec<Subscription>,
     _settings: Option<Task<()>>,
@@ -74,6 +86,7 @@ impl std::fmt::Debug for AlertCenter {
 }
 
 impl EventEmitter<Raised> for AlertCenter {}
+impl EventEmitter<Clicked> for AlertCenter {}
 
 struct GlobalCenter(Entity<AlertCenter>);
 
@@ -106,10 +119,26 @@ impl AlertCenter {
             }
             cx.notify();
         })];
+        let (clicks, mut clicked) = mpsc::unbounded();
+        let click_task = cx.spawn(async move |this, cx| {
+            while let Some(id) = clicked.next().await {
+                let updated = this.update(cx, |this, cx| {
+                    if let Some(alert) = this.alerts.get(&id).cloned() {
+                        cx.emit(Clicked(alert));
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
         let mut this = Self {
             alerts: HashMap::new(),
             do_not_disturb: false,
             marking: HashSet::new(),
+            notifier: notify::default_notifier(),
+            clicks,
+            _clicks: click_task,
             _feed: feed,
             _subscriptions: Vec::new(),
             _settings: None,
@@ -170,8 +199,32 @@ impl AlertCenter {
         let new = before.is_none_or(|b| b.created_at != alert.created_at || !b.is_active());
         if new && alert.is_unread() {
             cx.emit(Raised(alert.clone()));
+            self.notify(&alert, cx.active_window().is_some(), cx);
         }
         self.alerts.insert(alert.id, alert);
+    }
+
+    /// Raise an OS notification for the new `alert` if it should (see
+    /// [`notify::should_notify`]). `focused`: a Coqo window has the focus.
+    fn notify(&self, alert: &Alert, focused: bool, cx: &App) {
+        let enabled =
+            crate::settings::get(cx).bool(crate::settings::ALERTS_SYSTEM_NOTIFICATIONS, None);
+        if !notify::should_notify(alert, focused, enabled, self.do_not_disturb) {
+            return;
+        }
+        let (clicks, id) = (self.clicks.clone(), alert.id);
+        self.notifier.notify(
+            notify::Notice::of(alert),
+            Box::new(move || {
+                clicks.unbounded_send(id).ok();
+            }),
+        );
+    }
+
+    /// Use `notifier` for OS notifications, in tests.
+    #[cfg(test)]
+    pub fn set_notifier_for_tests(&mut self, notifier: Arc<dyn notify::Notifier>) {
+        self.notifier = notifier;
     }
 
     /// The alerts not dismissed, most recently raised first.

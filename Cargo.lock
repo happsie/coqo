@@ -1251,6 +1251,7 @@ dependencies = [
  "futures",
  "futures-util",
  "image",
+ "notify-rust",
  "regex",
  "ropey",
  "serde_json",

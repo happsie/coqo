@@ -60,6 +60,10 @@ pub const AUTO_REVEAL: &str = "files.auto_reveal";
 /// chat message (ADR 0030). On by default.
 pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 
+/// `alerts.system_notifications`: a new alert raises an OS notification
+/// while no Coqo window has the focus (#554). On by default.
+pub const ALERTS_SYSTEM_NOTIFICATIONS: &str = "alerts.system_notifications";
+
 /// `editor.format_on_save`: saving formats the file with its language
 /// server first (#50). Off by default.
 pub const FORMAT_ON_SAVE: &str = "editor.format_on_save";
@@ -97,6 +101,7 @@ fn ui_default(key: &str) -> Option<Value> {
         THEME => Value::String("system".into()),
         AUTO_REVEAL => Value::Bool(false),
         FINDINGS_IN_GUTTER => Value::Bool(true),
+        ALERTS_SYSTEM_NOTIFICATIONS => Value::Bool(true),
         FORMAT_ON_SAVE => Value::Bool(false),
         ORGANIZE_IMPORTS_ON_SAVE => Value::Bool(false),
         TAB_SIZE => Value::from(4),

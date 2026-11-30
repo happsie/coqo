@@ -27,6 +27,9 @@ pub const AUTO_REVEAL: &str = "files.auto_reveal";
 /// `questions.findings_in_gutter`: an agent's `file:line` findings become
 /// gutter notes (ADR 0030).
 pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
+/// `alerts.system_notifications`: a new alert raises an OS notification
+/// while no Coqo window has the focus (#554).
+pub const ALERTS_SYSTEM_NOTIFICATIONS: &str = "alerts.system_notifications";
 /// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
 pub const SKELETON_MODE: &str = "skeleton.mode";
 /// `inbox.poll_interval_s`: seconds between the PR Inbox's polls of each
@@ -140,6 +143,21 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
             "Findings an agent writes in a message (file:line, then the issue) become \
              notes in the gutter of that line, linked to the message.",
         )],
+    )?;
+    cx.register_settings(
+        SettingsSection::new("alerts".parse()?, "Alerts")
+            .with_description("What needs you across workspaces.")
+            .with_order(28),
+        [Setting::boolean(
+            ALERTS_SYSTEM_NOTIFICATIONS.parse()?,
+            "System notifications",
+            true,
+        )
+        .with_description(
+            "Show a system notification for a new alert while Coqo is in the background. \
+             It carries only the alert's title and summary. Do not disturb silences it.",
+        )
+        .user_only()],
     )?;
     cx.register_settings(
         SettingsSection::new("skeleton".parse()?, "Skeleton")

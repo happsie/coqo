@@ -529,3 +529,121 @@ fn alert_screenshots() {
         println!("wrote {}", path.display());
     }
 }
+
+type Sent = Vec<(super::notify::Notice, Box<dyn FnOnce() + Send>)>;
+
+/// Records the notifications instead of showing them.
+#[derive(Default)]
+struct FakeNotifier {
+    sent: std::sync::Mutex<Sent>,
+}
+
+impl super::notify::Notifier for FakeNotifier {
+    fn notify(&self, notice: super::notify::Notice, on_click: Box<dyn FnOnce() + Send>) {
+        self.sent.lock().unwrap().push((notice, on_click));
+    }
+}
+
+fn alert_of(kind: AlertKind, body: Option<&str>) -> Alert {
+    Alert {
+        id: coqo_protocol::methods::alerts::AlertId(1),
+        workspace: None,
+        session: None,
+        source: "agents.permission".into(),
+        key: "s".into(),
+        kind,
+        title: "Permission requested: Run cargo test".into(),
+        body: body.map(str::to_owned),
+        target: None,
+        created_at: 1,
+        updated_at: 1,
+        read: false,
+        dismissed: false,
+        resolved_at: None,
+        seq: 1,
+    }
+}
+
+#[test]
+fn a_notification_is_for_a_background_window_and_an_alert_that_is_not_just_info() {
+    use super::notify::should_notify;
+    let needs = alert_of(AlertKind::NeedsYou, None);
+    assert!(should_notify(&needs, false, true, false));
+    assert!(
+        !should_notify(&needs, true, true, false),
+        "focused: the toast"
+    );
+    assert!(!should_notify(&needs, false, false, false), "setting off");
+    assert!(!should_notify(&needs, false, true, true), "do not disturb");
+    assert!(!should_notify(
+        &alert_of(AlertKind::Info, None),
+        false,
+        true,
+        false
+    ));
+    assert!(should_notify(
+        &alert_of(AlertKind::Error, None),
+        false,
+        true,
+        false
+    ));
+}
+
+#[test]
+fn a_notification_carries_only_the_title_and_a_short_first_line() {
+    use super::notify::Notice;
+    let long = format!(
+        "a summary {}\nsecond line: contents of a file",
+        "x".repeat(300)
+    );
+    let notice = Notice::of(&alert_of(AlertKind::NeedsYou, Some(&long)));
+    assert_eq!(notice.title, "Permission requested: Run cargo test");
+    let summary = notice.summary.unwrap();
+    assert!(summary.chars().count() <= 161 && summary.ends_with('…'));
+    assert!(!summary.contains("second line"));
+    assert_eq!(Notice::of(&alert_of(AlertKind::Done, None)).summary, None);
+}
+
+#[test]
+fn clicking_a_notification_opens_the_alerts_chat() {
+    let provider =
+        ScriptedProvider::new().turn([Step::Permission(ask()), Step::Stop(StopReason::EndTurn)]);
+    let fixture = Fixture::new(&provider);
+    let mut ui = open_ui(&fixture);
+    let ws = ui.workspace().unwrap();
+    let fake = Arc::new(FakeNotifier::default());
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, _| c.set_notifier_for_tests(fake.clone()));
+    });
+    let id = fixture.start_session(&ws);
+    let alert = ui.alert(&id, |a| a.is_unread() && a.kind == AlertKind::NeedsYou);
+    ui.wait_for("the toast", |ui| ui.shows("alerts-toast"));
+    assert!(
+        fake.sent.lock().unwrap().is_empty(),
+        "the window is focused: no OS notification"
+    );
+
+    // With the window in the background, the alert is notified.
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.read(cx).notify(&alert, false, cx);
+    });
+    let (notice, click) = fake.sent.lock().unwrap().pop().expect("a notification");
+    assert_eq!(notice.title, alert.title);
+
+    // Setting it off silences it.
+    ui.cx.update(|cx| {
+        crate::settings::set_local(cx, crate::settings::ALERTS_SYSTEM_NOTIFICATIONS, false);
+        AlertCenter::global(cx)
+            .unwrap()
+            .read(cx)
+            .notify(&alert, false, cx);
+    });
+    assert!(fake.sent.lock().unwrap().is_empty());
+
+    // Clicking it opens the chat.
+    assert!(ui.chat_sessions().is_empty());
+    click();
+    ui.wait_for("the chat tab", |ui| ui.chat_sessions() == [id.clone()]);
+}
