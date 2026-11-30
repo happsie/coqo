@@ -26,10 +26,12 @@
 //!   [`CodeEditor::set_ask_tip`] gives it a tooltip that says so (#248).
 //! - **The overlay** ([`CodeEditor::set_overlay`]): one view (the question
 //!   popover) drawn over the code, below the lines of a marker with a caret
-//!   pointing at them, or above them when there is more room there; or at the
-//!   top of the editor. It moves with scrolling and edits, and blocks the
-//!   mouse from the code under it. At [`OverlayAnchor::Tracked`] lines it
-//!   follows edits like a marker (the ask popover, #248).
+//!   pointing at them, or above them when it only fits there; or at the
+//!   top of the editor. The side is chosen when it opens, moves to other
+//!   lines or changes size, never while scrolling (#579). It moves with
+//!   scrolling and edits, and blocks the mouse from the code under it. At
+//!   [`OverlayAnchor::Tracked`] lines it follows edits like a marker (the
+//!   ask popover, #248).
 //!
 //! Positions come from the editor's last layout and the current scroll
 //! offset (the `overlay_geometry` patch of gpui-base, ADR 0008).
@@ -75,6 +77,10 @@ const OVERLAY_MIN_HEIGHT: f32 = 120.;
 /// view that caps its body to the room it was told (`overlay_room`) can come
 /// out a little over, and must not flip between the two placements.
 const OVERLAY_SLACK: f32 = 24.;
+/// Layout snaps each edge to device pixels, so a card's measured height can
+/// come out a pixel different as scrolling moves it: a change this small is
+/// not new content, and keeps where the card was put.
+const OVERLAY_SNAP: f32 = 1.5;
 /// Widest overlay (board 2: 620 px).
 const OVERLAY_MAX_WIDTH: f32 = 620.;
 /// The caret's size and where it sits from the overlay's left edge.
@@ -187,17 +193,38 @@ pub(super) struct Overlays {
     /// The rows of room below the text given to the editor for the overlay
     /// (`None`: the editor's own, half the viewport).
     extra_rows: Option<usize>,
-    /// The overlay was just opened: scroll to show it once it is measured.
-    reveal: bool,
-    /// The card height the last reveal was for: a card that grows (a
-    /// reply streaming in) is revealed again.
-    revealed: Option<(Pixels, OverlayAnchor)>,
+    /// Where the overlay was put, once it was measured.
+    placement: Option<Placement>,
+}
+
+/// Which side of its lines the overlay is on, and the height that was for.
+///
+/// Decided when the overlay opens, moves to other lines or changes size,
+/// never from a scroll: the room on each side changes as the lines scroll,
+/// so deciding again then flips the card between the two sides, and with
+/// it the room it needs and the scroll range (#579).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placement {
+    anchor: OverlayAnchor,
+    /// The content's height (not capped).
+    height: Pixels,
+    /// Above its lines; else below them, the editor scrolling to show it.
+    above: bool,
+    /// The height it was squeezed into, its content scrolling: a card
+    /// taller than the viewport.
+    room: Option<Pixels>,
 }
 
 impl Overlays {
     /// The editor's bounds in the last frame.
     pub(super) fn frame(&self) -> Option<Bounds<Pixels>> {
         self.frame.get()
+    }
+
+    /// The rows of room below the text given to the editor for the overlay.
+    #[cfg(test)]
+    pub(super) fn extra_rows(&self) -> Option<usize> {
+        self.extra_rows
     }
 }
 
@@ -366,8 +393,7 @@ impl CodeEditor {
             tracked,
         });
         if !same {
-            self.overlays.reveal = true;
-            self.overlays.revealed = None;
+            self.overlays.placement = None;
         }
         cx.notify();
     }
@@ -551,7 +577,7 @@ impl CodeEditor {
         ];
         if self.overlays.overlay.is_none() {
             // The card closed: its room goes, and the offset clamps.
-            self.overlays.reveal = false;
+            self.overlays.placement = None;
             self.set_room_below(None, window, cx);
         }
         if self.overlays.markers.is_empty() && self.overlays.overlay.is_none() && !self.overlays.ask
@@ -782,8 +808,7 @@ impl CodeEditor {
         let mut room_rows = None;
         let mut reveal_by = None;
         let mut measuring = false;
-        let mut card_key = None;
-        let mut hang = false;
+        let mut placement = None;
         if let Some(overlay) = &self.overlays.overlay {
             let state = self.state.read(cx);
             let target = match overlay.anchor {
@@ -808,60 +833,103 @@ impl CodeEditor {
             // Its height without a limit (the content's).
             let measured = overlay.size.get().map(|s| s.height).unwrap_or(px(0.));
             let full = (height - px(2. * OVERLAY_MARGIN)).max(px(OVERLAY_MIN_HEIGHT));
-            // Below the lines if it fits there, else above if it fits there,
-            // else on the roomier side with its content scrolling: never over
-            // the lines it is about.
-            let (top, max_height, caret) = match target {
+            // A card that fits the viewport is never squeezed; a taller one
+            // takes the viewport and its content scrolls.
+            let fits = |h: Pixels| h <= full + px(OVERLAY_SLACK);
+            let shown_of = |h: Pixels| if fits(h) { h } else { full };
+            measuring = measured <= px(0.);
+            let mut max_height = None;
+            let (top, shown, caret) = match target {
                 Some((top, bottom)) => {
                     let below = bottom + px(OVERLAY_GAP);
                     let room_below = height - below - px(OVERLAY_MARGIN);
                     let room_above = top - px(OVERLAY_GAP + OVERLAY_MARGIN);
-                    // A card that fits the viewport is never squeezed: if
-                    // it fits neither side, it hangs below the lines and
-                    // the editor scrolls (the room it needs is added to
-                    // the scroll range).
-                    let fits = measured <= full + px(OVERLAY_SLACK);
-                    let above = measured > room_below
-                        && (measured <= room_above || (!fits && room_above > room_below));
-                    // The room below the text that the card needs, whatever
-                    // the scroll position, so scrolling never moves the
-                    // range.
-                    if fits {
-                        let text_end = state
-                            .line_top(text.lines_len().saturating_sub(1))
-                            .map_or(bottom, |t| dy + t + line_height);
-                        let past = below + measured + px(OVERLAY_MARGIN) - text_end;
-                        let viewport = state.text_bounds().map_or(height, |b| b.size.height);
-                        let default_rows =
-                            ((viewport * 0.5).max(line_height * 3.) / line_height).ceil() as usize;
-                        let rows = (past.max(px(0.)) / line_height).ceil() as usize;
-                        if rows > default_rows {
-                            room_rows = Some(rows);
+                    let kept = self
+                        .overlays
+                        .placement
+                        .filter(|p| p.anchor == overlay.anchor);
+                    // Settled once measured and any scroll asked for is done.
+                    let settled = !measuring && self.overlays.scroll_to.is_none();
+                    // Below the lines if it fits there, else above if it
+                    // fits there, else below with the editor scrolling to
+                    // show it (the room it needs is added to the range); a
+                    // card taller than the viewport goes on the roomier
+                    // side with its content scrolling. Never over the lines
+                    // it is about. Decided when it opens or moves to other
+                    // lines; when its content changes size it keeps its
+                    // side unless it outgrew the room above. Scrolling
+                    // never decides again.
+                    let place = match kept {
+                        Some(p) if !settled || (measured - p.height).abs() <= px(OVERLAY_SNAP) => p,
+                        Some(p) if p.room.is_some() => Placement {
+                            height: measured,
+                            ..p
+                        },
+                        Some(p) => Placement {
+                            height: measured,
+                            above: p.above && measured <= room_above,
+                            ..p
+                        },
+                        None if fits(measured) => Placement {
+                            anchor: overlay.anchor,
+                            height: measured,
+                            above: measured > room_below && measured <= room_above,
+                            room: None,
+                        },
+                        None => {
+                            let above = room_above > room_below;
+                            let room = if above { room_above } else { room_below };
+                            Placement {
+                                anchor: overlay.anchor,
+                                height: measured,
+                                above,
+                                room: Some(room.max(px(OVERLAY_MIN_HEIGHT)).min(full)),
+                            }
+                        }
+                    };
+                    let shown = match place.room {
+                        Some(room) => place.height.min(room),
+                        None => shown_of(place.height),
+                    };
+                    max_height = place.room;
+                    // The room below the text that the card needs, from the
+                    // lines' distance to the end of the text (whole pixels:
+                    // both move with the scroll), so scrolling never moves
+                    // the range.
+                    let text_end = state
+                        .line_top(text.lines_len().saturating_sub(1))
+                        .map_or(bottom, |t| dy + t + line_height);
+                    let past =
+                        (bottom - text_end).round() + px(OVERLAY_GAP + OVERLAY_MARGIN) + shown;
+                    let viewport = state.text_bounds().map_or(height, |b| b.size.height);
+                    let default_rows =
+                        ((viewport * 0.5).max(line_height * 3.) / line_height).ceil() as usize;
+                    let rows = (past.max(px(0.)) / line_height).ceil() as usize;
+                    if rows > default_rows {
+                        room_rows = Some(rows);
+                    }
+                    if settled && kept != Some(place) {
+                        placement = Some(place);
+                        if !place.above {
+                            // Opened, moved or resized: show all of it.
+                            let card_bottom = below + shown + px(OVERLAY_MARGIN);
+                            let show = (card_bottom - height).max(px(0.));
+                            reveal_by = Some(show.min((below - px(OVERLAY_MARGIN)).max(px(0.))));
                         }
                     }
-                    if measured > room_below && !above && fits {
-                        let card_bottom = below + measured + px(OVERLAY_MARGIN);
-                        let show = (card_bottom - height).max(px(0.));
-                        reveal_by = Some(show.min((below - px(OVERLAY_MARGIN)).max(px(0.))));
-                        hang = true;
-                        (below, full, Some((true, below)))
-                    } else if above {
-                        let max = room_above.max(px(OVERLAY_MIN_HEIGHT));
-                        let at =
-                            (top - px(OVERLAY_GAP) - measured.min(max)).max(px(OVERLAY_MARGIN));
-                        (at, max, Some((false, top - px(OVERLAY_GAP))))
+                    if place.above {
+                        let edge = top - px(OVERLAY_GAP);
+                        (edge - shown, shown, Some((false, edge)))
                     } else {
-                        let max = room_below.max(px(OVERLAY_MIN_HEIGHT));
-                        let at = below.min(height - px(OVERLAY_MARGIN) - measured.min(max));
-                        (at.max(px(OVERLAY_MARGIN)), max, Some((true, below)))
+                        (below, shown, Some((true, below)))
                     }
                 }
-                None => (px(OVERLAY_MARGIN), full, None),
+                None => (px(OVERLAY_MARGIN), shown_of(measured), None),
             };
-            self.overlays.room.set(Some(max_height));
-            measuring = measured <= px(0.);
-            card_key = Some((measured, overlay.anchor));
-            let shown = measured.min(max_height);
+            // What the card's content may take: the viewport, or the room
+            // it was squeezed into. Never changes as the editor scrolls.
+            let max_height = max_height.or((!fits(measured)).then_some(full));
+            self.overlays.room.set(Some(max_height.unwrap_or(full)));
             let size = overlay.size.clone();
             let editor = cx.entity();
             elements.push(
@@ -872,11 +940,7 @@ impl CodeEditor {
                     .left(left)
                     .top(top)
                     .w(width)
-                    .max_h(if hang {
-                        max_height.max(measured)
-                    } else {
-                        max_height
-                    })
+                    .when_some(max_height, |d, max| d.max_h(max))
                     .occlude()
                     .overflow_y_scroll()
                     .child(
@@ -930,13 +994,14 @@ impl CodeEditor {
         if measuring {
             // Its size arrives with this frame: place it on the next.
             cx.on_next_frame(window, |_, _, cx| cx.notify());
-        } else if self.overlays.reveal && self.overlays.revealed != card_key {
-            self.overlays.revealed = card_key;
-            if let Some(by) = reveal_by.filter(|by| *by > px(0.)) {
-                self.state.update(cx, |state, cx| {
-                    state.set_scroll_y_f64(state.scroll_y_f64() - f64::from(f32::from(by)), cx);
-                });
-            }
+        }
+        if placement.is_some() {
+            self.overlays.placement = placement;
+        }
+        if let Some(by) = reveal_by.filter(|by| *by > px(0.)) {
+            self.state.update(cx, |state, cx| {
+                state.set_scroll_y_f64(state.scroll_y_f64() - f64::from(f32::from(by)), cx);
+            });
         }
         elements
     }
