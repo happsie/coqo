@@ -48,7 +48,7 @@ use serde_json::{Value, json};
 
 use crate::registry::{
     ArchiveAsset, ArchiveFormat, ConfigContext, Configured, DocumentFilter, InstallRecipe, Launch,
-    OptionKind, RootMode, Runtime, ServerDef, ServerOption,
+    OptionKind, RootMode, Runtime, Said, ServerDef, ServerOption,
 };
 
 /// The server's id.
@@ -98,6 +98,7 @@ pub fn server() -> ServerDef {
     .roots(RootMode::Outermost, ROOT_MARKERS)
     .virtual_docs(&["jdt"], Some("java/classFileContents"))
     .ready_when("language/status", "/type", "ServiceReady")
+    .notice(notice)
     .options(options())
     .configure(configure)
     .launch(launch)
@@ -321,9 +322,17 @@ fn execution_environment(major: u32) -> String {
     }
 }
 
-/// `java.configuration.runtimes`: one per major version (the first of
-/// `jdks` for it), `default`'s the default.
+/// Whether `home` is a JDK (it has `javac`), not only a runtime. A runtime
+/// lacks `lib/ct.sym`, and JDT LS can't build a project on it (#537).
+fn has_javac(home: &Path) -> bool {
+    home.join("bin/javac").is_file()
+}
+
+/// `java.configuration.runtimes`: one per major version, `default`'s
+/// version the default. A version's runtime is its first JDK in `jdks`,
+/// else its first runtime without `javac` (#537).
 pub fn runtimes(jdks: &[Jdk], default: Option<&Path>) -> Value {
+    let default_major = default.and_then(|d| jdks.iter().find(|j| j.home == d).map(|j| j.major));
     let mut out: Vec<Value> = Vec::new();
     let mut majors = Vec::new();
     for j in jdks {
@@ -331,16 +340,61 @@ pub fn runtimes(jdks: &[Jdk], default: Option<&Path>) -> Value {
             continue;
         }
         majors.push(j.major);
+        let same: Vec<&Jdk> = jdks.iter().filter(|o| o.major == j.major).collect();
+        let chosen = same
+            .iter()
+            .find(|o| default == Some(o.home.as_path()) && has_javac(&o.home))
+            .or_else(|| same.iter().find(|o| has_javac(&o.home)))
+            .unwrap_or(&j);
         let mut r = json!({
-            "name": execution_environment(j.major),
-            "path": j.home.display().to_string(),
+            "name": execution_environment(chosen.major),
+            "path": chosen.home.display().to_string(),
         });
-        if default == Some(j.home.as_path()) {
+        if default_major == Some(j.major) {
             r["default"] = json!(true);
         }
         out.push(r);
     }
     Value::Array(out)
+}
+
+/// What JDT LS says keeps it from building the project (#537): the build
+/// failing on a Java runtime that is not a JDK (`Failed to init ct.sym`),
+/// or any "The project was not built" error.
+pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
+    let Said::Notification { method, params } = *said else {
+        return None;
+    };
+    let not_a_jdk = |text: &str| {
+        let (_, rest) = text.split_once("Failed to init ct.sym for ")?;
+        let jar = rest.split(['"', '\n', ' ']).next()?;
+        let home = jar.strip_suffix("/lib/jrt-fs.jar").unwrap_or(jar);
+        Some(format!(
+            "JDT LS can't build the project: {home} is a Java runtime, not a JDK. Install a \
+             JDK (with javac), or name one in lsp.jdtls.jdks, then restart the server."
+        ))
+    };
+    match method {
+        "window/logMessage" | "window/showMessage" => {
+            let error = params.get("type").and_then(Value::as_u64) == Some(1);
+            let text = params.get("message").and_then(Value::as_str)?;
+            error.then(|| not_a_jdk(text)).flatten().map(Some)
+        }
+        "textDocument/publishDiagnostics" => {
+            let diagnostics = params.get("diagnostics").and_then(Value::as_array)?;
+            diagnostics.iter().find_map(|d| {
+                let text = d.get("message").and_then(Value::as_str)?;
+                let error = d.get("severity").and_then(Value::as_u64) == Some(1);
+                (error && text.starts_with("The project was not built")).then(|| {
+                    Some(
+                        not_a_jdk(text)
+                            .unwrap_or_else(|| format!("JDT LS can't build the project: {text}")),
+                    )
+                })
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The Java runtime JDT LS runs on: at least `min`, from the option, then
@@ -578,6 +632,100 @@ pub fn configured(cx: &ConfigContext<'_>, jdks: &[Jdk], java_home: Option<&Path>
             },
         })),
         settings: json!({ "java": java }),
+    }
+}
+
+#[cfg(test)]
+mod jdk_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn home(dir: &Path, javac: bool) -> Jdk {
+        use std::os::unix::fs::PermissionsExt;
+        let bins: &[&str] = if javac { &["java", "javac"] } else { &["java"] };
+        for b in bins {
+            let p = dir.join("bin").join(b);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Jdk {
+            home: dir.to_owned(),
+            major: 25,
+        }
+    }
+
+    /// A version's runtime is a JDK when there is one (#537).
+    #[test]
+    fn a_jdk_is_the_runtime_over_a_plain_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jre = home(&tmp.path().join("jre-25"), false);
+        let jdk = home(&tmp.path().join("jdk-25"), true);
+        let r = runtimes(&[jre.clone(), jdk.clone()], Some(&jre.home));
+        assert_eq!(r.as_array().unwrap().len(), 1);
+        assert_eq!(r[0]["path"], jdk.home.display().to_string());
+        assert_eq!(r[0]["default"], true, "the default's version");
+        // Only a runtime: it is used, as before.
+        let r = runtimes(std::slice::from_ref(&jre), None);
+        assert_eq!(r[0]["path"], jre.home.display().to_string());
+    }
+
+    /// A build that fails on a runtime that is not a JDK is a notice that
+    /// says what to install (#537).
+    #[test]
+    fn a_project_it_cannot_build_is_a_notice() {
+        let said = |method: &str, params: Value| {
+            notice(&Said::Notification {
+                method,
+                params: &params,
+            })
+            .flatten()
+        };
+        let log = said(
+            "window/logMessage",
+            json!({"type": 1, "message": "JavaBuilder handling CoreException while building: app\norg.eclipse.core.runtime.CoreException: Failed to init ct.sym for /usr/lib/jvm/java-25-openjdk/lib/jrt-fs.jar\n\tat ..."}),
+        )
+        .unwrap();
+        assert!(
+            log.starts_with(
+                "JDT LS can't build the project: /usr/lib/jvm/java-25-openjdk is a Java runtime, not a JDK."
+            ),
+            "{log}"
+        );
+        let diag = |message: &str, severity: u64| {
+            json!({"uri": "file:///w/app", "diagnostics": [{"severity": severity, "message": message,
+                   "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}}]})
+        };
+        let ct = "The project was not built due to \"Failed to init ct.sym for /usr/lib/jvm/java-25-openjdk/lib/jrt-fs.jar\". Fix the problem, then try rebuilding the project.";
+        assert_eq!(
+            said("textDocument/publishDiagnostics", diag(ct, 1)),
+            Some(log)
+        );
+        assert_eq!(
+            said(
+                "textDocument/publishDiagnostics",
+                diag(
+                    "The project was not built since its build path is incomplete.",
+                    1
+                )
+            )
+            .as_deref(),
+            Some(
+                "JDT LS can't build the project: The project was not built since its build path is incomplete."
+            )
+        );
+        assert_eq!(
+            said("textDocument/publishDiagnostics", diag("unused import", 1)),
+            None
+        );
+        assert_eq!(
+            said(
+                "window/logMessage",
+                json!({"type": 3, "message": "Failed to init ct.sym for /x/lib/jrt-fs.jar"})
+            ),
+            None
+        );
     }
 }
 
