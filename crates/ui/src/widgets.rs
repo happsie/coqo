@@ -93,7 +93,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 55] = [
+    pub const ALL: [Icon; 56] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
