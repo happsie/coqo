@@ -40,8 +40,8 @@ The tab is padded 10 px, with 10 px between its parts, as the board's window is.
 
 ## Step markers
 
-- **In the editor:** every step anchored in the file has a numbered badge in the gutter gap (16 px high, radius 5, 10 px bold `panel` text on `sage`), a 3 px `sage` strip and a 13% `sage` band over its lines. Steps other than the shown one are at half strength. A click on a badge goes to that step and anchor.
-- **In the diff:** the same badges in the diff's gutter lane on each step's first line (new side), a 13% `sage` tint over the shown step's lines, and the popover in a slot under its last line. The diff is the scope's base (the commit it resolved to when published) against the working tree, or against the head commit for `commits` and `pr` scopes, untracked files included. It opens unified so the popover has room beside the step list; `m` switches as anywhere.
+- **In the editor:** every step anchored in the file has a numbered badge in the gutter gap (16 px high, radius 5, 10 px bold `panel` text) and a 3 px strip. The shown step's badge, strip and lines are `sand` (#529): an 8 % `sand` band and a 1 px `sand` outline at 60 % round every one of its ranges, over the text without recolouring it. The other steps are `sage` at half strength, with no band. A click on a badge goes to that step and anchor.
+- **In the diff:** the same badges in the diff's gutter lane on each step's first line (new side), and the popover in a slot under its last line. The shown step's ranges (every anchor of the step) are marked above the add and remove tints, which stay visible underneath (#529): a 3 px `sand` bar at the rows' left edge, a 1 px `sand` outline at 60 % round the range (one box per run of rows in a hunk, so a removed row between the range's lines is inside it), and an 8 % `sand` fill. The text keeps its colours; a soft-wrapped row is covered whole. Board 3 itself shows only the add tint on the step's rows. The diff is the scope's base (the commit it resolved to when published) against the working tree, or against the head commit for `commits` and `pr` scopes, untracked files included. It opens unified so the popover has room beside the step list; `m` switches as anywhere.
 
 ## In ordinary file tabs (#260)
 
@@ -55,7 +55,7 @@ A file opened on its own (Files, Open file, a link) shows the steps too, so the 
   - each publishing session's **newest walkthrough that is not fully understood** (an older one of the same session is likely superseded; a finished one has nothing left to read);
   - every walkthrough **open in a player**, finished or not, while the player is open.
   The list comes from `walkthroughs/list` and follows `walkthroughs/changes`; the active ones are loaded with `walkthroughs/get` (anchors resolved against the files and open buffers), again on each change and when a file tab opens its buffer.
-- **Markers:** the same numbered badges, strip and band as in the player, at **half strength**; the step whose popover is open is at full strength. Orphaned anchors have none. A tab the player opened for itself shows only the player's markers.
+- **Markers:** the same numbered badges and strips as in the player, at **half strength**; the step whose popover is open is at full strength, with the `sand` band and outline of its range. Orphaned anchors have none. A tab the player opened for itself shows only the player's markers.
 - **Edits and live updates:** the badges follow edits like a question's, keep their place while the daemon's lines agree, and move when `walkthroughs/changes` brings a new resolution (another window's marks, a walkthrough published again). A walkthrough whose last step is marked understood stops being active and its markers go, unless a player shows it; closing that player takes them away.
 - **Click:** opens the step popover in place (below), with the keyboard in it.
 - **Popover in a file tab:** the player's popover with these differences:

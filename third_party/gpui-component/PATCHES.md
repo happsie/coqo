@@ -31,3 +31,16 @@ methods on `DiffState` in `src/diff/state.rs` (one block, marked "Coqo patch (#2
 
 Nothing else changed. A new upstream release takes this block again; if upstream ever exposes the
 viewport and the folds, the patch and this directory go away.
+
+## The second patch (#529)
+
+A walkthrough step's lines must read as a range over the diff's add and remove tints, which a
+background alone cannot do. Two additive changes, marked "Coqo patch (#529)":
+
+- `src/diff/decoration.rs`: `DiffAccent { color, top, bottom }`, `DiffDecoration::with_accent` and
+  `accent()`. Not set, a decoration is drawn as before.
+- `src/diff/mod.rs`: `DiffAccent` is exported, and the decoration overlay of a row draws a 3px bar
+  at the row's left edge and a 1px outline (right edge always, top edge on `top`, bottom edge on
+  `bottom`) above the decoration's background. The overlay is `absolute inset_0` over the row, so a
+  soft-wrapped row is covered whole. The caller draws one decoration per row and says which rows
+  open and close the box.

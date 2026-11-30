@@ -483,6 +483,7 @@ pub(crate) mod view {
             vec![LineTint {
                 range: LineRange::lines(path.to_owned(), Side::New, 19, 21),
                 color: coqo_ui::gpui::hsla(0.1, 0.5, 0.5, 0.2),
+                accent: None,
             }]
         }
 

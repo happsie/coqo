@@ -512,7 +512,10 @@ impl WalkthroughPlayer {
         let Some(w) = &self.walkthrough else {
             return Vec::new();
         };
-        let sage = cx.tokens().palette.sage.hsla();
+        let (sage, sand) = (
+            cx.tokens().palette.sage.hsla(),
+            cx.tokens().palette.sand.hsla(),
+        );
         let mut marks = Vec::new();
         for (i, step) in w.steps.iter().enumerate() {
             for (j, a) in step.anchors.iter().enumerate() {
@@ -525,12 +528,14 @@ impl WalkthroughPlayer {
                 marks.push(StepMark {
                     id: Self::marker_id(i, j),
                     lines: super::anchor_lines(a),
+                    // Every range of the current step is marked in sand (#529).
                     color: if i == self.current {
-                        sage
+                        sand
                     } else {
                         sage.opacity(0.5)
                     },
                     label: (i + 1).to_string().into(),
+                    active: i == self.current,
                 });
             }
         }
@@ -557,6 +562,7 @@ impl WalkthroughPlayer {
                     start: lines.start + 1,
                     end: lines.end.max(lines.start + 1),
                     current: i == self.current && j == self.anchor,
+                    active: i == self.current,
                 });
             }
         }

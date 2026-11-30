@@ -1882,6 +1882,7 @@ impl DiffOverlay for PrThreadsOverlay {
                 Some(LineTint {
                     range: LineRange::lines(path.to_owned(), diff_side(c.side), l.start, l.end),
                     color: sand,
+                    accent: None,
                 })
             })
             .into_iter()
