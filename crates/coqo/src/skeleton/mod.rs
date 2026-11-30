@@ -29,7 +29,13 @@
 //!   line. The review reports it with `skeletons/markSeen`.
 //! - **Decisions** are the board-2 popover under their element, marked
 //!   "Needed to approve"; an option or the user's own words go to
-//!   `skeletons/answer`.
+//!   `skeletons/answer`. The first unanswered one is open when a revision
+//!   opens (board 9), and **Done** on an answered one opens the next, so the
+//!   agent's questions show without a click in the outline (#561).
+//! - **The agent's questions pinned to code** (`ask_question`) of the
+//!   proposing session show in the review too (#561): a row under their
+//!   line when the file is in the review, answered right there, a count in
+//!   the header and a card each in the outline.
 //! - **Review comments** on stub lines and steps stay pending in the tab
 //!   and go back with **Send back**.
 //! - **Approve** is disabled with the reason beside it until every decision

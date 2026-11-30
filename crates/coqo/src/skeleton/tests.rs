@@ -229,6 +229,19 @@ impl Ui {
         })
     }
 
+    /// [`Self::open_review`], then close the first decision it shows (#561),
+    /// for tests about the rows without a popover, scrolled to the top.
+    fn open_review_quiet(&mut self, id: &SkeletonId) -> Entity<SkeletonReview> {
+        let review = self.open_review(id);
+        self.wait_for("the first decision", |ui| {
+            ui.cx.read(|cx| review.read(cx).shown_decision().is_some())
+        });
+        self.frame(|window, cx| review.update(cx, |r, cx| r.close_decision(window, cx)));
+        self.cx.run_until_parked();
+        self.scroll_to_row(&review, 0);
+        review
+    }
+
     /// Open the review through its action, as the alert and the chat card
     /// do, and wait for its rows.
     fn open_review(&mut self, id: &SkeletonId) -> Entity<SkeletonReview> {
@@ -425,7 +438,7 @@ fn the_outline_and_the_diff_show_every_element_with_steps_at_their_anchors() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review(&id);
+    let review = ui.open_review_quiet(&id);
 
     // The header.
     assert!(ui.exists("skeleton-title"));
@@ -1213,7 +1226,7 @@ fn an_edited_stub_shows_in_the_diff_is_seen_and_edited_and_approve_writes_it() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review(&id);
+    let review = ui.open_review_quiet(&id);
     ui.dismiss_toast();
     answer(&daemon, &id, "d1", Some("Settled only"), None);
     ui.wait_for("d1 answered", |ui| {
@@ -1381,7 +1394,7 @@ fn steps_are_reworded_added_moved_and_deleted() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review(&id);
+    let review = ui.open_review_quiet(&id);
     let first = |text: &str| -> (String, String, u32) { ("s1".into(), text.into(), 6) };
     assert_eq!(
         steps(&mut ui, &review),
@@ -1690,7 +1703,7 @@ fn the_open_decision_marks_its_range_and_closing_it_clears_the_mark() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
-    let review = ui.open_review(&id);
+    let review = ui.open_review_quiet(&id);
     assert!(ui.cx.read(|cx| review.read(cx).marked_rows().is_empty()));
     ui.cx.update(|cx| {
         cx.update_window(ui.window, |_, window, cx| {
@@ -1745,6 +1758,179 @@ fn the_stub_diff_follows_the_editors_syntax_theme() {
         !colors.contains(&dark_keyword),
         "no colour of the old theme is left"
     );
+}
+
+/// #561: the agent's decisions show where the user reads, without a click
+/// in the outline: the first unanswered one is open when the review opens
+/// (board 9), and Done on an answered one goes on to the next.
+#[test]
+fn the_first_unanswered_decision_shows_without_a_click_and_done_goes_on() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    ui.wait_for("d1 shown", |ui| {
+        ui.cx
+            .read(|cx| review.read(cx).shown_decision() == Some("d1"))
+    });
+    assert!(ui.exists("skeleton-decision"));
+    assert!(ui.exists("skeleton-decision-question"));
+    // It does not take the keyboard from the tab.
+    let words = ui
+        .cx
+        .read(|cx| review.read(cx).own_words().cloned().unwrap());
+    assert!(!ui.frame(|window, cx| words.read(cx).focus_handle(cx).is_focused(window)));
+
+    // An option answers it and leaves it open; Done goes on to d2.
+    ui.click(("skeleton-option", 0usize));
+    ui.wait_for("d1 answered", |ui| {
+        ui.cx.read(|cx| {
+            review
+                .read(cx)
+                .skeleton()
+                .is_some_and(|s| s.decisions[0].answer.is_some())
+        })
+    });
+    assert_eq!(
+        ui.cx
+            .read(|cx| review.read(cx).shown_decision().map(str::to_owned))
+            .as_deref(),
+        Some("d1")
+    );
+    ui.click("skeleton-decision-done");
+    ui.wait_for("d2 shown", |ui| {
+        ui.cx
+            .read(|cx| review.read(cx).shown_decision() == Some("d2"))
+    });
+
+    // The last one answered with Done: nothing is left to show.
+    let words = ui
+        .cx
+        .read(|cx| review.read(cx).own_words().cloned().unwrap());
+    ui.frame(|window, cx| words.update(cx, |w, cx| w.set_text("In settings", window, cx)));
+    ui.click("skeleton-decision-done");
+    ui.wait_for("both answered", |ui| {
+        ui.cx.read(|cx| {
+            review
+                .read(cx)
+                .skeleton()
+                .is_some_and(|s| s.decisions.iter().all(|d| d.answer.is_some()))
+        })
+    });
+    assert_eq!(
+        ui.cx
+            .read(|cx| review.read(cx).shown_decision().map(str::to_owned)),
+        None
+    );
+}
+
+/// #561: the proposing session's open questions pinned to code show in the
+/// review: under their line when the file is in it, counted in the header,
+/// and listed in the outline, and are answered right there.
+#[test]
+fn the_proposing_sessions_questions_show_in_the_review() {
+    use coqo_protocol::methods::{
+        editor::LineRange,
+        questions::{self as qm, NewAnchor, NewOption, QuestionKind, QuestionStatus},
+    };
+
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (session, id) = proposed(&mut ui, &daemon, &project);
+    let ws = ui.workspace().unwrap();
+    let root = ui.cx.read(|cx| {
+        Workspaces::global(cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .roots[0]
+            .id
+    });
+    let ask = |path: &str, line: u32, body: &str| qm::CreateParams {
+        origin: None,
+        workspace: ws.clone(),
+        session: session.0.clone(),
+        kind: QuestionKind::Decision,
+        body: body.into(),
+        options: vec![
+            NewOption {
+                label: "Yes".into(),
+                description: None,
+            },
+            NewOption {
+                label: "No".into(),
+                description: None,
+            },
+        ],
+        severity: None,
+        anchors: vec![NewAnchor {
+            root,
+            path: path.into(),
+            lines: LineRange {
+                start: line,
+                end: line,
+            },
+        }],
+    };
+    // One on a line of a file in the review, one elsewhere.
+    let here = ask("src/orders.rs", 5, "Can `paid` be zero here?");
+    let elsewhere = ask("src/lib.rs", 0, "Keep the old module public?");
+    let (here, elsewhere) = daemon.with_client(async move |client| {
+        (
+            client.request::<qm::Create>(here).await.unwrap().id,
+            client.request::<qm::Create>(elsewhere).await.unwrap().id,
+        )
+    });
+
+    let review = ui.open_review(&id);
+    ui.wait_for("the question's row", |ui| {
+        ui.cx
+            .read(|cx| review.read(cx).rows().questions.contains_key(&here))
+    });
+    let (row, line_above, elsewhere_row, count) = ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let row = r.rows().questions[&here];
+        let above = (0..row).rev().find_map(|ix| line_text(r, ix));
+        (
+            row,
+            above,
+            r.rows().questions.get(&elsewhere).copied(),
+            r.session_questions(cx).len(),
+        )
+    });
+    assert_eq!(
+        line_above.as_deref(),
+        Some("    let paid = order.paid;"),
+        "under the line it is pinned to"
+    );
+    assert_eq!(elsewhere_row, None, "its file is not in the review");
+    assert_eq!(count, 2);
+    assert!(ui.exists("skeleton-questions-count"));
+    assert!(ui.exists(("skeleton-question-card", 0usize)));
+    assert!(ui.exists(("skeleton-question-card", 1usize)));
+
+    // Answered in the review: its row goes, the count with it.
+    ui.scroll_to_row(&review, row);
+    assert!(ui.exists(("skeleton-question", here.0 as usize)));
+    ui.click(("skeleton-question-option", 0usize));
+    ui.wait_for("the question answered", |ui| {
+        ui.cx
+            .read(|cx| !review.read(cx).rows().questions.contains_key(&here))
+    });
+    let status = daemon.with_client(async move |client| {
+        client
+            .request::<qm::Get>(qm::QuestionParams { id: here })
+            .await
+            .unwrap()
+            .status
+    });
+    assert_eq!(status, QuestionStatus::Answered);
+    assert_eq!(
+        ui.cx.read(|cx| review.read(cx).session_questions(cx).len()),
+        1
+    );
+    assert!(!ui.exists(("skeleton-question-card", 1usize)));
 }
 
 /// Offscreen screenshots of the review (board 9): r1 with a pending

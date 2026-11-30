@@ -59,7 +59,10 @@ use super::{
 use crate::{
     daemon::{Daemon, DaemonError, DaemonEvent},
     files::glyph,
+    questions::WorkspaceQuestions,
 };
+
+mod asked;
 
 /// The tab kind. Persisted: never change it.
 pub const KIND: &str = "skeleton";
@@ -166,7 +169,13 @@ pub struct SkeletonReview {
     next_comment: u64,
     composer: Option<Composer>,
     open_decision: Option<String>,
+    /// Open the first unanswered decision once the rows are in (a new
+    /// revision, board 9): its question shows without a click (#561).
+    show_first_decision: bool,
     own_words: Option<Entity<PromptInput>>,
+    /// The workspace's questions, for the proposing session's open ones
+    /// (#561).
+    asked: Option<Entity<WorkspaceQuestions>>,
     /// The send-back field, while it is open.
     note: Option<Entity<PromptInput>>,
     stub_edit: Option<StubEdit>,
@@ -231,7 +240,9 @@ impl SkeletonReview {
             next_comment: 1,
             composer: None,
             open_decision: None,
+            show_first_decision: true,
             own_words: None,
+            asked: None,
             note: None,
             stub_edit: None,
             step_field: None,
@@ -726,6 +737,7 @@ impl SkeletonReview {
             self.comments.clear();
             self.composer = None;
             self.open_decision = None;
+            self.show_first_decision = true;
             self.own_words = None;
             self.note = None;
             self.notice = None;
@@ -742,6 +754,7 @@ impl SkeletonReview {
             };
         }
         self.error = None;
+        self.follow_questions(&s.workspace, cx);
         self.skeleton = Some(Rc::new(s));
         self.previous = previous.map(Rc::new);
         self.load_files(window, cx);
@@ -768,6 +781,7 @@ impl SkeletonReview {
                         this.styles_theme = coqo_ui::editor::highlight_theme_id(cx);
                         this.files = files;
                         this.rebuild(cx);
+                        this.show_first_decision(window, cx);
                         if this.pending_unseen {
                             this.pending_unseen = false;
                             this.next_unseen(window, cx);
@@ -796,6 +810,7 @@ impl SkeletonReview {
             open_decision: self.open_decision.as_deref(),
             editing_stub: self.stub_edit.as_ref().map(|e| e.file),
             new_step: self.new_step_at(&s),
+            questions: &self.pinned(cx),
         });
         cx.notify();
     }
@@ -1101,11 +1116,48 @@ impl SkeletonReview {
             .filter(|a| a.option.is_none())
             .and_then(|a| a.text.clone())
             .unwrap_or_default();
+        let answered = !text.is_empty()
+            || self
+                .skeleton
+                .as_ref()
+                .and_then(|s| s.decisions.iter().find(|d| d.id == id))
+                .is_some_and(|d| d.answer.is_some());
         if !text.is_empty() && text != current {
             self.answer(&id, None, Some(text), window, cx);
         }
         self.focus_tab_later(cx);
         self.rebuild(cx);
+        // Answered: on to the next question still open (#561).
+        if answered && let Some(next) = self.next_unanswered(Some(&id)) {
+            self.open_decision(&next, window, cx);
+        }
+    }
+
+    /// The first decision not answered yet, after `after` (wrapping), and
+    /// never `after` itself.
+    fn next_unanswered(&self, after: Option<&str>) -> Option<String> {
+        let s = self.skeleton.as_ref()?;
+        let start = after
+            .and_then(|a| s.decisions.iter().position(|d| d.id == a))
+            .map_or(0, |k| k + 1);
+        let n = s.decisions.len();
+        (0..n)
+            .map(|k| &s.decisions[(start + k) % n])
+            .find(|d| d.answer.is_none() && Some(d.id.as_str()) != after)
+            .map(|d| d.id.clone())
+    }
+
+    /// Once a revision's rows are in, show its first unanswered decision,
+    /// as board 9 opens with it: the agent's questions are where the user
+    /// reads, not behind a click in the outline (#561).
+    fn show_first_decision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.show_first_decision) || self.open_decision.is_some() {
+            return;
+        }
+        let open = self.skeleton.as_ref().is_some_and(|s| s.state.is_open());
+        if open && let Some(first) = self.next_unanswered(None) {
+            self.open_decision(&first, window, cx);
+        }
     }
 
     /// Answer decision `id` with an option or the user's own words.
@@ -2170,11 +2222,12 @@ fn badge(number: usize, color: Hsla, cx: &App) -> impl IntoElement {
 
 impl SkeletonReview {
     fn render_header(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
         let agent = super::agent_name(s);
         let facts = self.subtitle(cx);
         let unseen = !self.gaps().unseen.is_empty() && s.state.is_open();
+        let questions = self.render_questions_count(cx);
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
         let segment = |id: &'static str, label: String, which: Compare, cx: &mut Context<Self>| {
             let base = div()
                 .px(px(12.))
@@ -2265,6 +2318,7 @@ impl SkeletonReview {
                     ),
             )
             .children(plan)
+            .children(questions)
             .when(unseen, |d| {
                 d.child(
                     div()
@@ -2515,6 +2569,7 @@ impl SkeletonReview {
                 list = list.child(self.render_decision_card(s, k, d, cx));
             }
         }
+        list = list.children(self.render_question_cards(cx));
         list.into_any_element()
     }
 
@@ -2810,6 +2865,7 @@ impl SkeletonReview {
                 RowKind::Comment(id) => self.render_comment(*id, body_bg, cx),
                 RowKind::Composer => self.render_composer(body_bg, cx),
                 RowKind::Decision(id) => self.render_popover(s, id, body_bg, window, cx),
+                RowKind::Question(id) => self.render_question_row(s, *id, body_bg, cx),
                 RowKind::End(_) => div()
                     .h(px(8.))
                     .bg(body_bg)
