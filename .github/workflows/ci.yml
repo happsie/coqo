@@ -9,11 +9,13 @@ on:
 permissions:
   contents: read
 
-# A PR's newer push cancels its older run. Every commit on main runs to the
-# end (grouped by its own sha), so each merge is tested as it landed.
+# A newer push cancels the older run still going: per PR, and on main. On
+# main only the newest commit is tested end to end (it contains every earlier
+# merge), so a burst of merges costs one run, not one queued run each. A red
+# main still opens the main-red issue (a cancelled run is not a failure).
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
