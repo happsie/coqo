@@ -15,7 +15,7 @@ The skeleton ships in two parts. The board draws the v1 surfaces in full and the
 
 ## Colours
 
-The skeleton adds no tokens. It uses these, with the meanings they have elsewhere:
+The skeleton adds no tokens. Its code uses the editor's syntax theme (the same `highlight_theme` the editor and the diff view read) and re-reads it when the appearance changes, so the stubs are as legible in light as the diff. It uses these, with the meanings they have elsewhere:
 
 | Token | In the skeleton |
 |---|---|
@@ -34,11 +34,15 @@ The review is a workbench tab, "Skeleton · <title>", with the `list-tree` icon 
 
 ### Header
 
-- **Left:** "Skeleton review · <title>" at 15 px semibold. Under it, at 12 px in `text_muted`: `r1 · proposed by Claude in "<chat>" · 5 files · 7 elements · 4 flow steps · 3 decisions · nothing is written until you approve`.
+- **Left:** "Skeleton review · <title>" at 15 px semibold. Under it, at 12 px in `text_muted`: `r1 · proposed by Claude in "<chat>" · nothing is written until you approve`. The counts are in the overview, not here.
 - **Right:**
   - a `surface` chip, "Claude Code in plan mode · read-only", while the provider's read-only mode holds the session (spike S8);
-  - two counters, "n of 3 decisions" and "n of 7 seen". The number is semibold, `sand` while incomplete and `sage` when complete.
+  - **Next unseen**, in `blue`, while an element is unseen. The progress counters are in the outline (the header used to repeat them).
   - From r2 on, a segmented control on `ground` (as board 4's layout toggle): **r2 vs r1** | **r2 vs working tree**.
+
+### Overview
+
+Under the header, a `panel_raised` card (radius 12) says what Claude intends: an `INTENT` section label with the counts on the right ("3 files · 4 elements · 2 flow steps · 2 decisions", 12 px `text_muted`), and under it the proposal's `summary` in 13.5 px `text` on 22 px lines, at most three lines (the tooltip has the whole text). It is the draft's `summary` field, so `propose_skeleton` needs no new field.
 
 ### Outline
 
@@ -47,18 +51,19 @@ The outline is a 300 px `panel_raised` card, radius 14, with 12 px padding. It s
 - **Head:** `OUTLINE · R1` (section label) and "n of 7 seen" in `text_subtle`.
 - **Folder rows:** mono 11.5 px in `text_subtle`.
 - **File rows:** 12.5 px, the language glyph, the file name and the file's change tag.
-- **Element rows:** buttons, radius 10, indented 22 px, holding:
+- **Element rows:** one 28 px line each, buttons, radius 10, indented 22 px, holding:
   - a kind glyph in mono 11 px `text_subtle` (`ƒ` function, `C` class, `E` enum or constant, `T` tests);
-  - the symbol in mono 12 px, with an ellipsis when it is too long;
-  - the change tag;
+  - the symbol in mono 12.5 px, with an ellipsis when it is too long;
+  - `edited` in `blue` 11 px when the user edited it, and the decision mark (`◆` or `✓`) when it has a decision;
   - the **seen mark** on the right: a 16 px `sage` disc with a `panel` check once seen, or a hollow 1.5 px `text_subtle` ring before. The accessible name says "seen" or "not seen yet".
-  - The current element is `surface_selected` with a `sage` hairline at 45 %.
-- **Flow step rows**, under their function and indented 44 px:
+  - The current element is `surface_selected` with a `sage` hairline at 45 %. A changed element in a later revision has a `blue` 45 % hairline.
+  - The role, the change tag and "changed in r2" are in the tooltip, not on the row.
+- **Flow step rows**, under their function and indented 44 px, one 26 px line:
   - the step's number badge;
-  - the step text at 12 px in `text_muted`;
+  - the step text at 12 px in `text_muted`, ellipsised (the tooltip has all of it);
   - on the right, `◆` in `sand` when the step's decision is unanswered, or `✓` in `sage` once it is answered.
   - A click shows the step in the diff and opens its decision.
-- **Decisions:** a `DECISIONS` label with "n of 3 answered", then one card per decision, radius 12. Each card has the mark, the short question, the element it is on in mono 11 px (`processRefund · step 1`) and the answer ("B · Count pending and settled refunds", "Your words") or "Not answered" in `sand`.
+- **Decisions:** a `DECISIONS` label with "n of 3 answered", then one line per decision, radius 10: the mark, the short question (ellipsised) and the answer's letter in `sage` ("B", "Your words" shows as its first word) or `open` in `sand`. The element, the question in full and the answer are in the tooltip.
   - An unanswered card is the board-2 sand card (`#2A2620` with the `#4A4232` hairline).
   - An answered card is `surface`.
   - The card whose popover is open is `surface_selected` with a `sand` hairline at 50 %.
@@ -73,12 +78,13 @@ The stub diff is the board-4 diff body, unified, one card per file in proposal o
 - **Code rows:** mono 13 px on 23 px rows. The old and new line numbers are 40 px each, then an 18 px sign column. Added and removed lines are tinted as in the diff (`green` 11 %, `rose` 12 %). Stub bodies are the language's own placeholder (`TODO()` in Kotlin, `todo!()` in Rust).
 - **Flow steps as ghost lines:**
   - Each step is a row of its own between the existing statements, at its insertion point, with no line numbers. Nothing is written into the file.
-  - The row is at least 28 px high, with a `blue` 7 % band.
-  - The number badge sits right-aligned in the 98 px gutter: 16 px high, radius 5, 10 px bold `panel` text on `blue`.
-  - The text is indented to the code's indentation and starts at a 1 px dashed `blue` rule at 60 %. It is in Inter 12.5 px `text`, because it is intent and not code.
+  - The row is at least 32 px high, with an indicator-colour 10 % band.
+  - The **indicator colour** is `blue` with its saturation raised (about 1.7×, capped at 85 %), so it does not read as matte beside the muted palette. It is used for the number badge, the rule and the band. The badge sits right-aligned in the 98 px gutter: 16 px high, radius 5, 10 px bold `panel` text.
+  - The text is indented to the code's indentation and starts at a 2 px solid indicator rule. It is in the UI font at 14 px, medium weight, `text`, on 22 px lines (the editor is 13 px mono), because it is intent and not code.
   - A step the user reworded has "· edited by you" after it in 11 px `text_subtle`.
   - A step with a decision has a chip on the right: "◆ Decision · not answered" (`sand` text on `sand` 16 %), or "✓ <answer>" (`sage` on `sage` 16 %). A click on the chip opens the popover.
-- **Decisions on shape elements:** on the element's line. A `sand` ◆ goes in the gutter, with the board-2 tint (`sand` 13 %) and a 2 px `sand` inset on the line number, and the same chip on the right.
+- **Decisions on shape elements:** on the element's line. A `sand` ◆ goes in the gutter, with the board-2 tint (`sand` 7 %) and a 2 px `sand` inset on the line number, and the same chip on the right.
+- **The open decision's range** is marked as the walkthrough's active step is (#529): while its popover is open, its row (step or line) has a 3 px `sand` bar at the left edge, a 1 px `sand` outline round it and a `sand` 10 % fill. Closing the popover clears it.
 
 ### Editing in the review (v1)
 

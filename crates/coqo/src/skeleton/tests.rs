@@ -1102,6 +1102,18 @@ fn edit_stub(ui: &mut Ui, review: &Entity<SkeletonReview>, element: &str, text: 
     });
     ui.wait_for("the stub editor", |ui| ui.exists("skeleton-stub-editor"));
     type_stub(ui, review, text);
+    // The click is positional: bring the editor on screen first.
+    let at = ui.cx.read(|cx| {
+        review
+            .read(cx)
+            .rows()
+            .rows
+            .iter()
+            .position(|r| matches!(r.kind, RowKind::StubEditor(_)))
+    });
+    if let Some(at) = at {
+        ui.scroll_to_row(review, at);
+    }
     ui.click("skeleton-stub-save");
     ui.wait_for("the stub saved", |ui| {
         ui.cx.read(|cx| {
@@ -1639,6 +1651,99 @@ fn send_back_carries_the_edits_and_keeps_the_answers() {
     assert_eq!(
         std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
         ORDERS
+    );
+}
+
+#[test]
+fn the_review_opens_with_the_intent_and_a_one_line_outline() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+
+    // The overview: the proposal's summary and the counts, once.
+    assert!(ui.exists("skeleton-overview"));
+    assert!(ui.exists("skeleton-overview-summary"));
+    assert!(ui.exists("skeleton-overview-counts"));
+    let counts = ui.cx.read(|cx| review.read(cx).overview_counts());
+    assert_eq!(counts, "3 files · 4 elements · 2 flow steps · 2 decisions");
+    let s = ui
+        .cx
+        .read(|cx| review.read(cx).skeleton().cloned().unwrap());
+    assert!(!s.summary.trim().is_empty(), "the draft carries a summary");
+    // The header no longer repeats the counts.
+    assert!(!ui.exists("skeleton-seen-count"));
+    assert!(!ui.exists("skeleton-decisions-count"));
+
+    // The outline has a row per element, step and decision (the role is in
+    // the tooltip, not on the row).
+    for ix in 0..4usize {
+        assert!(ui.exists(("skeleton-outline-element", ix)));
+        assert!(ui.exists(("skeleton-seen-mark", ix)));
+    }
+    assert!(ui.exists("skeleton-outline-step-checks-0"));
+    assert!(ui.exists(("skeleton-decision-card", 1usize)));
+}
+
+#[test]
+fn the_open_decision_marks_its_range_and_closing_it_clears_the_mark() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    assert!(ui.cx.read(|cx| review.read(cx).marked_rows().is_empty()));
+    ui.cx.update(|cx| {
+        cx.update_window(ui.window, |_, window, cx| {
+            review.update(cx, |r, cx| r.open_decision("d1", window, cx))
+        })
+        .unwrap()
+    });
+    ui.wait_for("the popover", |ui| ui.exists("skeleton-decision"));
+    let marked = ui.cx.read(|cx| review.read(cx).marked_rows());
+    assert_eq!(marked.len(), 1, "the decision's host row is marked");
+    ui.cx.update(|cx| {
+        cx.update_window(ui.window, |_, window, cx| {
+            review.update(cx, |r, cx| r.close_decision(window, cx))
+        })
+        .unwrap()
+    });
+    ui.wait_for("the popover to close", |ui| !ui.exists("skeleton-decision"));
+    assert!(ui.cx.read(|cx| review.read(cx).marked_rows().is_empty()));
+}
+
+/// The stub diff uses the editor's highlight theme, and follows it: after
+/// the appearance changes its colours are the new theme's, not the ones it
+/// was loaded with (dark-theme colours left on the light panel was the bug).
+#[test]
+fn the_stub_diff_follows_the_editors_syntax_theme() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    let keyword = |ui: &mut Ui| {
+        ui.cx
+            .read(|cx| coqo_ui::ActiveTokens::tokens(cx).palette.lavender.hsla())
+    };
+    let dark_keyword = keyword(&mut ui);
+    let colors = ui.cx.read(|cx| review.read(cx).syntax_colors());
+    assert!(
+        colors.contains(&dark_keyword),
+        "keywords use the theme's lavender"
+    );
+
+    ui.cx
+        .update(|cx| coqo_ui::theme::apply(Appearance::Light, None, cx));
+    ui.wait_for("the colours to follow", |ui| {
+        let light = keyword(ui);
+        light != dark_keyword
+            && ui
+                .cx
+                .read(|cx| review.read(cx).syntax_colors().contains(&light))
+    });
+    let colors = ui.cx.read(|cx| review.read(cx).syntax_colors());
+    assert!(
+        !colors.contains(&dark_keyword),
+        "no colour of the old theme is left"
     );
 }
 
