@@ -681,8 +681,19 @@ impl SettingsPage {
                     .text_color(p.text.hsla())
                     .child("Settings"),
             )
-            .children(items)
-            .child(div().flex_1())
+            // The sections scroll when the window is too short for them.
+            .child(
+                div()
+                    .id("settings-nav-list")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(2.))
+                    .overflow_y_scroll()
+                    .children(items),
+            )
             .child(
                 div()
                     .p(px(10.))

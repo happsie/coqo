@@ -113,6 +113,22 @@ impl Ui {
     }
 
     fn click(&mut self, id: &str) {
+        // The section list scrolls in a short window: bring the entry in.
+        if id.starts_with("settings-nav-") {
+            let delta = if id == "settings-nav-keyboard" {
+                -100_000.
+            } else {
+                100_000.
+            };
+            self.frame(|window, cx| {
+                window.scroll(
+                    name("settings-nav-list"),
+                    coqo_ui::gpui::ScrollDelta::Pixels(Point::new(px(0.), px(delta))),
+                    cx,
+                )
+            });
+            self.cx.run_until_parked();
+        }
         let id = name(id);
         self.frame(|window, cx| window.click(id, cx));
     }
