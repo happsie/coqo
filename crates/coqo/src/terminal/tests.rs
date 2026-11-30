@@ -720,3 +720,56 @@ fn sample_screen() -> Screen {
     let cursor_row = u16::try_from(rows.len() - 1).unwrap();
     screen(size, rows, (cursor_row, 20))
 }
+
+fn cursor_size(h: &mut Harness) -> (coqo_ui::gpui::Pixels, coqo_ui::gpui::Pixels) {
+    let b = h.frame(|window, _| window.find("terminal-cursor").bounds());
+    (b.size.width, b.size.height)
+}
+
+#[test]
+fn font_size_setting_sizes_the_cells() {
+    let mut h = open_with(MemoryLayoutStore::default());
+    h.open_terminal(Some(prompt_screen()));
+    let view = h.view();
+    // The default is bigger than the 13px editor text.
+    let (w14, lh14) = cursor_size(&mut h);
+    h.cx.read(|cx| assert_eq!(view.read(cx).font_size(), px(14.)));
+    assert_eq!(lh14, px(20.));
+
+    h.cx.update(|cx| crate::settings::set_local(cx, crate::settings::TERMINAL_FONT_SIZE, 20));
+    h.frame(|_, _| {});
+    let (w20, lh20) = cursor_size(&mut h);
+    h.cx.read(|cx| assert_eq!(view.read(cx).font_size(), px(20.)));
+    assert_eq!(lh20, px(28.));
+    assert!(w20 > w14 * 1.3, "{w14:?} -> {w20:?}");
+
+    // Nonsense falls back to the default.
+    h.cx.update(|cx| crate::settings::set_local(cx, crate::settings::TERMINAL_FONT_SIZE, 500));
+    h.frame(|_, _| {});
+    h.cx.read(|cx| assert_eq!(view.read(cx).font_size(), px(14.)));
+}
+
+#[test]
+fn glyph_rows_render_and_keep_the_cursor_on_its_cell() {
+    let mut h = open_with(MemoryLayoutStore::default());
+    let wide = Span {
+        wide: true,
+        ..plain(4, "\u{4e2d}")
+    };
+    let s = screen(
+        TermSize::new(80, 24),
+        vec![
+            vec![plain(0, " main \u{e0b0}")],
+            vec![plain(0, "\u{250c}\u{2500}\u{2500}\u{2510}"), wide],
+            vec![plain(0, "\u{2588}\u{2591}\u{f115}x")],
+        ],
+        (1, 6),
+    );
+    h.open_terminal(Some(s));
+    // Cursor after the wide character (cells 4 and 5): column 6.
+    let term = h.terminal_bounds();
+    let cursor = h.frame(|window, _| window.find("terminal-cursor").bounds());
+    let (cw, _) = cursor_size(&mut h);
+    let col = ((cursor.origin.x - term.origin.x - px(10.)) / cw).round();
+    assert_eq!(col, 6.);
+}

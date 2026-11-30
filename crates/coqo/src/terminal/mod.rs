@@ -13,6 +13,7 @@
 //! the program, not the dock.
 
 pub mod backend;
+pub mod glyphs;
 pub mod keys;
 pub mod view;
 

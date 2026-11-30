@@ -13,5 +13,9 @@ Bundled third-party assets:
   SIL Open Font License 1.1 (crates/ui/assets/fonts/Inter-OFL.txt).
 - JetBrains Mono (crates/ui/assets/fonts/JetBrainsMono-*.ttf), Copyright 2020 The JetBrains
   Mono Project Authors, SIL Open Font License 1.1 (crates/ui/assets/fonts/JetBrainsMono-OFL.txt).
+- Symbols Nerd Font Mono (crates/ui/assets/fonts/SymbolsNerdFontMono-Regular.ttf), Copyright 2014
+  Ryan L McIntyre and the Nerd Fonts contributors, MIT License
+  (crates/ui/assets/fonts/SymbolsNerdFont-MIT.txt). It bundles glyphs from Powerline, Font
+  Awesome, Devicons, Octicons and others under their own open licences; see nerdfonts.com.
 - Lucide icons (crates/ui/assets/icons/*.svg), ISC License
   (crates/ui/assets/icons/LICENSE-LUCIDE.txt).

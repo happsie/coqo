@@ -373,4 +373,31 @@ mod tests {
         screen.apply(&frame);
         assert_eq!(screen.text(), "zne\ntwo");
     }
+
+    #[test]
+    fn osc_sequences_print_nothing() {
+        // Title, hyperlink, shell-integration marks and cwd, with both
+        // terminators.
+        let t = term(
+            b"\x1b]0;my title\x07\x1b]8;;http://x\x07link\x1b]8;;\x07\x1b]133;A\x1b\\\
+              \x1b]7;file:///tmp\x07ok\x1b]133;D;0\x07",
+        );
+        assert_eq!(screen(&t).text(), "linkok");
+    }
+
+    #[test]
+    fn powerline_and_cjk_keep_their_cells() {
+        // Powerline arrow, a wide character, an accent (zero width), then x.
+        let t = term("\u{e0b0}\u{4e2d}e\u{301}x".as_bytes());
+        let s = screen(&t);
+        let spans = &s.rows[0].spans;
+        assert_eq!(spans[0].text, "\u{e0b0}");
+        let wide = spans.iter().find(|sp| sp.wide).expect("a wide span");
+        assert_eq!((wide.col, wide.text.as_str()), (1, "\u{4e2d}"));
+        // The wide character took cells 1 and 2, the accent shares e's cell.
+        let x = spans.iter().find(|sp| sp.text.ends_with('x')).unwrap();
+        assert_eq!((x.col, x.text.as_str()), (3, "e\u{301}x"));
+        assert_eq!(s.cursor.map(|c| c.col), Some(5));
+        assert_eq!(coqo_protocol::methods::terminal::span_width(x), 2);
+    }
 }
