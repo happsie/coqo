@@ -66,22 +66,37 @@ fn mock_lsp_server() {
     if !std::env::args().any(|a| a == MARKER) {
         return;
     }
-    coqo_lsp_client::mock::run(&["--name".to_owned(), "kotlin-lsp".to_owned()]);
+    let mut args = vec!["--name".to_owned(), "kotlin-lsp".to_owned()];
+    // What [`server_script_with`] asks it to say once initialized.
+    if let Ok(then) = std::env::var(ON_INITIALIZED) {
+        let then: Vec<serde_json::Value> = serde_json::from_str(&then).unwrap_or_default();
+        for n in then {
+            args.extend(["--on-initialized".to_owned(), n.to_string()]);
+        }
+    }
+    coqo_lsp_client::mock::run(&args);
     std::process::exit(0);
 }
 
 const CART: &str = "class Cart\nfn total\nval sum = total\n";
 const ORDER: &str = "class Order\n  double total here\n";
 
-/// The script the daemon runs as Kotlin's server.
-fn server_script(dir: &Path) -> PathBuf {
+/// The environment variable carrying the mock's `--on-initialized`
+/// notifications (a JSON array) through the script.
+const ON_INITIALIZED: &str = "COQO_TEST_MOCK_ON_INITIALIZED";
+
+/// The script the daemon runs as Kotlin's server, which sends `then` (JSON
+/// `{method, params}` notifications) once initialized.
+fn server_script_with(dir: &Path, then: &[serde_json::Value]) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let exe = std::env::current_exe().unwrap();
     let script = dir.join("mock-kotlin-lsp");
+    let then = serde_json::Value::from(then.to_vec()).to_string();
+    assert!(!then.contains('\''));
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\nexec '{}' codenav::tests::mock_lsp_server --exact --nocapture --quiet --test-threads=1 {MARKER}\n",
+            "#!/bin/sh\nexport {ON_INITIALIZED}='{then}'\nexec '{}' codenav::tests::mock_lsp_server --exact --nocapture --quiet --test-threads=1 {MARKER}\n",
             exe.display()
         ),
     )
@@ -98,11 +113,16 @@ struct Ui {
 }
 
 fn open_ui() -> Ui {
+    open_ui_with(&[])
+}
+
+/// [`open_ui`] with a server that sends `then` once initialized.
+fn open_ui_with(then: &[serde_json::Value]) -> Ui {
     let fixture = Fixture::with_free_jvm_servers();
     write(&fixture.project, "pom.xml", "<project/>\n");
     write(&fixture.project, "src/main/kotlin/Cart.kt", CART);
     write(&fixture.project, "src/main/java/Order.java", ORDER);
-    let script = server_script(fixture.tmp.path());
+    let script = server_script_with(fixture.tmp.path(), then);
     fixture.daemon.with_client(async |client| {
         client
             .request::<setm::Set>(setm::SetParams {
@@ -1015,4 +1035,114 @@ fn peek_shows_the_definition_inline_and_opens_it() {
         ui.cursor(&cart) == Some(Pos::new(1, 3))
     });
     assert!(ui.cx.read(|cx| nav.read(cx).history().can_back()));
+}
+
+/// A fallback answering lines of the origin's file (#301's place).
+struct Fixed(Vec<u32>);
+
+impl super::fallback::ApproximateNav for Fixed {
+    fn locate(
+        &self,
+        _: NavKind,
+        origin: &super::Origin,
+        _: &mut App,
+    ) -> coqo_ui::gpui::Task<Option<Vec<Location>>> {
+        let at = |line| Location {
+            target: Target::Workspace {
+                root: origin.root,
+                path: origin.path.clone(),
+            },
+            uri: String::new(),
+            range: TextRange::new(Pos::new(line, 3), Pos::new(line, 8)),
+            selection: None,
+            origin: None,
+            server: "index".into(),
+        };
+        coqo_ui::gpui::Task::ready(Some(self.0.iter().map(|l| at(*l)).collect()))
+    }
+}
+
+impl Ui {
+    /// Kotlin's row in the bolt.
+    fn kotlin(&mut self) -> Option<coqo_protocol::methods::intellisense::LanguageInfo> {
+        let (workspace, _) = self.workspace()?;
+        self.cx
+            .read(|cx| crate::intellisense::language_for_file(cx, &workspace, "Cart.kt"))
+    }
+}
+
+/// A server still loading the project that finds nothing says so, and the
+/// index answers meanwhile (#516): never a click that does nothing.
+#[test]
+fn a_server_still_loading_says_so_and_the_index_answers() {
+    use coqo_protocol::methods::intellisense::LanguageState;
+    let mut ui = open_ui();
+    ui.cx
+        .update(|cx| super::fallback::set_fallback(Rc::new(Fixed(vec![])), cx));
+    // The mock never sends kotlin-lsp's ready signal: it stays loading.
+    turn_kotlin_on(&mut ui);
+    ui.wait_for("Kotlin indexing", |ui| {
+        ui.kotlin()
+            .is_some_and(|l| l.state == LanguageState::Indexing)
+    });
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    // `total` in `fn total`: its own definition, so the server finds nothing.
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Definition);
+    ui.wait_for("the notice", |ui| ui.notice().is_some());
+    assert_eq!(
+        ui.notice().as_deref(),
+        Some("No definition found yet. The Kotlin server is still loading the project")
+    );
+    // With an index answer, it is shown, approximate.
+    ui.cx
+        .update(|cx| super::fallback::set_fallback(Rc::new(Fixed(vec![0, 2])), cx));
+    ui.navigate(&cart, NavKind::Definition);
+    let nav = ui.navigator();
+    ui.wait_for("the approximate picker", |ui| {
+        ui.cx.read(|cx| {
+            nav.read(cx)
+                .picker()
+                .is_some_and(|p| p.read(cx).is_approximate())
+        })
+    });
+}
+
+/// A ready server's empty answer says why when its server said so, and a
+/// server's error is shown, not swallowed (#516).
+#[test]
+fn an_empty_answer_says_why_and_a_server_error_shows() {
+    use coqo_protocol::methods::intellisense::LanguageState;
+    // Ready, but the import failed (#522).
+    let mut ui = open_ui_with(&[json!({
+        "method": "intellij/workspaceImportState",
+        "params": {"phase": "FAILED", "folders": [{"tool": "gradle"}]},
+    })]);
+    write(
+        &ui.fixture.project,
+        "src/main/kotlin/Broken.kt",
+        "val x = BROKEN\n",
+    );
+    turn_kotlin_on(&mut ui);
+    ui.wait_for("Kotlin ready with a notice", |ui| {
+        ui.kotlin()
+            .is_some_and(|l| l.state == LanguageState::Ready && l.message.is_some())
+    });
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Definition);
+    ui.wait_for("the notice", |ui| ui.notice().is_some());
+    let notice = ui.notice().unwrap();
+    assert!(
+        notice.starts_with("No definition found. The Gradle import of the project failed"),
+        "{notice}"
+    );
+    let broken = ui.open("src/main/kotlin/Broken.kt");
+    ui.put_cursor(&broken, "val x = BR".len());
+    ui.navigate(&broken, NavKind::Definition);
+    ui.wait_for("the error", |ui| {
+        ui.notice()
+            .is_some_and(|n| n.starts_with("Could not find the definition: kotlin-lsp: "))
+    });
+    assert!(ui.notice().unwrap().contains("BROKEN"), "{:?}", ui.notice());
 }

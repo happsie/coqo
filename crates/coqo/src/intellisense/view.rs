@@ -422,7 +422,7 @@ impl BoltItem {
                     .whitespace_nowrap()
                     .text_size(m.text_xs)
                     .text_color(
-                        if lang.state == LanguageState::Failed {
+                        if super::needs_attention(lang) {
                             p.rose
                         } else {
                             p.text_subtle

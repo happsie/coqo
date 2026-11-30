@@ -129,6 +129,12 @@ fn the_text_says_what_board_one_says() {
         percentage: Some(40),
     });
     assert_eq!(state_word(&woken), "indexing 40%");
+    // Ready, but its server says the project did not load (#522).
+    let mut failed = list.languages[0].clone();
+    failed.message = Some("rust-analyzer: Failed to load workspaces.".into());
+    assert_eq!(state_word(&failed), "problem");
+    assert!(super::needs_attention(&failed));
+    assert!(!super::needs_attention(&list.languages[0]));
     assert_eq!(
         row_tooltip(&woken, Some("Installs x"), Some("Needs Go"), None),
         "jdtls · indexing 40% · 300 MB · woken by an agent\nInstalls x\nNeeds Go"
