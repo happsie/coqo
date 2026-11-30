@@ -2812,6 +2812,8 @@ export type InstallParams2 = {
 
 /** One server process for one project root. */
 export type InstanceInfo = {
+  /** Its log: what it wrote to stderr and the LSP messages both ways (absolute path), when it has one (#516). */
+  log?: string | null;
   /** The last crash or error, if any. */
   message?: string | null;
   /** What the server itself says is keeping it from working, in its own words (the IntelliJ server without an active license, #460), with what the user can do about it. */
@@ -2826,6 +2828,8 @@ export type InstanceInfo = {
   root: string;
   /** Its resident memory (with its children), while running. */
   rssBytes?: number | null;
+  /** Starting or loading the project, it has said nothing for a while: it may be stuck (#516). */
+  stalled?: boolean;
   /** Its state. */
   state: ServerState;
 };
@@ -2856,6 +2860,8 @@ export type LanguageInfo = {
   id: string;
   /** How Coqo could install its server, when it is missing. */
   install?: InstallInfo | null;
+  /** Its server's log (absolute path; stderr and the LSP messages), while it has one (#516). */
+  log?: string | null;
   /** The last error (a crash, a failed install), if any. */
   message?: string | null;
   /** Its name (`Kotlin`). */
@@ -2874,6 +2880,8 @@ export type LanguageInfo = {
   serverLabel: string;
   /** Where `on` comes from. */
   source: OnSource;
+  /** Starting or loading the project, its server has said nothing for a while: it may be stuck (#516). `message` says so. */
+  stalled?: boolean;
   /** What it is doing. */
   state: LanguageState;
   /** Running only because an agent's tool woke it; it sleeps again after the agents' idle time. */

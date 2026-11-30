@@ -1316,6 +1316,14 @@ pub struct InstanceInfo {
     /// Work in progress.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress: Vec<Progress>,
+    /// Starting or loading the project, it has said nothing for a while:
+    /// it may be stuck (#516).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stalled: bool,
+    /// Its log: what it wrote to stderr and the LSP messages both ways
+    /// (absolute path), when it has one (#516).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
 }
 
 /// A language server Coqo knows.

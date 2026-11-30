@@ -1146,3 +1146,45 @@ fn an_empty_answer_says_why_and_a_server_error_shows() {
     });
     assert!(ui.notice().unwrap().contains("BROKEN"), "{:?}", ui.notice());
 }
+
+/// "Show language server log" opens the server's log read-only, and
+/// "Restart language server" says it restarts it (#516).
+#[test]
+fn the_language_server_log_opens_and_the_server_restarts() {
+    let mut ui = open_ui();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    // Off: nothing to restart, and it says so.
+    ui.put_cursor(&cart, 0);
+    ui.frame(|window, cx| window.dispatch_action(Box::new(crate::intellisense::RestartServer), cx));
+    ui.wait_for("the notice", |ui| ui.notice().is_some());
+    assert_eq!(
+        ui.notice().as_deref(),
+        Some("Intellisense is off for Kotlin")
+    );
+    turn_kotlin_on(&mut ui);
+    ui.wait_for("Kotlin's log", |ui| {
+        ui.kotlin().is_some_and(|l| l.log.is_some())
+    });
+    let log = ui.kotlin().unwrap().log.unwrap();
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("--> request initialize"),
+        "{log}"
+    );
+    ui.put_cursor(&cart, 0);
+    ui.frame(|window, cx| window.dispatch_action(Box::new(crate::intellisense::ShowServerLog), cx));
+    ui.wait_for("the log's tab", |ui| {
+        let tab = ui.active_tab::<ReadOnlyDoc>();
+        tab.is_some_and(|t| {
+            ui.cx
+                .read(|cx| t.read(cx).location().target == Target::External { path: log.clone() })
+        })
+    });
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, 0);
+    ui.frame(|window, cx| window.dispatch_action(Box::new(crate::intellisense::RestartServer), cx));
+    ui.wait_for("the restart", |ui| {
+        ui.notice().as_deref() == Some("Restarting the Kotlin server")
+    });
+}

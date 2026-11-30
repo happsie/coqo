@@ -418,6 +418,17 @@ impl BoltItem {
                 div()
                     .id(SharedString::from(format!("bolt-state-{}", lang.id)))
                     .test_support()
+                    // A server in trouble: its word opens its log (#516).
+                    .when_some(
+                        lang.log.clone().filter(|_| super::needs_attention(lang)),
+                        |d, log| {
+                            let (ws, bolt) = (ws.clone(), self.bolt.clone());
+                            d.cursor_pointer().on_click(move |_, window, cx| {
+                                bolt.update(cx, |b, cx| b.close(cx));
+                                super::open_log(&ws, &log, window, cx);
+                            })
+                        },
+                    )
                     .flex_none()
                     .whitespace_nowrap()
                     .text_size(m.text_xs)

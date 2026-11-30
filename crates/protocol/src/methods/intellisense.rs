@@ -114,6 +114,14 @@ pub struct LanguageInfo {
     /// and license, #460). Never offered for install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs: Option<Needs>,
+    /// Starting or loading the project, its server has said nothing for a
+    /// while: it may be stuck (#516). `message` says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stalled: bool,
+    /// Its server's log (absolute path; stderr and the LSP messages), while
+    /// it has one (#516).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
 }
 
 /// A server the user brings themselves: what to say, and where its docs
@@ -265,6 +273,8 @@ mod tests {
             message: None,
             install: None,
             needs: None,
+            stalled: false,
+            log: None,
         };
         assert_eq!(
             serde_json::to_value(&l).unwrap(),

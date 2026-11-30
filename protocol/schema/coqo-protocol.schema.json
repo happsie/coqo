@@ -8257,6 +8257,13 @@
     "InstanceInfo": {
       "description": "One server process for one project root.",
       "properties": {
+        "log": {
+          "description": "Its log: what it wrote to stderr and the LSP messages both ways\n(absolute path), when it has one (#516).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "message": {
           "description": "The last crash or error, if any.",
           "type": [
@@ -8305,6 +8312,10 @@
             "integer",
             "null"
           ]
+        },
+        "stalled": {
+          "description": "Starting or loading the project, it has said nothing for a while:\nit may be stuck (#516).",
+          "type": "boolean"
         },
         "state": {
           "$ref": "#/$defs/ServerState",
@@ -8389,6 +8400,13 @@
           ],
           "description": "How Coqo could install its server, when it is missing."
         },
+        "log": {
+          "description": "Its server's log (absolute path; stderr and the LSP messages), while\nit has one (#516).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "message": {
           "description": "The last error (a crash, a failed install), if any.",
           "type": [
@@ -8446,6 +8464,10 @@
         "source": {
           "$ref": "#/$defs/OnSource",
           "description": "Where `on` comes from."
+        },
+        "stalled": {
+          "description": "Starting or loading the project, its server has said nothing for a\nwhile: it may be stuck (#516). `message` says so.",
+          "type": "boolean"
         },
         "state": {
           "$ref": "#/$defs/LanguageState",

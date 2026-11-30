@@ -505,6 +505,18 @@ impl Navigator {
         }
     }
 
+    /// Show `text` as a notice (#516: what a language server command did).
+    pub fn say(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_notice(
+            NavNotice {
+                text: text.into(),
+                bolt: false,
+            },
+            window,
+            cx,
+        );
+    }
+
     fn show_notice(&mut self, notice: NavNotice, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = Some(Overlay::Notice(notice));
         self._notice_timer = Some(cx.spawn_in(window, async move |this, cx| {

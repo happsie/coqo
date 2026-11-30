@@ -76,6 +76,7 @@ fn config(defs: Vec<ServerDef>) -> ManagerConfig {
         probe: false,
         home: None,
         idle_after: None,
+        stall_after: None,
     }
 }
 
@@ -1249,6 +1250,62 @@ async fn progress_after_the_ready_signal_is_background_work() {
     f.raw("mock-b", "mock/notify", progress("b-index", end))
         .await;
     f.wait_state("mock-b", ServerState::Ready).await;
+}
+
+/// A loading server that says nothing for `stall_after` is stalled, and
+/// stops being so once it says anything (#516). Its log has what it wrote
+/// to stderr and the messages both ways.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_loading_server_is_stalled_until_it_says_something() {
+    async fn stalled(f: &Fixture) -> bool {
+        f.mgr.servers(WS).await[0].instances[0].stalled
+    }
+    async fn wait_stalled(f: &Fixture, want: bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while stalled(f).await != want {
+            assert!(Instant::now() < deadline, "never stalled = {want}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let data = tempfile::tempdir().unwrap();
+    // Its ready signal never comes: it stays loading.
+    let def = mock_def("mock-a", "ma", &[]).ready_when("mock/importState", "/state", "FINISHED");
+    let mut config = config(vec![def]);
+    config.stall_after = Some(Duration::from_millis(300));
+    config.data_dir = Some(data.path().to_owned());
+    let f = Fixture::with(config, &[("a.ma", A)]);
+    f.open("a.ma", A);
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    f.wait_state("mock-a", ServerState::Indexing).await;
+    wait_stalled(&f, true).await;
+    // An answer is the server saying something.
+    f.raw("mock-a", "mock/stderr", json!({"line": "still here"}))
+        .await;
+    wait_stalled(&f, false).await;
+    // Ready: never stalled, however quiet.
+    f.raw(
+        "mock-a",
+        "mock/notify",
+        json!({"method": "mock/importState", "params": {"state": "FINISHED"}}),
+    )
+    .await;
+    f.wait_state("mock-a", ServerState::Ready).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert!(!stalled(&f).await);
+
+    let info = &f.mgr.servers(WS).await[0].instances[0];
+    let log = info.log.clone().expect("a log");
+    assert!(log.starts_with(&data.path().join("lsp-logs/mock-a").display().to_string()));
+    let text = std::fs::read_to_string(&log).unwrap();
+    for want in [
+        "start ",
+        "--> request initialize 1 ",
+        "<-- response 1 ",
+        "stderr still here",
+        "<-- notification mock/importState ",
+    ] {
+        assert!(text.contains(want), "{want:?} in\n{text}");
+    }
 }
 
 /// An error a server shows ("Failed to load workspaces") becomes its

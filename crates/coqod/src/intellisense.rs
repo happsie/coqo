@@ -64,7 +64,7 @@ use coqo_protocol::methods::codes;
 use coqo_protocol::methods::intellisense::{
     self as ism, LanguageInfo, LanguageState, LanguagesChanged, ListResult, OnSource,
 };
-use coqo_protocol::methods::lsp::{LspEvent, Progress, ServerInfo, ServerState};
+use coqo_protocol::methods::lsp::{InstanceInfo, LspEvent, Progress, ServerInfo, ServerState};
 use coqo_protocol::methods::workspace::{SetStateParams, WorkspaceId, WorkspaceParams};
 use coqo_protocol::{Access, ErrorObject, Router, SeqLog};
 use futures_util::StreamExt as _;
@@ -975,9 +975,13 @@ impl IntellisenseService {
         let progress = installing
             .flatten()
             .or_else(|| instances.iter().find_map(|i| i.progress.first().cloned()));
-        // What went wrong: a start error, what the server itself says (an
-        // IntelliJ server without a license), else why it stopped.
+        let stall = stall_message(&lang.name, state, instances);
+        let stalled = stall.is_some();
+        // What went wrong: a start error, a server that says nothing, what
+        // the server itself says (an IntelliJ server without a license),
+        // else why it stopped.
         let message = error
+            .or(stall)
             .or_else(|| instances.iter().find_map(|i| i.notice.clone()))
             .or_else(|| {
                 instances
@@ -1006,6 +1010,8 @@ impl IntellisenseService {
                 None
             },
             needs: if missing { server.needs.clone() } else { None },
+            stalled,
+            log: instances.iter().find_map(|i| i.log.clone()),
         }
     }
 
@@ -1406,9 +1412,63 @@ pub fn register(router: Router, svc: Arc<IntellisenseService>) -> Router {
     })
 }
 
+/// What the row says of a language whose server, starting or loading the
+/// project, has said nothing for a while (#516).
+fn stall_message(name: &str, state: LanguageState, instances: &[InstanceInfo]) -> Option<String> {
+    let doing = match state {
+        LanguageState::Starting => "as it starts",
+        LanguageState::Indexing => "as it loads the project",
+        _ => return None,
+    };
+    instances.iter().any(|i| i.stalled).then(|| {
+        format!(
+            "The {name} server isn't responding: it has said nothing for a while {doing}. \
+             Restart it, or open its log."
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stalled server's row says so while it starts or loads; once
+    /// ready it is not (#516).
+    #[test]
+    fn a_stalled_server_is_said_to_be_not_responding() {
+        let inst = |stalled| InstanceInfo {
+            root: "/w".into(),
+            state: ServerState::Indexing,
+            pid: None,
+            rss_bytes: None,
+            restarts: 0,
+            message: None,
+            notice: None,
+            progress: Vec::new(),
+            stalled,
+            log: None,
+        };
+        assert_eq!(
+            stall_message("Kotlin", LanguageState::Indexing, &[inst(true)]).as_deref(),
+            Some(
+                "The Kotlin server isn't responding: it has said nothing for a while as it \
+                 loads the project. Restart it, or open its log."
+            )
+        );
+        assert!(
+            stall_message("Kotlin", LanguageState::Starting, &[inst(true)])
+                .unwrap()
+                .contains("as it starts")
+        );
+        assert_eq!(
+            stall_message("Kotlin", LanguageState::Indexing, &[inst(false)]),
+            None
+        );
+        assert_eq!(
+            stall_message("Kotlin", LanguageState::Ready, &[inst(true)]),
+            None
+        );
+    }
 
     /// A `Ready` server's progress changes no row (#520); a loading one's
     /// does, and every state change does.

@@ -49,6 +49,8 @@ fn lang(id: &str, name: &str, ext: &str, server: &str) -> LanguageInfo {
         message: None,
         install: None,
         needs: None,
+        stalled: false,
+        log: None,
     }
 }
 
@@ -135,6 +137,12 @@ fn the_text_says_what_board_one_says() {
     assert_eq!(state_word(&failed), "problem");
     assert!(super::needs_attention(&failed));
     assert!(!super::needs_attention(&list.languages[0]));
+    // Loading and silent for a while (#516).
+    let mut stuck = list.languages[0].clone();
+    stuck.state = LanguageState::Indexing;
+    stuck.stalled = true;
+    assert_eq!(state_word(&stuck), "not responding");
+    assert!(super::needs_attention(&stuck));
     assert_eq!(
         row_tooltip(&woken, Some("Installs x"), Some("Needs Go"), None),
         "jdtls · indexing 40% · 300 MB · woken by an agent\nInstalls x\nNeeds Go"
