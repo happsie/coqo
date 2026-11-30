@@ -1930,25 +1930,35 @@ impl ChatTab {
                     }),
             );
         }
+        // The cards stack at their own height; when they are taller than
+        // the tab, the panel scrolls. (Cards that shrank to fit used to
+        // paint over each other in a short window.)
         div()
             .id("chat-session-panel")
             .test_support()
-            .flex()
-            .flex_col()
             .flex_shrink(1.)
             .w(px(300.))
             .min_w_0()
-            .gap(px(14.))
-            .px(px(16.))
-            .py(px(14.))
+            .min_h_0()
+            .overflow_y_scroll()
             .border_l_1()
             .border_color(p.surface.hsla())
-            .child(self.render_status(cx))
-            .child(plan)
-            .child(self.render_criteria(cx))
-            .child(self.render_walkthroughs(cx))
-            .child(changes)
-            .child(self.render_rules(cx))
+            .child(
+                div()
+                    .id("chat-session-cards")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .px(px(16.))
+                    .py(px(14.))
+                    .child(self.render_status(cx))
+                    .child(plan)
+                    .child(self.render_criteria(cx))
+                    .child(self.render_walkthroughs(cx))
+                    .child(changes)
+                    .child(self.render_rules(cx)),
+            )
             .into_any_element()
     }
 }

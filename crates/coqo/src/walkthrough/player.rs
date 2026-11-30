@@ -59,6 +59,10 @@ use crate::{
 /// The tab kind. Persisted: never change it.
 pub const KIND: &str = "walkthrough";
 
+/// The least height the steps list keeps beside the criteria: below it the
+/// nav scrolls instead.
+const STEPS_MIN_HEIGHT: f32 = 120.;
+
 /// Markers per step: one per anchor.
 const MARKERS_PER_STEP: u64 = 16;
 /// Uncovered hunks listed in the coverage banner.
@@ -1349,7 +1353,7 @@ impl WalkthroughPlayer {
             .id("walkthrough-steps")
             .test_support()
             .flex_1()
-            .min_h_0()
+            .min_h(px(STEPS_MIN_HEIGHT))
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1463,6 +1467,7 @@ impl WalkthroughPlayer {
             let mut block = div()
                 .id("walkthrough-criteria")
                 .test_support()
+                .flex_none()
                 .flex()
                 .flex_col()
                 .gap(px(6.))
@@ -1529,9 +1534,16 @@ impl WalkthroughPlayer {
         div()
             .id("walkthrough-nav")
             .test_support()
-            .flex_none()
+            // 320 px, giving way in a narrow tab so the code keeps some
+            // width.
+            .flex_shrink_1()
+            .min_w(px(160.))
             .w(px(320.))
             .min_h_0()
+            // In a short window the steps and the criteria stack at their
+            // own height and the column scrolls, instead of the criteria
+            // painting over the steps.
+            .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(8.))
