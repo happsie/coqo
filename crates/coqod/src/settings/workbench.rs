@@ -51,6 +51,11 @@ pub const TAB_SIZE: &str = "editor.tab_size";
 /// `editor.insert_spaces`: indent with spaces when formatting a file whose
 /// `.editorconfig` and text don't say (#498).
 pub const INSERT_SPACES: &str = "editor.insert_spaces";
+/// `terminal.font_size`: the terminal's font size in pixels (#527).
+pub const TERMINAL_FONT_SIZE: &str = "terminal.font_size";
+/// `terminal.font_family`: the terminal's font; empty is the editor font
+/// (#527).
+pub const TERMINAL_FONT_FAMILY: &str = "terminal.font_family";
 /// `updates.check`: the daemon checks GitHub Releases (ADR 0031).
 pub const UPDATES_CHECK: &str = "updates.check";
 /// `updates.channel`: `stable`, or `pre` for pre-releases too.
@@ -345,6 +350,22 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
     )?;
     // Read by the updater itself before every check (ADR 0031);
     // registered here so the page shows and checks them.
+    cx.register_settings(
+        SettingsSection::new("terminal".parse()?, "Terminal")
+            .with_description("The built-in terminal.")
+            .with_order(38),
+        [
+            Setting::integer(TERMINAL_FONT_SIZE.parse()?, "Font size", 14)
+                .with_bounds(Some(8.0), Some(40.0))
+                .with_description("The terminal's font size in pixels.")
+                .user_only(),
+            Setting::string(TERMINAL_FONT_FAMILY.parse()?, "Font family", "")
+                .with_description(
+                    "A monospace font installed on this computer. Empty uses the editor font.",
+                )
+                .user_only(),
+        ],
+    )?;
     cx.register_settings(
         SettingsSection::new("updates".parse()?, "Updates")
             .with_description("Coqo checks GitHub Releases for new versions.")

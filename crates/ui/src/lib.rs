@@ -20,7 +20,7 @@ pub mod theme;
 pub mod widgets;
 
 mod assets;
-mod fonts;
+pub mod fonts;
 
 pub use assets::CoqoAssets;
 

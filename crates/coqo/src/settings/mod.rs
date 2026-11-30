@@ -73,6 +73,12 @@ pub const TAB_SIZE: &str = "editor.tab_size";
 /// `.editorconfig` and text don't say (#498). On by default.
 pub const INSERT_SPACES: &str = "editor.insert_spaces";
 
+/// `terminal.font_size`: the terminal's font size in pixels (#527).
+pub const TERMINAL_FONT_SIZE: &str = "terminal.font_size";
+/// `terminal.font_family`: the terminal's font; empty is the editor font
+/// (#527).
+pub const TERMINAL_FONT_FAMILY: &str = "terminal.font_family";
+
 /// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
 pub const SKELETON_MODE: &str = "skeleton.mode";
 
@@ -95,6 +101,8 @@ fn ui_default(key: &str) -> Option<Value> {
         ORGANIZE_IMPORTS_ON_SAVE => Value::Bool(false),
         TAB_SIZE => Value::from(4),
         INSERT_SPACES => Value::Bool(true),
+        TERMINAL_FONT_SIZE => Value::from(14),
+        TERMINAL_FONT_FAMILY => Value::String(String::new()),
         SKELETON_MODE => Value::String("auto".into()),
         PULL_MODE => Value::String("ff-only".into()),
         AUTO_FETCH_MINUTES => Value::from(0),

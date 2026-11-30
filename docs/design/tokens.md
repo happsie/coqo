@@ -79,7 +79,7 @@ These are built in [`crates/ui/src/widgets.rs`](../../crates/ui/src/widgets.rs):
 
 ## Type
 
-The UI font is **Inter** (400, 500, 600, 700) and the code font is **JetBrains Mono** (400, 500). Both ship with the app under the SIL Open Font License 1.1 (`crates/ui/assets/fonts/`). Icons are **Lucide** (ISC), bundled per icon in `crates/ui/assets/icons/`.
+The UI font is **Inter** (400, 500, 600, 700) and the code font is **JetBrains Mono** (400, 500, 700 and italics). Both ship with the app under the SIL Open Font License 1.1 (`crates/ui/assets/fonts/`). The terminal also bundles **Symbols Nerd Font Mono** (MIT, `SymbolsNerdFont-MIT.txt`) for Powerline and icon glyphs, and draws box drawing, block elements and Powerline separators itself. Its default font size is 14px (`terminal.font_size`). Icons are **Lucide** (ISC), bundled per icon in `crates/ui/assets/icons/`.
 
 ## Light appearance
 

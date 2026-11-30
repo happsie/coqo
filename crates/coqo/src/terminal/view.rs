@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The terminal tab: draws a mirrored [`Screen`] with GPUI text in JetBrains
-//! Mono, and turns keys, the wheel, selection and resizes into backend calls.
+//! The terminal tab: draws a mirrored [`Screen`] with GPUI text in the
+//! terminal font, draws box drawing and Powerline shapes itself
+//! ([`super::glyphs`]), and turns keys, the wheel, selection and resizes into
+//! backend calls.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -9,7 +11,7 @@ use std::rc::Rc;
 
 use coqo_protocol::methods::terminal::{
     Color, CursorShape, Row, Screen, ScrollTo, Span, Style, TermSize, TerminalEvent, TerminalId,
-    TerminalStatus, flags, span_width,
+    TerminalStatus, cell_groups, flags, span_width,
 };
 use coqo_ui::{
     ActiveTokens as _, Rgb, TerminalPalette,
@@ -17,8 +19,9 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, Bounds, ClipboardItem, Context, FocusHandle, FontWeight, Hsla,
         InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-        MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent,
-        SharedString, Styled as _, Task, Window, canvas, div, font, px,
+        MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Point, Render,
+        ScrollEvent, SharedString, Styled as _, Subscription, Task, Window, canvas, div, fill,
+        font, point, px, size,
     },
     serde_json::{Value, json},
     widgets::{Icon, TestSupportExt as _},
@@ -26,7 +29,12 @@ use coqo_ui::{
 use futures::StreamExt as _;
 
 use super::backend::{TerminalBackend, Update};
+use super::glyphs::{self, Piece, Powerline};
 use super::{CopyText, KIND, PasteText, keys};
+use crate::settings::{self, Settings};
+
+/// Used before the settings arrive and when the setting is not a sensible size.
+const DEFAULT_FONT_SIZE: f32 = 14.;
 
 /// Space between the panel edge and the grid.
 const PADDING: Pixels = px(10.);
@@ -77,7 +85,11 @@ pub struct TerminalView {
     cell: Rc<Cell<(Pixels, Pixels)>>,
     sent_size: Option<TermSize>,
     scroll_px: f32,
+    font_size: Pixels,
+    /// `terminal.font_family`; empty is the editor font.
+    font_family: SharedString,
     _updates: Task<()>,
+    _settings: Subscription,
 }
 
 impl std::fmt::Debug for TerminalView {
@@ -131,8 +143,47 @@ impl TerminalView {
             cell: Rc::new(Cell::new((px(8.), px(18.)))),
             sent_size: None,
             scroll_px: 0.,
+            font_size: px(DEFAULT_FONT_SIZE),
+            font_family: SharedString::default(),
             _updates: task,
+            _settings: cx.observe_global::<Settings>(|this, cx| {
+                if this.refresh_font(cx) {
+                    cx.notify();
+                }
+            }),
         }
+        .with_font(cx)
+    }
+
+    fn with_font(mut self, cx: &App) -> Self {
+        self.refresh_font(cx);
+        self
+    }
+
+    /// Read `terminal.font_size` and `terminal.font_family`; whether they
+    /// changed.
+    fn refresh_font(&mut self, cx: &App) -> bool {
+        let settings = settings::get(cx);
+        let size = settings
+            .value(settings::TERMINAL_FONT_SIZE, None)
+            .and_then(|v| v.as_f64())
+            .filter(|n| (6.0..=72.0).contains(n))
+            .map_or(DEFAULT_FONT_SIZE, |n| n as f32);
+        let family: SharedString = settings
+            .value(settings::TERMINAL_FONT_FAMILY, None)
+            .and_then(|v| v.as_str().map(|s| s.trim().to_owned()))
+            .unwrap_or_default()
+            .into();
+        let changed = self.font_size != px(size) || self.font_family != family;
+        self.font_size = px(size);
+        self.font_family = family;
+        changed
+    }
+
+    /// The font size in effect.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn font_size(&self) -> Pixels {
+        self.font_size
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -329,7 +380,22 @@ fn colors(style: &Style, t: &TerminalPalette) -> (Hsla, Option<Hsla>) {
     (fg, bg.map(Rgb::hsla))
 }
 
-fn span_element(span: &Span, t: &TerminalPalette, cw: Pixels, lh: Pixels) -> AnyElement {
+/// A character the view paints as shapes, at a screen cell.
+struct DrawnCell {
+    row: u16,
+    col: u16,
+    ch: char,
+    color: Hsla,
+}
+
+fn span_element(
+    span: &Span,
+    row: u16,
+    t: &TerminalPalette,
+    cw: Pixels,
+    lh: Pixels,
+    drawn: &mut Vec<DrawnCell>,
+) -> AnyElement {
     let (fg, bg) = colors(&span.style, t);
     let mut el = div()
         .absolute()
@@ -338,8 +404,7 @@ fn span_element(span: &Span, t: &TerminalPalette, cw: Pixels, lh: Pixels) -> Any
         .h(lh)
         .w(cw * span_width(span) as f32)
         .whitespace_nowrap()
-        .text_color(fg)
-        .child(span.text.clone());
+        .text_color(fg);
     if let Some(bg) = bg {
         el = el.bg(bg);
     }
@@ -356,18 +421,93 @@ fn span_element(span: &Span, t: &TerminalPalette, cw: Pixels, lh: Pixels) -> Any
     if s.has(flags::STRIKEOUT) {
         el = el.line_through();
     }
+    let pieces = glyphs::plan(span);
+    if let [Piece::Text { col: 0, text }] = pieces.as_slice() {
+        return el.child(text.clone()).into_any_element();
+    }
+    for piece in pieces {
+        let at = |col: u16| {
+            div()
+                .absolute()
+                .top(px(0.))
+                .h(lh)
+                .left(cw * f32::from(col))
+                .whitespace_nowrap()
+        };
+        match piece {
+            Piece::Text { col, text } => el = el.child(at(col).child(text)),
+            Piece::Symbol { col, text } => {
+                el = el.child(
+                    at(col)
+                        .w(cw)
+                        .font_family(coqo_ui::fonts::SYMBOLS_FAMILY)
+                        .child(text),
+                );
+            }
+            Piece::Glyph { col, text, cells } => {
+                el = el.child(at(col).w(cw * f32::from(cells)).child(text));
+            }
+            Piece::Drawn { col, ch } => drawn.push(DrawnCell {
+                row,
+                col: span.col + col,
+                ch,
+                color: fg,
+            }),
+        }
+    }
     el.into_any_element()
 }
 
+/// Paint the drawn cells, `origin` being the grid's top-left.
+fn paint_drawn(
+    cells: &[DrawnCell],
+    origin: Point<Pixels>,
+    cw: Pixels,
+    lh: Pixels,
+    window: &mut Window,
+) {
+    let (cwf, lhf) = (cw.as_f32(), lh.as_f32());
+    for cell in cells {
+        let o = origin + point(cw * f32::from(cell.col), lh * f32::from(cell.row));
+        if let Some(shape) = glyphs::shape(cell.ch, cwf, lhf) {
+            let color = cell.color.opacity(shape.alpha);
+            for r in shape.rects {
+                let bounds = Bounds::new(o + point(px(r.x), px(r.y)), size(px(r.w), px(r.h)));
+                window.paint_quad(fill(bounds, color));
+            }
+        } else if let Some(p) = Powerline::of(cell.ch) {
+            let (points, filled) = p.points(cwf, lhf);
+            let mut path = if filled {
+                PathBuilder::fill()
+            } else {
+                PathBuilder::stroke(px(glyphs::light_thickness(lhf)))
+            };
+            for (i, (x, y)) in points.iter().enumerate() {
+                let pt = o + point(px(*x), px(*y));
+                if i == 0 {
+                    path.move_to(pt);
+                } else {
+                    path.line_to(pt);
+                }
+            }
+            if filled {
+                path.close();
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, cell.color);
+            }
+        }
+    }
+}
+
 /// The character in a row at `col`, for drawing it over a block cursor.
-fn char_at(row: &Row, col: u16) -> Option<(char, Style)> {
+fn char_at(row: &Row, col: u16) -> Option<(String, Style)> {
     row.spans.iter().find_map(|span| {
         let width = if span.wide { 2 } else { 1 };
         let offset = col.checked_sub(span.col)? / width;
-        span.text
-            .chars()
+        cell_groups(&span.text)
             .nth(usize::from(offset))
-            .map(|c| (c, span.style))
+            .map(|c| (c.to_owned(), span.style))
     })
 }
 
@@ -376,9 +516,14 @@ impl Render for TerminalView {
         let tokens = cx.tokens();
         let (p, m) = (tokens.palette.clone(), tokens.metrics.clone());
         let t = tokens.terminal();
-        let font_size = m.text_md;
+        let font_size = self.font_size;
+        let family = if self.font_family.is_empty() {
+            m.font_mono.clone()
+        } else {
+            self.font_family.clone()
+        };
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font(m.font_mono.clone()));
+        let font_id = text_system.resolve_font(&font(family.clone()));
         let cw = text_system
             .advance(font_id, font_size, 'm')
             .map_or(px(7.8), |s| s.width);
@@ -391,7 +536,7 @@ impl Render for TerminalView {
             .top(PADDING)
             .left(PADDING)
             .size_full()
-            .font_family(m.font_mono.clone())
+            .font_family(family)
             .text_size(font_size)
             .line_height(lh)
             .text_color(t.foreground.hsla());
@@ -418,10 +563,12 @@ impl Render for TerminalView {
             }
         }
 
+        let mut drawn = Vec::new();
         for (r, row) in self.screen.rows.iter().enumerate() {
             if row.spans.is_empty() {
                 continue;
             }
+            let r16 = u16::try_from(r).unwrap_or(u16::MAX);
             grid = grid.child(
                 div()
                     .absolute()
@@ -429,7 +576,23 @@ impl Render for TerminalView {
                     .left(px(0.))
                     .h(lh)
                     .w_full()
-                    .children(row.spans.iter().map(|s| span_element(s, &t, cw, lh))),
+                    .children(
+                        row.spans
+                            .iter()
+                            .map(|s| span_element(s, r16, &t, cw, lh, &mut drawn))
+                            .collect::<Vec<_>>(),
+                    ),
+            );
+        }
+        if !drawn.is_empty() {
+            let origin = self.origin.clone();
+            grid = grid.child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| paint_drawn(&drawn, origin.get(), cw, lh, window),
+                )
+                .absolute()
+                .size_full(),
             );
         }
 
@@ -455,7 +618,7 @@ impl Render for TerminalView {
                         .bg(color)
                         .text_color(t.background.hsla())
                         .children(glyph.map(|(c, style)| {
-                            let el = div().child(c.to_string());
+                            let el = div().child(c);
                             if style.has(flags::BOLD) {
                                 el.font_weight(FontWeight::BOLD)
                             } else {

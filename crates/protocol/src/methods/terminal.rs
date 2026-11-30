@@ -278,14 +278,14 @@ impl Row {
         let mut col = cols.start;
         for span in &self.spans {
             let mut c = span.col;
-            for ch in span.text.chars() {
+            for group in cell_groups(&span.text) {
                 let width = if span.wide { 2 } else { 1 };
                 if c >= cols.start && c < cols.end {
                     while col < c {
                         out.push(' ');
                         col += 1;
                     }
-                    out.push(ch);
+                    out.push_str(group);
                     col = c + width;
                 }
                 c += width;
@@ -298,7 +298,39 @@ impl Row {
 
 /// Cells taken by a span.
 pub fn span_width(span: &Span) -> usize {
-    span.text.chars().count() * if span.wide { 2 } else { 1 }
+    cell_groups(&span.text).count() * if span.wide { 2 } else { 1 }
+}
+
+/// Whether `c` takes no cell of its own: a combining mark, a variation
+/// selector or a zero-width joiner attaches to the character before it.
+pub fn is_zero_width(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FE20}'..='\u{FE2F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+/// The text of a span cell by cell: each item is one character plus the
+/// zero-width marks that follow it (they share its cell).
+pub fn cell_groups(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let mut chars = rest.char_indices();
+        chars.next()?;
+        let end = chars
+            .find(|&(_, c)| !is_zero_width(c))
+            .map_or(rest.len(), |(i, _)| i);
+        let (group, tail) = rest.split_at(end);
+        rest = tail;
+        Some(group)
+    })
 }
 
 /// Cursor shapes.
@@ -547,6 +579,23 @@ impl Topic for Output {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn combining_marks_share_a_cell() {
+        let span = Span {
+            col: 0,
+            text: "e\u{301}x\u{fe0f}".into(),
+            wide: false,
+            style: Style::default(),
+        };
+        assert_eq!(
+            cell_groups(&span.text).collect::<Vec<_>>(),
+            ["e\u{301}", "x\u{fe0f}"]
+        );
+        assert_eq!(span_width(&span), 2);
+        let row = Row { spans: vec![span] };
+        assert_eq!(row.text_in(1..2), "x\u{fe0f}");
+    }
+
     use super::*;
 
     fn span(col: u16, text: &str) -> Span {
