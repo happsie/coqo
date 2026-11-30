@@ -97,6 +97,9 @@ pub struct CodeMarker {
     /// The band's opacity, instead of the default (13 %, 20 % with
     /// `pulse`); 0 draws none.
     pub band: Option<f32>,
+    /// A thin rounded outline around the marked lines in this colour, over
+    /// the band (a walkthrough's active step, #529).
+    pub outline: Option<Hsla>,
 }
 
 impl Default for CodeMarker {
@@ -110,6 +113,7 @@ impl Default for CodeMarker {
             icon: None,
             priority: 0,
             band: None,
+            outline: None,
         }
     }
 }
@@ -553,10 +557,13 @@ impl CodeEditor {
                 let range = m.gutter.get_ranges(cx).into_iter().next()?;
                 let lines = lines_of(text, &range);
                 let top = dy + state.line_top(lines.start)?;
+                // Down to the next line's top, so a wrapped last line is
+                // inside; the last line's own height at the end of the text.
                 let bottom = state
-                    .line_top(lines.end - 1)
-                    .map_or(top + line_height, |t| dy + t + line_height)
-                    .max(top + line_height);
+                    .line_top(lines.end)
+                    .map(|t| dy + t)
+                    .or_else(|| state.line_top(lines.end - 1).map(|t| dy + t + line_height))
+                    .map_or(top + line_height, |b| b.max(top + line_height));
                 Some((m.marker.clone(), lines.start, top, bottom))
             })
             .collect();
@@ -578,7 +585,7 @@ impl CodeEditor {
             let band = marker
                 .band
                 .unwrap_or(if marker.pulse { BAND_PULSE } else { BAND });
-            if band > 0. {
+            if band > 0. || marker.outline.is_some() {
                 elements.push(
                     div()
                         .absolute()
@@ -588,6 +595,9 @@ impl CodeEditor {
                         .h(*bottom - *top)
                         .rounded_r(px(8.))
                         .bg(marker.color.opacity(band))
+                        .when_some(marker.outline, |this, outline| {
+                            this.border_1().border_color(outline).rounded(px(6.))
+                        })
                         .into_any_element(),
                 );
             }

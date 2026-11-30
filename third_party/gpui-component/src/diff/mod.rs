@@ -12,7 +12,7 @@ mod selection;
 mod state;
 
 pub use conflict::{DiffConflict, DiffConflictResolution};
-pub use decoration::{DiffDecoration, DiffGutterMarker, DiffSpanHighlight};
+pub use decoration::{DiffAccent, DiffDecoration, DiffGutterMarker, DiffSpanHighlight};
 pub use document::{
     DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide, DiffTextPosition,
 };
@@ -1927,9 +1927,12 @@ fn code_line(
         .find_map(|position| code.decorations.at(position))
         .filter(|_| !selected)
         .map(|decoration| {
-            decoration
-                .background()
-                .unwrap_or_else(|| cx.theme().warning.opacity(0.2))
+            (
+                decoration
+                    .background()
+                    .unwrap_or_else(|| cx.theme().warning.opacity(0.2)),
+                decoration.accent(),
+            )
         });
     let marker_lane = code.gutter_marker_content.clone().map(|render| {
         let marker = positions
@@ -2030,8 +2033,29 @@ fn code_line(
             this.bg(status.opacity(0.12))
         })
         // An overlay, so the change background shows through a translucent fill.
-        .when_some(decoration, |this, background| {
-            this.child(div().absolute().inset_0().bg(background))
+        .when_some(decoration, |this, (background, accent)| {
+            // Coqo patch (#529): the accent bar and outline box.
+            this.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(background)
+                    .when_some(accent, |this, accent| {
+                        this.border_color(accent.color.opacity(0.6))
+                            .border_r_1()
+                            .when(accent.top, |this| this.border_t_1().rounded_tr(px(6.)))
+                            .when(accent.bottom, |this| this.border_b_1().rounded_br(px(6.)))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .w(px(3.))
+                                    .bg(accent.color),
+                            )
+                    }),
+            )
         })
         .when(selected, |this| this.bg(cx.theme().selection))
         .when(hover_line && !selected, |this| {

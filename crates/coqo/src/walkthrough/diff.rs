@@ -8,7 +8,7 @@
 //!   scope (untracked files included, as in the Git pane), else the head
 //!   commit. So "View as diff" shows exactly the walkthrough's change.
 //! - [`StepOverlay`]: a numbered marker on each step's first line (a click
-//!   goes to the step), a tint over the current step's lines, and the step
+//!   goes to the step), a bar and outline over the current step's lines, and the step
 //!   popover in a slot under them.
 //!
 //! Anchors are lines of the files as they are now, so they are placed on
@@ -23,7 +23,7 @@ use coqo_protocol::methods::{
 };
 use coqo_ui::{
     ActiveTokens as _,
-    diff::{GutterMarker, LineRange, LineRef, LineTint, Side, Slot, SlotTarget},
+    diff::{GutterMarker, LineAccent, LineRange, LineRef, LineTint, Side, Slot, SlotTarget},
     gpui::{
         AnyElement, AnyView, App, ElementId, Entity, FontWeight, InteractiveElement as _,
         IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _,
@@ -251,6 +251,8 @@ pub struct DiffMark {
     pub end: u32,
     /// The anchor the popover is at.
     pub current: bool,
+    /// An anchor of the current step: marked as a range (#529).
+    pub active: bool,
 }
 
 #[derive(Default)]
@@ -401,17 +403,196 @@ impl DiffOverlay for StepOverlay {
         }
     }
 
-    fn tints(&self, path: &str, _diff: &FileDiff, cx: &App) -> Vec<LineTint> {
-        let color = cx.tokens().palette.sage.hsla().opacity(0.13);
-        self.state
-            .borrow()
-            .marks
-            .iter()
-            .filter(|m| m.current && m.path == path)
-            .map(|m| LineTint {
-                range: LineRange::lines(path.to_owned(), Side::New, m.start, m.end),
-                color,
+    fn tints(&self, path: &str, diff: &FileDiff, cx: &App) -> Vec<LineTint> {
+        let sand = cx.tokens().palette.sand;
+        step_tints(
+            path,
+            diff,
+            &self.state.borrow().marks,
+            sand.alpha(0.08),
+            sand.hsla(),
+        )
+    }
+}
+
+/// The rows of the current step's anchors in `diff` as range markers (#529): a sand bar and
+/// outline over a very light sand fill, drawn above the add and remove
+/// tints, which stay visible. One tint per row, so that a removed row
+/// between the range's lines is inside the box too; the box opens on the
+/// first row of each run in a hunk and closes on its last.
+fn step_tints(
+    path: &str,
+    diff: &FileDiff,
+    marks: &[DiffMark],
+    fill: coqo_ui::gpui::Hsla,
+    accent: coqo_ui::gpui::Hsla,
+) -> Vec<LineTint> {
+    let mut out = Vec::new();
+    for m in marks.iter().filter(|m| m.active && m.path == path) {
+        let in_range = |l: &gm::DiffLine| {
+            l.kind != gm::LineKind::Removed
+                && l.new_line.is_some_and(|n| (m.start..=m.end).contains(&n))
+        };
+        for hunk in &diff.hunks {
+            let first = hunk.lines.iter().position(in_range);
+            let last = hunk.lines.iter().rposition(in_range);
+            let (Some(first), Some(last)) = (first, last) else {
+                continue;
+            };
+            for (ix, line) in hunk.lines.iter().enumerate().take(last + 1).skip(first) {
+                let (side, n) = match (line.kind, line.old_line, line.new_line) {
+                    (gm::LineKind::Removed, Some(old), _) => (Side::Old, old),
+                    (_, _, Some(new)) => (Side::New, new),
+                    _ => continue,
+                };
+                out.push(LineTint {
+                    range: LineRange::lines(path.to_owned(), side, n, n),
+                    color: fill,
+                    accent: Some(LineAccent {
+                        color: accent,
+                        top: ix == first,
+                        bottom: ix == last,
+                    }),
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use coqo_ui::gpui::hsla;
+
+    use super::*;
+
+    fn line(kind: gm::LineKind, old: Option<u32>, new: Option<u32>) -> gm::DiffLine {
+        gm::DiffLine {
+            kind,
+            old_line: old,
+            new_line: new,
+            text: String::new(),
+            newline: true,
+        }
+    }
+
+    /// Lines 1-2 context, old 3 removed, new 3-4 added, 5 context.
+    fn diff() -> FileDiff {
+        use gm::LineKind::{Added, Context, Removed};
+        FileDiff {
+            path: "a.rs".into(),
+            orig_path: None,
+            old: None,
+            new: None,
+            binary: false,
+            hunks: vec![gm::Hunk {
+                old_start: 1,
+                old_lines: 4,
+                new_start: 1,
+                new_lines: 5,
+                section: None,
+                lines: vec![
+                    line(Context, Some(1), Some(1)),
+                    line(Context, Some(2), Some(2)),
+                    line(Removed, Some(3), None),
+                    line(Added, None, Some(3)),
+                    line(Added, None, Some(4)),
+                    line(Context, Some(4), Some(5)),
+                ],
+            }],
+            additions: 2,
+            deletions: 1,
+        }
+    }
+
+    fn mark(step: usize, start: u32, end: u32, current: bool) -> DiffMark {
+        DiffMark {
+            step,
+            path: "a.rs".into(),
+            start,
+            end,
+            current,
+            active: current,
+        }
+    }
+
+    fn tints(marks: &[DiffMark]) -> Vec<LineTint> {
+        step_tints(
+            "a.rs",
+            &diff(),
+            marks,
+            hsla(0.1, 0.5, 0.5, 0.08),
+            hsla(0.1, 0.5, 0.5, 1.),
+        )
+    }
+
+    /// (side, line, top, bottom) of each tint.
+    fn rows(t: &[LineTint]) -> Vec<(Side, u32, bool, bool)> {
+        t.iter()
+            .map(|t| {
+                let a = t.accent.expect("an accent");
+                (t.range.start.0, t.range.start.1, a.top, a.bottom)
             })
             .collect()
+    }
+
+    #[test]
+    fn the_current_range_is_marked_over_added_and_removed_rows() {
+        // Lines 2-4 of the new side: a context line, the removed row
+        // between it and the additions (inside the box), the two additions.
+        let t = tints(&[mark(0, 2, 4, true)]);
+        assert_eq!(
+            rows(&t),
+            [
+                (Side::New, 2, true, false),
+                (Side::Old, 3, false, false),
+                (Side::New, 3, false, false),
+                (Side::New, 4, false, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_range_of_additions_alone_is_one_closed_box() {
+        let t = tints(&[mark(0, 3, 4, true)]);
+        assert_eq!(
+            rows(&t),
+            [(Side::New, 3, true, false), (Side::New, 4, false, true)]
+        );
+    }
+
+    #[test]
+    fn only_the_current_anchor_is_marked_and_each_range_of_a_step_is() {
+        // Another step's range is not marked.
+        assert!(tints(&[mark(1, 1, 2, false)]).is_empty());
+        // Two ranges (anchors) of the step: the current one only, as the
+        // player flags it; the other shows its badge only.
+        let t = tints(&[mark(0, 1, 1, false), mark(0, 5, 5, true)]);
+        assert_eq!(rows(&t), [(Side::New, 5, true, true)]);
+        // Both flagged: both boxes.
+        let t = tints(&[mark(0, 1, 1, true), mark(0, 5, 5, true)]);
+        assert_eq!(
+            rows(&t),
+            [(Side::New, 1, true, true), (Side::New, 5, true, true)]
+        );
+    }
+
+    #[test]
+    fn no_marks_no_tints() {
+        assert!(tints(&[]).is_empty());
+    }
+
+    #[test]
+    fn switching_the_step_moves_the_marker() {
+        let first = rows(&tints(&[mark(0, 1, 2, true), mark(1, 3, 4, false)]));
+        let second = rows(&tints(&[mark(0, 1, 2, false), mark(1, 3, 4, true)]));
+        assert_eq!(
+            first,
+            [(Side::New, 1, true, false), (Side::New, 2, false, true)]
+        );
+        assert_eq!(
+            second,
+            [(Side::New, 3, true, false), (Side::New, 4, false, true)]
+        );
     }
 }

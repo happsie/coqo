@@ -962,6 +962,33 @@ fn diff_mode_shows_the_walkthroughs_change_with_step_markers() {
         ui.exists(ElementId::NamedInteger("walkthrough-diff-step".into(), 0))
             && ui.exists("step-popover")
     });
+    // The step's lines are marked as a range over the diff (#529): a bar
+    // and a box on each row of lines 1-4, nothing on the other file.
+    let ranged = |ui: &mut Ui, path: &str| -> Vec<(u32, bool, bool)> {
+        use crate::diff::DiffOverlay as _;
+        ui.cx.read(|cx| {
+            let diff = view.read(cx).file_diff(path).unwrap().clone();
+            overlay
+                .tints(path, &diff, cx)
+                .iter()
+                .map(|t| {
+                    let a = t.accent.expect("an accent");
+                    (t.range.start.1, a.top, a.bottom)
+                })
+                .collect()
+        })
+    };
+    assert_eq!(
+        ranged(&mut ui, "src/discount.rs"),
+        [
+            (1, true, false),
+            (2, false, false), // the removed row (old line 2)
+            (2, false, false),
+            (3, false, false),
+            (4, false, true)
+        ]
+    );
+    assert!(ranged(&mut ui, "src/tests.rs").is_empty());
 
     // Next: step 3 is in the other file, which the diff shows.
     ui.press("n");
@@ -971,6 +998,9 @@ fn diff_mode_shows_the_walkthroughs_change_with_step_markers() {
             .read(|cx| view.read(cx).selected_file() == Some("src/tests.rs"))
     });
     assert_eq!(ui.cx.read(|cx| player.read(cx).current()), 2);
+    // The marker moved with the step.
+    assert!(ranged(&mut ui, "src/discount.rs").is_empty());
+    assert!(!ranged(&mut ui, "src/tests.rs").is_empty());
     drop(ui);
     drop(daemon);
 }
@@ -1017,6 +1047,23 @@ impl Ui {
     fn file_overlay(&mut self, tab: &Entity<FileEditor>) -> Option<OverlayAnchor> {
         self.cx
             .read(|cx| tab.read(cx).editor()?.read(cx).overlay_anchor())
+    }
+
+    /// The ids of the markers drawn as a range (outlined, #529).
+    fn file_outlined(&mut self, tab: &Entity<FileEditor>) -> Vec<u64> {
+        self.cx.read(|cx| {
+            tab.read(cx)
+                .editor()
+                .map(|code| {
+                    code.read(cx)
+                        .markers()
+                        .iter()
+                        .filter(|m| m.outline.is_some())
+                        .map(|m| m.id)
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
     }
 
     fn file_markers(&mut self, tab: &Entity<FileEditor>) -> Vec<(u64, std::ops::Range<usize>)> {
@@ -1077,6 +1124,8 @@ fn a_file_tab_shows_the_steps_and_opens_the_popover_in_place() {
         ui.file_overlay(&tab) == Some(OverlayAnchor::Marker(first))
     });
     assert_eq!(ui.file_step(&tab), Some((0, "Volume discount".to_owned())));
+    // Only the open step's lines are marked as a range (#529).
+    ui.wait_for("step 1's range", |ui| ui.file_outlined(&tab) == vec![first]);
     for id in ["step-popover", "step-what", "step-why", "step-open-player"] {
         assert!(ui.exists(id), "{id} is drawn");
     }
@@ -1103,12 +1152,14 @@ fn a_file_tab_shows_the_steps_and_opens_the_popover_in_place() {
     ui.press("escape");
     ui.wait_for("the popover closed", |ui| ui.file_overlay(&tab).is_none());
     assert_eq!(ui.file_steps(&tab).len(), 2);
+    ui.wait_for("no range marked", |ui| ui.file_outlined(&tab).is_empty());
 
     // A mark made elsewhere shows live in the popover.
     mark(&daemon, &id, "rule", StepState::Understood);
     ui.click(ElementId::NamedInteger("code-marker".into(), second));
     ui.wait_for("step 2's popover, understood", |ui| {
         ui.file_step(&tab).is_some_and(|(ix, _)| ix == 1)
+            && ui.file_outlined(&tab) == vec![second]
             && ui.cx.read(|cx| {
                 popover
                     .read(cx)

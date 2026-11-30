@@ -239,6 +239,10 @@ const MARKERS_PER_QUESTION: u64 = 16;
 /// are questions'.
 pub const STEP_MARKER_BASE: u64 = 1 << 62;
 
+/// The fill of the active step's lines and the strength of its outline (#529).
+const STEP_BAND: f32 = 0.08;
+const STEP_OUTLINE: f32 = 0.6;
+
 /// A walkthrough step's marker (#100): a numbered badge on its lines.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepMark {
@@ -249,6 +253,9 @@ pub struct StepMark {
     pub color: Hsla,
     /// The step's number.
     pub label: SharedString,
+    /// Of the active step (#529): drawn as a clear range, a band and an
+    /// outline in `color`. The others show their badge and bar only.
+    pub active: bool,
 }
 
 /// A step marker was clicked (its id).
@@ -1883,6 +1890,9 @@ impl FileEditor {
                     color: mark.color,
                     label: Some(mark.label.clone()),
                     priority: layer::STEP,
+                    // Only the active step's lines are marked (#529).
+                    band: Some(if mark.active { STEP_BAND } else { 0. }),
+                    outline: mark.active.then(|| mark.color.opacity(STEP_OUTLINE)),
                     ..CodeMarker::default()
                 });
             }

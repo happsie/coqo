@@ -27,7 +27,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::diff::{
-    Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffEvent, DiffFile,
+    Diff, DiffAccent, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffEvent, DiffFile,
     DiffGutterMarker, DiffHunkSeparator, DiffInlineUnit, DiffLinePosition, DiffLineRange,
     DiffMode as KitMode, DiffSide, DiffState,
 };
@@ -247,6 +247,21 @@ pub struct Slot {
 pub struct LineTint {
     pub range: LineRange,
     pub color: Hsla,
+    /// A bar at the row's left edge and an outline box over the tint (a
+    /// walkthrough step's range, #529). A range of several rows is closed
+    /// by `top` on its first row and `bottom` on its last, so give it one
+    /// tint per row.
+    pub accent: Option<LineAccent>,
+}
+
+/// See [`LineTint::accent`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineAccent {
+    pub color: Hsla,
+    /// This row opens the box.
+    pub top: bool,
+    /// This row closes the box.
+    pub bottom: bool,
 }
 
 /// What the viewer reports.
@@ -560,11 +575,17 @@ impl RenderOnce for DiffBody {
             } else {
                 DiffChangeIndicator::Signs
             })
-            .decorations(
-                self.tints
-                    .into_iter()
-                    .map(|t| DiffDecoration::new(t.range.kit()).with_background(t.color)),
-            );
+            .decorations(self.tints.into_iter().map(|t| {
+                let d = DiffDecoration::new(t.range.kit()).with_background(t.color);
+                match t.accent {
+                    Some(a) => d.with_accent(DiffAccent {
+                        color: a.color,
+                        top: a.top,
+                        bottom: a.bottom,
+                    }),
+                    None => d,
+                }
+            }));
         *diff.style() = self.style;
         if let Some(render) = self.render_marker {
             diff = diff

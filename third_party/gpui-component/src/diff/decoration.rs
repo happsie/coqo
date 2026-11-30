@@ -15,6 +15,21 @@ use super::{DiffLinePosition, DiffLineRange, DiffSide};
 pub struct DiffDecoration {
     range: DiffLineRange,
     background: Option<Hsla>,
+    // Coqo patch (#529): an accent bar and outline box over the background.
+    accent: Option<DiffAccent>,
+}
+
+/// Coqo patch (#529): a range marker drawn over a decoration's background and the
+/// change background: a 3px bar at the row's left edge and a thin outline.
+/// A range of several rows is drawn one decoration per row: `top` and `bottom`
+/// say which rows close the box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiffAccent {
+    pub color: Hsla,
+    /// This row opens the box (draws its top edge).
+    pub top: bool,
+    /// This row closes the box (draws its bottom edge).
+    pub bottom: bool,
 }
 
 impl DiffDecoration {
@@ -26,7 +41,17 @@ impl DiffDecoration {
         Self {
             range,
             background: None,
+            accent: None,
         }
+    }
+    /// Coqo patch (#529): draws `accent` over the background.
+    pub fn with_accent(mut self, accent: DiffAccent) -> Self {
+        self.accent = Some(accent);
+        self
+    }
+    /// Coqo patch (#529): the accent set with [`Self::with_accent`].
+    pub fn accent(&self) -> Option<DiffAccent> {
+        self.accent
     }
     /// Sets the background, which defaults to a translucent warning color.
     pub fn with_background(mut self, background: impl Into<Hsla>) -> Self {

@@ -115,7 +115,8 @@ impl FileEditor {
 
     /// Hand the step marks to the editor: the open step's at full strength.
     fn sync_file_steps(&mut self, cx: &mut Context<Self>) {
-        let sage = cx.tokens().palette.sage.hsla();
+        let p = &cx.tokens().palette;
+        let (sage, sand) = (p.sage.hsla(), p.sand.hsla());
         let open = self
             .file_step
             .as_ref()
@@ -123,15 +124,15 @@ impl FileEditor {
         let marks = self
             .file_steps
             .iter()
-            .map(|m| StepMark {
-                id: m.id,
-                lines: m.lines.clone(),
-                color: if open.as_ref() == Some(&(m.walkthrough.clone(), m.step)) {
-                    sage
-                } else {
-                    sage.opacity(DIM)
-                },
-                label: m.label.clone(),
+            .map(|m| {
+                let active = open.as_ref() == Some(&(m.walkthrough.clone(), m.step));
+                StepMark {
+                    id: m.id,
+                    lines: m.lines.clone(),
+                    color: if active { sand } else { sage.opacity(DIM) },
+                    label: m.label.clone(),
+                    active,
+                }
             })
             .collect();
         self.set_step_marks(marks, cx);

@@ -1996,6 +1996,7 @@ impl DiffOverlay for ThreadsOverlay {
                 Some(LineTint {
                     range: LineRange::lines(path.to_owned(), pl.side, l.start, l.end),
                     color: sand,
+                    accent: None,
                 })
             })
             .collect()
