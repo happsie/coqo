@@ -152,6 +152,9 @@ impl BlameGutter {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            this.close_card(cx);
+        });
         let model = GitModel::for_window(window, cx);
         let mut subscriptions = vec![
             // Scrolling and folding move the lines.

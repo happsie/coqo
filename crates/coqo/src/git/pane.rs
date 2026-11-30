@@ -169,6 +169,11 @@ fn letter_color(letter: char, cx: &App) -> Rgb {
 
 impl GitPane {
     pub fn new(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            if this.picker_open {
+                this.close_picker(cx);
+            }
+        });
         let model = GitModel::for_window(window, cx);
         let message = cx.new(|cx| PromptInput::new("Commit message", 2, 8, window, cx));
         let drafter = cx.new(CommitDrafter::new);

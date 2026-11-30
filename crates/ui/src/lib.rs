@@ -10,6 +10,7 @@
 //! views or mods.
 
 pub mod diff;
+pub mod dismiss;
 pub mod dock;
 pub mod editor;
 pub mod input;

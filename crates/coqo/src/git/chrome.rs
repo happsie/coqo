@@ -78,6 +78,12 @@ impl Global for ChromeViews {}
 
 impl GitChrome {
     fn new(model: Entity<GitModel>, part: ChromePart, cx: &mut Context<Self>) -> Self {
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            if this.menu_open {
+                this.menu_open = false;
+                cx.notify();
+            }
+        });
         let mut observe = vec![cx.observe(&model, |_, _, cx| cx.notify())];
         if part == ChromePart::Branch {
             observe.push(cx.subscribe(&model, |this, _, event, cx| {

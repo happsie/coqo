@@ -138,6 +138,11 @@ impl EventEmitter<OutlineToggled> for Breadcrumbs {}
 
 impl Breadcrumbs {
     pub fn new(editor: Entity<CodeEditor>, path: String, cx: &mut Context<Self>) -> Self {
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            if this.open.take().is_some() {
+                cx.notify();
+            }
+        });
         let subscription = CodeEditor::observe_state(&editor, cx, |this, cx| this.follow(cx));
         let mut bar = Self {
             editor,

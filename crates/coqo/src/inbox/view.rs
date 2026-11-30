@@ -98,6 +98,12 @@ impl std::fmt::Debug for InboxTab {
 
 impl InboxTab {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            if this.repo_menu {
+                this.repo_menu = false;
+                cx.notify();
+            }
+        });
         let filter =
             cx.new(|cx| PromptInput::new("Filter by repo, author, title", 1, 1, window, cx));
         let mut subscriptions = vec![cx.subscribe(&filter, |this, input, event, cx| {

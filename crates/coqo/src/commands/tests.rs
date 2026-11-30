@@ -12,13 +12,14 @@ use coqo_ui::{
     gpui::{
         self, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
         Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Point, Render,
-        SharedString, Styled as _, Window, WindowBounds, WindowOptions, div, px, size,
+        SharedString, Styled as _, Window, WindowBounds, WindowOptions, div, point, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
 };
 
 use super::{Command, CommandFiles, CommandRegistry, OPEN_COMMANDS_KEY, OPEN_SEARCH_KEY, register};
 use crate::shell::{DEFAULT_WORKSPACE, Shell};
+use coqo_ui::widgets::TestSupportExt as _;
 
 gpui::actions!(palette_test, [Say, Probe, Plain]);
 
@@ -49,8 +50,15 @@ impl Focusable for ProbeTab {
 impl Render for ProbeTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("probe-tab")
+            .test_support()
             .key_context("Probe")
             .track_focus(&self.focus)
+            // Like an editor: a click puts the focus in it.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
+            )
             .on_action(cx.listener(|this, _: &Probe, _, _| *this.probes.borrow_mut() += 1))
             .size_full()
             .child("probe")
@@ -178,16 +186,122 @@ impl Ui {
         })
     }
 
-    fn open_probe(&mut self) {
+    fn open_probe(&mut self) -> (FocusHandle, Rc<RefCell<usize>>) {
         let probes = self.counts.probe.clone();
         let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
-        self.frame(move |window, cx| {
+        let counted = probes.clone();
+        let handle = self.frame(move |window, cx| {
             let focus = cx.focus_handle();
-            let tab = AnyTab::new(cx.new(|_| ProbeTab { focus, probes }));
+            let handle = focus.clone();
+            let tab = AnyTab::new(cx.new(|_| ProbeTab {
+                focus,
+                probes: counted,
+            }));
             dock.update(cx, |dock, cx| dock.open_tab(tab, window, cx));
+            handle
         });
         self.settle();
+        (handle, probes)
     }
+}
+
+#[test]
+fn a_mouse_down_outside_closes_the_palette() {
+    let mut ui = open_ui();
+    for target in [
+        "workspace-name",
+        "sidebar",
+        "main",
+        "status-bar",
+        "workspace-rail",
+        // The search that opened it: the click closes it, and does not
+        // open it again.
+        "command-search",
+    ] {
+        ui.press(OPEN_SEARCH_KEY);
+        assert!(ui.palette_open(), "open before {target}");
+        ui.frame(|window, cx| window.click(gpui::ElementId::Name(target.into()), cx));
+        ui.settle();
+        assert!(!ui.palette_open(), "{target}");
+    }
+}
+
+#[test]
+fn a_click_inside_the_palette_keeps_it_open() {
+    let mut ui = open_ui();
+    ui.press(OPEN_SEARCH_KEY);
+    ui.frame(|window, cx| {
+        window.click_at(
+            gpui::ElementId::Name("command-palette".into()),
+            point(px(3.), px(3.)),
+            cx,
+        )
+    });
+    ui.settle();
+    assert!(ui.palette_open());
+}
+
+#[test]
+fn the_outside_click_still_lands_on_its_target() {
+    let mut ui = open_ui();
+    let (probe, probes) = ui.open_probe();
+    ui.press(OPEN_SEARCH_KEY);
+    assert!(ui.palette_open());
+    // Low in the tab, clear of the palette.
+    ui.frame(|window, cx| {
+        window.click_at(
+            gpui::ElementId::Name("probe-tab".into()),
+            point(px(500.), px(600.)),
+            cx,
+        )
+    });
+    ui.settle();
+    assert!(!ui.palette_open());
+    // The focus is on what was clicked, not where it was before.
+    assert!(ui.frame(|window, _| probe.is_focused(window)));
+    assert_eq!(*probes.borrow(), 0);
+}
+
+/// Whether the rail's alert center is showing.
+fn alerts_show(ui: &mut Ui) -> bool {
+    ui.frame(|window, _| window.try_find("alerts-center").is_some())
+}
+
+#[test]
+fn a_click_outside_the_alert_center_closes_it_and_one_inside_does_not() {
+    let mut ui = open_ui();
+    ui.frame(|window, cx| window.click("alerts", cx));
+    ui.settle();
+    assert!(alerts_show(&mut ui));
+    ui.frame(|window, cx| window.click_at("alerts-center", point(px(2.), px(2.)), cx));
+    ui.settle();
+    assert!(alerts_show(&mut ui), "a click inside keeps it open");
+    ui.frame(|window, cx| window.click("workspace-name", cx));
+    ui.settle();
+    assert!(!alerts_show(&mut ui));
+}
+
+#[test]
+fn losing_the_window_focus_closes_the_alert_center() {
+    let mut ui = open_ui();
+    ui.frame(|window, cx| window.click("alerts", cx));
+    ui.settle();
+    assert!(alerts_show(&mut ui));
+    let shell = ui.shell.clone();
+    ui.frame(|window, cx| shell.update(cx, |shell, cx| shell.window_deactivated(window, cx)));
+    ui.settle();
+    assert!(!alerts_show(&mut ui));
+}
+
+#[test]
+fn losing_the_window_focus_closes_the_palette() {
+    let mut ui = open_ui();
+    ui.press(OPEN_SEARCH_KEY);
+    assert!(ui.palette_open());
+    let shell = ui.shell.clone();
+    ui.frame(|window, cx| shell.update(cx, |shell, cx| shell.window_deactivated(window, cx)));
+    ui.settle();
+    assert!(!ui.palette_open());
 }
 
 #[test]

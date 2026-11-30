@@ -190,6 +190,15 @@ impl Navigator {
             _busy_timer: None,
             _notice_timer: None,
         });
+        // A picker or a peek doesn't outlive the window's focus.
+        nav.update(cx, |_, cx| {
+            coqo_ui::dismiss::on_window_deactivated(cx, |this: &mut Self, cx| {
+                if matches!(this.overlay, Some(Overlay::Picker(..) | Overlay::Peek(..))) {
+                    this.overlay = None;
+                    cx.notify();
+                }
+            });
+        });
         let all = cx.default_global::<Navigators>();
         all.0.retain(|(_, n)| n.upgrade().is_some());
         all.0.push((window.window_handle(), nav.downgrade()));
@@ -1317,6 +1326,7 @@ impl Render for Picker {
             .id("nav-picker")
             .test_support()
             .key_context(OVERLAY_CONTEXT)
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Dismissed)))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .w_full()

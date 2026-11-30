@@ -134,6 +134,11 @@ pub fn restore(state: &Value, window: &mut Window, cx: &mut App) -> Option<Entit
 
 impl ChatTab {
     pub fn new(session: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
+            if this.popover.is_some() {
+                this.close_popover(false, cx);
+            }
+        });
         let composer = cx.new(|cx| {
             PromptInput::new(
                 "Message the agent. @ to mention, / for commands and skills",
