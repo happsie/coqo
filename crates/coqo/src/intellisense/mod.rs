@@ -512,15 +512,69 @@ pub fn detail(lang: &LanguageInfo) -> String {
     parts.join(" · ")
 }
 
-/// The button's label: "Intellisense · 1 of 3", or `None` when the
-/// workspace has no language with a server.
+/// The row's one short state word: "ready", "indexing 40%", "sleeping",
+/// "missing". The rest is [`row_tooltip`].
+pub fn state_word(lang: &LanguageInfo) -> String {
+    match lang.state {
+        LanguageState::Sleeping => "sleeping".to_owned(),
+        LanguageState::Starting => "starting".to_owned(),
+        LanguageState::Indexing => match lang.progress.as_ref().and_then(|p| p.percentage) {
+            Some(pc) => format!("indexing {pc}%"),
+            None => "indexing".to_owned(),
+        },
+        LanguageState::Ready => "ready".to_owned(),
+        LanguageState::Failed => "stopped".to_owned(),
+        LanguageState::Missing => "missing".to_owned(),
+        LanguageState::Installing => match lang.progress.as_ref().and_then(|p| p.percentage) {
+            Some(pc) => format!("installing {pc}%"),
+            None => "installing".to_owned(),
+        },
+    }
+}
+
+/// The row's tooltip: [`detail`], then what Install fetches, why it can't
+/// install, and the server's own words, one per line.
+pub fn row_tooltip(lang: &LanguageInfo, confirm: Option<&str>, blocked: Option<&str>) -> String {
+    let mut lines = vec![detail(lang)];
+    lines.extend(
+        [confirm, blocked, lang.message.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::to_owned),
+    );
+    lines.join("\n")
+}
+
+/// The button's tooltip and accessible label: "Language intelligence:
+/// Kotlin on, Java and Go off", or `None` when the workspace has no
+/// language with a server. The button itself shows only the bolt.
 pub fn button_label(list: Option<&ListResult>) -> Option<String> {
     let list = list?;
     if list.languages.is_empty() {
         return None;
     }
-    let on = list.languages.iter().filter(|l| is_running(l)).count();
-    Some(format!("Intellisense · {on} of {}", list.languages.len()))
+    let (on, off): (Vec<&LanguageInfo>, Vec<&LanguageInfo>) =
+        list.languages.iter().partition(|l| is_running(l));
+    let names = |ls: &[&LanguageInfo]| match ls {
+        [] => String::new(),
+        [one] => one.name.clone(),
+        [init @ .., last] => format!(
+            "{} and {}",
+            init.iter()
+                .map(|l| l.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            last.name
+        ),
+    };
+    let mut parts = Vec::new();
+    if !on.is_empty() {
+        parts.push(format!("{} on", names(&on)));
+    }
+    if !off.is_empty() {
+        parts.push(format!("{} off", names(&off)));
+    }
+    Some(format!("Language intelligence: {}", parts.join(", ")))
 }
 
 /// The status bar's summary: ("⚡ Kotlin on", "Java, Go · syntax only").
