@@ -15,7 +15,9 @@
 //! harness in its read-only plan mode lets it run, and the review is the
 //! plan's approval (spike S8). Waiting follows `skeletons/watch` with MCP
 //! progress, as `ask_question` does; a cancelled call ends the wait, and the
-//! revision stays under review for a later `await_skeleton`.
+//! revision stays under review for a later `await_skeleton`. An outcome no
+//! call waited for goes to the agent with its next prompt, in the words of
+//! [`outcome_text`] (the daemon's, #560).
 
 use std::time::Duration;
 
@@ -153,9 +155,38 @@ async fn wait(
     }
 }
 
+/// What the agent reads about a revision that ended, as its tool result
+/// says it: the daemon sends this with the session's next prompt when no
+/// tool call heard the outcome (the turn was stopped meanwhile, #560).
+pub fn outcome_text(s: &Skeleton, ws: Option<&WorkspaceInfo>) -> String {
+    message(s, ws, None)
+}
+
 /// What the agent reads about a revision: its outcome, or that it is still
 /// under review.
 fn outcome(s: &Skeleton, ws: Option<&WorkspaceInfo>, waited: Option<Duration>) -> ToolOutput {
+    let text = message(s, ws, waited);
+    let mut value = json!({
+        "id": s.id,
+        "revision": s.revision,
+        "state": s.state,
+        "outcome": s.outcome,
+        "decisions": s.decisions.iter().map(|d| json!({
+            "id": d.id,
+            "question": d.question,
+            "answer": d.answer,
+        })).collect::<Vec<_>>(),
+        "message": text,
+    });
+    if s.state == SkeletonState::Proposed {
+        value["reviewGaps"] = json!(s.review_gaps());
+    }
+    let mut output = ToolOutput::json(value);
+    output.text = text;
+    output
+}
+
+fn message(s: &Skeleton, ws: Option<&WorkspaceInfo>, waited: Option<Duration>) -> String {
     let name = format!("skeleton `{}` revision {}", s.id, s.revision);
     let mut lines = Vec::new();
     let o = s.outcome.as_ref();
@@ -270,25 +301,7 @@ fn outcome(s: &Skeleton, ws: Option<&WorkspaceInfo>, waited: Option<Duration>) -
             ));
         }
     }
-    let text = lines.join("\n\n");
-    let mut value = json!({
-        "id": s.id,
-        "revision": s.revision,
-        "state": s.state,
-        "outcome": s.outcome,
-        "decisions": s.decisions.iter().map(|d| json!({
-            "id": d.id,
-            "question": d.question,
-            "answer": d.answer,
-        })).collect::<Vec<_>>(),
-        "message": text,
-    });
-    if s.state == SkeletonState::Proposed {
-        value["reviewGaps"] = json!(s.review_gaps());
-    }
-    let mut output = ToolOutput::json(value);
-    output.text = text;
-    output
+    lines.join("\n\n")
 }
 
 /// `propose_skeleton`.

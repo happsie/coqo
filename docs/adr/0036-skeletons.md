@@ -158,7 +158,15 @@ So the tool result reaches the agent only after the mode switch and the writes. 
 - **What reads it.** `skeletons/get` and `skeletons/edit` return the revision with the draft applied: the new side of the review's diff source (#278). The agent's `skeletons/watch` sees the proposal. Approving writes the draft. The outcome's `edits` are the draft as unified diffs against the proposal: of the stub, or of the steps one per line (`text (after line n)`).
 - **A new revision starts with no draft.** The agent was told the edits and takes them on.
 
-**Abandoning.** While a session has a revision under review, the service follows its transcript. A turn that ends `cancelled`, or the session closing, ends the revision as `abandoned`, with a note saying which, and writes nothing. A daemon restart interrupts turns without abandoning: the revision stays under review.
+**Abandoning.** While a session has a revision under review, the service follows its transcript. The session closing ends the revision as `abandoned`, with a note saying so, and writes nothing. A daemon restart interrupts turns without abandoning: the revision stays under review.
+
+**A stopped turn** (#560, amending the first version of this ADR, which abandoned on a turn that ended `cancelled`). Stopping the turn (Stop, or Escape in the composer) while the agent waits on its skeleton stops the agent, not the review. The user often stops to ask something in the chat, and a skeleton they had not reviewed yet was lost. Now:
+
+- **The revision stays under review.** After any turn ends (stopped, or a turn about something else), the session waits for the review again (`needs_input`).
+- **Who heard the outcome.** A `skeletons/watch` counts as a tool call waiting for the outcome while the turn it began in still runs (the session's turn count and whether it runs). A watch from a turn that has ended since waits for nobody, even if the cancelled MCP call has not let go of it yet.
+- **An outcome nobody heard** (approved or sent back) is marked `unheard` on its row (global migration 23) and goes out with the session's next prompt, as a note before the user's words and out of the transcript (`SessionManager::add_prompt_notes`). The note is the text the tool result would have had. An idle session gets that prompt at once, its visible line in the user's words ("I approved the skeleton “…” (revision n) in Coqo."). A busy one gets it when its turn ends of itself, or with the user's next prompt. A stopped or failed turn starts nothing.
+- **Still under review.** A prompt sent while a revision is under review tells the agent so: write nothing of that change meanwhile; the outcome comes when the user ends the review, or `await_skeleton` waits for it.
+- **Heard once.** A watch that starts on a revision already ended returns its outcome at once and clears `unheard`, as the prompt note does once sent.
 
 ### Protocol
 

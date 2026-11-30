@@ -35,8 +35,12 @@
 //! - **Ending it.** `skeletons/approve` (the gate, then the hooks: the
 //!   session's mode, then the stubs, then the result), `skeletons/sendBack`
 //!   (always allowed, nothing written), and abandoning: a revision still
-//!   proposed when its session's turn is cancelled or the session closes is
-//!   `abandoned`, with nothing written.
+//!   proposed when its session closes is `abandoned`, with nothing written.
+//! - **A stopped turn** (#560) stops the agent, not the review: the
+//!   revision stays under review and the session waits for it. An outcome
+//!   that no tool call of the running turn waits for is kept (`unheard`)
+//!   and goes out with the session's next prompt ([`PromptNotes`]); an idle
+//!   session gets that prompt at once, a busy one when its turn ends.
 //!
 //! **Access:** a session token may only create and watch skeletons of its
 //! own workspace and agent session; everything else takes the daemon token.
@@ -50,11 +54,12 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use coqo_agents::SessionManager;
+use coqo_agents::{AgentError, PromptNote, PromptNotes, SessionManager};
 use coqo_protocol::methods::agents::{
-    AcceptanceCriterion, AgentState, SessionId, SessionUpdate, StopReason,
+    AcceptanceCriterion, AgentState, ContentBlock, SessionId, SessionUpdate, StopReason,
 };
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::skeletons::{
@@ -284,9 +289,49 @@ pub struct SkeletonService {
     /// Held while a revision ends (its hooks included) or a new one
     /// supersedes it, so two endings cannot both run their hooks.
     ending: tokio::sync::Mutex<()>,
-    /// Sessions followed for a cancelled turn or a close while they have a
-    /// revision under review.
+    /// Sessions followed for their turns and a close while they have a
+    /// revision under review or an outcome to deliver.
     followed: Mutex<HashSet<SessionId>>,
+    /// The agents' tool calls waiting on a revision now (`skeletons/watch`),
+    /// by watch.
+    waiters: Arc<Mutex<HashMap<u64, Waiter>>>,
+    next_waiter: AtomicU64,
+    /// Workspaces as last read, for the absolute paths of a prompt note.
+    roots: Mutex<HashMap<WorkspaceId, WorkspaceInfo>>,
+    /// Held while an outcome is delivered, so two deliveries cannot both
+    /// prompt.
+    delivering: tokio::sync::Mutex<()>,
+    me: Weak<Self>,
+}
+
+/// A `skeletons/watch` of an agent session's revision: a tool call
+/// waiting for its outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Waiter {
+    session: SessionId,
+    id: SkeletonId,
+    revision: u32,
+    /// The session's turn when the watch began ([`TurnKey`]).
+    turn: TurnKey,
+}
+
+/// Which turn a session is in: turns started, and whether the last one
+/// still runs. A watch begun in a turn that has ended since waits for
+/// nobody: the tool call it served was cancelled with the turn.
+type TurnKey = (u64, bool);
+
+/// Unregisters its watch's [`Waiter`] when the watch ends.
+struct WaiterGuard {
+    waiters: Weak<Mutex<HashMap<u64, Waiter>>>,
+    key: u64,
+}
+
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        if let Some(w) = self.waiters.upgrade() {
+            lock(&w).remove(&self.key);
+        }
+    }
 }
 
 impl std::fmt::Debug for SkeletonService {
@@ -298,6 +343,81 @@ impl std::fmt::Debug for SkeletonService {
 impl InputHold for SkeletonService {
     fn waits(&self, session: &SessionId) -> Option<String> {
         self.open_of(session).last().map(waiting_reason)
+    }
+}
+
+/// What the user did, as the prompt that delivers an outcome no tool call
+/// heard says it, in the user's words (#560).
+fn user_said(s: &Skeleton) -> String {
+    let what = format!(
+        "the skeleton \u{201c}{}\u{201d} (revision {})",
+        s.title, s.revision
+    );
+    match s.state {
+        SkeletonState::Approved => format!("I approved {what} in Coqo."),
+        SkeletonState::ChangesRequested => {
+            format!("I sent {what} back with changes requested in Coqo.")
+        }
+        state => format!("The review of {what} ended: {}.", state.as_str()),
+    }
+}
+
+/// A session's next prompt tells its agent what it missed of its skeleton
+/// (#560): the outcome of a review that ended while no tool call waited for
+/// it, as the tool result would have said it, and that a revision is still
+/// under review.
+impl PromptNotes for SkeletonService {
+    fn note(&self, session: &SessionId) -> Option<PromptNote> {
+        let unheard = self.unheard_of(session);
+        let open = self.open_of(session).pop();
+        if unheard.is_empty() && open.is_none() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        {
+            let roots = lock(&self.roots);
+            for s in &unheard {
+                parts.push(format!(
+                    "[Coqo] The user ended the review of your skeleton while you were not \
+                     waiting for it:\n\n{}",
+                    coqo_mcp::tools::skeleton::outcome_text(s, roots.get(&s.workspace))
+                ));
+            }
+        }
+        if let Some(s) = &open {
+            let gaps = s.review_gaps();
+            let left = if gaps.is_empty() {
+                String::new()
+            } else {
+                format!(" ({gaps})")
+            };
+            parts.push(format!(
+                "[Coqo] Your skeleton `{id}` revision {rev} \u{201c}{title}\u{201d} is still under \
+                 review in Coqo{left}. Do not write that change meanwhile. Answer this message; \
+                 the review's outcome comes to you once the user ends it (or call \
+                 await_skeleton with id {id} when you have nothing else to do).",
+                id = s.id,
+                rev = s.revision,
+                title = s.title,
+            ));
+        }
+        let told: Vec<(SkeletonId, u32)> =
+            unheard.iter().map(|s| (s.id.clone(), s.revision)).collect();
+        let me = self.me.clone();
+        Some(PromptNote {
+            text: parts.join("\n\n"),
+            sent: Box::new(move || {
+                let Some(svc) = me.upgrade() else {
+                    return;
+                };
+                let store = lock(&svc.store);
+                for (id, revision) in told {
+                    if let Err(e) = store.set_unheard(&id, revision, false) {
+                        tracing::warn!(skeleton = %id, revision, error = %e, "cannot mark a skeleton outcome heard");
+                    }
+                }
+            }),
+        })
     }
 }
 
@@ -316,8 +436,9 @@ impl SkeletonService {
         sessions: Option<SessionManager>,
         questions: Option<Arc<QuestionService>>,
     ) -> Result<Arc<Self>, StoreError> {
-        let svc = Arc::new(Self {
-            store: Mutex::new(Store::open(db)?),
+        let store = Store::open(db)?;
+        let svc = Arc::new_cyclic(|me| Self {
+            store: Mutex::new(store),
             changes: Arc::new(SeqLog::new(CHANGE_LOG)),
             revisions: broadcast::channel(WATCH_CHANNEL).0,
             workspaces,
@@ -327,10 +448,19 @@ impl SkeletonService {
             hooks: Mutex::default(),
             ending: tokio::sync::Mutex::new(()),
             followed: Mutex::default(),
+            waiters: Arc::default(),
+            next_waiter: AtomicU64::new(1),
+            roots: Mutex::default(),
+            delivering: tokio::sync::Mutex::new(()),
+            me: me.clone(),
         });
         if let Some(q) = &svc.questions {
             let hold: Weak<dyn InputHold> = Arc::downgrade(&svc) as Weak<dyn InputHold>;
             q.hold_with(hold);
+        }
+        if let Some(sessions) = &svc.sessions {
+            let notes: Weak<dyn PromptNotes> = Arc::downgrade(&svc) as Weak<dyn PromptNotes>;
+            sessions.add_prompt_notes(notes);
         }
         Ok(svc)
     }
@@ -458,7 +588,13 @@ impl SkeletonService {
     }
 
     /// Follow `session`'s transcript from `since` while it has a revision
-    /// under review: a cancelled turn or a close abandons it.
+    /// under review or an outcome its agent has not heard (#560):
+    ///
+    /// - a close abandons what is under review;
+    /// - a turn that ends cancelled (the user stopped it) keeps it under
+    ///   review, and the session waits for the review again (`needs_input`);
+    /// - a turn that ends of itself delivers the outcomes nobody heard, as
+    ///   the next turn ([`Self::deliver`]).
     fn follow(self: &Arc<Self>, session: SessionId, since: Option<u64>) {
         let Some(sessions) = self.sessions.clone() else {
             return;
@@ -484,21 +620,33 @@ impl SkeletonService {
                         break;
                     };
                     since = Some(u.seq);
-                    let why = match &u.event {
-                        SessionUpdate::TurnEnded {
-                            stop_reason: StopReason::Cancelled,
-                            ..
-                        } => Some("The turn was cancelled while the skeleton was under review."),
-                        SessionUpdate::Closed => {
-                            Some("The session was closed while the skeleton was under review.")
-                        }
-                        _ => None,
-                    };
                     let Some(svc) = weak.upgrade() else {
                         return;
                     };
-                    if let Some(why) = why {
-                        svc.abandon(&session, why).await;
+                    match &u.event {
+                        SessionUpdate::Closed => {
+                            svc.abandon(
+                                &session,
+                                "The session was closed while the skeleton was under review.",
+                            )
+                            .await;
+                        }
+                        SessionUpdate::TurnEnded {
+                            stop_reason: StopReason::Error | StopReason::Interrupted,
+                            ..
+                        } => {}
+                        SessionUpdate::TurnEnded { stop_reason, .. } => {
+                            // A stopped turn stops the agent, not the
+                            // review; nor does a turn about something
+                            // else end it: the session waits for it again.
+                            if let Some(s) = svc.open_of(&session).pop() {
+                                svc.tell_session(&s, false);
+                            }
+                            if *stop_reason != StopReason::Cancelled {
+                                svc.deliver(&session).await;
+                            }
+                        }
+                        _ => {}
                     }
                     if svc.unfollow_if_done(&session) {
                         return;
@@ -514,15 +662,121 @@ impl SkeletonService {
         });
     }
 
-    /// Stop following `session` if it has nothing under review. Returns
-    /// whether it stopped.
+    /// Stop following `session` if it has nothing under review and no
+    /// outcome to deliver. Returns whether it stopped.
     fn unfollow_if_done(&self, session: &SessionId) -> bool {
         let mut followed = lock(&self.followed);
-        if self.open_of(session).is_empty() {
+        if self.open_of(session).is_empty() && self.unheard_of(session).is_empty() {
             followed.remove(session);
             return true;
         }
         false
+    }
+
+    /// `session`'s revisions whose outcome its agent has not heard yet.
+    fn unheard_of(&self, session: &SessionId) -> Vec<Skeleton> {
+        match lock(&self.store).unheard_of_session(session) {
+            Ok(unheard) => unheard,
+            Err(e) => {
+                tracing::warn!(%session, error = %e, "cannot list undelivered skeleton outcomes");
+                Vec::new()
+            }
+        }
+    }
+
+    fn set_unheard(&self, s: &Skeleton, unheard: bool) {
+        if let Err(e) = lock(&self.store).set_unheard(&s.id, s.revision, unheard) {
+            tracing::warn!(skeleton = %s.id, revision = s.revision, error = %e, "cannot mark a skeleton outcome");
+        }
+    }
+
+    /// Which turn `session` is in now.
+    fn turn_of(&self, session: &SessionId) -> Option<TurnKey> {
+        let snap = self.sessions.as_ref()?.snapshot(session).ok()?;
+        Some((snap.turns, snap.running))
+    }
+
+    /// Whether a tool call of `s`'s session's turn now waits on `s`, and so
+    /// hears its outcome. A watch from a turn that has ended since does not
+    /// count: the user stopped that turn, or its wait ran out.
+    fn heard(&self, s: &Skeleton) -> bool {
+        if self.sessions.is_none() {
+            // No sessions to deliver to (some tests).
+            return true;
+        }
+        let session = &s.created_by.session;
+        let now = self.turn_of(session);
+        lock(&self.waiters).values().any(|w| {
+            &w.session == session && w.id == s.id && w.revision == s.revision && Some(w.turn) == now
+        })
+    }
+
+    /// An outcome no tool call heard: keep it for the session's next turn
+    /// and start that turn now if the session is idle; else the running
+    /// turn's end, or the user's next prompt, takes it.
+    fn keep_for_next_turn(&self, s: &Skeleton) {
+        self.set_unheard(s, true);
+        let Some(svc) = self.me.upgrade() else {
+            return;
+        };
+        let session = s.created_by.session.clone();
+        let head = self
+            .sessions
+            .as_ref()
+            .and_then(|m| m.snapshot(&session).ok())
+            .map(|snap| snap.head);
+        svc.follow(session.clone(), head);
+        tokio::spawn(async move { svc.deliver(&session).await });
+    }
+
+    /// Start `session`'s next turn with the outcomes its agent has not
+    /// heard, if it is idle and open. The prompt says what the user did in
+    /// a line; the outcomes themselves go with it as its note
+    /// ([`PromptNotes`]), out of the transcript.
+    async fn deliver(&self, session: &SessionId) {
+        let Some(sessions) = &self.sessions else {
+            return;
+        };
+        let _one = self.delivering.lock().await;
+        let unheard = self.unheard_of(session);
+        if unheard.is_empty() {
+            return;
+        }
+        match sessions.snapshot(session) {
+            Ok(snap) if !snap.running && !snap.info.closed => {}
+            _ => return,
+        }
+        for s in &unheard {
+            self.remember_workspace(&s.workspace).await;
+        }
+        let said: Vec<String> = unheard.iter().map(user_said).collect();
+        match sessions
+            .prompt(session, vec![ContentBlock::text(said.join("\n"))])
+            .await
+        {
+            Ok(_) => tracing::debug!(%session, "skeleton outcome delivered as the next turn"),
+            // A turn started meanwhile: its end, or the next prompt, takes it.
+            Err(AgentError::Busy(_)) => {}
+            Err(e) => {
+                tracing::debug!(%session, error = %e, "cannot deliver a skeleton outcome")
+            }
+        }
+    }
+
+    /// Keep `workspace`'s roots for the absolute paths of a prompt note.
+    async fn remember_workspace(&self, workspace: &WorkspaceId) {
+        if lock(&self.roots).contains_key(workspace) {
+            return;
+        }
+        let info = self
+            .workspaces
+            .get(WorkspaceParams {
+                id: workspace.clone(),
+            })
+            .await;
+        if let Ok(info) = info {
+            lock(&self.roots).insert(workspace.clone(), info);
+        }
     }
 
     /// End `session`'s revisions under review as abandoned, saying `why`.
@@ -1570,17 +1824,27 @@ impl SkeletonService {
             store.update(&s).map_err(|e| storage_error(&e))?;
             s
         };
+        // Before the watchers hear it and let go: does a tool call of the
+        // running turn wait for it? An abandoned revision's session is gone.
+        let unheard = matches!(
+            s.state,
+            SkeletonState::Approved | SkeletonState::ChangesRequested
+        ) && !self.heard(&s);
         drop(ending);
         self.publish(SkeletonChangeKind::Resolved, &s);
         self.tell_session(&s, true);
-        tracing::debug!(skeleton = %s.id, revision = s.revision, state = s.state.as_str(), "skeleton resolved");
+        if unheard {
+            self.keep_for_next_turn(&s);
+        }
+        tracing::debug!(skeleton = %s.id, revision = s.revision, state = s.state.as_str(), unheard, "skeleton resolved");
         let mut s = s;
         apply_draft(&mut s, &draft);
         Ok(s)
     }
 
     /// The `skeletons/watch` feed: the revision now, then each change to
-    /// it.
+    /// it. While it lasts, the agent's tool call that follows it counts as
+    /// waiting for the outcome, for as long as the turn it began in runs.
     pub async fn watch(
         self: &Arc<Self>,
         p: WatchSkeletonParams,
@@ -1592,15 +1856,38 @@ impl SkeletonService {
             return Err(unknown(&p.id, p.revision));
         }
         let (id, revision) = (now.id.clone(), now.revision);
+        let session = now.created_by.session.clone();
+        let guard = if now.state.is_open() {
+            let key = self.next_waiter.fetch_add(1, Ordering::Relaxed);
+            let turn = self.turn_of(&session).unwrap_or_default();
+            lock(&self.waiters).insert(
+                key,
+                Waiter {
+                    session,
+                    id: id.clone(),
+                    revision,
+                    turn,
+                },
+            );
+            Some(WaiterGuard {
+                waiters: Arc::downgrade(&self.waiters),
+                key,
+            })
+        } else {
+            // The review ended before: the agent hears it now.
+            self.set_unheard(&now, false);
+            None
+        };
         let weak = Arc::downgrade(self);
-        let live = stream::unfold((rx, now.clone(), weak), move |(mut rx, mut last, weak)| {
+        let state = (rx, now.clone(), weak, guard);
+        let live = stream::unfold(state, move |(mut rx, mut last, weak, guard)| {
             let id = id.clone();
             async move {
                 loop {
                     match rx.recv().await {
                         Ok(s) if s.id == id && s.revision == revision && s != last => {
                             last = s.clone();
-                            return Some((Ok(s), (rx, last, weak)));
+                            return Some((Ok(s), (rx, last, weak, guard)));
                         }
                         Ok(_) => {}
                         Err(RecvError::Lagged(_)) => {
@@ -1609,7 +1896,7 @@ impl SkeletonService {
                                 && s != last
                             {
                                 last = s.clone();
-                                return Some((Ok(s), (rx, last, weak)));
+                                return Some((Ok(s), (rx, last, weak, guard)));
                             }
                         }
                         Err(RecvError::Closed) => return None,

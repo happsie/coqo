@@ -487,6 +487,16 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             CREATE INDEX ai_review_drafts_change ON ai_review_drafts (change, id);
         ",
     },
+    Migration {
+        version: 23,
+        name: "skeleton outcomes to deliver",
+        // A revision whose review ended while no tool call of the agent's
+        // running turn waited for it (#560, ADR 0036): 1 until its outcome
+        // goes out with the session's next prompt.
+        sql: "
+            ALTER TABLE skeletons ADD COLUMN unheard INTEGER NOT NULL DEFAULT 0;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.
