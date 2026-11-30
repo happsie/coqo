@@ -329,6 +329,8 @@ fn managed_gopls(blocked: Option<&str>) -> ManagedServer {
         blocked: blocked.map(str::to_owned),
         installing: None,
         error: None,
+        needs: None,
+        tried: vec![],
     }
 }
 
@@ -387,7 +389,11 @@ fn a_server_the_user_brings_says_what_it_needs_and_links_its_docs() {
     let list = intellij_missing();
     assert_eq!(
         detail(&list.languages[0]),
-        "intellij-server · Needs JetBrains' IntelliJ server (your license)"
+        "intellij-server · Needs IntelliJ server"
+    );
+    assert!(
+        !detail(&list.languages[0]).contains("Looked"),
+        "no places in the bolt"
     );
     let mut ui = Ui::open(list);
     ui.click("bolt");

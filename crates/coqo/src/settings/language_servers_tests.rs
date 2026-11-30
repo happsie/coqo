@@ -40,6 +40,8 @@ fn server(id: &str) -> ManagedServer {
         blocked: None,
         installing: None,
         error: None,
+        needs: None,
+        tried: vec![],
     }
 }
 
@@ -209,6 +211,54 @@ fn the_page_renders_each_rows_state() {
     // A missing runtime says so instead of offering Install.
     assert!(ui.shows("ls-blocked-blocked"));
     assert!(!ui.shows("ls-install-blocked"));
+}
+
+fn intellij_missing() -> ManagedServer {
+    ManagedServer {
+        offer: None,
+        pinned: None,
+        needs: Some(coqo_protocol::methods::intellisense::Needs {
+            label: "Needs JetBrains' IntelliJ server (your license)".into(),
+            url: "https://www.jetbrains.com/help/intellij-vscode/get_started_vs_code.html".into(),
+        }),
+        tried: vec![
+            "setting lsp.intellij-server.command = ".into(),
+            "intellij-server on PATH".into(),
+            "VS Code extension JetBrains.intellij-server: ~/.vscode/extensions".into(),
+        ],
+        ..server("intellij-server")
+    }
+}
+
+#[test]
+fn a_server_you_bring_lists_where_coqo_looked_and_offers_choose() {
+    let s = intellij_missing();
+    assert_eq!(status(&s), "Not found");
+    let text = searched(&s).unwrap();
+    assert!(
+        text.starts_with("Needs JetBrains' IntelliJ server"),
+        "{text}"
+    );
+    for place in [
+        "lsp.intellij-server.command",
+        "on PATH",
+        "VS Code extension",
+    ] {
+        assert!(text.contains(place), "{text}");
+    }
+    assert_eq!(actions(&s), ["choose"], "never Install");
+    let mut ui = Ui::open(ListResult { servers: vec![s] });
+    assert!(ui.shows("ls-searched-intellij-server"));
+    assert!(ui.shows("ls-choose-intellij-server"));
+    assert!(!ui.shows("ls-install-intellij-server"));
+    // Found (yours): nothing to choose.
+    let mut found = intellij_missing();
+    found.in_use = Some(InUse {
+        path: "/home/me/.vscode/extensions/x/server/bin/intellij-server".into(),
+        source: CommandSource::Known,
+        version: None,
+    });
+    assert!(searched(&found).is_none() && actions(&found).is_empty());
 }
 
 /// Board 8's rows, offscreen, dark and light (`#[ignore]`: needs a GPU).

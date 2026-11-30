@@ -476,6 +476,14 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
+/// The bolt's short form of a server's `needs` label: "Needs JetBrains'
+/// IntelliJ server (your license)" becomes "Needs IntelliJ server". The
+/// places looked in are Settings' (Language servers), not the bolt's.
+pub fn short_needs(label: &str) -> String {
+    let head = label.split(" (").next().unwrap_or(label);
+    head.replace("JetBrains' ", "")
+}
+
 /// The row's second line: "kotlin-lsp · indexed · 1.4 GB", "jdtls ·
 /// sleeping · ~1.1 GB when on", "jdtls · Not installed".
 pub fn detail(lang: &LanguageInfo) -> String {
@@ -490,7 +498,7 @@ pub fn detail(lang: &LanguageInfo) -> String {
         LanguageState::Ready => "indexed".to_owned(),
         LanguageState::Failed => "stopped after crashes".to_owned(),
         LanguageState::Missing => match &lang.needs {
-            Some(needs) => needs.label.clone(),
+            Some(needs) => short_needs(&needs.label),
             None => "Not installed".to_owned(),
         },
         LanguageState::Installing => match lang.progress.as_ref().and_then(|p| p.percentage) {

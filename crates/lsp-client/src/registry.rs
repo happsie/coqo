@@ -640,6 +640,9 @@ pub struct ServerDef {
     pub replies: Vec<(String, Value)>,
     /// Where the user's own installs may be, besides `PATH`.
     pub locate: Option<LocateFn>,
+    /// Where [`locate`](Self::locate) looks, in words, for the list of
+    /// places a missing server was looked for (#515).
+    pub known_places: Vec<String>,
     /// Checks that a program found is this server.
     pub accept: Option<AcceptFn>,
     /// Turns what it says into a notice for the user.
@@ -687,6 +690,7 @@ impl ServerDef {
             companion_of: Vec::new(),
             replies: Vec::new(),
             locate: None,
+            known_places: Vec::new(),
             accept: None,
             notice: None,
             needs: None,
@@ -849,6 +853,13 @@ impl ServerDef {
         self
     }
 
+    /// Where [`locate`](Self::locate) looks, said in words, for the list of
+    /// places a missing server was looked for.
+    pub fn known_places(mut self, places: &[&str]) -> Self {
+        self.known_places = places.iter().map(|p| (*p).to_owned()).collect();
+        self
+    }
+
     /// Also look in the user's known install places.
     pub fn locate(mut self, locate: LocateFn) -> Self {
         self.locate = Some(locate);
@@ -986,8 +997,16 @@ impl Registry {
 
     /// The built-in definitions.
     pub fn builtin() -> Self {
+        Self::builtin_with(false)
+    }
+
+    /// The built-in servers; with `free_jvm`, also the free JVM servers
+    /// (jdtls, kotlin-lsp). JVM is JetBrains-only in v1 (ADR 0047): those
+    /// two come back only with the experimental `intellisense.jvm_free_servers`
+    /// setting (#515).
+    pub fn builtin_with(free_jvm: bool) -> Self {
         let mut r = Self::empty();
-        for def in builtin_defs() {
+        for def in builtin_defs(free_jvm) {
             r.add(def);
         }
         r
@@ -1023,8 +1042,8 @@ impl Registry {
 
 const JVM_ROOTS: &[&str] = crate::lang::java::ROOT_MARKERS;
 
-fn builtin_defs() -> Vec<ServerDef> {
-    vec![
+fn builtin_defs(free_jvm: bool) -> Vec<ServerDef> {
+    let mut defs = vec![
         crate::lang::web::vtsls(),
         crate::lang::web::eslint(),
         crate::lang::web::html(),
@@ -1034,6 +1053,26 @@ fn builtin_defs() -> Vec<ServerDef> {
         // Before JDT LS and kotlin-lsp: preferred for Java and Kotlin when
         // the user has it (ADR 0047).
         crate::lang::intellij::server(),
+        crate::lang::php::phpactor(),
+        crate::lang::php::intelephense(),
+        crate::lang::go::server(),
+        crate::lang::rust::server(),
+    ];
+    if free_jvm {
+        // After the IntelliJ server: preferred when found.
+        let at = defs
+            .iter()
+            .position(|d| d.id == crate::lang::intellij::ID)
+            .map_or(defs.len(), |i| i + 1);
+        defs.splice(at..at, free_jvm_defs());
+    }
+    defs
+}
+
+/// The free JVM servers, left out unless `intellisense.jvm_free_servers` is on
+/// (#515, "Later - after v1", #82/#83).
+fn free_jvm_defs() -> Vec<ServerDef> {
+    vec![
         crate::lang::java::server(),
         ServerDef::new(
             "kotlin-lsp",
@@ -1076,10 +1115,6 @@ fn builtin_defs() -> Vec<ServerDef> {
             },
             None,
         ),
-        crate::lang::php::phpactor(),
-        crate::lang::php::intelephense(),
-        crate::lang::go::server(),
-        crate::lang::rust::server(),
     ]
 }
 
@@ -1259,7 +1294,11 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
         }
     }
     if let (Some(home), Some(locate)) = (&lookup.home, def.locate) {
-        r.tried.push(format!("{}'s known install places", def.name));
+        if def.known_places.is_empty() {
+            r.tried.push(format!("{}'s known install places", def.name));
+        } else {
+            r.tried.extend(def.known_places.iter().cloned());
+        }
         for p in locate(home) {
             if is_executable(&p) && accepted(def, &p, &mut r) {
                 r.program = Some(p);
@@ -1328,7 +1367,7 @@ mod tests {
 
     #[test]
     fn files_route_to_their_servers() {
-        let r = Registry::builtin();
+        let r = Registry::builtin_with(true);
         let ids = |p: &str| -> Vec<String> {
             r.for_file(Path::new(p))
                 .into_iter()
@@ -1365,7 +1404,11 @@ mod tests {
         std::fs::write(top.join("pom.xml"), "").unwrap();
         std::fs::write(top.join("svc/pom.xml"), "").unwrap();
         let file = top.join("svc/src/main/java/A.java");
-        let jdt = Registry::builtin().get("jdtls").unwrap().as_ref().clone();
+        let jdt = Registry::builtin_with(true)
+            .get("jdtls")
+            .unwrap()
+            .as_ref()
+            .clone();
         assert_eq!(jdt.project_root(&file, top), top);
         let nearest = jdt.roots(RootMode::Nearest, &["pom.xml"]);
         assert_eq!(nearest.project_root(&file, top), top.join("svc"));

@@ -203,12 +203,17 @@ impl LangServers {
     }
 
     /// The daemon's, with the updater's HTTPS client.
-    pub fn for_daemon(root: PathBuf, settings: Option<Arc<SettingsService>>) -> Self {
+    pub fn for_daemon(
+        root: PathBuf,
+        settings: Option<Arc<SettingsService>>,
+        free_jvm: bool,
+    ) -> Self {
         let http = Http::new(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string());
         let config = LangServersConfig {
             home: std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
                 .map(PathBuf::from),
+            registry: Registry::builtin_with(free_jvm),
             ..LangServersConfig::new(root)
         };
         Self::new(config, http, settings)
@@ -468,6 +473,12 @@ impl LangServers {
             blocked,
             installing,
             error,
+            needs: def.needs.clone(),
+            tried: if resolution.is_missing() && def.install.is_none() {
+                resolution.tried.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 

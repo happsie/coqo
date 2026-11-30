@@ -81,6 +81,17 @@ pub const AGENTS_WAKE: &str = "intellisense.agents_wake";
 /// `intellisense.agent_idle_minutes`: how long an agent-woken server stays
 /// up after the agents' last call.
 pub const AGENT_IDLE_MINUTES: &str = "intellisense.agent_idle_minutes";
+/// `intellisense.jvm_free_servers`: experimental. Registers the free JVM
+/// servers (jdtls, kotlin-lsp) beside the IntelliJ server. Off: JVM is
+/// JetBrains-only in v1 (ADR 0047, #515); they come "Later - after v1"
+/// (#82, #83). Read when the daemon starts.
+pub const JVM_FREE_SERVERS: &str = "intellisense.jvm_free_servers";
+
+/// The built-in servers, with the free JVM ones only when `free_jvm`.
+pub fn builtin_registry(free_jvm: bool) -> Registry {
+    Registry::builtin_with(free_jvm)
+}
+
 /// The default of [`AGENT_IDLE_MINUTES`].
 pub const DEFAULT_AGENT_IDLE_MINUTES: u32 = 10;
 
@@ -127,19 +138,21 @@ impl Language {
     }
 }
 
-/// The server of `lang` that runs: `preferred` if it is among the
-/// `installed` ones, else the first installed, else none.
+/// The server of `lang` that runs: the user's explicit choice (`preferred`),
+/// installed or not, since a choice never falls back to another server
+/// (#515: its row shows it missing); else the first of the `installed`
+/// ones, else none.
 fn pick_server(
     lang: &Language,
     installed: &[&str],
     preferred: Option<&str>,
 ) -> Option<Arc<ServerDef>> {
-    let is_installed = |s: &&Arc<ServerDef>| installed.contains(&s.id.as_str());
+    if let Some(chosen) = preferred.and_then(|p| lang.servers.iter().find(|s| s.id == p)) {
+        return Some(Arc::clone(chosen));
+    }
     lang.servers
         .iter()
-        .filter(|s| preferred == Some(s.id.as_str()))
-        .find(is_installed)
-        .or_else(|| lang.servers.iter().find(is_installed))
+        .find(|s| installed.contains(&s.id.as_str()))
         .cloned()
 }
 
@@ -781,11 +794,13 @@ impl IntellisenseService {
                 .iter()
                 .any(|i| i.id == id && i.command.source.is_some())
         };
-        if let Some(shared) = lang
-            .servers
-            .iter()
-            .find(|s| s.per_language && manager.is_enabled(&workspace.0, &s.id) && installed(&s.id))
-        {
+        let chosen = self.preferred(lang);
+        if let Some(shared) = lang.servers.iter().find(|s| {
+            s.per_language
+                && chosen.as_deref().is_none_or(|c| c == s.id)
+                && manager.is_enabled(&workspace.0, &s.id)
+                && installed(&s.id)
+        }) {
             return Some(Arc::clone(shared));
         }
         self.pick_from(lang, &infos)
@@ -893,10 +908,11 @@ impl IntellisenseService {
             )
         };
         // The server that runs, else the one that would.
-        let running = lang
-            .servers
-            .iter()
-            .find(|s| infos.iter().any(|i| i.id == s.id && i.enabled));
+        let chosen = self.preferred(lang);
+        let running = lang.servers.iter().find(|s| {
+            chosen.as_deref().is_none_or(|c| c == s.id)
+                && infos.iter().any(|i| i.id == s.id && i.enabled)
+        });
         let server = match running {
             Some(s) => Arc::clone(s),
             None => match self.pick_from(lang, infos) {
@@ -1374,7 +1390,7 @@ mod tests {
 
     #[test]
     fn builtin_languages_one_switch_each() {
-        let langs = languages(&Registry::builtin());
+        let langs = languages(&Registry::builtin_with(true));
         let ids: Vec<&str> = langs.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(ids, ["typescript", "java", "kotlin", "php", "go", "rust"]);
         let php = langs.iter().find(|l| l.id == "php").unwrap();
@@ -1385,8 +1401,8 @@ mod tests {
         let kotlin = langs.iter().find(|l| l.id == "kotlin").unwrap();
         assert_eq!(kotlin.name, "Kotlin");
         assert_eq!(kotlin.extensions, ["kt", "kts"]);
-        // Java and Kotlin: the IntelliJ server first, in both rows (one
-        // process), then the free servers.
+        // With the experimental setting: the IntelliJ server first, in both
+        // rows (one process), then the free servers.
         let java = langs.iter().find(|l| l.id == "java").unwrap();
         assert_eq!(java.extensions, ["java"]);
         let ids = |l: &Language| l.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
@@ -1396,8 +1412,26 @@ mod tests {
     }
 
     #[test]
+    fn jvm_is_jetbrains_only_unless_the_free_servers_are_on() {
+        let ids = |r: &Registry, lang: &str| {
+            languages(r)
+                .iter()
+                .find(|l| l.id == lang)
+                .map(|l| l.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>())
+                .unwrap()
+        };
+        let off = Registry::builtin();
+        assert_eq!(ids(&off, "java"), ["intellij-server"]);
+        assert_eq!(ids(&off, "kotlin"), ["intellij-server"]);
+        assert!(off.get("jdtls").is_none() && off.get("kotlin-lsp").is_none());
+        let on = builtin_registry(true);
+        assert_eq!(ids(&on, "java"), ["intellij-server", "jdtls"]);
+        assert_eq!(ids(&on, "kotlin"), ["intellij-server", "kotlin-lsp"]);
+    }
+
+    #[test]
     fn the_intellij_server_wins_when_found_and_is_never_installed() {
-        let langs = languages(&Registry::builtin());
+        let langs = languages(&Registry::builtin_with(true));
         let java = langs.iter().find(|l| l.id == "java").unwrap();
         let id = |s: Option<Arc<ServerDef>>| s.map(|s| s.id.clone());
         let both = ["intellij-server", "jdtls"];
@@ -1408,6 +1442,11 @@ mod tests {
         assert_eq!(
             id(pick_server(java, &["jdtls"], None)).as_deref(),
             Some("jdtls")
+        );
+        // An explicit choice never falls back, installed or not.
+        assert_eq!(
+            id(pick_server(java, &["jdtls"], Some("intellij-server"))).as_deref(),
+            Some("intellij-server")
         );
         assert!(pick_server(java, &[], None).is_none());
         let e = cannot_install(&java.servers[0]);
@@ -1421,27 +1460,25 @@ mod tests {
     }
 
     #[test]
-    fn php_runs_phpactor_unless_the_user_picks_an_installed_intelephense() {
+    fn php_runs_phpactor_unless_the_user_picks_intelephense() {
         let langs = languages(&Registry::builtin());
         let php = langs.iter().find(|l| l.id == "php").unwrap();
         let id = |s: Option<Arc<ServerDef>>| s.map(|s| s.id.clone());
         let both = ["phpactor", "intelephense"];
-        // The default: Phpactor, whichever is installed first in the list.
         assert_eq!(
             id(pick_server(php, &both, None)).as_deref(),
             Some("phpactor")
         );
-        // The user picks Intelephense, and has it.
         assert_eq!(
             id(pick_server(php, &both, Some("intelephense"))).as_deref(),
             Some("intelephense")
         );
-        // Picked, but not installed: the other.
+        // Picked, but not installed: it shows as missing, nothing else runs.
         assert_eq!(
             id(pick_server(php, &["phpactor"], Some("intelephense"))).as_deref(),
-            Some("phpactor")
+            Some("intelephense")
         );
-        // Only Intelephense is installed.
+        // No pick: only Intelephense is installed, so it runs.
         assert_eq!(
             id(pick_server(php, &["intelephense"], None)).as_deref(),
             Some("intelephense")

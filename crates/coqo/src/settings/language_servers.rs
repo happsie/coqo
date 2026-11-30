@@ -21,8 +21,9 @@ use coqo_ui::{
     ActiveTokens as _,
     gpui::{
         AnyElement, App, AppContext as _, Context, ElementId, FontWeight, InteractiveElement as _,
-        IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement,
-        Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative,
+        IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
+        StatefulInteractiveElement, Styled as _, Subscription, Task, Window, div,
+        prelude::FluentBuilder as _, px, relative,
     },
     widgets::{TestSupportExt as _, panel, primary, raised},
 };
@@ -55,6 +56,7 @@ pub fn status(s: &ManagedServer) -> String {
         };
     }
     match &s.in_use {
+        None if s.needs.is_some() => "Not found".to_owned(),
         None => "Not installed".to_owned(),
         Some(u) => match u.source {
             CommandSource::Managed => format!(
@@ -113,13 +115,29 @@ pub fn confirm(s: &ManagedServer) -> Option<String> {
     })
 }
 
-/// The row's buttons, by id suffix: `install`, `cancel`, `update`,
-/// `rollback`, `remove`.
+/// For a server Coqo never installs and that isn't found: what it needs and
+/// where Coqo looked (#515).
+pub fn searched(s: &ManagedServer) -> Option<String> {
+    let needs = s.needs.as_ref().filter(|_| s.in_use.is_none())?;
+    let mut text = needs.label.clone();
+    if !s.tried.is_empty() {
+        text.push_str(". Looked in: ");
+        text.push_str(&s.tried.join("; "));
+        text.push('.');
+    }
+    Some(text)
+}
+
+/// The row's buttons, by id suffix: `choose` (a server you bring that isn't
+/// found), `install`, `cancel`, `update`, `rollback`, `remove`.
 pub fn actions(s: &ManagedServer) -> Vec<&'static str> {
     if s.installing.is_some() {
         return vec!["cancel"];
     }
     let mut out = Vec::new();
+    if s.needs.is_some() && s.in_use.is_none() {
+        out.push("choose");
+    }
     let managed = s
         .in_use
         .as_ref()
@@ -145,6 +163,7 @@ fn label(action: &str) -> &'static str {
         "cancel" => "Cancel",
         "update" => "Update",
         "rollback" => "Roll back",
+        "choose" => "Choose…",
         _ => "Remove",
     }
 }
@@ -247,6 +266,10 @@ impl LanguageServersPage {
             cx.notify();
             return;
         };
+        if action == "choose" {
+            self.choose(server, cx);
+            return;
+        }
         let params = ServerParams { server };
         let d = daemon.read(cx);
         type Answer = std::pin::Pin<
@@ -267,6 +290,29 @@ impl LanguageServersPage {
                 }
                 this.fetch(cx);
                 cx.notify();
+            });
+        }));
+    }
+
+    /// A file picker for `lsp.<server>.command`: the program the user
+    /// points at is theirs, and runs as it is.
+    fn choose(&mut self, server: String, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(format!("Choose the {server} program").into()),
+        });
+        self._action = Some(cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.first() else { return };
+            let value = serde_json::Value::String(path.display().to_string());
+            let key = format!("lsp.{server}.command");
+            let _ = this.update(cx, |this, cx| {
+                crate::settings::set(cx, &key, Some(value), None);
+                this.fetch(cx);
             });
         }));
     }
@@ -393,6 +439,18 @@ impl LanguageServersPage {
             .filter(|_| s.in_use.is_none() || s.update.is_some())
             .map(|text| warn(id("blocked"), text));
         let error = s.error.clone().map(|text| warn(id("error"), text));
+        let searched_line = searched(s).map(|text| {
+            div()
+                .id(id("searched"))
+                .test_support()
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .bg(p.panel.hsla())
+                .text_size(t.metrics.text_sm)
+                .text_color(p.text_muted.hsla())
+                .child(text)
+        });
         let mut buttons = div().flex().flex_wrap().items_center().gap(px(8.));
         for action in actions(s) {
             let server = s.id.clone();
@@ -417,6 +475,7 @@ impl LanguageServersPage {
             .children(confirm_line)
             .children(blocked)
             .children(error)
+            .children(searched_line)
             .child(buttons)
             .into_any_element()
     }

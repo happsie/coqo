@@ -252,7 +252,22 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
         .with_description("Minutes without an agent's language tool call.")
         .user_only(),
     ];
-    for lang in crate::intellisense::languages(&coqo_lsp_client::Registry::builtin()) {
+    bolt.push(
+        Setting::boolean(
+            crate::intellisense::JVM_FREE_SERVERS.parse()?,
+            "Experimental: free JVM servers (jdtls, kotlin-lsp)",
+            false,
+        )
+        .with_description(
+            "Later, after v1: also offer JDT LS and kotlin-lsp for Java and Kotlin. Off, \
+             JVM is JetBrains' IntelliJ server only. Applies when the daemon restarts.",
+        )
+        .user_only(),
+    );
+    // The superset: a server only offered with the experimental setting
+    // still needs its settings to exist.
+    let all_servers = crate::intellisense::builtin_registry(true);
+    for lang in crate::intellisense::languages(&all_servers) {
         let servers: Vec<&str> = lang.servers.iter().map(|s| s.id.as_str()).collect();
         bolt.push(
             Setting::boolean(
@@ -277,8 +292,8 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
                     lang.servers[0].id.clone(),
                 )
                 .with_description(format!(
-                    "Which of {}'s servers runs when both are installed: {}. If the \
-                     one picked is not installed, the other runs.",
+                    "Which of {}'s servers runs: {}. The one picked never falls back: \
+                     if it is not found, it shows as missing and nothing else starts.",
                     lang.name,
                     servers.join(" or ")
                 ))
@@ -299,7 +314,7 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
     // User-only: a repository's settings must not choose a program
     // to run.
     let mut servers = Vec::new();
-    for def in coqo_lsp_client::Registry::builtin().all() {
+    for def in all_servers.all() {
         servers.push(
             Setting::string(
                 coqo_lsp_client::registry::setting_key(&def.id).parse()?,
@@ -349,4 +364,23 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::schema::Schema;
+
+    #[test]
+    fn the_free_jvm_servers_have_an_experimental_off_by_default_setting() {
+        let registries = Registries::new();
+        register(&registries).unwrap();
+        let schema = Schema::from_registry(&registries.contributions);
+        let key = crate::intellisense::JVM_FREE_SERVERS;
+        assert!(schema.field(key).is_some(), "registered with the others");
+        assert!(
+            schema.field("intellisense.java.server").is_some(),
+            "the choice is valid for when they are on"
+        );
+    }
 }

@@ -3189,12 +3189,16 @@ export type ManagedServer = {
   languages: Array<string>;
   /** Its name. */
   name: string;
+  /** What the user must bring, for a server Coqo never installs (JetBrains' IntelliJ server). */
+  needs?: Needs | null;
   /** What an install fetches. */
   offer?: InstallOffer | null;
   /** The version this Coqo pins, when it can install it at all. */
   pinned?: string | null;
   /** The other version kept, to roll back to. */
   previous?: string | null;
+  /** Where it was looked for, when it is missing and Coqo never installs it (#515). */
+  tried?: Array<string>;
   /** The pinned version, when Coqo's install in use is another (a newer Coqo pins a newer one): offer Update. */
   update?: string | null;
 };
