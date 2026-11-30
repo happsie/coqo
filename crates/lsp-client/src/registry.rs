@@ -1086,6 +1086,13 @@ fn free_jvm_defs() -> Vec<ServerDef> {
         // Library classes and the JDK; fetched with LSP's generic request
         // until #82 knows better.
         .virtual_docs(&["jar", "jrt"], None)
+        // Loaded once its import is over, as the IntelliJ server: its
+        // work-done progress never stops (#520).
+        .ready_when_any(
+            crate::lang::intellij::IMPORT_STATE,
+            "/phase",
+            &["FINISHED", "FAILED", "CANCELLED"],
+        )
         // The standalone server with its own JetBrains Runtime 25: it needs
         // no JDK to run (ADR 0041). Pinned in ADR 0045.
         .install(
@@ -1364,6 +1371,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// kotlin-lsp is loaded once its import is over, as the IntelliJ
+    /// server; its endless background progress is not loading (#520).
+    #[test]
+    fn kotlin_lsp_is_ready_when_its_import_is_over() {
+        let def = builtin_defs(true)
+            .into_iter()
+            .find(|d| d.id == "kotlin-lsp")
+            .unwrap();
+        let ready = def.ready.as_ref().expect("a ready signal");
+        let state = crate::lang::intellij::IMPORT_STATE;
+        for phase in ["FINISHED", "FAILED", "CANCELLED"] {
+            assert!(ready.matches(state, &json!({ "phase": phase })), "{phase}");
+        }
+        assert!(!ready.matches(state, &json!({ "phase": "IN_PROGRESS" })));
+    }
 
     #[test]
     fn files_route_to_their_servers() {

@@ -156,6 +156,32 @@ fn pick_server(
         .cloned()
 }
 
+/// The server whose language row `event` changes, if any. `states` keeps
+/// each instance's last state: a `Ready` server's work-done progress is
+/// background work its row does not show (#520), and the IntelliJ family
+/// reports it hundreds of times a second.
+fn changed_server(
+    states: &mut HashMap<(String, String), ServerState>,
+    event: LspEvent,
+) -> Option<String> {
+    match event {
+        LspEvent::State {
+            server,
+            root,
+            state,
+            ..
+        } => {
+            states.insert((server.clone(), root), state);
+            Some(server)
+        }
+        LspEvent::Progress { server, root, .. } => {
+            let key = (server, root);
+            (states.get(&key) != Some(&ServerState::Ready)).then_some(key.0)
+        }
+        _ => None,
+    }
+}
+
 /// The bolt's languages for `registry`'s servers, in its order.
 pub fn languages(registry: &Registry) -> Vec<Language> {
     let mut out: Vec<Language> = Vec::new();
@@ -626,6 +652,7 @@ impl IntellisenseService {
         let shutdown = self.shutdown.clone();
         tokio::spawn(async move {
             let mut events = feed.events;
+            let mut states: HashMap<(String, String), ServerState> = HashMap::new();
             loop {
                 let item = tokio::select! {
                     () = shutdown.cancelled() => return,
@@ -634,12 +661,7 @@ impl IntellisenseService {
                 let Some(item) = item else { return };
                 let Some(svc) = me.upgrade() else { return };
                 let server = match item {
-                    Ok(e) => match e.event {
-                        LspEvent::State { server, .. } | LspEvent::Progress { server, .. } => {
-                            Some(server)
-                        }
-                        _ => None,
-                    },
+                    Ok(e) => changed_server(&mut states, e.event),
                     // Lagged: something changed.
                     Err(_) => {
                         svc.changed(&workspace, None);
@@ -1387,6 +1409,42 @@ pub fn register(router: Router, svc: Arc<IntellisenseService>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A `Ready` server's progress changes no row (#520); a loading one's
+    /// does, and every state change does.
+    #[test]
+    fn a_ready_servers_progress_is_not_a_language_change() {
+        let state = |s: ServerState| LspEvent::State {
+            server: "kotlin-lsp".into(),
+            root: "/w".into(),
+            state: s,
+            message: None,
+            restarts: 0,
+        };
+        let progress = |root: &str| LspEvent::Progress {
+            server: "kotlin-lsp".into(),
+            root: root.into(),
+            progress: Progress {
+                token: "t".into(),
+                title: "Indexing".into(),
+                message: None,
+                percentage: Some(0),
+            },
+            done: false,
+        };
+        let mut states = HashMap::new();
+        // Nothing known yet: it may be loading.
+        assert_eq!(
+            changed_server(&mut states, progress("/w")).as_deref(),
+            Some("kotlin-lsp")
+        );
+        assert!(changed_server(&mut states, state(ServerState::Indexing)).is_some());
+        assert!(changed_server(&mut states, progress("/w")).is_some());
+        assert!(changed_server(&mut states, state(ServerState::Ready)).is_some());
+        assert_eq!(changed_server(&mut states, progress("/w")), None);
+        // Another root of the same server is its own instance.
+        assert!(changed_server(&mut states, progress("/other")).is_some());
+    }
 
     #[test]
     fn builtin_languages_one_switch_each() {

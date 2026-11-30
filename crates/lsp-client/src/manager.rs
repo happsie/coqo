@@ -235,7 +235,12 @@ struct Status {
     message: Option<String>,
     restarts: u32,
     pid: Option<u32>,
-    progress: BTreeMap<String, Progress>,
+    /// Work-done progress running, by token, with the order it began in:
+    /// the oldest is the one shown (the project import, not the latest of
+    /// a burst of short background tasks).
+    progress: BTreeMap<String, (u64, Progress)>,
+    /// Numbers progress as it begins.
+    progress_seq: u64,
     /// The server's [`ReadySignal`](crate::registry::ReadySignal) arrived
     /// in this session.
     signalled: bool,
@@ -250,10 +255,24 @@ struct Status {
 const STDERR_TAIL: usize = 8;
 
 impl Status {
-    /// Whether the instance is still loading: work-done progress is
-    /// running, or its ready signal has not arrived yet.
+    /// Whether the instance is still loading the project. A server with a
+    /// ready signal is loading until the signal arrives, and only then: its
+    /// work-done progress afterwards is background work (the IntelliJ
+    /// family reports thousands of short "Indexing" tasks a minute while it
+    /// answers requests normally, #516). Any other server is loading while
+    /// its work-done progress runs.
     fn busy(&self, def: &ServerDef) -> bool {
-        !self.progress.is_empty() || (def.ready.is_some() && !self.signalled)
+        match def.ready {
+            Some(_) => !self.signalled,
+            None => !self.progress.is_empty(),
+        }
+    }
+
+    /// The work in progress, oldest first.
+    fn progress_list(&self) -> Vec<Progress> {
+        let mut all: Vec<&(u64, Progress)> = self.progress.values().collect();
+        all.sort_by_key(|(seq, _)| *seq);
+        all.into_iter().map(|(_, p)| p.clone()).collect()
     }
 }
 
@@ -833,7 +852,7 @@ impl LspManager {
                 restarts: s.restarts,
                 message: s.message.clone(),
                 notice: s.notice.clone(),
-                progress: s.progress.values().cloned().collect(),
+                progress: s.progress_list(),
             });
         }
         infos.sort_by(|a, b| a.root.cmp(&b.root));
@@ -2987,11 +3006,18 @@ impl LspManager {
                 let kind = value.get("kind").and_then(Value::as_str).unwrap_or("");
                 let (progress, done, now_busy) = {
                     let mut s = inst.status();
-                    let entry = s.progress.entry(token.clone()).or_insert_with(|| Progress {
-                        token: token.clone(),
-                        title: String::new(),
-                        message: None,
-                        percentage: None,
+                    s.progress_seq += 1;
+                    let seq = s.progress_seq;
+                    let (_, entry) = s.progress.entry(token.clone()).or_insert_with(|| {
+                        (
+                            seq,
+                            Progress {
+                                token: token.clone(),
+                                title: String::new(),
+                                message: None,
+                                percentage: None,
+                            },
+                        )
                     });
                     if let Some(t) = value.get("title").and_then(Value::as_str) {
                         entry.title = t.to_owned();

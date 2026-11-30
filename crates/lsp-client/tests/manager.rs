@@ -1169,6 +1169,88 @@ async fn a_ready_signal_holds_indexing_until_it_arrives() {
     f.wait_state("mock-a", ServerState::Ready).await;
 }
 
+/// After its ready signal, a server's work-done progress is background work
+/// (#520: the IntelliJ family reports thousands of short "Indexing" tasks a
+/// minute): the instance stays `Ready`, and the work is listed oldest first.
+/// A server without a ready signal is `Indexing` while its progress runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn progress_after_the_ready_signal_is_background_work() {
+    async fn wait_progress(f: &Fixture, server: &str, n: usize) -> Vec<String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let infos = f.mgr.servers(WS).await;
+            let info = infos.iter().find(|s| s.id == server).unwrap();
+            let titles: Vec<String> = info.instances[0]
+                .progress
+                .iter()
+                .map(|p| p.title.clone())
+                .collect();
+            if titles.len() == n {
+                return titles;
+            }
+            assert!(Instant::now() < deadline, "progress {titles:?}, wanted {n}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let progress = |token: &str, value: Value| json!({"method": "$/progress", "params": {"token": token, "value": value}});
+    let begin = |title: &str| json!({"kind": "begin", "title": title, "percentage": 0});
+    let end = json!({"kind": "end"});
+
+    let def = mock_def("mock-a", "ma", &[]).ready_when("mock/importState", "/state", "FINISHED");
+    let plain = mock_def("mock-b", "mb", &[]);
+    let f = Fixture::new(
+        vec![def, plain],
+        &[("a.ma", A), ("b.mb", B), ("mock.root", "")],
+    );
+    f.open("a.ma", A);
+    f.open("b.mb", B);
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    f.mgr.start(WS, "mock-b").await.unwrap();
+    f.wait_state("mock-b", ServerState::Ready).await;
+    let notify = json!({"method": "mock/importState", "params": {"state": "FINISHED"}});
+    f.raw("mock-a", "mock/notify", notify).await;
+    f.wait_state("mock-a", ServerState::Ready).await;
+
+    // The long import began first; a short task's token sorts before it.
+    f.raw(
+        "mock-a",
+        "mock/notify",
+        progress("zz-import", begin("Importing")),
+    )
+    .await;
+    f.raw(
+        "mock-a",
+        "mock/notify",
+        progress("aa-task", begin("Indexing")),
+    )
+    .await;
+    assert_eq!(
+        wait_progress(&f, "mock-a", 2).await,
+        ["Importing", "Indexing"]
+    );
+    let state = |info: &coqo_protocol::methods::lsp::ServerInfo| info.instances[0].state;
+    let infos = f.mgr.servers(WS).await;
+    assert_eq!(state(&infos[0]), ServerState::Ready, "{infos:?}");
+    f.raw("mock-a", "mock/notify", progress("aa-task", end.clone()))
+        .await;
+    f.raw("mock-a", "mock/notify", progress("zz-import", end.clone()))
+        .await;
+    wait_progress(&f, "mock-a", 0).await;
+    assert_eq!(state(&f.mgr.servers(WS).await[0]), ServerState::Ready);
+
+    // Without a ready signal, progress is loading.
+    f.raw(
+        "mock-b",
+        "mock/notify",
+        progress("b-index", begin("Indexing")),
+    )
+    .await;
+    f.wait_state("mock-b", ServerState::Indexing).await;
+    f.raw("mock-b", "mock/notify", progress("b-index", end))
+        .await;
+    f.wait_state("mock-b", ServerState::Ready).await;
+}
+
 /// What a server says keeps it from working becomes its instance's notice,
 /// in its own words (#460, ADR 0047): the IntelliJ server's licensing state
 /// sets it and a valid license clears it; a stderr line about its license
