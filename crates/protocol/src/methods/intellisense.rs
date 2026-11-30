@@ -17,7 +17,7 @@
 //! with several servers (Java, Kotlin, PHP) runs the first one installed.
 //!
 //! **On or off** comes from, in order: the bolt's switch for the workspace
-//! (persisted with the workspace), `intellisense.<language>` in the
+//! (persisted with the workspace), `intellisense.<language>.enabled` in the
 //! workspace's `.coqo/settings.toml`, the same key in the user's
 //! `settings.toml`, and off.
 //!
@@ -58,9 +58,9 @@ pub enum LanguageState {
 pub enum OnSource {
     /// Nothing sets it: off.
     Default,
-    /// `intellisense.<language>` in the user's settings.
+    /// `intellisense.<language>.enabled` in the user's settings.
     User,
-    /// `intellisense.<language>` in the workspace's `.coqo/settings.toml`.
+    /// `intellisense.<language>.enabled` in the workspace's `.coqo/settings.toml`.
     Repository,
     /// The bolt's switch, for this workspace.
     Workspace,

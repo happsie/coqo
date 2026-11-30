@@ -30,7 +30,7 @@
 //!   row's message and does not fail the language.
 //! - **On or off.** The bolt's switch for the workspace (kept in the
 //!   workspace's state, so it survives restarts), else
-//!   `intellisense.<language>` in the workspace's `.coqo/settings.toml`,
+//!   `intellisense.<language>.enabled` in the workspace's `.coqo/settings.toml`,
 //!   else in the user's settings, else off. The first `intellisense/list`
 //!   for a workspace starts what should be on; a settings change applies at
 //!   once.
@@ -95,9 +95,16 @@ pub fn builtin_registry(free_jvm: bool) -> Registry {
 /// The default of [`AGENT_IDLE_MINUTES`].
 pub const DEFAULT_AGENT_IDLE_MINUTES: u32 = 10;
 
-/// `intellisense.<language>`: the language is on (user or repository
-/// settings).
+/// `intellisense.<language>.enabled`: the language is on (user or
+/// repository settings). Beside [`server_setting`] in the language's table.
 pub fn language_setting(language: &str) -> String {
+    format!("intellisense.{language}.enabled")
+}
+
+/// The switch's key before #556, `intellisense.<language>`: it made the
+/// language's table a value, so its server could not be chosen. Still
+/// read; the next write moves it to [`language_setting`].
+pub fn former_language_setting(language: &str) -> String {
     format!("intellisense.{language}")
 }
 

@@ -85,6 +85,7 @@ fn server_option(
             minimum: None,
             maximum: None,
             scope: coqo_kernel::contrib::SettingScope::default(),
+            former_keys: Vec::new(),
         },
     }
     .with_description(option.description.clone());
@@ -280,6 +281,7 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
                 lang.name.clone(),
                 false,
             )
+            .with_former_key(crate::intellisense::former_language_setting(&lang.id))
             .with_description(format!(
                 "Run {}'s language server ({}) in workspaces. A workspace's ⚡ bolt \
                  switch overrides this; a repository's .coqo/settings.toml can too.",

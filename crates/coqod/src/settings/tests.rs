@@ -433,3 +433,106 @@ async fn skeleton_mode_defaults_to_auto_and_a_workspace_overrides_the_user() {
     );
     fx.stop().await;
 }
+
+/// A language's switch and its server choice share its table: saving one
+/// after the other, either way round, never collides (#556).
+#[tokio::test]
+async fn a_languages_switch_and_server_save_in_any_order() {
+    let fx = Fixture::start(None).await;
+    let on = crate::intellisense::language_setting("kotlin");
+    let server = crate::intellisense::server_setting("kotlin");
+    fx.set(&server, Some(json!("intellij-server")), false)
+        .await
+        .unwrap();
+    fx.set(&on, Some(json!(true)), false).await.unwrap();
+    fx.set(&server, Some(json!("kotlin-lsp")), false)
+        .await
+        .unwrap();
+    fx.set(&on, Some(json!(false)), false).await.unwrap();
+    // The repository's file takes the switch too.
+    fx.set(&on, Some(json!(true)), true).await.unwrap();
+    let got = fx.get().await;
+    assert!(got.user.problems.is_empty(), "{:?}", got.user.problems);
+    assert_eq!(got.user.values[&on], json!(false));
+    assert_eq!(got.user.values[&server], json!("kotlin-lsp"));
+    assert_eq!(got.workspaces[0].file.values[&on], json!(true));
+    let text = std::fs::read_to_string(fx.user_path()).unwrap();
+    assert_eq!(
+        text,
+        "[intellisense.kotlin]\nserver = \"kotlin-lsp\"\nenabled = false\n"
+    );
+    fx.stop().await;
+}
+
+/// A file from before #556 (`intellisense.kotlin = true`) reads as the
+/// switch, and the next write, of any setting, moves it to
+/// `intellisense.kotlin.enabled`, keeping the rest of the file.
+#[tokio::test]
+async fn a_former_switch_key_is_read_and_moved_on_the_next_write() {
+    let old =
+        "# mine\n[intellisense]\n# JVM at work\nkotlin = true\njava = false\nagents_wake = false\n";
+    let fx = Fixture::start(Some(old)).await;
+    let on = crate::intellisense::language_setting("kotlin");
+    let java = crate::intellisense::language_setting("java");
+    let got = fx.get().await;
+    assert!(got.user.problems.is_empty(), "{:?}", got.user.problems);
+    assert_eq!(got.user.values[&on], json!(true));
+    assert_eq!(got.user.values[&java], json!(false));
+    assert_eq!(fx.svc.set_value(None, &on), Some(json!(true)));
+    // Reading never writes.
+    assert_eq!(std::fs::read_to_string(fx.user_path()).unwrap(), old);
+
+    // The write that failed before: the server, beside the old switch.
+    let server = crate::intellisense::server_setting("kotlin");
+    fx.set(&server, Some(json!("intellij-server")), false)
+        .await
+        .unwrap();
+    let text = std::fs::read_to_string(fx.user_path()).unwrap();
+    assert!(text.starts_with("# mine\n[intellisense]\n"), "{text}");
+    assert!(text.contains("agents_wake = false"), "{text}");
+    assert!(!text.contains("kotlin = true"), "{text}");
+    let got = fx.get().await;
+    assert!(
+        got.user.problems.is_empty(),
+        "{:?}\n{text}",
+        got.user.problems
+    );
+    assert_eq!(got.user.values[&on], json!(true), "{text}");
+    assert_eq!(got.user.values[&server], json!("intellij-server"));
+    assert_eq!(got.user.values[&java], json!(false));
+    assert_eq!(
+        got.user.values[crate::intellisense::AGENTS_WAKE],
+        json!(false)
+    );
+    fx.stop().await;
+}
+
+/// A repository's `.coqo/settings.toml` from before #556 turns the
+/// language on, and is left as it is until Coqo writes to it.
+#[tokio::test]
+async fn a_former_switch_key_in_a_repository_file_still_applies() {
+    let fx = Fixture::start(None).await;
+    write(&fx.workspace_path(), "[intellisense]\njava = true\n");
+    let got = fx.get().await;
+    let on = crate::intellisense::language_setting("java");
+    let file = &got.workspaces[0].file;
+    assert!(file.problems.is_empty(), "{:?}", file.problems);
+    assert_eq!(file.values[&on], json!(true));
+    assert_eq!(
+        fx.svc.set_value(Some(&fx.workspace.0), &on),
+        Some(json!(true))
+    );
+    fx.stop().await;
+}
+
+/// No setting is a table of another: `settings.toml` could not hold both
+/// (#556).
+#[test]
+fn no_builtin_setting_key_is_a_table_of_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let registries = test_registries(dir.path());
+    let schema = Schema::from_registry(&registries.contributions);
+    assert!(schema.field("intellisense.kotlin.enabled").is_some());
+    assert!(schema.field("intellisense.kotlin.server").is_some());
+    assert_eq!(schema.collisions(), Vec::<String>::new());
+}

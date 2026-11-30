@@ -23,6 +23,8 @@ pub struct Schema {
     pub sections: Vec<SectionInfo>,
     /// Every field, by key.
     fields: BTreeMap<String, Setting>,
+    /// A former key of a field, with the field's key.
+    former: BTreeMap<String, String>,
 }
 
 /// "claude" → "Claude", "lang-web" → "Lang web".
@@ -89,6 +91,7 @@ impl Schema {
             })
             .collect();
         let mut fields = BTreeMap::new();
+        let mut former = BTreeMap::new();
         for (setting, provider) in settings {
             let key = setting.key.as_str();
             let home = by_id
@@ -116,6 +119,9 @@ impl Schema {
             if let Some(section) = by_id.get_mut(&home) {
                 section.info.fields.push(field_info(&setting));
             }
+            for old in &setting.former_keys {
+                former.insert(old.clone(), key.to_owned());
+            }
             fields.insert(key.to_owned(), setting);
         }
         let mut list: Vec<Building> = by_id
@@ -128,10 +134,61 @@ impl Schema {
                 .cmp(&rank(b))
                 .then_with(|| a.info.title.cmp(&b.info.title))
         });
-        Self {
+        let schema = Self {
             sections: list.into_iter().map(|b| b.info).collect(),
             fields,
+            former,
+        };
+        for problem in schema.collisions() {
+            tracing::error!("settings schema: {problem}");
         }
+        schema
+    }
+
+    /// Keys a `settings.toml` could not hold together: a key that is a
+    /// dotted prefix of another (`intellisense.kotlin` beside
+    /// `intellisense.kotlin.server`: one is a value, the other makes it a
+    /// table), and a former key that is still a field's key. Empty for a
+    /// good schema. (A former key may be a table of fields, as the switch
+    /// `intellisense.kotlin` is of `intellisense.kotlin.enabled`: a write
+    /// moves it before anything else, so the file can take them.)
+    pub fn collisions(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for key in self.fields.keys() {
+            let mut prefix = key.as_str();
+            while let Some((head, _)) = prefix.rsplit_once('.') {
+                if self.fields.contains_key(head) {
+                    out.push(format!("`{head}` is a setting and a table of `{key}`"));
+                }
+                prefix = head;
+            }
+        }
+        for (old, new) in &self.former {
+            if self.fields.contains_key(old) {
+                out.push(format!("`{old}` is a setting and a former key of `{new}`"));
+            }
+        }
+        out
+    }
+
+    /// The field key a file's `key` stands for: `key` itself, or the field
+    /// it is a former key of.
+    pub fn current_key<'a>(&'a self, key: &'a str) -> &'a str {
+        if self.fields.contains_key(key) {
+            return key;
+        }
+        self.former.get(key).map_or(key, String::as_str)
+    }
+
+    /// The former keys set in `raw` whose field isn't, with the field's key
+    /// and the value: what the next write moves.
+    pub fn moves(&self, raw: &RawValues) -> Vec<(String, String, Value)> {
+        raw.iter()
+            .filter_map(|(key, v)| {
+                let new = self.former.get(key)?;
+                (!raw.contains_key(new)).then(|| (key.clone(), new.clone(), v.value.clone()))
+            })
+            .collect()
     }
 
     /// The schema the mods in `registry` contribute.
@@ -167,12 +224,25 @@ impl Schema {
     ) -> (BTreeMap<String, Value>, Vec<SettingsProblem>) {
         let mut values = BTreeMap::new();
         let mut problems = Vec::new();
-        for (key, raw) in raw {
+        for (written, raw_value) in raw {
+            // A former key reads as its field, unless the file sets the
+            // field too.
+            let key = self.current_key(written);
             let problem = |message: String| SettingsProblem {
-                key: Some(key.clone()),
-                line: raw.line,
+                key: Some(key.to_owned()),
+                line: raw_value.line,
                 message,
             };
+            if key != written && raw.contains_key(key) {
+                problems.push(SettingsProblem {
+                    key: Some(written.clone()),
+                    ..problem(format!(
+                        "`{written}` is now `{key}`, which is set too: this one is ignored"
+                    ))
+                });
+                continue;
+            }
+            let raw = raw_value;
             let Some(field) = self.field(key) else {
                 problems.push(problem(format!("`{key}` is not a known setting")));
                 continue;
@@ -185,7 +255,7 @@ impl Schema {
             }
             match field.check_value(&raw.value) {
                 Ok(()) => {
-                    values.insert(key.clone(), raw.value.clone());
+                    values.insert(key.to_owned(), raw.value.clone());
                 }
                 Err(e) => problems.push(problem(format!("`{key}`: {e}"))),
             }
@@ -274,6 +344,95 @@ mod tests {
         assert_eq!(s.sections[2].provider, "coqo.claude");
         assert_eq!(s.sections[0].fields[0].scope, FieldScope::User);
         assert_eq!(s.sections[0].fields[0].default, json!("system"));
+    }
+
+    /// A key that is a table of another can't be saved beside it (#556).
+    #[test]
+    fn a_key_that_is_a_table_of_another_is_a_collision() {
+        let s = |keys: &[&str]| {
+            Schema::build(
+                Vec::new(),
+                keys.iter()
+                    .map(|k| (Setting::boolean(id(k), "x", false), "p".to_owned()))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            s(&["intellisense.kotlin", "intellisense.kotlin.server"]).collisions(),
+            ["`intellisense.kotlin` is a setting and a table of `intellisense.kotlin.server`"]
+        );
+        assert_eq!(
+            s(&["a", "a.b.c"]).collisions(),
+            ["`a` is a setting and a table of `a.b.c`"]
+        );
+        // Siblings and shared stems are fine.
+        assert!(
+            s(&[
+                "intellisense.kotlin.enabled",
+                "intellisense.kotlin.server",
+                "files.auto",
+                "files.auto_reveal"
+            ])
+            .collisions()
+            .is_empty()
+        );
+        let with_former = Schema::build(
+            Vec::new(),
+            vec![
+                (
+                    Setting::boolean(id("a.b"), "x", false).with_former_key("a.c"),
+                    "p".to_owned(),
+                ),
+                (Setting::boolean(id("a.c"), "x", false), "p".to_owned()),
+            ],
+        );
+        assert_eq!(
+            with_former.collisions(),
+            ["`a.c` is a setting and a former key of `a.b`"]
+        );
+    }
+
+    /// A former key reads as its setting, unless the file sets that too.
+    #[test]
+    fn a_former_key_reads_as_its_setting() {
+        let s = Schema::build(
+            Vec::new(),
+            vec![
+                (
+                    Setting::boolean(id("lang.kotlin.enabled"), "Kotlin", false)
+                        .with_former_key("lang.kotlin"),
+                    "p".to_owned(),
+                ),
+                (
+                    Setting::string(id("lang.kotlin.server"), "Server", ""),
+                    "p".to_owned(),
+                ),
+            ],
+        );
+        let raw = parse("s", "[lang]\nkotlin = true\n").unwrap();
+        let (values, problems) = s.check(&raw, false);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            values,
+            [("lang.kotlin.enabled".to_owned(), json!(true))].into()
+        );
+        assert_eq!(
+            s.moves(&raw),
+            [(
+                "lang.kotlin".to_owned(),
+                "lang.kotlin.enabled".to_owned(),
+                json!(true)
+            )]
+        );
+        // A bad value is the setting's problem.
+        let raw = parse("s", "[lang]\nkotlin = \"yes\"\n").unwrap();
+        let (_, problems) = s.check(&raw, false);
+        assert_eq!(problems[0].key.as_deref(), Some("lang.kotlin.enabled"));
+        assert_eq!(problems[0].line, Some(2));
+        // The new form needs nothing moved.
+        let raw = parse("s", "[lang.kotlin]\nenabled = true\nserver = \"x\"\n").unwrap();
+        assert!(s.moves(&raw).is_empty());
+        assert_eq!(s.check(&raw, false).0.len(), 2);
     }
 
     #[test]

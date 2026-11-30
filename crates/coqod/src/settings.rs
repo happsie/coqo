@@ -380,7 +380,8 @@ impl SettingsService {
         if let Some(workspace) = &p.workspace {
             self.track(workspace).await?;
         }
-        let mut state = self.lock();
+        let mut guard = self.lock();
+        let state = &mut *guard;
         let tracked = match &p.workspace {
             None => &mut state.user,
             Some(w) => state.workspaces.get_mut(w).ok_or_else(|| {
@@ -389,7 +390,11 @@ impl SettingsService {
         };
         tracked.reload();
         let text = tracked.text.clone().unwrap_or_default();
-        let out = match file::write_value(&tracked.label(), &text, &p.key, value.as_ref()) {
+        // Settings under a former key move to their key first, so this
+        // write can't collide with one (#556).
+        let written = migrate(&state.schema, tracked, &text)
+            .and_then(|text| file::write_value(&tracked.label(), &text, &p.key, value.as_ref()));
+        let out = match written {
             Ok(out) => out,
             Err(file::WriteError::Syntax(problem)) => {
                 return Err(ErrorObject::new(
@@ -413,7 +418,7 @@ impl SettingsService {
             })?;
             tracing::info!(key = %p.key, path = %tracked.path.display(), "setting written");
             if tracked.reload() {
-                self.changed(&mut state);
+                self.changed(state);
             }
         }
         Ok(SetResult {
@@ -448,6 +453,22 @@ impl SettingsService {
     pub fn follow(&self) -> Result<EventFeed<SettingsChanged>, ErrorObject> {
         self.changes.subscribe(None)
     }
+}
+
+/// `text` (`tracked`'s file) with each value set under a former key moved
+/// to its setting's key: `intellisense.kotlin = true` becomes
+/// `[intellisense.kotlin] enabled = true`. The old key goes first, so the
+/// new one can make its table. Nothing is lost: a former key whose setting
+/// is set too stays (it is reported, and ignored).
+fn migrate(schema: &Schema, tracked: &Tracked, text: &str) -> Result<String, file::WriteError> {
+    let label = tracked.label();
+    let mut out = text.to_owned();
+    for (old, new, value) in schema.moves(&tracked.raw) {
+        out = file::write_value(&label, &out, &old, None)?;
+        out = file::write_value(&label, &out, &new, Some(&value))?;
+        tracing::info!(from = %old, to = %new, path = %tracked.path.display(), "setting moved to its new key");
+    }
+    Ok(out)
 }
 
 /// Register `settings/*` on `router`.
