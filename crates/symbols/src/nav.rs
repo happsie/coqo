@@ -33,7 +33,7 @@
 //! Neither knows types: `cart.place()` finds every `place` it can rank, not
 //! the one `cart`'s type has.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -44,6 +44,7 @@ use coqo_syntax::{Document, Language, SymbolKind};
 
 use crate::file::{FileSymbols, LineStarts, Pos, family, indexed_language};
 use crate::index::FileKey;
+use crate::resolve::{Found, Resolver, Sym, View, World};
 use crate::search::exact;
 
 /// How a definition was found, most certain first.
@@ -53,6 +54,9 @@ pub enum Confidence {
     Declaration,
     /// A local declaration visible from the position.
     Local,
+    /// A member of the receiver's declared type, of an enclosing type, or
+    /// of their supertypes (#574).
+    Member,
     /// A definition of that name in the same file.
     SameFile,
     /// A definition the file imports.
@@ -108,6 +112,12 @@ pub struct DefinitionOutcome {
     pub identifier: Option<Identifier>,
     /// The candidates, best first.
     pub definitions: Vec<Definition>,
+    /// The scope, the imports and the declared types narrowed it to the
+    /// one definition: not a guess (#574).
+    pub resolved: bool,
+    /// The name is defined outside the workspace (a library, the JDK), as
+    /// far as the file's imports and declared types tell: nothing to go to.
+    pub external: bool,
 }
 
 /// How a reference was found.
@@ -115,8 +125,10 @@ pub struct DefinitionOutcome {
 pub enum RefConfidence {
     /// An identifier in the scope of the local it refers to.
     Scoped,
+    /// An identifier the resolver resolves to the same definition (#574).
+    Resolved,
     /// An identifier with the same name, in a file of the same language
-    /// family.
+    /// family: a possible reference.
     Name,
 }
 
@@ -192,12 +204,25 @@ pub fn is_identifier(node: Node<'_>) -> bool {
     k.ends_with("identifier") || k == "name" || k == "constant"
 }
 
+/// `n`, or the identifier it is the keyword of: Kotlin parses a name that
+/// is also a soft keyword (`get`, `set`, `value`) as a `simple_identifier`
+/// around that keyword.
+fn as_identifier(n: Node<'_>) -> Option<Node<'_>> {
+    if is_identifier(n) {
+        return Some(n);
+    }
+    n.parent().filter(|p| {
+        p.kind() == "simple_identifier" && p.byte_range() == n.byte_range() && p.child_count() == 1
+    })
+}
+
 /// The identifier node covering `offset`, or ending right at it.
-fn identifier_node<'t>(doc: &'t Document, offset: usize) -> Option<Node<'t>> {
+pub(crate) fn identifier_node<'t>(doc: &'t Document, offset: usize) -> Option<Node<'t>> {
     let root = doc.tree().root_node();
     let at = |o: usize| {
         root.descendant_for_byte_range(o, o)
-            .filter(|n| is_identifier(*n) && n.start_byte() <= o && o <= n.end_byte())
+            .and_then(as_identifier)
+            .filter(|n| n.start_byte() <= o && o <= n.end_byte())
     };
     at(offset).or_else(|| offset.checked_sub(1).and_then(at))
 }
@@ -241,7 +266,7 @@ pub fn identifier_at(doc: &Document, offset: usize) -> Option<Identifier> {
 }
 
 /// Every identifier node named `name` in `doc`, in order.
-fn occurrences<'t>(doc: &'t Document, name: &str) -> Vec<Node<'t>> {
+pub(crate) fn occurrences<'t>(doc: &'t Document, name: &str) -> Vec<Node<'t>> {
     let text = doc.text();
     let root = doc.tree().root_node();
     let mut out = Vec::new();
@@ -250,10 +275,11 @@ fn occurrences<'t>(doc: &'t Document, name: &str) -> Vec<Node<'t>> {
         if !whole_word(text, at, end) {
             continue;
         }
-        if let Some(n) = root.descendant_for_byte_range(at, end)
+        if let Some(n) = root
+            .descendant_for_byte_range(at, end)
+            .and_then(as_identifier)
             && n.start_byte() == at
             && n.end_byte() == end
-            && is_identifier(n)
         {
             out.push(n);
         }
@@ -323,6 +349,11 @@ fn declares(node: Node<'_>) -> bool {
     if !kind.contains("parameter") && !DECLARATIONS.contains(&kind) {
         return false;
     }
+    // A Java assignment (the grammar names its `operator`) never declares:
+    // `sb = new StrBuilder()` assigns the `sb` declared before it.
+    if kind == "assignment_expression" && decl.child_by_field_name("operator").is_some() {
+        return false;
+    }
     let named = ["name", "pattern", "left"]
         .iter()
         .filter_map(|f| decl.child_by_field_name(f))
@@ -375,7 +406,7 @@ fn contains(outer: Node<'_>, inner: Node<'_>) -> bool {
 
 /// The local declaration `node` (a use, not a member) refers to, and its
 /// scope.
-fn local_declaration<'t>(
+pub(crate) fn local_declaration<'t>(
     node: Node<'t>,
     uses: &[Node<'t>],
     qualified: bool,
@@ -474,11 +505,86 @@ fn mentions(line: &str, word: &str) -> bool {
             .any(|at| whole_word(line, at, at + word.len()))
 }
 
+/// A file ready for navigation: its syntax tree, its symbols, and what the
+/// resolver reads of it (its package, imports and declared types), worked
+/// out once per version of its text. A caller that keeps it (the daemon,
+/// per buffer revision) answers the next request in the same file without
+/// parsing again.
+pub struct Analyzed {
+    doc: Document,
+    symbols: Vec<coqo_syntax::Symbol>,
+    file: Arc<FileSymbols>,
+}
+
+impl std::fmt::Debug for Analyzed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Analyzed")
+            .field("doc", &self.doc)
+            .field("symbols", &self.symbols.len())
+            .finish()
+    }
+}
+
+impl Analyzed {
+    /// Analyze a parsed document.
+    pub fn new(doc: Document) -> Self {
+        let symbols = doc.symbols();
+        let file = Arc::new(FileSymbols::from_symbols(&doc, &symbols));
+        Self { doc, symbols, file }
+    }
+
+    /// The parsed document.
+    pub fn doc(&self) -> &Document {
+        &self.doc
+    }
+
+    /// Its definitions, as the index stores them.
+    pub fn file(&self) -> &Arc<FileSymbols> {
+        &self.file
+    }
+}
+
 /// The definition of the identifier at byte `offset` of `doc`, the text of
 /// `key`. `snapshot` and `overlay` are the index's files (see
 /// [`crate::search::search`]). At most `limit` candidates.
 pub fn definition_at(
     doc: &Document,
+    key: &FileKey,
+    offset: usize,
+    snapshot: &[(FileKey, Arc<FileSymbols>)],
+    overlay: &[(FileKey, Arc<FileSymbols>)],
+    limit: usize,
+) -> DefinitionOutcome {
+    let own = doc.symbols();
+    definition_with(doc, &own, None, key, offset, snapshot, overlay, limit)
+}
+
+/// [`definition_at`] in a file already [`Analyzed`].
+pub fn definition_in(
+    file: &Analyzed,
+    key: &FileKey,
+    offset: usize,
+    snapshot: &[(FileKey, Arc<FileSymbols>)],
+    overlay: &[(FileKey, Arc<FileSymbols>)],
+    limit: usize,
+) -> DefinitionOutcome {
+    definition_with(
+        &file.doc,
+        &file.symbols,
+        Some(&file.file),
+        key,
+        offset,
+        snapshot,
+        overlay,
+        limit,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn definition_with(
+    doc: &Document,
+    own: &[coqo_syntax::Symbol],
+    analyzed: Option<&FileSymbols>,
     key: &FileKey,
     offset: usize,
     snapshot: &[(FileKey, Arc<FileSymbols>)],
@@ -492,7 +598,6 @@ pub fn definition_at(
     };
     let ident = describe(doc, &lines, node);
     let language = doc.language().id();
-    let own = doc.symbols();
     let def = |s: &coqo_syntax::Symbol, confidence| Definition {
         file: key.clone(),
         name: s.name.clone(),
@@ -508,6 +613,8 @@ pub fn definition_at(
         return DefinitionOutcome {
             definitions: vec![def(s, Confidence::Declaration)],
             identifier: Some(ident),
+            resolved: true,
+            external: false,
         };
     }
     // 2. A local.
@@ -530,9 +637,51 @@ pub fn definition_at(
         return DefinitionOutcome {
             definitions: vec![local],
             identifier: Some(ident),
+            resolved: true,
+            external: false,
         };
     }
-    // 3. By name: this file, then the index.
+    // 3. The scoped resolver, for a language with an adapter (#574).
+    if let Some(adapter) = crate::lang::adapter(language) {
+        let world = World::new(snapshot, overlay, family(language));
+        let built;
+        let cur = match analyzed {
+            Some(f) => f,
+            None => {
+                built = FileSymbols::from_symbols(doc, own);
+                &built
+            }
+        };
+        let view = View::new(&world, key, cur);
+        let resolver = Resolver::new(&view, adapter, doc, own);
+        match resolver.definition(node) {
+            // Several found by name alone: the ranking below orders them.
+            Found::Some(syms, _, false) if syms.len() > 1 => {}
+            Found::Some(syms, how, certain) => {
+                let definitions: Vec<Definition> = syms
+                    .iter()
+                    .take(limit)
+                    .map(|s| found_definition(&view, *s, how))
+                    .collect();
+                return DefinitionOutcome {
+                    resolved: certain && definitions.len() == 1,
+                    external: false,
+                    definitions,
+                    identifier: Some(ident),
+                };
+            }
+            Found::External => {
+                return DefinitionOutcome {
+                    identifier: Some(ident),
+                    definitions: Vec::new(),
+                    resolved: false,
+                    external: true,
+                };
+            }
+            Found::Unknown => {}
+        }
+    }
+    // 4. By name: this file, then the index.
     let enclosing_type = own
         .iter()
         .rfind(|s| is_type_kind(s.kind) && s.range.start <= offset && offset < s.range.end)
@@ -645,6 +794,23 @@ pub fn definition_at(
     DefinitionOutcome {
         identifier: Some(ident),
         definitions: candidates.into_iter().map(|(_, d)| d).collect(),
+        resolved: false,
+        external: false,
+    }
+}
+
+/// A definition the resolver found.
+fn found_definition(view: &View<'_, '_>, s: Sym, how: Confidence) -> Definition {
+    let r = view.sym(s);
+    Definition {
+        file: view.key(s.file).clone(),
+        name: r.name().to_owned(),
+        kind: Some(r.kind()),
+        container: r.container().map(str::to_owned).collect(),
+        start: r.start(),
+        end: r.end(),
+        language: r.language(),
+        confidence: how,
     }
 }
 
@@ -656,6 +822,130 @@ fn preview(text: &str, lines: &LineStarts, line: usize) -> String {
         .chars()
         .take(PREVIEW_CHARS)
         .collect()
+}
+
+/// The index's files, for references the resolver checks (#574): see
+/// [`crate::search::search`].
+#[derive(Clone, Copy, Debug)]
+pub struct IndexFiles<'a> {
+    pub snapshot: &'a [(FileKey, Arc<FileSymbols>)],
+    pub overlay: &'a [(FileKey, Arc<FileSymbols>)],
+}
+
+/// Where a definition is, as references compare them: its file and the
+/// start of its name. A constructor stands for its class (the references
+/// of a class include `new Order(…)`, and the other way around).
+type Target = (FileKey, Pos);
+
+/// The class a constructor of `symbols` belongs to: the type named as its
+/// last container, in the same file.
+fn class_of(symbols: &FileSymbols, ctor: crate::file::SymbolRef<'_>) -> Option<Pos> {
+    let path: Vec<&str> = ctor.container().collect();
+    let (name, outer) = path.split_last()?;
+    symbols
+        .iter()
+        .find(|t| {
+            is_type_kind(t.kind()) && t.name() == *name && t.container().eq(outer.iter().copied())
+        })
+        .map(|t| t.start())
+}
+
+fn target_of(view: &View<'_, '_>, s: Sym) -> Target {
+    let r = view.sym(s);
+    let symbols = view.symbols(s.file);
+    let at = if r.kind() == SymbolKind::Constructor {
+        class_of(symbols, r).unwrap_or(r.start())
+    } else {
+        r.start()
+    };
+    (view.key(s.file).clone(), at)
+}
+
+/// The target of the definition whose name is at `range` in `cur` (a
+/// file's own symbols), if one is.
+fn declared_target(
+    key: &FileKey,
+    cur: &FileSymbols,
+    lines: &LineStarts,
+    text: &str,
+    range: &Range<usize>,
+) -> Option<Target> {
+    let start = lines.pos(text, range.start);
+    let r = cur.iter().find(|r| r.start() == start)?;
+    let at = if r.kind() == SymbolKind::Constructor {
+        class_of(cur, r).unwrap_or(start)
+    } else {
+        start
+    };
+    Some((key.clone(), at))
+}
+
+/// What the references of a JVM definition compare each name with: the
+/// definitions it may be, and the resolver (#574).
+struct Judge<'w, 'a> {
+    world: &'w World<'a>,
+    targets: HashSet<Target>,
+}
+
+impl Judge<'_, '_> {
+    /// The identifiers named `name` in `doc` (the text of `key`) that may
+    /// be the targets: those the resolver resolves to them are certain;
+    /// those it can't tell are possible; those it resolves elsewhere (a
+    /// local, another definition, a library) are left out.
+    fn refs_in(&self, doc: &Document, key: &FileKey, name: &str) -> Vec<Reference> {
+        // Each file in its own language's terms (Java and Kotlin together).
+        let Some(adapter) = crate::lang::adapter(doc.language().id()) else {
+            return refs_in(doc, key, name, None, RefConfidence::Name);
+        };
+        let text = doc.text();
+        let lines = LineStarts::new(text);
+        let own = doc.symbols();
+        let cur = FileSymbols::from_symbols(doc, &own);
+        let view = View::new(self.world, key, &cur);
+        let resolver = Resolver::new(&view, adapter, doc, &own);
+        let uses = occurrences(doc, name);
+        let mut out = Vec::new();
+        for &n in &uses {
+            let declared = own.iter().any(|s| s.name_range == n.byte_range());
+            let confidence = if declared {
+                match declared_target(key, &cur, &lines, text, &n.byte_range()) {
+                    Some(t) if self.targets.contains(&t) => RefConfidence::Resolved,
+                    Some(_) => continue,
+                    None => RefConfidence::Name,
+                }
+            } else if declares(n)
+                || local_declaration(n, &uses, describe(doc, &lines, n).qualifier.is_some())
+                    .is_some_and(|(d, _)| !own.iter().any(|s| s.name_range == d.byte_range()))
+            {
+                continue;
+            } else {
+                match resolver.definition(n) {
+                    Found::Some(syms, _, certain) => {
+                        let hit = syms
+                            .iter()
+                            .any(|s| self.targets.contains(&target_of(&view, *s)));
+                        match (hit, certain) {
+                            (true, true) => RefConfidence::Resolved,
+                            (false, true) => continue,
+                            _ => RefConfidence::Name,
+                        }
+                    }
+                    Found::External => continue,
+                    Found::Unknown => RefConfidence::Name,
+                }
+            };
+            let start = lines.pos(text, n.start_byte());
+            out.push(Reference {
+                file: key.clone(),
+                end: lines.pos(text, n.end_byte()),
+                preview: preview(text, &lines, start.line as usize),
+                definition: declared || declares(n),
+                confidence,
+                start,
+            });
+        }
+        out
+    }
 }
 
 /// The identifiers named `name` in `doc` (the text of `key`) as
@@ -693,12 +983,17 @@ fn refs_in(
 
 /// The references of the identifier at byte `offset` of `doc` (the text of
 /// `key`). `files` are the files the search may read, `read` reads one.
+/// With the `index`, the references of a definition the resolver knows
+/// (Java, Kotlin: #574) are checked one by one: those that resolve to it
+/// are [`RefConfidence::Resolved`], those it can't tell
+/// [`RefConfidence::Name`], and those that resolve elsewhere are left out.
 pub fn references_at(
     doc: &Document,
     key: &FileKey,
     offset: usize,
     files: &FileListing,
     read: ReadText<'_>,
+    index: Option<IndexFiles<'_>>,
     limits: RefLimits,
 ) -> ReferencesOutcome {
     let Some(node) = identifier_node(doc, offset) else {
@@ -707,10 +1002,15 @@ pub fn references_at(
     let lines = LineStarts::new(doc.text());
     let ident = describe(doc, &lines, node);
     let uses = occurrences(doc, &ident.name);
-    let local = if declares(node) && ident.qualifier.is_none() {
+    // A definition the index has (a field, a method) is not a local.
+    let own = doc.symbols();
+    let indexed = |d: Node<'_>| own.iter().any(|s| s.name_range == d.byte_range());
+    let local = if indexed(node) {
+        None
+    } else if declares(node) && ident.qualifier.is_none() {
         scope_of(node).map(|s| (node, s))
     } else {
-        local_declaration(node, &uses, ident.qualifier.is_some())
+        local_declaration(node, &uses, ident.qualifier.is_some()).filter(|(d, _)| !indexed(*d))
     };
     if let Some((_, scope)) = local {
         let mut references = refs_in(
@@ -736,13 +1036,38 @@ pub fn references_at(
             truncated,
         };
     }
-    let fam = family(doc.language().id());
-    let mut out = references_named(
+    let language = doc.language().id();
+    let fam = family(language);
+    let world = match (index, crate::lang::adapter(language)) {
+        (Some(ix), Some(adapter)) => Some((
+            World::new(ix.snapshot, ix.overlay, fam).with_names(),
+            adapter,
+        )),
+        _ => None,
+    };
+    let judge = world.as_ref().and_then(|(world, adapter)| {
+        let own = doc.symbols();
+        let cur = FileSymbols::from_symbols(doc, &own);
+        let targets: HashSet<Target> = if own.iter().any(|s| s.name_range == ident.range) {
+            declared_target(key, &cur, &lines, doc.text(), &ident.range)
+                .into_iter()
+                .collect()
+        } else {
+            let view = View::new(world, key, &cur);
+            match Resolver::new(&view, *adapter, doc, &own).definition(node) {
+                Found::Some(syms, _, true) => syms.iter().map(|s| target_of(&view, *s)).collect(),
+                _ => HashSet::new(),
+            }
+        };
+        (!targets.is_empty()).then_some(Judge { world, targets })
+    });
+    let mut out = search_named(
         &ident.name,
         Some(fam),
         files,
         Some((key, doc)),
         read,
+        judge.as_ref(),
         limits,
     );
     out.identifier = Some(ident);
@@ -760,6 +1085,19 @@ pub fn references_named(
     read: ReadText<'_>,
     limits: RefLimits,
 ) -> ReferencesOutcome {
+    search_named(name, family_filter, files, current, read, None, limits)
+}
+
+/// [`references_named`], checked by `judge` if given.
+fn search_named(
+    name: &str,
+    family_filter: Option<&str>,
+    files: &FileListing,
+    current: Option<(&FileKey, &Document)>,
+    read: ReadText<'_>,
+    judge: Option<&Judge<'_, '_>>,
+    limits: RefLimits,
+) -> ReferencesOutcome {
     if name.is_empty() || !name.chars().all(is_ident_char) {
         return ReferencesOutcome::default();
     }
@@ -770,8 +1108,12 @@ pub fn references_named(
         })
         .collect();
     let mut found: Vec<Reference> = Vec::new();
+    let refs_in = |doc: &Document, key: &FileKey| match judge {
+        Some(j) => j.refs_in(doc, key, name),
+        None => refs_in(doc, key, name, None, RefConfidence::Name),
+    };
     if let Some((ck, doc)) = current {
-        found.extend(refs_in(doc, ck, name, None, RefConfidence::Name));
+        found.extend(refs_in(doc, ck));
     }
     let count = AtomicUsize::new(found.len());
     let stop = AtomicBool::new(false);
@@ -810,7 +1152,7 @@ pub fn references_named(
                 continue;
             };
             let doc = Document::new(lang, text);
-            let refs = refs_in(&doc, key, name, None, RefConfidence::Name);
+            let refs = refs_in(&doc, key);
             if count.fetch_add(refs.len(), Ordering::Relaxed) + refs.len() > limits.max_results {
                 stop.store(true, Ordering::Relaxed);
             }

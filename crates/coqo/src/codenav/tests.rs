@@ -557,7 +557,7 @@ fn the_fallback_answers_approximately_without_a_server() {
             _: NavKind,
             origin: &super::Origin,
             _: &mut App,
-        ) -> coqo_ui::gpui::Task<Option<Vec<Location>>> {
+        ) -> coqo_ui::gpui::Task<Option<super::fallback::Approximate>> {
             let at = |line| Location {
                 target: Target::Workspace {
                     root: origin.root,
@@ -569,7 +569,7 @@ fn the_fallback_answers_approximately_without_a_server() {
                 origin: None,
                 server: "index".into(),
             };
-            coqo_ui::gpui::Task::ready(Some(vec![at(1), at(0)]))
+            coqo_ui::gpui::Task::ready(Some(vec![at(1), at(0)].into()))
         }
     }
     let mut ui = open_ui();
@@ -973,8 +973,8 @@ const SHOP: &str =
     "package shop\n\nclass Shop {\n    fun größe(): Int = 1\n    fun total(): Int = größe()\n}\n";
 
 /// With intellisense off, the symbol index (#301) answers: a definition
-/// jumps (UTF-8 columns after a non-ASCII name), references open labelled
-/// approximate.
+/// it resolved (#574) jumps with no label (UTF-8 columns after a non-ASCII
+/// name), references open labelled approximate.
 #[test]
 fn without_a_server_the_symbol_index_answers_approximately() {
     use coqo_protocol::methods::symbols as symm;
@@ -1009,13 +1009,10 @@ fn without_a_server_the_symbol_index_answers_approximately() {
     ui.navigate(&shop, NavKind::Definition);
     let def = SHOP.find("größe").unwrap();
     let line_start = SHOP[..def].rfind('\n').unwrap() + 1;
-    ui.wait_for("the approximate jump", |ui| {
+    ui.wait_for("the resolved jump", |ui| {
         ui.cursor(&shop) == Some(Pos::new(3, (def - line_start) as u32))
     });
-    assert_eq!(
-        ui.notice().as_deref(),
-        Some("Intellisense is off for Kotlin: these results are approximate")
-    );
+    assert_eq!(ui.notice(), None, "a resolved definition is no guess");
     ui.navigate(&shop, NavKind::References);
     ui.wait_for("the approximate references", |ui| {
         ui.active_tab::<ResultsTab>().is_some()
@@ -1080,6 +1077,59 @@ fn peek_shows_the_definition_inline_and_opens_it() {
     assert!(ui.cx.read(|cx| nav.read(cx).history().can_back()));
 }
 
+/// The index's labels (#574): a resolved definition jumps with none, a
+/// ranked one is "a best guess", and one in a library says it is outside
+/// the workspace.
+#[test]
+fn the_index_labels_its_answers_honestly() {
+    struct Answer(Vec<u32>, bool, bool);
+    impl super::fallback::ApproximateNav for Answer {
+        fn locate(
+            &self,
+            _: NavKind,
+            origin: &super::Origin,
+            cx: &mut App,
+        ) -> coqo_ui::gpui::Task<Option<super::fallback::Approximate>> {
+            let found = Fixed(self.0.clone()).locate(NavKind::Definition, origin, cx);
+            let (resolved, external) = (self.1, self.2);
+            cx.background_spawn(async move {
+                let mut found = found.await?;
+                found.resolved = resolved;
+                found.external = external;
+                Some(found)
+            })
+        }
+    }
+    let mut ui = open_ui();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let ask = |ui: &mut Ui, answer: Answer| {
+        ui.cx
+            .update(|cx| super::fallback::set_fallback(Rc::new(answer), cx));
+        ui.put_cursor(&cart, rat(CART, "total") + 1);
+        ui.navigate(&cart, NavKind::Definition);
+    };
+    // Resolved: there, no notice.
+    ask(&mut ui, Answer(vec![0], true, false));
+    ui.wait_for("the jump", |ui| ui.cursor(&cart) == Some(Pos::new(0, 3)));
+    assert_eq!(ui.notice(), None);
+    // Ranked by name: there, a best guess.
+    ask(&mut ui, Answer(vec![1], false, false));
+    ui.wait_for("the guess", |ui| ui.notice().is_some());
+    assert_eq!(
+        ui.notice().as_deref(),
+        Some("Intellisense is off for Kotlin: a best guess")
+    );
+    // A library's: nowhere to go.
+    ask(&mut ui, Answer(vec![], false, true));
+    ui.wait_for("the library notice", |ui| {
+        ui.notice().is_some_and(|n| n.contains("outside"))
+    });
+    assert_eq!(
+        ui.notice().as_deref(),
+        Some("Intellisense is off for Kotlin: it is defined outside the workspace")
+    );
+}
+
 /// A fallback answering lines of the origin's file (#301's place).
 struct Fixed(Vec<u32>);
 
@@ -1089,7 +1139,7 @@ impl super::fallback::ApproximateNav for Fixed {
         _: NavKind,
         origin: &super::Origin,
         _: &mut App,
-    ) -> coqo_ui::gpui::Task<Option<Vec<Location>>> {
+    ) -> coqo_ui::gpui::Task<Option<super::fallback::Approximate>> {
         let at = |line| Location {
             target: Target::Workspace {
                 root: origin.root,
@@ -1101,7 +1151,9 @@ impl super::fallback::ApproximateNav for Fixed {
             origin: None,
             server: "index".into(),
         };
-        coqo_ui::gpui::Task::ready(Some(self.0.iter().map(|l| at(*l)).collect()))
+        coqo_ui::gpui::Task::ready(Some(
+            self.0.iter().map(|l| at(*l)).collect::<Vec<_>>().into(),
+        ))
     }
 }
 

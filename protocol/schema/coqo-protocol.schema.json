@@ -3311,7 +3311,7 @@
       "type": "object"
     },
     "Confidence": {
-      "description": "How a definition was found, most certain first. All are heuristics: the\nsyntax layer knows names and scopes, not types.",
+      "description": "How a definition was found, most certain first. None involves a\ncompiler: the resolver reads names, scopes, imports and the types the\nsource writes down.",
       "oneOf": [
         {
           "const": "declaration",
@@ -3321,6 +3321,11 @@
         {
           "const": "local",
           "description": "A local (parameter, binding, loop variable) visible from the\nposition.",
+          "type": "string"
+        },
+        {
+          "const": "member",
+          "description": "A member of the receiver's declared type, of an enclosing type, or\nof their supertypes.",
           "type": "string"
         },
         {
@@ -4337,7 +4342,7 @@
       "description": "Result of [`DefinitionAt`].",
       "properties": {
         "approximate": {
-          "description": "Always `true`: found by heuristics, not a language server.",
+          "description": "Always `true`: found without a language server.",
           "type": "boolean"
         },
         "definitions": {
@@ -4346,6 +4351,10 @@
             "$ref": "#/$defs/DefinitionLocation"
           },
           "type": "array"
+        },
+        "external": {
+          "description": "The name is defined outside the workspace (a library, the JDK), as\nfar as the file's imports and declared types tell: nothing to go to.",
+          "type": "boolean"
         },
         "identifier": {
           "anyOf": [
@@ -4360,6 +4369,10 @@
         },
         "indexing": {
           "description": "The index is still being built: candidates in files not read yet\nare missing.",
+          "type": "boolean"
+        },
+        "resolved": {
+          "description": "The scope, the imports and the declared types narrowed it to the one\ndefinition. Otherwise the candidates are a ranked guess.",
           "type": "boolean"
         }
       },
@@ -12989,8 +13002,13 @@
           "type": "string"
         },
         {
+          "const": "resolved",
+          "description": "An identifier that resolves to the same definition (Java, Kotlin).",
+          "type": "string"
+        },
+        {
           "const": "name",
-          "description": "An identifier with the same name in a file of the same language\nfamily (Java and Kotlin; TypeScript, TSX and JavaScript). Never in a\ncomment or a string, but it may be another thing of that name.",
+          "description": "An identifier with the same name in a file of the same language\nfamily (Java and Kotlin; TypeScript, TSX and JavaScript). Never in a\ncomment or a string, but it may be another thing of that name: a\npossible reference.",
           "type": "string"
         }
       ]

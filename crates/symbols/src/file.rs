@@ -117,6 +117,105 @@ pub(crate) struct Record {
     pub end: Pos,
     /// The definition's first and last line.
     pub def_lines: (u32, u32),
+    /// What the language adapter read from the declaration
+    /// ([`SymbolRef::detail`]): a type's supertypes, a field's or a
+    /// function's declared type.
+    pub detail: (u32, u32),
+    /// A callable's parameters ([`Arity::encode`]); [`Arity::NONE`] for
+    /// the rest.
+    pub arity: u8,
+}
+
+/// How many arguments a callable takes, as its declaration says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Arity {
+    /// Its parameters (at most 62 are counted).
+    pub params: u8,
+    /// The last one is variadic (`String...`, `vararg`).
+    pub varargs: bool,
+    /// Some have default values (Kotlin), so fewer arguments are fine.
+    pub defaults: bool,
+}
+
+impl Arity {
+    /// Not a callable, or nothing is known.
+    pub const NONE: u8 = 0xff;
+
+    /// `params` parameters, none variadic or defaulted.
+    pub fn exact(params: usize) -> Self {
+        Self {
+            params: params.min(62) as u8,
+            varargs: false,
+            defaults: false,
+        }
+    }
+
+    /// Whether a call with `args` arguments fits.
+    pub fn accepts(self, args: usize) -> bool {
+        let n = usize::from(self.params);
+        args == n || (self.varargs && args + 1 >= n) || (self.defaults && args <= n)
+    }
+
+    pub(crate) fn encode(arity: Option<Self>) -> u8 {
+        match arity {
+            None => Self::NONE,
+            Some(a) => {
+                a.params.min(62)
+                    | if a.varargs { 0x40 } else { 0 }
+                    | if a.defaults { 0x80 } else { 0 }
+            }
+        }
+    }
+
+    pub(crate) fn decode(b: u8) -> Option<Self> {
+        (b != Self::NONE).then_some(Self {
+            params: b & 0x3f,
+            varargs: b & 0x40 != 0,
+            defaults: b & 0x80 != 0,
+        })
+    }
+}
+
+/// An import of a file, as its language writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImportRecord {
+    /// The imported path, `.`-separated (`shop.model.Item`, `shop.model`
+    /// for a wildcard).
+    pub path: (u32, u32),
+    /// The name it is imported as (`import a.B as C`); empty when none.
+    pub alias: (u32, u32),
+    /// [`IMPORT_WILDCARD`], [`IMPORT_STATIC`].
+    pub flags: u8,
+}
+
+pub(crate) const IMPORT_WILDCARD: u8 = 1;
+pub(crate) const IMPORT_STATIC: u8 = 2;
+
+/// One import of a file ([`FileSymbols::imports`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Import<'a> {
+    /// The imported path, `.`-separated: `shop.model.Item`, or the
+    /// package of a wildcard (`shop.model` for `shop.model.*`).
+    pub path: &'a str,
+    /// The name it is imported as (`import a.B as C`).
+    pub alias: Option<&'a str>,
+    /// `import a.b.*`.
+    pub wildcard: bool,
+    /// Java's `import static`.
+    pub is_static: bool,
+}
+
+impl<'a> Import<'a> {
+    /// The name the file uses for it: the alias, else the last part of the
+    /// path. `None` for a wildcard.
+    pub fn name(&self) -> Option<&'a str> {
+        if self.wildcard {
+            return None;
+        }
+        self.alias
+            .or_else(|| self.path.rsplit('.').next())
+            .filter(|s| !s.is_empty())
+    }
 }
 
 /// The bit set of the ASCII letters (case-folded), digits (one bit) and
@@ -139,12 +238,17 @@ pub(crate) fn byte_bit(b: u8) -> u32 {
     }
 }
 
-/// The definitions of one file.
+/// The definitions of one file, and what a resolver needs to know of the
+/// file itself: its package and its imports.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FileSymbols {
     language: &'static str,
     arena: String,
     records: Vec<Record>,
+    /// The package or namespace the file declares (`shop.cart`); empty
+    /// when none.
+    package: (u32, u32),
+    imports: Vec<ImportRecord>,
 }
 
 impl fmt::Debug for FileSymbols {
@@ -224,6 +328,32 @@ impl<'a> SymbolRef<'a> {
     pub(crate) fn mask(&self) -> u32 {
         self.record.mask
     }
+
+    /// What the language adapter read from the declaration: for a type,
+    /// its supertypes (see [`supertypes`](Self::supertypes)); for a type
+    /// alias, the aliased type; for a field, constant or variable, its
+    /// declared type; for a function or method, its return type. Types are
+    /// written as in the source, qualified or not, without type arguments.
+    /// A trailing `()` means "the result of calling that" (`val cart =
+    /// Cart()`). Empty when nothing is written.
+    pub fn detail(&self) -> &'a str {
+        self.file.slice(self.record.detail)
+    }
+
+    /// A type's declared supertypes (`extends`, `implements`, `:`).
+    pub fn supertypes(&self) -> impl Iterator<Item = &'a str> + 'a {
+        self.detail().split(SEP).filter(|s| !s.is_empty())
+    }
+
+    /// A callable's parameters, as declared.
+    pub fn arity(&self) -> Option<Arity> {
+        Arity::decode(self.record.arity)
+    }
+
+    /// The file it is in.
+    pub fn file(&self) -> &'a FileSymbols {
+        self.file
+    }
 }
 
 impl FileSymbols {
@@ -233,6 +363,8 @@ impl FileSymbols {
             language,
             arena: String::new(),
             records: Vec::new(),
+            package: (0, 0),
+            imports: Vec::new(),
         }
     }
 
@@ -244,10 +376,28 @@ impl FileSymbols {
 
     /// The definitions of a parsed document.
     pub fn from_document(doc: &Document) -> Self {
+        Self::from_symbols(doc, &doc.symbols())
+    }
+
+    /// The definitions of a parsed document whose symbols are already at
+    /// hand ([`Document::symbols`]): the records are in the same order, so
+    /// an index into `symbols` is one into the file. A language with a
+    /// resolver adapter ([`crate::lang`]) also gets its package, imports,
+    /// and each symbol's detail and arity.
+    pub fn from_symbols(doc: &Document, symbols: &[coqo_syntax::Symbol]) -> Self {
         let text = doc.text();
         let lines = LineStarts::new(text);
         let mut out = FileSymbolsBuilder::new(doc.language().id());
-        for s in doc.symbols().into_iter().take(MAX_SYMBOLS_PER_FILE) {
+        let adapter = crate::lang::adapter(doc.language().id());
+        let root = doc.tree().root_node();
+        if let Some(a) = adapter {
+            let facts = a.facts(root, text);
+            out.package(&facts.package);
+            for i in &facts.imports {
+                out.import(&i.path, i.alias.as_deref(), i.wildcard, i.is_static);
+            }
+        }
+        for s in symbols.iter().take(MAX_SYMBOLS_PER_FILE) {
             let start = lines.pos(text, s.name_range.start);
             let end = lines.pos(text, s.name_range.end);
             out.push(
@@ -258,8 +408,29 @@ impl FileSymbols {
                 end,
                 (to_u32(s.start_line), to_u32(s.end_line)),
             );
+            if let Some(a) = adapter
+                && let Some(def) = crate::lang::definition_node(root, s)
+            {
+                let (detail, arity) = a.detail(def, s.kind, text);
+                out.detail(&detail, arity);
+            }
         }
         out.finish()
+    }
+
+    /// The package or namespace the file declares; empty when none.
+    pub fn package(&self) -> &str {
+        self.slice(self.package)
+    }
+
+    /// Its imports, in order.
+    pub fn imports(&self) -> impl Iterator<Item = Import<'_>> {
+        self.imports.iter().map(|i| Import {
+            path: self.slice(i.path),
+            alias: Some(self.slice(i.alias)).filter(|a| !a.is_empty()),
+            wildcard: i.flags & IMPORT_WILDCARD != 0,
+            is_static: i.flags & IMPORT_STATIC != 0,
+        })
     }
 
     /// The language id.
@@ -296,27 +467,46 @@ impl FileSymbols {
         &self.arena[start..start + len as usize]
     }
 
-    pub(crate) fn parts(&self) -> (&str, &[Record]) {
-        (&self.arena, &self.records)
+    pub(crate) fn parts(&self) -> FileParts<'_> {
+        FileParts {
+            arena: &self.arena,
+            records: &self.records,
+            package: self.package,
+            imports: &self.imports,
+        }
     }
 
     pub(crate) fn from_parts(
         language: &'static str,
         arena: String,
         records: Vec<Record>,
+        package: (u32, u32),
+        imports: Vec<ImportRecord>,
     ) -> Option<Self> {
+        let fits = |(s, l): (u32, u32)| {
+            let (s, e) = (s as usize, s as usize + l as usize);
+            e <= arena.len() && arena.is_char_boundary(s) && arena.is_char_boundary(e)
+        };
         let ok = records.iter().all(|r| {
-            [r.name, r.container].iter().all(|&(s, l)| {
-                let (s, e) = (s as usize, s as usize + l as usize);
-                e <= arena.len() && arena.is_char_boundary(s) && arena.is_char_boundary(e)
-            }) && kind_at(r.kind).is_some()
-        });
+            [r.name, r.container, r.detail].into_iter().all(fits) && kind_at(r.kind).is_some()
+        }) && fits(package)
+            && imports.iter().all(|i| fits(i.path) && fits(i.alias));
         ok.then_some(Self {
             language,
             arena,
             records,
+            package,
+            imports,
         })
     }
+}
+
+/// A [`FileSymbols`]'s storage, for [`crate::persist`].
+pub(crate) struct FileParts<'a> {
+    pub arena: &'a str,
+    pub records: &'a [Record],
+    pub package: (u32, u32),
+    pub imports: &'a [ImportRecord],
 }
 
 /// Builds a [`FileSymbols`] one symbol at a time: for tests, benchmarks and
@@ -328,6 +518,8 @@ pub struct FileSymbolsBuilder {
     records: Vec<Record>,
     /// The last container path pushed, to share it.
     last_container: (u32, u32),
+    package: (u32, u32),
+    imports: Vec<ImportRecord>,
 }
 
 impl FileSymbolsBuilder {
@@ -338,6 +530,43 @@ impl FileSymbolsBuilder {
             arena: String::new(),
             records: Vec::new(),
             last_container: (0, 0),
+            package: (0, 0),
+            imports: Vec::new(),
+        }
+    }
+
+    fn put(&mut self, s: &str) -> (u32, u32) {
+        if s.is_empty() {
+            return (0, 0);
+        }
+        let at = to_u32(self.arena.len());
+        self.arena.push_str(s);
+        (at, to_u32(s.len()))
+    }
+
+    /// Set the package or namespace the file declares.
+    pub fn package(&mut self, package: &str) {
+        self.package = self.put(package);
+    }
+
+    /// Add an import.
+    pub fn import(&mut self, path: &str, alias: Option<&str>, wildcard: bool, is_static: bool) {
+        let path = self.put(path);
+        let alias = self.put(alias.unwrap_or_default());
+        self.imports.push(ImportRecord {
+            path,
+            alias,
+            flags: if wildcard { IMPORT_WILDCARD } else { 0 }
+                | if is_static { IMPORT_STATIC } else { 0 },
+        });
+    }
+
+    /// Set the last symbol's detail ([`SymbolRef::detail`]) and arity.
+    pub fn detail(&mut self, detail: &str, arity: Option<Arity>) {
+        let detail = self.put(detail);
+        if let Some(r) = self.records.last_mut() {
+            r.detail = detail;
+            r.arity = Arity::encode(arity);
         }
     }
 
@@ -385,6 +614,8 @@ impl FileSymbolsBuilder {
             start,
             end,
             def_lines,
+            detail: (0, 0),
+            arity: Arity::NONE,
         });
     }
 
@@ -392,10 +623,13 @@ impl FileSymbolsBuilder {
     pub fn finish(mut self) -> FileSymbols {
         self.arena.shrink_to_fit();
         self.records.shrink_to_fit();
+        self.imports.shrink_to_fit();
         FileSymbols {
             language: self.language,
             arena: self.arena,
             records: self.records,
+            package: self.package,
+            imports: self.imports,
         }
     }
 }
@@ -493,7 +727,7 @@ mod tests {
         assert_eq!(area.parent(), Some("Circle"));
         assert_eq!(f.get(0).unwrap().container_path("."), "shapes");
         // The second method reused the container string.
-        let (arena, records) = f.parts();
+        let FileParts { arena, records, .. } = f.parts();
         assert_eq!(records[1].container, records[2].container);
         assert_eq!(arena.matches("Circle").count(), 2, "{arena:?}");
     }

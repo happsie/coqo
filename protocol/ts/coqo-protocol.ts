@@ -1171,8 +1171,8 @@ export type CompletionResult = {
   rev: number;
 };
 
-/** How a definition was found, most certain first. All are heuristics: the syntax layer knows names and scopes, not types. */
-export type Confidence = "declaration" | "local" | "sameFile" | "imported" | "samePackage" | "nameMatch";
+/** How a definition was found, most certain first. None involves a compiler: the resolver reads names, scopes, imports and the types the source writes down. */
+export type Confidence = "declaration" | "local" | "member" | "sameFile" | "imported" | "samePackage" | "nameMatch";
 
 /** One entry of a select [`SessionConfigOption`]. */
 export type ConfigOptionValue = {
@@ -1490,14 +1490,18 @@ export type DefinitionLocation = {
 
 /** Result of [`DefinitionAt`]. */
 export type DefinitionResult = {
-  /** Always `true`: found by heuristics, not a language server. */
+  /** Always `true`: found without a language server. */
   approximate: boolean;
   /** The candidates, best first. Several when the name is defined in several places and nothing tells them apart. */
   definitions: Array<DefinitionLocation>;
+  /** The name is defined outside the workspace (a library, the JDK), as far as the file's imports and declared types tell: nothing to go to. */
+  external?: boolean;
   /** The identifier at the position; `null` when there is none. */
   identifier?: IdentifierAt | null;
   /** The index is still being built: candidates in files not read yet are missing. */
   indexing?: boolean;
+  /** The scope, the imports and the declared types narrowed it to the one definition. Otherwise the candidates are a ranked guess. */
+  resolved?: boolean;
 };
 
 /** Result of [`DeleteComment`]. */
@@ -4309,7 +4313,7 @@ export type ReadResult = {
 };
 
 /** How a reference was found. */
-export type ReferenceConfidence = "scoped" | "name";
+export type ReferenceConfidence = "scoped" | "resolved" | "name";
 
 /** A reference [`ReferencesAt`] found. */
 export type ReferenceLocation = {

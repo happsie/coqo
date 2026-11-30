@@ -423,7 +423,9 @@ async fn definition_and_references_across_java_and_kotlin() {
     assert_eq!(def.path, "src/main/kotlin/shop/Cart.kt");
     assert_eq!(def.range.start, Position::new(3, 8));
     assert_eq!(def.container, ["Cart"]);
-    assert_eq!(def.confidence, Confidence::Imported);
+    // `cart` is declared `Cart`: a member of the imported type, resolved.
+    assert_eq!(def.confidence, Confidence::Member);
+    assert!(r.resolved && !r.external);
 
     // The parameter `cart` is a local.
     let r = d
@@ -454,10 +456,11 @@ async fn definition_and_references_across_java_and_kotlin() {
             ("src/main/kotlin/shop/Cart.kt".to_owned(), 3, true),
         ]
     );
+    // Each resolved through the receiver's declared type (#574).
     assert!(
         r.references
             .iter()
-            .all(|r| r.confidence == ReferenceConfidence::Name)
+            .all(|r| r.confidence == ReferenceConfidence::Resolved)
     );
     assert!(r.approximate && !r.local && !r.truncated);
 
@@ -473,6 +476,40 @@ async fn definition_and_references_across_java_and_kotlin() {
         .await
         .unwrap();
     assert_eq!(r.references.len(), 2, "{r:?}");
+}
+
+/// A file is analyzed once per version of its text (#574): the next click
+/// reuses it, and an edit is seen at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn definitions_follow_edits_of_an_analyzed_file() {
+    let (data, folder) = (tempfile::tempdir().unwrap(), project());
+    let d = Daemon::start(data.path(), folder.path()).await;
+    let java = "src/main/java/shop/CheckoutService.java";
+    let total = |r: &sm::DefinitionResult| {
+        r.definitions
+            .iter()
+            .map(|d| (d.path.clone(), d.range.start.line))
+            .collect::<Vec<_>>()
+    };
+    let cart = vec![("src/main/kotlin/shop/Cart.kt".to_owned(), 3)];
+    for _ in 0..2 {
+        let r = d
+            .client
+            .request::<sm::DefinitionAt>(d.at(java, 6, 21))
+            .await
+            .unwrap();
+        assert_eq!(total(&r), cart);
+    }
+    // A line typed above moves `cart.total()` down one.
+    let open = d.open(java).await;
+    d.type_at_start(&open, "\n").await;
+    let r = d
+        .client
+        .request::<sm::DefinitionAt>(d.at(java, 7, 21))
+        .await
+        .unwrap();
+    assert_eq!(total(&r), cart);
+    assert!(r.resolved);
 }
 
 /// Budget (ADR 0043): a 200k-file repository is indexed in the background

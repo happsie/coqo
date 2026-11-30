@@ -35,7 +35,7 @@
 //! `find_references_approx` tools, #205); `symbols/definitionAt` is the
 //! daemon token's (the editor's navigation, #451).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -53,7 +53,7 @@ use coqo_protocol::methods::symbols::{
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
 use coqo_protocol::{Access, ErrorObject, Router};
 use coqo_storage::DataDirs;
-use coqo_symbols::nav::{self, RefLimits};
+use coqo_symbols::nav::{self, Analyzed, RefLimits};
 use coqo_symbols::{
     FileKey, FileSymbols, MAX_FILE_BYTES, Pos, SearchQuery, Snapshot, Stamp, SymbolIndex,
     indexed_language, persist,
@@ -319,6 +319,23 @@ fn join(root: &Path, rel: &str) -> PathBuf {
     p
 }
 
+/// Which text of a file an analysis is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Version {
+    /// An open buffer's, at a revision.
+    Buffer(BufferId, u64),
+    /// The file on disk, at a stamp.
+    Disk(Stamp),
+}
+
+/// How many analyzed files navigation keeps (#574): the files the user is
+/// reading and jumping between.
+const ANALYZED_KEPT: usize = 8;
+
+/// Analyzed files: workspace, file, version, analysis; the most recently
+/// used last.
+type AnalyzedFiles = VecDeque<(WorkspaceId, FileKey, Version, Arc<Analyzed>)>;
+
 /// An open buffer's symbols, at a revision.
 #[derive(Debug, Clone)]
 struct Overlaid {
@@ -334,6 +351,7 @@ pub struct SymbolService {
     data: Option<DataDirs>,
     indexes: Mutex<HashMap<WorkspaceId, Arc<WorkspaceSymbols>>>,
     overlays: Mutex<HashMap<BufferId, Overlaid>>,
+    analyzed: Mutex<AnalyzedFiles>,
     providers: Mutex<Vec<Arc<dyn WorkspaceSymbolProvider>>>,
 }
 
@@ -406,6 +424,7 @@ impl SymbolService {
             data,
             indexes: Mutex::default(),
             overlays: Mutex::default(),
+            analyzed: Mutex::default(),
             providers: Mutex::default(),
         });
         let weak = Arc::downgrade(&svc);
@@ -532,7 +551,15 @@ impl SymbolService {
                     Some(o) if o.rev == rev && o.key == key => {
                         out.push((key, Arc::clone(&o.symbols)));
                     }
-                    _ => todo.push((buffer, key)),
+                    // Navigation just analyzed this text: its symbols.
+                    _ => match self.cached(id, &key, Version::Buffer(buffer, rev)) {
+                        Some(a) => {
+                            let symbols = Arc::clone(a.file());
+                            out.push((key.clone(), Arc::clone(&symbols)));
+                            cache.insert(buffer, Overlaid { rev, key, symbols });
+                        }
+                        None => todo.push((buffer, key)),
+                    },
                 }
             }
         }
@@ -659,25 +686,39 @@ impl SymbolService {
         Ok(result)
     }
 
-    /// The file at `p` as a parsed document (its buffer's text if open),
-    /// and its key; `None` for a file in no bundled language (no
-    /// identifiers to find).
-    async fn document(
+    /// The file at `p` parsed and analyzed for navigation (its buffer's
+    /// text if open), and its key; `None` for a file in no bundled language
+    /// (no identifiers to find). The last few analyses are kept per version
+    /// of the text (a buffer's revision, a file's stamp), so the next click
+    /// in the same file doesn't parse it again (#574).
+    async fn analyzed(
         &self,
         p: &PositionParams,
-    ) -> Result<Option<(FileKey, Document)>, ErrorObject> {
+    ) -> Result<Option<(FileKey, Arc<Analyzed>)>, ErrorObject> {
         let resolved = self
             .workspaces
             .resolve_file(p.workspace.clone(), p.root, p.path.clone())
             .await?;
         let key = FileKey::new(p.root.0, p.path.trim_start_matches("./"));
-        let text = match self.buffers.buffer_at(&p.workspace, &resolved.real) {
-            Some(b) => self.buffers.text(b),
-            None => None,
-        };
+        let buffer = self.buffers.buffer_at(&p.workspace, &resolved.real);
         let real = resolved.real.clone();
+        let now = match buffer {
+            Some(b) => self.buffers.rev(b).map(|rev| Version::Buffer(b, rev)),
+            None => Stamp::read(&real).map(Version::Disk),
+        };
+        if let Some(v) = now
+            && let Some(hit) = self.cached(&p.workspace, &key, v)
+        {
+            return Ok(Some((key, hit)));
+        }
+        // The revision and the text taken together, for what is kept.
+        let (version, text) = match buffer.map(|b| (b, self.buffers.head(b))) {
+            Some((b, Ok((rev, t)))) => (Some(Version::Buffer(b, rev)), Some(t)),
+            Some((_, Err(_))) => (None, None),
+            None => (now, None),
+        };
         let path = p.path.clone();
-        tokio::task::spawn_blocking(move || {
+        let analyzed = tokio::task::spawn_blocking(move || {
             let text = match text {
                 Some(t) => t,
                 None => std::fs::read_to_string(&real).map_err(|e| {
@@ -687,10 +728,38 @@ impl SymbolService {
                     )
                 })?,
             };
-            Ok(Language::detect(&path, &text).map(|lang| (key, Document::new(lang, text))))
+            Ok::<_, ErrorObject>(
+                Language::detect(&path, &text)
+                    .map(|lang| Arc::new(Analyzed::new(Document::new(lang, text)))),
+            )
         })
         .await
-        .map_err(|e| ErrorObject::internal(format!("symbols task failed: {e}")))?
+        .map_err(|e| ErrorObject::internal(format!("symbols task failed: {e}")))??;
+        let Some(analyzed) = analyzed else {
+            return Ok(None);
+        };
+        if let Some(v) = version {
+            let mut kept = self.analyzed.lock().unwrap_or_else(|e| e.into_inner());
+            kept.retain(|(ws, k, _, _)| !(*ws == p.workspace && *k == key));
+            kept.push_back((p.workspace.clone(), key.clone(), v, Arc::clone(&analyzed)));
+            while kept.len() > ANALYZED_KEPT {
+                kept.pop_front();
+            }
+        }
+        Ok(Some((key, analyzed)))
+    }
+
+    /// The kept analysis of `key` at `version`, if any.
+    fn cached(&self, ws: &WorkspaceId, key: &FileKey, version: Version) -> Option<Arc<Analyzed>> {
+        let mut kept = self.analyzed.lock().unwrap_or_else(|e| e.into_inner());
+        let at = kept
+            .iter()
+            .position(|(w, k, v, _)| w == ws && k == key && *v == version)?;
+        // The most recently used last.
+        let entry = kept.remove(at)?;
+        let hit = Arc::clone(&entry.3);
+        kept.push_back(entry);
+        Some(hit)
     }
 
     /// `symbols/definitionAt`.
@@ -699,11 +768,13 @@ impl SymbolService {
         p: PositionParams,
     ) -> Result<DefinitionResult, ErrorObject> {
         let ws = self.index_of(&p.workspace).await?;
-        let Some((key, doc)) = self.document(&p).await? else {
+        let Some((key, file)) = self.analyzed(&p).await? else {
             return Ok(DefinitionResult {
                 identifier: None,
                 definitions: Vec::new(),
                 approximate: true,
+                resolved: false,
+                external: false,
                 indexing: !*ws.ready.borrow(),
             });
         };
@@ -712,9 +783,9 @@ impl SymbolService {
         let indexing = !*ws.ready.borrow();
         let position = p.position;
         tokio::task::spawn_blocking(move || {
-            let offset =
-                coqo_symbols::LineStarts::new(doc.text()).offset(doc.text(), from_pos(position));
-            let out = nav::definition_at(&doc, &key, offset, &snapshot, &overlay, 20);
+            let text = file.doc().text();
+            let offset = coqo_symbols::LineStarts::new(text).offset(text, from_pos(position));
+            let out = nav::definition_in(&file, &key, offset, &snapshot, &overlay, 20);
             DefinitionResult {
                 identifier: out.identifier.map(identifier),
                 definitions: out
@@ -732,6 +803,8 @@ impl SymbolService {
                     })
                     .collect(),
                 approximate: true,
+                resolved: out.resolved,
+                external: out.external,
                 indexing,
             }
         })
@@ -752,7 +825,7 @@ impl SymbolService {
             )));
         }
         let ws = self.index_of(&p.at.workspace).await?;
-        let Some((key, doc)) = self.document(&p.at).await? else {
+        let Some((key, file)) = self.analyzed(&p.at).await? else {
             return Ok(ReferencesResult {
                 identifier: None,
                 references: Vec::new(),
@@ -764,6 +837,8 @@ impl SymbolService {
             });
         };
         let listing = ws.lock().listing();
+        let overlay = self.overlay(&p.at.workspace, &ws).await;
+        let snapshot = ws.lock().snapshot();
         let indexing = !*ws.ready.borrow();
         // Open buffers are read in their current text.
         let mut open: HashMap<FileKey, String> = HashMap::new();
@@ -786,14 +861,18 @@ impl SymbolService {
                 }
                 std::fs::read_to_string(abs).ok()
             };
-            let offset =
-                coqo_symbols::LineStarts::new(doc.text()).offset(doc.text(), from_pos(position));
+            let text = file.doc().text();
+            let offset = coqo_symbols::LineStarts::new(text).offset(text, from_pos(position));
             let out = nav::references_at(
-                &doc,
+                file.doc(),
                 &key,
                 offset,
                 &listing,
                 &read,
+                Some(nav::IndexFiles {
+                    snapshot: &snapshot,
+                    overlay: &overlay,
+                }),
                 RefLimits {
                     max_results: limit as usize,
                     deadline: Some(Instant::now() + REFERENCES_BUDGET),
@@ -812,6 +891,7 @@ impl SymbolService {
                         definition: r.definition,
                         confidence: match r.confidence {
                             nav::RefConfidence::Scoped => sm::ReferenceConfidence::Scoped,
+                            nav::RefConfidence::Resolved => sm::ReferenceConfidence::Resolved,
                             nav::RefConfidence::Name => sm::ReferenceConfidence::Name,
                         },
                     })
@@ -882,6 +962,7 @@ fn confidence(c: nav::Confidence) -> sm::Confidence {
     match c {
         N::Declaration => W::Declaration,
         N::Local => W::Local,
+        N::Member => W::Member,
         N::SameFile => W::SameFile,
         N::Imported => W::Imported,
         N::SamePackage => W::SamePackage,
