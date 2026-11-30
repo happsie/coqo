@@ -15,6 +15,10 @@
 //! of its code rows, and a step being added is a field ([`RowKind::NewStep`])
 //! at the place it goes, among the ghost rows.
 //!
+//! The proposing session's open questions pinned to code (#561) have a row
+//! under the line they are pinned to, when that file is in the review, so
+//! the user sees them where they read, not only in the Questions pane.
+//!
 //! Each row that must be seen carries a stable key: an element is seen
 //! once every one of its keyed rows has been on screen long enough.
 //! A shape's keyed rows are its file's added and removed lines (or its
@@ -25,8 +29,21 @@ use std::collections::{HashMap, HashSet};
 
 use coqo_protocol::methods::{
     git::LineKind,
-    skeletons::{Decision, ReviewGaps, Skeleton, SkeletonAnchor},
+    questions::QuestionId,
+    skeletons::{Decision, ReviewGaps, ShapeChange, Skeleton, SkeletonAnchor},
+    workspace::RootId,
 };
+
+/// An open question of the proposing session, pinned to a line of the
+/// worktree (#561).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pinned {
+    pub id: QuestionId,
+    pub root: RootId,
+    pub path: String,
+    /// The 0-based worktree line it is pinned to (its first).
+    pub line: u32,
+}
 
 use super::source::{Compare, StubFile};
 
@@ -142,6 +159,8 @@ pub enum RowKind {
     Composer,
     /// Decision `id`'s popover.
     Decision(String),
+    /// An open question of the proposing session, under its line.
+    Question(QuestionId),
     /// The bottom of a file's card.
     End(usize),
 }
@@ -182,6 +201,8 @@ pub struct Rows {
     pub decisions: HashMap<String, usize>,
     /// Each element's probe keys (by element id).
     pub probes: HashMap<String, Vec<String>>,
+    /// The row of each question shown in the diff.
+    pub questions: HashMap<QuestionId, usize>,
 }
 
 /// What the rows are built from.
@@ -199,6 +220,8 @@ pub struct Input<'a> {
     pub editing_stub: Option<usize>,
     /// The step being added.
     pub new_step: Option<NewStepAt>,
+    /// The proposing session's open questions pinned to code.
+    pub questions: &'a [Pinned],
 }
 
 /// The 0-based worktree line a step goes after.
@@ -331,6 +354,25 @@ fn ghosts(input: &Input, fi: usize) -> Vec<(usize, Ghost)> {
     }
     // Stable: by place, then in the order added.
     out.sort_by_key(|(at, _)| *at);
+    out
+}
+
+/// The questions pinned in file `fi`'s worktree file, as (insert before
+/// line index, question), in order: under the line they are pinned to.
+fn asked(input: &Input, fi: usize) -> Vec<(usize, QuestionId)> {
+    let file = &input.files[fi];
+    if file.change == Some(ShapeChange::Add) {
+        // Nothing in the worktree to pin to yet.
+        return Vec::new();
+    }
+    let worktree_path = file.orig_path.as_deref().unwrap_or(&file.path);
+    let mut out: Vec<(usize, QuestionId)> = input
+        .questions
+        .iter()
+        .filter(|q| q.root == file.root && q.path == worktree_path)
+        .map(|q| (insertion(file, to_new(file, q.line)), q.id))
+        .collect();
+    out.sort_by_key(|(at, id)| (*at, id.0));
     out
 }
 
@@ -480,6 +522,7 @@ pub fn rows(input: &Input) -> Rows {
         }
         // Which lines show.
         let ghosts = ghosts(input, fi);
+        let asked = asked(input, fi);
         let mut keep = vec![false; lines.len()];
         let mark = |at: usize, keep: &mut Vec<bool>| {
             let lo = at.saturating_sub(CONTEXT);
@@ -489,7 +532,11 @@ pub fn rows(input: &Input) -> Rows {
         for &i in &changed {
             mark(i, &mut keep);
         }
-        for (at, _) in &ghosts {
+        for at in ghosts
+            .iter()
+            .map(|(at, _)| at)
+            .chain(asked.iter().map(|(at, _)| at))
+        {
             // Around the place: the line before it and the one after.
             mark(at.saturating_sub(1), &mut keep);
             if *at < lines.len() {
@@ -535,6 +582,7 @@ pub fn rows(input: &Input) -> Rows {
         }
         // Emit.
         let mut g = 0;
+        let mut q = 0;
         let mut i = 0;
         let last_ghost: HashMap<usize, usize> = ghosts
             .iter()
@@ -585,12 +633,22 @@ pub fn rows(input: &Input) -> Rows {
                 }
                 g += 1;
             }
+            while q < asked.len() && asked[q].0 == i {
+                let id = asked[q].1;
+                out.questions.insert(id, out.rows.len());
+                out.rows.push(Row::new(RowKind::Question(id), None));
+                q += 1;
+            }
             if i >= lines.len() {
                 break;
             }
             if !keep[i] {
                 let start = i;
-                while i < lines.len() && !keep[i] && !(g < ghosts.len() && ghosts[g].0 == i) {
+                while i < lines.len()
+                    && !keep[i]
+                    && !(g < ghosts.len() && ghosts[g].0 == i)
+                    && !(q < asked.len() && asked[q].0 == i)
+                {
                     i += 1;
                 }
                 out.rows.push(Row::new(
