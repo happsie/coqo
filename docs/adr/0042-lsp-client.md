@@ -110,7 +110,7 @@ Full capabilities are offered:
 - When the supervisor gives up, the state is `Failed` and the instance is removed. `lsp/start` tries again.
 - `lsp/stop` sends `shutdown` and then `exit`, and the process is stopped if it hangs (`shutdown_timeout`, 3 s).
 - **Idle:** an instance with no open buffer in its project root for 30 minutes is shut down. Its server stays enabled, and opening a file of that root starts it again.
-- State is `Missing`, `Starting`, `Indexing` (while work-done progress is open), `Ready`, `Restarting`, `Failed` or `Stopped`, with pid, tree RSS (`tree_usage`), restarts and progress, on `lsp/servers` and the `lsp/events` topic.
+- State is `Missing`, `Starting`, `Indexing` (while the project loads: work-done progress is open, or the server's ready signal has not arrived), `Ready`, `Restarting`, `Failed` or `Stopped`, with pid, tree RSS (`tree_usage`), restarts and progress, on `lsp/servers` and the `lsp/events` topic.
 - **Latency budget:** the client must add under 5 ms to a definition round trip. Measured over the mock (Linux, debug build):
 
   | Path | p50 |
@@ -257,6 +257,8 @@ Two seams are left to **#83**, which needs them first. They are designed here so
   - kotlin-lsp: `intellij/workspaceImportState` with `/phase` equal to `"FINISHED"`;
   - JDT LS: `language/status` with `/type` equal to `"ServiceReady"`.
   - An instance with one stays `Indexing` after `initialize` until that notification arrives, rather than going `Ready` when work-done progress ends. A restart waits for it again. Requests are answered meanwhile; the state only says the project is still loading.
+  - **The signal decides, both ways** (#520). After it, work-done progress is background work: the instance stays `Ready` and the progress is still listed. IntelliJ-family servers (kotlin-lsp, the IntelliJ server) report thousands of short "Indexing" tasks a minute for as long as they run while answering requests normally; counting those as loading kept the bolt at "indexing 0%" forever. Servers without a signal are `Indexing` while their progress runs, as before.
+  - Work in progress is listed oldest first, so the bolt shows the long-running import or index rather than the latest short task. The bolt service does not re-publish a `Ready` server's progress as a language change.
 
 ## Consequences
 
