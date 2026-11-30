@@ -492,7 +492,7 @@ impl SkeletonReview {
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| self.marks_open_decision(&r.decisions))
+            .filter(|(_, r)| r.range.is_some())
             .map(|(ix, _)| ix)
             .collect()
     }
@@ -3102,7 +3102,8 @@ impl SkeletonReview {
         };
         let decided = !decisions.is_empty();
         // The open decision's range: the walkthrough's sand bar and outline (#529).
-        let marked = self.marks_open_decision(decisions);
+        let range = self.rows.rows.get(ix).and_then(|r| r.range);
+        let marked = range.is_some();
         let commented = l.new_line.is_some_and(|n| {
             self.comments.iter().any(|c| {
                 c.at == CommentAt::Line {
@@ -3165,12 +3166,7 @@ impl SkeletonReview {
                     })
                     .when(commented, |d| d.border_l_3().border_color(p.sand.hsla()))
                     .when(marked, |d| {
-                        d.border_l_3()
-                            .border_color(p.sand.hsla())
-                            .border_t_1()
-                            .border_b_1()
-                            .border_r_1()
-                            .rounded_r(px(4.))
+                        range_edges(d.border_l_3().border_color(p.sand.hsla()), range)
                     })
                     .child(if decided {
                         div()
@@ -3264,14 +3260,6 @@ impl SkeletonReview {
                 )
             })
             .into_any_element()
-    }
-
-    /// Whether one of `decisions` is the open popover's: its row is the
-    /// anchor range the popover marks.
-    fn marks_open_decision(&self, decisions: &[String]) -> bool {
-        self.open_decision
-            .as_deref()
-            .is_some_and(|open| decisions.iter().any(|d| d == open))
     }
 
     fn render_chip(&self, s: &Skeleton, id: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -3506,15 +3494,17 @@ impl SkeletonReview {
                     .bg(band)
                     .group_hover(group.clone(), |d| d.bg(vivid.opacity(0.18)))
                     .when(commented, |d| d.border_l_3().border_color(p.sand.hsla()))
-                    .when(self.marks_open_decision(decisions), |d| {
-                        d.bg(p.sand.alpha(0.10))
-                            .border_l_3()
-                            .border_color(p.sand.hsla())
-                            .border_t_1()
-                            .border_b_1()
-                            .border_r_1()
-                            .rounded_r(px(4.))
-                    })
+                    .when(
+                        self.rows.rows.get(ix).is_some_and(|r| r.range.is_some()),
+                        |d| {
+                            range_edges(
+                                d.bg(p.sand.alpha(0.10))
+                                    .border_l_3()
+                                    .border_color(p.sand.hsla()),
+                                self.rows.rows[ix].range,
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -4596,4 +4586,18 @@ impl TabItem for SkeletonReview {
     fn focus_handle(&self, _: &App) -> Option<FocusHandle> {
         Some(self.focus.clone())
     }
+}
+
+/// The outline of a range's rows: the right edge on each, the top on the
+/// first and the bottom on the last, so a range reads as one box.
+fn range_edges<E: coqo_ui::gpui::Styled>(d: E, range: Option<(bool, bool)>) -> E {
+    let (first, last) = range.unwrap_or((true, true));
+    let mut d = d.border_r_1();
+    if first {
+        d = d.border_t_1().rounded_tr(px(4.));
+    }
+    if last {
+        d = d.border_b_1().rounded_br(px(4.));
+    }
+    d
 }

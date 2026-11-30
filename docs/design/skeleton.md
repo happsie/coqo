@@ -84,7 +84,7 @@ The stub diff is the board-4 diff body, unified, one card per file in proposal o
   - A step the user reworded has "· edited by you" after it in 11 px `text_subtle`.
   - A step with a decision has a chip on the right: "◆ Decision · not answered" (`sand` text on `sand` 16 %), or "✓ <answer>" (`sage` on `sage` 16 %). A click on the chip opens the popover.
 - **Decisions on shape elements:** on the element's line. A `sand` ◆ goes in the gutter, with the board-2 tint (`sand` 7 %) and a 2 px `sand` inset on the line number, and the same chip on the right.
-- **The open decision's range** is marked as the walkthrough's active step is (#529): while its popover is open, its row (step or line) has a 3 px `sand` bar at the left edge, a 1 px `sand` outline round it and a `sand` 10 % fill. Closing the popover clears it.
+- **The open decision's range** is marked as the walkthrough's active step is (#529): while its popover is open, every row it is about (all the changed lines of its element, or all the current steps of a flow) has a 3 px `sand` bar at the left edge and a `sand` 10 % fill, and the rows together have one 1 px `sand` outline (top on the first row, bottom on the last). A one-row decision has the whole outline on its row. Closing the popover clears it.
 
 ### Editing in the review (v1)
 

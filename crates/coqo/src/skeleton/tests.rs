@@ -1713,7 +1713,7 @@ fn the_open_decision_marks_its_range_and_closing_it_clears_the_mark() {
     });
     ui.wait_for("the popover", |ui| ui.exists("skeleton-decision"));
     let marked = ui.cx.read(|cx| review.read(cx).marked_rows());
-    assert_eq!(marked.len(), 1, "the decision's host row is marked");
+    assert_eq!(marked.len(), 2, "both of the flow's steps are marked");
     ui.cx.update(|cx| {
         cx.update_window(ui.window, |_, window, cx| {
             review.update(cx, |r, cx| r.close_decision(window, cx))
@@ -1722,6 +1722,91 @@ fn the_open_decision_marks_its_range_and_closing_it_clears_the_mark() {
     });
     ui.wait_for("the popover to close", |ui| !ui.exists("skeleton-decision"));
     assert!(ui.cx.read(|cx| review.read(cx).marked_rows().is_empty()));
+}
+
+/// A multi-row decision marks every row of its range as one box (the first
+/// row has the top edge, the last the bottom), and closing the popover
+/// clears it.
+#[test]
+fn a_multi_row_decision_marks_every_row_of_its_range() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    ui.cx.update(|cx| {
+        cx.update_window(ui.window, |_, window, cx| {
+            review.update(cx, |r, cx| r.open_decision("d2", window, cx))
+        })
+        .unwrap()
+    });
+    ui.wait_for("the popover", |ui| ui.exists("skeleton-decision"));
+    let (added, edges) = ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let host = &r.rows().rows[r.rows().decisions["d2"]];
+        let file = match host.kind {
+            RowKind::Line { file, .. } => file,
+            _ => panic!("d2 sits on a line"),
+        };
+        let added = r.files()[file]
+            .lines()
+            .iter()
+            .filter(|l| l.kind == coqo_protocol::methods::git::LineKind::Added)
+            .count();
+        let edges: Vec<_> = r.rows().rows.iter().filter_map(|row| row.range).collect();
+        (added, edges)
+    });
+    assert!(added > 1, "the policy stub has several lines");
+    assert_eq!(edges.len(), added, "every changed row is in the range");
+    assert_eq!(edges.iter().filter(|e| e.0).count(), 1, "one first row");
+    assert_eq!(edges.iter().filter(|e| e.1).count(), 1, "one last row");
+    assert!(edges.first().unwrap().0 && edges.last().unwrap().1);
+    // A flow's range is all its current steps.
+    ui.cx.update(|cx| {
+        cx.update_window(ui.window, |_, window, cx| {
+            review.update(cx, |r, cx| r.open_decision("d1", window, cx))
+        })
+        .unwrap()
+    });
+    ui.wait_for("d1", |ui| {
+        ui.cx
+            .read(|cx| review.read(cx).shown_decision() == Some("d1"))
+    });
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let (s1, s2) = (r.rows().steps["s1"], r.rows().steps["s2"]);
+        assert!(r.rows().rows[s1].range.is_some_and(|e| e.0 && !e.1));
+        assert!(r.rows().rows[s2].range.is_some_and(|e| !e.0 && e.1));
+    });
+    ui.cx.update(|cx| {
+        cx.update_window(ui.window, |_, window, cx| {
+            review.update(cx, |r, cx| r.close_decision(window, cx))
+        })
+        .unwrap()
+    });
+    ui.wait_for("the popover to close", |ui| !ui.exists("skeleton-decision"));
+    assert!(ui.cx.read(|cx| review.read(cx).marked_rows().is_empty()));
+}
+
+/// A decision about a one-line element marks that one row, with all edges.
+#[test]
+fn a_single_row_decision_marks_its_one_row() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let session = session(&mut ui, &daemon, &project);
+    let id = propose(&mut ui, &daemon, &session, draft("pub fn one() {}\n"));
+    let review = ui.open_review(&id);
+    ui.cx.update(|cx| {
+        cx.update_window(ui.window, |_, window, cx| {
+            review.update(cx, |r, cx| r.open_decision("d2", window, cx))
+        })
+        .unwrap()
+    });
+    ui.wait_for("the popover", |ui| ui.exists("skeleton-decision"));
+    let edges: Vec<_> = ui.cx.read(|cx| {
+        let rows = review.read(cx).rows();
+        rows.rows.iter().filter_map(|row| row.range).collect()
+    });
+    assert_eq!(edges, vec![(true, true)]);
 }
 
 /// The stub diff uses the editor's highlight theme, and follows it: after
