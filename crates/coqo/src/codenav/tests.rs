@@ -26,7 +26,7 @@ use std::{
 };
 
 use coqo_protocol::methods::{
-    lsp::{self as lspm, Location, Pos, ServerParams, Target, TextRange},
+    lsp::{self as lspm, Location, Pos, Target, TextRange},
     settings as setm,
     workspace::{RootId, WorkspaceId},
 };
@@ -205,18 +205,13 @@ impl Ui {
         self.frame(|window, cx| Navigator::for_window(window, cx).expect("a navigator"))
     }
 
-    /// Start Kotlin's server, as the bolt would.
+    /// Start Kotlin's server by switching Kotlin on with the bolt. A server
+    /// started with `lsp/start` behind the switch's back is stopped the next
+    /// time the daemon applies the switches, which happens on any settings
+    /// change, such as macOS's late event for the settings this fixture
+    /// wrote (#543).
     fn start_server(&mut self) {
-        let (workspace, _) = self.workspace().unwrap();
-        self.fixture.daemon.with_client(async |client| {
-            client
-                .request::<lspm::Start>(ServerParams {
-                    workspace,
-                    server: "kotlin-lsp".into(),
-                })
-                .await
-                .unwrap();
-        });
+        turn_kotlin_on(self);
     }
 
     /// Open `path` in a file tab and wait for its editor.
