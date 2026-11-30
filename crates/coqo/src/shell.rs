@@ -1088,6 +1088,20 @@ impl Shell {
         }
     }
 
+    /// The sidebar's width on screen. A width the user dragged to is kept
+    /// as it is (the tab titles shorten with an ellipsis when it is
+    /// narrow). The default, which is also what a layout saved without a
+    /// drag holds, gives way to what the tab strip needs, so the tabs are
+    /// whole when a workspace opens.
+    fn shown_sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
+        let default = cx.tokens().metrics.sidebar_width;
+        if self.sidebar_width == default {
+            default.max(sidebar_fit(window, cx))
+        } else {
+            self.sidebar_width
+        }
+    }
+
     fn select_pane(&mut self, id: SharedString, cx: &mut Context<Self>) {
         if self.sidebar_pane.as_ref() != Some(&id) {
             self.sidebar_pane = Some(id);
@@ -1531,7 +1545,7 @@ impl Shell {
         panel(p.panel_raised, cx)
             .id("sidebar")
             .test_support()
-            .w(self.sidebar_width)
+            .w(self.shown_sidebar_width(window, cx))
             .flex_none()
             .child(self.switcher.clone())
             .child(strip)
@@ -1558,6 +1572,33 @@ impl Shell {
             )
             .into_any_element()
     }
+}
+
+/// The width the sidebar's tab strip needs to show every title whole
+/// (titles are measured in the semibold the selected tab uses; a pane with
+/// a badge gets room for one), at most [`SIDEBAR_MAX`].
+fn sidebar_fit(window: &Window, cx: &App) -> Pixels {
+    use coqo_ui::gpui::{FontWeight, TextRun};
+    let t = cx.tokens();
+    let m = &t.metrics;
+    let panes = SidebarPanes::all(cx);
+    let style = window.text_style();
+    let mut need = px(0.);
+    for pane in &panes {
+        let mut run: TextRun = style.to_run(pane.title.len());
+        run.font.weight = FontWeight::SEMIBOLD;
+        let line = window
+            .text_system()
+            .shape_line(pane.title.clone(), m.text_sm, &[run], None);
+        // `tab_frame`: 12 px of padding and a 1 px border on each side.
+        need += line.width + px(26.);
+        if pane.badge.is_some() {
+            need += px(26.);
+        }
+    }
+    // The strip's own gaps (4 px) and its padding, and the panel's border.
+    need += px(4.) * panes.len().saturating_sub(1) as f32 + m.gap * 2. + px(2.);
+    need.min(SIDEBAR_MAX)
 }
 
 fn region(id: &'static str, el: Div) -> AnyElement {

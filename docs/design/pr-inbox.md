@@ -42,6 +42,10 @@ The tab is one column, at most 760 px wide, padded 14 px, gap 12 px. Board 5 put
   - **Hover** shows `surface`. **Selected** shows `surface_selected` with a hairline of `surface_selected` mixed 35 % toward `sage`, which is board 5's green inset ring in either appearance.
 - **Virtualised:** the rows are a GPUI `list`, so only the rows on screen are laid out. 300 rows scroll as smoothly as 10. The list keeps its scroll position when the snapshot changes.
 
+## Long text in a row
+
+A row never lets its text run into the local action (**Open project**, **Open worktree**, **Clone…**): the repository and the title are cut with an ellipsis and carry the whole text in a tooltip, and the last line wraps, so its facts (author or teams, checks, size, review) take as many lines as they need and the action keeps its own room at the end of a line, or on a line of its own in a narrow window (#552).
+
 ## Opening a row
 
 - Clicking a row selects it, marks it read (`inbox/markRead`, and the dot goes at once) and opens its [PR view](#the-pr-view) beside the inbox. An inbox alert does the same: it reveals the row and opens the view.

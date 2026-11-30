@@ -1093,3 +1093,63 @@ fn inbox_screenshots() {
     }
     let _ = Workspaces::global;
 }
+
+#[test]
+fn a_row_with_long_text_wraps_around_its_local_action_in_a_narrow_window() {
+    let long = repo(
+        "an-organisation-with-a-long-name",
+        "a-repository-with-an-even-longer-name",
+    );
+    let mut long_row = row(
+        &long,
+        4242,
+        "Rework the checkout flow so that long titles, branch names and repository names never smash into the action",
+        &[SectionKey::ReviewRequested],
+    );
+    long_row.author = Some("an-author-with-a-very-long-login-name".into());
+    long_row.review_requests = (0..4)
+        .map(|i| ReviewRequest::Team {
+            slug: format!("platform-engineering-and-reliability-{i}"),
+            org: "acme".into(),
+        })
+        .collect();
+    let fixture = Fixture::new(snapshot(
+        vec![account("github.com", AccountState::Ok)],
+        std::slice::from_ref(&long_row),
+    ));
+    let mut ui = open_ui(&fixture);
+    ui.show_inbox();
+    for (w, h) in [(900., 600.), (700., 500.)] {
+        ui.frame(|window, _| window.resize(size(px(w), px(h))));
+        let id = long_row.id.clone();
+        ui.wait_for("the row", |ui| ui.shows(local_id(&id)));
+        ui.frame(|window, _| {
+            let card = window.find(("inbox-card", 0usize)).bounds();
+            let action = window.find(local_id(&id)).bounds();
+            let facts = window
+                .find(ElementId::Name(format!("inbox-facts-{id}").into()))
+                .bounds();
+            let title = window
+                .find(ElementId::Name(format!("inbox-title-{id}").into()))
+                .bounds();
+            let repo = window
+                .find(ElementId::Name(format!("inbox-repo-{id}").into()))
+                .bounds();
+            for (what, b) in [
+                ("action", action),
+                ("facts", facts),
+                ("title", title),
+                ("repo", repo),
+            ] {
+                assert!(
+                    b.left() >= card.left() && b.right() <= card.right(),
+                    "{w}x{h}: {what} {b:?} leaves the card {card:?}"
+                );
+            }
+            // The action never sits on the facts: beside them, or below.
+            let across = action.left() < facts.right() && facts.left() < action.right();
+            let down = action.top() < facts.bottom() && facts.top() < action.bottom();
+            assert!(!(across && down), "{w}x{h}: {action:?} overlaps {facts:?}");
+        });
+    }
+}
