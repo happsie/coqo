@@ -2935,12 +2935,14 @@ impl LspManager {
     ) {
         let ws = inst.key.0.clone();
         let root = inst.key.2.display().to_string();
+        let mut claimed = false;
         if let Some(f) = inst.def.notice {
             let said = Said::Notification {
                 method,
                 params: &params,
             };
             if let Some(notice) = f(&said) {
+                claimed = true;
                 self.set_notice(inst, notice);
             }
         }
@@ -3072,6 +3074,13 @@ impl LspManager {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
+                // An error it shows the user is what keeps it from working
+                // ("Failed to load workspaces"), unless it says more in its
+                // own words: the row says so until it restarts (#522).
+                let first = inst.status().notice.is_none();
+                if level == MessageLevel::Error && !claimed && first && !text.trim().is_empty() {
+                    self.set_notice(inst, Some(format!("{}: {}", inst.def.id, text.trim())));
+                }
                 self.emit(
                     &ws,
                     LspEvent::Message {
@@ -3469,6 +3478,8 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             s.restarts = st.restarts;
             s.progress.clear();
             s.signalled = false;
+            // A new process says again what keeps it from working.
+            s.notice = None;
         }
         mgr.set_state(&inst, ServerState::Starting, None);
         let (conn, incoming) = Connection::start(io.stdout, io.stdin);

@@ -31,6 +31,12 @@
 //!   `RUST_SRC_PATH`.
 //! - **Inlay hints** wait for the editor's inline virtual text (#133); the
 //!   client does not ask for them until then.
+//! - **Ready and healthy** (#522): Coqo asks for `experimental/serverStatus`.
+//!   The instance is ready once it is `quiescent` (the project loaded), and
+//!   a `warning` or `error` health becomes its notice, in rust-analyzer's
+//!   words ("Failed to load workspaces: rustup could not choose a version
+//!   of cargo…"), until an `ok` status. Without it, a project that failed
+//!   to load showed "indexed" and every click found nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -38,7 +44,7 @@ use serde_json::{Value, json};
 
 use crate::registry::{
     ArchiveAsset, ArchiveFormat, ConfigContext, Configured, DocumentFilter, InstallRecipe,
-    OptionKind, RootMode, ServerDef, ServerOption,
+    OptionKind, RootMode, Said, ServerDef, ServerOption,
 };
 
 /// The server's id.
@@ -55,6 +61,9 @@ pub const ALL_FEATURES: &str = "all_features";
 /// `lsp.rust-analyzer.target_dir`: empty (Coqo's own folder), `shared`, or
 /// a path.
 pub const TARGET_DIR: &str = "target_dir";
+
+/// rust-analyzer's status notification (`experimental.serverStatusNotification`).
+pub const SERVER_STATUS: &str = "experimental/serverStatus";
 
 /// The folder under Coqo's data folder holding rust-analyzer's target dirs.
 pub const TARGET_FOLDER: &str = "rust-analyzer-target";
@@ -102,6 +111,8 @@ pub fn server() -> ServerDef {
     .roots(RootMode::Outermost, &["Cargo.toml", "rust-project.json"])
     .root_finder(cargo_root)
     .version_args(&["--version"])
+    .ready_when(SERVER_STATUS, "/quiescent", true)
+    .notice(notice)
     .options(options())
     .configure(configure)
     .install(
@@ -242,11 +253,76 @@ fn configure(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
     }
 }
 
+/// Its notice from `experimental/serverStatus`: a `warning` or `error`
+/// health with its message, cleared by `ok`.
+pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
+    let Said::Notification { method, params } = *said else {
+        return None;
+    };
+    if method != SERVER_STATUS {
+        return None;
+    }
+    match params.get("health").and_then(Value::as_str) {
+        Some("warning" | "error") => {
+            let message = params
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .unwrap_or("it reports a problem with the project");
+            Some(Some(format!("rust-analyzer: {message}")))
+        }
+        Some(_) => Some(None),
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
+
+    /// Ready once quiescent; its health becomes the notice (#522).
+    #[test]
+    fn server_status_decides_ready_and_health() {
+        let def = server();
+        let ready = def.ready.as_ref().unwrap();
+        assert!(ready.matches(SERVER_STATUS, &json!({"health": "ok", "quiescent": true})));
+        assert!(!ready.matches(SERVER_STATUS, &json!({"health": "ok", "quiescent": false})));
+        let said = |params: Value| {
+            notice(&Said::Notification {
+                method: SERVER_STATUS,
+                params: &params,
+            })
+        };
+        let failed = said(json!({
+            "health": "error",
+            "quiescent": true,
+            "message": "Failed to load workspaces: no cargo",
+        }));
+        assert_eq!(
+            failed,
+            Some(Some(
+                "rust-analyzer: Failed to load workspaces: no cargo".into()
+            ))
+        );
+        assert_eq!(
+            said(json!({"health": "warning", "quiescent": true})),
+            Some(Some(
+                "rust-analyzer: it reports a problem with the project".into()
+            ))
+        );
+        assert_eq!(said(json!({"health": "ok", "quiescent": true})), Some(None));
+        let other = json!({"health": "error"});
+        assert_eq!(
+            notice(&Said::Notification {
+                method: "window/logMessage",
+                params: &other,
+            }),
+            None
+        );
+    }
 
     fn write(p: &Path, text: &str) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

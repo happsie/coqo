@@ -39,6 +39,9 @@ pub fn client_capabilities() -> Value {
             "showMessage": {"messageActionItem": {"additionalPropertiesSupport": false}},
             "showDocument": {"support": false},
         },
+        // rust-analyzer's `experimental/serverStatus`: whether the project
+        // has loaded (`quiescent`) and its health, with why (#522).
+        "experimental": {"serverStatusNotification": true},
         "workspace": {
             "applyEdit": true,
             "workspaceEdit": {
