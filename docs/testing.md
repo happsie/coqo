@@ -116,6 +116,40 @@ They **skip** (pass, printing why) when the server is missing, so CI, which
 has none, runs them as no-ops. Run them on a machine that has the server,
 with `--nocapture` for their timings, and `nice` the build.
 
+### The smoke suite: every server the way the user gets there (#516)
+
+`crates/coqod/tests/real_servers.rs` runs one test per server: kotlin-lsp,
+JDT LS, rust-analyzer, vtsls, gopls and Phpactor. Each test does what the
+user does:
+
+1. A real `coqod` opens a copy of a repository fixture.
+2. The bolt switches the language on, which installs Coqo's pinned server if
+   it is missing.
+3. The row must reach `ready` within the budget, with no message.
+4. Definition and references on a known symbol must find something.
+
+The tests are `#[ignore]` and opt-in, because they download servers and the
+fixtures' dependencies:
+
+```sh
+COQO_REAL_SERVERS=1 \
+COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+COQO_SMOKE_BUDGET=<seconds to reach ready, install included; default 600> \
+  nice -n 19 cargo test -p coqod --test real_servers -- --ignored --nocapture --test-threads=1
+```
+
+- Each test prints one `SMOKE <server> ready in …; definition: … in …;
+  references: … in …` line. Paste those lines into the PR.
+- A server that can't run on the machine fails and names the reason in the
+  row's own words: "needs PHP 8 or newer", "rustup could not choose a
+  version of cargo". The suite doesn't skip it. Install what the row asks
+  for, or leave that server out of the run by its test name (`smoke_gopls`).
+- The daemon uses the test's `PATH`, not the login shell's, so a server
+  that is already on `PATH` is found before Coqo's own install.
+- The daemon's log is `<data>/smoke-<server>.log`, and each server's own
+  log (stderr and LSP messages) is under `<data>/lsp-logs/<server>/`. Both
+  stay after the run.
+
 ### JetBrains' IntelliJ server (Java and Kotlin, #460)
 
 The server is licensed to the user, and Coqo never accepts its EULA or
