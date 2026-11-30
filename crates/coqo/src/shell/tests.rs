@@ -624,8 +624,11 @@ fn the_sidebar_opens_wide_enough_for_all_its_tabs() {
     });
     h.frame(|_, _| ());
     let wide = h.bounds("sidebar").size.width;
-    assert!(wide > default, "{wide:?} should be wider than {default:?}");
-    assert!(wide <= px(520.));
+    // The panes of the window already need more than 250 px; it grows to
+    // 300 px at most, and the extra tabs shrink with an ellipsis past it.
+    assert!(default > px(250.), "{default:?} fits the panes' tabs");
+    assert_eq!(wide, px(300.).min(wide.max(default)));
+    assert!(wide <= px(300.), "the default grows to 300 px at most");
     let sidebar = h.bounds("sidebar");
     let ids = [
         "sidebar-git",
@@ -642,7 +645,11 @@ fn the_sidebar_opens_wide_enough_for_all_its_tabs() {
         );
         right = tab.right();
     }
-    // A width the user chose is kept as it is, narrower tabs and all.
+    // A width the user chose is kept as it is, narrower tabs and all, and
+    // can go past the default's limit.
+    let from = h.bounds("sidebar-handle").center();
+    h.drag(from, point(from.x + px(150.), from.y));
+    assert_eq!(h.bounds("sidebar").size.width, wide + px(150.));
     let from = h.bounds("sidebar-handle").center();
     h.drag(from, point(px(20.), from.y));
     assert_eq!(h.bounds("sidebar").size.width, px(180.));

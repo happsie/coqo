@@ -87,6 +87,11 @@ pub const DEFAULT_WORKSPACE: &str = "default";
 const SAVE_DELAY: Duration = Duration::from_millis(300);
 const SIDEBAR_MIN: Pixels = px(180.);
 const SIDEBAR_MAX: Pixels = px(520.);
+/// How wide the default sidebar grows to fit its tabs: the editor beside it
+/// keeps its room (the in-code cards need it, #587). A drag goes further.
+const SIDEBAR_AUTO_MAX: Pixels = px(300.);
+/// The sidebar tabs' side padding.
+const SIDEBAR_TAB_PAD: f32 = 8.;
 
 /// Register the built-in tab kinds, chrome items and sidebar panes. Call once
 /// after `coqo_ui::init`.
@@ -1096,7 +1101,7 @@ impl Shell {
     fn shown_sidebar_width(&self, window: &Window, cx: &App) -> Pixels {
         let default = cx.tokens().metrics.sidebar_width;
         if self.sidebar_width == default {
-            default.max(sidebar_fit(window, cx))
+            default.max(sidebar_fit(window, cx).min(SIDEBAR_AUTO_MAX))
         } else {
             self.sidebar_width
         }
@@ -1529,6 +1534,8 @@ impl Shell {
                 )
                 .flex_shrink_1()
                 .min_w_0()
+                // Tighter than the dock's tabs: five of them fit a sidebar.
+                .px(px(SIDEBAR_TAB_PAD))
                 // The badge brings its own spacing, so one with nothing to
                 // show takes no room.
                 .gap_0()
@@ -1590,8 +1597,8 @@ fn sidebar_fit(window: &Window, cx: &App) -> Pixels {
         let line = window
             .text_system()
             .shape_line(pane.title.clone(), m.text_sm, &[run], None);
-        // `tab_frame`: 12 px of padding and a 1 px border on each side.
-        need += line.width + px(26.);
+        // The padding and the 1 px border on each side.
+        need += line.width + px(2. * SIDEBAR_TAB_PAD + 2.);
         if pane.badge.is_some() {
             need += px(26.);
         }
