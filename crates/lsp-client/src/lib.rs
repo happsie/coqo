@@ -27,6 +27,7 @@ pub mod capabilities;
 pub mod convert;
 pub mod indent;
 pub mod lang;
+pub mod log;
 pub mod managed;
 pub mod manager;
 pub mod mock;

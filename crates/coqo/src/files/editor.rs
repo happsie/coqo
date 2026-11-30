@@ -2595,6 +2595,20 @@ impl Render for FileEditor {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save(false, cx)))
             .on_action(
+                cx.listener(|this, _: &crate::intellisense::ShowServerLog, window, cx| {
+                    let ws = this.workspace().clone();
+                    let name = this.file_name().to_owned();
+                    crate::intellisense::show_log_for(&ws, &name, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::intellisense::RestartServer, window, cx| {
+                    let ws = this.workspace().clone();
+                    let name = this.file_name().to_owned();
+                    crate::intellisense::restart_for(&ws, &name, window, cx);
+                }),
+            )
+            .on_action(
                 cx.listener(|this, _: &crate::codenav::GoToDefinition, window, cx| {
                     this.navigate(crate::codenav::NavKind::Definition, window, cx)
                 }),

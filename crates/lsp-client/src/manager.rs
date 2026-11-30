@@ -54,6 +54,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::convert::{Converter, file_uri, target, uri_path};
+use crate::log::ServerLog;
 use crate::registry::{
     ConfigContext, Lookup, Registry, Resolution, Said, ServerDef, probe_version, resolve,
 };
@@ -103,6 +104,10 @@ pub struct ManagerConfig {
     /// An instance with no open buffer in its project root for this long is
     /// shut down (it starts again when one is opened); `None`: never.
     pub idle_after: Option<Duration>,
+    /// A starting or loading instance that has said nothing (no message, no
+    /// line on stderr) for this long is `stalled`: it may be stuck (#516).
+    /// `None`: never.
+    pub stall_after: Option<Duration>,
 }
 
 impl Default for ManagerConfig {
@@ -125,6 +130,7 @@ impl Default for ManagerConfig {
             probe: true,
             home: None,
             idle_after: Some(Duration::from_secs(30 * 60)),
+            stall_after: Some(Duration::from_secs(60)),
         }
     }
 }
@@ -249,6 +255,9 @@ struct Status {
     notice: Option<String>,
     /// Its last lines on stderr, for the message when it exits.
     stderr: VecDeque<String>,
+    /// Starting or loading, it has said nothing for
+    /// [`ManagerConfig::stall_after`].
+    stalled: bool,
 }
 
 /// Stderr lines kept per instance.
@@ -295,9 +304,17 @@ struct Instance {
     collected: Mutex<Option<Vec<Collected>>>,
     /// Since when it has had no open buffer.
     idle_since: Mutex<Option<Instant>>,
+    /// Its log (#516), once it runs.
+    log: Mutex<Option<Arc<ServerLog>>>,
 }
 
 impl Instance {
+    /// Where its log is, if it has a file.
+    fn log_path(&self) -> Option<String> {
+        let log = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        Some(log.as_ref()?.path()?.display().to_string())
+    }
+
     fn status(&self) -> MutexGuard<'_, Status> {
         self.status.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -755,6 +772,7 @@ impl LspManager {
             stop: CancellationToken::new(),
             collected: Mutex::default(),
             idle_since: Mutex::default(),
+            log: Mutex::default(),
         });
         st.instances.insert(key, Arc::clone(&inst));
         drop(st);
@@ -853,6 +871,8 @@ impl LspManager {
                 message: s.message.clone(),
                 notice: s.notice.clone(),
                 progress: s.progress_list(),
+                stalled: s.stalled,
+                log: inst.log_path(),
             });
         }
         infos.sort_by(|a, b| a.root.cmp(&b.root));
@@ -3120,6 +3140,46 @@ impl LspManager {
         );
     }
 
+    /// Whether `inst` is stalled: starting or loading, it has said nothing
+    /// for `after`. Tells followers when that changes.
+    fn check_stall(&self, inst: &Instance, after: Duration) {
+        let silent = inst
+            .log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|l| l.silent_for());
+        let (state, restarts, changed) = {
+            let mut s = inst.status();
+            let loading = matches!(s.state, Some(ServerState::Starting | ServerState::Indexing));
+            let stalled = loading && silent.is_some_and(|d| d >= after);
+            let changed = s.stalled != stalled;
+            s.stalled = stalled;
+            (
+                s.state.unwrap_or(ServerState::Starting),
+                s.restarts,
+                changed,
+            )
+        };
+        if !changed {
+            return;
+        }
+        let stalled = inst.status().stalled;
+        if stalled {
+            tracing::warn!(server = %inst.def.id, root = %inst.key.2.display(), "a language server has said nothing for a while");
+        }
+        self.emit(
+            &inst.key.0,
+            LspEvent::State {
+                server: inst.def.id.clone(),
+                root: inst.key.2.display().to_string(),
+                state,
+                message: None,
+                restarts,
+            },
+        );
+    }
+
     /// An `Indexing` instance that is no longer busy is `Ready`.
     fn settle(&self, inst: &Instance) {
         let (state, busy) = {
@@ -3365,6 +3425,9 @@ fn follow_stderr(
             if out.stream != OutputStream::Stderr || line.is_empty() {
                 continue;
             }
+            if let Some(log) = inst.log.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                log.stderr(line);
+            }
             {
                 let mut s = inst.status();
                 if s.stderr.len() == STDERR_TAIL {
@@ -3422,6 +3485,34 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             return;
         }
     };
+    // Its log, begun afresh (#516); a watchdog for silence while it starts
+    // or loads the project.
+    let log = Arc::new(ServerLog::begin(
+        mgr.config.data_dir.as_deref(),
+        &def.id,
+        &crate::lang::project_folder(&inst.key.2),
+    ));
+    *inst.log.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&log));
+    let started_as = std::iter::once(launch.program.display().to_string())
+        .chain(launch.args.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let watchdog = inst.stop.child_token();
+    let _watchdog = watchdog.clone().drop_guard();
+    if let Some(after) = mgr.config.stall_after {
+        let (weak, inst) = (weak.clone(), Arc::clone(&inst));
+        let tick = (after / 4).max(Duration::from_millis(20));
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    () = tokio::time::sleep(tick) => {}
+                    () = watchdog.cancelled() => return,
+                }
+                let Some(m) = weak.upgrade() else { return };
+                m.check_stall(&inst, after);
+            }
+        });
+    }
     let mut spec = ChildSpec::new(def.id.clone(), launch.program.into_os_string())
         .args(launch.args)
         .current_dir(inst.key.2.clone())
@@ -3481,8 +3572,10 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             // A new process says again what keeps it from working.
             s.notice = None;
         }
+        log.restart(&started_as);
         mgr.set_state(&inst, ServerState::Starting, None);
-        let (conn, incoming) = Connection::start(io.stdout, io.stdin);
+        let (conn, incoming) =
+            Connection::start_logged(io.stdout, io.stdin, Some(Arc::clone(&log)));
         let (queue, mut notes) = mpsc::unbounded_channel::<(Arc<Server>, String, Value)>();
         let sink = Arc::new(Sink {
             manager: weak.clone(),

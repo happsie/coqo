@@ -32,7 +32,7 @@ use coqo_protocol::methods::intellisense::{
 use coqo_protocol::methods::langservers::{self as lsm, ManagedServer};
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
-    gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Global, Task},
+    gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Global, Task, Window},
     slots::{Slot, Slots},
 };
 use serde_json::json;
@@ -99,6 +99,26 @@ pub fn init(cx: &mut App) {
         bolt
     });
     cx.set_global(GlobalBolt(bolt));
+    let file = crate::files::editor::KEY_CONTEXT;
+    crate::commands::register(
+        cx,
+        [
+            crate::commands::Command::new(
+                "intellisense.show_log",
+                "Show language server log",
+                "Intellisense",
+                ShowServerLog,
+            )
+            .context(file),
+            crate::commands::Command::new(
+                "intellisense.restart",
+                "Restart language server",
+                "Intellisense",
+                RestartServer,
+            )
+            .context(file),
+        ],
+    );
     Slots::register(cx, Slot::TopBarEnd, "bolt", 0, view::top_bar_item);
     Slots::register(
         cx,
@@ -152,6 +172,88 @@ pub fn language_for_file(
         .iter()
         .find(|lang| lang.extensions.contains(&ext))
         .cloned()
+}
+
+use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
+
+coqo_ui::gpui::actions!(
+    intellisense,
+    [
+        /// Open the log of the file's language server.
+        ShowServerLog,
+        /// Restart the file's language server.
+        RestartServer,
+    ]
+);
+
+/// Say `text` the way navigation does (a notice over the workbench).
+fn say(text: String, window: &mut Window, cx: &mut App) {
+    if let Some(nav) = crate::codenav::Navigator::for_window(window, cx) {
+        nav.update(cx, |nav, cx| nav.say(text, window, cx));
+    }
+}
+
+/// "Show language server log" for `file_name` in `workspace` (#516).
+pub fn show_log_for(workspace: &WorkspaceId, file_name: &str, window: &mut Window, cx: &mut App) {
+    match language_for_file(cx, workspace, file_name) {
+        Some(LanguageInfo { log: Some(log), .. }) => open_log(workspace, &log, window, cx),
+        Some(lang) => say(
+            format!("The {} server has no log yet: it has not run", lang.name),
+            window,
+            cx,
+        ),
+        None => say(
+            "This file's language has no language server".into(),
+            window,
+            cx,
+        ),
+    }
+}
+
+/// "Restart language server" for `file_name` in `workspace` (#516).
+pub fn restart_for(workspace: &WorkspaceId, file_name: &str, window: &mut Window, cx: &mut App) {
+    let Some(lang) = language_for_file(cx, workspace, file_name) else {
+        say(
+            "This file's language has no language server".into(),
+            window,
+            cx,
+        );
+        return;
+    };
+    if !is_running(&lang) {
+        say(format!("Intellisense is off for {}", lang.name), window, cx);
+        return;
+    }
+    if let Some(bolt) = Bolt::global(cx) {
+        bolt.update(cx, |b, cx| b.restart(workspace, &lang.server, cx));
+    }
+    say(format!("Restarting the {} server", lang.name), window, cx);
+}
+
+/// Open the language server log at `path` (#516), read-only, in `window`'s
+/// dock.
+pub fn open_log(workspace: &WorkspaceId, path: &str, window: &mut Window, cx: &mut App) {
+    use coqo_protocol::methods::lsp::{Location, Pos, Target, TextRange};
+    let Some(nav) = crate::codenav::Navigator::for_window(window, cx) else {
+        return;
+    };
+    let location = Location {
+        target: Target::External {
+            path: path.to_owned(),
+        },
+        uri: format!("file://{path}"),
+        range: TextRange::new(Pos::new(0, 0), Pos::new(0, 0)),
+        selection: None,
+        origin: None,
+        server: "log".into(),
+    };
+    // After the action that asked (a file tab's) is done with its tab.
+    let workspace = workspace.clone();
+    window.defer(cx, move |window, cx| {
+        nav.update(cx, |nav, cx| {
+            nav.jump(&workspace, &location, None, window, cx)
+        });
+    });
 }
 
 /// Whether the language is on (or awake for an agent) and its server can
@@ -373,6 +475,27 @@ impl Bolt {
         self.answer(workspace, language, call, cx);
     }
 
+    /// Restart `server` in `workspace` (#516): stop it, then start it.
+    pub fn restart(&mut self, workspace: &WorkspaceId, server: &str, cx: &mut Context<Self>) {
+        use coqo_protocol::methods::lsp as lspm;
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        let params = lspm::ServerParams {
+            workspace: workspace.clone(),
+            server: server.to_owned(),
+        };
+        let stop = daemon.read(cx).request::<lspm::Stop>(params.clone());
+        // Its row says how the start goes (a failed start: "stopped" and
+        // why), so the answers themselves are not shown.
+        cx.spawn(async move |_, cx| {
+            let _ = stop.await;
+            let start = daemon.update(cx, |d, _| d.request::<lspm::Start>(params));
+            let _ = start.await;
+        })
+        .detach();
+    }
+
     /// Install `language`'s missing server.
     pub fn install(&mut self, workspace: &WorkspaceId, language: &str, cx: &mut Context<Self>) {
         let Some(daemon) = Daemon::global(cx) else {
@@ -534,6 +657,9 @@ pub fn detail(lang: &LanguageInfo) -> String {
 /// Whether the row needs the user's eye: its server stopped, or it runs but
 /// says what keeps it from working (a project that failed to load, #522).
 pub fn needs_attention(lang: &LanguageInfo) -> bool {
+    if lang.stalled {
+        return true;
+    }
     match lang.state {
         LanguageState::Failed => true,
         LanguageState::Ready | LanguageState::Indexing => lang.message.is_some(),
@@ -542,9 +668,12 @@ pub fn needs_attention(lang: &LanguageInfo) -> bool {
 }
 
 /// The row's one short state word: "ready", "indexing 40%", "sleeping",
-/// "missing", "problem" (ready, but its server says what is wrong). The
-/// rest is [`row_tooltip`].
+/// "missing", "problem" (ready, but its server says what is wrong), "not
+/// responding" (#516). The rest is [`row_tooltip`].
 pub fn state_word(lang: &LanguageInfo) -> String {
+    if lang.stalled {
+        return "not responding".to_owned();
+    }
     match lang.state {
         LanguageState::Ready if lang.message.is_some() => "problem".to_owned(),
         LanguageState::Sleeping => "sleeping".to_owned(),

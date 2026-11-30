@@ -18,6 +18,8 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWrite
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::log::{Direction, ServerLog};
+
 /// The largest message accepted from a server (a workspace's symbols, a
 /// huge file's semantic tokens).
 const MAX_MESSAGE: usize = 256 << 20;
@@ -99,6 +101,8 @@ pub struct Connection {
     pending: Pending,
     next_id: AtomicI64,
     closed: CancellationToken,
+    /// Where every message both ways is written (#516).
+    log: Option<Arc<ServerLog>>,
 }
 
 fn frame(msg: &Value) -> Vec<u8> {
@@ -159,6 +163,19 @@ impl Connection {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        Self::start_logged(reader, writer, None)
+    }
+
+    /// [`start`](Self::start), writing every message both ways to `log`.
+    pub fn start_logged<R, W>(
+        reader: R,
+        writer: W,
+        log: Option<Arc<ServerLog>>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<Incoming>)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (in_tx, in_rx) = mpsc::unbounded_channel();
         let conn = Arc::new(Self {
@@ -166,6 +183,7 @@ impl Connection {
             pending: Pending::default(),
             next_id: AtomicI64::new(1),
             closed: CancellationToken::new(),
+            log: log.clone(),
         });
         let closed = conn.closed.clone();
         tokio::spawn(async move {
@@ -188,7 +206,12 @@ impl Connection {
             let mut reader = BufReader::new(reader);
             loop {
                 match read_message(&mut reader).await {
-                    Ok(Some(msg)) => dispatch(msg, &pending, &in_tx),
+                    Ok(Some(msg)) => {
+                        if let Some(log) = &log {
+                            log.message(Direction::Received, &msg);
+                        }
+                        dispatch(msg, &pending, &in_tx);
+                    }
                     Ok(None) => break,
                     Err(e) => {
                         tracing::debug!(error = %e, "language server stream failed");
@@ -220,6 +243,9 @@ impl Connection {
     }
 
     fn send(&self, msg: &Value) {
+        if let Some(log) = &self.log {
+            log.message(Direction::Sent, msg);
+        }
         let _ = self.out.send(frame(msg));
     }
 
