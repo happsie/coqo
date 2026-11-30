@@ -41,6 +41,10 @@ pub(super) struct Harness {
 }
 
 pub(super) fn open(text: &str) -> Harness {
+    open_sized(text, 800., 600.)
+}
+
+pub(super) fn open_sized(text: &str, width: f32, height: f32) -> Harness {
     let cx = TestAppContext::single();
     let text = text.to_owned();
     let (window, editor) = cx.update(|cx| {
@@ -48,7 +52,7 @@ pub(super) fn open(text: &str) -> Harness {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::default(),
-                size: size(px(800.), px(600.)),
+                size: size(px(width), px(height)),
             })),
             ..Default::default()
         };
@@ -347,7 +351,7 @@ fn disjoint_allows_touching_and_rejects_overlap() {
 // ---- markers and the anchored overlay ---------------------------------------
 
 /// A plain view to anchor.
-struct Card(f32);
+pub(super) struct Card(pub(super) f32);
 
 impl Render for Card {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -356,7 +360,10 @@ impl Render for Card {
 }
 
 impl Harness {
-    fn find(&mut self, id: impl Into<gpui_kit::ElementId>) -> Option<Bounds<gpui_kit::Pixels>> {
+    pub(super) fn find(
+        &mut self,
+        id: impl Into<gpui_kit::ElementId>,
+    ) -> Option<Bounds<gpui_kit::Pixels>> {
         let id = id.into();
         self.cx
             .update_window(self.window, |_, window, _| {

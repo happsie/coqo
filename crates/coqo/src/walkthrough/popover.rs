@@ -441,6 +441,7 @@ impl StepPopover {
             .test_support()
             .flex_1()
             .min_w(px(240.))
+            .max_w_full()
             .flex()
             .flex_col()
             .gap(px(6.))
