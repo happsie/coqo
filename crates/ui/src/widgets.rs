@@ -302,17 +302,37 @@ pub fn tooltip(text: impl Into<SharedString>, cx: &mut App) -> AnyView {
     cx.new(|_| Tip(text)).into()
 }
 
+/// A tooltip's padding, and the widest it gets before its text wraps.
+const TIP_PAD_X: f32 = 10.;
+const TIP_PAD_Y: f32 = 6.;
+const TIP_MAX_W: f32 = 360.;
+
 struct Tip(SharedString);
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
+        // GPUI lays a tooltip out in min-content space, where text never
+        // wraps: a max width alone sizes the card for the unwrapped lines,
+        // then wraps the text at the clamped width and the extra lines fall
+        // outside it (#558). A definite width, the widest line's up to the
+        // max, makes the text wrap before the card's height is settled.
+        let mut style = window.text_style();
+        style.font_family = t.metrics.font_ui.clone();
+        let run = style.to_run(self.0.len());
+        let widest = window
+            .text_system()
+            .shape_text(self.0.clone(), t.metrics.text_sm, &[run], None, None)
+            .map(|lines| lines.iter().map(|l| l.width()).max().unwrap_or_default())
+            .unwrap_or(px(TIP_MAX_W));
+        // Border-box: the padding and the 1 px border on each side.
+        let width = (widest.ceil() + px(2. * TIP_PAD_X + 2.)).min(px(TIP_MAX_W));
         popover(cx)
             .id("tooltip")
             .test_support()
-            .px(px(10.))
-            .py(px(6.))
-            .max_w(px(320.))
+            .w(width)
+            .px(px(TIP_PAD_X))
+            .py(px(TIP_PAD_Y))
             .text_size(t.metrics.text_sm)
             .text_color(t.palette.text.hsla())
             .font_family(t.metrics.font_ui.clone())
@@ -462,3 +482,98 @@ pub use gpui_kit::prelude::FluentBuilder;
 
 /// Mark an element so UI tests can find it by id; a no-op outside tests.
 pub use gpui_kit::base::TestSupportExt;
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Bounds, Point, StatefulInteractiveElement as _, TestAppContext, WindowBounds,
+        WindowOptions, size,
+    };
+
+    use super::*;
+    use crate::Appearance;
+
+    struct Host(&'static str);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let text = self.0;
+            div().size_full().child(
+                div()
+                    .id("target")
+                    .test_support()
+                    .size(px(40.))
+                    .tooltip(move |_, cx| tooltip(text, cx)),
+            )
+        }
+    }
+
+    /// Rest the pointer on an element whose tooltip is `text`, the way the
+    /// user does. Returns the tooltip's bounds, as GPUI lays it out, and how
+    /// many lines `text` takes wrapped at the tooltip's text width.
+    fn shown(text: &'static str) -> (Bounds<Pixels>, usize) {
+        let mut cx = TestAppContext::single();
+        let (window, _) = cx.update(|cx| {
+            crate::init(Appearance::Dark, cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(1200.), px(800.)),
+                })),
+                ..Default::default()
+            };
+            crate::open_window(options, cx, |_, cx| cx.new(|_| Host(text))).expect("window")
+        });
+        cx.update_window(window, |_, window, cx| window.hover("target", cx))
+            .unwrap();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let tip = window.find("tooltip").bounds();
+            let t = cx.tokens();
+            let mut style = window.text_style();
+            style.font_family = t.metrics.font_ui.clone();
+            let run = style.to_run(text.len());
+            // Border-box: the text gets the width less padding and border.
+            let wrap = tip.size.width - px(2. * TIP_PAD_X + 2.);
+            let lines = window
+                .text_system()
+                .shape_text(text.into(), t.metrics.text_sm, &[run], Some(wrap), None)
+                .unwrap()
+                .iter()
+                .map(|line| line.wrap_boundaries().len() + 1)
+                .sum();
+            (tip, lines)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_long_tooltip_wraps_and_shows_every_line() {
+        let (short, lines) = shown("Settings");
+        assert_eq!(lines, 1);
+        let line = short.size.height - px(2. * TIP_PAD_Y + 2.);
+        assert!(
+            short.size.width < px(TIP_MAX_W / 2.),
+            "a short tooltip is not stretched: {short:?}"
+        );
+
+        // A bolt row's tooltip for a server you bring that isn't found.
+        let long = "Kotlin: kotlin-language-server, not installed\n\
+            Install fetches kotlin-language-server 1.3.13 (86 MB) from github.com\n\
+            Bring IntelliJ IDEA's server. Looked in: /home/someone/.local/share/\
+            JetBrains/Toolbox/apps/intellij-idea-ultimate/bin; /opt/idea/bin.";
+        let (tip, lines) = shown(long);
+        assert!(tip.size.width <= px(TIP_MAX_W), "{tip:?}");
+        assert!(lines > 3, "the long lines wrap: {lines} lines");
+        assert_eq!(
+            tip.size.height,
+            line * lines as f32 + px(2. * TIP_PAD_Y + 2.),
+            "the tooltip is tall enough for all {lines} lines"
+        );
+    }
+}
