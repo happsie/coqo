@@ -17,7 +17,7 @@ use coqo_ui::{
     widgets::{Icon, TestSupportExt as _, icon, popover, raised},
 };
 
-use super::{Bolt, button_label, detail, is_running, summary, total_memory};
+use super::{Bolt, button_label, is_running, row_tooltip, state_word, summary, total_memory};
 use crate::files::glyph::{self, Glyph};
 use crate::settings::language_servers::confirm;
 use crate::workspace::{Workspaces, WorkspacesEvent};
@@ -143,7 +143,7 @@ impl BoltItem {
             .flex()
             .items_center()
             .gap(px(8.))
-            .px(px(if label.is_some() { 14. } else { 12. }))
+            .px(px(10.))
             .py(px(7.))
             .rounded(m.radius_field)
             .text_size(m.text_sm)
@@ -167,8 +167,9 @@ impl BoltItem {
         };
         let bolt = self.bolt.clone();
         let window = self.window;
-        let tip: SharedString = match &label {
-            Some(_) => "Language intelligence".into(),
+        // The icon is the whole button; the words live in the tooltip.
+        let tip: SharedString = match label {
+            Some(l) => l.into(),
             None => "Language intelligence: no language servers for this workspace".into(),
         };
         let button = styled
@@ -181,8 +182,7 @@ impl BoltItem {
                 Icon::Zap,
                 px(15.),
                 if lit { p.bolt } else { p.text_muted }.hsla(),
-            ))
-            .children(label.map(|l| div().id("bolt-label").test_support().child(l)));
+            ));
         let card = match (open, ws) {
             (true, Some(ws)) => Some(
                 deferred(
@@ -299,6 +299,9 @@ impl BoltItem {
             .flatten();
         let blocked = managed.as_ref().and_then(|s| s.blocked.clone());
         let confirm = managed.as_ref().and_then(confirm);
+        // Everything the row leaves out: server, memory, what Install fetches,
+        // why it can't, the server's own words.
+        let tip: SharedString = row_tooltip(lang, confirm.as_deref(), blocked.as_deref()).into();
         let control = match (lang.state, &lang.needs) {
             // The user's own install and license: its docs, never Install.
             (LanguageState::Missing, Some(needs)) => {
@@ -306,7 +309,7 @@ impl BoltItem {
                 raised(
                     div()
                         .px(px(12.))
-                        .py(px(5.))
+                        .py(px(3.))
                         .rounded(m.radius_control)
                         .text_size(m.text_sm)
                         .font_weight(FontWeight::SEMIBOLD)
@@ -329,7 +332,7 @@ impl BoltItem {
                 raised(
                     div()
                         .px(px(12.))
-                        .py(px(5.))
+                        .py(px(3.))
                         .rounded(m.radius_control)
                         .text_size(m.text_sm)
                         .font_weight(FontWeight::SEMIBOLD)
@@ -371,8 +374,9 @@ impl BoltItem {
             .items_center()
             .gap(px(10.))
             .px(px(12.))
-            .py(px(10.))
+            .py(px(8.))
             .rounded(px(12.))
+            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
             .bg(if running {
                 p.surface_selected
             } else {
@@ -397,42 +401,26 @@ impl BoltItem {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(lang.name.clone()),
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(lang.name.clone()),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("bolt-state-{}", lang.id)))
+                    .test_support()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_size(m.text_xs)
+                    .text_color(
+                        if lang.state == LanguageState::Failed {
+                            p.rose
+                        } else {
+                            p.text_subtle
+                        }
+                        .hsla(),
                     )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("bolt-detail-{}", lang.id)))
-                            .test_support()
-                            .text_size(m.text_xs)
-                            .text_color(p.text_subtle.hsla())
-                            .truncate()
-                            .child(detail(lang)),
-                    )
-                    .children(confirm.map(|text| {
-                        div()
-                            .id(SharedString::from(format!("bolt-confirm-{}", lang.id)))
-                            .test_support()
-                            .text_size(m.text_xs)
-                            .text_color(p.text_muted.hsla())
-                            .child(text)
-                    }))
-                    .children(blocked.map(|text| {
-                        div()
-                            .id(SharedString::from(format!("bolt-blocked-{}", lang.id)))
-                            .test_support()
-                            .text_size(m.text_xs)
-                            .text_color(p.rose.hsla())
-                            .child(text)
-                    }))
-                    .children(lang.message.clone().map(|msg| {
-                        div()
-                            .text_size(m.text_xs)
-                            .text_color(p.rose.hsla())
-                            .child(msg)
-                    })),
+                    .child(state_word(lang)),
             )
             .child(control)
             .into_any_element()

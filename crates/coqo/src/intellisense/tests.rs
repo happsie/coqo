@@ -22,7 +22,9 @@ use coqo_ui::{
     test::{TestAppContext, TestWindowExt as _},
 };
 
-use super::{Bolt, button_label, bytes, detail, on_for_file, summary, total_memory};
+use super::{
+    Bolt, button_label, bytes, detail, on_for_file, row_tooltip, state_word, summary, total_memory,
+};
 use crate::shell::{DEFAULT_WORKSPACE, Shell};
 use crate::workspace::{self, Workspaces};
 
@@ -87,9 +89,12 @@ fn the_text_says_what_board_one_says() {
     let list = board();
     assert_eq!(
         button_label(Some(&list)).as_deref(),
-        Some("Intellisense · 1 of 3")
+        Some("Language intelligence: Kotlin on, Java and Go off")
     );
     assert_eq!(button_label(None), None);
+    assert_eq!(state_word(&list.languages[0]), "ready");
+    assert_eq!(state_word(&list.languages[1]), "sleeping");
+    assert_eq!(state_word(&list.languages[2]), "missing");
     assert_eq!(detail(&list.languages[0]), "kotlin-lsp · indexed · 1.4 GB");
     assert_eq!(
         detail(&list.languages[1]),
@@ -114,6 +119,19 @@ fn the_text_says_what_board_one_says() {
     assert_eq!(
         detail(&woken),
         "jdtls · indexing… · 300 MB · woken by an agent"
+    );
+    // On the row it is a short word; the rest is in the tooltip.
+    assert_eq!(state_word(&woken), "indexing");
+    woken.progress = Some(coqo_protocol::methods::lsp::Progress {
+        token: "t".into(),
+        title: "Indexing".into(),
+        message: None,
+        percentage: Some(40),
+    });
+    assert_eq!(state_word(&woken), "indexing 40%");
+    assert_eq!(
+        row_tooltip(&woken, Some("Installs x"), Some("Needs Go")),
+        "jdtls · indexing 40% · 300 MB · woken by an agent\nInstalls x\nNeeds Go"
     );
 }
 
@@ -214,7 +232,8 @@ impl Ui {
 fn the_popover_shows_one_switch_per_language_as_on_board_one() {
     let mut ui = Ui::open(board());
     // The button is lit ("Intellisense · 1 of 3"), the status bar sums up.
-    assert!(ui.shows("bolt-label"));
+    assert!(ui.shows("bolt"));
+    assert!(!ui.shows("bolt-label"), "the button is only the bolt");
     assert!(ui.shows("status-bolt-on"));
     assert!(ui.shows("status-bolt-off"));
     assert!(ui.shows("status-bolt-memory"));
@@ -224,7 +243,11 @@ fn the_popover_shows_one_switch_per_language_as_on_board_one() {
     assert!(ui.shows("bolt-popover"));
     for id in ["kotlin", "java", "go"] {
         assert!(ui.shows(&format!("bolt-row-{id}")), "{id}'s row");
-        assert!(ui.shows(&format!("bolt-detail-{id}")), "{id}'s detail");
+        assert!(ui.shows(&format!("bolt-state-{id}")), "{id}'s state word");
+        assert!(
+            !ui.shows(&format!("bolt-detail-{id}")),
+            "{id}: no second line"
+        );
     }
     assert!(ui.shows("bolt-switch-kotlin"));
     assert!(ui.shows("bolt-switch-java"));
@@ -233,6 +256,44 @@ fn the_popover_shows_one_switch_per_language_as_on_board_one() {
     // A click outside closes it.
     ui.click("status-bar");
     assert!(!ui.shows("bolt-popover"));
+}
+
+#[test]
+fn the_button_is_only_the_bolt_and_a_row_is_one_line() {
+    let mut ui = Ui::open(board());
+    ui.click("bolt");
+    let (button, narrow) = ui
+        .cx
+        .update_window(ui.window, |_, window, _| {
+            (
+                window.find(name("bolt")).bounds(),
+                window.find(name("bolt-popover")).bounds(),
+            )
+        })
+        .unwrap();
+    // A 15 px icon and padding: no label's width.
+    assert!(button.size.width < px(50.), "{:?}", button.size);
+    let mut heights = vec![];
+    for id in ["kotlin", "java", "go"] {
+        let (row, state) = ui
+            .cx
+            .update_window(ui.window, |_, window, _| {
+                (
+                    window.find(name(&format!("bolt-row-{id}"))).bounds(),
+                    window.find(name(&format!("bolt-state-{id}"))).bounds(),
+                )
+            })
+            .unwrap();
+        assert!(row.size.height < px(46.), "{id}: {:?}", row.size);
+        assert!(
+            state.size.height < px(20.),
+            "{id}: state word wraps: {:?}",
+            state.size
+        );
+        assert!(row.right() <= narrow.right(), "{id} overflows the popover");
+        heights.push(row.size.height);
+    }
+    assert!(heights.windows(2).all(|w| w[0] == w[1]), "{heights:?}");
 }
 
 #[test]
@@ -280,8 +341,9 @@ fn a_missing_server_says_what_install_fetches_before_it_does() {
         });
     });
     ui.click("bolt");
-    assert!(ui.shows("bolt-confirm-go"));
     assert!(ui.shows("bolt-install-go"));
+    // What Install fetches is in the row's tooltip, not on the row.
+    assert!(!ui.shows("bolt-confirm-go"));
     assert!(!ui.shows("bolt-blocked-go"));
 }
 
@@ -295,7 +357,7 @@ fn a_missing_runtime_shows_instead_of_install() {
         });
     });
     ui.click("bolt");
-    assert!(ui.shows("bolt-blocked-go"));
+    assert!(!ui.shows("bolt-blocked-go"), "the reason is in the tooltip");
     assert!(!ui.shows("bolt-install-go"));
     assert!(!ui.shows("bolt-confirm-go"));
 }
@@ -359,7 +421,7 @@ fn nothing_on_reads_syntax_only_and_shows_no_memory() {
     list.languages[0].rss_bytes = None;
     assert_eq!(
         button_label(Some(&list)).as_deref(),
-        Some("Intellisense · 0 of 3")
+        Some("Language intelligence: Kotlin, Java and Go off")
     );
     assert_eq!(summary(&list), (None, Some("Syntax only".into())));
     let mut ui = Ui::open(list);
