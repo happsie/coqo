@@ -20432,6 +20432,38 @@
           "type": "object"
         },
         {
+          "description": "GitHub is limiting requests from this network (a `403` or `429`).\nNot a failure: the daemon checks again at `retry_at_ms`.",
+          "properties": {
+            "checkedAtMs": {
+              "description": "When GitHub answered, in ms since the Unix epoch.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "limited",
+              "type": "string"
+            },
+            "message": {
+              "description": "What happened, for people.",
+              "type": "string"
+            },
+            "retryAtMs": {
+              "description": "When the daemon checks again, in ms since the Unix epoch.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "message",
+            "retryAtMs",
+            "checkedAtMs"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The last check, download or verification failed.",
           "properties": {
             "checkedAtMs": {

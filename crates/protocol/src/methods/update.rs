@@ -3,7 +3,8 @@
 //! `update/*`: the in-app updater (issue #349, ADR 0031).
 //!
 //! The daemon is the only checker, so several windows never each poll
-//! GitHub. It checks at start-up and every 6 hours, downloads and verifies
+//! GitHub. It checks at start-up and every 6 hours (later when GitHub is
+//! limiting requests: [`UpdateState::Limited`]), downloads and verifies
 //! a newer release and unpacks it beside the install; the UI shows it and
 //! asks to install it.
 //!
@@ -118,6 +119,17 @@ pub enum UpdateState {
     Installed {
         /// The version installed.
         version: String,
+    },
+    /// GitHub is limiting requests from this network (a `403` or `429`).
+    /// Not a failure: the daemon checks again at `retry_at_ms`.
+    #[serde(rename_all = "camelCase")]
+    Limited {
+        /// What happened, for people.
+        message: String,
+        /// When the daemon checks again, in ms since the Unix epoch.
+        retry_at_ms: u64,
+        /// When GitHub answered, in ms since the Unix epoch.
+        checked_at_ms: u64,
     },
     /// The last check, download or verification failed.
     #[serde(rename_all = "camelCase")]

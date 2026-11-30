@@ -5,7 +5,9 @@
 //!
 //! The daemon is the only checker. An installed daemon checks GitHub
 //! Releases shortly after start-up and every 6 hours (and on
-//! `update/check`), downloads and verifies a newer release with
+//! `update/check`); when GitHub is limiting requests from this network it
+//! says so calmly ([`UpdateState::Limited`]) and checks again once GitHub
+//! said it may. It downloads and verifies a newer release with
 //! [`coqo_updater::Updater`] and unpacks it beside the install. On
 //! `update/install` it swaps it in and arms the restart: once no agent turn
 //! runs it shuts down cleanly, and the next client to connect (the UI,
@@ -39,6 +41,8 @@ use crate::lifecycle::Activity;
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
 /// Then one every 6 hours.
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// The soonest the next check runs after GitHub limited one.
+const MIN_RETRY: Duration = Duration::from_secs(60);
 
 /// Whether and what the daemon updates.
 #[derive(Debug, Clone)]
@@ -81,6 +85,39 @@ fn off_message(reason: OffReason) -> &'static str {
         OffReason::DevBuild => "Running a development build",
         OffReason::NoReleaseKey => "This build has no release key, so it can't verify updates",
         OffReason::Unsupported => "There are no Coqo releases for this platform",
+    }
+}
+
+/// How long the check loop waits after a check that ended in `state`: 6
+/// hours, or until GitHub's limit lifts (at least a minute, at most 6
+/// hours).
+fn next_wait(state: &UpdateState, now_ms: u64) -> Duration {
+    match state {
+        UpdateState::Limited { retry_at_ms, .. } => {
+            Duration::from_millis(retry_at_ms.saturating_sub(now_ms)).clamp(MIN_RETRY, CHECK_EVERY)
+        }
+        _ => CHECK_EVERY,
+    }
+}
+
+/// The state after `e` failed a check (`version` is `None`) or the
+/// download of `version`: a rate limit is [`UpdateState::Limited`], not a
+/// failure.
+fn after_error(e: &UpdateError, version: Option<String>, now_ms: u64) -> UpdateState {
+    match e {
+        UpdateError::RateLimited { retry_at } => UpdateState::Limited {
+            message: e.to_string(),
+            retry_at_ms: retry_at
+                .duration_since(UNIX_EPOCH)
+                .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+                .unwrap_or(0),
+            checked_at_ms: now_ms,
+        },
+        _ => UpdateState::Failed {
+            message: e.to_string(),
+            version,
+            checked_at_ms: now_ms,
+        },
     }
 }
 
@@ -176,8 +213,7 @@ impl UpdateService {
                     () = tokio::time::sleep(wait) => {}
                     () = this.0.shutdown.cancelled() => return,
                 }
-                this.check().await;
-                wait = CHECK_EVERY;
+                wait = next_wait(&this.check().await.state, now_ms());
             }
         });
     }
@@ -247,11 +283,7 @@ impl UpdateService {
                 // A hiccup does not lose a release that is ready.
                 self.set(match was {
                     ready @ UpdateState::Ready { .. } => ready,
-                    _ => UpdateState::Failed {
-                        message: e.to_string(),
-                        version: None,
-                        checked_at_ms: now_ms(),
-                    },
+                    _ => after_error(&e, None, now_ms()),
                 });
                 return self.status();
             }
@@ -296,11 +328,7 @@ impl UpdateService {
             Err(e) => {
                 tracing::warn!(%version, error = %e, "update refused");
                 *lock(&self.0.prepared) = None;
-                self.set(UpdateState::Failed {
-                    message: e.to_string(),
-                    version: Some(version),
-                    checked_at_ms: now_ms(),
-                });
+                self.set(after_error(&e, Some(version), now_ms()));
             }
         }
         self.status()

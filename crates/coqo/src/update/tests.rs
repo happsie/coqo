@@ -21,7 +21,7 @@ use coqo_ui::{
 use coqo_updater::Install;
 use coqo_updater::records::{Pending, UpdateDir};
 
-use super::view::{Tone, item_label};
+use super::view::{Tone, item_label, next_check_text};
 use super::{AfterFailure, Busy, ConnectFailure, Updates, decide, relaunch};
 use crate::shell::{DEFAULT_WORKSPACE, Shell};
 use crate::workspace;
@@ -109,6 +109,36 @@ fn the_item_says_what_there_is_to_do() {
         "Checking for updates…"
     );
     assert_eq!(item_label(None, None, false, false), None);
+
+    // GitHub limiting checks is nothing to alarm anyone about: hidden, and
+    // muted while the popover is open.
+    let limited = status(UpdateState::Limited {
+        message: "GitHub is limiting update checks from this network; Coqo will try again later"
+            .into(),
+        retry_at_ms: 1_000 + 40 * 60_000,
+        checked_at_ms: 1_000,
+    });
+    assert_eq!(label(&limited, false), None);
+    assert_eq!(
+        label(&limited, true),
+        Some((Tone::Muted, "Checking for updates later".into()))
+    );
+    assert_eq!(
+        next_check_text(1_000 + 40 * 60_000, 1_000),
+        "The next check is in about 40 minutes."
+    );
+    assert_eq!(
+        next_check_text(1_000, 5_000),
+        "The next check is in a minute."
+    );
+    assert_eq!(
+        next_check_text(150 * 60_000, 0),
+        "The next check is in about 3 hours."
+    );
+    assert_eq!(
+        next_check_text(95 * 60_000, 0),
+        "The next check is in about 2 hours."
+    );
 
     // A rollback shows until it was seen.
     let rolled = UpdateStatus {
