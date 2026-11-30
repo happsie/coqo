@@ -43,6 +43,7 @@
 pub mod go;
 pub mod intellij;
 pub mod java;
+pub mod kotlin;
 pub mod php;
 pub mod rust;
 pub mod web;

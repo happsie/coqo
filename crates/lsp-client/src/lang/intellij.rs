@@ -239,9 +239,16 @@ pub fn accept(program: &Path) -> Result<(), String> {
 /// `<data>/lsp-cache/intellij-server`, or the system's temp folder without
 /// a data folder (tools).
 pub fn state_folder(data_dir: Option<&Path>) -> PathBuf {
+    state_folder_of(ID, data_dir)
+}
+
+/// Server `id`'s folder of per-project system folders:
+/// `<data>/lsp-cache/<id>`, or `coqo-<id>` in the system's temp folder
+/// without a data folder (tools). The IntelliJ family shares the layout.
+pub(crate) fn state_folder_of(id: &str, data_dir: Option<&Path>) -> PathBuf {
     match data_dir {
-        Some(d) => d.join(java::CACHE_FOLDER).join(ID),
-        None => std::env::temp_dir().join("coqo-intellij-server"),
+        Some(d) => d.join(java::CACHE_FOLDER).join(id),
+        None => std::env::temp_dir().join(format!("coqo-{id}")),
     }
 }
 
@@ -289,8 +296,22 @@ pub fn launched(
     cx: &ConfigContext<'_>,
     jdk: Option<&Jdk>,
 ) -> Result<Launch, String> {
-    let system = system_path(cx.data_dir, cx.root);
-    std::fs::create_dir_all(&system)
+    launched_in(program, cx, jdk, &system_path(cx.data_dir, cx.root))
+}
+
+/// [`launched`] with the system folder `system`: the IntelliJ family
+/// (kotlin-lsp too) runs the same launcher, each with its own folders.
+///
+/// # Errors
+///
+/// When the system folder cannot be created.
+pub(crate) fn launched_in(
+    program: &Path,
+    cx: &ConfigContext<'_>,
+    jdk: Option<&Jdk>,
+    system: &Path,
+) -> Result<Launch, String> {
+    std::fs::create_dir_all(system)
         .map_err(|e| format!("cannot create {}: {e}", system.display()))?;
     let mut env = Vec::new();
     if let Some(j) = jdk {
