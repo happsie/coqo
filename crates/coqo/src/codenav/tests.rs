@@ -1419,7 +1419,7 @@ fn copy_tree(from: &Path, to: &Path) {
 /// A fixture whose project is `fixtures/checkout-service` (Java and Kotlin,
 /// which the symbol index resolves across, #574), plus [`BROKEN_KT`].
 fn checkout_service() -> Fixture {
-    let fixture = Fixture::with_free_jvm_servers();
+    let fixture = Fixture::new();
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/checkout-service");
     copy_tree(&source, &fixture.project);
     write(&fixture.project, BROKEN_KT, BROKEN);
