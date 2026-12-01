@@ -1,6 +1,6 @@
 # 43. The workspace symbol index: tree-sitter definitions per workspace in the daemon, warm across restarts, with approximate definition and references
 
-- **Status:** Accepted; amended 2026-11-30 by #574 (a scoped resolver for Java and Kotlin, below)
+- **Status:** Accepted; amended 2026-11-30 by #574 (a scoped resolver for Java and Kotlin, below); its "navigation without a language server first" stance is superseded by [ADR 0049](0049-language-servers-defaults-and-layering.md): a Ready server answers, and the index answers whenever the file's server isn't Ready
 - **Date:** 2026-11-29
 - **Issue:** #301 (workspace symbol search), #205 (the `find_symbol` agent tool), and the fallback navigation #451 builds on (epic #39; PLAN §7.1, §7.1.1, §7.4). Amends [ADR 0025](0025-search-mod.md), which left symbol search as a follow-up in the `search` mod.
 
