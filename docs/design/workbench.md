@@ -23,6 +23,28 @@ How the workbench window (design board 1) is arranged and how code adds to it. T
 
 On macOS, `Cmd` replaces `Ctrl`.
 
+## Groups of tabs
+
+Tabs of one tab group (a pane) can be grouped by hand, as in a browser. The UI calls them **groups**; the code calls them clusters (the data in `crates/ui/src/dock/tree/cluster.rs`, view in `dock/view/clusters.rs`) because *tab group* already means the pane.
+
+![A strip with three groups: Dock (blue, open), PR (rose, open) and an unnamed sand group collapsed to a chip with its tab count](screenshots/tab-groups-dark.png)
+
+- **Chip:** a 26 px pill before the group's tabs: a 10 px dot in the group's colour and the name, if it has one. Fill is the colour at 20%, hairline 55%, text `text`; it brightens to 32% on hover. A collapsed group shows only the chip, with the number of tabs after the name in `text_subtle`.
+- **Tabs carry the colour:** every tab of a group has a 2 px rounded underline in the colour, inset 10 px from each side and 1 px above the tab's edge. The selected tab keeps its raised look.
+- **Colours** are six theme tokens that read on both panels (`Palette::cluster`): blue, green, sand, peach, rose, lavender. A new group takes the first colour its tab group doesn't use yet.
+- **Make one:** right-click a tab. **Add to new group** makes a group of that tab and asks for a name (empty is fine, Esc skips). **Add to group** lists the tab group's other groups (dot and name; an unnamed one reads "Sand group"); the tab joins at the end of that group's run. **Remove from group** puts the tab back after the group's run.
+- **Chip:** click collapses or expands. Right-click opens its menu: **Rename...**, a row of the six colours (the current one ringed), **Ungroup** (keeps every tab open) and **Close group** (rose, closes its tabs).
+- **Drag:** a tab dropped between two tabs of a group (or on one of them) joins it. Dropped on the chip it joins at the end, also while collapsed. Dropped on an ungrouped tab, in the empty part of the strip or in another tab group it leaves. Activating a tab hidden in a collapsed group expands it; collapsing the group that holds the displayed tab shows its neighbour.
+- **Restore:** groups are part of the saved layout (`clusters` in a tab group, `cluster` on a tab; older layouts load without them), including collapsed state.
+
+![The group's menu: rename, colours, ungroup, close](screenshots/tab-groups-chip-menu-dark.png)
+
+![A tab's menu with Add to group open](screenshots/tab-groups-tab-menu-dark.png)
+
+In the light appearance:
+
+![Groups in the light appearance](screenshots/tab-groups-light.png)
+
 ## Workspaces and the daemon
 
 The UI attaches to `coqod` on start (`crates/coqo/src/daemon.rs`), spawning it if needed, and reconnects once by itself when the connection drops (then the pill's **Retry**). `coqo <folder>`, the rail's **+** and `Ctrl O` open a folder with `workspace/open`; `coqo` alone reopens the most recently opened workspace (`crates/coqo/src/workspace.rs`). The Files pane and file tabs are described in [files.md](files.md), chat tabs and the CHATS list in [chat.md](chat.md).

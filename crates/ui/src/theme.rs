@@ -120,6 +120,20 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// The accent a tab cluster of this colour is drawn with. Each is a
+    /// token that reads on both appearances' panels.
+    pub fn cluster(&self, color: crate::dock::tree::ClusterColor) -> Rgb {
+        use crate::dock::tree::ClusterColor as C;
+        match color {
+            C::Blue => self.blue,
+            C::Green => self.green,
+            C::Sand => self.sand,
+            C::Peach => self.peach,
+            C::Rose => self.rose,
+            C::Lavender => self.lavender,
+        }
+    }
+
     /// The zen dark palette, taken from design board 1.
     pub const DARK: Palette = Palette {
         ground: Rgb(0x16171A),

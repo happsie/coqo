@@ -9,21 +9,29 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId, Empty,
-    EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder, px, relative,
+    Entity, EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    anchored, deferred, div, prelude::FluentBuilder, px, relative,
 };
 
 use super::{
     CloseGroup, CloseTab, SplitDown, SplitRight,
     tab::{AnyTab, Built, build_tab, missing_tab},
-    tree::{Edge, NodeId, PaneNode, PaneTree, SplitAxis, TabGroup, TabId, TabState, TabTarget},
+    tree::{
+        Cluster, ClusterColor, ClusterId, ClusterTarget, Edge, NodeId, PaneNode, PaneTree,
+        SplitAxis, TabGroup, TabId, TabState, TabTarget,
+    },
 };
 use crate::{
-    theme::ActiveTokens as _,
-    widgets::{Icon, TestSupportExt as _, icon, panel, raised, tab_frame},
+    input::{PromptInput, PromptInputEvent},
+    theme::{ActiveTokens as _, Palette, Rgb},
+    widgets::{Icon, TestSupportExt as _, icon, panel, popover, raised, tab_frame},
 };
+
+mod clusters;
+
+use clusters::render_chip;
 
 /// The smallest a split child can be dragged to.
 const MIN_PANE: Pixels = px(160.);
@@ -59,6 +67,31 @@ struct DraggedHandle {
     handle: usize,
 }
 
+/// An open context menu: of a tab, or of a cluster's chip.
+#[derive(Clone, Copy, Debug)]
+struct DockMenu {
+    at: Point<Pixels>,
+    pane: NodeId,
+    kind: MenuKind,
+    /// The tab menu's "Add to group" list is open.
+    expanded: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MenuKind {
+    Tab(TabId),
+    Cluster(ClusterId),
+}
+
+/// A cluster being named.
+struct ClusterRename {
+    at: Point<Pixels>,
+    pane: NodeId,
+    cluster: ClusterId,
+    input: Entity<PromptInput>,
+    _events: Subscription,
+}
+
 type ElementFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 type TabFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyTab>;
 
@@ -74,6 +107,8 @@ pub struct Dock {
     new_tab: Option<TabFactory>,
     /// Each group's tab strip scroll, and the tab it last scrolled into view.
     tab_scroll: RefCell<HashMap<NodeId, (ScrollHandle, Option<TabId>)>>,
+    menu: Option<DockMenu>,
+    renaming: Option<ClusterRename>,
 }
 
 impl EventEmitter<DockEvent> for Dock {}
@@ -96,6 +131,10 @@ impl Focusable for Dock {
 impl Dock {
     /// One empty group.
     pub fn new(cx: &mut Context<Self>) -> Self {
+        crate::dismiss::on_window_deactivated(cx, |this: &mut Self, cx| {
+            this.close_menu(cx);
+            this.finish_rename(false, cx);
+        });
         let tree = PaneTree::new();
         Self {
             active_group: tree.root().id(),
@@ -107,6 +146,8 @@ impl Dock {
             empty_state: None,
             new_tab: None,
             tab_scroll: RefCell::new(HashMap::new()),
+            menu: None,
+            renaming: None,
         }
     }
 
@@ -228,6 +269,7 @@ impl Dock {
             id,
             kind: tab.kind(cx).to_string(),
             state: serde_json::Value::Null,
+            cluster: None,
         };
         let fallback = TabTarget::Group {
             group: self.active_group,
@@ -309,6 +351,38 @@ impl Dock {
             self.activate_tab(id, window, cx);
             return;
         }
+        self.relocate_tab(id, target, window, cx);
+    }
+
+    /// A tab dropped on the empty part of a strip: shown if it is already in
+    /// that group's open run, otherwise moved to the end (which also takes it
+    /// out of a cluster).
+    fn drop_on_strip(
+        &mut self,
+        id: TabId,
+        group: NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let clustered = self
+            .tree
+            .group(group)
+            .is_some_and(|g| g.cluster_of(id).is_some());
+        let target = TabTarget::Group { group, index: None };
+        if clustered {
+            self.relocate_tab(id, target, window, cx);
+        } else {
+            self.move_tab(id, target, window, cx);
+        }
+    }
+
+    fn relocate_tab(
+        &mut self,
+        id: TabId,
+        target: TabTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(group) = self.tree.move_tab(id, target) {
             self.active_group = group;
             self.focus_tab(id, window, cx);
@@ -428,6 +502,8 @@ impl Render for Dock {
             .size_full()
             .flex()
             .child(self.render_node(&root, window, cx))
+            .children(self.render_menu(cx))
+            .children(self.render_rename(cx))
     }
 }
 
@@ -491,6 +567,48 @@ impl Dock {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
 
+        let mut tabs = div()
+            .id(("tab-scroll", gid.0))
+            .test_support()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .overflow_x_scroll();
+        // The strip's children are chips and the tabs of expanded clusters;
+        // `active_child` is where the displayed tab ended up among them.
+        let (mut children, mut active_child) = (0usize, None);
+        let mut run: Option<ClusterId> = None;
+        for (ix, state) in group.tabs.iter().enumerate() {
+            let cluster = state.cluster.and_then(|c| group.cluster(c));
+            if state.cluster != run {
+                run = state.cluster;
+                if let Some(c) = cluster {
+                    let members = group.cluster_run(c.id).map_or(0, |r| r.len());
+                    tabs = tabs.child(render_chip(gid, c, members, &p, cx));
+                    children += 1;
+                }
+            }
+            if cluster.is_some_and(|c| c.collapsed) {
+                continue;
+            }
+            if let Some(tab) = self.tabs.get(&state.id) {
+                if ix == group.active {
+                    active_child = Some(children);
+                }
+                let accent = cluster.map(|c| p.cluster(c.color));
+                tabs = tabs.child(self.render_tab(
+                    state.id,
+                    tab,
+                    ix == group.active,
+                    accent,
+                    window,
+                    cx,
+                ));
+                children += 1;
+            }
+        }
         let scroll = {
             let mut map = self.tab_scroll.borrow_mut();
             let (handle, shown) = map
@@ -502,25 +620,13 @@ impl Dock {
             let active = group.active_tab();
             if *shown != active {
                 *shown = active;
-                handle.scroll_to_item(group.active);
+                if let Some(child) = active_child {
+                    handle.scroll_to_item(child);
+                }
             }
             handle.clone()
         };
-        let mut tabs = div()
-            .id(("tab-scroll", gid.0))
-            .test_support()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(px(6.))
-            .overflow_x_scroll()
-            .track_scroll(&scroll);
-        for (ix, state) in group.tabs.iter().enumerate() {
-            if let Some(tab) = self.tabs.get(&state.id) {
-                tabs = tabs.child(self.render_tab(state.id, tab, ix == group.active, window, cx));
-            }
-        }
+        let tabs = tabs.track_scroll(&scroll);
         let strip = div()
             .id(("tab-strip", gid.0))
             .test_support()
@@ -530,11 +636,7 @@ impl Dock {
             .p(px(8.))
             .min_h(px(48.))
             .on_drop(cx.listener(move |this, drag: &DraggedTab, window, cx| {
-                let target = TabTarget::Group {
-                    group: gid,
-                    index: None,
-                };
-                this.move_tab(drag.tab, target, window, cx);
+                this.drop_on_strip(drag.tab, gid, window, cx);
             }))
             .child(tabs.child(div().flex_1()));
         let strip = strip.child(
@@ -637,6 +739,7 @@ impl Dock {
         id: TabId,
         tab: &AnyTab,
         selected: bool,
+        accent: Option<Rgb>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -676,9 +779,31 @@ impl Dock {
         tab_frame(("tab", id.0), selected, cx)
             .test_support()
             .group(hover_group)
+            .relative()
             .pr(px(6.))
             .child(label)
             .child(close)
+            .when_some(accent, |tab, color| {
+                tab.child(
+                    div()
+                        .id(("tab-accent", id.0))
+                        .test_support()
+                        .absolute()
+                        .left(px(10.))
+                        .right(px(10.))
+                        .bottom(px(1.))
+                        .h(px(2.))
+                        .rounded_full()
+                        .bg(color.hsla()),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.open_tab_menu(id, e.position, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| this.activate_tab(id, window, cx)))
             .on_mouse_down(
                 MouseButton::Middle,
@@ -799,5 +924,34 @@ impl Dock {
     }
     pub(crate) fn active_group_for_tests(&self) -> NodeId {
         self.active_group
+    }
+    /// Open a tab's context menu at `at`, for screenshots.
+    pub(crate) fn tab_menu_for_tests(
+        &mut self,
+        tab: TabId,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_tab_menu(tab, at, cx);
+        if let Some(menu) = self.menu.as_mut() {
+            menu.expanded = true;
+        }
+    }
+    /// Open a cluster chip's menu at `at`, for screenshots.
+    pub(crate) fn cluster_menu_for_tests(
+        &mut self,
+        cluster: ClusterId,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pane) = self
+            .tree
+            .groups()
+            .iter()
+            .find(|g| g.cluster(cluster).is_some())
+            .map(|g| g.id)
+        {
+            self.open_cluster_menu(pane, cluster, at, cx);
+        }
     }
 }

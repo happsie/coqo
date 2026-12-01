@@ -13,6 +13,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod cluster;
+
+pub use cluster::{Cluster, ClusterColor, ClusterId, ClusterTarget};
+
 /// Identifies a group or a split. Stable across edits and restarts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -64,6 +68,9 @@ pub struct TabState {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub state: Value,
+    /// The user-made cluster (a coloured "group" in the strip) holding the tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<ClusterId>,
 }
 
 /// A tab group: a tab strip and the content of its active tab.
@@ -75,6 +82,9 @@ pub struct TabGroup {
     /// Index of the displayed tab.
     #[serde(default)]
     pub active: usize,
+    /// The clusters of this pane's tabs, whose members are contiguous.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clusters: Vec<Cluster>,
 }
 
 impl TabGroup {
@@ -83,6 +93,7 @@ impl TabGroup {
             id,
             tabs: Vec::new(),
             active: 0,
+            clusters: Vec::new(),
         }
     }
 
@@ -149,7 +160,12 @@ impl PaneNode {
             PaneNode::Split { id, children, .. } => {
                 children.iter().map(PaneNode::max_id).fold(id.0, u64::max)
             }
-            PaneNode::Group(g) => g.tabs.iter().map(|t| t.id.0).fold(g.id.0, u64::max),
+            PaneNode::Group(g) => g
+                .tabs
+                .iter()
+                .map(|t| t.id.0)
+                .chain(g.clusters.iter().map(|c| c.id.0))
+                .fold(g.id.0, u64::max),
         }
     }
 }
@@ -163,6 +179,8 @@ pub enum TabTarget {
     Before(TabId),
     /// Into a new group split off `group` on `edge`.
     Split { group: NodeId, edge: Edge },
+    /// Into a cluster of `group`, after its last tab.
+    Cluster { group: NodeId, cluster: ClusterId },
 }
 
 /// The smallest share a split child can be resized to.
@@ -282,17 +300,28 @@ impl PaneTree {
             return false;
         };
         let g = self.group_mut(group).expect("group_of returned it");
-        g.active = g.position(tab).expect("group_of found it");
+        let ix = g.position(tab).expect("group_of found it");
+        g.active = ix;
+        // A tab you go to is never hidden in a collapsed cluster.
+        if let Some(c) = g.tabs[ix].cluster
+            && let Some(cluster) = g.clusters.iter_mut().find(|k| k.id == c)
+        {
+            cluster.collapsed = false;
+        }
         true
     }
 
     /// Put `tab` at `target` and display it. Returns the group it landed in, or
     /// `None` (leaving the tree untouched) if the target doesn't exist.
-    pub fn insert(&mut self, tab: TabState, target: TabTarget) -> Option<NodeId> {
+    pub fn insert(&mut self, mut tab: TabState, target: TabTarget) -> Option<NodeId> {
+        // Which cluster the tab joins is decided by where it lands, never by
+        // the pane it came from.
+        tab.cluster = None;
         let group = match target {
             TabTarget::Group { group, index } => {
                 let g = self.group_mut(group)?;
                 let ix = index.unwrap_or(g.tabs.len()).min(g.tabs.len());
+                tab.cluster = g.cluster_at(ix);
                 g.tabs.insert(ix, tab);
                 g.active = ix;
                 group
@@ -301,8 +330,17 @@ impl PaneTree {
                 let group = self.group_of(before)?;
                 let g = self.group_mut(group).expect("group_of returned it");
                 let ix = g.position(before).expect("group_of found it");
+                tab.cluster = g.tabs[ix].cluster;
                 g.tabs.insert(ix, tab);
                 g.active = ix;
+                group
+            }
+            TabTarget::Cluster { group, cluster } => {
+                let g = self.group_mut(group)?;
+                let run = g.cluster_run(cluster)?;
+                tab.cluster = Some(cluster);
+                g.tabs.insert(run.end, tab);
+                g.active = run.end;
                 group
             }
             TabTarget::Split { group, edge } => {
@@ -342,9 +380,9 @@ impl PaneTree {
     pub fn move_tab(&mut self, tab: TabId, target: TabTarget) -> Option<NodeId> {
         let from = self.group_of(tab)?;
         let valid = match target {
-            TabTarget::Group { group, .. } | TabTarget::Split { group, .. } => {
-                self.group(group).is_some()
-            }
+            TabTarget::Group { group, .. }
+            | TabTarget::Split { group, .. }
+            | TabTarget::Cluster { group, .. } => self.group(group).is_some(),
             TabTarget::Before(other) => other != tab && self.group_of(other).is_some(),
         };
         if !valid {
@@ -474,6 +512,7 @@ impl PaneTree {
         let root = std::mem::replace(&mut self.root, PaneNode::Group(TabGroup::new(first_group)));
         self.root = prune(root).unwrap_or_else(|| PaneNode::Group(TabGroup::new(first_group)));
         self.root.for_each_group_mut(&mut |g| {
+            g.normalize_clusters();
             g.active = g.active.min(g.tabs.len().saturating_sub(1));
         });
     }
@@ -545,6 +584,7 @@ mod tests {
             id: TabId(tree.alloc_id()),
             kind: kind.into(),
             state: Value::Null,
+            cluster: None,
         }
     }
 

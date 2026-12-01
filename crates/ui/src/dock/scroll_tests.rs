@@ -10,7 +10,7 @@ use gpui_kit::{
 use super::*;
 use crate::Appearance;
 
-struct Plain(SharedString);
+pub(super) struct Plain(pub(super) SharedString);
 
 impl Render for Plain {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -27,7 +27,7 @@ impl TabItem for Plain {
     }
 }
 
-fn open() -> (TestAppContext, AnyWindowHandle, Entity<Dock>) {
+pub(super) fn open() -> (TestAppContext, AnyWindowHandle, Entity<Dock>) {
     let cx = TestAppContext::single();
     let (window, dock) = cx.update(|cx| {
         crate::init(Appearance::Dark, cx);
@@ -43,7 +43,7 @@ fn open() -> (TestAppContext, AnyWindowHandle, Entity<Dock>) {
     (cx, window, dock)
 }
 
-fn redraw(cx: &mut TestAppContext, window: AnyWindowHandle) {
+pub(super) fn redraw(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.run_until_parked();
     cx.update_window(window, |_, window, _| window.refresh())
         .ok();

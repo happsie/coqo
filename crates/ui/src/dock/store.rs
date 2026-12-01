@@ -185,6 +185,7 @@ mod tests {
                     id,
                     kind: kind.into(),
                     state: serde_json::json!({ "n": id.0 }),
+                    cluster: None,
                 },
                 target,
             );
