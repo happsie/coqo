@@ -702,12 +702,30 @@ impl SkeletonReview {
                                 .gap(px(10.))
                                 .child(
                                     div()
+                                        .flex()
+                                        .items_center()
                                         .text_size(px(12.))
                                         .text_color(p.text_muted.hsla())
                                         .child(if d.options.is_empty() {
                                             "Your answer"
                                         } else {
                                             "Or answer in your own words"
+                                        })
+                                        .child(div().flex_1())
+                                        .when(d.answer.is_some(), |row| {
+                                            row.child(
+                                                div()
+                                                    .id("skeleton-decision-clear")
+                                                    .test_support()
+                                                    .hover(|d| d.text_color(p.text.hsla()))
+                                                    .cursor_pointer()
+                                                    .child("Clear answer")
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.clear_answer(window, cx)
+                                                        },
+                                                    )),
+                                            )
                                         }),
                                 )
                                 .children(self.own_words.clone().map(|input| {

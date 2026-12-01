@@ -1281,6 +1281,17 @@ impl SkeletonReview {
         self.answer(&id, Some(option), None, window, cx);
     }
 
+    /// **Clear answer**: the open decision has no answer again.
+    pub fn clear_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.open_decision.clone() else {
+            return;
+        };
+        if let Some(input) = &self.own_words {
+            input.update(cx, |i, cx| i.set_text("", window, cx));
+        }
+        self.answer(&id, None, None, window, cx);
+    }
+
     fn focus_tab_later(&self, cx: &mut Context<Self>) {
         let focus = self.focus.clone();
         cx.defer(move |cx| {
