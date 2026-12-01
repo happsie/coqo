@@ -88,13 +88,15 @@ Each archive was downloaded once on a developer machine (outside the repository)
 | JDT LS | 1.63.0 | any · `jdt-language-server-1.63.0-202610191322.tar.gz` · 51 143 565 | `b1f2abe0…18bdc4` | https://download.eclipse.org/jdtls/milestones/1.63.0/jdt-language-server-1.63.0-202610191322.tar.gz.sha256 |
 | kotlin-lsp | 271.3588.0 | linux-x64 · `kotlin-server-271.3588.0.tar.gz` · 375 052 873 | `0232cf95…e73717` | https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-271.3588.0.tar.gz.sha256 (linked from the GitHub release `kotlin-lsp/v271.3588.0` of Kotlin/kotlin-lsp) |
 | kotlin-lsp | 271.3588.0 | darwin-arm64 · `kotlin-server-271.3588.0-aarch64.sit` (a zip) · 365 630 939 | `db72f02b…51b296` | https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-271.3588.0-aarch64.sit.sha256 |
+| kotlin-lsp | 271.3588.0 | darwin-x64 · `kotlin-server-271.3588.0.sit` (a zip) · 367 589 528 | `75685e72…50cb85a` | https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-271.3588.0.sit.sha256 (#82) |
+| kotlin-lsp | 271.3588.0 | linux-arm64 · `kotlin-server-271.3588.0-aarch64.tar.gz` · 374 031 720 | `a3183575…cf33ff52` | https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-271.3588.0-aarch64.tar.gz.sha256 (#82) |
 | phpactor | 2026.11.22.0 | any · `phpactor.phar` · 4 816 289 | `1ae84e18…690659` | GitHub's asset digest of release `2026.11.22.0` of phpactor/phpactor (`gh api repos/phpactor/phpactor/releases`) |
 | rust-analyzer | 2026-11-23 | linux-x64 · `rust-analyzer-x86_64-unknown-linux-gnu.gz` · 15 737 791 | `99748126…7adf13` | GitHub's asset digest of release `2026-11-23` of rust-lang/rust-analyzer |
 | rust-analyzer | 2026-11-23 | darwin-arm64 · `rust-analyzer-aarch64-apple-darwin.gz` · 14 346 545 | `9d996784…1bc0a5` | the same (linux-arm64 and darwin-x64 are pinned too, by #453, from the same digests) |
 | vtsls | 0.3.0 (npm `@vtsls/language-server`, MIT) | | npm integrity | registry.npmjs.org |
 | gopls | v0.24.0, or the newest the user's Go builds (`golang.org/x/tools/gopls`, BSD-3-Clause) | | Go checksum database | proxy.golang.org |
 
-The full hashes are in `crates/lsp-client/src/registry.rs` and, for rust-analyzer, `crates/lsp-client/src/lang/rust.rs`. The language issues move the other definitions into `lang/*.rs` (#81, #82, #448, #449, #49) and keep the pins. Other platforms of kotlin-lsp (linux-arm64, darwin-x64) get pins when one of them verifies them.
+The full hashes are in `crates/lsp-client/src/registry.rs` and, for rust-analyzer, `crates/lsp-client/src/lang/rust.rs`. The language issues move the other definitions into `lang/*.rs` (#81, #82, #448, #449, #49) and keep the pins. kotlin-lsp's linux-arm64 and darwin-x64 pins were added in #82, each downloaded and checked against JetBrains' published checksum.
 
 ### Licences
 

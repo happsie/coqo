@@ -1497,6 +1497,94 @@ async fn a_server_notice_comes_from_its_own_words() {
     }
 }
 
+/// kotlin-lsp's failed import (#82), the way kotlin-lsp 271 says it: the
+/// import log names the cause (a JDK the Gradle build needs), then a short
+/// failure line, then the import state, phase `FINISHED` with the folder
+/// `FAILED`. The instance is ready (its import is over) and says the first
+/// cause, not the summary; a new import that works clears it. Before, the
+/// row read plain "ready" and every click found nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_kotlin_import_is_ready_with_its_cause() {
+    use coqo_lsp_client::lang::{intellij, kotlin};
+    async fn wait(f: &Fixture, want: Option<&str>) -> Option<String> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let got = f.mgr.mgr_info().await.instances[0].notice.clone();
+            let ok = match want {
+                Some(w) => got.as_deref().is_some_and(|g| g.contains(w)),
+                None => got.is_none(),
+            };
+            if ok {
+                return got;
+            }
+            assert!(Instant::now() < deadline, "notice {got:?}, wanted {want:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let def = mock_def("mock-a", "ma", &[])
+        .ready_when_any(
+            intellij::IMPORT_STATE,
+            "/phase",
+            &["FINISHED", "FAILED", "CANCELLED"],
+        )
+        .notice(kotlin::notice)
+        .keep_first_notice();
+    let f = Fixture::new(vec![def], &[("a.ma", "one\n")]);
+    f.open("a.ma", "one\n");
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    // Loading until its import is over.
+    f.wait_state("mock-a", ServerState::Indexing).await;
+    let log = |message: &str, failed: bool, started: bool| {
+        json!({"method": kotlin::IMPORT_LOG, "params": {
+            "type": if failed { 1 } else { 2 }, "message": message, "tool": "Gradle",
+            "failed": failed, "succeeded": false, "started": started}})
+    };
+    let state = |status: &str, message: &str| {
+        json!({"method": intellij::IMPORT_STATE, "params": {"phase": "FINISHED", "folders": [
+            {"folderUri": "file:///w/", "tool": "gradle", "status": status, "message": message}]}})
+    };
+    for msg in [
+        log("Importing with Gradle: /w", false, true),
+        log(
+            "      > Cannot find a Java installation on your machine (Linux 7.1.4 amd64) \
+             matching: {languageVersion=17, vendor=any vendor, implementation=vendor-specific, \
+             nativeImageCapable=false}. Toolchain download repositories have not been configured.",
+            false,
+            false,
+        ),
+        log(
+            "Unable to import a Gradle project: org.gradle.tooling.BuildActionFailureException: \
+             The supplied phased action failed with an exception.",
+            true,
+            false,
+        ),
+        state("FAILED", "Gradle sync failed"),
+    ] {
+        f.raw("mock-a", "mock/notify", msg).await;
+    }
+    f.wait_state("mock-a", ServerState::Ready).await;
+    let n = wait(&f, Some("JDK 17")).await.unwrap();
+    assert!(n.contains("Install JDK 17"), "{n}");
+    // The project's build changed: a new import begins, and fails with no
+    // cause of its own, then one that works clears it.
+    f.raw(
+        "mock-a",
+        "mock/notify",
+        log("Importing with Gradle: /w", false, true),
+    )
+    .await;
+    wait(&f, None).await;
+    f.raw(
+        "mock-a",
+        "mock/notify",
+        state("FAILED", "Gradle sync failed"),
+    )
+    .await;
+    wait(&f, Some("The Gradle import of the project failed")).await;
+    f.raw("mock-a", "mock/notify", state("SUCCESS", "")).await;
+    wait(&f, None).await;
+}
+
 /// A launch function (#465) gives each project root its own arguments, the
 /// same ones every time it starts: JDT LS's `-data` folder survives turning
 /// Java off and on.

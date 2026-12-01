@@ -244,6 +244,32 @@ scripted twice, both opt-in like the smoke suite:
   COQO_REAL_SERVERS=1 nice -n 19 cargo test -p coqo -- --ignored jdtls_in_the_ui --nocapture
   ```
 
+### Kotlin's checklist through the daemon (#82)
+
+`kotlin_checklist_maven` and `kotlin_checklist_gradle`, in the same file,
+walk #82's real-server checklist through `coqod`, the way the UI asks: the
+bolt turns Kotlin on (installing kotlin-lsp if missing), then hover,
+definition (in the project, into the Kotlin standard library, a JAR and the
+JDK, with their text), references, implementation, outline, workspace
+symbols, completion, signature help, an error in an unsaved buffer that
+shows and clears, format document, and a killed server that comes back with
+the unsaved text. Each item prints a `CHECK <item>: PASS|FAIL …` line for
+the PR. `kotlin_failed_import_is_said` checks that a Maven import that fails
+ends ready with a notice that says so.
+
+```sh
+COQO_REAL_SERVERS=1 \
+COQO_KOTLIN_GRADLE_PROJECT=<a shallow clone of sksamuel/hoplite, for the Gradle run> \
+  nice -n 19 cargo test -p coqod --test real_servers kotlin_ -- --ignored --nocapture --test-threads=1
+```
+
+- The Maven run uses `fixtures/checkout-service`. Clone the Gradle project
+  outside the repository; its first import downloads Gradle, a JDK 11
+  toolchain and its dependencies, and takes about ten minutes.
+- `crates/lsp-client/tests/kotlin.rs` checks kotlin-lsp itself, without the
+  daemon. It finds Coqo's own install (the bolt's), or
+  `COQO_TEST_KOTLIN_LSP`.
+
 ### Accuracy of navigation without a server (#574)
 
 `accuracy_jvm`, in the same file, measures how often the index's go to

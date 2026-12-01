@@ -20,15 +20,28 @@
 //!   `JAVA_HOME`, so Coqo finds the JDK itself.
 //! - **Ready** once `intellij/workspaceImportState` reports its import over;
 //!   its endless short "Indexing" progress after that is background work
-//!   (#520).
+//!   (#520). It always arrives, with phase `FINISHED`, whether the import
+//!   worked, failed or was skipped (kotlin-lsp 271, #82).
+//! - **A failed import is said** ([`notice`]): the import is over and the
+//!   server answers, but without the project's modules and libraries, so
+//!   every click would find nothing. Its first cause stays: a JDK the
+//!   Gradle build needs, or Maven it can't run, said in its import log,
+//!   before the folder's short "Gradle sync failed". A new import clears
+//!   it.
+//!
+//! Its custom notifications (`intellij/importLog`,
+//! `intellij/workspaceImportState`) are read here only: kotlin-lsp is
+//! pre-1.0, so a protocol change touches this module.
 
 use std::path::{Path, PathBuf};
+
+use serde_json::Value;
 
 use super::intellij;
 use super::java;
 use crate::registry::{
     ArchiveAsset, ArchiveFormat, ConfigContext, Configured, DocumentFilter, InstallRecipe, Launch,
-    OptionKind, RootMode, ServerDef, ServerOption,
+    OptionKind, RootMode, Said, ServerDef, ServerOption,
 };
 
 /// The server's id.
@@ -42,6 +55,8 @@ pub const ALTERNATIVES: &[&str] = &[ID, intellij::ID];
 pub const JAVA_HOME: &str = intellij::JAVA_HOME;
 /// Option `lsp.kotlin-lsp.max_heap`: the server's `-Xmx`.
 pub const MAX_HEAP: &str = intellij::MAX_HEAP;
+/// The notification that streams the import's output, line by line.
+pub const IMPORT_LOG: &str = "intellij/importLog";
 
 /// kotlin-lsp's definition.
 pub fn server() -> ServerDef {
@@ -53,6 +68,8 @@ pub fn server() -> ServerDef {
     )
     .also(&["kotlin-lsp.sh"])
     .args(&["--stdio"])
+    // `271.3588.0-EAP`, for the bolt and the PR checks (#82).
+    .version_args(&["--version"])
     .roots(RootMode::Outermost, java::ROOT_MARKERS)
     // Library classes and the JDK; fetched with LSP's generic request
     // until #82 knows better.
@@ -64,8 +81,9 @@ pub fn server() -> ServerDef {
         "/phase",
         &["FINISHED", "FAILED", "CANCELLED"],
     )
-    // A failed import in its own words (#522).
-    .notice(intellij::notice)
+    // A failed import in its own words (#522, #82).
+    .notice(notice)
+    .keep_first_notice()
     .options(options())
     .configure(configure)
     .launch(launch)
@@ -92,6 +110,21 @@ pub fn server() -> ServerDef {
                     ArchiveFormat::Zip,
                     "db72f02b4a70936133d66ffbe7540bbed1da3740ab4822dc6684edd04e51b296",
                     365_630_939,
+                ),
+                // Checked against JetBrains' published `.sha256` (#82).
+                ArchiveAsset::pinned(
+                    "darwin-x64",
+                    "kotlin-server-271.3588.0.sit",
+                    ArchiveFormat::Zip,
+                    "75685e727b7bb0adcc9d17d9a955d108e4bf6e6c19a6ec838d97315da50cb85a",
+                    367_589_528,
+                ),
+                ArchiveAsset::pinned(
+                    "linux-arm64",
+                    "kotlin-server-271.3588.0-aarch64.tar.gz",
+                    ArchiveFormat::TarGz,
+                    "a31835754904fb6286a974bb415edbde971a19fb81646fd431601f57cf33ff52",
+                    374_031_720,
                 ),
             ],
             entry: "kotlin-server-271.3588.0/bin/intellij-server".into(),
@@ -141,6 +174,88 @@ fn configure(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
     intellij::configured(project_jdk(cx).as_ref())
 }
 
+/// Its notices: what keeps the project import from working, and nothing
+/// once an import starts again or finishes well. The definition keeps the
+/// first cause ([`ServerDef::keep_first_notice`]), so the folder's short
+/// summary at the end does not replace it.
+pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
+    let Said::Notification { method, params } = *said else {
+        return None;
+    };
+    match method {
+        IMPORT_LOG => import_log(params),
+        intellij::IMPORT_STATE => match intellij::import_problem(params) {
+            Some(problem) => Some(Some(problem)),
+            None => {
+                (params.get("phase").and_then(Value::as_str) == Some("FINISHED")).then_some(None)
+            }
+        },
+        _ => None,
+    }
+}
+
+/// A line of the import's output: a new import clears the last one's
+/// notice; a cause with a clear fix is the notice.
+fn import_log(params: &Value) -> Option<Option<String>> {
+    if params.get("started").and_then(Value::as_bool) == Some(true) {
+        return Some(None);
+    }
+    Some(Some(import_cause(params)?.notice()))
+}
+
+/// A cause of a failed kotlin-lsp import that has a clear fix, read from
+/// one `intellij/importLog` message. The bolt row says it as
+/// [`ImportCause::notice`]; code that can fix it itself (install the JDK,
+/// fetch Maven) matches on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportCause {
+    /// The Gradle build's toolchain asks for a JDK (`17`) that the machine
+    /// lacks.
+    MissingToolchainJdk { version: String },
+    /// A Maven project without `mvnw`, and no `mvn` on the server's `PATH`.
+    MavenNotRunnable,
+}
+
+impl ImportCause {
+    /// What the bolt row says.
+    pub fn notice(&self) -> String {
+        match self {
+            Self::MissingToolchainJdk { version } => format!(
+                "The Gradle build needs JDK {version}, which isn't installed. Install JDK \
+                 {version}, then restart the Kotlin server."
+            ),
+            Self::MavenNotRunnable => "The project has no Maven wrapper (mvnw), and Maven (mvn) \
+                 isn't on the PATH Coqo sees. Install Maven or add the wrapper, then restart the \
+                 Kotlin server."
+                .to_owned(),
+        }
+    }
+}
+
+/// The cause with a clear fix in one `intellij/importLog` message's
+/// params, if it names one.
+pub fn import_cause(params: &Value) -> Option<ImportCause> {
+    let message = params.get("message").and_then(Value::as_str)?;
+    if let Some(version) = missing_toolchain(message) {
+        return Some(ImportCause::MissingToolchainJdk { version });
+    }
+    let failed = params.get("failed").and_then(Value::as_bool) == Some(true);
+    (failed && message.contains("Cannot run program \"mvn\""))
+        .then_some(ImportCause::MavenNotRunnable)
+}
+
+/// The Java version of a Gradle toolchain the machine lacks: `17` from
+/// "Cannot find a Java installation on your machine (…) matching:
+/// {languageVersion=17, …}".
+pub fn missing_toolchain(message: &str) -> Option<String> {
+    if !message.contains("Cannot find a Java installation") {
+        return None;
+    }
+    let rest = message.split("languageVersion=").nth(1)?;
+    let version: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    (!version.is_empty()).then_some(version)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -154,6 +269,124 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn said(method: &str, params: Value) -> Option<Option<String>> {
+        notice(&Said::Notification {
+            method,
+            params: &params,
+        })
+    }
+
+    fn log(message: &str, failed: bool) -> Value {
+        json!({"type": if failed { 1 } else { 2 }, "message": message, "tool": "Maven",
+               "failed": failed, "succeeded": false, "started": false})
+    }
+
+    /// What kotlin-lsp 271.3588.0 said, word for word, on a Gradle build
+    /// that asks for a JDK 17 toolchain on a machine without one
+    /// (spring-petclinic-kotlin), and on a Maven project without `mvnw`
+    /// and without `mvn` on `PATH` (#82).
+    #[test]
+    fn a_cause_with_a_clear_fix_is_the_notice() {
+        let toolchain = "      > Cannot find a Java installation on your machine (Linux \
+             7.1.4-200.nobara.fc44.x86_64 amd64) matching: {languageVersion=17, vendor=any \
+             vendor, implementation=vendor-specific, nativeImageCapable=false}. Toolchain \
+             download repositories have not been configured.";
+        assert_eq!(
+            said(IMPORT_LOG, log(toolchain, false)),
+            Some(Some(
+                "The Gradle build needs JDK 17, which isn't installed. Install JDK 17, then \
+                 restart the Kotlin server."
+                    .into()
+            ))
+        );
+        let no_mvn = "Failed to install the Maven import plugin: Cannot execute [mvn, \
+             install:install-file, -f, /w/mavenPluginInstall-pom1.xml] in /w: Cannot run program \
+             \"mvn\" (in directory \"/w\"): Exec failed, error: 2 (No such file or directory) ";
+        let n = said(IMPORT_LOG, log(no_mvn, true)).flatten().unwrap();
+        assert!(n.contains("no Maven wrapper (mvnw)"), "{n}");
+        // The same causes as data, for code that fixes them itself.
+        assert_eq!(
+            import_cause(&log(toolchain, false)),
+            Some(ImportCause::MissingToolchainJdk {
+                version: "17".into()
+            })
+        );
+        assert_eq!(
+            import_cause(&log(no_mvn, true)),
+            Some(ImportCause::MavenNotRunnable)
+        );
+        assert_eq!(import_cause(&log(no_mvn, false)), None);
+        // Maven's own errors and the generic failure line are in the log,
+        // not the notice: the import state says it failed.
+        assert_eq!(
+            said(
+                IMPORT_LOG,
+                log("[ERROR] Failed to execute goal on project b", false)
+            ),
+            None
+        );
+        assert_eq!(
+            said(
+                IMPORT_LOG,
+                log(
+                    "Failed to import Maven project in /w:\n[/w/mvnw] returned 1",
+                    true
+                )
+            ),
+            None
+        );
+        // A new import starts: the last one's notice is over.
+        let started = json!({"type": 3, "message": "Importing with Gradle: /w", "tool": "Gradle",
+                             "failed": false, "succeeded": false, "started": true});
+        assert_eq!(said(IMPORT_LOG, started), Some(None));
+    }
+
+    /// kotlin-lsp 271 ends every import with phase `FINISHED`: a folder
+    /// that failed or was skipped is a notice, one that worked clears it.
+    #[test]
+    fn the_import_state_says_how_it_ended() {
+        let state = |folder: Value| json!({"phase": "FINISHED", "folders": [folder]});
+        let n = said(
+            intellij::IMPORT_STATE,
+            state(
+                json!({"folderUri": "file:///w/", "tool": "maven", "status": "FAILED",
+                         "message": "Failed to import Maven project"}),
+            ),
+        )
+        .flatten()
+        .unwrap();
+        assert!(
+            n.starts_with("The Maven import of the project failed"),
+            "{n}"
+        );
+        let n = said(
+            intellij::IMPORT_STATE,
+            state(json!({"folderUri": "file:///w/", "status": "BLOCKED",
+                         "message": "noBuildSystemFound"})),
+        )
+        .flatten()
+        .unwrap();
+        assert!(n.contains("no Maven or Gradle build"), "{n}");
+        assert_eq!(
+            said(
+                intellij::IMPORT_STATE,
+                state(json!({"folderUri": "file:///w/", "tool": "maven", "status": "SUCCESS"}))
+            ),
+            Some(None)
+        );
+        assert_eq!(
+            said(intellij::IMPORT_STATE, json!({"phase": "IN_PROGRESS"})),
+            None
+        );
+        // Not its license: kotlin-lsp is free.
+        assert_eq!(
+            said(intellij::LICENSING_STATE, json!({"featuresDeclined": true})),
+            None
+        );
+        assert_eq!(notice(&Said::Stderr("no active license found")), None);
+        assert!(server().notice_keeps_cause);
     }
 
     /// One system folder per project root under Coqo's data folder, the
