@@ -20,6 +20,9 @@ pub mod tree;
 mod tab;
 mod view;
 
+#[cfg(test)]
+mod scroll_tests;
+
 pub use tab::{AnyTab, MissingTab, TabItem, TabRegistry, register_tab_kind};
 pub use tree::{Edge, NodeId, PaneNode, PaneTree, SplitAxis, TabGroup, TabId, TabState, TabTarget};
 pub use view::{Dock, DockEvent, DraggedTab, DropZone};

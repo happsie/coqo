@@ -5,12 +5,12 @@
 //! handles, tabs drag between groups and onto group edges, and an emptied group
 //! closes and collapses its split.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, DragMoveEvent, ElementId, Empty,
     EventEmitter, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, Point, Render, SharedString,
+    MouseButton, ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder, px, relative,
 };
@@ -72,6 +72,8 @@ pub struct Dock {
     focus_handle: FocusHandle,
     empty_state: Option<ElementFactory>,
     new_tab: Option<TabFactory>,
+    /// Each group's tab strip scroll, and the tab it last scrolled into view.
+    tab_scroll: RefCell<HashMap<NodeId, (ScrollHandle, Option<TabId>)>>,
 }
 
 impl EventEmitter<DockEvent> for Dock {}
@@ -104,6 +106,7 @@ impl Dock {
             focus_handle: cx.focus_handle(),
             empty_state: None,
             new_tab: None,
+            tab_scroll: RefCell::new(HashMap::new()),
         }
     }
 
@@ -488,7 +491,37 @@ impl Dock {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
 
-        let mut strip = div()
+        let scroll = {
+            let mut map = self.tab_scroll.borrow_mut();
+            let (handle, shown) = map
+                .entry(gid)
+                .or_insert_with(|| (ScrollHandle::new(), None));
+            // Bring a newly active tab fully into view, by whatever route it
+            // became active. Leave the strip alone otherwise, so the user's own
+            // scrolling sticks.
+            let active = group.active_tab();
+            if *shown != active {
+                *shown = active;
+                handle.scroll_to_item(group.active);
+            }
+            handle.clone()
+        };
+        let mut tabs = div()
+            .id(("tab-scroll", gid.0))
+            .test_support()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(6.))
+            .overflow_x_scroll()
+            .track_scroll(&scroll);
+        for (ix, state) in group.tabs.iter().enumerate() {
+            if let Some(tab) = self.tabs.get(&state.id) {
+                tabs = tabs.child(self.render_tab(state.id, tab, ix == group.active, window, cx));
+            }
+        }
+        let strip = div()
             .id(("tab-strip", gid.0))
             .test_support()
             .flex()
@@ -502,13 +535,9 @@ impl Dock {
                     index: None,
                 };
                 this.move_tab(drag.tab, target, window, cx);
-            }));
-        for (ix, state) in group.tabs.iter().enumerate() {
-            if let Some(tab) = self.tabs.get(&state.id) {
-                strip = strip.child(self.render_tab(state.id, tab, ix == group.active, window, cx));
-            }
-        }
-        let strip = strip.child(div().flex_1()).child(
+            }))
+            .child(tabs.child(div().flex_1()));
+        let strip = strip.child(
             div()
                 .id(("split", gid.0))
                 .test_support()
@@ -759,5 +788,16 @@ struct EmptyDrag;
 impl Render for EmptyDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         Empty
+    }
+}
+
+#[cfg(test)]
+impl Dock {
+    /// The scroll state of a group's tab strip, for tests.
+    pub(crate) fn tab_scroll_for_tests(&self, group: NodeId) -> Option<ScrollHandle> {
+        self.tab_scroll.borrow().get(&group).map(|(h, _)| h.clone())
+    }
+    pub(crate) fn active_group_for_tests(&self) -> NodeId {
+        self.active_group
     }
 }
