@@ -33,7 +33,15 @@
 //!   the Kotlin compiler wrote to `target/classes`, and the user's next
 //!   incremental `mvn compile` fails (ADR 0041).
 //! - **Maven and Gradle import** is on, and a changed build file updates the
-//!   project configuration without asking.
+//!   project configuration without asking. A Gradle wrapper JDT LS doesn't
+//!   know (a Gradle newer than JDT LS) stops the import; the user trusts it
+//!   with `lsp.jdtls.gradle_wrappers` ([`untrusted_wrapper`]).
+//! - **Fast defaults** for large projects: no code lenses (Coqo shows none),
+//!   no sources jar downloads during the import.
+//! - **What stops it is a notice on the bolt's row** (#537, #621), never a
+//!   module that quietly doesn't work: a runtime without `javac` (naming the
+//!   package that adds it), an error on a build file or a project, a Maven
+//!   module JDT LS skipped, an unknown Gradle wrapper.
 //! - **Ready** once JDT LS says `language/status` `ServiceReady`: until
 //!   then (the import) the instance is `Indexing`.
 //! - **Navigation** into libraries and the JDK gives `jdt://` targets,
@@ -66,6 +74,9 @@ pub const MAX_HEAP: &str = "max_heap";
 /// `lsp.jdtls.jdks`: more JDK homes for projects, preferred to the ones
 /// found.
 pub const JDKS: &str = "jdks";
+/// `lsp.jdtls.gradle_wrappers`: the SHA-256 checksums of Gradle wrappers
+/// the user trusts (`java.imports.gradle.wrapper.checksums`, #621).
+pub const GRADLE_WRAPPERS: &str = "gradle_wrappers";
 
 /// What marks a JVM project root (the outermost one is the root).
 pub const ROOT_MARKERS: &[&str] = &[
@@ -143,6 +154,16 @@ fn options() -> Vec<ServerOption> {
             OptionKind::StringList,
             "More JDK folders for your projects, besides JAVA_HOME and the ones installed in \
              the usual places. A project uses the one for the Java version it builds for.",
+        )
+        .user_only(),
+        ServerOption::new(
+            GRADLE_WRAPPERS,
+            "Trusted Gradle wrappers",
+            OptionKind::StringList,
+            "SHA-256 checksums of Gradle wrappers (gradle/wrapper/gradle-wrapper.jar) you \
+             trust. JDT LS imports a Gradle build only when it knows its wrapper, and a \
+             wrapper newer than JDT LS is unknown to it. Compare the checksum with \
+             gradle.org/release-checksums first.",
         )
         .user_only(),
         ServerOption::new(
@@ -363,6 +384,77 @@ pub fn runtimes(jdks: &[Jdk], default: Option<&Path>) -> Value {
     Value::Array(out)
 }
 
+/// The family of system a JDK is installed on, for [`jdk_install_hint`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    /// macOS, with Homebrew.
+    Mac,
+    /// Fedora, RHEL and their kin (`dnf`).
+    Fedora,
+    /// Debian, Ubuntu and their kin (`apt`).
+    Debian,
+    /// Arch and its kin (`pacman`).
+    Arch,
+    /// openSUSE and SUSE (`zypper`).
+    Suse,
+    /// Anything else.
+    Other,
+}
+
+impl System {
+    /// This machine's (on Linux, from `/etc/os-release`). Blocking.
+    pub fn this() -> Self {
+        if cfg!(target_os = "macos") {
+            return Self::Mac;
+        }
+        std::fs::read_to_string("/etc/os-release")
+            .map(|t| Self::from_os_release(&t))
+            .unwrap_or(Self::Other)
+    }
+
+    /// The family `/etc/os-release` names, by its `ID` and `ID_LIKE`
+    /// (Nobara is `ID_LIKE="rhel centos fedora"`).
+    pub fn from_os_release(text: &str) -> Self {
+        let ids: Vec<String> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("ID=").or_else(|| l.strip_prefix("ID_LIKE=")))
+            .flat_map(|v| {
+                v.trim()
+                    .trim_matches('"')
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let has = |names: &[&str]| ids.iter().any(|i| names.contains(&i.as_str()));
+        if has(&["fedora", "rhel", "centos"]) {
+            Self::Fedora
+        } else if has(&["debian", "ubuntu"]) {
+            Self::Debian
+        } else if has(&["arch"]) {
+            Self::Arch
+        } else if has(&["suse", "opensuse"]) {
+            Self::Suse
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Exactly what to install for a JDK `major` on `system`: its package and
+/// the command, or where to download one. Coqo never installs it (no sudo,
+/// ADR 0045); the user runs it.
+pub fn jdk_install_hint(major: u32, system: System) -> String {
+    match system {
+        System::Mac => format!("brew install openjdk@{major}"),
+        System::Fedora => format!("sudo dnf install java-{major}-openjdk-devel"),
+        System::Debian => format!("sudo apt install openjdk-{major}-jdk"),
+        System::Arch => format!("sudo pacman -S jdk{major}-openjdk"),
+        System::Suse => format!("sudo zypper install java-{major}-openjdk-devel"),
+        System::Other => format!("a JDK {major} from https://adoptium.net"),
+    }
+}
+
 /// What JDT LS says keeps it from building the project (#537): the build
 /// failing on a Java runtime that is not a JDK (`Failed to init ct.sym`),
 /// or any "The project was not built" error.
@@ -374,32 +466,285 @@ pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
         let (_, rest) = text.split_once("Failed to init ct.sym for ")?;
         let jar = rest.split(['"', '\n', ' ']).next()?;
         let home = jar.strip_suffix("/lib/jrt-fs.jar").unwrap_or(jar);
-        Some(format!(
-            "JDT LS can't build the project: {home} is a Java runtime, not a JDK. Install a \
-             JDK (with javac), or name one in lsp.jdtls.jdks, then restart the server."
+        Some(not_a_jdk_message(
+            home,
+            jdk_major(Path::new(home)),
+            System::this(),
         ))
     };
     match method {
         "window/logMessage" | "window/showMessage" => {
             let error = params.get("type").and_then(Value::as_u64) == Some(1);
             let text = params.get("message").and_then(Value::as_str)?;
-            error.then(|| not_a_jdk(text)).flatten().map(Some)
+            error
+                .then(|| not_a_jdk(text).or_else(|| untrusted_wrapper(text)))
+                .flatten()
+                .map(Some)
         }
         "textDocument/publishDiagnostics" => {
+            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
             let diagnostics = params.get("diagnostics").and_then(Value::as_array)?;
-            diagnostics.iter().find_map(|d| {
-                let text = d.get("message").and_then(Value::as_str)?;
-                let error = d.get("severity").and_then(Value::as_u64) == Some(1);
-                (error && text.starts_with("The project was not built")).then(|| {
-                    Some(
-                        not_a_jdk(text)
-                            .unwrap_or_else(|| format!("JDT LS can't build the project: {text}")),
-                    )
+            let errors = || {
+                diagnostics.iter().filter_map(|d| {
+                    let error = d.get("severity").and_then(Value::as_u64) == Some(1);
+                    error.then(|| d.get("message").and_then(Value::as_str))?
                 })
+            };
+            if let Some(text) = errors().find(|t| t.starts_with("The project was not built")) {
+                return Some(Some(not_a_jdk(text).unwrap_or_else(|| {
+                    format!("JDT LS can't build the project: {text}")
+                })));
+            }
+            // An error on a build file, or on a project itself (its folder):
+            // no editor shows it, and the module is not imported, or only in
+            // part (#621).
+            let text = errors().next()?;
+            build_problem(uri, text).map(Some)
+        }
+        // `ProjectsImported`: the projects JDT LS imported. A module the
+        // build names that is not among them was skipped without a word (a
+        // `pom.xml` that is not XML, #621).
+        "language/eventNotification"
+            if params.get("eventType").and_then(Value::as_u64) == Some(PROJECTS_IMPORTED) =>
+        {
+            let imported: Vec<PathBuf> = params
+                .get("data")
+                .and_then(Value::as_array)?
+                .iter()
+                .filter_map(|u| file_path(u.as_str()?))
+                .collect();
+            let missing = skipped_modules(&imported);
+            (!missing.is_empty()).then(|| {
+                Some(format!(
+                    "JDT LS did not import {}: check {}, then turn Java off and on.",
+                    missing.join(", "),
+                    missing
+                        .iter()
+                        .map(|m| format!("{m}/pom.xml"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
             })
         }
         _ => None,
     }
+}
+
+/// JDT LS's `language/eventNotification` type for "projects imported".
+const PROJECTS_IMPORTED: u64 = 200;
+
+/// The path of a `file:` URI (`file:///w/a/` and JDT LS's `file:/w/a/`),
+/// without a trailing slash.
+fn file_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri
+        .strip_prefix("file://")
+        .or_else(|| uri.strip_prefix("file:"))?;
+    let decoded = percent_decode(rest);
+    let trimmed = decoded.trim_end_matches('/');
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
+/// `%20` and the like, decoded.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(b) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The notice for an error JDT LS put on `uri` when it is a build file
+/// (`checkout-app/pom.xml`) or a project's folder, not a source file.
+fn build_problem(uri: &str, text: &str) -> Option<String> {
+    let path = file_path(uri)?;
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let is_build_file =
+        name == "pom.xml" || name.ends_with(".gradle") || name.ends_with(".gradle.kts");
+    // A folder (a project): JDT LS names files with their extension.
+    let is_folder = !Path::new(&name).extension().is_some_and(|e| {
+        matches!(
+            e.to_str(),
+            Some("java" | "class" | "xml" | "properties" | "kt" | "kts" | "gradle" | "jar")
+        )
+    });
+    if !is_build_file && !is_folder {
+        return None;
+    }
+    let shown = if is_build_file {
+        let module = path
+            .parent()
+            .and_then(Path::file_name)
+            .map(|m| format!("{}/", m.to_string_lossy()))
+            .unwrap_or_default();
+        format!("{module}{name}")
+    } else {
+        name
+    };
+    if let Some(hint) = gradle_jdk_problem(text, System::this()) {
+        return Some(format!("JDT LS can't import {shown}: {hint}"));
+    }
+    Some(if is_build_file {
+        format!("JDT LS can't import {shown}: {}", text.trim())
+    } else {
+        format!(
+            "JDT LS can't fully import {shown}: {}. Check its build file, then turn Java off and on.",
+            text.trim().trim_end_matches('.')
+        )
+    })
+}
+
+/// What to install when a Gradle import failed for want of a JDK (#621),
+/// from Gradle's own words: a toolchain that is a runtime ("Toolchain
+/// installation '<home>' does not provide the required capabilities:
+/// [JAVA_COMPILER]"), or no Java of the version the build asks for
+/// ("Cannot find a Java installation on your machine … matching:
+/// {languageVersion=17, …}").
+pub fn gradle_jdk_problem(text: &str, system: System) -> Option<String> {
+    if let Some((_, rest)) = text.split_once("Toolchain installation '")
+        && let Some((home, rest)) = rest.split_once('\'')
+        && rest.contains("JAVA_COMPILER")
+    {
+        let install = match jdk_major(Path::new(home)) {
+            Some(m) => format!("install its JDK ({})", jdk_install_hint(m, system)),
+            None => "install a JDK (with javac)".to_owned(),
+        };
+        return Some(format!(
+            "Gradle needs a JDK, and {home} is a Java runtime: {install}, then turn Java off and on."
+        ));
+    }
+    if text.contains("Cannot find a Java installation") {
+        let major: Option<u32> = text.split_once("languageVersion=").and_then(|(_, rest)| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        });
+        return Some(match major {
+            Some(m) => format!(
+                "the Gradle build asks for a JDK {m}, and there is none: install one ({}), \
+                 then turn Java off and on.",
+                jdk_install_hint(m, system)
+            ),
+            None => "the Gradle build asks for a JDK that isn't installed: install it, then \
+                     turn Java off and on."
+                .to_owned(),
+        });
+    }
+    None
+}
+
+/// The `<module>`s a `pom.xml` names, outside comments.
+pub fn pom_modules(pom: &str) -> Vec<String> {
+    let mut text = String::with_capacity(pom.len());
+    let mut rest = pom;
+    while let Some(i) = rest.find("<!--") {
+        text.push_str(&rest[..i]);
+        rest = rest[i..].find("-->").map_or("", |j| &rest[i + j + 3..]);
+    }
+    text.push_str(rest);
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find("<module>") {
+        rest = &rest[i + "<module>".len()..];
+        let Some(j) = rest.find("</module>") else {
+            break;
+        };
+        let m = rest[..j].trim();
+        if !m.is_empty() {
+            out.push(m.to_owned());
+        }
+        rest = &rest[j..];
+    }
+    out
+}
+
+/// The Maven modules that the `pom.xml` of an imported project names, that
+/// JDT LS did not import, relative to the outermost imported project.
+/// Blocking.
+pub fn skipped_modules(imported: &[PathBuf]) -> Vec<String> {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let have: Vec<PathBuf> = imported.iter().map(|p| real(p)).collect();
+    let Some(top) = have.iter().min_by_key(|p| p.components().count()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for project in &have {
+        let Ok(pom) = std::fs::read_to_string(project.join("pom.xml")) else {
+            continue;
+        };
+        for m in pom_modules(&pom) {
+            let dir = real(&project.join(&m));
+            if dir.join("pom.xml").is_file() && !have.contains(&dir) {
+                let shown = dir
+                    .strip_prefix(top)
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| dir.display().to_string());
+                if !out.contains(&shown) {
+                    out.push(shown);
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The notice for JDT LS's refusal of a Gradle wrapper it doesn't know
+/// (#621): "Security Warning! The gradle wrapper '<jar>' could be
+/// malicious. If you trust it, please add `{"sha256": "<sum>", …}` to the
+/// `java.imports.gradle.wrapper.checksums` preference." JDT LS then doesn't
+/// import the Gradle build, so nothing in it works. JDT LS knows the wrappers
+/// of the Gradle releases before its own, so a project on a newer Gradle
+/// hits this with a genuine wrapper. The notice says how to trust it in
+/// Coqo's words ([`GRADLE_WRAPPERS`]).
+pub fn untrusted_wrapper(text: &str) -> Option<String> {
+    let (_, rest) = text.split_once("The gradle wrapper '")?;
+    let (jar, rest) = rest.split_once('\'')?;
+    let (_, rest) = rest.split_once("\"sha256\": \"")?;
+    let (sum, _) = rest.split_once('"')?;
+    Some(format!(
+        "JDT LS did not import the Gradle build: it doesn't know its Gradle wrapper, {jar} \
+         (a Gradle newer than JDT LS, or a changed wrapper). If the wrapper's SHA-256, {sum}, \
+         is on gradle.org/release-checksums, add it to lsp.jdtls.gradle_wrappers in \
+         Settings, then turn Java off and on."
+    ))
+}
+
+/// `java.imports.gradle.wrapper.checksums` from [`GRADLE_WRAPPERS`]: the
+/// well-formed SHA-256 sums, allowed.
+fn trusted_wrappers(sums: &[String]) -> Value {
+    Value::Array(
+        sums.iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(|s| json!({ "sha256": s, "allowed": true }))
+            .collect(),
+    )
+}
+
+/// The notice for a Java runtime at `home` (Java `major`, when known) that
+/// is not a JDK: JDT LS can't build on it (#537). It names the package that
+/// completes it (#621): Fedora's `java-25-openjdk` is a runtime, and
+/// `java-25-openjdk-devel` adds `javac` and `ct.sym`.
+pub fn not_a_jdk_message(home: &str, major: Option<u32>, system: System) -> String {
+    let install = match major {
+        Some(m) => format!("Install its JDK ({})", jdk_install_hint(m, system)),
+        None => "Install a JDK (with javac)".to_owned(),
+    };
+    format!(
+        "JDT LS can't build the project: {home} is a Java runtime, not a JDK. {install}, or \
+         name a JDK in lsp.jdtls.jdks, then turn Java off and on."
+    )
 }
 
 /// The Java runtime JDT LS runs on: at least `min`, from the option, then
@@ -414,8 +759,10 @@ pub fn server_java(option: Option<&str>, jdks: &[Jdk], min: u32) -> Result<PathB
         return match jdk_major(home) {
             Some(m) if m >= min => Ok(home.join("bin/java")),
             Some(m) => Err(format!(
-                "JDT LS needs Java {min} or later to run, and {} (lsp.jdtls.java_home) is Java {m}",
-                home.display()
+                "JDT LS needs Java {min} or later to run, and {} (lsp.jdtls.java_home) is Java \
+                 {m}. Install a JDK {min} ({}), or set lsp.jdtls.java_home to one.",
+                home.display(),
+                jdk_install_hint(min, System::this())
             )),
             None => Err(format!(
                 "lsp.jdtls.java_home is {}, which is not a JDK",
@@ -439,8 +786,9 @@ pub fn server_java(option: Option<&str>, jdks: &[Jdk], min: u32) -> Result<PathB
         None => "no JDK was found".to_owned(),
     };
     Err(format!(
-        "JDT LS needs Java {min} or later to run, and {found}. Install a JDK {min} (your \
-         project keeps its own JDK), or set lsp.jdtls.java_home to one."
+        "JDT LS needs Java {min} or later to run, and {found}. Install a JDK {min} ({}; your \
+         project keeps its own JDK), or set lsp.jdtls.java_home to one.",
+        jdk_install_hint(min, System::this())
     ))
 }
 
@@ -610,10 +958,23 @@ fn java_settings(cx: &ConfigContext<'_>, jdks: &[Jdk], java_home: Option<&Path>)
             "maven": { "enabled": true },
             "gradle": { "enabled": true },
         },
+        "imports": {
+            "gradle": { "wrapper": { "checksums": trusted_wrappers(&cx.strings(GRADLE_WRAPPERS)) } },
+        },
+        // Builds on save and on change: the diagnostics of files not open.
         "autobuild": { "enabled": true },
         "format": { "enabled": true },
         "signatureHelp": { "enabled": true },
         "references": { "includeDecompiledSources": true },
+        // Fast on a large project (#621). Coqo shows no code lenses, and
+        // each reference or implementation count searches the workspace.
+        "referencesCodeLens": { "enabled": false },
+        "implementationCodeLens": "none",
+        "implementationsCodeLens": { "enabled": false },
+        // No sources jar per dependency during the import: a library
+        // without local sources opens decompiled instead.
+        "maven": { "downloadSources": false },
+        "eclipse": { "downloadSources": false },
     })
 }
 
@@ -676,6 +1037,265 @@ mod jdk_tests {
         assert_eq!(r[0]["path"], jre.home.display().to_string());
     }
 
+    /// A runtime that is not a JDK names the exact package that completes
+    /// it, in the system's own package manager (#621: Fedora's
+    /// `java-25-openjdk` has no `javac`).
+    #[test]
+    fn a_runtime_names_the_package_that_makes_it_a_jdk() {
+        let nobara = "NAME=\"Nobara Linux\"\nID=nobara\nID_LIKE=\"rhel centos fedora\"\n";
+        assert_eq!(System::from_os_release(nobara), System::Fedora);
+        assert_eq!(
+            System::from_os_release("ID=ubuntu\nID_LIKE=debian\n"),
+            System::Debian
+        );
+        assert_eq!(System::from_os_release("ID=debian\n"), System::Debian);
+        assert_eq!(
+            System::from_os_release("ID=endeavouros\nID_LIKE=arch\n"),
+            System::Arch
+        );
+        assert_eq!(
+            System::from_os_release("ID=\"opensuse-tumbleweed\"\nID_LIKE=\"opensuse suse\"\n"),
+            System::Suse
+        );
+        assert_eq!(System::from_os_release("ID=nixos\n"), System::Other);
+        // `VERSION_ID=` and `PLATFORM_ID=` are not `ID=`.
+        assert_eq!(
+            System::from_os_release("PLATFORM_ID=\"platform:f44\"\nVERSION_ID=44\n"),
+            System::Other
+        );
+
+        let m = not_a_jdk_message("/usr/lib/jvm/java-25-openjdk", Some(25), System::Fedora);
+        assert_eq!(
+            m,
+            "JDT LS can't build the project: /usr/lib/jvm/java-25-openjdk is a Java runtime, \
+             not a JDK. Install its JDK (sudo dnf install java-25-openjdk-devel), or name a JDK \
+             in lsp.jdtls.jdks, then turn Java off and on."
+        );
+        assert!(
+            not_a_jdk_message("/opt/jre", Some(21), System::Debian)
+                .contains("sudo apt install openjdk-21-jdk")
+        );
+        assert!(
+            not_a_jdk_message("/opt/jre", None, System::Fedora)
+                .contains("Install a JDK (with javac)")
+        );
+        assert_eq!(jdk_install_hint(25, System::Mac), "brew install openjdk@25");
+        assert_eq!(
+            jdk_install_hint(25, System::Other),
+            "a JDK 25 from https://adoptium.net"
+        );
+    }
+
+    /// JDT LS refusing a Gradle wrapper it doesn't know is a notice in
+    /// Coqo's words, and the wrappers the user trusts reach JDT LS (#621:
+    /// spring-petclinic on Gradle 9.9.3, newer than JDT LS 1.63, imported
+    /// nothing, and the row asked for a preference Coqo has no setting for).
+    #[test]
+    fn an_unknown_gradle_wrapper_says_how_to_trust_it() {
+        let sum = "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8";
+        // JDT LS 1.63's own words.
+        let message = format!(
+            "Security Warning! The gradle wrapper '/w/petclinic/gradle/wrapper/gradle-wrapper.jar' \
+             could be malicious. If you trust it, please add \n`{{\"sha256\": \"{sum}\",\n\"allowed\": \
+             true}}`\n to the `java.imports.gradle.wrapper.checksums` preference."
+        );
+        let said = notice(&Said::Notification {
+            method: "window/showMessage",
+            params: &json!({"type": 1, "message": message}),
+        })
+        .flatten()
+        .unwrap();
+        assert!(
+            said.starts_with(
+                "JDT LS did not import the Gradle build: it doesn't know its Gradle wrapper, \
+                 /w/petclinic/gradle/wrapper/gradle-wrapper.jar"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains(sum) && said.contains("lsp.jdtls.gradle_wrappers"),
+            "{said}"
+        );
+        assert!(!said.contains("java.imports"), "{said}");
+
+        let options: std::collections::BTreeMap<String, Value> = [(
+            GRADLE_WRAPPERS.to_owned(),
+            json!([format!(" {} ", sum.to_uppercase()), "not-a-sum"]),
+        )]
+        .into();
+        let cx = ConfigContext {
+            root: Path::new("/w/petclinic"),
+            data_dir: None,
+            options: &options,
+        };
+        let c = configured(&cx, &[], None);
+        assert_eq!(
+            c.section(Some("java.imports.gradle.wrapper.checksums")),
+            json!([{"sha256": sum, "allowed": true}])
+        );
+        assert_eq!(
+            c.init_options.unwrap()["settings"]["java"]["imports"]["gradle"]["wrapper"]["checksums"],
+            json!([{"sha256": sum, "allowed": true}])
+        );
+    }
+
+    /// A broken build is a notice, not a module that quietly doesn't work
+    /// (#621): an error on a build file or on a project's folder, which no
+    /// editor shows, and a module JDT LS skipped (a `pom.xml` that is not
+    /// XML: JDT LS says nothing at all, and imports the others).
+    #[test]
+    fn a_broken_build_is_a_notice() {
+        let said = |method: &str, params: Value| {
+            notice(&Said::Notification {
+                method,
+                params: &params,
+            })
+            .flatten()
+        };
+        let diag = |uri: &str, severity: u64, message: &str| {
+            json!({"uri": uri, "diagnostics": [{"severity": severity, "message": message,
+                   "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}}]})
+        };
+        // JDT LS 1.63's words for a dependency that doesn't exist, on the
+        // project's folder.
+        let missing = "The container 'Maven Dependencies' references non existing library \
+                       '/home/u/.m2/repository/com/acme/nowhere/nothing/0.0.1/nothing-0.0.1.jar'";
+        assert_eq!(
+            said(
+                "textDocument/publishDiagnostics",
+                diag("file:///w/svc/checkout-app", 1, missing)
+            )
+            .as_deref(),
+            Some(
+                "JDT LS can't fully import checkout-app: The container 'Maven Dependencies' \
+                 references non existing library \
+                 '/home/u/.m2/repository/com/acme/nowhere/nothing/0.0.1/nothing-0.0.1.jar'. \
+                 Check its build file, then turn Java off and on."
+            )
+        );
+        assert_eq!(
+            said(
+                "textDocument/publishDiagnostics",
+                diag(
+                    "file:///w/svc/checkout-app/pom.xml",
+                    1,
+                    "Missing artifact com.acme:nothing:jar:0.0.1"
+                )
+            )
+            .as_deref(),
+            Some(
+                "JDT LS can't import checkout-app/pom.xml: Missing artifact com.acme:nothing:jar:0.0.1"
+            )
+        );
+        // Warnings on a build file, and errors in source files, are the
+        // editor's.
+        for (uri, severity) in [
+            ("file:///w/svc/checkout-app/pom.xml", 3),
+            ("file:///w/svc/checkout-app/src/main/java/A.java", 1),
+        ] {
+            assert_eq!(
+                said("textDocument/publishDiagnostics", diag(uri, severity, "x")),
+                None
+            );
+        }
+
+        // A Gradle build that needs a JDK says which to install (#621:
+        // spring-petclinic, on a machine with only a Java 25 runtime).
+        let gradle = "The supplied phased action failed with an exception.\nA problem occurred \
+                      configuring root project 'spring-petclinic'.\nFailed to calculate the value \
+                      of task ':compileTestJava' property 'javaCompiler'.\n";
+        let d = tempfile::tempdir().unwrap();
+        let jre = d.path().join("java-25-openjdk");
+        std::fs::create_dir_all(jre.join("bin")).unwrap();
+        std::fs::write(jre.join("bin/java"), "").unwrap();
+        std::fs::write(jre.join("release"), "JAVA_VERSION=\"25.0.3\"\n").unwrap();
+        let runtime = format!(
+            "{gradle}Toolchain installation '{}' does not provide the required capabilities: \
+             [JAVA_COMPILER]",
+            jre.display()
+        );
+        assert_eq!(
+            gradle_jdk_problem(&runtime, System::Fedora),
+            Some(format!(
+                "Gradle needs a JDK, and {} is a Java runtime: install its JDK (sudo dnf install \
+                 java-25-openjdk-devel), then turn Java off and on.",
+                jre.display()
+            ))
+        );
+        let none = format!(
+            "{gradle}Cannot find a Java installation on your machine (Linux 7.1.4 amd64) matching: \
+             {{languageVersion=17, vendor=any vendor, implementation=vendor-specific, \
+             nativeImageCapable=false}}. Toolchain auto-provisioning is not enabled."
+        );
+        assert_eq!(
+            gradle_jdk_problem(&none, System::Debian).as_deref(),
+            Some(
+                "the Gradle build asks for a JDK 17, and there is none: install one (sudo apt \
+                 install openjdk-17-jdk), then turn Java off and on."
+            )
+        );
+        assert!(
+            said(
+                "textDocument/publishDiagnostics",
+                diag("file:///w/petclinic", 1, &none)
+            )
+            .is_some_and(|n| n
+                .starts_with("JDT LS can't import petclinic: the Gradle build asks for a JDK 17"))
+        );
+        assert_eq!(gradle_jdk_problem(gradle, System::Fedora), None);
+
+        // A module JDT LS skipped.
+        assert_eq!(
+            pom_modules(
+                "<modules>\n  <module>core</module>\n  <!-- <module>old</module> -->\n  <module> app </module>\n</modules>"
+            ),
+            ["core", "app"]
+        );
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("svc");
+        for m in ["", "core", "app"] {
+            std::fs::create_dir_all(root.join(m)).unwrap();
+        }
+        std::fs::write(
+            root.join("pom.xml"),
+            "<project><modules><module>core</module><module>app</module></modules></project>",
+        )
+        .unwrap();
+        std::fs::write(root.join("core/pom.xml"), "<project/>").unwrap();
+        std::fs::write(
+            root.join("app/pom.xml"),
+            "<project><dependencies></dependencie>",
+        )
+        .unwrap();
+        let event = |projects: &[&Path]| {
+            json!({"eventType": 200, "data": projects.iter()
+                .map(|p| format!("file:{}/", p.display())).collect::<Vec<_>>()})
+        };
+        assert_eq!(
+            said(
+                "language/eventNotification",
+                event(&[&root.join("core"), &root])
+            )
+            .as_deref(),
+            Some("JDT LS did not import app: check app/pom.xml, then turn Java off and on.")
+        );
+        assert_eq!(
+            said(
+                "language/eventNotification",
+                event(&[&root.join("core"), &root, &root.join("app")])
+            ),
+            None
+        );
+        // Other events are not about it.
+        assert_eq!(
+            said(
+                "language/eventNotification",
+                json!({"eventType": 100, "data": [format!("file:{}/", root.display())]})
+            ),
+            None
+        );
+    }
+
     /// A build that fails on a runtime that is not a JDK is a notice that
     /// says what to install (#537).
     #[test]
@@ -720,10 +1340,11 @@ mod jdk_tests {
                 "JDT LS can't build the project: The project was not built since its build path is incomplete."
             )
         );
-        assert_eq!(
-            said("textDocument/publishDiagnostics", diag("unused import", 1)),
-            None
-        );
+        // An error in a source file is the editor's.
+        let in_source = json!({"uri": "file:///w/app/src/A.java", "diagnostics": [{"severity": 1,
+            "message": "unused import",
+            "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}}]});
+        assert_eq!(said("textDocument/publishDiagnostics", in_source), None);
         assert_eq!(
             said(
                 "window/logMessage",
