@@ -106,6 +106,13 @@ pub struct WorkspaceService {
     /// Event-log head after the last workspace change.
     head: tokio::sync::watch::Sender<u64>,
     watchers: Mutex<HashMap<WorkspaceId, Arc<WorkspaceWatcher>>>,
+    /// One lock per workspace whose watcher is starting, so callers that
+    /// ask at once (the file index, the UI's `fs/changes`, `git/changes`,
+    /// buffers) wait for one walk instead of each walking the tree (#608).
+    starting: Mutex<HashMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Watchers started so far (tests).
+    #[cfg(test)]
+    watchers_started: std::sync::atomic::AtomicUsize,
     /// The file index of each open workspace (`fs/find`).
     indexes: Mutex<HashMap<WorkspaceId, Arc<FileIndex>>>,
     ignores: Arc<IgnoreCache>,
@@ -179,6 +186,9 @@ impl WorkspaceService {
             db: Mutex::new(db),
             head: tokio::sync::watch::channel(head).0,
             watchers: Mutex::default(),
+            starting: Mutex::default(),
+            #[cfg(test)]
+            watchers_started: std::sync::atomic::AtomicUsize::new(0),
             indexes: Mutex::default(),
             ignores: Arc::default(),
             watch_config,
@@ -1031,6 +1041,65 @@ impl WorkspaceService {
         self.watcher(&p.workspace).await?.subscribe(since)
     }
 
+    /// Start `info`'s watcher, or wait for the start already under way.
+    /// Setting up the watches walks the tree (on Linux, one inotify watch
+    /// per folder), so it runs once however many callers ask.
+    async fn start_watcher(
+        self: &Arc<Self>,
+        info: &WorkspaceInfo,
+    ) -> Result<Arc<WorkspaceWatcher>, ErrorObject> {
+        let id = info.id.clone();
+        let lock = {
+            let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(starting.entry(id.clone()).or_default())
+        };
+        let _starting = lock.lock().await;
+        // Started while this caller waited.
+        if let Some(w) = self.watchers().get(&id).cloned() {
+            return Ok(w);
+        }
+        let roots: Vec<_> = info
+            .roots
+            .iter()
+            .map(|r| (r.id, PathBuf::from(&r.path)))
+            .collect();
+        let ignores = Arc::clone(&self.ignores);
+        let config = self.watch_config.clone();
+        let renames = (id.clone(), self.renames.clone());
+        // Keep the walk off the async workers. The runtime handle lets the
+        // watcher spawn its debounce task from the blocking thread.
+        let rt = tokio::runtime::Handle::current();
+        let started = tokio::task::spawn_blocking(move || {
+            let _guard = rt.enter();
+            WorkspaceWatcher::start(roots, ignores, &config, renames)
+        })
+        .await
+        .map_err(error::join)?
+        .map_err(|e| {
+            ErrorObject::new(
+                coqo_protocol::methods::codes::IO_ERROR,
+                format!("cannot watch workspace {id}: {e}"),
+            )
+        })?;
+        #[cfg(test)]
+        self.watchers_started
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let started = Arc::new(started);
+        let watcher = Arc::clone(self.watchers().entry(id.clone()).or_insert(started));
+        let mut starting = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+        if starting.get(&id).is_some_and(|l| Arc::ptr_eq(l, &lock)) {
+            starting.remove(&id);
+        }
+        Ok(watcher)
+    }
+
+    /// How many watchers were started (tests).
+    #[cfg(test)]
+    pub(crate) fn watchers_started(&self) -> usize {
+        self.watchers_started
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// An open workspace's watcher, started if needed.
     async fn watcher(
         self: &Arc<Self>,
@@ -1048,35 +1117,7 @@ impl WorkspaceService {
         let existing = self.watchers().get(&id).cloned();
         let watcher = match existing {
             Some(w) => w,
-            None => {
-                let roots: Vec<_> = info
-                    .roots
-                    .iter()
-                    .map(|r| (r.id, PathBuf::from(&r.path)))
-                    .collect();
-                let ignores = Arc::clone(&self.ignores);
-                let config = self.watch_config.clone();
-                let renames = (id.clone(), self.renames.clone());
-                // Setting up the watches walks the tree: keep it off the
-                // async workers. The runtime handle lets the watcher spawn its
-                // debounce task from the blocking thread.
-                let rt = tokio::runtime::Handle::current();
-                let started = tokio::task::spawn_blocking(move || {
-                    let _guard = rt.enter();
-                    WorkspaceWatcher::start(roots, ignores, &config, renames)
-                })
-                .await
-                .map_err(error::join)?
-                .map_err(|e| {
-                    ErrorObject::new(
-                        coqo_protocol::methods::codes::IO_ERROR,
-                        format!("cannot watch workspace {id}: {e}"),
-                    )
-                })?;
-                let started = Arc::new(started);
-                let mut watchers = self.watchers();
-                Arc::clone(watchers.entry(id.clone()).or_insert(started))
-            }
+            None => self.start_watcher(&info).await?,
         };
         // The workspace may have been closed while the watcher started.
         let still_open = {
