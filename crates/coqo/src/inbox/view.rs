@@ -13,9 +13,10 @@ use coqo_ui::{
     gpui::{
         AnyElement, AnyWindowHandle, App, AppContext as _, Context, Div, ElementId, Entity,
         FocusHandle, FontWeight, InteractiveElement as _, IntoElement, ListAlignment, ListOffset,
-        ListState, ParentElement as _, PathPromptOptions, Render, SharedString, Stateful,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
-        base::ObservedElement, deferred, div, list, prelude::FluentBuilder as _, px,
+        ListState, MouseButton, MouseDownEvent, ParentElement as _, PathPromptOptions, Render,
+        SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+        WeakEntity, Window, base::ObservedElement, deferred, div, list,
+        prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{Icon, TestSupportExt as _, icon, popover, raised, tooltip},
@@ -32,6 +33,7 @@ use super::{
 };
 use crate::{
     alerts::{age, now_ms},
+    pr_view::open_on_label,
     settings::code_hosts,
     shell::Shell,
     workspace::Workspaces,
@@ -39,9 +41,6 @@ use crate::{
 
 /// How often the ages ("2h") are redrawn.
 const TICK: Duration = Duration::from_secs(60);
-
-/// The column's widest, until the PR view (#106) sits beside it.
-const COLUMN_MAX: f32 = 760.;
 
 /// A new inbox tab.
 pub fn new(window: &mut Window, cx: &mut App) -> AnyTab {
@@ -79,6 +78,8 @@ pub struct InboxTab {
     filter: Entity<PromptInput>,
     filters: Filters,
     repo_menu: bool,
+    /// The row whose context menu is open.
+    row_menu: Option<ChangeRef>,
     selected: Option<ChangeRef>,
     items: Vec<Item>,
     list: ListState,
@@ -99,8 +100,9 @@ impl std::fmt::Debug for InboxTab {
 impl InboxTab {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
-            if this.repo_menu {
+            if this.repo_menu || this.row_menu.is_some() {
                 this.repo_menu = false;
+                this.row_menu = None;
                 cx.notify();
             }
         });
@@ -133,6 +135,7 @@ impl InboxTab {
             filter,
             filters: Filters::default(),
             repo_menu: false,
+            row_menu: None,
             selected: None,
             items: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(400.)),
@@ -565,11 +568,15 @@ impl InboxTab {
         let full_title: SharedString = row.title.clone().into();
         let full_repo: SharedString = format!("{} #{}", row.repo, row.number).into();
         let open = row.clone();
+        let menu_id = row.id.clone();
         let ring = p.surface_selected.mix(p.sage, 0.35);
+        let menu = (self.row_menu.as_ref() == Some(&row.id)).then(|| self.render_row_menu(row, cx));
         div()
             .id(row_id(&row.id))
             .test_support()
+            .relative()
             .pb(px(2.))
+            .children(menu)
             .child(
                 div()
                     .id(("inbox-card", 0usize))
@@ -591,6 +598,14 @@ impl InboxTab {
                             .hover(|s| s.bg(p.surface.hsla()))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.open(&open, window, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            this.row_menu = Some(menu_id.clone());
+                            this.repo_menu = false;
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         meta(div())
                             .flex()
@@ -666,6 +681,52 @@ impl InboxTab {
                     ),
             )
             .into_any_element()
+    }
+
+    /// The row's context menu: "Open on GitHub" (the host's name).
+    fn render_row_menu(&self, row: &InboxRow, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let url = row.url.clone();
+        let item = div()
+            .id(ElementId::Name(
+                format!("inbox-open-on-host-{}", row.id).into(),
+            ))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .mx(px(6.))
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_color(p.text.hsla())
+            .hover(|s| s.bg(p.surface_selected.hsla()))
+            .child(icon(Icon::Globe, px(14.), p.text_muted.hsla()))
+            .child(open_on_label(&row.id.repo.provider))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.open_url(&url);
+                this.row_menu = None;
+                cx.notify();
+            }));
+        deferred(
+            div().absolute().top(px(30.)).right(px(14.)).child(
+                popover(cx)
+                    .id("inbox-row-menu")
+                    .occlude()
+                    .test_support()
+                    .py(px(6.))
+                    .text_size(m.text_sm)
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.row_menu = None;
+                        cx.notify();
+                    }))
+                    .child(item),
+            ),
+        )
+        .with_priority(3)
+        .into_any_element()
     }
 
     /// The row's local action: a link at the end of its last line, or the
@@ -1183,7 +1244,7 @@ impl Render for InboxTab {
             .child(
                 div()
                     .flex_1()
-                    .max_w(px(COLUMN_MAX))
+                    .min_w_0()
                     .h_full()
                     .flex()
                     .flex_col()

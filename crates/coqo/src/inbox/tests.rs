@@ -1153,3 +1153,46 @@ fn a_row_with_long_text_wraps_around_its_local_action_in_a_narrow_window() {
         });
     }
 }
+
+#[test]
+fn a_row_opens_on_the_host_from_its_context_menu_and_the_list_fills_the_tab() {
+    let rows = board();
+    let fixture = Fixture::new(snapshot(
+        vec![account("github.com", AccountState::Ok)],
+        &rows,
+    ));
+    let mut ui = open_ui(&fixture);
+    let tab = ui.show_inbox();
+    ui.wait_for("the rows", |ui| !ui.rows(&tab).is_empty());
+    // One row, so its card is the only one.
+    ui.set_filters(
+        &tab,
+        Filters {
+            text: "payments".into(),
+            ..Filters::default()
+        },
+    );
+    ui.wait_for("one row", |ui| ui.rows(&tab).len() == 1);
+    // The list fills the tab, not a column of its own width.
+    ui.frame(|window, _| {
+        let tab = window.find("inbox").bounds();
+        let card = window.find(("inbox-card", 0usize)).bounds();
+        assert!(
+            card.size.width > tab.size.width * 0.8,
+            "the card {card:?} fills the tab {tab:?}"
+        );
+    });
+    // Right-click offers "Open on GitHub", which opens the row's page.
+    assert!(!ui.shows("inbox-row-menu"));
+    ui.frame(|window, cx| window.right_click(("inbox-card", 0usize), cx));
+    ui.wait_for("the menu", |ui| ui.shows("inbox-row-menu"));
+    let first = ui.rows(&tab).remove(0);
+    let url = rows
+        .iter()
+        .find(|r| r.id == first)
+        .map(|r| r.url.clone())
+        .unwrap();
+    ui.click(name(&format!("inbox-open-on-host-{first}")));
+    assert_eq!(ui.cx.opened_url().as_deref(), Some(url.as_str()));
+    ui.wait_for("the menu to close", |ui| !ui.shows("inbox-row-menu"));
+}

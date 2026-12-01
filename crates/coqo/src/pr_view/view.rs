@@ -31,10 +31,10 @@ use coqo_ui::{
 use super::{
     KIND, author_letter,
     backend::{Backend, DaemonBackend, PrError},
-    key, provider_name,
+    key, open_on_label, provider_name,
     review::render_review,
     source::ChangeRequestDiffSource,
-    threads::{PrThreadsOverlay, PrThreadsState, ReviewEvent},
+    threads::{PrThreadsOverlay, PrThreadsState, ReviewEvent, flat},
     walkthrough::PrWalkthroughPanel,
 };
 use crate::{
@@ -804,6 +804,7 @@ impl PrView {
             ),
         };
         let tabs = PrTab::ALL.map(|tab| self.render_tab(tab, cx));
+        let web_url = self.overview.ready().map(|o| o.details.url.clone());
         div()
             .id("pr-header")
             .test_support()
@@ -853,6 +854,15 @@ impl PrView {
                             .children(merge_line),
                     )
                     .children(chip)
+                    .children(web_url.map(|url| {
+                        flat(
+                            "pr-open-on-host".into(),
+                            open_on_label(&self.id.repo.provider),
+                            cx,
+                        )
+                        .test_support()
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                    }))
                     .child(
                         raised_button("pr-open-walkthrough", "Open walkthrough", cx)
                             .on_click(cx.listener(|this, _, _, cx| this.open_walkthrough(cx))),

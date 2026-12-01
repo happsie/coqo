@@ -122,6 +122,8 @@ pub struct PrThreadsState {
     error: Option<(Place, String)>,
     /// "Submitted to GitHub · Approved", after a submit.
     submitted: Option<String>,
+    /// The review is being posted to the host.
+    submitting: bool,
     _write: Option<Task<()>>,
     _summary: Subscription,
 }
@@ -248,6 +250,7 @@ impl PrThreadsState {
             busy: false,
             error: None,
             submitted: None,
+            submitting: false,
             _write: None,
             _summary: events,
         }
@@ -371,6 +374,11 @@ impl PrThreadsState {
     }
 
     /// Something to submit: a pending comment, a summary, or an approval.
+    /// The review is being posted: the button spins and does nothing.
+    pub fn is_submitting(&self) -> bool {
+        self.submitting
+    }
+
     pub fn can_submit(&self, cx: &App) -> bool {
         self.can_write()
             && !self.busy
@@ -414,6 +422,7 @@ impl PrThreadsState {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                this.submitting = false;
                 match result {
                     Ok(v) => done(this, v, window, cx),
                     Err(e) => this.error = Some((at, e.message())),
@@ -777,6 +786,7 @@ impl PrThreadsState {
             body: (!body.trim().is_empty()).then_some(body),
         };
         let task = self.backend.submit_review(params, cx);
+        self.submitting = true;
         self.run(Place::Review, task, window, cx, |this, done, window, cx| {
             use coqo_protocol::methods::prs::PrReviewState as S;
             let what = match done.review.state {

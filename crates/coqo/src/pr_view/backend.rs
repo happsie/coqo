@@ -338,6 +338,8 @@ pub struct StaticBackend {
     /// The threads as the writes left them (from `threads` at the first).
     pub live: std::cell::RefCell<Option<Vec<Thread>>>,
     pub ids: std::cell::Cell<u64>,
+    /// While set, a submit does not finish until it fires (tests).
+    pub hold_submit: std::cell::RefCell<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 #[cfg(test)]
@@ -587,7 +589,11 @@ impl PrBackend for StaticBackend {
             })
         });
         let threads = self.live_threads();
+        let hold = self.hold_submit.borrow_mut().take();
         Box::pin(async move {
+            if let Some(hold) = hold {
+                hold.await.ok();
+            }
             Ok(PrSubmitted {
                 review: r.await?,
                 threads,

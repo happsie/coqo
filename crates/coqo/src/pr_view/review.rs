@@ -2,16 +2,17 @@
 
 //! "Your review", the footer of the PR view's Files tab (board 5, #107).
 //!
-//! - **The count:** "2 comments · nothing is posted until you submit", or
-//!   with AI drafts the user accepted (#110) "1 comment, 1 accepted AI
-//!   draft · …". The comments are in the user's pending review on the
-//!   host, so they are still there after a restart.
+//! - **The count:** "2 comments · nothing is posted until you submit". The
+//!   comments are in the user's pending review on the host, so they are
+//!   still there after a restart.
 //! - **The verdict:** Comment / Approve / Request changes, a segmented
 //!   control. Approve and Request changes are hidden on the user's own
 //!   change request, and whatever the host cannot do.
 //! - **The summary:** optional, the review's body.
 //! - **Submit to GitHub** (the host's name): the one action that posts the
-//!   review. Nothing is ever submitted without this click.
+//!   review. Nothing is ever submitted without this click. While it posts
+//!   (a few seconds) the button spins and is disabled; a failure shows
+//!   under it and keeps the review.
 //! - **Discard review** asks in the page first, then deletes the pending
 //!   review and its comments on the host.
 
@@ -22,7 +23,7 @@ use coqo_ui::{
         AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement,
         ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
     },
-    widgets::{FluentBuilder as _, TestSupportExt as _, raised},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised},
 };
 
 use super::threads::{Place, PrThreadsState, flat, go_button};
@@ -237,13 +238,26 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
             .child(
                 go_button(
                     "pr-submit-review".into(),
-                    submit_label(&provider),
+                    if s.is_submitting() {
+                        "Submitting…".to_owned()
+                    } else {
+                        submit_label(&provider)
+                    },
                     s.can_submit(cx),
                     cx,
                 )
                 .py(px(9.))
                 .px(px(18.))
                 .test_support()
+                .when(s.is_submitting(), |d| {
+                    d.flex().items_center().gap(px(6.)).child(
+                        div().id("pr-submit-spinner").test_support().child(icon(
+                            Icon::LoaderCircle,
+                            px(13.),
+                            p.text.hsla(),
+                        )),
+                    )
+                })
                 .on_click(move |_, window, cx| {
                     submit.update(cx, |s, cx| s.submit(window, cx)).ok();
                 }),
