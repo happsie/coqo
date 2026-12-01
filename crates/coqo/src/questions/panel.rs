@@ -12,6 +12,8 @@
 //! Threads the user started (#229) are listed too; a filter shows all, the
 //! agents' questions only, or the user's threads only.
 
+use std::collections::HashSet;
+
 use coqo_protocol::methods::questions::{AnswerParams, Question, QuestionKind, QuestionStatus};
 use coqo_ui::{
     ActiveTokens as _,
@@ -21,7 +23,8 @@ use coqo_ui::{
         ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
         WeakEntity, Window, div, prelude::FluentBuilder as _, px,
     },
-    widgets::{TestSupportExt as _, raised, tab},
+    text::markdown,
+    widgets::{Icon, TestSupportExt as _, icon, raised, status_dot, tab, tooltip},
 };
 
 use super::{
@@ -63,6 +66,10 @@ pub struct QuestionsPane {
     store: Option<Entity<WorkspaceQuestions>>,
     showing: Showing,
     filter: Filter,
+    /// Cards the user opened out to the whole text.
+    expanded: HashSet<u64>,
+    /// Questions the user has looked at; the rest are unread.
+    seen: HashSet<u64>,
     _store: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -91,6 +98,8 @@ impl QuestionsPane {
             store: None,
             showing: Showing::Open,
             filter: Filter::All,
+            expanded: HashSet::new(),
+            seen: HashSet::new(),
             _store: None,
             _subscriptions: subscriptions,
         };
@@ -137,15 +146,9 @@ impl QuestionsPane {
         if blocking {
             kind.push_str(" · BLOCKING");
         }
-        let title = q
-            .body
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches('#')
-            .trim()
-            .to_owned();
+        let body = q.body.trim().to_owned();
+        let expanded = self.expanded.contains(&q.id.0);
+        let unread = q.status == QuestionStatus::Open && !self.seen.contains(&q.id.0);
         let mut place = primary_anchor(q).map(location).unwrap_or_default();
         if q.anchors.len() > 1 {
             let more = q.anchors.len() - 1;
@@ -160,6 +163,12 @@ impl QuestionsPane {
         };
         let id = q.id.0;
         let color = kind_color(q, cx);
+        let tip = format!(
+            "{} · {}{}",
+            kind_label(q),
+            if place.is_empty() { "not anchored" } else { &place },
+            if unread { " · unread" } else { "" }
+        );
         let mut card = div()
             .id(("question-card", id as usize))
             .test_support()
@@ -176,19 +185,66 @@ impl QuestionsPane {
                 p.surface.hsla()
             })
             .when(blocking, |d| d.border_1().border_color(p.sand.alpha(0.3)))
-            .on_click(move |_, window, cx| {
+            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.seen.insert(id);
+                cx.notify();
                 window.dispatch_action(Box::new(OpenQuestion { id }), cx)
-            })
+            }))
             .child(
                 div()
                     .flex()
-                    .justify_between()
+                    .items_center()
+                    .gap(px(6.))
                     .text_size(m.text_label)
                     .font_weight(FontWeight::SEMIBOLD)
+                    .when(unread, |d| {
+                        d.child(
+                            status_dot(color, false)
+                                .id(("question-card-unread", id as usize))
+                                .test_support(),
+                        )
+                    })
                     .child(div().text_color(color.hsla()).child(kind))
-                    .child(div().text_color(p.text_subtle.hsla()).child(when)),
+                    .child(div().flex_1())
+                    .child(div().text_color(p.text_subtle.hsla()).child(when))
+                    .child(
+                        div()
+                            .id(("question-card-expand", id as usize))
+                            .test_support()
+                            .cursor_pointer()
+                            .tooltip(move |_, cx| {
+                                tooltip(if expanded { "Show less" } else { "Show all" }, cx)
+                            })
+                            .child(icon(
+                                if expanded {
+                                    Icon::ChevronDown
+                                } else {
+                                    Icon::ChevronRight
+                                },
+                                px(12.),
+                                p.text_subtle.hsla(),
+                            ))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if !this.expanded.remove(&id) {
+                                    this.expanded.insert(id);
+                                }
+                                this.seen.insert(id);
+                                cx.notify();
+                            })),
+                    ),
             )
-            .child(div().text_size(m.text_md).line_height(px(19.)).child(title))
+            .child(
+                div()
+                    .id(("question-card-body", id as usize))
+                    .test_support()
+                    .text_size(m.text_md)
+                    .line_height(px(19.))
+                    .overflow_hidden()
+                    .when(!expanded, |d| d.max_h(px(38.)))
+                    .child(markdown(("question-card-md", id as usize), body)),
+            )
             .child(
                 div()
                     .font_family(m.font_mono.clone())
@@ -199,13 +255,17 @@ impl QuestionsPane {
         if q.status != QuestionStatus::Open {
             let outcome = match q.status {
                 QuestionStatus::Dismissed => "Dismissed".to_owned(),
-                _ => format!("Answered: {}", answer_text(q).unwrap_or_default()),
+                _ => format!("**Answered:** {}", answer_text(q).unwrap_or_default()),
             };
             card = card.child(
                 div()
+                    .id(("question-card-outcome", id as usize))
+                    .test_support()
                     .text_size(m.text_sm)
                     .text_color(p.text_muted.hsla())
-                    .child(outcome),
+                    .overflow_hidden()
+                    .when(!expanded, |d| d.max_h(px(36.)))
+                    .child(markdown(("question-card-outcome-md", id as usize), outcome)),
             );
         } else if q.kind == QuestionKind::Confirmation {
             let mut row = div().flex().gap(px(6.)).mt(px(4.));
