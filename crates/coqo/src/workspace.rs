@@ -26,8 +26,8 @@ use std::{
 use coqo_protocol::methods::{
     fs::{self, ChangesParams, FsChanges},
     workspace::{
-        self, EventsParams, ListResult, OpenParams, ProjectInfo, RenameParams, SetStateParams,
-        WorkspaceEvent, WorkspaceId, WorkspaceInfo, WorkspaceParams,
+        self, EventsParams, ListResult, OpenParams, ProjectInfo, RenameParams, RootId,
+        SetStateParams, WorkspaceEvent, WorkspaceId, WorkspaceInfo, WorkspaceParams,
     },
 };
 use coqo_ui::{
@@ -37,6 +37,8 @@ use coqo_ui::{
     },
     serde_json::Value,
 };
+
+use futures_util::future::{self, Either};
 
 use crate::{
     daemon::{Daemon, DaemonError, DaemonEvent, EventStream},
@@ -771,8 +773,8 @@ impl Workspaces {
             let Ok(Some(daemon)) = this.update(cx, |_, cx| Daemon::global(cx)) else {
                 return;
             };
-            // Subscribe before views list, so no change slips between. The
-            // state comes at the same time: one round trip, not two.
+            // Subscribe to changes and read the state at once: one round
+            // trip, not two.
             let (changes, state) = cx.update(|cx| {
                 let daemon = daemon.read(cx);
                 let changes = daemon.subscribe::<fs::Changes>(ChangesParams {
@@ -783,18 +785,37 @@ impl Workspaces {
                 });
                 (changes, state)
             });
-            let (changes, state) = futures_util::future::join(changes, state).await;
-            let state = match state {
+            let id = info.id.clone();
+            let state_of = |state: Result<workspace::WorkspaceState, DaemonError>| match state {
                 Ok(state) => state.entries,
                 Err(err) => {
-                    eprintln!("coqo: couldn't read the state of {}: {err}", info.id);
+                    eprintln!("coqo: couldn't read the state of {id}: {err}");
                     BTreeMap::new()
                 }
             };
-            this.update(cx, |this, cx| {
-                this.set_current(info, state, changes.ok(), cx)
-            })
-            .ok();
+            // The subscription waits for the daemon to watch the workspace,
+            // which walks a large tree for a while when it was not watched
+            // yet (a new folder, a restarted daemon). Show the workspace
+            // without waiting for that (#608).
+            match future::select(Box::pin(changes), Box::pin(state)).await {
+                // Watched already: views list after the subscription, so no
+                // change slips between.
+                Either::Left((changes, state)) => {
+                    let state = state_of(state.await);
+                    this.update(cx, |this, cx| {
+                        this.set_current(info, state, changes.ok(), cx);
+                    })
+                    .ok();
+                }
+                Either::Right((state, changes)) => {
+                    let state = state_of(state);
+                    this.update(cx, |this, cx| this.set_current(info, state, None, cx))
+                        .ok();
+                    let changes = changes.await;
+                    this.update(cx, |this, cx| this.watching(&id, changes.ok(), cx))
+                        .ok();
+                }
+            }
         }));
     }
 
@@ -825,24 +846,70 @@ impl Workspaces {
         let id = info.id.clone();
         self.current = Some(info);
         self.state = state;
-        self._changes = changes.map(|mut stream| {
-            cx.spawn(async move |this, cx| {
-                while let Some(Ok(changes)) = stream.next().await {
-                    let event = WorkspacesEvent::FsChanged {
-                        workspace: id.clone(),
-                        changes,
-                    };
-                    if this.update(cx, |_, cx| cx.emit(event)).is_err() {
-                        break;
-                    }
-                }
-            })
-        });
+        self._changes = changes.map(|stream| Self::forward(id, stream, cx));
         cx.emit(WorkspacesEvent::CurrentChanged);
         if let Some(known) = KnownWorkspaces::global(cx) {
             known.update(cx, |_, cx| cx.emit(WindowWorkspaceChanged));
         }
         cx.notify();
+    }
+}
+
+impl Workspaces {
+    /// Forward `stream`'s batches as [`WorkspacesEvent::FsChanged`].
+    fn forward(
+        id: WorkspaceId,
+        mut stream: EventStream<FsChanges>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Some(Ok(changes)) = stream.next().await {
+                let event = WorkspacesEvent::FsChanged {
+                    workspace: id.clone(),
+                    changes,
+                };
+                if this.update(cx, |_, cx| cx.emit(event)).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// The daemon watches workspace `id` now, which was shown before it
+    /// did: follow its changes, and have the views list again what they
+    /// listed before, as a `rescan` of every root, since a change made in
+    /// between is in no batch.
+    fn watching(
+        &mut self,
+        id: &WorkspaceId,
+        changes: Option<EventStream<FsChanges>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.current.as_ref().filter(|c| &c.id == id) else {
+            return;
+        };
+        let roots: Vec<RootId> = current.roots.iter().map(|r| r.id).collect();
+        let Some(stream) = changes else {
+            return;
+        };
+        self._changes = Some(Self::forward(id.clone(), stream, cx));
+        for root in roots {
+            cx.emit(WorkspacesEvent::FsChanged {
+                workspace: id.clone(),
+                changes: FsChanges {
+                    root,
+                    paths: Vec::new(),
+                    rescan: true,
+                },
+            });
+        }
+    }
+
+    /// Whether the window follows its workspace's file changes (the daemon
+    /// watches it).
+    #[allow(dead_code)] // Tests use it.
+    pub fn is_watching(&self) -> bool {
+        self._changes.is_some()
     }
 }
 

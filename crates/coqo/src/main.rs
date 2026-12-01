@@ -48,6 +48,8 @@ mod no_key_hints_tests;
 mod skeleton_card_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod workspace_load_tests;
 
 use std::{path::PathBuf, process::ExitCode, rc::Rc};
 

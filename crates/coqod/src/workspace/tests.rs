@@ -1547,3 +1547,25 @@ async fn a_session_token_stays_in_its_workspace() {
         2
     );
 }
+
+// ---- watcher start ----------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn callers_that_ask_at_once_share_one_watcher_start() {
+    // Opening starts the file index, which asks for the watcher; the UI's
+    // `fs/changes`, `git/changes` and the buffers ask at the same moment.
+    // Setting up the watches walks the tree once, not once per caller (#608).
+    let h = Harness::new().await;
+    let folder = tempfile::tempdir().unwrap();
+    for i in 0..50 {
+        write(folder.path(), &format!("d{i}/e/f.txt"), b"x");
+    }
+    let ws = h.open(folder.path()).await;
+    let params = || ChangesParams {
+        workspace: ws.id.clone(),
+    };
+    let feeds =
+        futures_util::future::join_all((0..4).map(|_| h.svc.fs_changes(params(), None))).await;
+    assert!(feeds.iter().all(Result::is_ok));
+    assert_eq!(h.svc.watchers_started(), 1);
+}

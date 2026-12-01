@@ -669,7 +669,9 @@ impl Server {
                 Some(route) => {
                     let fut = (route.handler)(ctx.clone(), params);
                     tasks.spawn(async move {
+                        let started = std::time::Instant::now();
                         let outcome = fut.await;
+                        log_timing(&method, started);
                         let _ = peer
                             .send(Response {
                                 id: Some(id),
@@ -686,6 +688,19 @@ impl Server {
                 }
             },
         }
+    }
+}
+
+/// How long a request (or setting up a subscription) took, at `debug`
+/// (`COQO_LOG=coqo_protocol::timing=debug`); past a second, at `info`, so a
+/// slow call shows in the daemon's log (issue #608).
+fn log_timing(method: &str, started: std::time::Instant) {
+    let elapsed = started.elapsed();
+    let ms = elapsed.as_secs_f64() * 1000.;
+    if elapsed >= std::time::Duration::from_secs(1) {
+        tracing::info!(target: "coqo_protocol::timing", method, ms, "slow call");
+    } else {
+        tracing::debug!(target: "coqo_protocol::timing", method, ms, "call");
     }
 }
 
@@ -718,7 +733,10 @@ async fn subscribe(
         return;
     };
     drop(router);
-    let mut feed = match handler(ctx, params.params, params.since).await {
+    let started = std::time::Instant::now();
+    let feed = handler(ctx, params.params, params.since).await;
+    log_timing(&params.topic, started);
+    let mut feed = match feed {
         Ok(feed) => feed,
         Err(e) => {
             let _ = peer.send(Response::err(Some(id), e)).await;

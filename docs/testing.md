@@ -269,6 +269,30 @@ first in JetBrains' own flow, on the machine that runs the suite:
 
 Paste the scoreboard into #460 (or the PR), and ADR 0047 records it.
 
+## How fast a workspace loads (#608)
+
+`measure_workspace_load` in `crates/coqo/src/workspace_load_tests.rs`
+opens a project in a UI against a real `coqod` served in-process, and
+prints when the workspace became current, when the tree showed rows and
+when git status arrived, for: opening a new folder, relaunching the UI on a
+running daemon, relaunching both, and switching in the rail. It is
+`#[ignore]`d, and it only measures; the CI test beside it,
+`shows_the_tree_before_the_daemon_watches_it`, guards the fast path without
+a clock.
+
+```sh
+COQO_PERF_PROJECT=<a large repository, e.g. a shallow clone of the Linux kernel> \
+COQO_TIMING=1 \
+  nice -n 19 cargo test --release -p coqo workspace_load_tests::measure -- --ignored --nocapture
+```
+
+- `COQO_TIMING=1` makes the UI print every request's and subscription's
+  round trip (`coqo timing: fs/changes 892.9 ms`), in the tests and in the
+  app.
+- In the daemon, `COQO_LOG=coqo_protocol::timing=debug` logs how long each
+  call took; a call over a second is logged at `info` anyway, as
+  `slow call`.
+
 ## A flake is a bug
 
 A test that fails and then passes on rerun is flaky, and a flaky test is a

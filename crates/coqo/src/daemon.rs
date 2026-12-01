@@ -57,6 +57,29 @@ use tokio::{
     sync::{mpsc, watch},
 };
 
+/// Opt-in round-trip timings: with `COQO_TIMING=1`, every request and
+/// subscription prints `coqo timing: <method> <ms>` to stderr, to see what a
+/// slow load waits on (issue #608).
+mod timing {
+    use std::{sync::OnceLock, time::Instant};
+
+    fn on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("COQO_TIMING").is_some_and(|v| v != "0"))
+    }
+
+    pub(super) fn start() -> Option<Instant> {
+        on().then(Instant::now)
+    }
+
+    pub(super) fn report(method: &str, started: Option<Instant>) {
+        if let Some(started) = started {
+            let ms = started.elapsed().as_secs_f64() * 1000.;
+            eprintln!("coqo timing: {method} {ms:.1} ms");
+        }
+    }
+}
+
 /// The build id this UI announces in the handshake: `$COQO_BUILD` at compile
 /// time (release builds), else the version.
 pub const BUILD: &str = match option_env!("COQO_BUILD") {
@@ -513,8 +536,12 @@ impl Daemon {
         params: M::Params,
     ) -> impl Future<Output = Result<M::Result, DaemonError>> + Send + 'static + use<M> {
         let call = self.client.clone().map(|client| {
-            self.runtime()
-                .spawn(async move { client.request::<M>(params).await })
+            self.runtime().spawn(async move {
+                let started = timing::start();
+                let result = client.request::<M>(params).await;
+                timing::report(M::NAME, started);
+                result
+            })
         });
         async move {
             match call {
@@ -576,7 +603,10 @@ impl Daemon {
     {
         let call = self.client.clone().map(|client| {
             self.runtime().spawn(async move {
-                let mut subscription = client.subscribe::<T>(params, since).await?;
+                let started = timing::start();
+                let subscription = client.subscribe::<T>(params, since).await;
+                timing::report(T::NAME, started);
+                let mut subscription = subscription?;
                 let (tx, rx) = mpsc::unbounded_channel();
                 tokio::spawn(async move {
                     loop {
@@ -660,8 +690,12 @@ impl DaemonHandle {
         params: M::Params,
     ) -> impl Future<Output = Result<M::Result, DaemonError>> + Send + 'static + use<M> {
         let call = self.client().map(|client| {
-            self.runtime
-                .spawn(async move { client.request::<M>(params).await })
+            self.runtime.spawn(async move {
+                let started = timing::start();
+                let result = client.request::<M>(params).await;
+                timing::report(M::NAME, started);
+                result
+            })
         });
         async move {
             match call {
