@@ -161,6 +161,10 @@ pub struct WorktreeSwitcher {
     removal: Option<PendingRemoval>,
     _request: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    /// The list was set by [`Self::set_for_tests`]: the daemon's doesn't
+    /// replace it.
+    #[cfg(test)]
+    fixed_for_tests: bool,
 }
 
 impl std::fmt::Debug for WorktreeSwitcher {
@@ -300,6 +304,8 @@ impl WorktreeSwitcher {
             removal: None,
             _request: None,
             _subscriptions: subscriptions,
+            #[cfg(test)]
+            fixed_for_tests: false,
         }
     }
 
@@ -388,6 +394,10 @@ impl WorktreeSwitcher {
 
     /// Fetch the list again (`git/worktrees`).
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        if self.fixed_for_tests {
+            return;
+        }
         let (Some(repo), Some(daemon)) = (self.repo(cx), Self::daemon(cx)) else {
             return;
         };
@@ -610,9 +620,15 @@ impl WorktreeSwitcher {
     }
 
     /// Show `list`, open or not, without asking the daemon, for
-    /// screenshots.
+    /// screenshots. It stays: the daemon's list, from a listing already on
+    /// its way or from the refresh when the git model starts following
+    /// changes (it treats everything as changed once), doesn't replace it
+    /// (#637).
     #[cfg(test)]
     pub fn set_for_tests(&mut self, list: WorktreesResult, open: bool, cx: &mut Context<Self>) {
+        self.fixed_for_tests = true;
+        self._request = None;
+        self.loading = false;
         self.list = Some(list);
         self.open = open;
         cx.notify();

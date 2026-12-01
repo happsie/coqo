@@ -105,12 +105,26 @@ impl Ui {
             self.frame(|window, cx| window.press(k, cx));
             self.cx.run_until_parked();
         }
-        self.settle();
+        self.wait_for_results();
     }
 
     pub(super) fn type_text(&mut self, text: &str) {
         self.cx.simulate_input(self.window, text);
-        self.settle();
+        self.wait_for_results();
+    }
+
+    /// Wait until the palette, if open, lists the results of the text in
+    /// its field. Until its search ends (it asks the daemon, on real
+    /// threads), it still shows an earlier text's (#637).
+    fn wait_for_results(&mut self) {
+        self.wait_for("the palette's results for its text", |ui| {
+            ui.cx.read(|cx| {
+                ui.shell
+                    .read(cx)
+                    .palette()
+                    .is_none_or(|p| !p.read(cx).is_searching())
+            })
+        });
     }
 
     pub(super) fn palette_open(&mut self) -> bool {
