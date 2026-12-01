@@ -1338,3 +1338,42 @@ fn the_footer_counts_the_pending_comments() {
         "2 comments · nothing is posted until you submit"
     );
 }
+
+#[test]
+fn submit_spins_and_is_disabled_while_it_posts_and_a_failure_keeps_the_review() {
+    let b = board_backend();
+    let (release, hold) = futures::channel::oneshot::channel();
+    *b.hold_submit.borrow_mut() = Some(hold);
+    let mut h = open(b);
+    h.click(name("pr-verdict-approve"));
+    assert!(!h.shows(name("pr-submit-spinner")));
+    h.click(name("pr-submit-review"));
+    assert!(h.shows(name("pr-submit-spinner")), "spins while it posts");
+    let state = h.threads_state();
+    assert!(h.cx.read(|cx| state.read(cx).is_submitting()));
+    assert!(!h.cx.read(|cx| state.read(cx).can_submit(cx)), "disabled");
+    h.click(name("pr-submit-review"));
+    assert_eq!(h.writes().iter().filter(|w| w.posts()).count(), 1);
+    release.send(()).unwrap();
+    h.wait_for("the submit", |h| !h.shows(name("pr-submit-spinner")));
+    assert!(h.shows(name("pr-review-submitted")));
+
+    // A failure: the error shows, the spinner is gone, the review stays.
+    *h.backend.write_error.borrow_mut() = Some(PrError::Other("host said no".into()));
+    h.click(name("pr-verdict-approve"));
+    h.click(name("pr-submit-review"));
+    h.wait_for("the error", |h| h.shows(name("pr-review-error")));
+    assert!(!h.shows(name("pr-submit-spinner")));
+    assert!(h.cx.read(|cx| state.read(cx).can_submit(cx)), "can retry");
+}
+
+#[test]
+fn open_on_the_host_is_named_by_its_provider_and_shows_in_the_header() {
+    assert_eq!(super::open_on_label("github"), "Open on GitHub");
+    assert_eq!(super::open_on_label("gitlab"), "Open on GitLab");
+    let url = board_backend().overview.unwrap().unwrap().details.url;
+    let mut h = open(board_backend());
+    assert!(h.shows(name("pr-open-on-host")));
+    h.click(name("pr-open-on-host"));
+    assert_eq!(h.cx.opened_url().as_deref(), Some(url.as_str()));
+}

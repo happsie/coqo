@@ -123,6 +123,12 @@ pub fn open(
 }
 
 /// The provider's name as people know it: `GitHub`, `GitLab`, …
+/// "Open on GitHub": the action that opens a change request's web page,
+/// named by its provider.
+pub fn open_on_label(provider: &str) -> String {
+    format!("Open on {}", provider_name(provider))
+}
+
 pub fn provider_name(provider: &str) -> &str {
     match provider {
         "github" => "GitHub",
