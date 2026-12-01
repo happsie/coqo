@@ -1189,6 +1189,33 @@ async fn a_ready_signal_holds_indexing_until_it_arrives() {
     f.wait_state("mock-a", ServerState::Ready).await;
 }
 
+/// The symbol search asks only Ready servers for workspace symbols (ADR 0049,
+/// #620): one still loading the project isn't asked, so the symbol index's
+/// answer never waits for it. An agent's tool still asks every running one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_ready_servers_are_asked_for_the_symbol_search() {
+    let def = mock_def("mock-a", "ma", &[]).ready_when("mock/importState", "/state", "FINISHED");
+    let f = Fixture::new(vec![def], &[("a.ma", A), ("mock.root", "")]);
+    f.open("a.ma", A);
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    // Without its signal, it stays loading.
+    f.wait_state("mock-a", ServerState::Indexing).await;
+    let e = f
+        .mgr
+        .ready_workspace_symbols(WS, "gre", 100)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, codes::LSP_NOT_RUNNING, "{e:?}");
+    let all = f.mgr.workspace_symbols(None, WS, "gre", 100).await.unwrap();
+    assert_eq!(all.symbols.len(), 2, "{all:?}");
+    let notify = json!({"method": "mock/importState", "params": {"state": "FINISHED"}});
+    f.raw("mock-a", "mock/notify", notify).await;
+    f.wait_state("mock-a", ServerState::Ready).await;
+    let ready = f.mgr.ready_workspace_symbols(WS, "gre", 100).await.unwrap();
+    let names: Vec<&str> = ready.symbols.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Greeter", "greet"]);
+}
+
 /// After its ready signal, a server's work-done progress is background work
 /// (#520: the IntelliJ family reports thousands of short "Indexing" tasks a
 /// minute): the instance stays `Ready`, and the work is listed oldest first.

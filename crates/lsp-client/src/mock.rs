@@ -27,7 +27,8 @@
 //!   registration for `**/*.conf`, and a `workspace/configuration` request.
 //!
 //! Scripted behaviour: hovering the word `slow` takes five seconds unless
-//! cancelled; the definition of `BROKEN` is an error; a change inserting `CRASH_NOW` makes it exit with code 3.
+//! cancelled; the definition of `BROKEN` is an error; a change inserting `CRASH_NOW` makes it exit with code 3;
+//! a change inserting `READY_NOW` sends the `--on-ready-now` notifications.
 //! Test-only requests: `mock/documentText {uri}` → `{text, version}`,
 //! `mock/state` → `{config, init_options, cancelled, log, args}` (every
 //! method received, and its command-line arguments), `mock/notify {method,
@@ -37,7 +38,8 @@
 //! Flags: `--name <id>`, `--encoding utf-8|utf-16` (it picks it if the
 //! client offers it), `--sync incremental|full`, `--on-initialized
 //! <{method, params}>` (repeatable: notifications it sends once
-//! initialized).
+//! initialized), `--on-ready-now <{method, params}>` (repeatable: sent when
+//! a change inserts `READY_NOW`, a server's ready signal on cue).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -83,6 +85,9 @@ struct Mock {
     /// Notifications (`{method, params}`) it sends once initialized, after
     /// its own (`--on-initialized`).
     on_initialized: Vec<Value>,
+    /// Notifications it sends when a change inserts `READY_NOW`
+    /// (`--on-ready-now`).
+    on_ready_now: Vec<Value>,
     waiting: Mutex<HashMap<String, mpsc::Sender<Value>>>,
     next: AtomicU64,
 }
@@ -1008,6 +1013,12 @@ impl Mock {
                 if changes.iter().any(|c| c.text.contains("CRASH_NOW")) {
                     std::process::exit(3);
                 }
+                if changes.iter().any(|c| c.text.contains("READY_NOW")) {
+                    for n in &self.on_ready_now {
+                        let method = n.get("method").and_then(Value::as_str).unwrap_or("");
+                        self.notify(method, n.get("params").cloned().unwrap_or(Value::Null));
+                    }
+                }
                 {
                     let enc = self.enc();
                     let mut docs = self.docs();
@@ -1053,6 +1064,11 @@ pub fn run(args: &[String]) {
         on_initialized: args
             .windows(2)
             .filter(|w| w[0] == "--on-initialized")
+            .filter_map(|w| serde_json::from_str(&w[1]).ok())
+            .collect(),
+        on_ready_now: args
+            .windows(2)
+            .filter(|w| w[0] == "--on-ready-now")
             .filter_map(|w| serde_json::from_str(&w[1]).ok())
             .collect(),
         waiting: Mutex::default(),

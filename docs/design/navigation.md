@@ -19,15 +19,15 @@ This page covers code navigation (PLAN §7.1, #451): go to definition, declarati
 
 - **One target** opens at once, with the target's name selected and scrolled into view.
 - **Several targets** open the picker: a `popover` card, 600 px wide, centred 56 px below the top of the window.
-  - Header: "Implementations of total" in `text` semibold at `text_sm`, the count in `text_subtle`, and "approximate" in `sand` when the fallback answered.
+  - Header: "Implementations of total" in `text` semibold at `text_sm`, "best guess" (or "approximate") in `sand` when the symbol index ranked its answers by name, the source chip (see [Saying which answered](#saying-which-answered)), and the count in `text_subtle`.
   - Rows, 44 px, radius 10: the file glyph, the file name in `text`, its folder (or a class's jar) in `text_subtle` at `text_xs`, a lock for read-only targets, a language chip, and the 1-based line. Under it, the target's line in mono `text_xs`, `text_muted`, without its indent.
   - The language chip is the language's accent at 14% behind its name: Kotlin `lavender`, Java `peach`, TypeScript `blue`. Mixed Java and Kotlin results show side by side (ADR 0041); a `.class` counts as Java.
   - The selected row is `surface_selected`; hover is `surface_strong`. Up/Down move, Enter opens, Escape closes and returns the focus to the editor.
-- **References** open a tab, "References to total", built like the Search pane's results: a section label "3 REFERENCES IN 2 FILES", file rows (chevron, glyph, name, folder, language chip, count pill) that fold, and reference rows indented 26 px with the line in mono and the symbol on `sand` 28%, the line number on the right. Workspace files come first, then documents outside it. A click opens the reference.
+- **References** open a tab, "References to total", built like the Search pane's results: a section label "3 REFERENCES IN 2 FILES" ("· approximate" in `sand` after it when the symbol index answered, then the source chip), file rows (chevron, glyph, name, folder, language chip, count pill) that fold, and reference rows indented 26 px with the line in mono and the symbol on `sand` 28%, the line number on the right. Workspace files come first, then documents outside it. A click opens the reference.
 - **Nothing found:** a notice, never nothing (#516):
   - "No definition found";
   - "No definition found. <what the server says>" when the language's server runs but said what keeps it from working (its bolt row reads "problem" in `rose`; "The Gradle import of the project failed…", "rust-analyzer: Failed to load workspaces.");
-  - "Could not find the definition: <server>: <its error>" when the server failed or timed out.
+  - "Could not find the definition: <server>: <its error>" when the server failed or timed out and the symbol index found nothing either.
 
 ## Peek
 
@@ -35,7 +35,7 @@ This page covers code navigation (PLAN §7.1, #451): go to definition, declarati
 
 Peek shows a definition without leaving the file: a `popover` card, 720 px wide, 4 px under the cursor's line (kept 16 px inside the window).
 
-- Header: the file glyph, name (`text` semibold), folder in `text_subtle`, a lock for read-only targets, the language chip, "Open" in `blue`, and a close button; a `border` hairline under it.
+- Header: the file glyph, name (`text` semibold), folder in `text_subtle`, a lock for read-only targets, the language chip, the source chip, "Open" in `blue`, and a close button; a `border` hairline under it.
 - The code: 12 lines from 3 above the target, mono `text_xs` in `text_muted`, line numbers in `text_subtle` right-aligned in 32 px; the target line on `sand` 18% in `text`.
 - Several targets add a 200 px list on the right (`file:line`), the selected one on `surface_selected`.
 - Up/Down switch targets, Enter opens (a jump, so back returns), Escape closes and returns the focus to the editor.
@@ -53,7 +53,7 @@ Peek shows a definition without leaving the file: a `popover` card, 720 px wide,
 
 ## Outline
 
-With the file's language on, the language server's document symbols replace the parsed outline and breadcrumbs (#194) for the text they were made of. They are asked for when the file opens, when the language comes on, and 300 ms after typing pauses; until the answer, the parsed ones show.
+With the file's language on and its server Ready, the language server's document symbols replace the parsed outline and breadcrumbs (#194) for the text they were made of. They are asked for when the file opens, when the server becomes Ready, and 300 ms after typing pauses; until the answer, and when the server fails, the parsed ones show.
 
 ## Read-only documents
 
@@ -70,19 +70,31 @@ The text can be selected, searched and copied, not changed.
 - A slower request shows a quiet chip in the overlay's place: "Finding definition…", `surface` with a `border` hairline, `text_muted` at `text_xs`.
 - A newer request supersedes an older one in the daemon (`LSP_CANCELLED`), and an answer to a request the user has moved on from is dropped.
 
-## Without a server
+## Which source answers
 
-Language servers start only from the ⚡ bolt (#48). When the file's server is not running (`LSP_NOT_RUNNING`), or there is none:
+[ADR 0049](../adr/0049-language-servers-defaults-and-layering.md) §3, #620 (`codenav::source`):
 
-- The fallback answers if it can: the symbol index (#301, `symbols/definitionAt` and `symbols/referencesAt`) finds definitions and references by name, scope and imports in the workspace. One definition opens at once; several open the picker, and its picker and references tab say "approximate" in `sand`. It knows no types: type definitions, implementations and the hierarchies only say intellisense is off.
-- A notice says "Intellisense is off for Kotlin" (": these results are approximate" when the fallback answered), with a ⚡ in `bolt`, a "Turn on intellisense" link in `bolt` that opens the bolt's popover, and a close button. It goes away after 8 seconds.
+- **The language server, when it is Ready.** The file's server is enabled in the ⚡ bolt and its bolt row is *Ready*.
+- **The symbol index otherwise, at once.** Off, not installed, starting (or asleep), loading the project (`indexing`) or crashed: the index (#301, #574, `symbols/definitionAt` and `symbols/referencesAt`) answers without waiting for the server. A server that runs but isn't Ready is still sent the request, so a sleeping one wakes; its answer isn't waited for.
+- **A request the Ready server fails** (an error, or nothing because it could not load the project) falls back to the index for that request. The server's error stays with the answer and shows in the source chip's tooltip. When the index finds nothing either, the notice says what failed, as before.
+- The index finds definitions and references by name, scope and imports in the workspace. It knows no types: type definitions, implementations and the hierarchies need the server.
+- The outline asks the server only once it is Ready, and keeps the parsed outline until then and when the server fails. The palette's `@` symbols merge in only Ready servers' workspace symbols, so the index's list never waits for a loading server.
 
-## While the server loads
+### Saying which answered
 
-A server that is starting answers nothing until it is up, and one still loading the project may not know the symbol yet (#516):
+![The references tab and peek, answered by the symbol index](screenshots/navigation-peek-dark.png)
 
-- **Starting** (or asleep and about to wake): the fallback answers first. When it finds something, that shows, approximate, with "The Kotlin server is starting: these results are approximate". When it finds nothing, the request waits for the server, with the "Finding…" chip.
-- **Loading the project** (`indexing`): the server is asked. An answer opens as usual. No answer falls back to the index: "The Kotlin server is still loading the project: these results are approximate", or "No definition found yet. The Kotlin server is still loading the project".
+Every answer carries a small source chip, with the details in its tooltip:
+
+- **Language server:** a ⚡ and the server's id (`kotlin-lsp`, `jdtls`) in `bolt` on `bolt` 14%. Tooltip: "Definitions from the language server, kotlin-lsp", and any server that failed its part.
+- **Symbol index:** a tree icon and "index" in `text_muted` on `surface_strong`. Tooltip: "Definitions from the symbol index. The Kotlin server is still loading the project", and the Ready server's error when it failed the request.
+- The chip is `text_label` (11 px), radius 6, 6 × 1 px padding, one line, like the language chip. It sits in the picker's header before the count, in the peek's header before Open, and after the references tab's section label.
+- **After a jump** (one answer, no list to put it on), the status bar shows the same chip for the window's last answer, after the ⚡ summary, until the next request.
+
+## Nothing to answer with
+
+- **Off, not installed or crashed:** "Intellisense is off for Kotlin" ("The Kotlin server is not installed", "The Kotlin server stopped working"), with ": a best guess", ": these results are approximate" or ": it is defined outside the workspace" when the index answered so. A ⚡ in `bolt`, a "Turn on intellisense" link in `bolt` that opens the bolt's popover, and a close button. It goes away after 8 seconds.
+- **Starting or loading the project:** "No definition found yet. The Kotlin server is still loading the project" ("is starting"), or "The Kotlin server is still loading the project: a best guess" when the index answered so. A definition the index resolved opens with no notice: its chip says the index answered.
 
 ## History
 
