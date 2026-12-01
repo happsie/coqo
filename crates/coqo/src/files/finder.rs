@@ -22,7 +22,7 @@
 //! `<data dir>/ui/recent-files.json` (the last 100 across workspaces). They
 //! follow the tree's renames and deletes.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use coqo_protocol::methods::{
     editor::{Position, Range},
@@ -66,9 +66,11 @@ const LIMIT: u32 = 60;
 const RECENT_MAX: usize = 100;
 /// How many of them lead the list with no query.
 const RECENT_SHOWN: usize = 20;
-/// While the daemon is still building the index: ask again this often…
-const INDEXING_RETRY: Duration = Duration::from_millis(250);
-/// …this many times.
+/// While the daemon is still building the index, ask again this many
+/// times. No pause between asks: the daemon holds each `fs/find` for up to
+/// two seconds while the index is built, and answers as soon as it is.
+/// (A timer here runs on the UI's clock, which a test's executor moves only
+/// while it blocks, so in a test the search could wait forever: #637.)
 const INDEXING_RETRIES: usize = 40;
 
 /// Register the finder: the palette's default mode, its command and key,
@@ -536,7 +538,6 @@ impl PaletteProvider for FilesProvider {
                         break;
                     }
                 }
-                cx.background_executor().timer(INDEXING_RETRY).await;
             }
             rows(&query, matches, &recent, &roots)
         })

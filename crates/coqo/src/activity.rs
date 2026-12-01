@@ -26,6 +26,10 @@ pub struct AgentActivity {
     sessions: HashMap<SessionId, SessionInfo>,
     _feed: Entity<Resumable<SessionList, SessionInfo>>,
     _subscription: Subscription,
+    /// The sessions were set by [`AgentActivity::set_for_tests`]: the
+    /// daemon's don't replace them.
+    #[cfg(test)]
+    fixed_for_tests: bool,
 }
 
 impl std::fmt::Debug for AgentActivity {
@@ -72,6 +76,10 @@ impl AgentActivity {
             )
         });
         let subscription = cx.subscribe(&feed, |this, _, update, cx| {
+            #[cfg(test)]
+            if this.fixed_for_tests {
+                return;
+            }
             match update {
                 Update::Snapshot(list) => {
                     this.sessions = list
@@ -89,6 +97,8 @@ impl AgentActivity {
             sessions: HashMap::new(),
             _feed: feed,
             _subscription: subscription,
+            #[cfg(test)]
+            fixed_for_tests: false,
         }
     }
 
@@ -97,9 +107,12 @@ impl AgentActivity {
         cx.try_global::<GlobalActivity>().map(|g| g.0.clone())
     }
 
-    /// Replace the sessions, for screenshots without a daemon.
+    /// Replace the sessions, for screenshots without a daemon. They stay:
+    /// with a daemon, its session list arriving later doesn't replace them
+    /// (#637).
     #[cfg(test)]
     pub fn set_for_tests(&mut self, sessions: Vec<SessionInfo>, cx: &mut Context<Self>) {
+        self.fixed_for_tests = true;
         self.sessions.clear();
         for session in sessions {
             self.apply(session);

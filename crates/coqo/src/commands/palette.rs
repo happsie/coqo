@@ -424,6 +424,13 @@ impl Palette {
         &self.items
     }
 
+    /// Whether a search is still running: until it ends, the list shows the
+    /// results of an earlier text.
+    #[cfg(test)]
+    pub fn is_searching(&self) -> bool {
+        self.searching.is_some()
+    }
+
     /// The section titles of the mixed list, top to bottom.
     #[cfg(test)]
     pub fn headers(&self) -> Vec<String> {
@@ -456,6 +463,8 @@ impl Palette {
             return;
         }
         let Some((provider, query)) = provider_for(&text, cx) else {
+            // An earlier text's search mustn't fill the list later.
+            self.searching = None;
             self.provider = None;
             self.items.clear();
             self.meta.clear();
