@@ -1092,6 +1092,8 @@ pub struct MarkSeenParams {
 /// Params of [`Answer`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+/// Params of [`Answer`]. With neither `option` nor `text` the decision's
+/// answer is cleared.
 pub struct AnswerDecisionParams {
     /// The skeleton.
     pub id: SkeletonId,

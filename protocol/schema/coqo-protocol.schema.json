@@ -1021,7 +1021,7 @@
       "type": "object"
     },
     "AnswerDecisionParams": {
-      "description": "Params of [`Answer`].",
+      "description": "Params of [`Answer`].\nParams of [`Answer`]. With neither `option` nor `text` the decision's\nanswer is cleared.",
       "properties": {
         "decision": {
           "description": "The decision (id).",

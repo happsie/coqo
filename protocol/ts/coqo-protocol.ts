@@ -404,7 +404,7 @@ export type AnchorSymbol = {
   path: Array<string>;
 };
 
-/** Params of [`Answer`]. */
+/** Params of [`Answer`]. Params of [`Answer`]. With neither `option` nor `text` the decision's answer is cleared. */
 export type AnswerDecisionParams = {
   /** The decision (id). */
   decision: string;
