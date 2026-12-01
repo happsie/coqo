@@ -23,7 +23,8 @@
 //! (`tab::permission`).
 //!
 //! Coqo never signs anyone in: when a provider needs a login, the chat says
-//! how to sign in to the agent's own tool ([`SIGN_IN_HELP`]), with a button
+//! how to sign in to the agent's own tool ([`sign_in_help`], in the
+//! provider's words when it gives some), with a button
 //! that opens that tool in a terminal tab ([`RunInTerminal`]). A provider
 //! that isn't set up (Claude Code without its ACP adapter, say) shows its
 //! setup message under CHATS with its setup buttons; daemon-side ones run
@@ -72,10 +73,22 @@ use coqo_ui::gpui; // The action derives spell their paths `gpui::…`.
 /// The tab kind. Persisted; never change it.
 pub const KIND: &str = "chat";
 
-/// What the chat says when a provider needs a login. Coqo never handles it.
-pub const SIGN_IN_HELP: &str = "Sign in to the agent in its own tool: for Claude Code, open a \
-terminal, run `claude` and use `/login`. Then send your message again. Coqo never sees or \
-stores your login.";
+/// What the chat says when `provider` needs a login: how to sign in to the
+/// agent's own tool, in the provider's words when its sign-in action has
+/// some (agent-specific wording never lives here). Coqo never handles it.
+pub fn sign_in_help(provider: Option<&ProviderInfo>) -> String {
+    let how = provider
+        .and_then(|p| p.status.as_ref()?.sign_in.as_ref()?.description.as_deref())
+        .map(str::trim)
+        .filter(|d| !d.is_empty());
+    let mut help = "Sign in to the agent in its own tool.".to_owned();
+    if let Some(how) = how {
+        help.push(' ');
+        help.push_str(how);
+    }
+    help.push_str(" Then send your message again. Coqo never sees or stores your login.");
+    help
+}
 
 coqo_ui::gpui::actions!(
     chat,
@@ -385,7 +398,7 @@ fn list_problem(problem: Problem, cx: &mut App) {
 
 /// The provider that sessions Coqo starts prefer (a new chat, an anchored
 /// question, a review sent to a new chat, a commit-message draft): Claude
-/// Code.
+/// Code, until a default-agent setting replaces it (#642).
 pub const PREFERRED_PROVIDER: &str = CLAUDE_PROVIDER_ID;
 
 /// The provider such a session goes to: [`PREFERRED_PROVIDER`] when it is
@@ -580,8 +593,9 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
                     if e.code() == Some(app_codes::AUTH_REQUIRED) {
                         Problem {
                             message: format!(
-                                "{} needs you to sign in. {SIGN_IN_HELP}",
-                                provider.name
+                                "{} needs you to sign in. {}",
+                                provider.name,
+                                sign_in_help(Some(&provider))
                             ),
                             provider: provider.id.clone(),
                             actions: sign_in_actions(&provider),

@@ -151,7 +151,8 @@ impl std::fmt::Debug for PrWalkthroughPanel {
 /// (titled `title`) in its worktree: scope `pr`, from the merge base to the
 /// head, both as commits (the merge base is an ancestor of the fetched
 /// head, so it is always there, and the guard's diff is then the host's).
-/// Claude Code gets Coqo's plugin command; another agent the same in words.
+/// Claude Code gets Coqo's plugin command; another agent the same in words
+/// (#641 picks it from the session's commands instead of the provider id).
 pub fn prompt(id: &ChangeRef, title: &str, merge_base: &str, head: &str, provider: &str) -> String {
     let what = format!(
         "pull request {}/{}#{} \"{title}\": use scope `pr` with base {merge_base} (the merge base) and head {head}. \

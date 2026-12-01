@@ -60,7 +60,7 @@ use futures_util::future::join_all;
 use super::{ChatTab, Transcript, billing_label, context_fill, context_tip, usage_label};
 use crate::{
     chat::{
-        SIGN_IN_HELP, SessionSwitched, StartFromChat, diff::file_name, list::ChatList,
+        SessionSwitched, StartFromChat, diff::file_name, list::ChatList, sign_in_help,
         transcript::Entry,
     },
     daemon::Daemon,
@@ -1721,11 +1721,9 @@ impl ChatTab {
         let Some(daemon) = Self::daemon(cx) else {
             return;
         };
-        let name = self
-            .providers
-            .iter()
-            .find(|p| p.id == provider)
-            .map_or_else(|| provider.clone(), |p| p.name.clone());
+        let target = self.providers.iter().find(|p| p.id == provider);
+        let name = target.map_or_else(|| provider.clone(), |p| p.name.clone());
+        let help = sign_in_help(target);
         self.switching = true;
         self.error = None;
         let carry = self.latest_info(cx).and_then(|i| i.skeleton_mode);
@@ -1750,7 +1748,7 @@ impl ChatTab {
                         }
                     }
                     Err(e) if e.code() == Some(app_codes::AUTH_REQUIRED) => {
-                        this.error = Some(format!("{name} needs you to sign in. {SIGN_IN_HELP}"));
+                        this.error = Some(format!("{name} needs you to sign in. {help}"));
                     }
                     Err(e) => this.error = Some(format!("Couldn't switch to {name}: {e}")),
                 }
@@ -2525,8 +2523,8 @@ impl ChatTab {
         if let Some(usage) = usage_label(tr) {
             let tip = context_tip(tr);
             let bar = context_fill(tr).map(|fill| {
-                // Sand past 80%, rose past 92%: Claude Code compacts near
-                // the limit.
+                // Sand past 80%, rose past 92%: agents compact or stop
+                // near the limit.
                 let color = if fill > 0.92 {
                     p.rose.hsla()
                 } else if fill > 0.8 {
@@ -2653,6 +2651,7 @@ mod tests {
         let tip = context_tip(&t).unwrap();
         assert!(tip.starts_with("124k of 200k tokens"), "{tip}");
         assert!(!tip.contains('%'), "no threshold is reported: {tip}");
+        assert!(!tip.contains("Claude"), "any agent's meter (#604): {tip}");
         // Without the size, the tokens only.
         t.usage.as_mut().unwrap().context_size = None;
         assert_eq!(context_fill(&t), None);

@@ -274,11 +274,16 @@ fn not_ready_message(found: &Detection, installing: bool) -> String {
     )
 }
 
+/// How to sign in to Claude Code, shown with the sign-in button and in the
+/// chat when a session needs a login (Coqo never handles the login).
+pub const SIGN_IN_HOW: &str = "Run `claude` in a terminal and use `/login` there.";
+
 /// The provider status for `found`.
 pub fn status(found: &Detection, installing: bool) -> ProviderStatus {
     let sign_in = found.claude.as_ref().map(|claude| ProviderAction {
         id: "sign-in".into(),
         label: "Open `claude` in a terminal".into(),
+        description: Some(SIGN_IN_HOW.into()),
         run: ProviderActionRun::Terminal {
             program: claude.on_path.display().to_string(),
             args: Vec::new(),
@@ -299,6 +304,7 @@ pub fn status(found: &Detection, installing: bool) -> ProviderStatus {
         vec![ProviderAction {
             id: INSTALL_ACTION.into(),
             label: "Install Claude ACP adapter (npm)".into(),
+            description: None,
             run: ProviderActionRun::Daemon,
         }]
     } else {
@@ -378,8 +384,12 @@ mod tests {
         assert_eq!(s.actions[0].label, "Install Claude ACP adapter (npm)");
         assert_eq!(s.actions[0].run, ProviderActionRun::Daemon);
         assert!(s.message.unwrap().contains("npm"));
+        let sign_in = s.sign_in.unwrap();
+        // How to sign in is the adapter's to say, not the chat's (#604).
+        assert_eq!(sign_in.description.as_deref(), Some(SIGN_IN_HOW));
+        assert!(SIGN_IN_HOW.contains("/login"));
         assert_eq!(
-            s.sign_in.unwrap().run,
+            sign_in.run,
             ProviderActionRun::Terminal {
                 program: "/home/u/.local/bin/claude".into(),
                 args: vec![]

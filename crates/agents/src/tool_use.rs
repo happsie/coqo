@@ -18,6 +18,9 @@ use coqo_protocol::methods::mcp::{CORE_TOOLS, EDITOR_SERVER};
 /// - any other name: the name, [`ToolGroup::Agent`];
 /// - no name: an MCP-shaped title as above, else the kind (`edit`),
 ///   [`ToolGroup::Agent`].
+///
+/// `mcp__<server>__<tool>` is Claude Code's naming: another agent's MCP
+/// tools count as its own until #639 lets the provider split the names.
 pub(crate) fn classify(call: &ToolCall) -> (String, ToolGroup) {
     let name = call
         .name

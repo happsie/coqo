@@ -1262,3 +1262,49 @@ async fn always_starts_in_plan_and_refuses_edits_until_a_skeleton_is_approved() 
     assert_eq!(asked.len(), 1);
     assert!(asked[0].contains("Propose a skeleton first"), "{asked:?}");
 }
+
+/// A plain ACP agent (none of the Claude adapter's `_meta`, modes without
+/// a `plan`, #604): `always` has no plan mode to start in, so the session
+/// stays in the agent's own mode, and edits are still refused until a
+/// skeleton is approved. Its tool calls count by an MCP-shaped title or by
+/// kind, never by a Claude tool name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plain_acp_agent_keeps_its_mode_and_the_skeleton_gate_still_holds() {
+    use coqo_protocol::methods::skeletons::SkeletonMode;
+    let env = Env::new();
+    let manager = env.manager_with(
+        env.provider(&[("FAKE_ACP_PLAIN", "1")]),
+        Some(Arc::new(|_| SkeletonMode::Always)),
+    );
+    let id = manager.create(env.params("ws-1")).await.unwrap().id;
+    assert!(
+        env.logged("session/set_mode").is_empty(),
+        "no plan mode to switch to"
+    );
+    assert_eq!(
+        manager.snapshot(&id).unwrap().info.mode.as_deref(),
+        Some("ask")
+    );
+
+    let file = env.root.join("pong.txt");
+    let since = head(&manager, &id);
+    let script = format!(
+        "edit {} pong\ntool read_file\ntool mcp__coqo-editor__set_status\nsay done",
+        file.display()
+    );
+    prompt(&manager, &id, &script).await;
+    let updates = until(&manager, &id, since, turn_ended).await;
+    assert_eq!(stop_reason(&updates), StopReason::EndTurn);
+    assert_eq!(said(&updates), "done");
+    assert!(!file.exists(), "the edit was refused");
+
+    let info = manager.snapshot(&id).unwrap().info;
+    let got: Vec<_> = info
+        .tool_use
+        .iter()
+        .map(|u| (u.name.as_str(), u.group))
+        .collect();
+    assert!(got.contains(&("set_status", ToolGroup::Coqo)), "{got:?}");
+    assert!(got.contains(&("other", ToolGroup::Agent)), "{got:?}");
+    manager.shutdown().await;
+}

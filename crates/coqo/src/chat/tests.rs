@@ -1011,11 +1011,8 @@ fn a_restarted_ui_replays_the_transcript_and_follows_the_stream() {
     });
 }
 
-#[test]
-fn a_provider_that_needs_a_login_says_how_to_sign_in() {
-    let provider = ScriptedProvider::new().fail_start(ProviderError::AuthRequired(
-        "run `claude` and `/login`".into(),
-    ));
+/// The CHATS list's error once a new chat fails with `provider`.
+fn new_chat_error(provider: ScriptedProvider) -> String {
     let fixture = Fixture::new(provider);
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     ui.press(if cfg!(target_os = "macos") {
@@ -1029,17 +1026,58 @@ fn a_provider_that_needs_a_login_says_how_to_sign_in() {
                 .unwrap()
                 .read(cx)
                 .error()
-                .is_some_and(|e| e.contains("needs you to sign in") && e.contains("/login"))
+                .is_some_and(|e| e.contains("needs you to sign in"))
         })
     });
     assert!(ui.chats().is_empty());
     ui.frame(|window, _| assert!(window.try_find("chat-list-error").is_some()));
+    ui.cx.read(|cx| {
+        ChatList::global(cx)
+            .unwrap()
+            .read(cx)
+            .error()
+            .unwrap()
+            .to_owned()
+    })
+}
+
+#[test]
+fn a_provider_that_needs_a_login_says_how_to_sign_in() {
+    let provider = ScriptedProvider::new()
+        .status(ProviderStatus {
+            sign_in: Some(sign_in_action()),
+            ..ProviderStatus::ready()
+        })
+        .fail_start(ProviderError::AuthRequired("signed out".into()));
+    let error = new_chat_error(provider);
+    // The provider's own words say how (#604): the chat has none of its own.
+    assert!(
+        error.contains("Run `claude` in a terminal and use `/login` there."),
+        "{error}"
+    );
+}
+
+#[test]
+fn any_agent_that_needs_a_login_gets_neutral_sign_in_help() {
+    // An ACP agent that says nothing about its sign-in (#604).
+    let provider =
+        ScriptedProvider::new().fail_start(ProviderError::AuthRequired("signed out".into()));
+    let error = new_chat_error(provider);
+    assert!(
+        error.contains("Sign in to the agent in its own tool."),
+        "{error}"
+    );
+    assert!(
+        !error.to_lowercase().contains("claude"),
+        "no Claude wording for another agent: {error}"
+    );
 }
 
 fn sign_in_action() -> ProviderAction {
     ProviderAction {
         id: "sign-in".into(),
         label: "Open `claude` in a terminal".into(),
+        description: Some("Run `claude` in a terminal and use `/login` there.".into()),
         run: ProviderActionRun::Terminal {
             program: "/usr/local/bin/claude".into(),
             args: vec![],
@@ -1056,6 +1094,7 @@ fn a_provider_that_isnt_set_up_offers_its_setup_and_starts_after_it() {
             actions: vec![ProviderAction {
                 id: "install-adapter".into(),
                 label: "Install Claude ACP adapter (npm)".into(),
+                description: None,
                 run: ProviderActionRun::Daemon,
             }],
             sign_in: Some(sign_in_action()),
@@ -2221,6 +2260,7 @@ fn chat_screenshots() {
                         vec![ProviderAction {
                             id: "install-adapter".into(),
                             label: "Install Claude ACP adapter (npm)".into(),
+                            description: None,
                             run: ProviderActionRun::Daemon,
                         }],
                         cx,

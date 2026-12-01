@@ -198,6 +198,11 @@ pub struct ProviderAction {
     pub id: String,
     /// Button label, such as `Install Claude ACP adapter (npm)`.
     pub label: String,
+    /// What to do with it, in a sentence the client shows beside it, such
+    /// as how to sign in once the agent's own tool is open. Agent-specific
+    /// wording comes from the provider here, never from the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     /// What pressing it does.
     pub run: ProviderActionRun,
 }

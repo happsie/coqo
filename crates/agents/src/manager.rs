@@ -1012,7 +1012,9 @@ impl EventSink for Sink {
 /// Why Coqo refused an edit under `skeleton.mode = always`.
 pub const SKELETON_FIRST: &str = "Propose a skeleton first: skeleton mode is Always";
 
-/// The agent's plan mode (ACP session mode id; Claude Code's).
+/// The agent's plan mode (ACP session mode id; Claude Code's). An agent
+/// without it keeps its mode and only the skeleton gate applies; #640 has
+/// the provider name the role instead.
 const PLAN_MODE: &str = "plan";
 
 const INTERRUPTED: &str = "interrupted: the daemon stopped during the turn";
