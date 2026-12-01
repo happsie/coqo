@@ -1758,10 +1758,8 @@ impl SkeletonService {
                     d.options.join(", ")
                 )));
             }
-            if p.option.is_none() && text.is_none() {
-                return Err(invalid("choose an option or answer in your own words"));
-            }
-            d.answer = Some(DecisionAnswer {
+            // Neither an option nor words clears the answer (#610).
+            d.answer = (p.option.is_some() || text.is_some()).then(|| DecisionAnswer {
                 option: p.option,
                 text,
                 at: Timestamp::now().0,

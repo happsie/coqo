@@ -1920,6 +1920,56 @@ fn the_stub_diff_follows_the_editors_syntax_theme() {
     );
 }
 
+/// #417: the decision card changes an answer by picking another option and
+/// clears it with **Clear answer**, which shows only while answered.
+#[test]
+fn the_card_changes_and_clears_the_answer() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    ui.wait_for("d1 shown", |ui| {
+        ui.cx
+            .read(|cx| review.read(cx).shown_decision() == Some("d1"))
+    });
+    let option = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            review.read(cx).skeleton().and_then(|s| {
+                s.decisions[0]
+                    .answer
+                    .as_ref()
+                    .map(|a| a.option.clone().unwrap_or_default())
+            })
+        })
+    };
+    assert!(
+        !ui.exists("skeleton-decision-clear"),
+        "nothing to clear yet"
+    );
+    ui.click(("skeleton-option", 0usize));
+    ui.wait_for("d1 answered", |ui| option(ui).is_some());
+    // Changing: another option replaces it.
+    ui.click(("skeleton-option", 1usize));
+    ui.wait_for("d1 changed", |ui| {
+        option(ui).is_some_and(|o| o != "Count pending and settled")
+    });
+    // Clearing: no answer again, and the card stays open.
+    ui.wait_for("Clear answer shown", |ui| {
+        ui.exists("skeleton-decision-clear")
+    });
+    ui.click("skeleton-decision-clear");
+    ui.wait_for("d1 cleared", |ui| option(ui).is_none());
+    assert_eq!(
+        ui.cx
+            .read(|cx| review.read(cx).shown_decision().map(str::to_owned))
+            .as_deref(),
+        Some("d1")
+    );
+    ui.wait_for("Clear answer gone", |ui| {
+        !ui.exists("skeleton-decision-clear")
+    });
+}
+
 /// #561: the agent's decisions show where the user reads, without a click
 /// in the outline: the first unanswered one is open when the review opens
 /// (board 9), and Done on an answered one goes on to the next.

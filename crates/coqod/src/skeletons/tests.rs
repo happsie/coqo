@@ -416,6 +416,14 @@ async fn revisions_supersede_and_keep_the_review_of_what_did_not_change() {
         e.message
     );
     ui.request::<skm::Answer>(answer("No", 1)).await.unwrap();
+    // No option and no words clears the answer (#610), and it can be given again.
+    let clear = AnswerDecisionParams {
+        option: None,
+        ..answer("No", 1)
+    };
+    let summary = ui.request::<skm::Answer>(clear).await.unwrap();
+    assert_eq!(summary.answered, 0);
+    ui.request::<skm::Answer>(answer("No", 1)).await.unwrap();
     let approve = |revision| TestResolveParams {
         id: one.id.clone(),
         revision,
