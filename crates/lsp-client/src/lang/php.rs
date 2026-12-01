@@ -3,13 +3,15 @@
 //! PHP: [Phpactor](https://phpactor.readthedocs.io) (MIT) by default, and
 //! [Intelephense](https://intelephense.com) when the user has it, issue #448.
 //!
-//! - **Two servers, one language.** The ⚡ bolt runs one of them per
-//!   workspace: the one the user picks with `intellisense.php.server`
-//!   (`phpactor` or `intelephense`), and Phpactor by default. If the picked
-//!   server is not installed, the first of the two that is. Phpactor is the
-//!   one Coqo installs (a pinned `.phar`, needs the user's own PHP 8). **Coqo
-//!   never downloads Intelephense**: it is proprietary freemium software, so
-//!   it is used only when the user has it (`intelephense` on `PATH`, or
+//! - **Two alternatives, one language** ([`ALTERNATIVES`], ADR 0049). The
+//!   ⚡ bolt runs one of them per workspace. With `intellisense.php.server`
+//!   on *Automatic*, the first installed of Phpactor, then Intelephense;
+//!   with neither, it offers to install Phpactor. A server the user picks
+//!   (`phpactor` or `intelephense`) runs alone: if it is not installed, the
+//!   row says so and nothing else starts (#515). Phpactor is the one Coqo
+//!   installs (a pinned `.phar`, needs the user's own PHP 8). **Coqo never
+//!   downloads Intelephense**: it is proprietary freemium software, so it
+//!   is used only when the user has it (`intelephense` on `PATH`, or
 //!   `lsp.intelephense.command`).
 //! - **Project roots** come from Composer: the outermost folder with a
 //!   `composer.json` inside the workspace, which also holds `vendor/`, so
@@ -37,6 +39,11 @@ use crate::registry::{
 pub const PHPACTOR: &str = "phpactor";
 /// Intelephense's id.
 pub const INTELEPHENSE: &str = "intelephense";
+/// The bolt language they serve.
+pub const LANGUAGE: &str = "php";
+/// PHP's alternatives, in order (ADR 0049): Phpactor by default,
+/// Intelephense when it is the one installed or picked.
+pub const ALTERNATIVES: &[&str] = &[PHPACTOR, INTELEPHENSE];
 /// The pinned Phpactor release.
 pub const PHPACTOR_VERSION: &str = "2026.11.22.0";
 

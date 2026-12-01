@@ -31,6 +31,9 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 tokio-util = "0.7"
+# The TOML tables conditional additions look for (`pyproject.toml`'s
+# `[tool.ruff]`, ADR 0049) (MIT/Apache-2.0; already used by the updater).
+toml = "1"
 tracing = "0.1"
 # file:// URIs and paths (MIT/Apache-2.0).
 url = "2"

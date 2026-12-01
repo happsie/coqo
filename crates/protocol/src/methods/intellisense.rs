@@ -11,10 +11,13 @@
 //!
 //! **A language** is one switch: the languages of a server Coqo knows
 //! (Kotlin, Java, TypeScript, …), keyed by the server's first language id
-//! (`kotlin`). Java and Kotlin are two languages, each with its own switch,
-//! served by one process per project root when JetBrains' IntelliJ server
-//! is installed (ADR 0047): both rows then name the same server. A language
-//! with several servers (Java, Kotlin, PHP) runs the first one installed.
+//! (`kotlin`). Java and Kotlin are two languages, each with its own switch.
+//! A language with several servers (Java, Kotlin, PHP) runs one of them
+//! (ADR 0049): the one the user picks (`intellisense.<language>.server`),
+//! else the first one installed; a missing pick shows as missing, and
+//! nothing runs in its place. JetBrains' IntelliJ server runs only when
+//! picked; when Java and Kotlin both pick it, one process per project root
+//! serves both, and both rows name it (ADR 0047).
 //!
 //! **On or off** comes from, in order: the bolt's switch for the workspace
 //! (persisted with the workspace), `intellisense.<language>.enabled` in the

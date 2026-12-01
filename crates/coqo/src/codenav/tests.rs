@@ -118,7 +118,7 @@ fn open_ui() -> Ui {
 
 /// [`open_ui`] with a server that sends `then` once initialized.
 fn open_ui_with(then: &[serde_json::Value]) -> Ui {
-    let fixture = Fixture::with_free_jvm_servers();
+    let fixture = Fixture::new();
     write(&fixture.project, "pom.xml", "<project/>\n");
     write(&fixture.project, "src/main/kotlin/Cart.kt", CART);
     write(&fixture.project, "src/main/java/Order.java", ORDER);

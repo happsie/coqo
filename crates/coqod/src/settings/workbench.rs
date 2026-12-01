@@ -254,22 +254,7 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
         .with_description("Minutes without an agent's language tool call.")
         .user_only(),
     ];
-    bolt.push(
-        Setting::boolean(
-            crate::intellisense::JVM_FREE_SERVERS.parse()?,
-            "Experimental: free JVM servers (jdtls, kotlin-lsp)",
-            false,
-        )
-        .with_description(
-            "Later, after v1: also offer JDT LS and kotlin-lsp for Java and Kotlin. Off, \
-             JVM is JetBrains' IntelliJ server only, whatever Java and Kotlin's server \
-             says. Applies at once.",
-        )
-        .user_only(),
-    );
-    // The superset: a server only offered with the experimental setting
-    // still needs its settings to exist.
-    let all_servers = crate::intellisense::builtin_registry(true);
+    let all_servers = coqo_lsp_client::Registry::builtin();
     for lang in crate::intellisense::languages(&all_servers) {
         let servers: Vec<&str> = lang.servers.iter().map(|s| s.id.as_str()).collect();
         bolt.push(
@@ -286,21 +271,45 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
                 servers.join(" or ")
             )),
         );
-        // A language with several servers lets the user pick one.
+        // A language with several servers lets the user pick one, or leave
+        // it to the first one installed (ADR 0049).
         if lang.servers.len() > 1 {
+            let automatic: Vec<&str> = lang
+                .servers
+                .iter()
+                .filter(|s| !s.only_when_picked)
+                .map(|s| s.id.as_str())
+                .collect();
+            let picked_only: Vec<&str> = lang
+                .servers
+                .iter()
+                .filter(|s| s.only_when_picked)
+                .map(|s| s.id.as_str())
+                .collect();
+            let mut description = format!(
+                "Which of {}'s servers runs. Automatic runs the first one installed of {}.",
+                lang.name,
+                automatic.join(", then ")
+            );
+            if !picked_only.is_empty() {
+                description.push_str(&format!(
+                    " {} runs only when picked here.",
+                    picked_only.join(" and ")
+                ));
+            }
+            description.push_str(
+                " A server picked here never falls back: if it is not found, the row says \
+                 it is missing and nothing else starts.",
+            );
             bolt.push(
                 Setting::enumeration(
                     crate::intellisense::server_setting(&lang.id).parse()?,
                     format!("{} server", lang.name),
-                    lang.servers.iter().map(|s| s.id.clone()),
-                    lang.servers[0].id.clone(),
+                    std::iter::once(crate::intellisense::AUTOMATIC.to_owned())
+                        .chain(lang.servers.iter().map(|s| s.id.clone())),
+                    crate::intellisense::AUTOMATIC,
                 )
-                .with_description(format!(
-                    "Which of {}'s servers runs: {}. The one picked never falls back: \
-                     if it is not found, it shows as missing and nothing else starts.",
-                    lang.name,
-                    servers.join(" or ")
-                ))
+                .with_description(description)
                 .user_only(),
             );
         }
@@ -391,16 +400,35 @@ mod tests {
     use super::*;
     use crate::settings::schema::Schema;
 
+    /// A language's server choice defaults to automatic, and keeps every
+    /// server as a valid pick: a user who picked the IntelliJ server keeps
+    /// it. The free JVM servers need no setting (ADR 0049).
     #[test]
-    fn the_free_jvm_servers_have_an_experimental_off_by_default_setting() {
+    fn a_languages_server_choice_is_automatic_by_default() {
         let registries = Registries::new();
         register(&registries).unwrap();
         let schema = Schema::from_registry(&registries.contributions);
-        let key = crate::intellisense::JVM_FREE_SERVERS;
-        assert!(schema.field(key).is_some(), "registered with the others");
+        assert!(schema.field("intellisense.jvm_free_servers").is_none());
+        for (language, servers) in [
+            ("java", ["automatic", "jdtls", "intellij-server"]),
+            ("kotlin", ["automatic", "kotlin-lsp", "intellij-server"]),
+            ("php", ["automatic", "phpactor", "intelephense"]),
+        ] {
+            let field = schema
+                .field(&crate::intellisense::server_setting(language))
+                .unwrap();
+            assert_eq!(field.values, servers, "{language}");
+            assert_eq!(
+                field.default,
+                Some(serde_json::json!(crate::intellisense::AUTOMATIC))
+            );
+        }
+        let java = schema.field("intellisense.java.server").unwrap();
         assert!(
-            schema.field("intellisense.java.server").is_some(),
-            "the choice is valid for when they are on"
+            java.description
+                .contains("intellij-server runs only when picked here"),
+            "{}",
+            java.description
         );
     }
 }

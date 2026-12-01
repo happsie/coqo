@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Kotlin: JetBrains' free, standalone kotlin-lsp (ADR 0041, ADR 0045). In
-//! v1 the IntelliJ server ([`super::intellij`]) serves Java and Kotlin;
-//! kotlin-lsp is registered only with the experimental
-//! `intellisense.jvm_free_servers` setting (#515).
+//! Kotlin: JetBrains' free, standalone kotlin-lsp (ADR 0041, ADR 0045),
+//! Kotlin's server by default (ADR 0049). The IntelliJ server
+//! ([`super::intellij`]) is its alternative, run only when the user picks
+//! it.
 //!
 //! kotlin-lsp is the IntelliJ family's launcher too (`bin/intellij-server`,
 //! with its own JetBrains Runtime), so it runs the way the IntelliJ server
@@ -33,6 +33,11 @@ use crate::registry::{
 
 /// The server's id.
 pub const ID: &str = "kotlin-lsp";
+/// The bolt language it serves.
+pub const LANGUAGE: &str = "kotlin";
+/// Kotlin's alternatives (ADR 0049): kotlin-lsp, then the IntelliJ server,
+/// which runs only when picked.
+pub const ALTERNATIVES: &[&str] = &[ID, intellij::ID];
 /// Option `lsp.kotlin-lsp.java_home`: the project JDK.
 pub const JAVA_HOME: &str = intellij::JAVA_HOME;
 /// Option `lsp.kotlin-lsp.max_heap`: the server's `-Xmx`.

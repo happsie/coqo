@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Java and Kotlin: JetBrains' "Java and Kotlin by IntelliJ IDEA" server,
-//! `intellij-server` (#460, ADR 0047). For v1 it is Coqo's server for Java,
-//! Kotlin and mixed projects: one process per project root serves `.java`,
-//! `.kt` and `.kts`, with IntelliJ's own navigation across the two.
+//! `intellij-server` (#460, ADR 0047). It is the opt-in alternative to JDT
+//! LS and kotlin-lsp (ADR 0049): it runs only when the user picks it for
+//! Java or Kotlin, never under *Automatic*, even when it is the only one
+//! found. One process per project root serves `.java`, `.kt` and `.kts`,
+//! with IntelliJ's own navigation across the two, and Java and Kotlin share
+//! it when both pick it.
 //!
 //! **Licensing (a hard rule, the same stance as PLAN §7.3 for Claude):** the
 //! server is commercial. Coqo only runs the user's **own, unmodified**
@@ -100,6 +103,7 @@ pub fn server() -> ServerDef {
     .notice(notice)
     .needs(NEEDS, DOCS)
     .per_language()
+    .only_when_picked()
     .options(options())
     .configure(configure)
     .launch(launch)

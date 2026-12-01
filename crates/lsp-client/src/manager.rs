@@ -391,6 +391,35 @@ pub struct LspManager {
 pub trait LspHostDebug: LspHost + std::fmt::Debug {}
 impl<T: LspHost + std::fmt::Debug> LspHostDebug for T {}
 
+/// The project roots `def` starts on in `workspace`, each with its
+/// workspace root: those of the open documents it serves, and the
+/// workspace roots with one of its root markers. Sorted, without
+/// duplicates.
+fn candidate_projects(
+    st: &State,
+    workspace: &str,
+    def: &ServerDef,
+    roots: &[(RootId, PathBuf)],
+) -> Vec<(PathBuf, PathBuf)> {
+    let mut projects: Vec<(PathBuf, PathBuf)> = st
+        .docs
+        .iter()
+        .filter(|((w, p), _)| w == workspace && def.language_of(p).is_some())
+        .filter_map(|((_, p), _)| {
+            let top = roots.iter().map(|(_, r)| r).find(|r| p.starts_with(r))?;
+            Some((def.project_root(p, top), top.clone()))
+        })
+        .collect();
+    for (_, r) in roots {
+        if def.root_markers.iter().any(|m| r.join(m).exists()) {
+            projects.push((r.clone(), r.clone()));
+        }
+    }
+    projects.sort();
+    projects.dedup();
+    projects
+}
+
 fn err(code: i64, message: impl Into<String>) -> ErrorObject {
     ErrorObject::new(code, message)
 }
@@ -647,7 +676,7 @@ impl LspManager {
                 format!("workspace {workspace} has no roots"),
             ));
         }
-        let projects: Vec<PathBuf> = {
+        let projects: Vec<(PathBuf, PathBuf)> = {
             let mut st = self.state();
             // Checked under the same lock `shutdown` takes its list in.
             if st.closing {
@@ -664,31 +693,38 @@ impl LspManager {
             st.instances.retain(|k, i| {
                 !(k.0 == workspace && k.1 == def.id && matches!(&*i.phase.borrow(), Phase::Down(_)))
             });
-            let mut projects: Vec<PathBuf> = st
-                .docs
-                .iter()
-                .filter(|((w, p), _)| w == workspace && def.language_of(p).is_some())
-                .filter_map(|((_, p), _)| {
-                    let top = roots.iter().map(|(_, r)| r).find(|r| p.starts_with(r))?;
-                    Some(def.project_root(p, top))
-                })
-                .collect();
-            for (_, r) in &roots {
-                if def.root_markers.iter().any(|m| r.join(m).exists()) {
-                    projects.push(r.clone());
-                }
+            let mut projects = candidate_projects(&st, workspace, &def, &roots);
+            // A conditional addition has no project of its own: it runs
+            // only where its markers are (ADR 0049).
+            if projects.is_empty() && def.only_with.is_empty() {
+                projects.push((roots[0].1.clone(), roots[0].1.clone()));
             }
-            if projects.is_empty() {
-                projects.push(roots[0].1.clone());
-            }
-            projects.sort();
-            projects.dedup();
             projects
         };
-        for p in projects {
-            self.ensure_instance(workspace, &def, p);
+        for (p, top) in projects {
+            if def.runs_at(&p, &top) {
+                self.ensure_instance(workspace, &def, p);
+            }
         }
         Ok(self.server_info(workspace, &def).await)
+    }
+
+    /// Whether `server` runs in some project of `workspace` it would start
+    /// on: always, unless it is a conditional addition
+    /// ([`ServerDef::only_with`]); then when a workspace root, or the
+    /// project of an open document it serves, has one of its markers.
+    /// Blocking (it may read files).
+    pub fn runs_in(&self, workspace: &str, server: &str) -> bool {
+        let Some(def) = self.registry().get(server).cloned() else {
+            return false;
+        };
+        if def.only_with.is_empty() {
+            return true;
+        }
+        let roots = self.roots(workspace);
+        let mut projects = candidate_projects(&self.state(), workspace, &def, &roots);
+        projects.extend(roots.iter().map(|(_, r)| (r.clone(), r.clone())));
+        projects.iter().any(|(p, top)| def.runs_at(p, top))
     }
 
     /// `lsp/stop`: disable `server` in `workspace`, shutting its instances
@@ -767,6 +803,17 @@ impl LspManager {
         self.state()
             .enabled
             .contains(&(workspace.to_owned(), server.to_owned()))
+    }
+
+    /// Whether `def` may have an instance on project `root` (in workspace
+    /// root `top`): it has one, or it runs there ([`ServerDef::runs_at`]).
+    /// Blocking for a conditional addition without one (it may read files).
+    fn may_run(&self, workspace: &str, def: &ServerDef, root: &Path, top: &Path) -> bool {
+        if def.only_with.is_empty() {
+            return true;
+        }
+        let key: InstanceKey = (workspace.to_owned(), def.id.clone(), root.to_path_buf());
+        self.state().instances.contains_key(&key) || def.runs_at(root, top)
     }
 
     fn ensure_instance(
@@ -984,6 +1031,9 @@ impl LspManager {
             .collect();
         for def in defs {
             let root = def.project_root(path, &top);
+            if !self.may_run(workspace, &def, &root, &top) {
+                continue;
+            }
             let inst = self.ensure_instance(workspace, &def, root);
             if let Some(server) = inst.server() {
                 let mut st = self.state();
@@ -1246,6 +1296,10 @@ impl LspManager {
         let mut down = Vec::new();
         for def in enabled {
             let root = def.project_root(&doc.path, &top);
+            if !self.may_run(&doc.workspace, &def, &root, &top) {
+                down.push(format!("{}: not used in this project", def.id));
+                continue;
+            }
             let inst = self.ensure_instance(&doc.workspace, &def, root);
             let mut phase = inst.phase.subscribe();
             let waited = tokio::time::timeout(

@@ -24,6 +24,19 @@
 //! (`lsp.<id>.<option>`, [`ServerOption`]), and a configure function that
 //! turns them into the server's `initializationOptions` and settings for one
 //! project root ([`ServerDef::configure`]).
+//!
+//! **A language's servers** come in two kinds (ADR 0049):
+//!
+//! - **Alternatives** do the same job, and one of them runs. A language with
+//!   more than one declares their order ([`Registry::declare_alternatives`]):
+//!   under *Automatic* the first one installed runs, and with none
+//!   installed the first Coqo can install is offered. One marked
+//!   [`ServerDef::only_when_picked`] (the IntelliJ server) runs only when
+//!   the user picks it.
+//! - **Additions** ([`ServerDef::companion_of`]) run beside whichever
+//!   alternative runs, and start and stop with the language. One with a
+//!   condition ([`ServerDef::only_with`]) runs only in a project that has
+//!   one of its [`Marker`]s: a file, or a TOML table in a file.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -565,6 +578,65 @@ impl Runtime {
     }
 }
 
+/// What a conditional addition looks for in a project
+/// ([`ServerDef::only_with`]): a file (`ruff.toml`), or a TOML table in a
+/// file (`pyproject.toml#tool.ruff`: the file has a `[tool.ruff]` table).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Marker {
+    /// The file, relative to a project folder.
+    pub file: String,
+    /// The table's dotted path in it (`tool.ruff`); `None`: the file is
+    /// enough.
+    pub table: Option<String>,
+}
+
+impl Marker {
+    /// `file`, or `file#dotted.table`.
+    pub fn parse(spec: &str) -> Self {
+        let (file, table) = match spec.split_once('#') {
+            Some((file, table)) => (file, Some(table).filter(|t| !t.is_empty())),
+            None => (spec, None),
+        };
+        Self {
+            file: file.to_owned(),
+            table: table.map(str::to_owned),
+        }
+    }
+
+    /// Whether folder `dir` has it: the file, and its table when there is
+    /// one. A file that isn't valid TOML has no table. Blocking (it reads
+    /// the file).
+    pub fn found_in(&self, dir: &Path) -> bool {
+        let path = dir.join(&self.file);
+        let Some(table) = &self.table else {
+            return path.exists();
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return false;
+        };
+        let Ok(doc) = text.parse::<toml::Table>() else {
+            return false;
+        };
+        let mut at = &doc;
+        for part in table.split('.') {
+            match at.get(part).and_then(toml::Value::as_table) {
+                Some(next) => at = next,
+                None => return false,
+            }
+        }
+        true
+    }
+}
+
+impl std::fmt::Display for Marker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.table {
+            Some(table) => write!(f, "[{table}] in {}", self.file),
+            None => f.write_str(&self.file),
+        }
+    }
+}
+
 /// A language server Coqo knows how to run.
 #[derive(Clone, Debug)]
 pub struct ServerDef {
@@ -630,11 +702,20 @@ pub struct ServerDef {
     pub launch: Option<LaunchFn>,
     /// The notification that says it has loaded its project.
     pub ready: Option<ReadySignal>,
-    /// The ⚡ bolt languages (`typescript`) it runs alongside, as a
-    /// companion: it has no switch of its own, and starts and stops with
-    /// those languages' servers (ESLint, Emmet, the HTML/CSS/JSON servers).
-    /// Empty: a language's own server.
+    /// The ⚡ bolt languages (`typescript`) it runs alongside, as an
+    /// addition (a companion): it has no switch of its own, and starts and
+    /// stops with those languages' servers (ESLint, Emmet, the HTML/CSS/JSON
+    /// servers). Empty: one of a language's alternatives.
     pub companion_of: Vec<String>,
+    /// Runs only in a project with one of these (ADR 0049): an instance
+    /// starts for a project root only when the root, or a folder above it
+    /// within the workspace root, has one ([`ServerDef::runs_at`]). Empty:
+    /// in every project.
+    pub only_with: Vec<Marker>,
+    /// One of a language's alternatives that runs only when the user picks
+    /// it (`intellisense.<language>.server`), never under *Automatic*: the
+    /// IntelliJ server (ADR 0049).
+    pub only_when_picked: bool,
     /// Fixed answers to the server's own requests (`eslint/openDoc`), by
     /// method.
     pub replies: Vec<(String, Value)>,
@@ -688,6 +769,8 @@ impl ServerDef {
             launch: None,
             ready: None,
             companion_of: Vec::new(),
+            only_with: Vec::new(),
+            only_when_picked: false,
             replies: Vec::new(),
             locate: None,
             known_places: Vec::new(),
@@ -810,9 +893,22 @@ impl ServerDef {
         self
     }
 
-    /// A companion of the bolt languages `languages`.
+    /// An addition (a companion) of the bolt languages `languages`.
     pub fn companion_of(mut self, languages: &[&str]) -> Self {
         self.companion_of = languages.iter().map(|l| (*l).to_owned()).collect();
+        self
+    }
+
+    /// Runs only in a project with one of `markers` ([`Marker::parse`]:
+    /// `ruff.toml`, `pyproject.toml#tool.ruff`).
+    pub fn only_with(mut self, markers: &[&str]) -> Self {
+        self.only_with = markers.iter().map(|m| Marker::parse(m)).collect();
+        self
+    }
+
+    /// Runs only when the user picks it, never under *Automatic*.
+    pub fn only_when_picked(mut self) -> Self {
+        self.only_when_picked = true;
         self
     }
 
@@ -980,13 +1076,38 @@ impl ServerDef {
     pub fn setting(&self, section: Option<&str>) -> Value {
         settings_section(&self.settings, section)
     }
+
+    /// Whether it runs in the project at `root`, in workspace root `top`:
+    /// always, unless it has [`only_with`](Self::only_with) markers; then
+    /// when `root`, or a folder above it up to `top`, has one. Blocking (it
+    /// may read files).
+    pub fn runs_at(&self, root: &Path, top: &Path) -> bool {
+        if self.only_with.is_empty() {
+            return true;
+        }
+        let mut dir = Some(root);
+        while let Some(d) = dir {
+            if self.only_with.iter().any(|m| m.found_in(d)) {
+                return true;
+            }
+            if d == top || !d.starts_with(top) {
+                break;
+            }
+            dir = d.parent();
+        }
+        false
+    }
 }
 
 /// The servers Coqo knows, in priority order: for single answers (hover,
-/// formatting) the first that serves a file wins.
+/// formatting) the first that serves a file wins. A language with several
+/// alternatives declares their order
+/// ([`declare_alternatives`](Self::declare_alternatives)).
 #[derive(Clone, Debug, Default)]
 pub struct Registry {
     servers: Vec<Arc<ServerDef>>,
+    /// Each language's alternatives, in order, by language.
+    alternatives: Vec<(String, Vec<String>)>,
 }
 
 impl Registry {
@@ -995,19 +1116,14 @@ impl Registry {
         Self::default()
     }
 
-    /// The built-in definitions.
+    /// The built-in definitions, with their languages' alternatives.
     pub fn builtin() -> Self {
-        Self::builtin_with(false)
-    }
-
-    /// The built-in servers; with `free_jvm`, also the free JVM servers
-    /// (jdtls, kotlin-lsp). JVM is JetBrains-only in v1 (ADR 0047): those
-    /// two come back only with the experimental `intellisense.jvm_free_servers`
-    /// setting (#515).
-    pub fn builtin_with(free_jvm: bool) -> Self {
         let mut r = Self::empty();
-        for def in builtin_defs(free_jvm) {
+        for def in builtin_defs() {
             r.add(def);
+        }
+        for (language, servers) in crate::lang::alternatives() {
+            r.declare_alternatives(language, servers);
         }
         r
     }
@@ -1019,6 +1135,25 @@ impl Registry {
             Some(slot) => *slot = def,
             None => self.servers.push(def),
         }
+    }
+
+    /// Declare `language`'s alternatives, in order: under *Automatic* the
+    /// first one installed runs (ADR 0049). Replaces an earlier
+    /// declaration.
+    pub fn declare_alternatives(&mut self, language: &str, servers: &[&str]) {
+        let servers: Vec<String> = servers.iter().map(|s| (*s).to_owned()).collect();
+        match self.alternatives.iter_mut().find(|(l, _)| l == language) {
+            Some(slot) => slot.1 = servers,
+            None => self.alternatives.push((language.to_owned(), servers)),
+        }
+    }
+
+    /// `language`'s declared alternatives, in order.
+    pub fn alternatives(&self, language: &str) -> Option<&[String]> {
+        self.alternatives
+            .iter()
+            .find(|(l, _)| l == language)
+            .map(|(_, s)| s.as_slice())
     }
 
     /// Every server, in order.
@@ -1040,37 +1175,25 @@ impl Registry {
     }
 }
 
-fn builtin_defs(free_jvm: bool) -> Vec<ServerDef> {
-    let mut defs = vec![
+fn builtin_defs() -> Vec<ServerDef> {
+    vec![
         crate::lang::web::vtsls(),
         crate::lang::web::eslint(),
         crate::lang::web::html(),
         crate::lang::web::css(),
         crate::lang::web::json(),
         crate::lang::web::emmet(),
-        // Before JDT LS and kotlin-lsp: preferred for Java and Kotlin when
-        // the user has it (ADR 0047).
+        // The free JVM servers before the IntelliJ server, which runs only
+        // when picked (ADR 0049): when both run, a Java file's single
+        // answers come from JDT LS.
+        crate::lang::java::server(),
+        crate::lang::kotlin::server(),
         crate::lang::intellij::server(),
         crate::lang::php::phpactor(),
         crate::lang::php::intelephense(),
         crate::lang::go::server(),
         crate::lang::rust::server(),
-    ];
-    if free_jvm {
-        // After the IntelliJ server: preferred when found.
-        let at = defs
-            .iter()
-            .position(|d| d.id == crate::lang::intellij::ID)
-            .map_or(defs.len(), |i| i + 1);
-        defs.splice(at..at, free_jvm_defs());
-    }
-    defs
-}
-
-/// The free JVM servers, left out unless `intellisense.jvm_free_servers` is on
-/// (#515, "Later - after v1", #82/#83).
-fn free_jvm_defs() -> Vec<ServerDef> {
-    vec![crate::lang::java::server(), crate::lang::kotlin::server()]
+    ]
 }
 
 /// How a server's command resolved.
@@ -1324,7 +1447,7 @@ mod tests {
     /// server; its endless background progress is not loading (#520).
     #[test]
     fn kotlin_lsp_is_ready_when_its_import_is_over() {
-        let def = builtin_defs(true)
+        let def = builtin_defs()
             .into_iter()
             .find(|d| d.id == "kotlin-lsp")
             .unwrap();
@@ -1338,7 +1461,7 @@ mod tests {
 
     #[test]
     fn files_route_to_their_servers() {
-        let r = Registry::builtin_with(true);
+        let r = Registry::builtin();
         let ids = |p: &str| -> Vec<String> {
             r.for_file(Path::new(p))
                 .into_iter()
@@ -1355,11 +1478,11 @@ mod tests {
         );
         assert_eq!(
             ids("/w/src/Main.java"),
-            ["intellij-server:java", "jdtls:java"]
+            ["jdtls:java", "intellij-server:java"]
         );
         assert_eq!(
             ids("/w/src/Main.kt"),
-            ["intellij-server:kotlin", "kotlin-lsp:kotlin"]
+            ["kotlin-lsp:kotlin", "intellij-server:kotlin"]
         );
         assert_eq!(ids("/w/a.php"), ["phpactor:php", "intelephense:php"]);
         assert_eq!(ids("/w/main.go"), ["gopls:go"]);
@@ -1375,11 +1498,7 @@ mod tests {
         std::fs::write(top.join("pom.xml"), "").unwrap();
         std::fs::write(top.join("svc/pom.xml"), "").unwrap();
         let file = top.join("svc/src/main/java/A.java");
-        let jdt = Registry::builtin_with(true)
-            .get("jdtls")
-            .unwrap()
-            .as_ref()
-            .clone();
+        let jdt = Registry::builtin().get("jdtls").unwrap().as_ref().clone();
         assert_eq!(jdt.project_root(&file, top), top);
         let nearest = jdt.roots(RootMode::Nearest, &["pom.xml"]);
         assert_eq!(nearest.project_root(&file, top), top.join("svc"));
@@ -1432,6 +1551,95 @@ mod tests {
         let r = resolve(&def, &lookup);
         assert_eq!(r.source, Some(CommandSource::Path));
         assert!(r.tried[0].contains("lsp.gopls.command"));
+    }
+
+    /// Alternatives are declared per language, in order, with the IntelliJ
+    /// server last and only when picked (ADR 0049).
+    #[test]
+    fn languages_declare_their_alternatives() {
+        let r = Registry::builtin();
+        let alts = |l: &str| r.alternatives(l).map(<[String]>::to_vec);
+        assert_eq!(
+            alts("java").unwrap(),
+            ["jdtls", "intellij-server"],
+            "JDT LS by default"
+        );
+        assert_eq!(alts("kotlin").unwrap(), ["kotlin-lsp", "intellij-server"]);
+        assert_eq!(alts("php").unwrap(), ["phpactor", "intelephense"]);
+        assert_eq!(alts("go"), None, "one server: nothing to declare");
+        for l in ["java", "kotlin", "php"] {
+            for id in r.alternatives(l).unwrap() {
+                assert!(r.get(id).is_some(), "{l}: {id} is registered");
+            }
+        }
+        let picked_only: Vec<&str> = r
+            .all()
+            .iter()
+            .filter(|d| d.only_when_picked)
+            .map(|d| d.id.as_str())
+            .collect();
+        assert_eq!(picked_only, ["intellij-server"]);
+        // The default of each language Coqo can install.
+        for id in ["jdtls", "kotlin-lsp", "phpactor"] {
+            assert!(r.get(id).unwrap().install.is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn markers_are_files_or_toml_tables() {
+        assert_eq!(
+            Marker::parse("ruff.toml"),
+            Marker {
+                file: "ruff.toml".into(),
+                table: None
+            }
+        );
+        let table = Marker::parse("pyproject.toml#tool.ruff");
+        assert_eq!(table.file, "pyproject.toml");
+        assert_eq!(table.table.as_deref(), Some("tool.ruff"));
+        assert_eq!(table.to_string(), "[tool.ruff] in pyproject.toml");
+        assert_eq!(Marker::parse("a.toml#").table, None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let file = Marker::parse("ruff.toml");
+        assert!(!file.found_in(d) && !table.found_in(d));
+        std::fs::write(d.join("ruff.toml"), "").unwrap();
+        assert!(file.found_in(d));
+        std::fs::write(d.join("pyproject.toml"), "[project]\nname = \"x\"\n").unwrap();
+        assert!(!table.found_in(d), "no [tool.ruff]");
+        std::fs::write(d.join("pyproject.toml"), "[tool]\nruff = 1\n").unwrap();
+        assert!(!table.found_in(d), "a value, not a table");
+        std::fs::write(d.join("pyproject.toml"), "[tool.ruff.lint]\nselect = []\n").unwrap();
+        assert!(table.found_in(d), "a table under it makes it a table too");
+        std::fs::write(d.join("pyproject.toml"), "[tool.ruff\n").unwrap();
+        assert!(!table.found_in(d), "not TOML");
+    }
+
+    /// A conditional addition runs at a root with a marker, or under a
+    /// folder with one, within the workspace root.
+    #[test]
+    fn a_conditional_addition_runs_only_where_a_marker_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().join("ws");
+        let app = top.join("packages/app");
+        std::fs::create_dir_all(&app).unwrap();
+        let plain = ServerDef::new("x", "x", "x", vec![]);
+        assert!(plain.runs_at(&app, &top), "no markers: everywhere");
+        let def = plain.only_with(&["ruff.toml", "pyproject.toml#tool.ruff"]);
+        assert!(!def.runs_at(&app, &top));
+        // Above the workspace root does not count.
+        std::fs::write(dir.path().join("ruff.toml"), "").unwrap();
+        assert!(!def.runs_at(&app, &top));
+        std::fs::write(app.join("pyproject.toml"), "[project]\n").unwrap();
+        assert!(!def.runs_at(&app, &top));
+        std::fs::write(top.join("pyproject.toml"), "[tool.ruff]\n").unwrap();
+        assert!(def.runs_at(&app, &top), "from a folder above");
+        assert!(def.runs_at(&top, &top));
+        std::fs::remove_file(top.join("pyproject.toml")).unwrap();
+        std::fs::write(app.join("ruff.toml"), "").unwrap();
+        assert!(def.runs_at(&app, &top));
+        assert!(!def.runs_at(&top, &top), "only the package has one");
     }
 
     #[test]

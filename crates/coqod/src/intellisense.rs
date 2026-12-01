@@ -10,24 +10,35 @@
 //!
 //! - **Languages.** One per server Coqo knows, keyed by its first language
 //!   id ([`languages`]), or one per language a
-//!   [`per_language`](ServerDef::per_language) server serves; a language
-//!   several servers serve (Java, Kotlin, PHP) runs the one the user picked
-//!   (`intellisense.php.server`) if it is installed, else the first one
-//!   installed. Java and Kotlin are two, each with its own switch; with
-//!   JetBrains' IntelliJ server (ADR 0047) both run its one process per
-//!   project root, which stays up while either is on, and both rows show it.
-//!   The bolt lists those with files in the workspace (by extension, from
-//!   the file index), and any that is on or awake.
+//!   [`per_language`](ServerDef::per_language) server serves. Java and
+//!   Kotlin are two, each with its own switch. The bolt lists those with
+//!   files in the workspace (by extension, from the file index), and any
+//!   that is on or awake.
+//! - **Alternatives** (ADR 0049). A language several servers serve (Java,
+//!   Kotlin, PHP) runs one of them, in the order the registry declares
+//!   ([`Registry::alternatives`]). With `intellisense.<language>.server` on
+//!   *Automatic* ([`AUTOMATIC`], or unset), the first one installed runs,
+//!   and with none installed the row offers the first one Coqo can install
+//!   ([`pick_server`], [`offered_server`]). A server the user picks runs
+//!   alone: it never falls back to another, and a missing pick's row says
+//!   so (#515). A server marked
+//!   [`only_when_picked`](ServerDef::only_when_picked) (JetBrains' IntelliJ
+//!   server) runs only when picked, never under *Automatic*. When Java and
+//!   Kotlin both pick it, they share its one process per project root,
+//!   which stays up while either is on, and both rows show it.
 //! - **Servers the user brings** ([`ServerDef::needs`]: the IntelliJ
 //!   server, under the user's own license) are never installed: a missing
 //!   one's row says what it needs and links its docs.
-//! - **Companions.** A server that is a companion of languages
+//! - **Additions** (companions). A server that is a companion of languages
 //!   ([`ServerDef::companion_of`]: ESLint, Emmet and the HTML/CSS/JSON
 //!   servers of TypeScript) has no switch: it starts when one of them is on
 //!   (if it is installed) and stops when none is. Switching the language on
 //!   (or `intellisense/install`) installs its missing companions too, after
 //!   its own server, through the same installer; a failed one shows in the
-//!   row's message and does not fail the language.
+//!   row's message and does not fail the language. A conditional one
+//!   ([`ServerDef::only_with`]) runs only in projects with one of its
+//!   markers, and is installed only when the workspace has one
+//!   ([`LspManager::runs_in`](coqo_lsp_client::LspManager::runs_in)).
 //! - **On or off.** The bolt's switch for the workspace (kept in the
 //!   workspace's state, so it survives restarts), else
 //!   `intellisense.<language>.enabled` in the workspace's `.coqo/settings.toml`,
@@ -81,59 +92,9 @@ pub const AGENTS_WAKE: &str = "intellisense.agents_wake";
 /// `intellisense.agent_idle_minutes`: how long an agent-woken server stays
 /// up after the agents' last call.
 pub const AGENT_IDLE_MINUTES: &str = "intellisense.agent_idle_minutes";
-/// `intellisense.jvm_free_servers`: experimental. Registers the free JVM
-/// servers (jdtls, kotlin-lsp) beside the IntelliJ server. Off: JVM is
-/// JetBrains-only in v1 (ADR 0047, #515); they come "Later - after v1"
-/// (#82, #83). It applies at once ([`Gate`], #557): the daemon always
-/// knows them, and offers them only while it is on.
-pub const JVM_FREE_SERVERS: &str = "intellisense.jvm_free_servers";
-
-/// The built-in servers, with the free JVM ones only when `free_jvm`.
-pub fn builtin_registry(free_jvm: bool) -> Registry {
-    Registry::builtin_with(free_jvm)
-}
-
-/// Servers offered (in the bolt, Settings' server choices and Language
-/// servers) only while a user setting is on. The daemon's registry holds
-/// them either way, so the setting applies without a restart (#557).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Gate {
-    /// The boolean user setting (`intellisense.jvm_free_servers`).
-    pub setting: String,
-    /// Its title in Settings, for the row that names a gated server.
-    pub title: String,
-    /// The servers it offers.
-    pub servers: Vec<String>,
-}
-
-impl Gate {
-    /// The free JVM servers behind [`JVM_FREE_SERVERS`].
-    pub fn free_jvm() -> Self {
-        Self {
-            setting: JVM_FREE_SERVERS.to_owned(),
-            title: "Experimental: free JVM servers".to_owned(),
-            servers: vec![
-                coqo_lsp_client::lang::java::ID.to_owned(),
-                coqo_lsp_client::lang::kotlin::ID.to_owned(),
-            ],
-        }
-    }
-}
-
-/// The servers `gates` hide now: those of each gate whose setting is not
-/// on, as `settings` reads it.
-pub fn hidden_servers(settings: Option<&SettingsService>, gates: &[Gate]) -> HashSet<String> {
-    gates
-        .iter()
-        .filter(|g| {
-            !settings
-                .and_then(|s| s.set_value(None, &g.setting))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        })
-        .flat_map(|g| g.servers.iter().cloned())
-        .collect()
-}
+/// The value of `intellisense.<language>.server` that runs the first
+/// alternative installed ([`server_setting`]), as an unset one does.
+pub const AUTOMATIC: &str = "automatic";
 
 /// The default of [`AGENT_IDLE_MINUTES`].
 pub const DEFAULT_AGENT_IDLE_MINUTES: u32 = 10;
@@ -152,8 +113,8 @@ pub fn former_language_setting(language: &str) -> String {
 }
 
 /// `intellisense.<language>.server`: which of a language's servers runs,
-/// for a language with several (PHP: `phpactor` or `intelephense`). User
-/// only: it picks a program to run. The default is the registry's first.
+/// for a language with several (PHP: `phpactor` or `intelephense`), or
+/// [`AUTOMATIC`], the default. User only: it picks a program to run.
 pub fn server_setting(language: &str) -> String {
     format!("intellisense.{language}.server")
 }
@@ -176,9 +137,11 @@ pub struct Language {
     pub name: String,
     /// Its file extensions, lowercase, without the dot.
     pub extensions: Vec<String>,
-    /// Its servers, in the registry's order.
+    /// Its alternatives, in order: the registry's declared order
+    /// ([`Registry::alternatives`]), then the others in registry order.
     pub servers: Vec<Arc<ServerDef>>,
-    /// Servers that run alongside whichever of `servers` runs.
+    /// Servers that run alongside whichever of `servers` runs: its
+    /// additions.
     pub companions: Vec<Arc<ServerDef>>,
 }
 
@@ -186,23 +149,46 @@ impl Language {
     fn serves(&self, server: &str) -> bool {
         self.servers.iter().any(|s| s.id == server)
     }
+
+    fn server(&self, id: &str) -> Option<&Arc<ServerDef>> {
+        self.servers.iter().find(|s| s.id == id)
+    }
+
+    /// The alternatives that may run under *Automatic*, in order.
+    fn automatic(&self) -> impl Iterator<Item = &Arc<ServerDef>> {
+        self.servers.iter().filter(|s| !s.only_when_picked)
+    }
 }
 
-/// The server of `lang` that runs: the user's explicit choice (`preferred`),
-/// installed or not, since a choice never falls back to another server
-/// (#515: its row shows it missing); else the first of the `installed`
-/// ones, else none.
+/// The server of `lang` that runs (ADR 0049): the user's explicit pick
+/// (`preferred`), installed or not, since a pick never falls back to
+/// another server (#515: its row shows it missing); else, under
+/// *Automatic*, the first of the `installed` ones that runs without a pick;
+/// else none.
 fn pick_server(
     lang: &Language,
     installed: &[&str],
     preferred: Option<&str>,
 ) -> Option<Arc<ServerDef>> {
-    if let Some(chosen) = preferred.and_then(|p| lang.servers.iter().find(|s| s.id == p)) {
+    if let Some(chosen) = preferred.and_then(|p| lang.server(p)) {
         return Some(Arc::clone(chosen));
     }
-    lang.servers
-        .iter()
+    lang.automatic()
         .find(|s| installed.contains(&s.id.as_str()))
+        .cloned()
+}
+
+/// The server `lang`'s row offers when none of its servers is installed
+/// (ADR 0049): the user's pick; else, under *Automatic*, the first one Coqo
+/// can install, else the first that runs without a pick. `None` when only
+/// servers that must be picked are left.
+fn offered_server(lang: &Language, preferred: Option<&str>) -> Option<Arc<ServerDef>> {
+    if let Some(chosen) = preferred.and_then(|p| lang.server(p)) {
+        return Some(Arc::clone(chosen));
+    }
+    lang.automatic()
+        .find(|s| s.install.is_some())
+        .or_else(|| lang.automatic().next())
         .cloned()
 }
 
@@ -259,6 +245,14 @@ pub fn languages(registry: &Registry) -> Vec<Language> {
     for def in registry.all().iter().filter(|d| !d.companion_of.is_empty()) {
         for lang in out.iter_mut().filter(|l| def.companion_of.contains(&l.id)) {
             lang.companions.push(Arc::clone(def));
+        }
+    }
+    // The declared order of each language's alternatives, not the
+    // registry's (ADR 0049); a stable sort keeps the others after them.
+    for lang in &mut out {
+        if let Some(order) = registry.alternatives(&lang.id) {
+            lang.servers
+                .sort_by_key(|s| order.iter().position(|o| *o == s.id).unwrap_or(order.len()));
         }
     }
     out
@@ -444,9 +438,6 @@ pub struct IntellisenseConfig {
     pub sweep_every: Duration,
     /// Overrides [`AGENT_IDLE_MINUTES`].
     pub agent_idle: Option<Duration>,
-    /// Servers offered only while a setting is on (the daemon's:
-    /// [`Gate::free_jvm`]).
-    pub gates: Vec<Gate>,
 }
 
 impl Default for IntellisenseConfig {
@@ -454,7 +445,6 @@ impl Default for IntellisenseConfig {
         Self {
             sweep_every: Duration::from_secs(30),
             agent_idle: None,
-            gates: Vec::new(),
         }
     }
 }
@@ -505,8 +495,7 @@ pub struct IntellisenseService {
     workspaces: Arc<WorkspaceService>,
     settings: Option<Arc<SettingsService>>,
     installer: Arc<dyn ServerInstaller>,
-    /// Every language with every server of the registry, gated ones too;
-    /// [`languages`](Self::languages) are the ones offered now.
+    /// Every language, with its servers.
     all: Vec<Language>,
     config: IntellisenseConfig,
     state: Mutex<HashMap<WorkspaceId, Ws>>,
@@ -548,46 +537,18 @@ impl IntellisenseService {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The servers the gates hide now.
-    fn hidden(&self) -> HashSet<String> {
-        hidden_servers(self.settings.as_deref(), &self.config.gates)
-    }
-
-    /// The languages offered now: each with the servers no gate hides
-    /// (#557). A language left with none is not offered.
-    fn languages(&self) -> Vec<Language> {
-        let hidden = self.hidden();
+    /// The language `id`.
+    fn language(&self, id: &str) -> Result<Language, ErrorObject> {
         self.all
             .iter()
-            .filter_map(|l| {
-                let mut lang = l.clone();
-                lang.servers.retain(|s| !hidden.contains(&s.id));
-                (!lang.servers.is_empty()).then_some(lang)
-            })
-            .collect()
-    }
-
-    /// The language `id` as offered now.
-    fn language(&self, id: &str) -> Result<Language, ErrorObject> {
-        self.languages()
-            .into_iter()
             .find(|l| l.id == id)
+            .cloned()
             .ok_or_else(|| {
                 ErrorObject::new(
                     codes::LSP_NO_SERVER,
                     format!("no language server for `{id}`"),
                 )
             })
-    }
-
-    /// Every server of language `id`, gated ones too: what turning it off,
-    /// or picking another, stops.
-    fn every_server(&self, id: &str) -> Vec<Arc<ServerDef>> {
-        self.all
-            .iter()
-            .find(|l| l.id == id)
-            .map(|l| l.servers.clone())
-            .unwrap_or_default()
     }
 
     fn changes(&self, workspace: &WorkspaceId) -> Arc<SeqLog<LanguagesChanged>> {
@@ -788,15 +749,14 @@ impl IntellisenseService {
             .is_some_and(|w| w.woken.contains_key(language));
         let manager = self.lsp.manager();
         self.apply_companions(workspace, &lang, on || awake).await;
-        // Gated ones too: a server whose gate closed stops (#557).
-        let every = self.every_server(language);
+        let every = &lang.servers;
         if on || awake {
             let Some(server) = self.pick(workspace, &lang).await else {
                 return;
             };
             // The other servers of the language stay off, unless another
             // language runs one.
-            for s in &every {
+            for s in every {
                 if s.id != server.id
                     && manager.is_enabled(&workspace.0, &s.id)
                     && !self.held_by_other(workspace, language, &s.id).await
@@ -822,7 +782,7 @@ impl IntellisenseService {
                 }
             }
         } else {
-            for s in &every {
+            for s in every {
                 // A server Java and Kotlin share stays up while either is on.
                 if manager.is_enabled(&workspace.0, &s.id)
                     && !self.held_by_other(workspace, language, &s.id).await
@@ -840,6 +800,8 @@ impl IntellisenseService {
         let manager = self.lsp.manager();
         for c in &lang.companions {
             let enabled = manager.is_enabled(&workspace.0, &c.id);
+            // A conditional addition starts with its language too: its
+            // instances run only where its markers are (ADR 0049).
             if on && !enabled {
                 match manager.start(&workspace.0, &c.id).await {
                     // Not installed: the language runs without it.
@@ -870,7 +832,7 @@ impl IntellisenseService {
     /// Whether a language other than `language` that is on or awake in
     /// `workspace` runs `server`.
     async fn held_by_other(&self, workspace: &WorkspaceId, language: &str, server: &str) -> bool {
-        for other in &self.languages() {
+        for other in &self.all {
             if other.id == language || !other.serves(server) {
                 continue;
             }
@@ -891,63 +853,49 @@ impl IntellisenseService {
         false
     }
 
-    /// The server `lang` runs: a shared one already running for another
-    /// language (one process for Java and Kotlin), else the one the user
-    /// picked if it is installed, else the first one installed, else the
-    /// first.
+    /// The server `lang` runs (ADR 0049): the user's pick, installed or
+    /// not; else, under *Automatic*, the first installed alternative that
+    /// runs without a pick, else the one its row offers to install, so a
+    /// server that appeared since it was last looked for still starts.
+    /// `None` when nothing may run without a pick. A server Java and Kotlin
+    /// share (the IntelliJ server) runs for a row only when the row picks
+    /// it: one already running for the other row is not reused otherwise.
     async fn pick(&self, workspace: &WorkspaceId, lang: &Language) -> Option<Arc<ServerDef>> {
-        if lang.servers.len() == 1 {
-            return lang.servers.first().cloned();
+        let preferred = self.preferred(lang);
+        if preferred.is_none()
+            && let [only] = lang.servers.as_slice()
+        {
+            return (!only.only_when_picked).then(|| Arc::clone(only));
         }
-        let manager = self.lsp.manager();
-        let infos = manager.servers(&workspace.0).await;
-        // Running (and installed) for the other language: share it.
-        let installed = |id: &str| {
-            infos
-                .iter()
-                .any(|i| i.id == id && i.command.source.is_some())
-        };
-        let chosen = self.preferred(lang);
-        if let Some(shared) = lang.servers.iter().find(|s| {
-            s.per_language
-                && chosen.as_deref().is_none_or(|c| c == s.id)
-                && manager.is_enabled(&workspace.0, &s.id)
-                && installed(&s.id)
-        }) {
-            return Some(Arc::clone(shared));
-        }
-        self.pick_from(lang, &infos)
-            .or_else(|| lang.servers.first().cloned())
+        let infos = self.lsp.manager().servers(&workspace.0).await;
+        pick_server(lang, &installed(&infos), preferred.as_deref())
+            .or_else(|| offered_server(lang, preferred.as_deref()))
     }
 
-    /// The server the user picked for `lang` (`intellisense.<language>.server`).
+    /// The server the user picked for `lang` (`intellisense.<language>.server`);
+    /// `None` under *Automatic*.
     fn preferred(&self, lang: &Language) -> Option<String> {
         self.setting(None, &server_setting(&lang.id))
             .and_then(|v| v.as_str().map(str::to_owned))
             .filter(|id| lang.serves(id))
     }
 
-    /// Why the server picked for `lang` in Settings doesn't run: a gate
-    /// hides it (kotlin-lsp, with the free JVM servers off). `None` when
-    /// the pick is offered, or there is none.
-    fn gated_choice(&self, lang: &Language, running: &str) -> Option<String> {
-        let picked = self
-            .setting(None, &server_setting(&lang.id))?
-            .as_str()?
-            .to_owned();
-        if lang.serves(&picked) {
-            return None;
+    /// The server `lang`'s row names: the pick; else, under *Automatic*,
+    /// the one that runs, else the one that would, else the one it offers
+    /// to install.
+    fn shown_server(&self, lang: &Language, infos: &[ServerInfo]) -> Arc<ServerDef> {
+        let preferred = self.preferred(lang);
+        if let Some(chosen) = preferred.as_deref().and_then(|p| lang.server(p)) {
+            return Arc::clone(chosen);
         }
-        let gate = self
-            .config
-            .gates
-            .iter()
-            .find(|g| g.servers.contains(&picked))?;
-        Some(format!(
-            "{picked} is picked for {} in Settings, but it runs only with \"{}\" on \
-             (Settings, Intellisense). {running} runs instead.",
-            lang.name, gate.title,
-        ))
+        let running = lang
+            .automatic()
+            .find(|s| infos.iter().any(|i| i.id == s.id && i.enabled))
+            .cloned();
+        running
+            .or_else(|| pick_server(lang, &installed(infos), None))
+            .or_else(|| offered_server(lang, None))
+            .unwrap_or_else(|| Arc::clone(&lang.servers[0]))
     }
 
     // ---- reading -------------------------------------------------------------------
@@ -979,7 +927,7 @@ impl IntellisenseService {
         let (counts, ready) = self.counts(workspace).await?;
         let infos = self.lsp.manager().servers(&workspace.0).await;
         let mut languages = Vec::new();
-        for lang in &self.languages() {
+        for lang in &self.all {
             let files: u64 = lang.extensions.iter().filter_map(|e| counts.get(e)).sum();
             let info = self.row(workspace, lang, &infos, files).await;
             if files > 0 || info.on || info.woken_by_agent || info.state != LanguageState::Sleeping
@@ -1043,19 +991,8 @@ impl IntellisenseService {
                 ws.and_then(|w| w.peaks.get(&lang.id).copied()),
             )
         };
-        // The server that runs, else the one that would.
-        let chosen = self.preferred(lang);
-        let running = lang.servers.iter().find(|s| {
-            chosen.as_deref().is_none_or(|c| c == s.id)
-                && infos.iter().any(|i| i.id == s.id && i.enabled)
-        });
-        let server = match running {
-            Some(s) => Arc::clone(s),
-            None => match self.pick_from(lang, infos) {
-                Some(s) => s,
-                None => Arc::clone(&lang.servers[0]),
-            },
-        };
+        let server = self.shown_server(lang, infos);
+        let picked = self.preferred(lang).is_some();
         let info = infos.iter().find(|i| i.id == server.id);
         let missing = info.is_some_and(|i| i.command.source.is_none());
         let instances = info.map(|i| i.instances.as_slice()).unwrap_or_default();
@@ -1103,7 +1040,7 @@ impl IntellisenseService {
                     .find(|i| i.state == ServerState::Failed)
                     .and_then(|i| i.message.clone())
             })
-            .or_else(|| self.gated_choice(lang, &server.id));
+            .or_else(|| (picked && missing).then(|| missing_pick(lang, &server)));
         LanguageInfo {
             id: lang.id.clone(),
             name: lang.name.clone(),
@@ -1128,15 +1065,6 @@ impl IntellisenseService {
             stalled,
             log: instances.iter().find_map(|i| i.log.clone()),
         }
-    }
-
-    fn pick_from(&self, lang: &Language, infos: &[ServerInfo]) -> Option<Arc<ServerDef>> {
-        let installed: Vec<&str> = infos
-            .iter()
-            .filter(|i| i.command.source.is_some())
-            .map(|i| i.id.as_str())
-            .collect();
-        pick_server(lang, &installed, self.preferred(lang).as_deref())
     }
 
     async fn one(
@@ -1237,8 +1165,10 @@ impl IntellisenseService {
         workspace: &WorkspaceId,
         lang: &Language,
     ) -> Vec<Arc<ServerDef>> {
-        let infos = self.lsp.manager().servers(&workspace.0).await;
-        lang.companions
+        let manager = self.lsp.manager();
+        let infos = manager.servers(&workspace.0).await;
+        let missing: Vec<Arc<ServerDef>> = lang
+            .companions
             .iter()
             .filter(|c| {
                 infos
@@ -1247,7 +1177,17 @@ impl IntellisenseService {
             })
             .filter(|c| self.installer.can_install(c))
             .cloned()
-            .collect()
+            .collect();
+        // A conditional addition only where the workspace uses it.
+        let (m, ws) = (Arc::clone(manager), workspace.0.clone());
+        tokio::task::spawn_blocking(move || {
+            missing
+                .into_iter()
+                .filter(|c| m.runs_in(&ws, &c.id))
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// Install `main` (the language's own server, if missing) in the
@@ -1349,7 +1289,7 @@ impl IntellisenseService {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
         let lang = ext.and_then(|e| {
-            self.languages()
+            self.all
                 .iter()
                 .find(|l| l.extensions.contains(&e))
                 .map(|l| l.id.clone())
@@ -1527,6 +1467,25 @@ pub fn register(router: Router, svc: Arc<IntellisenseService>) -> Router {
     })
 }
 
+/// The ids of the servers in `infos` whose command is found.
+fn installed(infos: &[ServerInfo]) -> Vec<&str> {
+    infos
+        .iter()
+        .filter(|i| i.command.source.is_some())
+        .map(|i| i.id.as_str())
+        .collect()
+}
+
+/// What `lang`'s row says when the server the user picked isn't installed:
+/// nothing runs in its place (#515).
+fn missing_pick(lang: &Language, server: &ServerDef) -> String {
+    format!(
+        "{} is picked for {} in Settings and isn't installed. Nothing else runs in its \
+         place: install it, or set {}'s server to automatic.",
+        server.id, lang.name, lang.name
+    )
+}
+
 /// What the row says of a language whose server, starting or loading the
 /// project, has said nothing for a while (#516).
 fn stall_message(name: &str, state: LanguageState, instances: &[InstanceInfo]) -> Option<String> {
@@ -1545,6 +1504,8 @@ fn stall_message(name: &str, state: LanguageState, instances: &[InstanceInfo]) -
 
 #[cfg(test)]
 mod tests {
+    use coqo_lsp_client::registry::DocumentFilter;
+
     use super::*;
 
     /// A stalled server's row says so while it starts or loads; once
@@ -1623,7 +1584,7 @@ mod tests {
 
     #[test]
     fn builtin_languages_one_switch_each() {
-        let langs = languages(&Registry::builtin_with(true));
+        let langs = languages(&Registry::builtin());
         let ids: Vec<&str> = langs.iter().map(|l| l.id.as_str()).collect();
         assert_eq!(ids, ["typescript", "java", "kotlin", "php", "go", "rust"]);
         let php = langs.iter().find(|l| l.id == "php").unwrap();
@@ -1634,55 +1595,89 @@ mod tests {
         let kotlin = langs.iter().find(|l| l.id == "kotlin").unwrap();
         assert_eq!(kotlin.name, "Kotlin");
         assert_eq!(kotlin.extensions, ["kt", "kts"]);
-        // With the experimental setting: the IntelliJ server first, in both
-        // rows (one process), then the free servers.
+        // The free servers first, with no setting; the IntelliJ server after
+        // them, in both rows (one process when both pick it).
         let java = langs.iter().find(|l| l.id == "java").unwrap();
         assert_eq!(java.extensions, ["java"]);
         let ids = |l: &Language| l.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
-        assert_eq!(ids(java), ["intellij-server", "jdtls"]);
-        assert_eq!(ids(kotlin), ["intellij-server", "kotlin-lsp"]);
-        assert!(Arc::ptr_eq(&java.servers[0], &kotlin.servers[0]));
+        assert_eq!(ids(java), ["jdtls", "intellij-server"]);
+        assert_eq!(ids(kotlin), ["kotlin-lsp", "intellij-server"]);
+        assert_eq!(ids(php), ["phpactor", "intelephense"]);
+        assert!(Arc::ptr_eq(&java.servers[1], &kotlin.servers[1]));
     }
 
+    /// The declared order wins over the registry's (ADR 0049).
     #[test]
-    fn jvm_is_jetbrains_only_unless_the_free_servers_are_on() {
-        let ids = |r: &Registry, lang: &str| {
-            languages(r)
+    fn alternatives_follow_the_declared_order() {
+        let def = |id: &str| ServerDef::new(id, id, id, vec![DocumentFilter::new("x", &["*.x"])]);
+        let mut r = Registry::empty();
+        for id in ["b", "a", "c"] {
+            r.add(def(id));
+        }
+        let ids = |r: &Registry| {
+            languages(r)[0]
+                .servers
                 .iter()
-                .find(|l| l.id == lang)
-                .map(|l| l.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>())
-                .unwrap()
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>()
         };
-        let off = Registry::builtin();
-        assert_eq!(ids(&off, "java"), ["intellij-server"]);
-        assert_eq!(ids(&off, "kotlin"), ["intellij-server"]);
-        assert!(off.get("jdtls").is_none() && off.get("kotlin-lsp").is_none());
-        let on = builtin_registry(true);
-        assert_eq!(ids(&on, "java"), ["intellij-server", "jdtls"]);
-        assert_eq!(ids(&on, "kotlin"), ["intellij-server", "kotlin-lsp"]);
+        assert_eq!(ids(&r), ["b", "a", "c"], "undeclared: the registry's");
+        r.declare_alternatives("x", &["a", "b"]);
+        assert_eq!(ids(&r), ["a", "b", "c"], "an undeclared one goes last");
     }
 
+    /// A language whose only servers must be picked offers nothing under
+    /// Automatic.
     #[test]
-    fn the_intellij_server_wins_when_found_and_is_never_installed() {
-        let langs = languages(&Registry::builtin_with(true));
+    fn only_picked_servers_offer_nothing_under_automatic() {
+        let mut r = Registry::empty();
+        r.add(
+            ServerDef::new("p", "p", "p", vec![DocumentFilter::new("x", &["*.x"])])
+                .only_when_picked(),
+        );
+        let lang = &languages(&r)[0];
+        assert!(pick_server(lang, &["p"], None).is_none());
+        assert!(offered_server(lang, None).is_none());
+        assert!(pick_server(lang, &["p"], Some("p")).is_some());
+    }
+
+    /// The IntelliJ server runs only when picked: installed alone or with
+    /// JDT LS, Automatic runs JDT LS or nothing, and with nothing installed
+    /// the row offers JDT LS, which Coqo can install (ADR 0049).
+    #[test]
+    fn the_intellij_server_runs_only_when_picked_and_is_never_installed() {
+        let langs = languages(&Registry::builtin());
         let java = langs.iter().find(|l| l.id == "java").unwrap();
+        let kotlin = langs.iter().find(|l| l.id == "kotlin").unwrap();
         let id = |s: Option<Arc<ServerDef>>| s.map(|s| s.id.clone());
         let both = ["intellij-server", "jdtls"];
+        assert_eq!(id(pick_server(java, &both, None)).as_deref(), Some("jdtls"));
         assert_eq!(
-            id(pick_server(java, &both, None)).as_deref(),
+            id(pick_server(java, &["intellij-server"], None)),
+            None,
+            "the only one found, but not picked"
+        );
+        assert_eq!(
+            id(pick_server(java, &both, Some("intellij-server"))).as_deref(),
             Some("intellij-server")
         );
-        assert_eq!(
-            id(pick_server(java, &["jdtls"], None)).as_deref(),
-            Some("jdtls")
-        );
-        // An explicit choice never falls back, installed or not.
+        // An explicit pick never falls back, installed or not.
         assert_eq!(
             id(pick_server(java, &["jdtls"], Some("intellij-server"))).as_deref(),
             Some("intellij-server")
         );
         assert!(pick_server(java, &[], None).is_none());
-        let e = cannot_install(&java.servers[0]);
+        // Nothing installed: the free server, which Coqo installs.
+        assert_eq!(id(offered_server(java, None)).as_deref(), Some("jdtls"));
+        assert_eq!(
+            id(offered_server(kotlin, None)).as_deref(),
+            Some("kotlin-lsp")
+        );
+        assert_eq!(
+            id(offered_server(java, Some("intellij-server"))).as_deref(),
+            Some("intellij-server")
+        );
+        let e = cannot_install(java.server("intellij-server").unwrap());
         assert_eq!(e.code, codes::UNSUPPORTED);
         assert!(
             e.message
@@ -1722,6 +1717,18 @@ mod tests {
             Some("phpactor")
         );
         assert!(pick_server(php, &[], None).is_none());
+        // Neither installed: Phpactor, the one Coqo installs, is offered;
+        // Intelephense only when picked.
+        assert_eq!(id(offered_server(php, None)).as_deref(), Some("phpactor"));
+        assert_eq!(
+            id(offered_server(php, Some("intelephense"))).as_deref(),
+            Some("intelephense")
+        );
+        // Automatic is no pick.
+        assert_eq!(
+            id(pick_server(php, &["intelephense"], Some(AUTOMATIC))).as_deref(),
+            Some("intelephense")
+        );
     }
 
     #[tokio::test]

@@ -36,8 +36,6 @@ struct Case {
     fixture: &'static str,
     /// `intellisense.<language>.server`, for a language with several.
     choose: Option<(&'static str, &'static str)>,
-    /// The free JVM servers need `intellisense.jvm_free_servers` (#515).
-    jvm_free: bool,
     path: &'static str,
     /// 0-based line and UTF-8 column of the symbol.
     at: (u32, u32),
@@ -143,9 +141,6 @@ async fn smoke(case: Case) {
     copy_tree(&repo().join("fixtures").join(case.fixture), &project);
     std::fs::create_dir_all(&config).unwrap();
     let mut settings = String::from("[intellisense]\n");
-    if case.jvm_free {
-        settings.push_str("jvm_free_servers = true\n");
-    }
     if let Some((language, server)) = case.choose {
         settings.push_str(&format!("{language}.server = \"{server}\"\n"));
     }
@@ -282,7 +277,6 @@ async fn smoke_kotlin_lsp() {
         server: "kotlin-lsp",
         fixture: "checkout-service",
         choose: Some(("kotlin", "kotlin-lsp")),
-        jvm_free: true,
         // `order.subtotal()`: a Java method, from Kotlin.
         path: "checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt",
         at: (18, 30),
@@ -297,7 +291,6 @@ async fn smoke_jdtls() {
         server: "jdtls",
         fixture: "checkout-service",
         choose: Some(("java", "jdtls")),
-        jvm_free: true,
         // `order.applyDiscount(...)`: a Java method in another module (a
         // Kotlin target, `volumeDiscount`, is not JDT LS's to find).
         path: "checkout-app/src/main/java/com/acme/checkout/CheckoutService.java",
@@ -313,7 +306,6 @@ async fn smoke_rust_analyzer() {
         server: "rust-analyzer",
         fixture: "rust-workspace",
         choose: None,
-        jvm_free: false,
         // `Circle`, from another crate of the workspace.
         path: "crates/app/src/main.rs",
         at: (20, 17),
@@ -328,7 +320,6 @@ async fn smoke_vtsls() {
         server: "vtsls",
         fixture: "web-storefront",
         choose: None,
-        jvm_free: false,
         // An imported name on the first line.
         path: "src/components/Cart.tsx",
         at: (0, 9),
@@ -343,7 +334,6 @@ async fn smoke_gopls() {
         server: "gopls",
         fixture: "go-service",
         choose: None,
-        jvm_free: false,
         // `store.Order`, from another package.
         path: "cmd/server/main.go",
         at: (14, 19),
@@ -358,7 +348,6 @@ async fn smoke_phpactor() {
         server: "phpactor",
         fixture: "php-app",
         choose: None,
-        jvm_free: false,
         path: "app/Services/CheckoutService.php",
         at: (19, 32),
     })
@@ -579,7 +568,7 @@ async fn accuracy_jvm() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("settings.toml"),
-        "[intellisense]\njvm_free_servers = true\njava.server = \"jdtls\"\nkotlin.server = \"kotlin-lsp\"\n",
+        "[intellisense]\njava.server = \"jdtls\"\nkotlin.server = \"kotlin-lsp\"\n",
     )
     .unwrap();
     std::fs::create_dir_all(&data).unwrap();
