@@ -4,6 +4,8 @@
 > v2 changes: Rust-native architecture, background daemon (`coqod`), open source (Apache-2.0), GitHub auth and name confirmed.
 > After approval: design mocks (§14), then GitHub milestones and issues (§12).
 
+> Terms used here and in issues (bolt, rail, dock, in-code card, skeleton, drift guard, ...) are defined in the [glossary](glossary.md).
+
 ---
 
 ## 1. Vision
