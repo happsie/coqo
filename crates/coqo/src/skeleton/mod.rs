@@ -21,23 +21,27 @@
 //!   previous revision's stub, comparing r2 with r1), the new side the
 //!   proposal. It never goes through file buffers, so nothing can be saved
 //!   early. Flow steps are ghost rows at their `after` anchors, never
-//!   written into a file ([`model`]).
+//!   written into a file ([`model`]). Each file shows in a read-only code
+//!   editor, the rows as its text ([`doc`], #610), so steps, decisions and
+//!   comments are markers with the in-code card, as in file tabs.
 //! - **Seen** (ADR 0035): an element is seen once every changed line of it
 //!   (its ghost rows, for a flow) has been on screen with the tab focused,
 //!   for about a second each, in any order and across visits. Opening it
 //!   from the outline only navigates. Commenting on a line counts for that
 //!   line. The review reports it with `skeletons/markSeen`.
-//! - **Decisions** are the board-2 popover under their element, marked
-//!   "Needed to approve"; an option or the user's own words go to
-//!   `skeletons/answer`. The first unanswered one is open when a revision
-//!   opens (board 9), and **Done** on an answered one opens the next, so the
-//!   agent's questions show without a click in the outline (#561).
+//! - **Decisions** are the board-2 card at their element (the editor's
+//!   in-code card, #610), marked "Needed to approve"; an option or the
+//!   user's own words go to `skeletons/answer`. The first unanswered one is
+//!   open when a revision opens (board 9), and **Done** on an answered one
+//!   opens the next, so the agent's questions show without a click in the
+//!   outline (#561). An open decision outlines every line it is about.
 //! - **The agent's questions pinned to code** (`ask_question`) of the
-//!   proposing session show in the review too (#561): a row under their
-//!   line when the file is in the review, answered right there, a count in
-//!   the header and a card each in the outline.
+//!   proposing session show in the review too (#561): a marker on every
+//!   line of their range when the file is in the review, with the file
+//!   tab's question card, a count in the header and a card each in the
+//!   outline.
 //! - **Review comments** on stub lines and steps stay pending in the tab
-//!   and go back with **Send back**.
+//!   (a marker each, the card on a click) and go back with **Send back**.
 //! - **Approve** is disabled with the reason beside it until every decision
 //!   is answered and every element seen. The daemon checks the same gate
 //!   (`SKELETON_NOT_REVIEWED`), and its refusal is shown if it ever comes.
@@ -56,6 +60,7 @@
 //! [`OpenSkeletonReview`] opens the review: the skeleton alert and the
 //! chat's skeleton card (#282) dispatch it.
 
+pub mod doc;
 pub mod model;
 pub mod review;
 pub mod source;
@@ -85,6 +90,12 @@ pub struct OpenSkeletonReview {
 pub struct OpenSkeletonChat {
     pub session: String,
 }
+
+/// Add a flow step after the line with the cursor (the review's code
+/// editor's right-click menu).
+#[derive(Clone, Debug, PartialEq, Eq, Default, Action)]
+#[action(namespace = skeleton, no_json)]
+pub struct AddStepAfterLine;
 
 /// Changed stub lines above which the review suggests a split.
 pub const SPLIT_LINES: u32 = 300;

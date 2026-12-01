@@ -29,6 +29,7 @@ pub enum Icon {
     Sparkles,
     CircleAlert,
     ChevronRight,
+    ChevronLeft,
     ChevronDown,
     File,
     FileText,
@@ -93,7 +94,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 56] = [
+    pub const ALL: [Icon; 57] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -108,6 +109,7 @@ impl Icon {
         Icon::Sparkles,
         Icon::CircleAlert,
         Icon::ChevronRight,
+        Icon::ChevronLeft,
         Icon::ChevronDown,
         Icon::File,
         Icon::FileText,
@@ -168,6 +170,7 @@ impl Icon {
             Icon::Sparkles => "icons/sparkles.svg",
             Icon::CircleAlert => "icons/circle-alert.svg",
             Icon::ChevronRight => "icons/chevron-right.svg",
+            Icon::ChevronLeft => "icons/chevron-left.svg",
             Icon::ChevronDown => "icons/chevron-down.svg",
             Icon::File => "icons/file.svg",
             Icon::FileText => "icons/file-text.svg",

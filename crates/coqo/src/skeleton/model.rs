@@ -43,6 +43,9 @@ pub struct Pinned {
     pub path: String,
     /// The 0-based worktree line it is pinned to (its first).
     pub line: u32,
+    /// The 0-based worktree line after its last (#610: the whole range is
+    /// marked).
+    pub end: u32,
 }
 
 use super::source::{Compare, StubFile};
@@ -217,6 +220,9 @@ pub struct Input<'a> {
     pub files: &'a [StubFile],
     /// Folds opened, by (file, first folded line).
     pub expanded: &'a HashSet<(usize, usize)>,
+    /// Fold nothing: every line of every file is a row (the review shows
+    /// each file whole in a code editor, #610).
+    pub whole: bool,
     pub comments: &'a [PendingComment],
     pub composer: Option<&'a CommentAt>,
     pub open_decision: Option<&'a str>,
@@ -245,7 +251,7 @@ fn anchor_lines(a: &SkeletonAnchor) -> std::ops::Range<u32> {
 
 /// The new-side line (1-based) that worktree line `line` (0-based) is now,
 /// or the nearest one above it that is still there (0: none).
-fn to_new(file: &StubFile, line: u32) -> u32 {
+pub(crate) fn to_new(file: &StubFile, line: u32) -> u32 {
     let ix = (line as usize).min(file.worktree_to_new.len());
     file.worktree_to_new[..ix.saturating_add(1).min(file.worktree_to_new.len())]
         .iter()
@@ -621,7 +627,7 @@ pub fn rows(input: &Input) -> Rows {
             while i < keep.len() && !keep[i] {
                 i += 1;
             }
-            if i - start < MIN_FOLD || input.expanded.contains(&(fi, start)) {
+            if input.whole || i - start < MIN_FOLD || input.expanded.contains(&(fi, start)) {
                 keep[start..i].iter_mut().for_each(|k| *k = true);
             }
         }

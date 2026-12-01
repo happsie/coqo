@@ -284,24 +284,56 @@ impl Ui {
         }
     }
 
+    /// Go to row `ix` of the diff: its file, its line in view.
     fn scroll_to_row(&mut self, review: &Entity<SkeletonReview>, ix: usize) {
-        self.cx
-            .read(|cx| review.read(cx).scroll_handle().scroll_to_top_of_item(ix));
+        act(self, review, |r, window, cx| r.go_to_row(ix, window, cx));
         self.frame(|_, _| ());
         self.frame(|_, _| ());
     }
 
-    /// Scroll through the whole diff, a screenful at a time, staying on each
-    /// a little over a second.
+    /// Bring line `line` of the shown file's code into view.
+    fn reveal_line(&mut self, review: &Entity<SkeletonReview>, line: usize) {
+        let editor = self.cx.read(|cx| review.read(cx).editor().cloned());
+        if let Some(editor) = editor {
+            self.frame(|window, cx| {
+                editor.update(cx, |e, cx| {
+                    let at = e.line_start(line, cx);
+                    e.reveal(at..at, window, cx);
+                })
+            });
+        }
+        self.frame(|_, _| ());
+    }
+
+    /// Read every file, a screenful at a time, staying on each a little
+    /// over a second.
     fn read_through(&mut self, review: &Entity<SkeletonReview>) {
-        let n = self.cx.read(|cx| review.read(cx).rows().rows.len());
-        let mut ix = 0;
-        while ix < n {
-            self.scroll_to_row(review, ix);
-            self.pass(SEEN_AFTER + TICK * 2);
-            ix += 12;
+        let n = self.cx.read(|cx| review.read(cx).files().len());
+        for fi in 0..n {
+            act(self, review, |r, window, cx| r.open_file(fi, window, cx));
+            self.frame(|_, _| ());
+            let lines = self.cx.read(|cx| {
+                review.read(cx).docs()[fi]
+                    .as_ref()
+                    .map_or(0, |d| d.lines.len())
+            });
+            let mut line = 0;
+            loop {
+                self.reveal_line(review, line.min(lines.saturating_sub(1)));
+                self.pass(SEEN_AFTER + TICK * 2);
+                if line + 1 >= lines {
+                    break;
+                }
+                line = (line + 20).min(lines - 1);
+            }
         }
         self.cx.run_until_parked();
+    }
+
+    /// Open `card` in the review and wait for it to draw.
+    fn open_card(&mut self, review: &Entity<SkeletonReview>, card: review::Card) {
+        act(self, review, |r, window, cx| r.open_card(card, window, cx));
+        self.wait_for("the card", |ui| ui.exists("code-overlay"));
     }
 
     /// The proposal's alert toast sits over the footer's right end: put it
@@ -502,8 +534,13 @@ fn the_outline_and_the_diff_show_every_element_with_steps_at_their_anchors() {
     assert_eq!(files[1].diff.additions as usize, POLICY.lines().count());
     assert_eq!(files[2].diff.deletions, 1);
     assert_eq!(files[0].flows.len(), 1);
+    // One file at a time, as a file tab shows it.
     for fi in 0..3usize {
-        assert!(ui.exists(("skeleton-file", fi)), "file card {fi}");
+        act(&mut ui, &review, |r, window, cx| {
+            r.open_file(fi, window, cx)
+        });
+        assert!(ui.exists(("skeleton-file", fi)), "file {fi}'s bar");
+        assert_eq!(ui.cx.read(|cx| review.read(cx).shown_file()), fi);
     }
 
     // The steps are ghost rows right after their anchor lines (the stub
@@ -539,10 +576,38 @@ fn the_outline_and_the_diff_show_every_element_with_steps_at_their_anchors() {
             RowKind::Line { file: 1, .. }
         ));
     });
-    assert!(ui.exists((
-        "skeleton-step-text",
-        ui.cx.read(|cx| ghost_row(review.read(cx), "s1"))
-    )));
+    // The code is the diff with the steps as lines of their own, indented
+    // as the code, with no number of the file's.
+    let (text, labels) = ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let doc = r.docs()[0].clone().unwrap();
+        let labels = doc.labels(&r.files()[0]);
+        (doc.text, labels)
+    });
+    let lines: Vec<&str> = text.lines().collect();
+    let s1 = lines
+        .iter()
+        .position(|l| *l == "    Reject an amount above what is left to refund")
+        .expect("s1 is a line of the code");
+    assert_eq!(lines[s1 - 1], "    let paid = order.paid;");
+    assert_eq!(labels[s1], "", "a step has no line number");
+    assert!(
+        labels[s1 - 1].trim_end().ends_with('7'),
+        "{:?}",
+        labels[s1 - 1]
+    );
+
+    // Its marker opens its card, with its words and its decision.
+    ui.open_card(
+        &review,
+        review::Card::Step {
+            element: "checks".into(),
+            step: "s1".into(),
+            change: StepChange::Same,
+        },
+    );
+    assert!(ui.exists("skeleton-step-card"));
+    assert!(ui.exists("skeleton-step-text"));
     assert!(ui.exists(("skeleton-chip", 0usize)));
 }
 
@@ -716,6 +781,7 @@ fn comments_stay_pending_and_mark_what_they_are_on_seen() {
         line,
         "Make amount optional: none refunds all",
     );
+    ui.open_card(&review, review::Card::Comment(1));
     assert!(ui.exists(("skeleton-comment", 1usize)));
     let comments = ui.cx.read(|cx| review.read(cx).outgoing_comments());
     assert_eq!(comments.len(), 1);
@@ -752,6 +818,7 @@ fn comments_stay_pending_and_mark_what_they_are_on_seen() {
     );
 
     // Discard.
+    ui.open_card(&review, review::Card::Comment(3));
     ui.click(("skeleton-comment-discard", 3usize));
     ui.wait_for("two comments", |ui| {
         ui.cx.read(|cx| review.read(cx).comments().len() == 2)
@@ -1127,18 +1194,6 @@ fn edit_stub(ui: &mut Ui, review: &Entity<SkeletonReview>, element: &str, text: 
     });
     ui.wait_for("the stub editor", |ui| ui.exists("skeleton-stub-editor"));
     type_stub(ui, review, text);
-    // The click is positional: bring the editor on screen first.
-    let at = ui.cx.read(|cx| {
-        review
-            .read(cx)
-            .rows()
-            .rows
-            .iter()
-            .position(|r| matches!(r.kind, RowKind::StubEditor(_)))
-    });
-    if let Some(at) = at {
-        ui.scroll_to_row(review, at);
-    }
     ui.click("skeleton-stub-save");
     ui.wait_for("the stub saved", |ui| {
         ui.cx.read(|cx| {
@@ -1453,13 +1508,20 @@ fn steps_are_reworded_added_moved_and_deleted() {
         "editing a step is seeing its flow"
     );
     assert!(ui.seen(&review, "checks"));
-    let s1 = ui.cx.read(|cx| ghost_row(review.read(cx), "s1"));
-    assert!(ui.exists(("skeleton-step-edited", s1)), "edited by you");
-    assert!(ui.exists(("skeleton-edited", 3usize)));
+    let card = |step: &str| review::Card::Step {
+        element: "checks".into(),
+        step: step.into(),
+        change: StepChange::Same,
+    };
+    ui.open_card(&review, card("s1"));
+    assert!(ui.exists("skeleton-step-edited"), "edited by you");
+    assert!(ui.exists(("skeleton-edited", 3usize)), "on the file's bar");
     assert!(ui.exists(("skeleton-outline-edited", 3usize)));
 
-    // "+ Add a step here" opens the field after the last step.
-    ui.click(("skeleton-add-step", 3usize));
+    // "+ Add a step after it" on the last step's card opens the field
+    // after it.
+    ui.open_card(&review, card("s2"));
+    ui.click("skeleton-add-step");
     ui.wait_for("the new step's field", |ui| ui.exists("skeleton-new-step"));
     assert_eq!(
         ui.cx
@@ -1598,8 +1660,9 @@ fn steps_are_reworded_added_moved_and_deleted() {
         ids(steps(ui, &review)) == [("s1".to_owned(), 6), ("s2".to_owned(), 7)]
     });
     assert!(get(&daemon, &id, None).review.edited.is_empty());
-    let s1 = ui.cx.read(|cx| ghost_row(review.read(cx), "s1"));
-    assert!(!ui.exists(("skeleton-step-edited", s1)));
+    ui.open_card(&review, card("s1"));
+    assert!(ui.exists("skeleton-step-card"));
+    assert!(!ui.exists("skeleton-step-edited"));
 }
 
 #[test]
@@ -1971,7 +2034,9 @@ fn the_proposing_sessions_questions_show_in_the_review() {
         }],
     };
     // One on a line of a file in the review, one elsewhere.
-    let here = ask("src/orders.rs", 5, "Can `paid` be zero here?");
+    let mut here = ask("src/orders.rs", 5, "Can `paid` be zero here?");
+    // Two lines: `let paid` and `record(paid)?`.
+    here.anchors[0].lines.end = 6;
     let elsewhere = ask("src/lib.rs", 0, "Keep the old module public?");
     let (here, elsewhere) = daemon.with_client(async move |client| {
         (
@@ -2007,10 +2072,31 @@ fn the_proposing_sessions_questions_show_in_the_review() {
     assert!(ui.exists(("skeleton-question-card", 0usize)));
     assert!(ui.exists(("skeleton-question-card", 1usize)));
 
-    // Answered in the review: its row goes, the count with it.
+    // Its marker covers every line of its range.
+    let marked = ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let doc = r.docs()[0].clone().unwrap();
+        let marker = r
+            .editor()
+            .unwrap()
+            .read(cx)
+            .markers()
+            .into_iter()
+            .find(|m| r.marker_target(m.id) == Some(&review::Target::Question(here)))
+            .expect("the question's marker");
+        doc.text[marker.range].to_owned()
+    });
+    for line in ["let paid = order.paid;", "record(paid)?;"] {
+        assert!(marked.contains(line), "{line:?} in {marked:?}");
+    }
     ui.scroll_to_row(&review, row);
-    assert!(ui.exists(("skeleton-question", here.0 as usize)));
-    ui.click(("skeleton-question-option", 0usize));
+
+    // Answered in the review, in the file tab's question card: its marker
+    // goes, the count with it.
+    ui.open_card(&review, review::Card::Question(here));
+    assert!(ui.exists("question-popover"));
+    ui.click(("question-option", 0usize));
+    ui.click("question-send");
     ui.wait_for("the question answered", |ui| {
         ui.cx
             .read(|cx| !review.read(cx).rows().questions.contains_key(&here))
@@ -2028,6 +2114,84 @@ fn the_proposing_sessions_questions_show_in_the_review() {
         1
     );
     assert!(!ui.exists(("skeleton-question-card", 1usize)));
+    assert!(!ui.exists("question-popover"), "its card closed with it");
+}
+
+/// #610: a decision opens in the code's own card (the file tab's, at its
+/// marker), and while it is open its marker covers every line it is
+/// about.
+#[test]
+fn a_decision_opens_as_the_in_code_card_over_its_whole_range() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review_quiet(&id);
+    assert_eq!(ui.cx.read(|cx| review.read(cx).card().cloned()), None);
+    act(&mut ui, &review, |r, window, cx| {
+        r.open_decision("d2", window, cx)
+    });
+    ui.wait_for("the card", |ui| ui.exists("skeleton-decision"));
+
+    // In the policy's file, as the editor's overlay at d2's marker.
+    let (fi, anchor, marker, text, added) = ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let fi = r.shown_file();
+        let editor = r.editor().unwrap().read(cx);
+        let anchor = editor.overlay_anchor();
+        let Some(coqo_ui::editor::OverlayAnchor::Marker(m)) = anchor else {
+            panic!("the card is at a marker: {anchor:?}");
+        };
+        let marker = editor.markers().into_iter().find(|k| k.id == m).unwrap();
+        let doc = r.docs()[fi].clone().unwrap();
+        let added: Vec<String> = r.files()[fi]
+            .lines()
+            .iter()
+            .filter(|l| l.kind == LineKind::Added)
+            .map(|l| l.text.clone())
+            .collect();
+        (fi, anchor, marker, doc.text, added)
+    });
+    assert_eq!(fi, 1, "src/policy.rs");
+    assert!(anchor.is_some());
+    assert!(ui.exists("code-overlay"));
+    let window = ui.window;
+    ui.cx.update(|cx| {
+        cx.update_window(window, |_, window, _| {
+            let card = window.find("skeleton-decision").bounds();
+            let overlay = window.find("code-overlay").bounds();
+            assert!(
+                overlay.contains(&card.origin),
+                "the decision is in the code's card: {card:?} in {overlay:?}"
+            );
+        })
+        .unwrap()
+    });
+    // Every line of the new file, first to last.
+    assert!(added.len() > 1);
+    let range = &text[marker.range.clone()];
+    for line in &added {
+        assert!(range.contains(line.as_str()), "{line:?} in the range");
+    }
+    assert!(marker.outline.is_some(), "the open range is outlined");
+
+    // Closed, the marker is d2's line again.
+    act(&mut ui, &review, |r, window, cx| {
+        r.close_decision(window, cx)
+    });
+    ui.wait_for("the card to close", |ui| !ui.exists("skeleton-decision"));
+    let lines = ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let editor = r.editor().unwrap().read(cx);
+        assert_eq!(editor.overlay_anchor(), None);
+        let doc = r.docs()[r.shown_file()].clone().unwrap();
+        editor
+            .markers()
+            .into_iter()
+            .map(|m| doc.text[m.range].lines().count())
+            .max()
+            .unwrap_or(0)
+    });
+    assert!(lines <= 1, "no range is marked once it closes");
 }
 
 /// Offscreen screenshots of the review (board 9): r1 with a pending
