@@ -27,22 +27,12 @@ use coqo_ui::{
 
 use super::threads::{Place, PrThreadsState, flat, go_button};
 
-/// "2 comments · nothing is posted until you submit", and with accepted
-/// AI drafts (#110) "1 comment, 1 accepted AI draft · …".
-pub fn review_summary(comments: usize, accepted_drafts: usize) -> String {
-    let own = match comments {
+/// "2 comments · nothing is posted until you submit".
+pub fn review_summary(comments: usize) -> String {
+    let what = match comments {
+        0 => "No comments yet".to_owned(),
         1 => "1 comment".to_owned(),
         n => format!("{n} comments"),
-    };
-    let drafts = match accepted_drafts {
-        1 => "1 accepted AI draft".to_owned(),
-        n => format!("{n} accepted AI drafts"),
-    };
-    let what = match (comments, accepted_drafts) {
-        (0, 0) => "No comments yet".to_owned(),
-        (_, 0) => own,
-        (0, _) => drafts,
-        _ => format!("{own}, {drafts}"),
     };
     format!("{what} · nothing is posted until you submit")
 }
@@ -210,10 +200,7 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                             .mt(px(2.))
                             .text_size(px(12.))
                             .text_color(p.text_muted.hsla())
-                            .child(review_summary(
-                                s.own_pending_count(),
-                                s.accepted_draft_count(),
-                            )),
+                            .child(review_summary(s.pending_count())),
                     )
                     .children(s.submitted().map(|done| {
                         div()

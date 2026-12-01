@@ -1,6 +1,6 @@
 # 32. Settings: a daemon-side service, a schema contributed through the mod API, and a generic settings page
 
-- **Status:** Accepted; amended by [0046](0046-remove-the-mod-system.md) (no mod system)
+- **Status:** Accepted; amended by [0046](0046-remove-the-mod-system.md) (no mod system). The AI review settings section (`review.skill`, #110) is **superseded: deferred** (#614, see below)
 - **Date:** 2026-11-28
 - **Issue:** #26. First step of the mod audit #353; the keyboard shortcuts editor (#354) builds on the page. Design: board 8, [`docs/design/settings.md`](../design/settings.md).
 
@@ -65,7 +65,7 @@ The maintainer wants this for the first release (2026-11-30). It must have a the
   - Appearance (`appearance.theme`, user-only)
   - Files (`files.auto_reveal`)
   - Questions and notes (`questions.findings_in_gutter`, #345)
-  - AI review (`review.skill`, #110): the review skill the PR view runs. The UI reads it for the repository's clone workspace, never the pull request's worktree (ADR 0039, *AI review drafts*)
+  - ~~AI review (`review.skill`, #110)~~: removed with the AI review tab (#614). The maintainer found choosing or typing a review skill too loose, and its empty state off-style; the feature is deferred until it is redesigned. Git history keeps the setting and its row.
   - Updates (`updates.check`, `updates.channel`, user-only; the updater of ADR 0031 still reads them itself before each check)
 
   Mods under `mods/` call the same `ModContext::register_settings`. The mod boundary is unchanged.

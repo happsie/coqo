@@ -97,22 +97,6 @@ export type Response<R = unknown> =
   | { jsonrpc: "2.0"; id: Id | null; error: ErrorObject };
 export type Message = Request | Notification | Response;
 
-/** Params of [`AcceptDraft`]. */
-export type AcceptDraftParams = {
-  /** The draft. */
-  draft: DraftId;
-  /** The user's edit; absent adds it as drafted. */
-  edit?: DraftEdit | null;
-};
-
-/** Result of [`AcceptDraft`]. */
-export type AcceptDraftResult = {
-  /** The draft, accepted. */
-  draft: AiDraft;
-  /** The pending thread it became. */
-  thread: Thread;
-};
-
 /** One acceptance criterion of a session's task. */
 export type AcceptanceCriterion = {
   /** Who changed it last. */
@@ -238,42 +222,6 @@ export type AgentStatus = {
   turn?: number | null;
   /** When it was set, Unix milliseconds. */
   updatedAt: number;
-};
-
-/** A comment an AI review drafted. Only the user can make it a comment. */
-export type AiDraft = {
-  /** What and why, in markdown. */
-  body: string;
-  /** The change request it is for. */
-  change: ChangeRef;
-  /** Made, Unix milliseconds. */
-  createdAt: number;
-  /** The head commit it was made for. */
-  headSha: string;
-  /** The draft. */
-  id: DraftId;
-  /** The lines, 1-based; absent for a comment on the whole file. */
-  lines?: ThreadLines | null;
-  /** The change request's head moved since it was made: its lines may no longer be the ones it is about. It can be read and discarded, not accepted. */
-  outdated?: boolean;
-  /** The file, at the head (its old path for a line of a renamed file's base). */
-  path: string;
-  /** The agent session that made it. */
-  session: SessionId;
-  /** How much it matters. */
-  severity: DraftSeverity;
-  /** `old`: lines of the base (at the merge base); `new`: of the head. */
-  side: ThreadSide;
-  /** The review skill that made it (a Claude Code skill's name or a `SKILL.md` path); absent for Coqo's default review. */
-  skill?: string | null;
-  /** Open or accepted. */
-  state: DraftState;
-  /** A suggested change: the text to put in place of `lines` of the head. */
-  suggestion?: string | null;
-  /** Accepted: the pending thread it became. */
-  thread?: ThreadId | null;
-  /** The finding in a few words: "Blocking call without a timeout." */
-  title: string;
 };
 
 /** One alert, as it is now. */
@@ -1726,66 +1674,6 @@ export type DocumentSymbolsResult = {
   server?: string | null;
   /** The outline. */
   symbols: Array<DocumentSymbol>;
-};
-
-/** The event of [`DraftChanges`]. */
-export type DraftChange = {
-  /** The draft as it is now (as it was, when discarded). */
-  draft: AiDraft;
-  /** What happened. */
-  kind: DraftChangeKind;
-};
-
-/** What happened to a draft, in [`DraftChange`]. */
-export type DraftChangeKind = "added" | "accepted" | "discarded";
-
-/** The user's edit of a draft before it is added (Edit, then Add). */
-export type DraftEdit = {
-  /** The comment as the user left it (in place of the title and body). */
-  body: string;
-  /** The suggested change as the user left it; absent removes it. */
-  suggestion?: string | null;
-};
-
-/** Identifies a draft. Assigned by the daemon, never reused. */
-export type DraftId = number;
-
-/** One finding, as the agent proposes it. */
-export type DraftInput = {
-  /** What and why, in markdown. */
-  body: string;
-  /** The lines, 1-based; omit for a comment on the whole file. */
-  lines?: ThreadLines | null;
-  /** The file, relative to the repository's root, at the head. */
-  path: string;
-  /** How much it matters (default `suggestion`). */
-  severity?: DraftSeverity;
-  /** `new` (default): lines of the head; `old`: removed lines of the base. */
-  side?: ThreadSide;
-  /** The replacement for `lines` of the head, if there is a concrete fix. */
-  suggestion?: string | null;
-  /** The finding in a few words. */
-  title: string;
-};
-
-/** Params of [`DiscardDraft`]. */
-export type DraftParams = {
-  /** The draft. */
-  draft: DraftId;
-};
-
-/** How much a finding matters, as the review skill judged it. Shown to the user; never posted. */
-export type DraftSeverity = "blocking" | "important" | "suggestion" | "nit";
-
-/** Where a draft stands. */
-export type DraftState = "open" | "accepted";
-
-/** Result of [`Drafts`]. */
-export type DraftsResult = {
-  /** Every draft, open and accepted, oldest first. */
-  drafts: Array<AiDraft>;
-  /** The change request's head commit now, which `outdated` compares with. */
-  headSha: string;
 };
 
 /** How a graph line meets a row. */
@@ -3979,28 +3867,6 @@ export type PromptResult = {
   turn: number;
 };
 
-/** Params of [`Propose`]. */
-export type ProposeParams = {
-  /** The findings, at most [`MAX_DRAFTS_PER_CALL`]. */
-  drafts: Array<DraftInput>;
-  /** The agent session proposing. */
-  session: SessionId;
-  /** The session's workspace: a change request's local worktree. */
-  workspace: WorkspaceId;
-};
-
-/** Result of [`Propose`]. */
-export type ProposeResult = {
-  /** The drafts kept, in order. */
-  added: Array<AiDraft>;
-  /** The change request the drafts are for. */
-  change: ChangeRef;
-  /** The head commit they were checked against. */
-  headSha: string;
-  /** The ones not kept, with why. */
-  rejected: Array<RejectedDraft>;
-};
-
 /** A protocol version: `major.minor`. */
 export type ProtocolVersion = {
   /** Incremented for breaking changes. */
@@ -4385,14 +4251,6 @@ export type RefreshParams = {
   provider?: string | null;
 };
 
-/** A finding [`Propose`] did not keep, and why. */
-export type RejectedDraft = {
-  /** Its index in `drafts`. */
-  index: number;
-  /** Why, for the agent to fix it: "src/a.rs line 90 is not in the diff …". */
-  reason: string;
-};
-
 /** Another place a diagnostic refers to. */
 export type RelatedInfo = {
   /** What about it. */
@@ -4731,16 +4589,6 @@ export type ReviewRequest = {
   org: string;
   /** The team's slug. */
   slug: string;
-};
-
-/** Params of [`ReviewSession`]. */
-export type ReviewSessionParams = {
-  /** The change request under review. */
-  id: ChangeRef;
-  /** The agent session reviewing it (in its local worktree). */
-  session: SessionId;
-  /** The review skill it runs; absent for Coqo's default review. */
-  skill?: string | null;
 };
 
 /** Something that could go wrong with a step's code. */
@@ -7509,16 +7357,6 @@ export interface Requests {
   "prs/discardReview": { params: PrParams2; result: PrThreads };
   /** A change request's comments and timeline events, oldest first. (client→server) */
   "prs/conversation": { params: PrParams2; result: PrConversation };
-  /** An agent's review findings, stored as drafts for the user (coqo-editor propose_review_comments): anchors are checked against the change request's diff, nothing reaches the host. (client→server) */
-  "prs/proposeDrafts": { params: ProposeParams; result: ProposeResult };
-  /** A change request's AI review drafts, open and accepted, each outdated when its head moved since. (client→server) */
-  "prs/drafts": { params: PrParams2; result: DraftsResult };
-  /** Add an AI review draft (as drafted or edited) to the user's pending review on the host; nothing is posted. (client→server) */
-  "prs/acceptDraft": { params: AcceptDraftParams; result: AcceptDraftResult };
-  /** Throw an AI review draft away; the host never saw it. (client→server) */
-  "prs/discardDraft": { params: DraftParams; result: null };
-  /** Say which agent session reviews which change request with which review skill. (client→server) */
-  "prs/reviewSession": { params: ReviewSessionParams; result: null };
   /** A change request's walkthrough: stored in Coqo for it (outdated when its head moved), committed in it at its head, or none. (client→server) */
   "prs/walkthrough": { params: PrParams2; result: FindResult2 };
   /** Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout). (client→server) */
@@ -7611,8 +7449,6 @@ export interface Topics {
   "inbox/changes": { params: null; event: InboxChanged };
   /** What the daemon is doing to change requests' worktrees (live only). */
   "prs/progress": { params: null; event: ProgressEvent };
-  /** AI review drafts added, accepted and discarded (live only). */
-  "prs/draftChanges": { params: null; event: DraftChange };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */

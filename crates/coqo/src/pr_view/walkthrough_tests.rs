@@ -271,26 +271,11 @@ impl Env {
         let registry = Arc::new(coqo_githost::registry::HostRegistry::new());
         registry.insert(Arc::clone(&host) as Arc<dyn coqo_githost::GitHost>);
         let fake = Arc::clone(&worktrees);
-        let db = coqo_storage::DataDirs::at(root.join("daemon").join("data")).global_db();
         let daemon = AgentDaemon::with_routes(&root.join("daemon"), provider, move |router, s| {
             let prs = coqod::pr_view::PrService::new(Arc::clone(&registry));
-            // The AI review's drafts (#110), over the review threads.
-            let router = match &s.threads {
-                Some(threads) => {
-                    threads.attach_hosts(registry);
-                    coqod::ai_review::register(
-                        router,
-                        coqod::ai_review::AiReviewService::open(
-                            &db,
-                            Arc::clone(&prs),
-                            Arc::clone(threads),
-                            Arc::clone(&fake) as Arc<dyn coqod::walkthroughs::PrIndex>,
-                        )
-                        .unwrap(),
-                    )
-                }
-                None => router,
-            };
+            if let Some(threads) = &s.threads {
+                threads.attach_hosts(registry);
+            }
             s.walkthroughs
                 .link_attach(coqod::pr_attach::PrAttachments::new(Arc::clone(&prs))
                     as Arc<dyn coqod::walkthroughs::PrAttach>);

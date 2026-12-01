@@ -22,27 +22,19 @@
 //! - **The review** (#107): comments, replies and suggested changes go into
 //!   the user's pending review on the host ([`threads`]); "Your review"
 //!   ([`review`]) submits it with a verdict.
-//! - **AI review** ([`ai_review::PrAiReviewPanel`], #110): "Run <skill> on
-//!   this PR" starts an agent in the local worktree with the user's review
-//!   skill; its findings come back as drafts ([`drafts`]) in the tab and
-//!   the diff, which the user adds to their review, edits or discards.
 //! - **Data** comes from the daemon's `prs/*` routes ([`backend`]); a
 //!   signed-out or rate-limited account shows what to do instead.
 //!
 //! [`OpenChangeRequest`] opens the view (the inbox's rows, inbox alerts);
 //! an open tab for the same change request is shown instead.
 
-pub mod ai_review;
 pub mod backend;
-pub mod drafts;
 pub mod review;
 pub mod source;
 pub mod threads;
 pub mod view;
 pub mod walkthrough;
 
-#[cfg(test)]
-mod ai_review_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
