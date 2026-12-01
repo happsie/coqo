@@ -419,6 +419,10 @@ impl ChatTab {
             .child(ask.verb.clone())
             .children(ask.subject.clone().map(|s| {
                 div()
+                    .id(("chat-permission-subject", ix))
+                    .min_w_0()
+                    .max_w_full()
+                    .test_support()
                     .px(px(6.))
                     .py(px(1.))
                     .rounded(px(6.))

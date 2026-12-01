@@ -3515,3 +3515,94 @@ fn a_submenu_closes_on_escape_before_the_menu_and_stays_inside_the_window() {
         ui.frame(|window, cx| window.click("chat-config", cx));
     }
 }
+
+/// A path of `n` characters with no space in it.
+fn long_path(n: usize) -> String {
+    let mut path = String::new();
+    let mut i = 0;
+    while path.len() < n {
+        path.push_str(&format!("/segment{i}"));
+        i += 1;
+    }
+    path.truncate(n);
+    path
+}
+
+#[test]
+fn long_unbroken_text_stays_inside_the_chat_width() {
+    use coqo_ui::gpui::{ScrollDelta, point, px, size};
+    let path = long_path(300);
+    let blob = "x".repeat(300);
+    let text = format!("See {path} and `{path}` and https://example.com{blob}");
+    let provider = ScriptedProvider::new().turn([
+        Step::Update(AgentUpdate::ToolCall(ToolCall {
+            id: ToolCallId("t1".into()),
+            title: format!("Read {path}"),
+            name: None,
+            kind: ToolKind::Read,
+            status: ToolCallStatus::Completed,
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: None,
+            raw_output: None,
+        })),
+        chunk(&text),
+        run("t2", &format!("cat {path}")),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, &format!("Look at {path}"));
+    ui.wait_for("the permission card", |ui| pending(ui, &chat).is_some());
+    let tool = ui.entry_index(&chat, |e| matches!(e, Entry::Tool(_)));
+    let agent = ui.entry_index(&chat, |e| matches!(e, Entry::Agent { .. }));
+    let user = ui.entry_index(&chat, |e| matches!(e, Entry::User { .. }));
+    let ask = pending(&mut ui, &chat).unwrap();
+    for width in [900., 700., 560.] {
+        ui.frame(|window, _| window.resize(size(px(width), px(900.))));
+        ui.cx.run_until_parked();
+        // The transcript is a virtual list: look at its top, then its end.
+        for (dy, rows) in [
+            (
+                5000.,
+                vec![
+                    ("the prompt", "chat-user", user),
+                    ("the tool call", "chat-tool", tool),
+                    ("the agent text", "chat-agent", agent),
+                ],
+            ),
+            (
+                -5000.,
+                vec![
+                    ("the permission card", "chat-permission", ask),
+                    ("the command", "chat-permission-command", ask),
+                    ("the permission's subject", "chat-permission-subject", ask),
+                ],
+            ),
+        ] {
+            ui.frame(|window, cx| {
+                window.scroll(
+                    "chat-transcript",
+                    ScrollDelta::Pixels(point(px(0.), px(dy))),
+                    cx,
+                )
+            });
+            ui.cx.run_until_parked();
+            let composer = ui.frame(|window, _| window.find("chat-composer").bounds());
+            for (what, id, ix) in rows {
+                let b = ui.frame(|window, _| window.find((id, ix)).bounds());
+                // Wrapped rather than run on: 300 characters take lines.
+                if matches!(id, "chat-agent" | "chat-permission-command") {
+                    assert!(
+                        b.size.height > px(60.),
+                        "{what} did not wrap at {width}: {b:?}"
+                    );
+                }
+                assert!(
+                    b.left() >= composer.left() - px(1.) && b.right() <= composer.right() + px(1.),
+                    "{what} leaves the chat at {width}: {b:?} in {composer:?}"
+                );
+            }
+        }
+    }
+}
