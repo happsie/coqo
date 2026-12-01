@@ -1031,9 +1031,14 @@ fn new_chat_error(provider: ScriptedProvider) -> String {
     });
     assert!(ui.chats().is_empty());
     ui.frame(|window, _| assert!(window.try_find("chat-list-error").is_some()));
-    ui.cx
-        .read(|cx| ChatList::global(cx).unwrap().read(cx).error().unwrap())
-        .to_owned()
+    ui.cx.read(|cx| {
+        ChatList::global(cx)
+            .unwrap()
+            .read(cx)
+            .error()
+            .unwrap()
+            .to_owned()
+    })
 }
 
 #[test]
