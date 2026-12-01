@@ -26,6 +26,23 @@ gpui-base = { path = "third_party/gpui-base" }
 # See third_party/gpui-component/PATCHES.md. It is the exact 0.11.0 that gpui-kit pins.
 gpui-component = { path = "third_party/gpui-component" }
 
+# Dependencies are optimised a little in dev and test builds. The UI tests
+# spend most of their time in GPUI, tree-sitter and SQLite, and at -O0 the
+# whole test suite took 3.9 times the CPU (#584). Dependencies are compiled
+# once and cached, so this costs nothing per change. Debug assertions and
+# overflow checks stay on.
+[profile.dev.package."*"]
+opt-level = 1
+
+# Except the two vendored GPUI crates: as path dependencies, CI compiles them
+# on every run (its cache keeps only registry crates). At -O1 they take 115 s
+# of CPU to compile instead of 25 s, and bring only 5% of the gain.
+[profile.dev.package.gpui-base]
+opt-level = 0
+
+[profile.dev.package.gpui-component]
+opt-level = 0
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

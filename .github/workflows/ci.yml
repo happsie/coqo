@@ -58,8 +58,30 @@ jobs:
           if [ -n "$fixtures" ]; then echo "fixtures=true"; else echo "fixtures=false"; fi >> "$GITHUB_OUTPUT"
           echo "Fixture changes:"; echo "${fixtures:-none}"
 
-  rust:
-    name: fmt, clippy, test (${{ matrix.os }})
+  fmt:
+    name: fmt
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # rustup is preinstalled on the runners; this installs the toolchain
+      # pinned in rust-toolchain.toml (with rustfmt and clippy).
+      - name: Install toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+  # Clippy and the tests run side by side, as separate jobs: they can't share
+  # build output (clippy only checks), so running both in one job only adds
+  # their times up.
+  clippy:
+    name: clippy (${{ matrix.os }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
@@ -74,8 +96,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # rustup is preinstalled on the runners; this installs the toolchain
-      # pinned in rust-toolchain.toml (with rustfmt and clippy).
       - name: Install toolchain
         run: |
           rustup toolchain install
@@ -91,16 +111,80 @@ jobs:
             libfreetype-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libzstd-dev \
             libasound2-dev libssl-dev
 
+      # Only main saves the cache, and a PR restores main's. When every PR
+      # saved its own (1 GB each), the repository went over GitHub's 10 GB and
+      # main's cache was evicted.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: cargo fmt
-        run: cargo fmt --all --check
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: cargo test
-        run: cargo test --workspace
+  test:
+    name: test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      # The same platforms as clippy (#392).
+      matrix:
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Install GPUI system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev \
+            libfreetype-dev libx11-xcb-dev libxcb1-dev libvulkan-dev libzstd-dev \
+            libasound2-dev libssl-dev
+
+      # nextest runs the tests of every crate side by side, each test in its
+      # own process (.config/nextest.toml, docs/testing.md).
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.152
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: cargo nextest run
+        run: cargo nextest run --workspace --profile ci
+
+      # nextest doesn't run doctests.
+      - name: cargo test --doc
+        run: cargo test --workspace --doc
+
+  # The check the single fmt/clippy/test job used to report, under its old
+  # name, so whatever waits on that name (branch rules, scripts) still finds
+  # it. Green only when fmt, clippy and test all are.
+  rust:
+    name: fmt, clippy, test (${{ matrix.os }})
+    needs: [changes, fmt, clippy, test]
+    if: always() && needs.changes.outputs.code == 'true'
+    strategy:
+      matrix:
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","macos-latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: fmt, clippy and test passed
+        env:
+          RESULTS: ${{ needs.fmt.result }} ${{ needs.clippy.result }} ${{ needs.test.result }}
+        run: |
+          echo "fmt, clippy, test: $RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
 
   policy:
     name: cargo-deny
