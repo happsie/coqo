@@ -640,7 +640,10 @@ fn the_questions_pane_renders_markdown_and_marks_unread() {
     ui.click("sidebar-questions");
     let id = q.id.0 as usize;
     ui.wait_for("the card", |ui| ui.exists(("question-card", id)));
-    assert!(ui.exists(("question-card-body", id)), "the body is shown as markdown");
+    assert!(
+        ui.exists(("question-card-body", id)),
+        "the body is shown as markdown"
+    );
     assert!(ui.exists(("question-card-unread", id)), "unread at first");
     // Opening it out reads it, and doesn't open the popover.
     ui.click(("question-card-expand", id));

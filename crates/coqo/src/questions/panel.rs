@@ -166,7 +166,11 @@ impl QuestionsPane {
         let tip = format!(
             "{} · {}{}",
             kind_label(q),
-            if place.is_empty() { "not anchored" } else { &place },
+            if place.is_empty() {
+                "not anchored"
+            } else {
+                &place
+            },
             if unread { " · unread" } else { "" }
         );
         let mut card = div()
