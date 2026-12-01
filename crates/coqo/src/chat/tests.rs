@@ -874,8 +874,11 @@ fn a_remembered_rule_answers_the_next_matching_request_without_a_card() {
         &chat,
         |e| matches!(e, Entry::Permission { by_rule: Some(r), .. } if r.id == rule.id),
     );
-    ui.wait_for("the rule's line", |ui| {
-        ui.frame(|window, _| window.try_find(("chat-permission-auto", auto)).is_some())
+    ui.frame(|window, _| {
+        assert!(
+            window.try_find(("chat-permission-auto", auto)).is_none(),
+            "a rule-answered request leaves no note in the chat"
+        );
     });
     assert!(ui.listed()[0].state != AgentState::NeedsPermission);
 

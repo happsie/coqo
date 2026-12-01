@@ -403,13 +403,8 @@ impl ChatTab {
         ix: usize,
         request: &PermissionRequest,
         outcome: Option<&PermissionOutcome>,
-        by_rule: Option<&PermissionRule>,
-        remembered: Option<&PermissionRule>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if let Some(rule) = by_rule {
-            return self.render_rule_answer(ix, request, rule, cx);
-        }
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let ask = self.ask_of(request);
@@ -439,11 +434,7 @@ impl ChatTab {
         } else if pending {
             format!("{} asks for permission", self.provider_label())
         } else {
-            let mut label = super::resolved_label(request, outcome);
-            if remembered.is_some() {
-                label.push_str(" · remembered for this workspace");
-            }
-            label
+            super::resolved_label(request, outcome)
         };
         let mut card = div()
             .id(("chat-permission", ix))
@@ -639,52 +630,6 @@ impl ChatTab {
                 }));
         }
         card.into_any_element()
-    }
-
-    /// A request a workspace rule answered: one line.
-    fn render_rule_answer(
-        &self,
-        ix: usize,
-        request: &PermissionRequest,
-        rule: &PermissionRule,
-        cx: &App,
-    ) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (&t.palette, &t.metrics);
-        let ask = self.ask_of(request);
-        let (glyph, color, verdict) = match rule.decision {
-            RuleDecision::Allow => (Icon::Check, p.sage.hsla(), "Allowed by a workspace rule"),
-            RuleDecision::Reject => (Icon::X, p.rose.hsla(), "Denied by a workspace rule"),
-        };
-        let what = match &ask.subject {
-            Some(s) => format!(
-                "{} {s}",
-                ask.verb.to_lowercase().trim_start_matches("wants to ")
-            ),
-            None => ask.verb.clone(),
-        };
-        div()
-            .id(("chat-permission-auto", ix))
-            .test_support()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(8.))
-            .text_size(m.text_sm)
-            .text_color(p.text_muted.hsla())
-            .child(icon(glyph, px(13.), color))
-            .child(div().text_color(color).child(verdict))
-            .child(
-                div()
-                    .px(px(6.))
-                    .rounded(px(6.))
-                    .bg(p.surface_strong.hsla())
-                    .font_family(m.font_mono.clone())
-                    .text_size(px(12.))
-                    .child(rule_text(&rule.spec())),
-            )
-            .child(div().truncate().child(what))
-            .into_any_element()
     }
 
     /// The session panel's list of the workspace's rules.

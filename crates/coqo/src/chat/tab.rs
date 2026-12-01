@@ -739,15 +739,15 @@ impl ChatTab {
                 request,
                 outcome,
                 by_rule,
-                remembered,
-            } => self.render_permission(
-                ix,
-                &request,
-                outcome.as_ref(),
-                by_rule.as_deref(),
-                remembered.as_deref(),
-                cx,
-            ),
+                ..
+            } => {
+                // A request a workspace rule answered leaves no trace in
+                // the chat; the rule itself is listed in the session panel.
+                if by_rule.is_some() {
+                    return div().into_any_element();
+                }
+                self.render_permission(ix, &request, outcome.as_ref(), cx)
+            }
             Entry::Notice { kind, text } => self.render_notice(ix, kind, text, cx),
             Entry::Question(question) => self.render_question(ix, &question, cx),
             Entry::Walkthrough(w) => self.render_walkthrough_card(ix, &w, cx),
