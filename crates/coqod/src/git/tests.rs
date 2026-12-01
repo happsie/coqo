@@ -1101,3 +1101,69 @@ async fn a_hundred_thousand_untracked_files_stay_fast() {
     assert_eq!(status.entries[0].files, Some(100_000));
     assert!(took < Duration::from_secs(2), "took {took:?}");
 }
+
+/// #655: adding the watches must not hold the git dirs' lock, because
+/// `watch()` waits for notify's event thread and that thread's callback
+/// takes the same lock. A watcher that checks the lock in `watch()` stands
+/// in for the event thread.
+#[test]
+fn watches_are_added_without_holding_the_git_dirs_lock() {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    use coqo_protocol::methods::workspace::RootId;
+    use notify::{Config, EventHandler, RecursiveMode, WatcherKind};
+
+    use super::{GitDirs, watch_all};
+
+    struct CheckingWatcher {
+        dirs: Arc<Mutex<Vec<GitDirs>>>,
+        watched: Vec<PathBuf>,
+    }
+
+    impl notify::Watcher for CheckingWatcher {
+        fn new<F: EventHandler>(_: F, _: Config) -> notify::Result<Self> {
+            unreachable!("built directly")
+        }
+        fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+            assert!(
+                self.dirs.try_lock().is_ok(),
+                "the git dirs are locked while {} is watched",
+                path.display()
+            );
+            self.watched.push(path.to_path_buf());
+            Ok(())
+        }
+        fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+            Ok(())
+        }
+        fn kind() -> WatcherKind {
+            WatcherKind::NullWatcher
+        }
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let dirs: Vec<GitDirs> = (0..2)
+        .map(|i| {
+            let git_dir = tmp.path().join(format!("repo{i}")).join(".git");
+            for sub in ["refs", "logs", "worktrees"] {
+                std::fs::create_dir_all(git_dir.join(sub)).unwrap();
+            }
+            GitDirs {
+                root: RootId(i),
+                git_dir: git_dir.clone(),
+                common_dir: git_dir,
+            }
+        })
+        .collect();
+    let dirs = Arc::new(Mutex::new(dirs));
+    let mut w = CheckingWatcher {
+        dirs: Arc::clone(&dirs),
+        watched: Vec::new(),
+    };
+
+    watch_all(&mut w, &dirs);
+
+    // .git, refs, logs and worktrees for each of the two repositories.
+    assert_eq!(w.watched.len(), 8, "{:?}", w.watched);
+}

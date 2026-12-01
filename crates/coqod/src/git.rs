@@ -1055,13 +1055,24 @@ fn rewatch_worktrees(dirs: &Mutex<Vec<GitDirs>>, watcher: &Mutex<Option<Recommen
     }
 }
 
-fn watch_dirs(w: &mut RecommendedWatcher, d: &GitDirs) {
+fn watch_dirs(w: &mut impl notify::Watcher, d: &GitDirs) {
     for (path, mode) in targets(d) {
         if path.exists()
             && let Err(e) = w.watch(&path, mode)
         {
             tracing::warn!(path = %path.display(), error = %e, "cannot watch git directory");
         }
+    }
+}
+
+/// Watch every known repository's git directories. Never with `dirs`
+/// locked: `watch()` waits for notify's event thread, and that thread's
+/// callback locks `dirs` when an event for a watched path arrives
+/// (#655).
+fn watch_all(w: &mut impl notify::Watcher, dirs: &Mutex<Vec<GitDirs>>) {
+    let known = lock(dirs).clone();
+    for d in &known {
+        watch_dirs(w, d);
     }
 }
 
@@ -1155,9 +1166,7 @@ impl GitWatch {
             };
             match notify::recommended_watcher(cb) {
                 Ok(mut w) => {
-                    for d in lock(&dirs).iter() {
-                        watch_dirs(&mut w, d);
-                    }
+                    watch_all(&mut w, &dirs);
                     Some(w)
                 }
                 Err(e) => {
