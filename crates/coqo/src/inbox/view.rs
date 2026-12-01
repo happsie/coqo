@@ -20,7 +20,7 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, icon, raised, tooltip},
+    widgets::{Icon, TestSupportExt as _, icon, popover, raised, tooltip},
 };
 
 use coqo_protocol::methods::inbox::{
