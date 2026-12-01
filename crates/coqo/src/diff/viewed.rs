@@ -19,6 +19,25 @@ use super::patch::Fnv;
 /// The workspace state entry of the remembered layout.
 pub const MODE_KEY: &str = "ui.diff.mode";
 
+/// The workspace state entry of the files list's width (logical pixels).
+pub const FILES_WIDTH_KEY: &str = "ui.diff.files_width";
+
+/// The files list's default, narrowest and widest width.
+pub const FILES_WIDTH: f32 = 280.;
+pub const FILES_WIDTH_MIN: f32 = 140.;
+pub const FILES_WIDTH_MAX: f32 = 640.;
+
+/// A stored files-list width, clamped; anything unexpected reads as the
+/// default.
+pub fn files_width(value: Option<&Value>) -> f32 {
+    value
+        .and_then(Value::as_f64)
+        .filter(|w| w.is_finite())
+        .map_or(FILES_WIDTH, |w| {
+            (w as f32).clamp(FILES_WIDTH_MIN, FILES_WIDTH_MAX)
+        })
+}
+
 /// The workspace state entry of `identity`'s viewed marks. Hashed, because
 /// state keys are at most 128 characters and identities can be long.
 pub fn viewed_key(identity: &str) -> String {

@@ -281,6 +281,16 @@ fn viewed_marks_persist_and_reset_when_the_change_does() {
 }
 
 #[test]
+fn the_stored_files_width_is_clamped_and_garbage_reads_as_the_default() {
+    use super::viewed::files_width;
+    assert_eq!(files_width(None), 280.);
+    assert_eq!(files_width(Some(&json!(320.5))), 320.5);
+    assert_eq!(files_width(Some(&json!(5))), 140.);
+    assert_eq!(files_width(Some(&json!(9000))), 640.);
+    assert_eq!(files_width(Some(&json!("wide"))), 280.);
+}
+
+#[test]
 fn viewed_keys_are_short_and_per_identity() {
     let a = viewed_key("git:0:index..worktree");
     let b = viewed_key("git:0:HEAD..index");
@@ -393,6 +403,29 @@ pub(crate) mod view {
             self.cx
                 .read(|cx| self.view.read(cx).selected_file().map(str::to_owned))
         }
+    }
+
+    #[test]
+    fn dragging_the_handle_resizes_the_files_list_within_limits() {
+        let mut h = open(
+            vec![file_diff("a.rs", 30, &[(4, &["four"])], 10_000)],
+            (1400., 800.),
+        );
+        let files = |h: &mut Harness| h.frame(|w, _| w.find("diff-files").bounds().size.width);
+        assert_eq!(files(&mut h), px(280.));
+        let handle = h.frame(|w, _| w.find("diff-files-handle").bounds().center());
+        h.frame(|w, cx| w.drag(handle, point(handle.x + px(100.), handle.y), cx));
+        h.settle();
+        assert!((files(&mut h) - px(380.)).abs() <= px(1.));
+        let handle = h.frame(|w, _| w.find("diff-files-handle").bounds().center());
+        h.frame(|w, cx| w.drag(handle, point(px(2.), handle.y), cx));
+        h.settle();
+        assert_eq!(files(&mut h), px(140.));
+        let handle = h.frame(|w, _| w.find("diff-files-handle").bounds().center());
+        h.frame(|w, cx| w.drag(handle, point(px(1300.), handle.y), cx));
+        h.settle();
+        assert_eq!(files(&mut h), px(640.));
+        assert_eq!(h.cx.read(|cx| h.view.read(cx).files_width()), px(640.));
     }
 
     #[test]
