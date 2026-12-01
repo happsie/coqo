@@ -624,6 +624,34 @@ fn the_chat_card_and_the_questions_pane_open_the_popover() {
     ui.wait_for("in the history", |ui| ui.exists(card));
 }
 
+#[test]
+fn the_questions_pane_renders_markdown_and_marks_unread() {
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture);
+    let q = ask(
+        &fixture,
+        &mut ui,
+        QuestionKind::Clarification,
+        "Use **HALF_EVEN** or `HALF_UP`?\n\n- money\n- tax",
+        &[],
+        "src/cart.rs",
+        (1, 1),
+    );
+    ui.click("sidebar-questions");
+    let id = q.id.0 as usize;
+    ui.wait_for("the card", |ui| ui.exists(("question-card", id)));
+    assert!(
+        ui.exists(("question-card-body", id)),
+        "the body is shown as markdown"
+    );
+    assert!(ui.exists(("question-card-unread", id)), "unread at first");
+    // Opening it out reads it, and doesn't open the popover.
+    ui.click(("question-card-expand", id));
+    ui.wait_for("read", |ui| !ui.exists(("question-card-unread", id)));
+    let tab = ui.file_tab("src/cart.rs");
+    assert!(tab.is_none_or(|tab| ui.popover(&tab).is_none()));
+}
+
 /// Renders a waiting decision question in its file, with the Questions pane
 /// open, offscreen to PNGs. Needs a GPU:
 /// `cargo test -p coqo -- --ignored questions_screenshots`. Writes to
