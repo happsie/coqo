@@ -2,6 +2,8 @@
 
 Coqo is an agent-first desktop editor written in Rust: a GPUI UI plus a background daemon, `coqod`. The plan is in [`docs/PLAN.md`](docs/PLAN.md), and architecture decisions are in [`docs/adr/`](docs/adr/). Several agents work on this repo in parallel, and **GitHub issues are the single source of truth for what to work on and who is working on it.**
 
+**Read [`docs/glossary.md`](docs/glossary.md) whenever a request or issue uses a Coqo term** (bolt, rail, dock, in-code card, skeleton, drift guard, provenance, harness, ...). It says what each term means, where it shows in the UI and which crate holds it.
+
 ## GitHub issues: how work is organised
 
 - **Milestones** `M0` … `M10` follow the roadmap in PLAN §12. Work in the **lowest open milestone** unless a maintainer says otherwise.

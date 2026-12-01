@@ -1,0 +1,162 @@
+# Glossary of Coqo terms
+
+The words the maintainer's requests and Coqo's issues use, in one place. Read it when a request or issue uses a term you don't know. Entries are alphabetical. Each gives a short definition, **UI** (where it shows: a design board, see [PLAN §14](PLAN.md#14-design-mocks)) and **Code** (the main crate or module). When the PLAN and the code disagree, see the drift list at the end. A term marked *(unconfirmed)* was inferred from issue titles or code and not defined in a doc: check with the maintainer before relying on it.
+
+Paths are relative to the repository root. `crates/coqo` is the UI app, `crates/coqod` the daemon, `crates/ui` the shared GPUI widgets.
+
+Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 PR Inbox, 6 Agents & alerts, 7 Live trace, 8 Settings, 9 Skeleton review.
+
+## Terms
+
+**Acceptance criteria.** What "done" means for an agent's task: a list the agent states with `set_acceptance_criteria` (ids `AC1`, `AC2`, ...), marks met or failed with evidence, and the user can edit. Walkthrough steps refer to them (`criteria_refs`). UI: the chat's session panel (board 1); they crowd the walkthrough steps list (open issue). Code: `crates/agents/src/criteria.rs`, `crates/coqo/src/chat/`. [ADR 0017](adr/0017-acceptance-criteria.md).
+
+**ACP.** The Agent Client Protocol. Coqo is an ACP client (a "host"), so any ACP agent can sit behind the chat. Claude runs through the Claude Agent ACP adapter on the user's own `claude`. The chat is meant to stay agent-neutral, not Claude-only. Code: `crates/acp-host`, `crates/agent-claude`. [ADR 0005](adr/0005-claude-integration.md).
+
+**Agent session.** See *Session*.
+
+**Agents overview.** One tab listing every agent session in every workspace with its state and how long it has waited, under a *welcome back* banner after the UI was away. UI: board 6; rail button with a four-squares icon. Code: `crates/coqo/src/agents/`. [design](design/agents.md).
+
+**AI review.** The PR view's tab that runs a user-chosen review skill on a PR and returns *drafts* (comments only you see, marked "AI draft"). Nothing is posted automatically. An open issue removes the tab for now. UI: board 5. Code: `crates/coqod/src/ai_review/`, `crates/coqo/src/pr_view/ai_review.rs`. [ADR 0039](adr/0039-githost.md).
+
+**Alerts / alert center.** Things that need you (a question, a permission request, a finished turn, review requested, CI failed). The daemon's alert engine keeps one alert per source and key and sends OS notifications; the bell at the bottom of the rail opens the center. UI: board 6. Code: `crates/coqod/src/alerts/`, `crates/kernel/src/alerts.rs`, `crates/coqo/src/alerts/`. [ADR 0019](adr/0019-alert-engine.md), [design](design/alerts.md).
+
+**Anchor.** A pointer into code that survives edits: path, range, the text and its context, the enclosing symbol and a revision. Questions, walkthrough steps, review threads, skeleton elements and notes all use it. Its status is `exact`, `moved`, `fuzzy` or `orphaned`. Code: `crates/anchors`. [ADR 0013](adr/0013-anchors.md).
+
+**Anchored question.** A question an agent pins to code (`ask_question`), shown as a gutter marker and an *in-code card* with options and a free-text reply; one question can have several anchors. Kinds: `decision`, `clarification`, `confirmation`, `info`. UI: board 2. Code: `crates/coqod/src/questions/`, `crates/coqo/src/questions/`. [ADR 0016](adr/0016-anchored-questions.md), [design](design/questions.md).
+
+**Annotate / note.** An agent's `annotate` pins a note (no answer needed) to code, shown as a dismissible gutter note. See also *Findings*.
+
+**Bell.** The rail button that opens the alert center. See *Alerts*.
+
+**Blame.** A column in a file tab showing the commit that last changed each line, with a card per commit. Code: `crates/git/src/blame.rs`. [ADR 0040](adr/0040-blame-and-history.md).
+
+**Bolt (⚡).** The top-bar button whose popover turns language intelligence (language servers) on and off per language and shows each server's state. The button is an icon only; the words are in the tooltip. UI: board 1. Code: `crates/coqo/src/intellisense/`, `crates/coqod/src/intellisense.rs`. [ADR 0044](adr/0044-bolt-intellisense-service.md), [design](design/bolt.md).
+
+**Buffer.** An open file's text, held and replicated by the daemon so every window and agent edits the same copy, including unsaved edits. Code: `crates/buffers`, `crates/coqod/src/buffers/`. [ADR 0006](adr/0006-buffer-replication.md), [0010](adr/0010-replicated-buffers.md).
+
+**Chat / chat tab.** A chat is a tab, like a file, showing one agent session's transcript and composer, with the *session panel* at its right. Chat and session are not the same thing: the session lives in the daemon, the tab is one view of it. UI: board 1. Code: `crates/coqo/src/chat/`. [design](design/chat.md).
+
+**CHATS list.** The per-window list of the workspace's agent sessions at the bottom of the sidebar. UI: board 1. Code: `crates/coqo/src/chat/list.rs`.
+
+**Code host.** A GitHub (later GitLab, Gitea, Bitbucket) account the user signs in to; Settings → Code hosts lists them. Code: `crates/githost`, `crates/host-auth`. [ADR 0038](adr/0038-code-host-sign-in.md), [0039](adr/0039-githost.md).
+
+**Coqo plugin.** Coqo's own Claude Code plugin (`integrations/claude-code/coqo-plugin`) carrying the `coqo-walkthrough` and `coqo-skeleton` skills. Coqo loads it into its Claude sessions and installs nothing into the user's Claude setup. See *Harness*.
+
+**coqod.** The background daemon. It owns workspaces, buffers, agent sessions, terminals, git, the inbox poller and alerts; the UI and the `coqo` CLI are clients over a local socket. It keeps running when the window closes. The top bar's **coqod badge** shows connection state (an open issue adds Restart and Stop). Code: `crates/coqod`, `crates/client`, `crates/protocol`. [ADR 0003](adr/0003-coqo-protocol-v0.md), [0007](adr/0007-daemon-lifecycle.md).
+
+**Coverage guard.** Coqo computes a walkthrough's diff itself and flags changed hunks no step covers (or lists as trivial). Flagged, not blocked. Code: `crates/coqod/src/walkthroughs/coverage.rs`. Compare *Drift guard*.
+
+**DAP.** Debug Adapter Protocol, used by *Live trace*. Code: `crates/dap-client` (a stub today). [PLAN §7.10](PLAN.md).
+
+**Daemon.** See *coqod*.
+
+**Decision (skeleton decision).** A question inside a skeleton, with options, attached to an element (`Decision { question, options, element_refs, answer }`). Every decision must be answered before Approve is enabled. It opens as an *in-code card*, like walkthrough steps and questions; clearing an answer is an open issue. UI: board 9. Code: `crates/coqo/src/skeleton/`, `crates/coqod/src/skeletons/`. [ADR 0036](adr/0036-skeletons.md). Not to be confused with the anchored-question kind `decision`, though a skeleton decision is shown as an anchored question on its element.
+
+**Diff view.** The shared side-by-side/unified diff, fed by any diff source (working tree, a commit, a PR, a skeleton's stubs). Other views add markers and overlays to it. UI: board 4. Code: `crates/ui/src/diff`, `crates/coqo/src/diff/`. [ADR 0021](adr/0021-diff-view.md), [design](design/diff.md).
+
+**Dock.** The workbench's main area: an own split tree of *tab groups* holding tabs (files, chats, diffs, PRs, ...), saved and restored per workspace. UI: board 1. Code: `crates/ui/src/dock/`. [ADR 0004](adr/0004-workbench-layout.md), [design](design/workbench.md). User-made tab groups with a name and colour are an open issue.
+
+**Drift guard.** After a skeleton is approved, at `publish_walkthrough` and `request_review` Coqo compares the change with the contract and lists added, missing and renamed public symbols and files, changed signatures, flow steps with no hunk and hunks outside every element. Flagged, not blocked; shown as a banner and a drift count in the session panel. Status: specified in PLAN §7.11, but "Skeleton contract and drift guard" is an open issue, so the shipped skeleton has none yet. UI: board 9 (sketch). [PLAN §7.11](PLAN.md), [ADR 0036](adr/0036-skeletons.md).
+
+**Editor.** The code editor tab, Coqo's own `CodeEditor` (GPUI, rope buffer, tree-sitter syntax). Not Zed's GPL `editor` crate. Code: `crates/ui/src/editor/`. [ADR 0002](adr/0002-ui-editor-component.md).
+
+**Editor MCP.** The stdio MCP server an agent launches (`coqod mcp`) that gives it Coqo's tools: live editor state, questions, notes, status, criteria, walkthroughs, skeletons, the symbol index, worktrees. A tool exists only for what the harness lacks. Code: `crates/mcp`, `crates/coqod/src/editor_mcp/`, `crates/coqod/src/mcp_tools/`. [ADR 0012](adr/0012-editor-mcp-bridge.md), [0014](adr/0014-editor-tools-and-mod-tools.md).
+
+**Elicitation.** MCP's form request from a server or a skill (Claude's `AskUserQuestion` arrives as one). Coqo pins it to the code it names, or shows a question card. Code: `crates/acp-host/src/elicit.rs`. [ADR 0029](adr/0029-agent-question-tools.md), [0030](adr/0030-skill-questions-in-code.md).
+
+**Epic.** A GitHub issue (`type:epic`) grouping a milestone's tasks as sub-issues; never implemented directly. See CLAUDE.md.
+
+**Findings.** A review skill's output as text lines like `src/cart.rs:42 - the sum can overflow`. Coqo turns them into gutter notes linked to the chat message ("3 notes in code"). In the PR view, the AI review's drafts are also its findings. Code: `crates/coqo/src/questions/findings*`. [design](design/questions.md).
+
+**Flow (skeleton element kind).** A skeleton element for logic added inside existing code: ordered one-line *intent steps* drawn as ghost lines between existing statements. The other kind is *Shape*. [PLAN §7.11](PLAN.md).
+
+**Fork.** A new chat started from an existing session's history; native ACP `session/fork` is an open issue. [ADR 0026](adr/0026-session-resume-and-forks.md).
+
+**Ghost line.** A skeleton flow step drawn between code lines without being written into the file. See *Flow*.
+
+**Harness.** The agent's own host program, such as Claude Code. Skills, slash commands, plugins, and file reading and searching belong to the harness, not to Coqo; Coqo adds editor MCP tools only for what the harness cannot do. [PLAN §5, §7.4](PLAN.md).
+
+**In-code card (code overlay).** A card drawn over the code next to a marker: an anchored question, a walkthrough step's what/why/risks, a skeleton decision, a review thread. The editor API calls it an *overlay* (`CodeEditor::set_overlay`); the docs mostly say *popover*; "in-code card" is the maintainer's name and what issue titles use. Placement keeps it beside its anchor (a flicker when it is taller than the room is an open issue). UI: boards 2, 3, 9. Code: `crates/ui/src/editor/markers.rs`.
+
+**Inbox.** See *PR Inbox*.
+
+**Intent.** In the skeleton review, what the agent intends to do: the proposal's `summary`, shown as the INTENT card at the top (rendering it as markdown is an open issue). *Intent steps* are a flow element's lines. UI: board 9. [design](design/skeleton.md).
+
+**Kernel.** The small core: typed service registry and contribution points that built-in features register with at daemon startup. Code: `crates/kernel`. [PLAN §5](PLAN.md). See *Mods* below.
+
+**Language server / LSP.** The client behind the *bolt*: completion, hover, definitions. Servers are installed or detected per language (gopls, kotlin-lsp, JetBrains' IntelliJ server for JVM). Code: `crates/lsp-client`, `crates/coqod/src/lsp.rs`, `crates/coqod/src/langservers/`. [ADR 0042](adr/0042-lsp-client.md), [0045](adr/0045-language-server-installs.md), [0047](adr/0047-intellij-server-for-jvm.md).
+
+**Live trace.** Planned (M9): run the app under a debugger, capture values with logpoints and show them against code and scenarios. UI: board 7. Code: `crates/dap-client` (stub). [PLAN §7.10](PLAN.md).
+
+**Navigation without a language server (fallback navigation).** Go to definition and references answered from the *symbol index* when no server serves the file; results are approximate. Code: `crates/coqo/src/codenav/fallback.rs`, `crates/symbols/src/nav.rs`. [ADR 0041](adr/0041-jvm-mixed-navigation.md), [0043](adr/0043-workspace-symbol-index.md). Hover-lite (declared type and signature from the index) and a scope-aware resolver are open issues.
+
+**Palette (command palette).** The popup opened from the top bar's search: commands, file finder and symbol search. Code: `crates/coqo/src/commands/`. [design](design/palette.md), [ADR 0023](adr/0023-commands-and-keybindings.md).
+
+**Pending review.** Review comments you have written but not yet sent. In a local diff they build up until "Send to agent"; in a PR, until you submit Approve / Request changes / Comment (an open issue adds a pending state to Submit). UI: boards 4, 5. Code: `crates/coqo/src/threads/`, `crates/coqod/src/threads/`. [ADR 0022](adr/0022-review-threads.md).
+
+**Permission rules.** Saved allow/deny rules for an agent's tool calls, listed in the session panel. Code: `crates/agents/src/rules.rs`.
+
+**Plan mode.** Claude Code's own mode. Coqo's version is the *skeleton*: `propose_skeleton` runs in plan mode and replaces Claude's plan approval. [PLAN §7.11](PLAN.md).
+
+**Popover.** Used for a transient popup (the bolt's, the update popover, the breadcrumb dropdown) and, in older docs, for an *in-code card*. Transient popups close on an outside click and when the window loses focus. [design/workbench.md](design/workbench.md#transient-popups).
+
+**PR Inbox.** Pull requests that need you (review requested, assigned, authored, mentioned) across every signed-in account, including repositories that aren't cloned, with a PR view tab per request. The daemon polls, so alerts arrive with the UI closed. A local worktree per PR is made only on demand; a row can offer **Open worktree**, **Open project** or **Clone owner/repo...** (the user's own `git clone`). UI: board 5. Code: `crates/coqod/src/inbox/`, `crates/coqo/src/inbox/`, `crates/coqo/src/pr_view/`, `crates/githost`. [ADR 0039](adr/0039-githost.md), [design](design/pr-inbox.md).
+
+**Problems.** The status-bar count and pane of diagnostics. Code: `crates/coqo/src/problems/`. [design](design/problems.md).
+
+**Project.** A repository with all its worktrees, or a folder in no repository; one rail button each. See *Workspace*. [ADR 0028](adr/0028-worktrees-and-projects.md).
+
+**Provenance.** Which agent session last changed a file, when, and how sure Coqo is, recorded by the daemon per file (not per hunk). It sets the default target of "Send to agent" and the "made by Claude in ..." header. Keeping the user's search-replace and file-tree changes out of "turn" evidence is an open issue. Code: `crates/coqod/src/provenance/`. [ADR 0022](adr/0022-review-threads.md).
+
+**Rail (workspace rail).** The 52 px strip at the far left: one button per project with its initials, badges for waiting, failed and working agents, and the agents overview and bell at the bottom. Dragging to reorder is an open issue. UI: board 1. Code: `crates/coqo/src/shell/rail.rs`. [design](design/workbench.md).
+
+**Review thread.** A comment thread on code, pinned by anchor; one model for local diffs (backend `local`) and GitHub (backend `host`). Agent replies arrive through `reply_to_review`. Code: `crates/coqod/src/threads/`. [ADR 0022](adr/0022-review-threads.md).
+
+**Session.** An agent conversation, owned by the daemon (`sessions/*` methods), with a state: `idle`, `working`, `needs_input`, `needs_permission`, `blocked`, `error`, `done`. A *chat tab* views it; closing the tab doesn't end it. Code: `crates/agents`, `crates/coqod/src/agents.rs`. [ADR 0015](adr/0015-agent-state-and-status.md).
+
+**Session panel.** The 300 px column at the right of a chat tab: status card, plan, acceptance criteria, walkthroughs, changes, rules, and the skeleton's stage line. UI: board 1. Code: `crates/coqo/src/chat/tab/`.
+
+**Shape (skeleton element kind).** A skeleton element for new or changed files, types and signatures, written as stub code with unimplemented bodies. The other kind is *Flow*.
+
+**Skeleton.** Coqo's plan mode: before writing a change the agent proposes its structure (stub files and ordered intent steps) with decisions; the user reads it in place, edits it and approves, and nothing is written before approval. Approval means understanding: every decision answered and every element seen. States: `proposed`, `changes_requested`, `approved`, `superseded`, `abandoned`. Setting `skeleton.mode`: `always`, `auto`, `never`. UI: board 9 (**Skeleton review**), plus the chat card and the session panel's stage line (Skeleton, Build, Walkthrough). Code: `crates/coqo/src/skeleton/`, `crates/coqod/src/skeletons/`, `crates/coqod/src/skeleton_mode.rs`. [PLAN §7.11](PLAN.md), [ADR 0035](adr/0035-skeleton-plan-mode.md), [0036](adr/0036-skeletons.md), [design](design/skeleton.md).
+
+**Skill.** A Claude Code skill (`SKILL.md`). Skills and plugins belong to the harness; Coqo never installs or bundles the user's. See *Coqo plugin*.
+
+**Step (walkthrough step).** One stop in a walkthrough: title, kind (`entry_point`, `flow`, `data_model`, `logic`, `edge_case`, `test`, `config`, `migration`), anchors, what, why and risks. Not the same as a skeleton's flow *step* (one line of intent). [PLAN §7.6](PLAN.md).
+
+**Symbol index.** The daemon's workspace-wide index of declarations (all roots, with unsaved buffers over it), used by the palette's symbol search, the `find_symbol` and `find_references_approx` tools and *fallback navigation*. Code: `crates/symbols`, `crates/coqod/src/symbols/`. [ADR 0043](adr/0043-workspace-symbol-index.md). Public symbols and signatures also come from `crates/syntax` (an open issue).
+
+**Syntax layer.** Tree-sitter highlighting, folding and symbol extraction; always on. Code: `crates/syntax`. [ADR 0011](adr/0011-syntax-layer.md).
+
+**Terminal.** An integrated terminal tab running a PTY in the daemon, so it survives UI restarts. Code: `crates/coqo/src/terminal/`, `crates/coqod/src/terminal/`. [ADR 0009](adr/0009-daemon-terminals.md), [design](design/terminal.md).
+
+**Terminal mode.** A Claude session where Coqo runs the user's official `claude` TUI in a daemon PTY (with `--mcp-config`) instead of through ACP. Coqo can't change the TUI's mode or answer its dialogs, so skeleton plan mode degrades there. Code: `crates/coqod/src/terminal/agent.rs`. [ADR 0005](adr/0005-claude-integration.md).
+
+**Trace explorer.** See *Live trace*.
+
+**Walkthrough.** An agent's explanation of a change as ordered *steps* anchored in the diff, with what/why/risks, acceptance-criteria refs and a *coverage guard*. Published with `publish_walkthrough`; stored in `coqo.db`, optionally committed in `.coqo/walkthroughs/` or attached to a PR. The player lists steps with progress and opens each as an *in-code card*; steps can name skeleton elements (`skeleton_refs`). UI: board 3 (**Code walkthrough**). Code: `crates/coqo/src/walkthrough/`, `crates/coqod/src/walkthroughs/`. [ADR 0020](adr/0020-walkthroughs.md), [design](design/walkthrough.md).
+
+**Welcome back.** The summary banner of what happened while the UI was away; part of the *Agents overview*. Code: `crates/coqo/src/agents/away.rs`.
+
+**Workbench.** The main window: top bar, rail, sidebar, dock, status bar. UI: board 1. Code: `crates/coqo/src/shell.rs`. [design](design/workbench.md).
+
+**Workspace.** One folder (or several roots) the daemon tracks, with its own files, chats, terminals, git state and saved layout. In a git repository each *worktree* is its own workspace. A window shows one workspace; background ones keep their agents running. Code: `crates/coqod/src/workspace/`, `crates/kernel/src/workspace.rs`. [ADR 0028](adr/0028-worktrees-and-projects.md).
+
+**Worktree.** A git worktree of a repository, and its own workspace. The sidebar's **worktree switcher** moves the window between them and creates or removes them (never with `--force`); a PR can get one on demand. Code: `crates/coqo/src/worktrees.rs`, `crates/git/src/worktree.rs`. [ADR 0028](adr/0028-worktrees-and-projects.md), [design](design/workbench.md).
+
+## Terms whose meaning drifted from the PLAN
+
+- **Mods.** PLAN v1 said "everything is a mod". That is gone (see the removed list). Older ADRs (0014, 0018, 0023, 0025, 0032, 0033) still say "mod" and "mod tool"; read them through [ADR 0046](adr/0046-remove-the-mod-system.md). "Files mod", "maven mod" and "git mod" in issue titles mean the feature's own crate (`crates/git`, `crates/search`, ...).
+- **Workspace vs project vs worktree.** The v1 PLAN had one rail icon per workspace; it is now one per *project*, and each worktree is a workspace ([ADR 0028](adr/0028-worktrees-and-projects.md)).
+- **Chat vs session.** PLAN §7.3 says "chat" for both; the daemon owns *sessions* and a chat tab is a view of one.
+- **Skeleton and drift guard.** PLAN §7.11 specifies the drift guard and the grouped walkthrough; the shipped skeleton has neither yet.
+- **Popover.** The PLAN's "popover" for questions and steps is what the maintainer calls the *in-code card*.
+- **Bolt.** The PLAN's wording may suggest a labelled control; it is an icon only, with the words in the tooltip ([design](design/bolt.md)).
+- **Claude-only.** The PLAN centres Claude; the chat is meant to stay agent-neutral (ACP).
+
+## Removed or dropped concepts
+
+- **The mod system:** the mod API (`coqo-mod-api`), the WASM and process mod hosts (`mod-host-wasm`, `mod-host-proc`), the mod manifest and marketplace, installing mods from GitHub, "everything is a mod", the mod boundary check, spikes S7 and S10, and milestone M2. Removed in #485, [ADR 0046](adr/0046-remove-the-mod-system.md) (it supersedes ADR 0033). The kernel registries stayed. Claude Code plugins and skills are unchanged and belong to the harness.
+- **`mods/git` and `mods/search`.** Now `crates/git` (`coqo-git`) and `crates/search` (`coqo-search`).
+- **"Mod SDK docs and example mods"** in the M10 docs-site issue: the mod part no longer applies.
+- **Key hints in UI text** ("press X to ..."): not allowed; see [design/README.md](design/README.md).
