@@ -2269,3 +2269,20 @@ fn skeleton_screenshots() {
         shoot(&mut cx, format!("coqo-skeleton-ready-{name}.png"));
     }
 }
+
+#[test]
+fn the_intent_renders_as_markdown() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let session = session(&mut ui, &daemon, &project);
+    let mut d = draft(POLICY);
+    d["summary"] = json!("## Plan\n\n- first\n- second\n- third\n\nUse `refund()` and **cap** it.");
+    let id = propose(&mut ui, &daemon, &session, d);
+    ui.open_review(&id);
+    // Raw, the text would be a line or two; rendered, the heading, the
+    // three list items and the paragraph stack.
+    ui.frame(|window, _| {
+        let b = window.find("skeleton-overview-summary").bounds();
+        assert!(b.size.height > px(90.), "the intent is not rendered: {b:?}");
+    });
+}
