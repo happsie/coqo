@@ -118,10 +118,40 @@ The CHATS section lists the current workspace's open sessions, newest first, wit
 Below a problem go the provider's buttons, in the primary style:
 
 - When a provider isn't set up (Claude Code before its ACP adapter is installed), the list shows the provider's own message and its setup buttons, such as **Install Claude ACP adapter (npm)**. Nothing installs until the button is pressed. While it runs, the list says what is running. When it finishes, the chat starts.
-- When the provider needs a login, the button is **Open `claude` in a terminal**. It opens a terminal tab in the workspace running the user's own `claude`, where they `/login`.
-- The chat tab's sign-in banner carries the same button.
+- When the provider needs a login, the button is the provider's sign-in action, for Claude Code **Open `claude` in a terminal**. It opens a terminal tab in the workspace running the user's own `claude`, where they `/login`. The text says "Sign in to the agent in its own tool.", then the action's `description` (Claude's: "Run `claude` in a terminal and use `/login` there."), then "Then send your message again. Coqo never sees or stores your login." An agent without a description gets the neutral sentences only.
+- The chat tab's sign-in banner carries the same button and text.
 
 ![The CHATS list before Claude's adapter is installed, dark](screenshots/setup-dark.png)
+
+## Agent neutrality (#604)
+
+The chat talks ACP so that any ACP agent can sit behind it (Codex, Gemini, a custom agent), not only Claude Code. This is the rule for which code may know about Claude:
+
+- **May know Claude:** `crates/agent-claude` (finding `claude`, the adapter install, launch, the session `_meta` with its Agent SDK options, the guide, the plugin, the setup and sign-in wording) and terminal mode (`crates/coqod/src/terminal/agent.rs`, which runs the `claude` TUI). In the protocol, `CLAUDE_PROVIDER_ID` names the provider and nothing more.
+- **Must stay neutral:** `crates/acp-host`, `crates/agents`, `crates/protocol` and `crates/coqo` (the chat, commit drafts, PR walkthroughs, questions). They decide from ACP alone: a tool call's `kind`, `status`, `content` and locations; a permission option's `kind` and id (never its position or name); session modes and config-option categories; `available_commands`; `usage_update`; `session_info_update`; MCP elicitation forms. They never decide by a tool name (`Bash`, `Edit`, `Task`), a model id (`opus`, `haiku`), a mode id (`plan`, `default`, `acceptEdits`), a slash-command name or a provider id.
+- **Words:** user-facing text in shared code says "the agent" or the provider's name (`ProviderInfo.name`). Agent-specific instructions come from the provider: `ProviderStatus.message`, and a `ProviderAction`'s `label` and `description`.
+- **Adapter hooks:** shared code may read a Claude adapter shape only as a labelled hook. Its doc comment says "Adapter hook (Claude)" or names the adapter's shape. It has to be tolerant, so that an agent that doesn't send the shape gets the plain ACP behaviour. Each hook is listed below with the issue that moves it into `crates/agent-claude` (#639). Don't add a hook without a follow-up issue.
+- **Fallbacks:** when an agent doesn't send something (no plan mode, no tool name, no usage, no sign-in help), the feature degrades safely and visibly. It never assumes Claude.
+- **Tests:** fixtures may be shaped like Claude's adapter. Where behaviour depends on the agent, add a run against the fake ACP agent's plain profile too (`FAKE_ACP_PLAIN=1`: no Claude `_meta`, modes `ask` and `auto` without `plan`).
+
+What the #604 review found in shared code, and where each finding goes:
+
+| Where | Assumes | A generic ACP agent | Status |
+|---|---|---|---|
+| `acp-host` `convert.rs` `tool_name` | `_meta.claudeCode.toolName` | no name; stats count it by kind | hook → #639 |
+| `acp-host` `convert.rs` `editor_tools_failed` | the adapter's `mcpServerStatus` notice | no "editor tools failed" banner | hook → #639 |
+| `acp-host` `host.rs`, `convert.rs` | legacy `_auth/status_update`; `claudeai` auth kind | ACP `auth/status_update` only | hook → #639 |
+| `acp-host` `elicit.rs` | an option preview in `_meta.*.preview` | no preview | hook → #639 |
+| `agents` `tool_use.rs` | Claude Code's `mcp__<server>__<tool>` names | `coqo-editor` tools count as the agent's | hook → #639 |
+| chat `tab.rs` `COMPACTION_TITLE` | the adapter's "Compact conversation" call | its own title | hook → #639 |
+| `agents` `manager.rs` `PLAN_MODE` | the plan mode's id is `plan` | no plan mode; the skeleton gate still refuses edits | #640 |
+| `git/draft.rs` `ASKING_MODE`, `cheap_settings` | the `default` mode asks; Haiku is cheap | stays in its mode; lowest effort | #640 |
+| `agent-claude` guide, `pr_view/walkthrough.rs` | the guide and the walkthrough skill reach Claude only; the prompt branches on the provider id | no guide; a skill it doesn't have | #641 |
+| chat `mod.rs` `PREFERRED_PROVIDER` | Claude first | the first available provider | #642 |
+| chat sign-in help | "run `claude` and use `/login`" | neutral text, provider's `description` | fixed in #604 |
+| chat rules note, context tooltip | "Claude's permission requests", "Claude Code compacts" | neutral text | fixed in #604 |
+
+The review found these neutral already: permission cards and rules, which work by ACP kind and raw-input keys such as `command`/`cmd`, `file_path`/`path` and `cwd`/`workdir`. Also the model and mode menus (ACP config-option categories), slash commands (`available_commands`), titles, usage, plan approval (`switch_mode`), elicitation questions and the client capabilities Coqo advertises. The context meter's compaction threshold (#602) and live tool calls and subagents (#603) have to follow the same rule.
 
 ## Reattaching
 

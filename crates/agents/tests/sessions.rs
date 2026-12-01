@@ -1163,11 +1163,13 @@ async fn setup_status_and_actions_over_the_protocol() {
     let install = ProviderAction {
         id: "install".into(),
         label: "Install the adapter".into(),
+        description: None,
         run: ProviderActionRun::Daemon,
     };
     let sign_in = ProviderAction {
         id: "sign-in".into(),
         label: "Open `claude` in a terminal".into(),
+        description: None,
         run: ProviderActionRun::Terminal {
             program: "/usr/bin/claude".into(),
             args: vec![],

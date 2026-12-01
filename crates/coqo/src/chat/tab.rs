@@ -58,11 +58,11 @@ use coqo_ui::{
 
 use super::{
     CancelTurn, ForkChat, KIND, OpenLocation, OpenTerminal, RenameChat, RetryPrompt, RunInTerminal,
-    SIGN_IN_HELP, StartFromChat, agent_dot, attention_label,
+    StartFromChat, agent_dot, attention_label,
     diff::{DiffLine, DiffPreview, LineKind, file_name},
     list::ChatList,
     rename::{self, Place},
-    state_color, state_name,
+    sign_in_help, state_color, state_name,
     transcript::{Entry, NoticeKind, ToolEntry, Transcript, block_text},
 };
 use crate::activity::AgentActivity;
@@ -1601,10 +1601,12 @@ impl ChatTab {
             .is_some_and(|a| a.kind == AuthKind::None);
         if self.transcript.sign_in.is_some() || signed_out {
             // The provider's own sign-in tool, in a terminal tab.
-            let sign_in = self
+            let provider = self
                 .info
                 .as_ref()
-                .and_then(|i| self.providers.iter().find(|p| p.id == i.provider))
+                .and_then(|i| self.providers.iter().find(|p| p.id == i.provider));
+            let help = sign_in_help(provider);
+            let sign_in = provider
                 .and_then(|p| p.status.as_ref()?.sign_in.clone())
                 .and_then(|a| match a.run {
                     ProviderActionRun::Terminal { program, args } => {
@@ -1648,7 +1650,7 @@ impl ChatTab {
                                     self.provider_label()
                                 )),
                             )
-                            .child(div().text_color(p.text_muted.hsla()).child(SIGN_IN_HELP))
+                            .child(div().text_color(p.text_muted.hsla()).child(help))
                             .children(button.map(|b| div().flex().child(b))),
                     )
                     .into_any_element(),
@@ -2038,8 +2040,10 @@ fn billing_label(t: &Transcript) -> Option<String> {
     Some(format!("Billing: {label}"))
 }
 
-/// The title of the tool call the Claude adapter reports a context
-/// compaction as (`_meta.claudeCode.toolName` is `compact`).
+/// Adapter hook (Claude): the title of the tool call the Claude adapter
+/// reports a context compaction as (`_meta.claudeCode.toolName` is
+/// `compact`). Another agent's tool calls never match it, so they show
+/// their own titles; #639 moves it behind the adapter.
 const COMPACTION_TITLE: &str = "Compact conversation";
 
 /// What a tool call's row says: its title, except for the compaction
@@ -2068,14 +2072,14 @@ fn context_fill(t: &Transcript) -> Option<f32> {
     }
 }
 
-/// The tokens behind the context fill, for its tooltip. The adapter reports
-/// the used tokens and the context size; it doesn't report where Claude Code
-/// auto-compacts, so no threshold is shown.
+/// The tokens behind the context fill, for its tooltip. ACP's
+/// `usage_update` reports the used tokens and the context size; no agent
+/// reports where it compacts, so no threshold is shown (#602).
 fn context_tip(t: &Transcript) -> Option<String> {
     let usage = t.usage.as_ref()?;
     match (usage.used_tokens, usage.context_size) {
         (Some(used), Some(size)) => Some(format!(
-            "{} of {} tokens in context. Claude Code compacts it automatically near the limit.",
+            "{} of {} tokens in context. The agent may compact it near the limit.",
             format_tokens(used),
             format_tokens(size)
         )),

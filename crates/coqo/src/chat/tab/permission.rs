@@ -660,7 +660,7 @@ impl ChatTab {
                     .px_2()
                     .text_color(p.text_muted.hsla())
                     .child(SharedString::from(
-                        "Your saved answers to Claude's permission requests in this workspace.",
+                        "Your saved answers to agents' permission requests in this workspace.",
                     )),
             );
         if rules.is_empty() {

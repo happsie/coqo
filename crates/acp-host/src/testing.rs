@@ -72,6 +72,10 @@
 //!   `session/set_config_option` changes them (a `mode` change also sends
 //!   `current_mode_update`). A new process starts each session, resumed
 //!   or loaded, from these defaults.
+//! - `FAKE_ACP_PLAIN=1`: a plain ACP agent with none of the Claude
+//!   adapter's shapes (#604): its modes are `ask` ("Ask first", the
+//!   current one) and `auto`, with no `plan`, and `tool <name>` sends the
+//!   tool call with no `_meta` (its title is the name).
 //! - `FAKE_ACP_LOG=<file>`: appends one JSON line per event: `start` (argv
 //!   pid, argv and the `CLAUDE*`/`FAKE_ACP*` variables), then
 //!   each request with its params.
@@ -353,6 +357,12 @@ fn notify(cx: &ConnectionTo<Client>, id: &acp::SessionId, update: acp::SessionUp
 
 fn modes() -> acp::SessionModeState {
     let mode = |id: &str, name: &str| acp::SessionMode::new(acp::SessionModeId::new(id), name);
+    if flag("FAKE_ACP_PLAIN") {
+        return acp::SessionModeState::new(
+            acp::SessionModeId::new("ask"),
+            vec![mode("ask", "Ask first"), mode("auto", "Auto")],
+        );
+    }
     acp::SessionModeState::new(
         acp::SessionModeId::new("default"),
         vec![
@@ -619,9 +629,11 @@ async fn turn(
             "tool" => {
                 let mut call = acp::ToolCall::new(acp::ToolCallId::new(format!("tool-{n}")), rest);
                 call.status = acp::ToolCallStatus::Completed;
-                call.meta = json!({"claudeCode": {"toolName": rest}})
-                    .as_object()
-                    .cloned();
+                if !flag("FAKE_ACP_PLAIN") {
+                    call.meta = json!({"claudeCode": {"toolName": rest}})
+                        .as_object()
+                        .cloned();
+                }
                 notify(&cx, &id, acp::SessionUpdate::ToolCall(call.clone()));
                 notify(&cx, &id, acp::SessionUpdate::ToolCall(call));
             }

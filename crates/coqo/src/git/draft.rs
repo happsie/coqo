@@ -44,7 +44,8 @@ use crate::daemon::{Daemon, DaemonEvent};
 pub const SESSION_TITLE: &str = "Commit message";
 /// The mode a draft runs in, when the agent has it: Claude Code's "Manual",
 /// which asks before every change. Not `plan`: Claude Code runs plan mode
-/// on a model of its own, whatever the session's model says.
+/// on a model of its own, whatever the session's model says. Claude's id:
+/// #640 has the provider name the role instead.
 const ASKING_MODE: &str = "default";
 
 /// The button's tooltip while the provider list loads.

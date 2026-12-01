@@ -10,7 +10,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Acceptance criteria.** What "done" means for an agent's task: a list the agent states with `set_acceptance_criteria` (ids `AC1`, `AC2`, ...), marks met or failed with evidence, and the user can edit. Walkthrough steps refer to them (`criteria_refs`). UI: the chat's session panel (board 1); they crowd the walkthrough steps list (open issue). Code: `crates/agents/src/criteria.rs`, `crates/coqo/src/chat/`. [ADR 0017](adr/0017-acceptance-criteria.md).
 
-**ACP.** The Agent Client Protocol. Coqo is an ACP client (a "host"), so any ACP agent can sit behind the chat. Claude runs through the Claude Agent ACP adapter on the user's own `claude`. The chat is meant to stay agent-neutral, not Claude-only. Code: `crates/acp-host`, `crates/agent-claude`. [ADR 0005](adr/0005-claude-integration.md).
+**ACP.** The Agent Client Protocol. Coqo is an ACP client (a "host"), so any ACP agent can sit behind the chat. Claude runs through the Claude Agent ACP adapter on the user's own `claude`. The chat stays agent-neutral, not Claude-only: only `crates/agent-claude` and labelled adapter hooks may know about Claude ([design](design/chat.md#agent-neutrality-604)). Code: `crates/acp-host`, `crates/agent-claude`. [ADR 0005](adr/0005-claude-integration.md).
 
 **Agent session.** See *Session*.
 
@@ -152,7 +152,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 - **Skeleton and drift guard.** PLAN §7.11 specifies the drift guard and the grouped walkthrough; the shipped skeleton has neither yet.
 - **Popover.** The PLAN's "popover" for questions and steps is what the maintainer calls the *in-code card*.
 - **Bolt.** The PLAN's wording may suggest a labelled control; it is an icon only, with the words in the tooltip ([design](design/bolt.md)).
-- **Claude-only.** The PLAN centres Claude; the chat is meant to stay agent-neutral (ACP).
+- **Claude-only.** The PLAN centres Claude; the chat stays agent-neutral (ACP). Which code may know about Claude is set out in [design/chat.md](design/chat.md#agent-neutrality-604).
 
 ## Removed or dropped concepts
 

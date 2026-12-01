@@ -3877,6 +3877,8 @@ export type ProtocolVersion = {
 
 /** A button for a provider's setup. */
 export type ProviderAction = {
+  /** What to do with it, in a sentence the client shows beside it, such as how to sign in once the agent's own tool is open. Agent-specific wording comes from the provider here, never from the client. */
+  description?: string | null;
   /** Action id, for `agents/runAction`. */
   id: string;
   /** Button label, such as `Install Claude ACP adapter (npm)`. */
