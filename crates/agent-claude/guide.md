@@ -17,6 +17,5 @@ Three rules:
 - **propose_skeleton**: a change's skeleton, before you write it; it waits for the review (or `wait: false`, then await_skeleton).
 - **publish_walkthrough**: when you finish a change, before saying it's done.
 - **reply_to_review**: one reply per review thread, after fixing it.
-- **propose_review_comments**: findings of a PR review Coqo asks for.
 - **lsp_definition, lsp_references, lsp_implementations, lsp_type_hierarchy, lsp_call_hierarchy, lsp_workspace_symbols**: navigate like the user, when intellisense is on; results: file:line, text. Otherwise find_symbol and find_references_approx, before grepping.
 

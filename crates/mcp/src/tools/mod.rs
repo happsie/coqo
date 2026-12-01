@@ -24,7 +24,6 @@
 //! | `await_skeleton` | wait for the review of an earlier skeleton | `skeletons/watch` |
 //! | `publish_walkthrough` | a code walkthrough of the finished change, checked in full | `walkthroughs/create` |
 //! | `reply_to_review` | answer a thread of the user's code review, optionally resolving it | `review/reply` |
-//! | `propose_review_comments` | a pull request review's findings, as drafts the user accepts, edits or discards | `prs/proposeDrafts` |
 //! | `find_symbol` | where definitions are in the workspace, by (fuzzy) name, kind and path | `symbols/search` |
 //! | `find_references_approx` | an identifier's references by name and scope, labelled approximate | `symbols/search`, `symbols/referencesAt`, `fs/read` |
 //!
@@ -41,7 +40,6 @@ use serde_json::{Map, Value, json};
 
 use crate::registry::{Tool, ToolContext, ToolError, ToolRegistry};
 
-mod ai_review;
 mod criteria;
 pub mod daemon;
 mod editor;
@@ -53,7 +51,6 @@ mod status;
 mod symbols;
 mod walkthrough;
 
-pub use ai_review::ProposeReviewCommentsTool;
 pub use criteria::SetAcceptanceCriteriaTool;
 pub use editor::{EditorContextTool, EditorRevealTool};
 pub use questions::{AnnotateTool, AskQuestionTool, AwaitAnswerTool};
@@ -65,7 +62,7 @@ pub use walkthrough::PublishWalkthroughTool;
 
 /// Register the core tools.
 pub fn core(registry: &ToolRegistry) {
-    let tools: [Arc<dyn Tool>; 14] = [
+    let tools: [Arc<dyn Tool>; 13] = [
         Arc::new(EditorContextTool),
         Arc::new(EditorRevealTool),
         Arc::new(SetStatusTool),
@@ -77,7 +74,6 @@ pub fn core(registry: &ToolRegistry) {
         Arc::new(AwaitSkeletonTool),
         Arc::new(PublishWalkthroughTool),
         Arc::new(ReplyToReviewTool),
-        Arc::new(ProposeReviewCommentsTool),
         Arc::new(FindSymbolTool),
         Arc::new(FindReferencesTool),
     ];

@@ -90,9 +90,6 @@ pub const SKELETON_MODE: &str = "skeleton.mode";
 pub const PULL_MODE: &str = "git.pull_mode";
 /// `git.auto_fetch_minutes`: fetch every n minutes; 0 is off.
 pub const AUTO_FETCH_MINUTES: &str = "git.auto_fetch_minutes";
-/// `review.skill`: the review skill the PR view's AI review runs (#110),
-/// a Claude Code skill's name or a `SKILL.md` path; empty: none chosen.
-pub const REVIEW_SKILL: &str = "review.skill";
 
 /// The defaults of the settings the UI reads, for before the daemon sent
 /// the schema (they match `coqod`'s `settings::workbench`).
@@ -111,7 +108,6 @@ fn ui_default(key: &str) -> Option<Value> {
         SKELETON_MODE => Value::String("auto".into()),
         PULL_MODE => Value::String("ff-only".into()),
         AUTO_FETCH_MINUTES => Value::from(0),
-        REVIEW_SKILL => Value::String(String::new()),
         _ => return None,
     })
 }

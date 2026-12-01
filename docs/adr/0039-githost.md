@@ -254,9 +254,11 @@ Added with #257: a change request's review threads use the unified thread model 
   - Against `MockHost`'s call log (`Call::is_visible_write`): threads, replies, edits and deletions touch only the pending review, and a submit is the single visible write, with its verdict and body.
   - Against the UI's `StaticBackend` write log (`PrWrite::posts`): every click short of Submit writes only to the pending review.
 - The UI is in [the design note](../design/pr-inbox.md#your-review-107).
-- **AI review drafts (#110)** are accepted into the same pending review; see the next section.
+- **AI review drafts (#110)** were accepted into the same pending review; deferred (#614), see the next section.
 
 ## AI review drafts (#110)
+
+> **Deferred (#614).** The AI review tab, `review.skill`, `prs/reviewSession`, `prs/proposeDrafts` and the other `prs/*Draft*` routes, the `propose_review_comments` tool and the drafts table (dropped by global migration 24) were removed: the review-skill setup was too loose and its empty state did not fit Coqo. Git history keeps the design below for a later redesign; nothing in it is current.
 
 The PR view's **AI review** tab runs a review skill the user chose on the change request, and the skill's findings come back as **drafts**: comments only the user sees, until they add them to their review. Nothing is posted, accepted or written to the host by the agent.
 

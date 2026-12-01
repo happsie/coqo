@@ -41,8 +41,7 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      note to lines; set_acceptance_criteria again as you verify each criterion; \
      publish_walkthrough when you finish a change, before \
      saying it is done; reply_to_review once per thread when the user sends you a code review \
-     from Coqo; propose_review_comments for every finding when Coqo asks you to review a pull \
-     request (they are drafts for the user, never posted); find_symbol before grepping for \
+     from Coqo; find_symbol before grepping for \
      where a class, function or field is defined, and find_references_approx for its uses (by \
      name, without types). Paths are absolute or relative to a \
      workspace root; \

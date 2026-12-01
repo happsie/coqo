@@ -38,10 +38,6 @@ pub const INBOX_POLL_INTERVAL: &str = crate::inbox::POLL_INTERVAL;
 /// `inbox.worktree_grace_h`: hours a merged or closed pull request's local
 /// worktree is kept before cleanup (#108).
 pub const INBOX_WORKTREE_GRACE: &str = crate::pr_worktree::GRACE_SETTING;
-/// `review.skill`: the review skill the PR view's AI review runs (#110): a
-/// Claude Code skill's name, or the path of a `SKILL.md`; empty offers
-/// Coqo's default review.
-pub const REVIEW_SKILL: &str = "review.skill";
 /// `editor.format_on_save`: saving a file formats it first with its
 /// language server (#50).
 pub const FORMAT_ON_SAVE: &str = "editor.format_on_save";
@@ -200,24 +196,6 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
                      changes of your own.",
             )
             .user_only(),
-        ],
-    )?;
-    // Read by the PR view's AI review tab before a run (#110). Per
-    // workspace too: a repository's `.coqo/settings.toml` names its
-    // team's skill.
-    cx.register_settings(
-        SettingsSection::new("review".parse()?, "AI review")
-            .with_description(
-                "The review skill an agent runs on a pull request. It only drafts \
-                 comments; you accept, edit or discard each one.",
-            )
-            .with_order(36),
-        [
-            Setting::string(REVIEW_SKILL.parse()?, "Review skill", "").with_description(
-                "The name of a Claude Code skill you have (from a plugin, or in your \
-                 skills folder), or the path of a SKILL.md. Empty: the AI review tab \
-                 offers Coqo's default review.",
-            ),
         ],
     )?;
     // Read by the file tab before it saves (#50). Per workspace too: a

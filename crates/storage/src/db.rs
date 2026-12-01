@@ -497,6 +497,16 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ALTER TABLE skeletons ADD COLUMN unheard INTEGER NOT NULL DEFAULT 0;
         ",
     },
+    Migration {
+        version: 24,
+        name: "drop ai review drafts",
+        // The AI review tab was removed (#614, ADR 0032 *deferred*); its
+        // drafts table (migration 22) goes with it.
+        sql: "
+            DROP INDEX IF EXISTS ai_review_drafts_change;
+            DROP TABLE IF EXISTS ai_review_drafts;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.
