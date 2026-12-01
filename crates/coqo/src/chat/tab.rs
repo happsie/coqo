@@ -22,6 +22,7 @@ mod findings;
 mod permission;
 mod question;
 mod skeletons;
+mod tools;
 mod walkthroughs;
 
 #[cfg(test)]
@@ -36,8 +37,8 @@ use coqo_protocol::{
         AgentState, AuthKind, Cancel, ContentBlock, EditorTools, Get, PermissionOptionKind,
         PermissionOutcome, PermissionRequest, PermissionRequestId, PlanEntryStatus,
         ProviderActionRun, ProviderInfo, Providers, RespondPermission, RespondPermissionParams,
-        SessionId, SessionInfo, SessionParams, SessionSnapshot, SessionUpdate, ToolCallContent,
-        ToolCallStatus, ToolGroup, ToolKind, ToolUse, Updates,
+        SessionId, SessionInfo, SessionParams, SessionSnapshot, SessionUpdate, ToolCallStatus,
+        ToolGroup, ToolKind, ToolUse, Updates,
     },
     methods::{questions::ThreadPrompt, threads::ReviewLink},
 };
@@ -45,10 +46,10 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::TabItem,
     gpui::{
-        AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-        FontWeight, Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListState,
-        ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-        Subscription, Task, Window, div, list, prelude::FluentBuilder as _, px, relative,
+        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
+        Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _,
+        Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+        Window, div, list, prelude::FluentBuilder as _, px, relative,
     },
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
@@ -57,21 +58,19 @@ use coqo_ui::{
 };
 
 use super::{
-    CancelTurn, ForkChat, KIND, OpenLocation, OpenTerminal, RenameChat, RetryPrompt, RunInTerminal,
+    CancelTurn, ForkChat, KIND, OpenLocation, RenameChat, RetryPrompt, RunInTerminal,
     StartFromChat, agent_dot, attention_label,
     diff::{DiffLine, DiffPreview, LineKind, file_name},
     list::ChatList,
     rename::{self, Place},
     sign_in_help, state_color, state_name,
-    transcript::{Entry, NoticeKind, ToolEntry, Transcript, block_text},
+    transcript::{Entry, NoticeKind, Transcript},
 };
 use crate::activity::AgentActivity;
 use crate::daemon::{Daemon, DaemonError, DaemonEvent, EventStream};
 
 /// Width of the reading column.
 const COLUMN: f32 = 760.;
-/// Lines of tool output shown when a tool call is expanded.
-const MAX_OUTPUT_LINES: usize = 40;
 
 /// Where a menu was painted and how wide the window is.
 type MenuGeometry =
@@ -121,6 +120,11 @@ pub struct ChatTab {
     findings: findings::Findings,
     /// The workspace's skeletons, for the skeleton cards (#420).
     skeletons: Option<Entity<crate::skeleton_status::WorkspaceSkeletons>>,
+    /// The wall clock in milliseconds since the Unix epoch, for the elapsed
+    /// time of running tool calls (a fixed clock in tests).
+    clock: std::rc::Rc<dyn Fn() -> i64>,
+    /// Redraws once a second while a tool call runs, for its elapsed time.
+    ticker: Option<Task<()>>,
     _updates: Option<Task<()>>,
     _index: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -205,6 +209,8 @@ impl ChatTab {
             questions: question::QuestionCards::new(cx.focus_handle()),
             findings: findings::Findings::default(),
             skeletons: None,
+            clock: std::rc::Rc::new(crate::alerts::now_ms),
+            ticker: None,
             _updates: None,
             _index: None,
             _subscriptions: subscriptions,
@@ -372,6 +378,7 @@ impl ChatTab {
         }
         self.scan_findings(cx);
         self.reveal_pending();
+        self.tick_while_tools_run(cx);
         cx.notify();
     }
 
@@ -1193,191 +1200,6 @@ impl ChatTab {
                 )
             })
             .into_any_element()
-    }
-
-    fn render_tool(&self, ix: usize, tool: &ToolEntry, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let call = &tool.call;
-        let open = self.expanded.contains(&ix);
-        let (added, removed) = tool.counts();
-        let title = tool_title(call);
-        let status: AnyElement = match call.status {
-            ToolCallStatus::Failed => div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_color(p.rose.hsla())
-                .child(icon(Icon::CircleX, px(12.), p.rose.hsla()))
-                .child("failed")
-                .into_any_element(),
-            ToolCallStatus::InProgress => div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .text_color(p.blue.hsla())
-                .child(icon(Icon::LoaderCircle, px(12.), p.blue.hsla()))
-                .child("running")
-                .into_any_element(),
-            _ if !tool.diffs.is_empty() => div()
-                .flex()
-                .gap_2()
-                .child(div().text_color(p.green.hsla()).child(format!("+{added}")))
-                .when(removed > 0, |d| {
-                    d.child(div().text_color(p.rose.hsla()).child(format!("−{removed}")))
-                })
-                .into_any_element(),
-            ToolCallStatus::Pending => div()
-                .text_color(p.text_subtle.hsla())
-                .child("pending")
-                .into_any_element(),
-            ToolCallStatus::Completed => {
-                icon(Icon::Check, px(12.), p.sage.hsla()).into_any_element()
-            }
-        };
-        let header = div()
-            .id(("chat-tool", ix))
-            .test_support()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .px(px(14.))
-            .py(px(9.))
-            .cursor_pointer()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .child(icon(
-                        if open {
-                            Icon::ChevronDown
-                        } else {
-                            Icon::ChevronRight
-                        },
-                        px(12.),
-                        p.text_muted.hsla(),
-                    ))
-                    .child(icon(kind_icon(call.kind), px(13.), p.text_muted.hsla()))
-                    .child(div().truncate().child(title)),
-            )
-            .child(status)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)));
-
-        let mut card = div()
-            .flex()
-            .flex_col()
-            .rounded(px(12.))
-            .bg(p.surface.hsla())
-            .font_family(m.font_mono.clone())
-            .text_size(px(12.))
-            .child(header);
-        // An agent's command in a daemon terminal: open it in a tab (shown
-        // collapsed too, so a running command is one click away).
-        let terminals: Vec<u64> = call
-            .content
-            .iter()
-            .filter_map(|c| match c {
-                ToolCallContent::Terminal { terminal_id } => terminal_id.parse().ok(),
-                _ => None,
-            })
-            .collect();
-        if !terminals.is_empty() {
-            card = card.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_3()
-                    .px(px(14.))
-                    .pb(px(9.))
-                    .children(terminals.into_iter().enumerate().map(|(n, id)| {
-                        let focus = self.focus.clone();
-                        div()
-                            .id(ElementId::Name(format!("chat-terminal-{ix}-{n}").into()))
-                            .test_support()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_color(p.blue.hsla())
-                            .cursor_pointer()
-                            .child(icon(Icon::Terminal, px(12.), p.blue.hsla()))
-                            .child("Open terminal")
-                            .on_click(move |_, window, cx| {
-                                window.focus(&focus, cx);
-                                window.dispatch_action(Box::new(OpenTerminal { id }), cx);
-                            })
-                    })),
-            );
-        }
-        if open {
-            let mut body = div().flex().flex_col().gap_2().px(px(14.)).pb(px(10.));
-            if !call.locations.is_empty() {
-                body = body.child(div().flex().flex_wrap().gap_3().children(
-                    call.locations.iter().enumerate().map(|(n, loc)| {
-                        let label = match loc.line {
-                            Some(line) => format!("{}:{line}", self.relative(&loc.path)),
-                            None => self.relative(&loc.path).to_owned(),
-                        };
-                        let action = OpenLocation {
-                            path: loc.path.clone(),
-                            line: loc.line,
-                            end: None,
-                        };
-                        let focus = self.focus.clone();
-                        div()
-                            .id(ElementId::Name(format!("chat-location-{ix}-{n}").into()))
-                            .test_support()
-                            .text_color(p.blue.hsla())
-                            .cursor_pointer()
-                            .child(label)
-                            .on_click(move |_, window, cx| {
-                                window.focus(&focus, cx);
-                                window.dispatch_action(Box::new(action.clone()), cx);
-                            })
-                    }),
-                ));
-            }
-            for diff in &tool.diffs {
-                body = body.child(self.render_diff(diff, cx));
-            }
-            let output: Vec<String> = call
-                .content
-                .iter()
-                .filter_map(|c| match c {
-                    ToolCallContent::Content { content } => Some(block_text(content)),
-                    ToolCallContent::Terminal { .. } | ToolCallContent::Diff { .. } => None,
-                })
-                .collect();
-            if !output.is_empty() {
-                let text = output.join("\n");
-                let lines: Vec<&str> = text.lines().collect();
-                let shown = lines
-                    .iter()
-                    .take(MAX_OUTPUT_LINES)
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                body =
-                    body.child(
-                        div()
-                            .p(px(10.))
-                            .rounded(px(8.))
-                            .bg(p.panel.hsla())
-                            .text_color(p.text_muted.hsla())
-                            .whitespace_normal()
-                            .child(shown)
-                            .when(lines.len() > MAX_OUTPUT_LINES, |d| {
-                                d.child(div().pt_1().text_color(p.text_subtle.hsla()).child(
-                                    format!("… {} more lines", lines.len() - MAX_OUTPUT_LINES),
-                                ))
-                            }),
-                    );
-            }
-            card = card.child(body);
-        }
-        card.into_any_element()
     }
 
     fn render_diff(&self, diff: &DiffPreview, cx: &App) -> AnyElement {

@@ -258,6 +258,7 @@ async fn a_fake_provider_drives_a_session_end_to_end() {
         }],
         raw_input: None,
         raw_output: None,
+        ..Default::default()
     };
     let provider = ScriptedProvider::new().turn([
         Step::Update(AgentUpdate::AgentThoughtChunk(text("thinking"))),

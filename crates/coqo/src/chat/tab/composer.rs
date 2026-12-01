@@ -2673,6 +2673,7 @@ mod tests {
             locations: vec![],
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         };
         assert_eq!(tool_title(&call), "Compacting the context…");
         call.status = ToolCallStatus::Completed;

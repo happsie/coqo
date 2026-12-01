@@ -658,6 +658,7 @@ fn edit(id: &str, path: &Path) -> AgentUpdate {
         locations: vec![ToolCallLocation { path, line: None }],
         raw_input: None,
         raw_output: None,
+        ..Default::default()
     })
 }
 

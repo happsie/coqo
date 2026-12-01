@@ -1308,3 +1308,92 @@ async fn a_plain_acp_agent_keeps_its_mode_and_the_skeleton_gate_still_holds() {
     assert!(got.contains(&("other", ToolGroup::Agent)), "{got:?}");
     manager.shutdown().await;
 }
+
+/// Each tool call's last status, content, parent and output, by id.
+fn tool_calls(updates: &[SessionUpdate]) -> std::collections::HashMap<String, ToolCall> {
+    let mut calls = std::collections::HashMap::new();
+    for u in updates {
+        match u {
+            SessionUpdate::ToolCall(c) => {
+                assert!(c.at.is_some(), "the daemon stamps every report: {c:?}");
+                calls.insert(c.id.0.clone(), c.clone());
+            }
+            SessionUpdate::ToolCallUpdate(u) => {
+                assert!(u.at.is_some(), "the daemon stamps every report: {u:?}");
+                let c: &mut ToolCall = calls.entry(u.id.0.clone()).or_default();
+                if let Some(s) = u.status {
+                    c.status = s;
+                }
+                if let Some(content) = &u.content {
+                    c.content.clone_from(content);
+                }
+                if u.parent.is_some() {
+                    c.parent.clone_from(&u.parent);
+                }
+                if u.output.is_some() {
+                    c.output = Some(ToolOutput::default());
+                }
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+/// Long commands, background commands and subagents from an agent the host
+/// has no extensions for (#603): the plain profile, and the Claude-shaped
+/// one through the standard hook. Running, the background job and the
+/// subagent's calls come as plain ACP (statuses and content); no parent and
+/// no display-terminal output, and the host asks for no display terminals.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_and_background_commands_and_subagents_without_extensions_are_plain_acp() {
+    for profile in [&[("FAKE_ACP_PLAIN", "1")][..], &[]] {
+        let env = Env::new();
+        let manager = env.manager(env.provider(profile));
+        let id = manager.create(env.params("ws-1")).await.unwrap().id;
+        let since = head(&manager, &id);
+        let script = "bash cargo build\nbackground npm run dev\nsubagent Find the TODOs";
+        prompt(&manager, &id, script).await;
+        let updates = until(&manager, &id, since, turn_ended).await;
+        assert_eq!(stop_reason(&updates), StopReason::EndTurn, "{profile:?}");
+        let init = env.logged("initialize");
+        assert!(
+            init[0]["clientCapabilities"].get("_meta").is_none(),
+            "{}",
+            init[0]
+        );
+
+        let calls = tool_calls(&updates);
+        // The command ran (`in_progress`), then completed with its output.
+        let ran = updates.iter().any(|u| {
+            matches!(u, SessionUpdate::ToolCallUpdate(u)
+                if u.id.0 == "bash-0" && u.status == Some(ToolCallStatus::InProgress))
+        });
+        assert!(ran, "{profile:?}: {updates:?}");
+        let bash = &calls["bash-0"];
+        assert_eq!(bash.status, ToolCallStatus::Completed);
+        assert_eq!(bash.kind, ToolKind::Execute);
+        assert!(
+            matches!(&bash.content[..], [ToolCallContent::Content { content: ContentBlock::Text { text } }]
+                if text.contains("Finished")),
+            "{:?}",
+            bash.content
+        );
+        // The background command's call is still running after the turn.
+        assert_eq!(calls["bg-1"].status, ToolCallStatus::InProgress);
+        for call in calls.values() {
+            assert_eq!(call.parent, None, "{profile:?}: {call:?}");
+            assert_eq!(call.output, None, "{profile:?}: {call:?}");
+        }
+        assert_eq!(calls["task-2-read"].status, ToolCallStatus::Completed);
+
+        let since = head(&manager, &id);
+        prompt(&manager, &id, "finish bg-1").await;
+        let updates = until(&manager, &id, since, turn_ended).await;
+        assert_eq!(
+            tool_calls(&updates)["bg-1"].status,
+            ToolCallStatus::Completed
+        );
+        manager.shutdown().await;
+    }
+}

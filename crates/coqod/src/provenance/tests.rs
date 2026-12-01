@@ -182,6 +182,7 @@ fn edit_call(id: &str, path: &str, kind: ToolKind, diff: bool) -> AgentUpdate {
         }],
         raw_input: None,
         raw_output: None,
+        ..Default::default()
     })
 }
 

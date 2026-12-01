@@ -62,7 +62,10 @@ impl ClaudeOptions {
             plugin: true,
             fs: FsHandle::new(),
             path: None,
-            acp: AcpOptions::new(crate::ADAPTER_BIN),
+            acp: AcpOptions {
+                extensions: std::sync::Arc::new(crate::ClaudeExtensions),
+                ..AcpOptions::new(crate::ADAPTER_BIN)
+            },
         }
     }
 

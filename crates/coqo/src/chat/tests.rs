@@ -443,6 +443,7 @@ fn the_session_panel_counts_the_coqo_tools_the_agent_used() {
             locations: vec![],
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         }))
     };
     let provider = ScriptedProvider::new().turn([
@@ -465,6 +466,165 @@ fn the_session_panel_counts_the_coqo_tools_the_agent_used() {
     });
     ui.frame(|window, _| {
         assert!(window.try_find("chat-tool-use").is_some());
+    });
+}
+
+/// A call as an agent reports it, with no Claude shapes: ACP's kind and
+/// status, plus the neutral fields the ACP host fills in.
+fn reported(id: &str, title: &str, kind: ToolKind, status: ToolCallStatus) -> ToolCall {
+    ToolCall {
+        id: ToolCallId(id.into()),
+        title: title.into(),
+        kind,
+        status,
+        ..Default::default()
+    }
+}
+
+fn completed(id: &str) -> Step {
+    Step::Update(AgentUpdate::ToolCallUpdate(ToolCallUpdate {
+        id: ToolCallId(id.into()),
+        status: Some(ToolCallStatus::Completed),
+        ..ToolCallUpdate::default()
+    }))
+}
+
+/// #603: a long command is a live row (a spinner, its elapsed time on the
+/// tab's clock, the last lines of its output); a subagent's calls show in
+/// the row of the call that started it; a call still running when the turn
+/// ends stays as a background row. The output shows as a terminal block
+/// with its exit code when expanded (#212).
+#[test]
+fn long_commands_subagents_and_background_jobs_show_live() {
+    use coqo_agents::model::{ToolExit, ToolOutput, ToolOutputUpdate};
+    let release = Arc::new(Notify::new());
+    let child = ToolCall {
+        parent: Some(ToolCallId("task".into())),
+        ..reported(
+            "read",
+            "Read src/lib.rs",
+            ToolKind::Read,
+            ToolCallStatus::InProgress,
+        )
+    };
+    let provider = ScriptedProvider::new().turn([
+        Step::Update(AgentUpdate::ToolCall(ToolCall {
+            output: Some(ToolOutput {
+                text: "\u{1b}[32mCompiling\u{1b}[0m shop\nCompiling core\nRunning tests\n".into(),
+                exit: None,
+            }),
+            ..reported(
+                "build",
+                "cargo test",
+                ToolKind::Execute,
+                ToolCallStatus::InProgress,
+            )
+        })),
+        Step::Update(AgentUpdate::ToolCall(reported(
+            "task",
+            "Find the TODOs",
+            ToolKind::Think,
+            ToolCallStatus::InProgress,
+        ))),
+        Step::Update(AgentUpdate::ToolCall(child)),
+        // A plain agent's background job: still `in_progress` at the end.
+        Step::Update(AgentUpdate::ToolCall(reported(
+            "dev",
+            "npm run dev",
+            ToolKind::Execute,
+            ToolCallStatus::InProgress,
+        ))),
+        Step::Wait(release.clone()),
+        Step::Update(AgentUpdate::ToolCallUpdate(ToolCallUpdate {
+            id: ToolCallId("build".into()),
+            status: Some(ToolCallStatus::Failed),
+            output: Some(ToolOutputUpdate {
+                text: "test result: FAILED\n".into(),
+                replace: false,
+                exit: Some(ToolExit { code: Some(101) }),
+            }),
+            ..ToolCallUpdate::default()
+        })),
+        completed("read"),
+        Step::Update(AgentUpdate::ToolCallUpdate(ToolCallUpdate {
+            id: ToolCallId("task".into()),
+            status: Some(ToolCallStatus::Completed),
+            content: Some(vec![ToolCallContent::Content {
+                content: ContentBlock::text("Found **two** TODOs."),
+            }]),
+            ..ToolCallUpdate::default()
+        })),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Run the tests and look for TODOs");
+    let tool = |ui: &mut Ui, id: &str| {
+        ui.entries(&chat)
+            .iter()
+            .enumerate()
+            .find_map(|(ix, e)| match e {
+                Entry::Tool(t) if t.call.id.0 == id => Some((ix, (**t).clone())),
+                _ => None,
+            })
+    };
+    ui.wait_for("the running calls", |ui| {
+        tool(ui, "dev").is_some() && tool(ui, "task").is_some_and(|(_, t)| t.children.len() == 1)
+    });
+    // The subagent's call is in the Task call's row, not a row of its own.
+    assert!(tool(&mut ui, "read").is_none());
+    let (build, entry) = tool(&mut ui, "build").unwrap();
+    let (task, _) = tool(&mut ui, "task").unwrap();
+    let (dev, _) = tool(&mut ui, "dev").unwrap();
+    let start = entry.started_at.expect("the daemon stamps the call");
+    ui.cx
+        .update(|cx| chat.update(cx, |tab, _| tab.set_clock(start + 75_000)));
+    assert_eq!(
+        ui.cx.read(|cx| chat.read(cx).tool_live_label(build)),
+        Some("running · 1m 15s".into())
+    );
+    ui.frame(|window, _| {
+        assert!(window.try_find(("chat-tool-live", build)).is_some());
+        assert!(window.try_find(("chat-tool-tail", build)).is_some());
+        assert!(window.try_find(("chat-tool-calls", task)).is_some());
+        assert!(window.try_find(("chat-tool-live", task)).is_some());
+        // The subagent's latest call under its running row.
+        assert!(
+            window
+                .try_find(name(&format!("chat-tool-child-{task}-0")))
+                .is_some()
+        );
+    });
+
+    release.notify_one();
+    ui.wait_for("the end of the turn", |ui| !running(ui, &chat));
+    assert_eq!(ui.cx.read(|cx| chat.read(cx).tool_live_label(build)), None);
+    let dev_label = ui.cx.read(|cx| chat.read(cx).tool_live_label(dev));
+    assert!(
+        dev_label
+            .as_deref()
+            .is_some_and(|l| l.starts_with("in background · ")),
+        "{dev_label:?}"
+    );
+    ui.frame(|window, _| {
+        assert!(window.try_find(("chat-tool-tail", build)).is_none());
+        assert!(window.try_find(("chat-tool-live", task)).is_none());
+        assert!(window.try_find(("chat-tool-live", dev)).is_some());
+    });
+    let (_, entry) = tool(&mut ui, "build").unwrap();
+    let output = entry.call.output.unwrap();
+    assert_eq!(output.exit, Some(ToolExit { code: Some(101) }));
+    assert!(output.text.ends_with("test result: FAILED\n"));
+
+    // Expanded: the output as a terminal block, the subagent's calls and
+    // its report.
+    ui.frame(|window, cx| window.click(("chat-tool", build), cx));
+    ui.frame(|window, cx| window.click(("chat-tool", task), cx));
+    ui.frame(|window, _| {
+        assert!(window.try_find(("chat-tool-output", build)).is_some());
+        assert!(window.try_find(("chat-subagent", task)).is_some());
+        assert!(window.try_find(("chat-subagent-report", task)).is_some());
     });
 }
 
@@ -491,6 +651,7 @@ fn tool_calls_show_their_diff_and_open_their_files() {
             }],
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         })),
         Step::Update(AgentUpdate::ToolCallUpdate(ToolCallUpdate {
             id: ToolCallId("t1".into()),
@@ -640,6 +801,7 @@ fn a_tool_calls_terminal_opens_in_a_terminal_tab() {
             locations: vec![],
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         })),
         Step::Stop(StopReason::EndTurn),
     ]);
@@ -1918,6 +2080,7 @@ fn chat_screenshots() {
             locations: vec![],
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         })
     };
     let rule = |id: u64, tool, pattern: &str, decision| PermissionRule {
@@ -2379,6 +2542,159 @@ fn chat_screenshots() {
                 });
             }
             shell
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("coqo-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
+}
+
+/// Renders the live tool rows (#603): a finished command expanded as a
+/// terminal block, a background dev server, a running subagent and a
+/// running test command, as `coqo-tools-<appearance>.png` in
+/// `$COQO_SHOT_DIR` (default: the system temp dir).
+#[test]
+#[ignore = "needs a GPU; run manually"]
+fn tool_rows_screenshots() {
+    use coqo_agents::model::{SessionId, SessionUpdate, ToolExit, ToolOutput, ToolOutputUpdate};
+    use coqo_ui::test::render_offscreen;
+
+    const NOW: i64 = 1_800_000_000_000;
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let call = |id: &str, title: &str, kind, status, ago: i64| ToolCall {
+        at: Some(NOW - ago),
+        ..reported(id, title, kind, status)
+    };
+    let output = |text: &str, exit: Option<i32>| {
+        Some(ToolOutput {
+            text: text.into(),
+            exit: exit.map(|code| ToolExit { code: Some(code) }),
+        })
+    };
+    let under = |mut c: ToolCall| {
+        c.parent = Some(ToolCallId("search".into()));
+        SessionUpdate::ToolCall(c)
+    };
+    let updates = vec![
+        SessionUpdate::UserMessage {
+            content: vec![ContentBlock::text(
+                "Run the shop tests, and find the TODOs left in the cart.",
+            )],
+        },
+        SessionUpdate::TurnStarted { turn: 1 },
+        SessionUpdate::AgentMessageChunk {
+            content: ContentBlock::text(
+                "I'll build first, keep the dev server up, and send a subagent after the TODOs \
+                 while the tests run.",
+            ),
+        },
+        SessionUpdate::ToolCall(ToolCall {
+            output: output(
+                "\u{1b}[1m\u{1b}[32m   Compiling\u{1b}[0m shop v0.4.0 (/work/shop)\n\
+                 \u{1b}[1m\u{1b}[33mwarning\u{1b}[0m: unused import: `Money`\n \
+                 \u{1b}[1m\u{1b}[34m-->\u{1b}[0m src/cart.rs:3:5\n\
+                 \u{1b}[1m\u{1b}[32m    Finished\u{1b}[0m `dev` profile in 12.31s\n",
+                None,
+            ),
+            ..call(
+                "build",
+                "cargo build -p shop",
+                ToolKind::Execute,
+                ToolCallStatus::InProgress,
+                140_000,
+            )
+        }),
+        SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+            id: ToolCallId("build".into()),
+            status: Some(ToolCallStatus::Completed),
+            output: Some(ToolOutputUpdate {
+                exit: Some(ToolExit { code: Some(0) }),
+                ..ToolOutputUpdate::default()
+            }),
+            at: Some(NOW - 127_000),
+            ..ToolCallUpdate::default()
+        }),
+        SessionUpdate::ToolCall(ToolCall {
+            output: output(
+                "> shop@0.4.0 dev\n> vite\n\n  VITE v5.4.0  ready in 412 ms\n  \u{1b}[32m➜\u{1b}[0m  Local:   http://localhost:5173/\n",
+                None,
+            ),
+            ..call(
+                "dev",
+                "npm run dev",
+                ToolKind::Execute,
+                ToolCallStatus::Completed,
+                250_000,
+            )
+        }),
+        SessionUpdate::ToolCall(call(
+            "search",
+            "Find the TODOs in the cart",
+            ToolKind::Think,
+            ToolCallStatus::InProgress,
+            42_000,
+        )),
+        under(call(
+            "s1",
+            "grep -rn TODO src",
+            ToolKind::Search,
+            ToolCallStatus::Completed,
+            40_000,
+        )),
+        under(call(
+            "s2",
+            "Read src/cart.rs",
+            ToolKind::Read,
+            ToolCallStatus::Completed,
+            30_000,
+        )),
+        under(call(
+            "s3",
+            "Read src/shipping.rs",
+            ToolKind::Read,
+            ToolCallStatus::InProgress,
+            4_000,
+        )),
+        SessionUpdate::ToolCall(ToolCall {
+            output: output(
+                "running 24 tests\ntest cart::totals ... \u{1b}[32mok\u{1b}[0m\ntest shipping::free_from_threshold ... \u{1b}[32mok\u{1b}[0m\ntest checkout::slow_path ... ",
+                None,
+            ),
+            ..call(
+                "test",
+                "cargo test -p shop",
+                ToolKind::Execute,
+                ToolCallStatus::InProgress,
+                75_000,
+            )
+        }),
+    ];
+    for (name, appearance) in [
+        ("tools-dark", Appearance::Dark),
+        ("tools-light", Appearance::Light),
+    ] {
+        let updates = updates.clone();
+        let image = render_offscreen(appearance, size(1440., 900.), move |window, cx| {
+            crate::shell::init(cx);
+            let store = Rc::new(MemoryLayoutStore::default());
+            cx.new(|cx| {
+                let shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
+                let chat = cx.new(|cx| {
+                    let mut chat = ChatTab::new(SessionId("s1".into()), window, cx);
+                    chat.set_preview(fixture_info(), "Claude Code", cx);
+                    chat.set_clock(NOW);
+                    chat.apply((1..).zip(updates).collect(), cx);
+                    chat.expand(3);
+                    chat
+                });
+                shell.dock().update(cx, |dock, cx| {
+                    dock.open_tab(coqo_ui::dock::AnyTab::new(chat), window, cx);
+                });
+                shell
+            })
         })
         .expect("offscreen render");
         let path = dir.join(format!("coqo-{name}.png"));
@@ -3618,6 +3934,7 @@ fn long_unbroken_text_stays_inside_the_chat_width() {
             locations: Vec::new(),
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         })),
         chunk(&text),
         run("t2", &format!("cat {path}")),

@@ -879,6 +879,7 @@ mod tests {
             locations: vec![],
             raw_input: Some(json!({})),
             raw_output: None,
+            ..Default::default()
         });
         assert_eq!(facts.command, None);
         facts.apply(&ToolCallUpdate {

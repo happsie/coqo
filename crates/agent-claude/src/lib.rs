@@ -45,6 +45,7 @@
 //!   skills.
 
 pub mod detect;
+mod extensions;
 pub mod launch;
 pub mod plugin;
 mod provider;
@@ -55,6 +56,7 @@ use coqo_agents::register_provider;
 use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind, Setting, SettingsSection};
 use coqo_kernel::{KernelError, Registries};
 
+pub use extensions::ClaudeExtensions;
 pub use provider::{ClaudeOptions, ClaudeProvider, status};
 
 /// Who registers the provider and the `claude` settings.

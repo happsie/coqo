@@ -6243,6 +6243,8 @@ export type TokenOrigin = "keychain" | "gh";
 
 /** A tool call, as first reported. */
 export type ToolCall = {
+  /** When the daemon recorded this report, in milliseconds since the Unix epoch (the daemon's clock). Set by Coqo, never by the agent: elapsed times come from it. */
+  at?: number | null;
   /** Output or proposed changes. */
   content?: Array<ToolCallContent>;
   /** Id, unique within the session. */
@@ -6253,6 +6255,10 @@ export type ToolCall = {
   locations?: Array<ToolCallLocation>;
   /** The tool's name as the agent calls it, if the agent says (`Read`, `mcp__coqo-editor__ask_question`). The Claude adapter sends it as `_meta.claudeCode.toolName`. Tool-use stats count by it. */
   name?: string | null;
+  /** The command's output, when the agent shows it as a terminal: present, maybe empty, from the call's first report. */
+  output?: ToolOutput | null;
+  /** The tool call this one runs under, such as the call that started a subagent. Left out when the agent doesn't say. */
+  parent?: ToolCallId | null;
   /** The tool's raw input, provider-specific. */
   rawInput?: unknown;
   /** The tool's raw output, provider-specific. */
@@ -6298,6 +6304,8 @@ export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
 
 /** A change to a tool call. Fields left out are unchanged; `content` and `locations` replace the earlier lists when present. */
 export type ToolCallUpdate = {
+  /** When the daemon recorded this report (see [`ToolCall::at`]). */
+  at?: number | null;
   /** New content (replaces). */
   content?: Array<ToolCallContent> | null;
   /** The call to update. */
@@ -6306,6 +6314,10 @@ export type ToolCallUpdate = {
   kind?: ToolKind | null;
   /** New locations (replace). */
   locations?: Array<ToolCallLocation> | null;
+  /** A change to the command's output (see [`ToolCall::output`]). */
+  output?: ToolOutputUpdate | null;
+  /** The tool call this one runs under (see [`ToolCall::parent`]). */
+  parent?: ToolCallId | null;
   /** Raw input. */
   rawInput?: unknown;
   /** Raw output. */
@@ -6314,6 +6326,12 @@ export type ToolCallUpdate = {
   status?: ToolCallStatus | null;
   /** New title. */
   title?: string | null;
+};
+
+/** How a command ended. */
+export type ToolExit = {
+  /** Its exit code, when the agent knows it. */
+  code?: number | null;
 };
 
 /** Which kind of tool a call used, for tool-use stats. */
@@ -6337,6 +6355,24 @@ export type ToolInfo = {
 
 /** What kind of tool a call is, for icons and grouping (ACP `ToolKind`). */
 export type ToolKind = "read" | "edit" | "delete" | "move" | "search" | "execute" | "think" | "fetch" | "switch_mode" | "other";
+
+/** What a command printed, for a tool call whose agent runs the command itself and shows its output (a display terminal, not a daemon one). The chat shows it as a terminal block, live while the command runs. */
+export type ToolOutput = {
+  /** Set once the command ended. */
+  exit?: ToolExit | null;
+  /** The output so far. It may hold ANSI escape sequences. */
+  text?: string;
+};
+
+/** A change to a tool call's [`ToolOutput`]. */
+export type ToolOutputUpdate = {
+  /** The command ended. */
+  exit?: ToolExit | null;
+  /** `text` replaces the output so far. */
+  replace?: boolean;
+  /** Text to add to the output, or the whole output when `replace`. */
+  text?: string;
+};
 
 /** How often a session called one tool. */
 export type ToolUse = {

@@ -9,6 +9,8 @@ use coqo_agents::model as m;
 use coqo_agents::{AgentUpdate, McpServer, PermissionAsk};
 use serde_json::{Map, Value};
 
+use crate::extensions::AcpExtensions;
+
 // ---- Coqo → ACP ------------------------------------------------------------------
 
 /// A prompt block for `session/prompt`.
@@ -170,6 +172,7 @@ pub(crate) fn tool_call(tc: &acp::ToolCall) -> m::ToolCall {
         locations: locations(&tc.locations),
         raw_input: tc.raw_input.clone(),
         raw_output: tc.raw_output.clone(),
+        ..Default::default()
     }
 }
 
@@ -184,6 +187,40 @@ pub(crate) fn tool_call_update(u: &acp::ToolCallUpdate) -> m::ToolCallUpdate {
         locations: f.locations.as_deref().map(locations),
         raw_input: f.raw_input.clone(),
         raw_output: f.raw_output.clone(),
+        ..Default::default()
+    }
+}
+
+/// Adds to `update` what the agent's `_meta` on the tool call report `u`
+/// says, as its extensions read it: the call's parent and its display
+/// terminal's output. Plain ACP sends none of it.
+pub(crate) fn tool_call_meta(
+    extensions: &dyn AcpExtensions,
+    u: &acp::SessionUpdate,
+    update: &mut AgentUpdate,
+) {
+    match (u, update) {
+        (acp::SessionUpdate::ToolCall(tc), AgentUpdate::ToolCall(call)) => {
+            let Some(meta) = tc.meta.as_ref() else { return };
+            let facts = extensions.tool_call_meta(meta);
+            call.parent = facts.parent;
+            if facts.terminal || facts.output.is_some() {
+                let mut output = m::ToolOutput::default();
+                if let Some(change) = &facts.output {
+                    output.apply(change);
+                }
+                call.output = Some(output);
+            }
+        }
+        (acp::SessionUpdate::ToolCallUpdate(tu), AgentUpdate::ToolCallUpdate(update)) => {
+            let Some(meta) = tu.meta.as_ref() else { return };
+            let facts = extensions.tool_call_meta(meta);
+            update.parent = facts.parent;
+            update.output = facts
+                .output
+                .or_else(|| facts.terminal.then(m::ToolOutputUpdate::default));
+        }
+        _ => {}
     }
 }
 

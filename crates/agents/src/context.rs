@@ -122,6 +122,7 @@ mod tests {
             locations: vec![],
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         };
         let text = render(
             Some("Flaky test"),
