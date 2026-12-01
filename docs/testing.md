@@ -170,6 +170,11 @@ They **skip** (pass, printing why) when the server is missing, so CI, which
 has none, runs them as no-ops. Run them on a machine that has the server,
 with `--nocapture` for their timings, and `nice` the build.
 
+No CI job installs language servers ([ADR 0049](adr/0049-language-servers-defaults-and-layering.md)).
+A PR that changes a language checks it against the real server, with these
+tests and in the running app, and lists each check in the PR with the
+server's version. The maintainer's manual test is the acceptance gate.
+
 ### The smoke suite: every server the way the user gets there (#516)
 
 `crates/coqod/tests/real_servers.rs` runs one test per server: kotlin-lsp,
