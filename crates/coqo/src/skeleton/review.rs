@@ -2373,16 +2373,11 @@ impl SkeletonReview {
                 div()
                     .id("skeleton-overview-summary")
                     .test_support()
-                    .max_h(px(66.))
-                    .overflow_hidden()
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
                     .text_size(px(13.5))
-                    .line_height(px(22.))
                     .text_color(p.text.hsla())
-                    .tooltip({
-                        let full = summary.clone();
-                        move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx)
-                    })
-                    .child(summary),
+                    .child(coqo_ui::text::markdown("skeleton-overview-md", summary)),
             )
             .into_any_element()
     }
