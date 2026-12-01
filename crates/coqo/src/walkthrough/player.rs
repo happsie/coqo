@@ -63,6 +63,9 @@ pub const KIND: &str = "walkthrough";
 /// nav scrolls instead.
 const STEPS_MIN_HEIGHT: f32 = 120.;
 
+/// The tallest the opened criteria list gets before it scrolls itself.
+const CRITERIA_MAX_HEIGHT: f32 = 168.;
+
 /// Markers per step: one per anchor.
 const MARKERS_PER_STEP: u64 = 16;
 /// Uncovered hunks listed in the coverage banner.
@@ -139,6 +142,8 @@ pub struct WalkthroughPlayer {
     _saving: Option<Task<()>>,
     /// "Not now" was pressed on the offer to post it to the pull request.
     attach_dismissed: bool,
+    /// The acceptance criteria are listed (else only their summary shows).
+    criteria_open: bool,
     /// The comment is being posted.
     attaching: bool,
     _attaching: Option<Task<()>>,
@@ -212,6 +217,7 @@ impl WalkthroughPlayer {
             _changes: None,
             _saving: None,
             attach_dismissed: false,
+            criteria_open: false,
             attaching: false,
             _attaching: None,
             _asking: None,
@@ -1464,25 +1470,60 @@ impl WalkthroughPlayer {
             );
         }
         let criteria = (!w.acceptance_criteria.is_empty()).then(|| {
-            let mut block = div()
-                .id("walkthrough-criteria")
+            let total = w.acceptance_criteria.len();
+            let met = w
+                .acceptance_criteria
+                .iter()
+                .filter(|c| c.status == Some(coqo_protocol::methods::agents::CriterionStatus::Met))
+                .count();
+            let open = self.criteria_open;
+            let summary = format!(
+                "{total} {} · {met} met",
+                if total == 1 { "criterion" } else { "criteria" }
+            );
+            let header = div()
+                .id("walkthrough-criteria-toggle")
                 .test_support()
                 .flex_none()
                 .flex()
-                .flex_col()
+                .items_center()
                 .gap(px(6.))
-                .px(px(12.))
-                .py(px(10.))
-                .rounded(px(12.))
-                .bg(p.surface.hsla())
-                .text_size(m.text_sm)
+                .cursor_pointer()
+                .child(icon(
+                    if open {
+                        Icon::ChevronDown
+                    } else {
+                        Icon::ChevronRight
+                    },
+                    px(12.),
+                    p.text_subtle.hsla(),
+                ))
                 .child(
                     div()
                         .text_size(m.text_label)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_subtle.hsla())
                         .child("ACCEPTANCE CRITERIA"),
-                );
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .text_size(m.text_xs)
+                        .text_color(p.text_muted.hsla())
+                        .child(summary),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.criteria_open = !this.criteria_open;
+                    cx.notify();
+                }));
+            let mut list = div()
+                .id("walkthrough-criteria-list")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .max_h(px(CRITERIA_MAX_HEIGHT))
+                .overflow_y_scroll();
             for c in &w.acceptance_criteria {
                 use coqo_protocol::methods::agents::CriterionStatus as S;
                 let (glyph, color) = match c.status {
@@ -1492,7 +1533,7 @@ impl WalkthroughPlayer {
                     Some(S::Unknown) | None => (Icon::CircleAlert, p.text_subtle.hsla()),
                 };
                 let steps = super::steps_list(&super::criterion_steps(w, &c.id));
-                block = block.child(
+                list = list.child(
                     div()
                         .flex()
                         .items_start()
@@ -1529,7 +1570,20 @@ impl WalkthroughPlayer {
                         ),
                 );
             }
-            block
+            div()
+                .id("walkthrough-criteria")
+                .test_support()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(12.))
+                .bg(p.surface.hsla())
+                .text_size(m.text_sm)
+                .child(header)
+                .when(open, |d| d.child(list))
         });
         div()
             .id("walkthrough-nav")
