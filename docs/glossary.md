@@ -54,7 +54,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Diff view.** The shared side-by-side/unified diff, fed by any diff source (working tree, a commit, a PR, a skeleton's stubs). Other views add markers and overlays to it. UI: board 4. Code: `crates/ui/src/diff`, `crates/coqo/src/diff/`. [ADR 0021](adr/0021-diff-view.md), [design](design/diff.md).
 
-**Dock.** The workbench's main area: an own split tree of *tab groups* holding tabs (files, chats, diffs, PRs, ...), saved and restored per workspace. UI: board 1. Code: `crates/ui/src/dock/`. [ADR 0004](adr/0004-workbench-layout.md), [design](design/workbench.md). User-made tab groups with a name and colour are an open issue.
+**Dock.** The workbench's main area: an own split tree of *tab groups* holding tabs (files, chats, diffs, PRs, ...), saved and restored per workspace. UI: board 1. Code: `crates/ui/src/dock/`. [ADR 0004](adr/0004-workbench-layout.md), [design](design/workbench.md). Tabs can also be grouped by hand under a named, coloured chip (*groups*; clusters in code), see [design](design/workbench.md#groups-of-tabs).
 
 **Drift guard.** After a skeleton is approved, at `publish_walkthrough` and `request_review` Coqo compares the change with the contract and lists added, missing and renamed public symbols and files, changed signatures, flow steps with no hunk and hunks outside every element. Flagged, not blocked; shown as a banner and a drift count in the session panel. Status: specified in PLAN §7.11, but "Skeleton contract and drift guard" is an open issue, so the shipped skeleton has none yet. UI: board 9 (sketch). [PLAN §7.11](PLAN.md), [ADR 0036](adr/0036-skeletons.md).
 
