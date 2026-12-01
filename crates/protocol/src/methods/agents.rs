@@ -373,8 +373,63 @@ pub struct ToolCallLocation {
     pub line: Option<u32>,
 }
 
+/// What a command printed, for a tool call whose agent runs the command
+/// itself and shows its output (a display terminal, not a daemon one). The
+/// chat shows it as a terminal block, live while the command runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ToolOutput {
+    /// The output so far. It may hold ANSI escape sequences.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// Set once the command ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<ToolExit>,
+}
+
+/// How a command ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ToolExit {
+    /// Its exit code, when the agent knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<i32>,
+}
+
+/// A change to a tool call's [`ToolOutput`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ToolOutputUpdate {
+    /// Text to add to the output, or the whole output when `replace`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// `text` replaces the output so far.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replace: bool,
+    /// The command ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<ToolExit>,
+}
+
+impl ToolOutput {
+    /// Applies `update`.
+    pub fn apply(&mut self, update: &ToolOutputUpdate) {
+        if update.replace {
+            self.text.clone_from(&update.text);
+        } else {
+            self.text.push_str(&update.text);
+        }
+        if update.exit.is_some() {
+            self.exit = update.exit;
+        }
+    }
+}
+
 /// A tool call, as first reported.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ToolCall {
@@ -405,6 +460,19 @@ pub struct ToolCall {
     /// The tool's raw output, provider-specific.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_output: Option<Value>,
+    /// The tool call this one runs under, such as the call that started a
+    /// subagent. Left out when the agent doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ToolCallId>,
+    /// The command's output, when the agent shows it as a terminal: present,
+    /// maybe empty, from the call's first report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<ToolOutput>,
+    /// When the daemon recorded this report, in milliseconds since the Unix
+    /// epoch (the daemon's clock). Set by Coqo, never by the agent: elapsed
+    /// times come from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }
 
 /// A change to a tool call. Fields left out are unchanged; `content` and
@@ -436,6 +504,15 @@ pub struct ToolCallUpdate {
     /// Raw output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_output: Option<Value>,
+    /// The tool call this one runs under (see [`ToolCall::parent`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<ToolCallId>,
+    /// A change to the command's output (see [`ToolCall::output`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<ToolOutputUpdate>,
+    /// When the daemon recorded this report (see [`ToolCall::at`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }
 
 // ---- plans, commands, modes, usage, auth ---------------------------------------
@@ -2141,6 +2218,7 @@ mod tests {
             locations: vec![],
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         });
         let v = serde_json::to_value(&update).unwrap();
         assert_eq!(

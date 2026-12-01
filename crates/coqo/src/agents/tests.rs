@@ -628,6 +628,7 @@ fn edit(id: &str, path: &Path) -> [Step; 2] {
             locations: Vec::new(),
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         })),
         Step::Update(AgentUpdate::ToolCallUpdate(ToolCallUpdate {
             id: ToolCallId(id.into()),

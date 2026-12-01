@@ -24,6 +24,7 @@ use coqo_kernel::BoxFuture;
 use coqo_kernel::{RestartPolicy, Supervisor};
 
 use crate::convert;
+use crate::extensions::{AcpExtensions, AcpStandard};
 use crate::fs::FsHandle;
 use crate::host::{ConfigState, Conn, Host, Replay, Route, track_config};
 use crate::terminal::TerminalHandle;
@@ -122,6 +123,9 @@ pub struct AcpOptions {
     /// agent-specific session options (the Claude adapter reads
     /// `claudeCode.options`, its Agent SDK options). `None` sends none.
     pub session_meta: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The agent's ACP extensions: `_meta` shapes only its adapter sends.
+    /// [`AcpStandard`] (the default) reads none.
+    pub extensions: Arc<dyn AcpExtensions>,
 }
 
 impl AcpOptions {
@@ -144,6 +148,7 @@ impl AcpOptions {
             client_version: env!("CARGO_PKG_VERSION").into(),
             system_prompt: None,
             session_meta: None,
+            extensions: Arc::new(AcpStandard),
         }
     }
 }
@@ -168,6 +173,7 @@ impl Inner {
                 self.options.name.clone(),
                 self.options.fs.clone(),
                 self.options.terminals.clone(),
+                Arc::clone(&self.options.extensions),
             ))
         }))
     }

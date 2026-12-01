@@ -42,6 +42,19 @@
 //!     `_meta.claudeCode.toolName`, as the Claude adapter names its tools
 //!     (`Read`, `mcp__coqo-editor__ask_question`), reported twice with the
 //!     same id;
+//!   - `bash <command>`: a command that runs a while, shaped like the
+//!     Claude adapter's `Bash`: `in_progress`, then its output, then
+//!     `completed`. A client that asked for the adapter's display terminals
+//!     (`clientCapabilities._meta.terminal_output_delta`) gets them
+//!     (`terminal_info`, streamed `terminal_output_delta`, `terminal_output`,
+//!     `terminal_exit`); any other gets the output as a `console` block;
+//!   - `background <command>`: a command that goes on in the background
+//!     (`bg-<n>`): with display terminals the call completes and its
+//!     terminal keeps running; otherwise the call stays `in_progress`.
+//!     `finish bg-<n>` (in a later prompt) ends it;
+//!   - `subagent <description>`: shaped like the adapter's `Task`: the call,
+//!     two calls of the subagent carrying
+//!     `_meta.claudeCode.parentToolUseId`, then the call's report;
 //!   - `write <path> <text>`: `fs/write_text_file` through the client;
 //!   - `read <path>`: `fs/read_text_file`, then says what it read;
 //!   - `config <id> <value>`: the agent changes a config option itself
@@ -74,8 +87,9 @@
 //!   or loaded, from these defaults.
 //! - `FAKE_ACP_PLAIN=1`: a plain ACP agent with none of the Claude
 //!   adapter's shapes (#604): its modes are `ask` ("Ask first", the
-//!   current one) and `auto`, with no `plan`, and `tool <name>` sends the
-//!   tool call with no `_meta` (its title is the name).
+//!   current one) and `auto`, with no `plan`, and `tool <name>`, `bash`,
+//!   `background` and `subagent` send their tool calls with no `_meta`
+//!   (`tool`'s title is the name).
 //! - `FAKE_ACP_LOG=<file>`: appends one JSON line per event: `start` (argv
 //!   pid, argv and the `CLAUDE*`/`FAKE_ACP*` variables), then
 //!   each request with its params.
@@ -136,6 +150,9 @@ struct State {
     booleans: std::sync::atomic::AtomicBool,
     /// The client shows form elicitations.
     forms: std::sync::atomic::AtomicBool,
+    /// The client asked for the Claude adapter's streamed display terminals
+    /// (`clientCapabilities._meta.terminal_output_delta`).
+    terminal_output: std::sync::atomic::AtomicBool,
     /// Each session's config options (`FAKE_ACP_CONFIG=1`).
     config: Mutex<HashMap<String, Vec<acp::SessionConfigOption>>>,
 }
@@ -353,6 +370,288 @@ fn text(t: impl Into<String>) -> acp::ContentChunk {
 
 fn notify(cx: &ConnectionTo<Client>, id: &acp::SessionId, update: acp::SessionUpdate) {
     let _ = cx.send_notification(acp::SessionNotification::new(id.clone(), update));
+}
+
+/// The Claude adapter's `_meta` for a report of tool `name`, with `extra`
+/// keys beside `claudeCode`; `None` for a plain agent (`FAKE_ACP_PLAIN`).
+fn adapter_meta(name: &str, claude: Value, extra: Value) -> Option<acp::Meta> {
+    if flag("FAKE_ACP_PLAIN") {
+        return None;
+    }
+    let mut code = json!({"toolName": name});
+    if let (Some(code), Some(more)) = (code.as_object_mut(), claude.as_object()) {
+        code.extend(more.clone());
+    }
+    let mut meta = json!({"claudeCode": code});
+    if let (Some(meta), Some(more)) = (meta.as_object_mut(), extra.as_object()) {
+        meta.extend(more.clone());
+    }
+    meta.as_object().cloned()
+}
+
+/// A `tool_call_update` with `fields` and `meta`.
+fn tool_update(
+    cx: &ConnectionTo<Client>,
+    id: &acp::SessionId,
+    call: &acp::ToolCallId,
+    fields: acp::ToolCallUpdateFields,
+    meta: Option<acp::Meta>,
+) {
+    notify(
+        cx,
+        id,
+        acp::SessionUpdate::ToolCallUpdate(
+            acp::ToolCallUpdate::new(call.clone(), fields).meta(meta),
+        ),
+    );
+}
+
+impl State {
+    /// The client takes the adapter's display terminals, and this agent is
+    /// shaped like the adapter.
+    fn display_terminals(&self) -> bool {
+        self.terminal_output.load(Ordering::Relaxed) && !flag("FAKE_ACP_PLAIN")
+    }
+}
+
+/// The `bash` command: a command that runs a while, shaped like the Claude
+/// adapter's `Bash`. With display terminals: `terminal_info`, `in_progress`,
+/// two `terminal_output_delta` chunks, the whole output again in
+/// `terminal_output`, then `terminal_exit` (code 0) with `completed`.
+/// Without: `in_progress`, then `completed` with the output as a `console`
+/// code block.
+fn bash(cx: &ConnectionTo<Client>, id: &acp::SessionId, state: &State, n: usize, command: &str) {
+    let call = acp::ToolCallId::new(format!("bash-{n}"));
+    let terminal = state.display_terminals();
+    let terminal_content = || {
+        vec![acp::ToolCallContent::Terminal(acp::Terminal::new(
+            acp::TerminalId::new(call.0.to_string()),
+        ))]
+    };
+    let terminal_id = json!({"terminal_id": call.0.to_string()});
+    let mut first = acp::ToolCall::new(call.clone(), command)
+        .kind(acp::ToolKind::Execute)
+        .status(acp::ToolCallStatus::Pending)
+        .raw_input(json!({"command": command}));
+    if terminal {
+        first = first.content(terminal_content()).meta(adapter_meta(
+            "Bash",
+            json!({}),
+            json!({"terminal_info": terminal_id}),
+        ));
+    } else {
+        first = first.meta(adapter_meta("Bash", json!({}), json!({})));
+    }
+    notify(cx, id, acp::SessionUpdate::ToolCall(first));
+    tool_update(
+        cx,
+        id,
+        &call,
+        acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::InProgress),
+        adapter_meta(
+            "Bash",
+            json!({"toolResponse": {"elapsedTimeSeconds": 3}}),
+            json!({}),
+        ),
+    );
+    let lines = ["Compiling shop\n", "Finished\n"];
+    if terminal {
+        for line in lines {
+            let data = json!({"terminal_id": call.0.to_string(), "data": line});
+            tool_update(
+                cx,
+                id,
+                &call,
+                acp::ToolCallUpdateFields::new(),
+                json!({"terminal_output_delta": data}).as_object().cloned(),
+            );
+        }
+        let whole = json!({"terminal_id": call.0.to_string(), "data": lines.concat()});
+        tool_update(
+            cx,
+            id,
+            &call,
+            acp::ToolCallUpdateFields::new(),
+            json!({"terminal_output": whole}).as_object().cloned(),
+        );
+        tool_update(
+            cx,
+            id,
+            &call,
+            acp::ToolCallUpdateFields::new()
+                .status(acp::ToolCallStatus::Completed)
+                .content(terminal_content()),
+            adapter_meta(
+                "Bash",
+                json!({}),
+                json!({"terminal_exit": {"terminal_id": call.0.to_string(),
+                    "exit_code": 0, "signal": null}}),
+            ),
+        );
+    } else {
+        let block = format!("```console\n{}```", lines.concat());
+        tool_update(
+            cx,
+            id,
+            &call,
+            acp::ToolCallUpdateFields::new()
+                .status(acp::ToolCallStatus::Completed)
+                .content(vec![acp::ToolCallContent::from(block)]),
+            adapter_meta("Bash", json!({}), json!({})),
+        );
+    }
+}
+
+/// The `background` command: a command that goes on in the background,
+/// shaped like the adapter's `Bash` with `run_in_background`. With display
+/// terminals the call completes at once and its terminal keeps running (no
+/// `terminal_exit`) until `finish bg-<n>`. A plain agent leaves the call
+/// `in_progress` until then. Says nothing.
+fn background(
+    cx: &ConnectionTo<Client>,
+    id: &acp::SessionId,
+    state: &State,
+    n: usize,
+    command: &str,
+) {
+    let call = acp::ToolCallId::new(format!("bg-{n}"));
+    let terminal = state.display_terminals();
+    let mut first = acp::ToolCall::new(call.clone(), command)
+        .kind(acp::ToolKind::Execute)
+        .status(acp::ToolCallStatus::Pending)
+        .raw_input(json!({"command": command, "run_in_background": true}));
+    let terminal_content = || {
+        vec![acp::ToolCallContent::Terminal(acp::Terminal::new(
+            acp::TerminalId::new(call.0.to_string()),
+        ))]
+    };
+    if terminal {
+        first = first.content(terminal_content()).meta(adapter_meta(
+            "Bash",
+            json!({}),
+            json!({"terminal_info": {"terminal_id": call.0.to_string()}}),
+        ));
+    } else {
+        first = first.meta(adapter_meta("Bash", json!({}), json!({})));
+    }
+    notify(cx, id, acp::SessionUpdate::ToolCall(first));
+    let notice = format!("Command running in background with ID: {}\n", call.0);
+    if terminal {
+        let data = json!({"terminal_id": call.0.to_string(), "data": notice});
+        tool_update(
+            cx,
+            id,
+            &call,
+            acp::ToolCallUpdateFields::new(),
+            json!({"terminal_output_delta": data}).as_object().cloned(),
+        );
+        tool_update(
+            cx,
+            id,
+            &call,
+            acp::ToolCallUpdateFields::new()
+                .status(acp::ToolCallStatus::Completed)
+                .content(terminal_content()),
+            adapter_meta("Bash", json!({}), json!({})),
+        );
+    } else {
+        tool_update(
+            cx,
+            id,
+            &call,
+            acp::ToolCallUpdateFields::new()
+                .status(acp::ToolCallStatus::InProgress)
+                .content(vec![acp::ToolCallContent::from(notice)]),
+            adapter_meta("Bash", json!({}), json!({})),
+        );
+    }
+}
+
+/// The `finish <call id>` command: the background command of `background`
+/// ended. With display terminals its terminal exits with no code (as the
+/// adapter reports a background task's end); a plain agent completes the
+/// call.
+fn finish(cx: &ConnectionTo<Client>, id: &acp::SessionId, state: &State, call: &str) {
+    let call = acp::ToolCallId::new(call.to_owned());
+    if state.display_terminals() {
+        let exit = json!({"terminal_id": call.0.to_string(), "exit_code": null, "signal": null});
+        tool_update(
+            cx,
+            id,
+            &call,
+            acp::ToolCallUpdateFields::new(),
+            json!({"terminal_exit": exit}).as_object().cloned(),
+        );
+    } else {
+        tool_update(
+            cx,
+            id,
+            &call,
+            acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed),
+            None,
+        );
+    }
+}
+
+/// The `subagent <description>` command: shaped like the adapter's `Task`
+/// (kind `think`, the description as its title, the prompt as content),
+/// then two tool calls of the subagent (`task-<n>-read`, `task-<n>-grep`)
+/// whose `_meta.claudeCode.parentToolUseId` names the Task call, then the
+/// Task call's result: the subagent's report. A plain agent sends the same
+/// calls without `_meta`.
+fn subagent(cx: &ConnectionTo<Client>, id: &acp::SessionId, n: usize, description: &str) {
+    let task = acp::ToolCallId::new(format!("task-{n}"));
+    let parent = json!({"parentToolUseId": task.0.to_string()});
+    notify(
+        cx,
+        id,
+        acp::SessionUpdate::ToolCall(
+            acp::ToolCall::new(task.clone(), description)
+                .kind(acp::ToolKind::Think)
+                .status(acp::ToolCallStatus::Pending)
+                .content(vec![acp::ToolCallContent::from("Find the TODOs")])
+                .meta(adapter_meta("Task", json!({}), json!({}))),
+        ),
+    );
+    tool_update(
+        cx,
+        id,
+        &task,
+        acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::InProgress),
+        adapter_meta("Task", json!({}), json!({})),
+    );
+    for (suffix, title, kind, name) in [
+        ("read", "Read src/lib.rs", acp::ToolKind::Read, "Read"),
+        ("grep", "grep -r TODO", acp::ToolKind::Search, "Grep"),
+    ] {
+        let call = acp::ToolCallId::new(format!("task-{n}-{suffix}"));
+        notify(
+            cx,
+            id,
+            acp::SessionUpdate::ToolCall(
+                acp::ToolCall::new(call.clone(), title)
+                    .kind(kind)
+                    .status(acp::ToolCallStatus::Pending)
+                    .meta(adapter_meta(name, parent.clone(), json!({}))),
+            ),
+        );
+        tool_update(
+            cx,
+            id,
+            &call,
+            acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Completed),
+            adapter_meta(name, parent.clone(), json!({})),
+        );
+    }
+    tool_update(
+        cx,
+        id,
+        &task,
+        acp::ToolCallUpdateFields::new()
+            .status(acp::ToolCallStatus::Completed)
+            .content(vec![acp::ToolCallContent::from("Found two TODOs.")]),
+        adapter_meta("Task", json!({}), json!({})),
+    );
 }
 
 fn modes() -> acp::SessionModeState {
@@ -677,6 +976,10 @@ async fn turn(
                 }
             }
             "terminal" => run_terminal(&cx, &id, n, rest).await?,
+            "bash" => bash(&cx, &id, &state, n, rest),
+            "background" => background(&cx, &id, &state, n, rest),
+            "finish" => finish(&cx, &id, &state, rest),
+            "subagent" => subagent(&cx, &id, n, rest),
             "ask" => {
                 let said = if state.forms.load(Ordering::Relaxed) {
                     ask_question(&cx, &id, n, rest).await
@@ -756,6 +1059,14 @@ pub async fn run_fake_agent() -> Result<(), agent_client_protocol::Error> {
                     .as_ref()
                     .is_some_and(|e| e.form.is_some());
                 s4.forms.store(forms, Ordering::Relaxed);
+                let terminal_output = req
+                    .client_capabilities
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.get("terminal_output_delta"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                s4.terminal_output.store(terminal_output, Ordering::Relaxed);
                 let mut sessions =
                     acp::SessionCapabilities::new().close(acp::SessionCloseCapabilities::new());
                 if !flag("FAKE_ACP_NO_RESUME") {

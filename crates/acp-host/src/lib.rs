@@ -45,6 +45,11 @@
 //!   become the session's billing source, kind and plan only (emails and
 //!   organizations are dropped).
 //!
+//! - **Extensions:** an agent's own `_meta` shapes are read only through
+//!   [`AcpExtensions`] ([`AcpOptions::extensions`]): extra client
+//!   capabilities, and a tool call's parent call and display-terminal
+//!   output, mapped onto neutral fields. [`AcpStandard`] reads none.
+//!
 //! `agent-client-protocol` is pinned exactly and used only in this crate,
 //! so its churn stays here.
 //!
@@ -52,12 +57,14 @@
 
 mod convert;
 mod elicit;
+mod extensions;
 mod fs;
 mod host;
 mod provider;
 mod terminal;
 pub mod testing;
 
+pub use extensions::{AcpExtensions, AcpStandard, ToolCallMeta};
 pub use fs::{AgentFs, FsHandle};
 pub use provider::{AcpOptions, AcpProvider, AgentCommand, Launcher};
 pub use terminal::{

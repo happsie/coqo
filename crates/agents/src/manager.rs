@@ -854,9 +854,15 @@ impl EventSink for Sink {
             }
             _ => None,
         };
-        let Some(update) = update.into_transcript() else {
+        let Some(mut update) = update.into_transcript() else {
             return;
         };
+        // Elapsed times come from the daemon's clock, never the agent's.
+        match &mut update {
+            SessionUpdate::ToolCall(call) => call.at = Some(now()),
+            SessionUpdate::ToolCallUpdate(u) => u.at = Some(now()),
+            _ => {}
+        }
         let result = inner.record(s, &mut st, update).and_then(|_| {
             if let Some((name, group)) = new_tool {
                 tool_use::count(&mut st.stored.info.tool_use, name, group);

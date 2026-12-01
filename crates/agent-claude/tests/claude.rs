@@ -352,3 +352,147 @@ async fn sessions_load_coqos_plugin_from_the_data_directory() {
     assert!(!env.data.join("claude-plugins").exists());
     manager.close(&session.id).await.unwrap();
 }
+
+/// The session's updates from seq `since` up to the end of the next turn.
+async fn turn(manager: &SessionManager, id: &SessionId, since: u64) -> Vec<SessionUpdate> {
+    let mut feed = manager.updates(id, Some(since)).unwrap().events;
+    let mut out = Vec::new();
+    tokio::time::timeout(TIMEOUT, async {
+        while let Some(item) = feed.next().await {
+            let event = item.unwrap().event;
+            let done = matches!(event, SessionUpdate::TurnEnded { .. });
+            out.push(event);
+            if done {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the turn ends");
+    out
+}
+
+/// Each tool call as its reports add up, by id.
+fn calls(updates: &[SessionUpdate]) -> std::collections::HashMap<String, ToolCall> {
+    let mut calls = std::collections::HashMap::new();
+    for u in updates {
+        match u {
+            SessionUpdate::ToolCall(c) => {
+                assert!(c.at.is_some(), "the daemon stamps every report: {c:?}");
+                calls.insert(c.id.0.clone(), c.clone());
+            }
+            SessionUpdate::ToolCallUpdate(u) => {
+                assert!(u.at.is_some(), "the daemon stamps every report: {u:?}");
+                let c: &mut ToolCall = calls.entry(u.id.0.clone()).or_default();
+                if let Some(s) = u.status {
+                    c.status = s;
+                }
+                if let Some(content) = &u.content {
+                    c.content.clone_from(content);
+                }
+                if u.parent.is_some() {
+                    c.parent.clone_from(&u.parent);
+                }
+                if let Some(change) = &u.output {
+                    c.output.get_or_insert_default().apply(change);
+                }
+            }
+            _ => {}
+        }
+    }
+    calls
+}
+
+/// Whether `updates` has a report of tool call `id` whose output change
+/// matches `check`.
+fn output_update(
+    updates: &[SessionUpdate],
+    id: &str,
+    check: impl Fn(&ToolOutputUpdate) -> bool,
+) -> bool {
+    updates.iter().any(|u| match u {
+        SessionUpdate::ToolCallUpdate(u) if u.id.0 == id => u.output.as_ref().is_some_and(&check),
+        _ => false,
+    })
+}
+
+/// The adapter's shapes for long commands, background commands and
+/// subagents reach the chat as neutral fields through the Claude hook:
+/// streamed output with its exit, a call that completed while its command
+/// runs on, and a subagent's calls under the call that started it (#603).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_and_background_commands_and_subagents_come_through_the_claude_hook() {
+    let env = Env::new();
+    let manager = env.manager(true);
+    manager
+        .run_action(PROVIDER_ID, INSTALL_ACTION.into())
+        .await
+        .unwrap();
+    let session = manager.create(env.params()).await.unwrap();
+    let id = session.id.clone();
+    let since = manager.snapshot(&id).unwrap().head;
+    let script = "bash cargo build\nbackground npm run dev\nsubagent Find the TODOs";
+    manager
+        .prompt(&id, vec![ContentBlock::text(script)])
+        .await
+        .unwrap();
+    let updates = turn(&manager, &id, since).await;
+
+    // Coqo asked for the adapter's streamed display terminals.
+    let init = env.logged("initialize");
+    assert_eq!(
+        init[0]["clientCapabilities"]["_meta"]["terminal_output_delta"],
+        true
+    );
+
+    let calls = calls(&updates);
+    let bash = &calls["bash-0"];
+    assert_eq!(bash.status, ToolCallStatus::Completed);
+    // The display terminal is no daemon terminal: its content is dropped.
+    assert!(bash.content.is_empty(), "{:?}", bash.content);
+    assert_eq!(
+        bash.output,
+        Some(ToolOutput {
+            text: "Compiling shop\nFinished\n".into(),
+            exit: Some(ToolExit { code: Some(0) }),
+        })
+    );
+    // The output streamed before the command ended.
+    assert!(
+        output_update(&updates, "bash-0", |o| o.text == "Compiling shop\n"
+            && !o.replace
+            && o.exit.is_none()),
+        "{updates:?}"
+    );
+
+    // The background command's call completed; its output runs on.
+    let bg = &calls["bg-1"];
+    assert_eq!(bg.status, ToolCallStatus::Completed);
+    let output = bg.output.as_ref().expect("a display terminal");
+    assert!(output.text.contains("running in background"), "{output:?}");
+    assert_eq!(output.exit, None);
+
+    // The subagent's calls name the Task call as their parent.
+    assert_eq!(calls["task-2"].parent, None);
+    for child in ["task-2-read", "task-2-grep"] {
+        assert_eq!(
+            calls[child].parent,
+            Some(ToolCallId("task-2".into())),
+            "{child}"
+        );
+    }
+
+    // Later the background command ends, with no exit code.
+    let since = manager.snapshot(&id).unwrap().head;
+    manager
+        .prompt(&id, vec![ContentBlock::text("finish bg-1")])
+        .await
+        .unwrap();
+    let updates = turn(&manager, &id, since).await;
+    assert!(
+        output_update(&updates, "bg-1", |o| o.exit
+            == Some(ToolExit { code: None })),
+        "{updates:?}"
+    );
+    manager.close(&id).await.unwrap();
+}

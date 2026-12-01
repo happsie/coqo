@@ -216,6 +216,7 @@ fn read_call(id: &str, path: &Path) -> AgentUpdate {
         }],
         raw_input: None,
         raw_output: None,
+        ..Default::default()
     })
 }
 

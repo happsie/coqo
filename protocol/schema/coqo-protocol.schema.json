@@ -19209,6 +19209,14 @@
     "ToolCall": {
       "description": "A tool call, as first reported.",
       "properties": {
+        "at": {
+          "description": "When the daemon recorded this report, in milliseconds since the Unix\nepoch (the daemon's clock). Set by Coqo, never by the agent: elapsed\ntimes come from it.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "content": {
           "description": "Output or proposed changes.",
           "items": {
@@ -19238,6 +19246,28 @@
             "string",
             "null"
           ]
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolOutput"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The command's output, when the agent shows it as a terminal: present,\nmaybe empty, from the call's first report."
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tool call this one runs under, such as the call that started a\nsubagent. Left out when the agent doesn't say."
         },
         "rawInput": {
           "description": "The tool's raw input, provider-specific."
@@ -19386,6 +19416,14 @@
     "ToolCallUpdate": {
       "description": "A change to a tool call. Fields left out are unchanged; `content` and\n`locations` replace the earlier lists when present.",
       "properties": {
+        "at": {
+          "description": "When the daemon recorded this report (see [`ToolCall::at`]).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "content": {
           "description": "New content (replaces).",
           "items": {
@@ -19421,6 +19459,28 @@
             "null"
           ]
         },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolOutputUpdate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A change to the command's output (see [`ToolCall::output`])."
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolCallId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The tool call this one runs under (see [`ToolCall::parent`])."
+        },
         "rawInput": {
           "description": "Raw input."
         },
@@ -19449,6 +19509,20 @@
       "required": [
         "id"
       ],
+      "type": "object"
+    },
+    "ToolExit": {
+      "description": "How a command ended.",
+      "properties": {
+        "code": {
+          "description": "Its exit code, when the agent knows it.",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "ToolGroup": {
@@ -19570,6 +19644,52 @@
           "type": "string"
         }
       ]
+    },
+    "ToolOutput": {
+      "description": "What a command printed, for a tool call whose agent runs the command\nitself and shows its output (a display terminal, not a daemon one). The\nchat shows it as a terminal block, live while the command runs.",
+      "properties": {
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set once the command ended."
+        },
+        "text": {
+          "description": "The output so far. It may hold ANSI escape sequences.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ToolOutputUpdate": {
+      "description": "A change to a tool call's [`ToolOutput`].",
+      "properties": {
+        "exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolExit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The command ended."
+        },
+        "replace": {
+          "description": "`text` replaces the output so far.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "Text to add to the output, or the whole output when `replace`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
     },
     "ToolUse": {
       "description": "How often a session called one tool.",

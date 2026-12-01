@@ -638,6 +638,7 @@ fn the_review_defaults_to_the_session_that_made_the_change_after_its_chat_closes
             locations: Vec::new(),
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         })),
         Step::Stop(StopReason::EndTurn),
     ]);

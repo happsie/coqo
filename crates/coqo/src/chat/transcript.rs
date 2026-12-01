@@ -15,7 +15,7 @@ use coqo_protocol::methods::agents::{
     AgentState, AuthKind, AuthStatus, AvailableCommand, ContentBlock, PermissionOutcome,
     PermissionRequest, PermissionRequestId, PermissionRule, PlanEntry, SessionConfigOption,
     SessionModes, SessionOrigin, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallUpdate, Usage, config_category, follow_mode,
+    ToolCallStatus, ToolCallUpdate, Usage, config_category, follow_mode,
 };
 use coqo_protocol::methods::questions::{Question, QuestionId};
 use coqo_protocol::methods::skeletons::{SkeletonId, SkeletonSummary};
@@ -26,21 +26,68 @@ use super::diff::DiffPreview;
 /// How the daemon words a provider's sign-in error (`ProviderError::AuthRequired`).
 const SIGN_IN_REQUIRED: &str = "sign-in required";
 
-/// A tool call and its diffs.
+/// The most command output a tool call keeps: its last 64 KiB.
+const OUTPUT_LIMIT: usize = 64 * 1024;
+
+/// Where a tool call is, for its row (#603). Decided from ACP's status, the
+/// command output the agent shows and whether the turn that started it
+/// ended, never from tool names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Live {
+    /// Not started yet: its input still streams, or it waits for
+    /// permission.
+    Pending,
+    /// Running.
+    Running,
+    /// Runs on after its call returned or its turn ended: a background job.
+    Background,
+    /// Finished or failed, or nothing will end it any more.
+    Done,
+}
+
+impl Live {
+    /// It still runs.
+    pub fn runs(self) -> bool {
+        matches!(self, Self::Running | Self::Background)
+    }
+}
+
+/// A tool call, its diffs, and the calls that ran under it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolEntry {
     pub call: ToolCall,
     /// One per `diff` content item.
     pub diffs: Vec<DiffPreview>,
+    /// When the daemon first recorded the call (ms since the Unix epoch).
+    pub started_at: Option<i64>,
+    /// When the daemon recorded the report that ended it.
+    pub ended_at: Option<i64>,
+    /// It was still running when its turn ended.
+    pub outlived_turn: bool,
+    /// Nothing will report its end any more: the turn was stopped or
+    /// interrupted, or the chat closed.
+    pub abandoned: bool,
+    /// The calls that ran under it (a subagent's), in order. A call under
+    /// one of these is listed here too.
+    pub children: Vec<ToolEntry>,
 }
 
 impl ToolEntry {
     fn new(call: ToolCall) -> Self {
         let mut entry = Self {
+            started_at: call.at,
+            ended_at: None,
+            outlived_turn: false,
+            abandoned: false,
+            children: Vec::new(),
             call,
             diffs: Vec::new(),
         };
         entry.refresh_diffs();
+        entry.cap_output();
+        if entry.own_live() == Live::Done {
+            entry.ended_at = entry.started_at;
+        }
         entry
     }
 
@@ -48,7 +95,129 @@ impl ToolEntry {
         self.diffs = diffs_of(&self.call.content);
     }
 
+    /// Keeps the last [`OUTPUT_LIMIT`] bytes of the output.
+    fn cap_output(&mut self) {
+        let Some(output) = &mut self.call.output else {
+            return;
+        };
+        if output.text.len() > OUTPUT_LIMIT {
+            let mut cut = output.text.len() - OUTPUT_LIMIT;
+            while !output.text.is_char_boundary(cut) {
+                cut += 1;
+            }
+            output.text.drain(..cut);
+        }
+    }
+
+    /// The call reported again: its new fields, keeping when it started,
+    /// what ran under it, and the output it showed when the new report
+    /// brings none.
+    fn replace(&mut self, call: ToolCall) {
+        let old = std::mem::replace(&mut self.call, call);
+        if self.call.output.as_ref().is_none_or(|o| o.text.is_empty())
+            && let Some(old) = old.output.filter(|o| !o.text.is_empty())
+        {
+            let exit = self.call.output.as_ref().and_then(|o| o.exit);
+            self.call.output = Some(coqo_protocol::methods::agents::ToolOutput {
+                exit: exit.or(old.exit),
+                text: old.text,
+            });
+        }
+        self.refresh_diffs();
+        self.cap_output();
+    }
+
+    /// Where the call itself is, its children aside.
+    fn own_live(&self) -> Live {
+        if self.abandoned {
+            return Live::Done;
+        }
+        let output = self.call.output.as_ref();
+        let output_runs = output.is_some_and(|o| o.exit.is_none());
+        match self.call.status {
+            ToolCallStatus::Pending if self.outlived_turn => Live::Done,
+            // Output before a status: it runs.
+            ToolCallStatus::Pending
+                if output_runs && output.is_some_and(|o| !o.text.is_empty()) =>
+            {
+                Live::Running
+            }
+            ToolCallStatus::Pending => Live::Pending,
+            ToolCallStatus::InProgress if self.outlived_turn => Live::Background,
+            ToolCallStatus::InProgress => Live::Running,
+            // The call returned, its command runs on.
+            ToolCallStatus::Completed if output_runs => Live::Background,
+            ToolCallStatus::Completed | ToolCallStatus::Failed => Live::Done,
+        }
+    }
+
+    /// Where the call is: a call whose subagent still works runs too.
+    pub fn live(&self) -> Live {
+        let own = self.own_live();
+        let child_runs = self.children.iter().any(|c| c.live().runs());
+        match own {
+            Live::Done if child_runs => Live::Background,
+            Live::Pending if child_runs => Live::Running,
+            own => own,
+        }
+    }
+
+    /// The tool call `id` among its children.
+    fn child_mut(&mut self, id: &ToolCallId) -> Option<&mut ToolEntry> {
+        self.children.iter_mut().find(|c| c.call.id == *id)
+    }
+
+    /// The turn that started it ended, or (`stale`) was stopped: a call
+    /// still running goes on in the background, or is given up. Whether
+    /// anything changed.
+    fn turn_ended(&mut self, stale: bool) -> bool {
+        let mut changed = false;
+        for child in &mut self.children {
+            changed |= child.turn_ended(stale);
+        }
+        let open = matches!(
+            self.call.status,
+            ToolCallStatus::Pending | ToolCallStatus::InProgress
+        );
+        if open && !self.abandoned && !self.outlived_turn {
+            if stale {
+                self.abandoned = true;
+            } else {
+                self.outlived_turn = true;
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    /// Nothing will end it any more (the chat closed or ended). Whether
+    /// anything changed.
+    fn abandon(&mut self) -> bool {
+        let mut changed = false;
+        for child in &mut self.children {
+            changed |= child.abandon();
+        }
+        if self.own_live() != Live::Done {
+            self.abandoned = true;
+            changed = true;
+        }
+        changed
+    }
+
     fn apply(&mut self, update: ToolCallUpdate) {
+        let was = self.own_live();
+        let at = update.at;
+        self.apply_fields(update);
+        if was != Live::Done && self.own_live() == Live::Done && self.ended_at.is_none() {
+            self.ended_at = at;
+        }
+    }
+
+    fn apply_fields(&mut self, update: ToolCallUpdate) {
+        if let Some(change) = &update.output {
+            self.call.output.get_or_insert_default().apply(change);
+            self.cap_output();
+        }
         let call = &mut self.call;
         if let Some(title) = update.title {
             call.title = title;
@@ -198,6 +367,9 @@ pub struct Transcript {
     pub head: u64,
     pub entries: Vec<Entry>,
     tools: HashMap<ToolCallId, usize>,
+    /// The entry of the call each call that ran under another one is listed
+    /// under (its top-level ancestor).
+    child_tools: HashMap<ToolCallId, usize>,
     permissions: HashMap<PermissionRequestId, usize>,
     questions: HashMap<QuestionId, usize>,
     /// The card of each walkthrough, by id.
@@ -292,36 +464,29 @@ impl Transcript {
                 }
             }
             SessionUpdate::ToolCall(call) => {
-                if let Some(&ix) = self.tools.get(&call.id) {
-                    self.entries[ix] = Entry::Tool(Box::new(ToolEntry::new(call)));
+                if let Some((ix, tool)) = self.tool_mut(&call.id) {
+                    tool.replace(call);
                     changes.update(ix);
                 } else {
-                    self.tools.insert(call.id.clone(), self.entries.len());
-                    self.push(Entry::Tool(Box::new(ToolEntry::new(call))), changes);
+                    let parent = call.parent.clone();
+                    self.add_tool(ToolEntry::new(call), parent.as_ref(), changes);
                 }
             }
-            SessionUpdate::ToolCallUpdate(update) => match self.tools.get(&update.id) {
-                Some(&ix) => {
-                    if let Entry::Tool(tool) = &mut self.entries[ix] {
-                        tool.apply(update);
-                        changes.update(ix);
-                    }
+            SessionUpdate::ToolCallUpdate(update) => match self.tool_mut(&update.id) {
+                Some((ix, tool)) => {
+                    tool.apply(update);
+                    changes.update(ix);
                 }
                 None => {
                     let mut tool = ToolEntry::new(ToolCall {
                         id: update.id.clone(),
-                        title: String::new(),
-                        name: None,
-                        kind: Default::default(),
-                        status: Default::default(),
-                        content: Vec::new(),
-                        locations: Vec::new(),
-                        raw_input: None,
-                        raw_output: None,
+                        parent: update.parent.clone(),
+                        at: update.at,
+                        ..Default::default()
                     });
+                    let parent = update.parent.clone();
                     tool.apply(update);
-                    self.tools.insert(tool.call.id.clone(), self.entries.len());
-                    self.push(Entry::Tool(Box::new(tool)), changes);
+                    self.add_tool(tool, parent.as_ref(), changes);
                 }
             },
             SessionUpdate::Plan { entries } => {
@@ -429,6 +594,14 @@ impl Transcript {
             } => {
                 self.running = false;
                 changes.meta = true;
+                // A call the agent left running after a normal end goes on
+                // in the background; after a stop, an interruption or a
+                // failure nothing will report its end.
+                let stale = matches!(
+                    stop_reason,
+                    StopReason::Cancelled | StopReason::Interrupted | StopReason::Error
+                );
+                self.each_tool(changes, |tool| tool.turn_ended(stale));
                 let notice = match stop_reason {
                     StopReason::EndTurn => {
                         self.sign_in = None;
@@ -507,6 +680,7 @@ impl Transcript {
                 self.closed = true;
                 self.running = false;
                 changes.meta = true;
+                self.each_tool(changes, ToolEntry::abandon);
                 self.push(
                     Entry::Notice {
                         kind: NoticeKind::Closed,
@@ -529,6 +703,7 @@ impl Transcript {
             SessionUpdate::Ended { reason } => {
                 self.running = false;
                 changes.meta = true;
+                self.each_tool(changes, ToolEntry::abandon);
                 self.push(
                     Entry::Notice {
                         kind: NoticeKind::Error,
@@ -593,14 +768,75 @@ impl Transcript {
         let mut paths: Vec<String> = Vec::new();
         for entry in &self.entries[start..ix] {
             if let Entry::Tool(tool) = entry {
-                for l in &tool.call.locations {
-                    if !paths.contains(&l.path) {
-                        paths.push(l.path.clone());
+                for tool in std::iter::once(&**tool).chain(&tool.children) {
+                    for l in &tool.call.locations {
+                        if !paths.contains(&l.path) {
+                            paths.push(l.path.clone());
+                        }
                     }
                 }
             }
         }
         paths
+    }
+
+    /// The tool call `id` and the entry it shows in (its own, or the one
+    /// of the call it ran under).
+    fn tool_mut(&mut self, id: &ToolCallId) -> Option<(usize, &mut ToolEntry)> {
+        if let Some(&ix) = self.tools.get(id) {
+            let Entry::Tool(tool) = &mut self.entries[ix] else {
+                return None;
+            };
+            return Some((ix, tool));
+        }
+        let &ix = self.child_tools.get(id)?;
+        let Entry::Tool(group) = &mut self.entries[ix] else {
+            return None;
+        };
+        Some((ix, group.child_mut(id)?))
+    }
+
+    /// Adds a new tool call: under the call it ran under when that one is
+    /// in the transcript (a subagent's calls under the call that started
+    /// it), else as an entry of its own.
+    fn add_tool(&mut self, tool: ToolEntry, parent: Option<&ToolCallId>, changes: &mut Changes) {
+        let group = parent.and_then(|p| {
+            self.tools
+                .get(p)
+                .or_else(|| self.child_tools.get(p))
+                .copied()
+        });
+        match group {
+            Some(ix) => {
+                if let Entry::Tool(group) = &mut self.entries[ix] {
+                    self.child_tools.insert(tool.call.id.clone(), ix);
+                    group.children.push(tool);
+                    changes.update(ix);
+                }
+            }
+            None => {
+                self.tools.insert(tool.call.id.clone(), self.entries.len());
+                self.push(Entry::Tool(Box::new(tool)), changes);
+            }
+        }
+    }
+
+    /// Runs `f` on every tool call entry; marks the entries it changed.
+    fn each_tool(&mut self, changes: &mut Changes, mut f: impl FnMut(&mut ToolEntry) -> bool) {
+        for (ix, entry) in self.entries.iter_mut().enumerate() {
+            if let Entry::Tool(tool) = entry
+                && f(tool)
+            {
+                changes.update(ix);
+            }
+        }
+    }
+
+    /// Whether a tool call shows as running, so its elapsed time ticks.
+    pub fn has_live_tools(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(e, Entry::Tool(t) if t.live() != Live::Done))
     }
 
     /// Whether the last prompt can be sent again: there is one, no turn
@@ -681,18 +917,27 @@ impl Transcript {
 
     /// The tool call `id`, as reported so far.
     pub fn tool(&self, id: &ToolCallId) -> Option<&ToolEntry> {
-        match self.entries.get(*self.tools.get(id)?)? {
-            Entry::Tool(tool) => Some(tool),
+        if let Some(&ix) = self.tools.get(id) {
+            return match self.entries.get(ix)? {
+                Entry::Tool(tool) => Some(tool),
+                _ => None,
+            };
+        }
+        match self.entries.get(*self.child_tools.get(id)?)? {
+            Entry::Tool(group) => group.children.iter().find(|c| c.call.id == *id),
             _ => None,
         }
     }
 
     /// Files the agent changed or proposes to change, with `+`/`−` counts
-    /// summed per file, in first-touched order.
+    /// summed per file, in first-touched order. A subagent's edits count.
     pub fn changed_files(&self) -> Vec<(String, usize, usize)> {
         let mut files: Vec<(String, usize, usize)> = Vec::new();
-        for entry in &self.entries {
-            let Entry::Tool(tool) = entry else { continue };
+        let tools = self.entries.iter().flat_map(|e| match e {
+            Entry::Tool(tool) => std::iter::once(&**tool).chain(&tool.children).collect(),
+            _ => Vec::new(),
+        });
+        for tool in tools {
             for diff in &tool.diffs {
                 match files.iter_mut().find(|(p, ..)| *p == diff.path) {
                     Some((_, a, r)) => {
@@ -745,6 +990,7 @@ mod tests {
             locations: vec![],
             raw_input: None,
             raw_output: None,
+            ..Default::default()
         }
     }
 
@@ -1046,5 +1292,302 @@ mod tests {
                 Entry::Skeleton(Box::new(r2))
             ]
         );
+    }
+
+    use coqo_protocol::methods::agents::{ToolExit, ToolOutput, ToolOutputUpdate};
+
+    /// A command's call as the daemon recorded it at `at`.
+    fn command(id: &str, status: ToolCallStatus, at: i64) -> ToolCall {
+        ToolCall {
+            id: ToolCallId(id.into()),
+            title: "cargo build".into(),
+            kind: ToolKind::Execute,
+            status,
+            at: Some(at),
+            ..Default::default()
+        }
+    }
+
+    fn update(id: &str, at: i64) -> ToolCallUpdate {
+        ToolCallUpdate {
+            id: ToolCallId(id.into()),
+            at: Some(at),
+            ..Default::default()
+        }
+    }
+
+    fn tool_at(t: &Transcript, ix: usize) -> &ToolEntry {
+        match &t.entries[ix] {
+            Entry::Tool(tool) => tool,
+            other => panic!("not a tool call: {other:?}"),
+        }
+    }
+
+    fn turn(t: &mut Transcript, seq: u64, stop_reason: StopReason) -> Changes {
+        t.apply_all([(
+            seq,
+            SessionUpdate::TurnEnded {
+                turn: 1,
+                stop_reason,
+                error: None,
+            },
+        )])
+    }
+
+    #[test]
+    fn a_command_streams_its_output_and_records_when_it_ran() {
+        let mut t = Transcript::default();
+        let mut call = command("c1", ToolCallStatus::Pending, 1_000);
+        call.output = Some(ToolOutput::default());
+        t.apply_all([
+            (1, SessionUpdate::TurnStarted { turn: 1 }),
+            (2, SessionUpdate::ToolCall(call)),
+        ]);
+        assert_eq!(tool_at(&t, 1).live(), Live::Pending);
+        assert!(t.has_live_tools());
+        // Output before any status: it runs.
+        let chunk = |text: &str| ToolOutputUpdate {
+            text: text.into(),
+            ..Default::default()
+        };
+        let c = t.apply_all([(
+            3,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                output: Some(chunk("Compiling\n")),
+                ..update("c1", 4_000)
+            }),
+        )]);
+        assert_eq!(c.updated, vec![1]);
+        assert_eq!(tool_at(&t, 1).live(), Live::Running);
+        t.apply_all([
+            (
+                4,
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                    status: Some(ToolCallStatus::InProgress),
+                    output: Some(chunk("Finished\n")),
+                    ..update("c1", 5_000)
+                }),
+            ),
+            // The agent reports the call again: its output stays.
+            (
+                5,
+                SessionUpdate::ToolCall(ToolCall {
+                    output: Some(ToolOutput::default()),
+                    ..command("c1", ToolCallStatus::InProgress, 6_000)
+                }),
+            ),
+        ]);
+        let tool = tool_at(&t, 1);
+        assert_eq!(tool.live(), Live::Running);
+        assert_eq!(tool.started_at, Some(1_000));
+        assert_eq!(
+            tool.call.output.as_ref().unwrap().text,
+            "Compiling\nFinished\n"
+        );
+        t.apply_all([(
+            6,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                status: Some(ToolCallStatus::Completed),
+                output: Some(ToolOutputUpdate {
+                    exit: Some(ToolExit { code: Some(0) }),
+                    ..Default::default()
+                }),
+                ..update("c1", 9_000)
+            }),
+        )]);
+        let tool = tool_at(&t, 1);
+        assert_eq!(tool.live(), Live::Done);
+        assert_eq!((tool.started_at, tool.ended_at), (Some(1_000), Some(9_000)));
+        assert!(!t.has_live_tools());
+    }
+
+    #[test]
+    fn a_call_running_when_its_turn_ends_goes_on_in_the_background() {
+        // A plain agent: the call stays `in_progress` past the turn.
+        let mut t = Transcript::default();
+        t.apply_all([
+            (1, SessionUpdate::TurnStarted { turn: 1 }),
+            (
+                2,
+                SessionUpdate::ToolCall(command("bg", ToolCallStatus::InProgress, 1)),
+            ),
+            (
+                3,
+                SessionUpdate::ToolCall(command("asked", ToolCallStatus::Pending, 1)),
+            ),
+        ]);
+        let c = turn(&mut t, 4, StopReason::EndTurn);
+        assert!(c.updated.contains(&1) && c.updated.contains(&2), "{c:?}");
+        assert_eq!(tool_at(&t, 1).live(), Live::Background);
+        // A call that never started doesn't.
+        assert_eq!(tool_at(&t, 2).live(), Live::Done);
+        t.apply_all([(
+            5,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                status: Some(ToolCallStatus::Completed),
+                ..update("bg", 60_000)
+            }),
+        )]);
+        assert_eq!(tool_at(&t, 1).live(), Live::Done);
+        assert_eq!(tool_at(&t, 1).ended_at, Some(60_000));
+
+        // A stopped turn gives its running calls up.
+        let mut t = Transcript::default();
+        t.apply_all([
+            (1, SessionUpdate::TurnStarted { turn: 1 }),
+            (
+                2,
+                SessionUpdate::ToolCall(command("c", ToolCallStatus::InProgress, 1)),
+            ),
+        ]);
+        turn(&mut t, 3, StopReason::Cancelled);
+        assert_eq!(tool_at(&t, 1).live(), Live::Done);
+        assert!(tool_at(&t, 1).abandoned);
+    }
+
+    #[test]
+    fn a_returned_call_whose_command_runs_on_is_a_background_job_until_it_exits() {
+        // The Claude adapter's background command: the call completes, its
+        // output has no exit yet.
+        let mut t = Transcript::default();
+        t.apply_all([
+            (1, SessionUpdate::TurnStarted { turn: 1 }),
+            (
+                2,
+                SessionUpdate::ToolCall(ToolCall {
+                    output: Some(ToolOutput {
+                        text: "Command running in background\n".into(),
+                        exit: None,
+                    }),
+                    ..command("bg", ToolCallStatus::Completed, 1)
+                }),
+            ),
+        ]);
+        turn(&mut t, 3, StopReason::EndTurn);
+        assert_eq!(tool_at(&t, 1).live(), Live::Background);
+        assert!(t.has_live_tools());
+        t.apply_all([(
+            4,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                output: Some(ToolOutputUpdate {
+                    exit: Some(ToolExit { code: None }),
+                    ..Default::default()
+                }),
+                ..update("bg", 90_000)
+            }),
+        )]);
+        assert_eq!(tool_at(&t, 1).live(), Live::Done);
+        assert_eq!(tool_at(&t, 1).ended_at, Some(90_000));
+
+        // A closed chat follows none of them any more.
+        let mut t = Transcript::default();
+        t.apply_all([(
+            1,
+            SessionUpdate::ToolCall(ToolCall {
+                output: Some(ToolOutput::default()),
+                ..command("bg", ToolCallStatus::Completed, 1)
+            }),
+        )]);
+        assert_eq!(tool_at(&t, 0).live(), Live::Background);
+        t.apply_all([(2, SessionUpdate::Closed)]);
+        assert_eq!(tool_at(&t, 0).live(), Live::Done);
+    }
+
+    #[test]
+    fn command_output_keeps_its_last_64_kib() {
+        let mut t = Transcript::default();
+        let mut call = command("c", ToolCallStatus::InProgress, 1);
+        call.output = Some(ToolOutput {
+            text: "é".repeat(40 * 1024),
+            exit: None,
+        });
+        t.apply_all([(1, SessionUpdate::ToolCall(call))]);
+        let text = &tool_at(&t, 0).call.output.as_ref().unwrap().text;
+        assert!(text.len() <= OUTPUT_LIMIT && text.len() > OUTPUT_LIMIT - 2);
+        assert!(text.chars().all(|c| c == 'é'));
+    }
+
+    #[test]
+    fn a_subagents_calls_go_under_the_call_that_started_it() {
+        let parent = |id: &str| Some(ToolCallId(id.into()));
+        let mut t = Transcript::default();
+        let task = ToolCall {
+            id: ToolCallId("task".into()),
+            title: "Find the TODOs".into(),
+            kind: ToolKind::Think,
+            status: ToolCallStatus::InProgress,
+            at: Some(1),
+            ..Default::default()
+        };
+        let mut edit = tool("edit");
+        edit.parent = parent("task");
+        t.apply_all([
+            (1, SessionUpdate::TurnStarted { turn: 1 }),
+            (2, SessionUpdate::ToolCall(task)),
+            (3, SessionUpdate::ToolCall(edit)),
+        ]);
+        assert_eq!(t.entries.len(), 2, "{:?}", t.entries);
+        // A call under the subagent's call, and one first seen in an update.
+        let c = t.apply_all([
+            (
+                4,
+                SessionUpdate::ToolCall(ToolCall {
+                    parent: parent("edit"),
+                    ..command("nested", ToolCallStatus::InProgress, 2)
+                }),
+            ),
+            (
+                5,
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                    parent: parent("task"),
+                    title: Some("grep TODO".into()),
+                    status: Some(ToolCallStatus::Completed),
+                    ..update("grep", 3)
+                }),
+            ),
+        ]);
+        assert_eq!((c.appended_from, c.updated), (None, vec![1]));
+        let group = tool_at(&t, 1);
+        let ids: Vec<&str> = group
+            .children
+            .iter()
+            .map(|c| c.call.id.0.as_str())
+            .collect();
+        assert_eq!(ids, ["edit", "nested", "grep"]);
+        assert_eq!(
+            t.tool(&ToolCallId("grep".into())).unwrap().call.title,
+            "grep TODO"
+        );
+        // A subagent's edit is one of the session's changes.
+        assert_eq!(t.changed_files(), vec![("/w/a.txt".to_owned(), 1, 0)]);
+
+        // The call returns while its subagent still runs: in the background.
+        let c = t.apply_all([(
+            6,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                status: Some(ToolCallStatus::Completed),
+                ..update("task", 4)
+            }),
+        )]);
+        assert_eq!(c.updated, vec![1]);
+        assert_eq!(tool_at(&t, 1).live(), Live::Background);
+        t.apply_all([(
+            7,
+            SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                status: Some(ToolCallStatus::Completed),
+                ..update("nested", 5)
+            }),
+        )]);
+        assert_eq!(tool_at(&t, 1).live(), Live::Done);
+
+        // A parent the chat never saw: the call stands on its own.
+        let c = t.apply_all([(
+            8,
+            SessionUpdate::ToolCall(ToolCall {
+                parent: parent("unknown"),
+                ..command("orphan", ToolCallStatus::Completed, 6)
+            }),
+        )]);
+        assert_eq!(c.appended_from, Some(2));
     }
 }

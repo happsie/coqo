@@ -34,6 +34,7 @@
 //! session's slash commands and skills, the provider and mode dropdowns and
 //! prompt history.
 
+mod ansi;
 pub mod diff;
 pub mod list;
 pub mod rename;

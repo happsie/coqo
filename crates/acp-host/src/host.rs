@@ -38,6 +38,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::convert;
 use crate::elicit;
+use crate::extensions::AcpExtensions;
 use crate::fs::{self, FsHandle};
 use crate::provider::{AcpOptions, AgentCommand};
 use crate::terminal::{self, AgentTerminal, TerminalExit, TerminalHandle, TerminalRequest};
@@ -120,6 +121,8 @@ pub(crate) struct Shared {
     auth: Mutex<Option<AuthStatus>>,
     stderr: Mutex<VecDeque<String>>,
     generation: AtomicU64,
+    /// The agent's ACP extensions (the provider's hook).
+    extensions: Arc<dyn AcpExtensions>,
 }
 
 impl Shared {
@@ -205,6 +208,7 @@ impl Shared {
         match convert::update(update) {
             Some(mut u) => {
                 self.map_terminals(id, &mut u);
+                convert::tool_call_meta(&*self.extensions, update, &mut u);
                 track_config(&route.config, &u);
                 route.events.update(u);
             }
@@ -832,6 +836,7 @@ async fn connect(
     let client_version = options.client_version.clone();
     let start_timeout = options.start_timeout;
     let terminals = shared.terminals.get().is_some();
+    let capabilities_meta = shared.extensions.client_capabilities_meta();
     let (on_create, on_output, on_wait, on_kill, on_release) = (
         Arc::clone(&shared),
         Arc::clone(&shared),
@@ -989,7 +994,8 @@ async fn connect(
                                             .boolean(acp::BooleanConfigOptionCapabilities::new()),
                                     ),
                                 )
-                                .terminal(terminals),
+                                .terminal(terminals)
+                                .meta(capabilities_meta),
                         )
                         .client_info(acp::Implementation::new(client_name, client_version)),
                 )
@@ -1056,12 +1062,18 @@ impl Drop for Starting<'_> {
 }
 
 impl Host {
-    pub(crate) fn new(name: String, fs: FsHandle, terminals: TerminalHandle) -> Self {
+    pub(crate) fn new(
+        name: String,
+        fs: FsHandle,
+        terminals: TerminalHandle,
+        extensions: Arc<dyn AcpExtensions>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 name,
                 fs,
                 terminals,
+                extensions,
                 terms: Mutex::default(),
                 routes: Mutex::default(),
                 early: Mutex::default(),

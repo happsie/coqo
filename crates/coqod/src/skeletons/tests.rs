@@ -1091,6 +1091,7 @@ async fn approval_switches_the_mode_while_the_tool_call_is_open_then_writes_then
                     locations: vec![],
                     raw_input: None,
                     raw_output: None,
+                    ..Default::default()
                 })),
                 // The tool call stays open until the test says.
                 Step::Wait(Arc::clone(&tool_open)),
