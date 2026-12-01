@@ -7,15 +7,16 @@
 //! its file is open and on screen, and the Questions pane only when the
 //! user looks there, so the review shows them itself:
 //!
-//! - **in the diff**, a row under the line a question is pinned to, when
-//!   that file is in the review, with its options to answer right there;
+//! - **in the code**, a marker on every line a question is pinned to, when
+//!   that file is in the review, and the file tab's question card on a
+//!   click, to answer it right there (#610);
 //! - **in the header**, how many are open ("2 questions"), which goes to
 //!   the first;
 //! - **in the outline**, a card each under the decisions, which goes to
 //!   the question's row, or opens it in its file when it is pinned
 //!   elsewhere.
 
-use coqo_protocol::methods::questions::{AnswerParams, Question, QuestionId};
+use coqo_protocol::methods::questions::{Question, QuestionId};
 use coqo_protocol::methods::workspace::WorkspaceId;
 
 use super::*;
@@ -60,51 +61,24 @@ impl SkeletonReview {
             .into_iter()
             .filter_map(|q| {
                 let a = primary_anchor(q)?;
+                let lines = qs::span_lines(&a.resolution.range.unwrap_or(a.anchor.range));
                 Some(Pinned {
                     id: q.id,
                     root: a.anchor.root,
                     path: a.anchor.path.clone(),
                     line: anchor_line(a),
+                    end: lines.end.max(anchor_line(a) + 1),
                 })
             })
             .collect()
     }
 
-    /// Show question `id`: its row in the diff, else its file.
+    /// Show question `id`: its card in the review's code, else its file.
     pub fn go_to_question(&mut self, id: QuestionId, window: &mut Window, cx: &mut Context<Self>) {
         match self.rows.questions.get(&id).copied() {
-            Some(ix) => {
-                self.scroll_to_row(ix);
-                cx.notify();
-            }
+            Some(_) => self.open_card(Card::Question(id), window, cx),
             None => window.dispatch_action(Box::new(OpenQuestion { id: id.0 }), cx),
         }
-    }
-
-    /// Answer question `id` with option `option`.
-    fn answer_question(&mut self, id: QuestionId, option: String, cx: &mut Context<Self>) {
-        let Some(store) = self.asked.clone() else {
-            return;
-        };
-        let call = qs::answer(
-            &store,
-            AnswerParams {
-                id,
-                option: Some(option),
-                text: None,
-            },
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if let Err(e) = call.await {
-                this.update(cx, |this, cx| {
-                    this.notice = Some(format!("Couldn't answer the question: {e}"));
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
     }
 
     /// The header's count, "2 questions", while any is open.
@@ -193,91 +167,6 @@ impl SkeletonReview {
             );
         }
         Some(list.into_any_element())
-    }
-
-    /// A question's row in the diff, under the line it is pinned to.
-    pub(super) fn render_question_row(
-        &self,
-        s: &Skeleton,
-        id: QuestionId,
-        body_bg: Hsla,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(q) = self
-            .asked
-            .as_ref()
-            .and_then(|store| store.read(cx).get(id).cloned())
-        else {
-            return div().into_any_element();
-        };
-        let p = cx.tokens().palette.clone();
-        let agent = super::super::agent_name(s);
-        let place = primary_anchor(&q).map(location).unwrap_or_default();
-        let mut options = div().flex().flex_wrap().gap(px(8.));
-        for (k, option) in q.options.iter().enumerate() {
-            let value = option.id.clone();
-            options = options.child(
-                raised(div(), cx)
-                    .id(("skeleton-question-option", k))
-                    .test_support()
-                    .px(px(12.))
-                    .py(px(6.))
-                    .rounded(px(10.))
-                    .cursor_pointer()
-                    .text_size(px(12.5))
-                    .child(option.label.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.answer_question(id, value.clone(), cx)
-                    })),
-            );
-        }
-        self.inset(body_bg)
-            .child(
-                div()
-                    .id(("skeleton-question", id.0 as usize))
-                    .test_support()
-                    .max_w(px(620.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .px(px(14.))
-                    .py(px(12.))
-                    .rounded(px(14.))
-                    .bg(p.surface.hsla())
-                    .border_1()
-                    .border_color(p.sand.alpha(0.4))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_size(px(12.))
-                            .text_color(p.text_muted.hsla())
-                            .child(icon(Icon::MarkerDiamond, px(9.), p.sand.hsla()))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.sand.hsla())
-                                    .child(qs::kind_label(&q)),
-                            )
-                            .child(format!("{agent} asks · {place}")),
-                    )
-                    .child(div().line_height(px(20.)).child(q.body.trim().to_owned()))
-                    .when(!q.options.is_empty(), |d| d.child(options))
-                    .child(
-                        div()
-                            .id(("skeleton-question-open", id.0 as usize))
-                            .test_support()
-                            .text_size(px(12.5))
-                            .text_color(p.blue.hsla())
-                            .cursor_pointer()
-                            .child("Answer in the editor")
-                            .on_click(move |_, window, cx| {
-                                window.dispatch_action(Box::new(OpenQuestion { id: id.0 }), cx)
-                            }),
-                    ),
-            )
-            .into_any_element()
     }
 }
 

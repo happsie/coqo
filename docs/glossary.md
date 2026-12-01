@@ -72,7 +72,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Fork.** A new chat started from an existing session's history; native ACP `session/fork` is an open issue. [ADR 0026](adr/0026-session-resume-and-forks.md).
 
-**Ghost line.** A skeleton flow step drawn between code lines without being written into the file. See *Flow*.
+**Ghost line.** A skeleton flow step drawn between code lines without being written into the file: in the review it is a line of its own in the read-only code editor, with its number badge in the gutter and no line number. See *Flow*.
 
 **Harness.** The agent's own host program, such as Claude Code. Skills, slash commands, plugins, and file reading and searching belong to the harness, not to Coqo; Coqo adds editor MCP tools only for what the harness cannot do. [PLAN §5, §7.4](PLAN.md).
 

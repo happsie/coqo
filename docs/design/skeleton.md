@@ -220,7 +220,7 @@ Offscreen renders, dark and light: `screenshots/skeleton-{dark,light}.png` (unde
 
 How it differs from board 9, and why:
 
-- **Its own diff renderer.** The stub diff is a list of flat rows in one scroll view (file headers, code rows, ghost steps, folds, comment cards, the decision popover), not gpui-component's virtualised diff body. Seen needs to know which rows are on screen, row by row, and the shared body has no visible-range API. Ghost rows between lines, inline popovers and thread cards also have no place in it. The rows come from a `SkeletonDiffSource`, which implements the shared `DiffSource` trait (ADR 0021): old is the worktree file (or the previous revision's stub), new is the proposal with the user's draft. Code is highlighted with the editor's highlighter. The list is not virtualised; a skeleton is at most 60 elements, and the size banner asks for a split well before that.
+- **The diff renderer** was the review's own list of flat rows at first; #610 replaced it with the code editor. See "As built (#610)" below.
 - **No "Clear answer".** `skeletons/answer` cannot clear an answer, so the popover has only **Done**. A new option or new words replace the answer.
 - **No "Add to this thread"** on pending comments: each comment is one card, with **Edit** and **Discard**. Resolved threads from the previous revision are not shown yet.
 - **Unchanged elements are not folded** into one outline row in r2; they keep their rows with the sage disc. Unchanged code runs fold in the diff as in r1.
@@ -254,3 +254,31 @@ Offscreen renders of the editing state, a step reworded and a stub open in the e
 - **Revert to proposal** is a flat button with the `undo` icon next to "edited by you". It drops the element's edit (a `skeletons/edit` with neither `stub` nor `steps`).
 - **Footer.** It counts the edits: "Your changes so far: 1 comment · 2 elements edited", or "no changes yet". The send-back form says "with 1 comment, 2 edited elements and your answers". Approve writes the draft. Send back carries the draft as the outcome's `edits`, as unified diffs against the proposal.
 - **Not built:** moving or renaming a proposed file needs a `path` in `skeletons/edit` (#422). Undo inside the stub editor is the editor's own; once a change is saved, **Revert to proposal** is the way back.
+
+## As built (#610): the stub diff on the code editor
+
+The stub diff is now drawn by the code editor that file tabs use (`coqo_ui::editor::CodeEditor`), read-only, instead of the review's own row renderer (#278). The maintainer decided this so that a decision opens in the same in-code card as walkthrough steps and anchored questions, with the same markers and behaviour, and so that an item anchored to a range of lines marks every line of it, as an anchored question does. A third renderer with its own popovers would drift from the other two.
+
+What the own renderer was for, and how the editor covers it now:
+
+- **Seen** needs the lines on screen. The editor reports its visible lines (`CodeEditor::visible_lines`), and each line maps back to its row's probe.
+- **Ghost steps between lines.** The editor has no block rows, so each step is a line of the editor's text, indented as the code under it. The text is the file's unified diff plus the steps (`skeleton::doc`). Nothing of it is written into the file.
+- **Line numbers.** The editor's numbers would count the step lines, so the review gives it labels instead (`CodeEditor::set_line_labels`): the old and new numbers and the sign of a code line, and nothing on a step.
+- **Popovers and thread cards** are the editor's one in-code card (`CodeEditor::set_overlay`).
+
+How it looks and behaves:
+
+- **One file at a time**, as a file tab. The file's header bar is above the code, with "‹ 2 of 5 ›" to move between files. The outline, **Next unseen**, a decision, a comment and a question go to the file they need. A file that only moves has its bar and the note "Nothing in the file changes; it only moves.", with its decision's card under it.
+- **Code lines.** Added and removed lines keep the diff's tints (`green` 11 %, `rose` 12 %) across the row, and each side is highlighted as before, so a removed line looks as the old file had it. Unchanged runs are not folded: the editor shows the whole file.
+- **Steps** are lines in the code font (13 px mono), medium weight in `text`, with an indicator-colour 10 % band and the number badge in the gutter as a marker label. That differs from the board's 14 px UI font, because the editor draws one font. A step struck in r2 vs r1 is struck through in `text_muted`, with a `rose` badge; an added step has a `green` badge.
+- **Markers.** A decision is a ◆ on its line (`sand` while open, `sage` once answered, above the step's badge while unanswered). A pending comment is a `sand` bubble. A pinned question of the proposing session is a ◆ over every line of its range.
+- **The in-code card**, one at a time, opens on a click on a marker and closes with its close button or a second click:
+  - **a decision**: the board-2 card as before (badge, "Needed to approve", lettered options, own words, **Open in chat**, **Done**). While it is open, its marker covers every line the decision is about (all the changed lines of its element, or all the current steps of a flow) with a `sand` 10 % band and a `sand` outline (#529);
+  - **a step**: its number, "Step n of m · <symbol>", its words ("edited by you" when reworded), its decision chips, and **Comment**, the move arrows, **Edit**, **Delete** and "+ Add a step after it" (they were hover controls on the row);
+  - **a pending comment**, with **Edit** and **Discard**, and the comment field;
+  - **the step being added**, its field at the line it goes after;
+  - **a pinned question**: the file tab's own question card (`QuestionPopover`), answered right there.
+- **Commenting** is the editor's ask button on the hovered line, "Comment on this line": on a code line it comments the line, on a step the step.
+- **Adding a step on a line** is the editor's right-click item "Add a step after this line" (it was the hover "+ Step"). Outside a flow's code it says where a step can go.
+- **"Edited by you" and Revert to proposal** for a flow are on its file's bar now, beside the shape's, since there is no row after the last step.
+- **The card's height** follows the editor's placement (#579). A decision card fits under its marker in the usual window; a card taller than the room is #587's case, as for questions and walkthrough steps.

@@ -32,6 +32,7 @@ icons!(
     "sparkles",
     "circle-alert",
     "chevron-right",
+    "chevron-left",
     "chevron-down",
     "file",
     "file-text",
