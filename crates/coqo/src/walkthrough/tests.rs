@@ -317,6 +317,15 @@ fn say(text: &str) -> [Script; 2] {
 /// A chat with the scripted agent in the UI's workspace, open in a tab, and
 /// a walkthrough it published.
 fn published(ui: &mut Ui, daemon: &AgentDaemon, project: &Path) -> (SessionId, WalkthroughId) {
+    published_draft(ui, daemon, project, draft())
+}
+
+fn published_draft(
+    ui: &mut Ui,
+    daemon: &AgentDaemon,
+    project: &Path,
+    walkthrough: Value,
+) -> (SessionId, WalkthroughId) {
     let (ws, _) = ui.place().unwrap();
     let cwd = project.to_string_lossy().into_owned();
     let ws_id = ws.0.clone();
@@ -347,7 +356,7 @@ fn published(ui: &mut Ui, daemon: &AgentDaemon, project: &Path) -> (SessionId, W
     let params = CreateParams {
         workspace: ws,
         session: session.0.clone(),
-        walkthrough: draft(),
+        walkthrough,
     };
     let id = daemon
         .with_client(async move |client| client.request::<wtm::Create>(params).await.unwrap().id);
@@ -1751,4 +1760,51 @@ fn small_windows_stack_the_panel_cards_and_the_player_nav_instead_of_overlapping
             assert!(nav.bottom() <= window.viewport_size().height);
         });
     }
+}
+
+#[test]
+fn many_criteria_collapse_and_every_step_stays_reachable_in_a_small_window() {
+    let mut d = draft();
+    d["acceptance_criteria"] = (1..=15)
+        .map(|n| json!({ "id": format!("AC{n}"), "text": format!("Criterion {n} holds.") }))
+        .collect();
+    let steps = d["steps"].as_array().unwrap().clone();
+    d["steps"] = (0..20)
+        .map(|n| {
+            let mut s = steps[n % 3].clone();
+            s["id"] = json!(format!("step{n}"));
+            s["title"] = json!(format!("Step number {n}"));
+            s["depends_on"] = json!([]);
+            s["criteria_refs"] = json!([]);
+            s
+        })
+        .collect();
+    let provider = ScriptedProvider::new().turn(say("ok"));
+    let (_tmp, project, daemon) = agent_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_session, id) = published_draft(&mut ui, &daemon, &project, d);
+    let dock = ui.dock();
+    let open_id = id.clone();
+    let (workspace, _) = ui.place().unwrap();
+    ui.frame(|window, cx| super::open(&dock, workspace, open_id, None, window, cx));
+    ui.wait_for("the player", |ui| ui.player(&id).is_some());
+    ui.frame(|window, _| window.resize(size(px(700.), px(500.))));
+    ui.wait_for("the criteria", |ui| ui.exists("walkthrough-criteria"));
+    ui.frame(|window, _| {
+        // Collapsed: only the summary line, and the steps keep their room.
+        assert!(window.try_find("walkthrough-criteria-list").is_none());
+        let steps = window.find("walkthrough-steps").bounds();
+        assert!(steps.size.height >= px(120.), "{steps:?}");
+        let nav = window.find("walkthrough-nav").bounds();
+        assert!(nav.bottom() <= window.viewport_size().height);
+    });
+    ui.click("walkthrough-criteria-toggle");
+    ui.wait_for("the list", |ui| ui.exists("walkthrough-criteria-list"));
+    ui.frame(|window, _| {
+        let list = window.find("walkthrough-criteria-list").bounds();
+        assert!(list.size.height <= px(168.) + px(0.5), "{list:?}");
+        let steps = window.find("walkthrough-steps").bounds();
+        assert!(steps.size.height >= px(120.), "{steps:?}");
+        assert!(steps.bottom() <= list.top() + px(0.5), "{steps:?} {list:?}");
+    });
 }
