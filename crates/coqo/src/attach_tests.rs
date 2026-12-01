@@ -59,6 +59,17 @@ struct Ui {
 /// Start a UI against `fixture`'s daemon, with `fallback` as the offline
 /// layout store, and open its first window.
 fn start_ui(fixture: &Fixture, folder: Option<PathBuf>, fallback: MemoryLayoutStore) -> Ui {
+    start_ui_with(fixture, folder, fallback, false)
+}
+
+/// Like [`start_ui`]; with `restartable`, the UI starts the fixture's daemon
+/// again when it finds none (as it would spawn `coqod`).
+fn start_ui_with(
+    fixture: &Fixture,
+    folder: Option<PathBuf>,
+    fallback: MemoryLayoutStore,
+    restartable: bool,
+) -> Ui {
     let cx = TestAppContext::single();
     // The daemon connection wakes GPUI tasks from its own threads.
     cx.executor().allow_parking();
@@ -69,6 +80,9 @@ fn start_ui(fixture: &Fixture, folder: Option<PathBuf>, fallback: MemoryLayoutSt
         coqo_ui::init(Appearance::Dark, cx);
         let mut config = DaemonConfig::at(paths);
         config.spawn = false;
+        if restartable {
+            config.start = Some(fixture.daemon.starter());
+        }
         daemon::init(config, cx);
         let known = workspace::init(folder, cx);
         let feed = known.read(cx).feed().clone();
@@ -677,4 +691,138 @@ fn layouts_saved_while_detached_reach_the_daemon_on_reattach() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(fallback.load(project.0.as_str()).unwrap(), None);
+}
+
+/// The badge's menu in window 0: open it, and click `item`.
+fn badge_menu_click(ui: &mut Ui, item: &'static str) {
+    ui.frame(0, |window, cx| window.click("daemon-status", cx));
+    ui.wait_until(|ui| assert!(shows(ui, 0, "daemon-menu"), "the menu is open"));
+    ui.frame(0, |window, cx| window.click(item, cx));
+}
+
+/// Whether window `ix` shows the element `id` (asserts outside the window's
+/// update, so a failed attempt of `wait_until` leaves the window intact).
+fn shows(ui: &mut Ui, ix: usize, id: &'static str) -> bool {
+    ui.frame(ix, |window, _| window.try_find(id).is_some())
+}
+
+fn daemon_state(ui: &Ui) -> ConnectionState {
+    ui.cx
+        .read(|cx| Daemon::global(cx).unwrap().read(cx).state().clone())
+}
+
+#[test]
+fn restart_from_the_badge_reattaches_to_a_fresh_daemon() {
+    let fixture = Fixture::new();
+    let mut ui = start_ui_with(
+        &fixture,
+        Some(fixture.project.clone()),
+        MemoryLayoutStore::default(),
+        true,
+    );
+    ui.wait_for("the workspace and its tree", |ui| {
+        ui.current_name(0).as_deref() == Some("demo-project") && !ui.rows(0).is_empty()
+    });
+    let second = ui.open_window();
+    ui.settle();
+    assert_eq!(fixture.daemon.starts(), 0);
+
+    badge_menu_click(&mut ui, "daemon-restart");
+    // The connection closes when the old daemon is done; the UI then waits
+    // a moment before starting the next one (the test clock moves on).
+    ui.wait_for("the old daemon to go", |ui| !ui.connected());
+    ui.cx.executor().advance_clock(Duration::from_secs(1));
+
+    ui.wait_until(|ui| {
+        assert_eq!(fixture.daemon.starts(), 1, "a new daemon was started");
+        assert!(ui.connected(), "attached again");
+        assert_eq!(ui.current_name(0).as_deref(), Some("demo-project"));
+        assert!(!ui.rows(0).is_empty(), "the tree is listed again");
+    });
+    // Another window shows the same attached badge, without the menu.
+    assert!(shows(&mut ui, second, "daemon-status"));
+    assert!(!shows(&mut ui, second, "daemon-menu"));
+    ui.quit();
+}
+
+#[test]
+fn stop_from_the_badge_shows_stopped_and_start_reconnects() {
+    let fixture = Fixture::new();
+    let mut ui = start_ui_with(
+        &fixture,
+        Some(fixture.project.clone()),
+        MemoryLayoutStore::default(),
+        true,
+    );
+    ui.wait_for("the workspace", |ui| {
+        ui.current_name(0).as_deref() == Some("demo-project")
+    });
+
+    badge_menu_click(&mut ui, "daemon-stop");
+
+    ui.wait_until(|ui| {
+        assert!(shows(ui, 0, "daemon-start"));
+        assert!(!shows(ui, 0, "daemon-retry"));
+    });
+    assert!(!ui.connected());
+    // Nothing brings it back by itself, however long it waits.
+    ui.cx.executor().advance_clock(Duration::from_secs(60));
+    ui.settle();
+    assert_eq!(fixture.daemon.starts(), 0);
+    assert!(!ui.connected());
+
+    ui.frame(0, |window, cx| window.click("daemon-start", cx));
+    ui.wait_until(|ui| {
+        assert!(ui.connected(), "attached to a new daemon");
+        assert_eq!(fixture.daemon.starts(), 1);
+        assert!(!shows(ui, 0, "daemon-start"));
+    });
+    ui.quit();
+}
+
+#[test]
+fn stopping_while_a_terminal_runs_asks_first() {
+    let fixture = Fixture::new();
+    let mut ui = start_ui_with(
+        &fixture,
+        Some(fixture.project.clone()),
+        MemoryLayoutStore::default(),
+        true,
+    );
+    ui.wait_for("the workspace", |ui| {
+        ui.current_name(0).as_deref() == Some("demo-project")
+    });
+    fixture.daemon.with_client(async |client| {
+        client
+            .request::<coqo_protocol::methods::terminal::Spawn>(
+                coqo_protocol::methods::terminal::SpawnParams {
+                    program: Some("/bin/sh".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    });
+
+    badge_menu_click(&mut ui, "daemon-stop");
+    ui.wait_until(|ui| assert!(shows(ui, 0, "daemon-confirm"), "asks first"));
+    assert!(ui.connected(), "still attached while asking");
+
+    // Cancel keeps everything running.
+    ui.frame(0, |window, cx| window.click("daemon-cancel", cx));
+    ui.wait_until(|ui| assert!(!shows(ui, 0, "daemon-menu")));
+    assert!(ui.connected());
+
+    // "Stop anyway" stops it.
+    badge_menu_click(&mut ui, "daemon-stop");
+    ui.wait_until(|ui| assert!(shows(ui, 0, "daemon-confirm")));
+    ui.frame(0, |window, cx| window.click("daemon-confirm", cx));
+    ui.wait_until(|ui| {
+        assert!(matches!(
+            daemon_state(ui),
+            ConnectionState::Disconnected { .. }
+        ));
+        assert!(shows(ui, 0, "daemon-start"));
+    });
+    ui.quit();
 }

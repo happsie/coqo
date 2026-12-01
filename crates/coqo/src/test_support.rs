@@ -5,7 +5,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -98,7 +101,9 @@ pub struct TestDaemon {
     pub runtime: Runtime,
     pub paths: DaemonPaths,
     pub data: PathBuf,
-    serving: Option<JoinHandle<()>>,
+    serving: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// How many daemons [`Self::starter`] started.
+    starts: Arc<AtomicUsize>,
 }
 
 impl TestDaemon {
@@ -112,31 +117,82 @@ impl TestDaemon {
             runtime,
             paths: DaemonPaths::at(run),
             data,
-            serving: None,
+            serving: Arc::default(),
+            starts: Arc::default(),
         };
         daemon.serve();
         daemon
     }
 
     pub fn serve(&mut self) {
-        let (paths, data) = (self.paths.clone(), DataDirs::at(&self.data));
+        Self::serve_in(
+            self.runtime.handle().clone(),
+            self.paths.clone(),
+            self.data.clone(),
+            self.serving.clone(),
+        );
+    }
+
+    fn serve_in(
+        runtime: tokio::runtime::Handle,
+        paths: DaemonPaths,
+        data: PathBuf,
+        serving: Arc<Mutex<Option<JoinHandle<()>>>>,
+    ) {
+        let (trash, config) = (data.with_file_name("trash"), data.with_file_name("config"));
+        let data = DataDirs::at(&data);
         // Never the user's trash.
-        let trash = coqod::workspace::Trash::Folder(self.trash());
-        // Never the user's settings.
-        let config = self.config_dir();
+        let trash = coqod::workspace::Trash::Folder(trash);
         // Binding needs the runtime's reactor.
-        let _entered = self.runtime.enter();
+        let _entered = runtime.enter();
         let lock = coqod::daemon::acquire(&paths).unwrap();
         let listener = coqod::daemon::bind(&paths).unwrap();
         let policy = IdlePolicy {
             stop_services_after: None,
             exit_after: None,
         };
-        self.serving = Some(self.runtime.spawn(async move {
+        let handle = runtime.spawn(async move {
             coqod::daemon::serve_with(paths, data, policy, lock, listener, trash, config)
                 .await
                 .unwrap();
-        }));
+        });
+        *serving.lock().unwrap() = Some(handle);
+    }
+
+    /// What the UI runs, with `DaemonConfig::start`, where it would spawn
+    /// `coqod`: wait for the daemon that was asked to exit, then serve a new
+    /// one on the same socket and data.
+    pub fn starter(&self) -> crate::daemon::Starter {
+        let runtime = self.runtime.handle().clone();
+        let (paths, data) = (self.paths.clone(), self.data.clone());
+        let serving = self.serving.clone();
+        let starts = self.starts.clone();
+        crate::daemon::Starter::new(move || {
+            let (runtime, paths, data, serving) = (
+                runtime.clone(),
+                paths.clone(),
+                data.clone(),
+                serving.clone(),
+            );
+            starts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                let old = serving.lock().unwrap().take();
+                if let Some(old) = old {
+                    old.await.unwrap();
+                }
+                Self::serve_in(runtime, paths, data, serving);
+            })
+        })
+    }
+
+    /// How many daemons the UI started through [`Self::starter`].
+    pub fn starts(&self) -> usize {
+        self.starts.load(Ordering::SeqCst)
+    }
+
+    /// Whether a daemon is being served.
+    pub fn is_serving(&self) -> bool {
+        self.serving.lock().unwrap().is_some()
     }
 
     /// The daemon's config directory (`settings.toml`): a folder next to the
@@ -153,7 +209,7 @@ impl TestDaemon {
     /// `daemon/shutdown`, and wait until it stopped.
     pub fn stop(&mut self) {
         let paths = self.paths.clone();
-        let serving = self.serving.take().expect("serving");
+        let serving = self.serving.lock().unwrap().take().expect("serving");
         self.runtime.block_on(async move {
             let (client, _) = connect(&paths, ClientConfig::new("coqo-tests", "test"))
                 .await
@@ -181,7 +237,7 @@ impl TestDaemon {
     /// seen, then let retention delete every event, so resuming from any
     /// earlier `seq` is a `RESUME_GAP`.
     pub fn prune_event_log(&self, count: usize) {
-        assert!(self.serving.is_none(), "stop the daemon first");
+        assert!(!self.is_serving(), "stop the daemon first");
         let db = GlobalDb::open(&DataDirs::at(&self.data)).unwrap();
         let log = db.events();
         for _ in 0..count {
@@ -203,7 +259,7 @@ impl TestDaemon {
 
 impl Drop for TestDaemon {
     fn drop(&mut self) {
-        if let Some(serving) = self.serving.take() {
+        if let Some(serving) = self.serving.lock().unwrap().take() {
             serving.abort();
         }
     }

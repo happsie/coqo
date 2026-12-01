@@ -33,20 +33,26 @@
 //! daemon reconnects once on its own, spawning a new `coqod`; if that fails
 //! it waits for [`Daemon::retry`] (the `daemon-status` pill's Retry button).
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use coqo_client::{ConnectError, ConnectOptions, DaemonPaths, connect, connect_or_spawn};
 use coqo_protocol::{
     Client, ClientConfig, ErrorObject, Method, Notification, NotificationMethod, ProtocolError,
     Sequenced, Topic, codes,
+    daemon::{Shutdown, ShutdownParams},
 };
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        App, AppContext as _, Context, Entity, EventEmitter, Global, InteractiveElement as _,
-        IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, Task,
-        div, px,
+        AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FontWeight, Global,
+        InteractiveElement as _, IntoElement as _, ParentElement as _,
+        StatefulInteractiveElement as _, Styled as _, Task, deferred, div, px,
     },
+    popup::popup,
     serde_json,
     slots::{Slot, Slots},
     widgets::{Icon, TestSupportExt as _, icon, status_dot},
@@ -97,6 +103,33 @@ pub struct DaemonConfig {
     /// Start `coqod` when it isn't running. Tests that serve a daemon
     /// in-process turn this off.
     pub spawn: bool,
+    /// Tests: how to start a daemon that is served in-process, in place of
+    /// spawning `coqod`, when none is running.
+    #[cfg(test)]
+    pub start: Option<Starter>,
+}
+
+/// Starts a daemon in-process (tests, [`DaemonConfig::start`]).
+#[cfg(test)]
+#[derive(Clone)]
+pub struct Starter(
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>,
+);
+
+#[cfg(test)]
+impl Starter {
+    pub fn new(
+        f: impl Fn() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(f))
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for Starter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Starter")
+    }
 }
 
 impl DaemonConfig {
@@ -112,6 +145,8 @@ impl DaemonConfig {
             paths,
             options: ConnectOptions::new(ClientConfig::new("coqo-ui", BUILD)),
             spawn: true,
+            #[cfg(test)]
+            start: None,
         }
     }
 }
@@ -134,6 +169,51 @@ pub enum ConnectionState {
         error: String,
     },
 }
+
+/// What the badge's menu can do to the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownAction {
+    /// Shut it down; the UI starts a new one and reattaches.
+    Restart,
+    /// Shut it down and stay detached until **Start coqod**.
+    Stop,
+}
+
+impl ShutdownAction {
+    fn verb(self) -> &'static str {
+        match self {
+            ShutdownAction::Restart => "Restart",
+            ShutdownAction::Stop => "Stop",
+        }
+    }
+}
+
+/// The badge's menu, open in one window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Menu {
+    window: AnyWindowHandle,
+    /// Asking before ending work that is running.
+    confirm: Option<Confirm>,
+    /// Why the last shutdown request failed.
+    error: Option<String>,
+}
+
+/// What the daemon would end, to confirm first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirm {
+    pub action: ShutdownAction,
+    /// The busy work the daemon listed (`daemon/shutdown`): agent sessions
+    /// and terminals.
+    pub busy: Vec<String>,
+}
+
+/// Don't reopen the menu on the click that closed it (tests click faster
+/// than a person, and without waiting).
+const REOPEN_GUARD: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_millis(250)
+};
 
 /// Emitted by the [`Daemon`] entity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,6 +336,13 @@ pub struct Daemon {
     generation: u64,
     /// Reconnect once by itself after a drop, not after a failed attempt.
     auto_reconnect: bool,
+    /// The user stopped the daemon: no reconnecting until **Start coqod**.
+    stopped: bool,
+    /// A shutdown the user asked for, until the connection closes.
+    shutting_down: Option<ShutdownAction>,
+    menu: Option<Menu>,
+    menu_closed_at: Option<Instant>,
+    _shutdown: Option<Task<()>>,
     notifications: Entity<ServerNotifications>,
     _connecting: Option<Task<()>>,
     _watching: Option<Task<()>>,
@@ -312,11 +399,17 @@ impl Daemon {
             outbox: None,
             generation: 0,
             auto_reconnect: false,
+            stopped: false,
+            shutting_down: None,
+            menu: None,
+            menu_closed_at: None,
+            _shutdown: None,
             notifications: cx.new(|_| ServerNotifications),
             _connecting: None,
             _watching: None,
             _notifying: None,
         };
+        coqo_ui::dismiss::on_window_deactivated(cx, |this: &mut Self, cx| this.close_menu(cx));
         this.connect(cx);
         this
     }
@@ -370,6 +463,85 @@ impl Daemon {
         }
     }
 
+    /// Whether the user stopped the daemon from the badge's menu.
+    pub fn is_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// **Start coqod**: start a daemon again after **Stop coqod**.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        if self.stopped {
+            self.stopped = false;
+            self.connect(cx);
+        }
+    }
+
+    /// The badge's menu, if open.
+    pub fn menu(&self) -> Option<&Menu> {
+        self.menu.as_ref()
+    }
+
+    /// Open the badge's menu in `window`, or close it.
+    pub fn toggle_menu(&mut self, window: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.menu.as_ref().is_some_and(|m| m.window == window) {
+            self.close_menu(cx);
+        } else if self.is_connected()
+            && !self
+                .menu_closed_at
+                .is_some_and(|t| t.elapsed() < REOPEN_GUARD)
+        {
+            self.menu = Some(Menu {
+                window,
+                confirm: None,
+                error: None,
+            });
+            cx.notify();
+        }
+    }
+
+    /// Close the badge's menu.
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            self.menu_closed_at = Some(Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// **Restart coqod** or **Stop coqod**. The daemon refuses while agents
+    /// or terminals are busy and says which; the menu then asks, and
+    /// `force` (the confirmation) ends them.
+    pub fn shut_down(&mut self, action: ShutdownAction, force: bool, cx: &mut Context<Self>) {
+        let request = self.request::<Shutdown>(ShutdownParams { force });
+        // Set before asking, so the close that follows the answer is seen
+        // as the user's.
+        self.shutting_down = Some(action);
+        self._shutdown = Some(cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(r) if r.stopping => this.menu = None,
+                    Ok(r) => {
+                        this.shutting_down = None;
+                        if let Some(menu) = &mut this.menu {
+                            menu.confirm = Some(Confirm {
+                                action,
+                                busy: r.busy,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        this.shutting_down = None;
+                        if let Some(menu) = &mut this.menu {
+                            menu.error = Some(e.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     fn connect(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
@@ -381,13 +553,25 @@ impl Daemon {
         let paths = self.config.paths.clone();
         let options = self.config.options.clone();
         let spawn = self.config.spawn;
+        #[cfg(test)]
+        let start = self.config.start.clone();
         let (forward, mut forwarded) = mpsc::unbounded_channel::<Notification>();
         let attempt = self.runtime().spawn(async move {
             let (client, notifications, spawned) = if spawn {
                 let c = connect_or_spawn(&paths, &options).await?;
                 (c.client, c.notifications, c.spawned)
             } else {
-                let (client, notifications) = connect(&paths, options.client.clone()).await?;
+                #[cfg(test)]
+                let connected = match connect(&paths, options.client.clone()).await {
+                    Err(ConnectError::NotRunning(_)) if start.is_some() => {
+                        (start.as_ref().expect("checked").0)().await;
+                        connect(&paths, options.client.clone()).await
+                    }
+                    other => other,
+                };
+                #[cfg(not(test))]
+                let connected = connect(&paths, options.client.clone()).await;
+                let (client, notifications) = connected?;
                 (client, notifications, false)
             };
             // Hand plain notifications to the UI thread (`notifications()`).
@@ -513,6 +697,17 @@ impl Daemon {
         };
         cx.emit(DaemonEvent::Disconnected);
         cx.notify();
+        if self.shutting_down.take() == Some(ShutdownAction::Stop) {
+            // Stopped on purpose: no error, and nothing starts it again
+            // until the user says so.
+            self.stopped = true;
+            self.auto_reconnect = false;
+            self.state = ConnectionState::Disconnected {
+                error: "coqod is stopped".into(),
+            };
+            cx.notify();
+            return;
+        }
         if std::mem::take(&mut self.auto_reconnect) {
             // Give a daemon that is shutting down a moment to let go of the
             // socket and lock before we start another.
@@ -709,27 +904,43 @@ impl DaemonHandle {
     }
 }
 
-/// The top bar's `daemon-status` pill: connecting, connected (sage dot), or
-/// not connected with a Retry button.
+/// The top bar's `daemon-status` badge: connecting, connected (sage dot;
+/// a click opens the Restart / Stop menu), not connected with a Retry
+/// button, or stopped with a Start coqod button.
 pub(crate) fn register_status_slot(cx: &mut App) {
-    Slots::register(cx, Slot::TopBarEnd, "daemon-status", 100, |_, cx| {
-        let state = Daemon::global(cx).map(|d| d.read(cx).state().clone());
+    Slots::register(cx, Slot::TopBarEnd, "daemon-status", 100, |window, cx| {
+        let daemon = Daemon::global(cx);
+        let (state, stopped) = daemon.as_ref().map_or((None, false), |d| {
+            let d = d.read(cx);
+            (Some(d.state().clone()), d.is_stopped())
+        });
+        let handle = window.window_handle();
+        let menu = daemon
+            .as_ref()
+            .and_then(|d| d.read(cx).menu().cloned())
+            .filter(|m| m.window == handle);
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
-        let (dot, label, retry) = match &state {
-            Some(ConnectionState::Connected { .. }) => (status_dot(p.sage, true), "coqod", false),
-            Some(ConnectionState::Connecting) => (
-                status_dot(p.text_subtle, false),
-                "coqod · connecting",
-                false,
-            ),
-            Some(ConnectionState::Disconnected { .. }) => {
-                (status_dot(p.rose, false), "coqod · not connected", true)
+        let connected = matches!(state, Some(ConnectionState::Connected { .. }));
+        let (dot, label, button) = match &state {
+            Some(ConnectionState::Connected { .. }) => (status_dot(p.sage, true), "coqod", None),
+            Some(ConnectionState::Connecting) => {
+                (status_dot(p.text_subtle, false), "coqod · connecting", None)
             }
+            Some(ConnectionState::Disconnected { .. }) if stopped => (
+                status_dot(p.text_subtle, false),
+                "coqod · stopped",
+                Some(("daemon-start", "Start coqod")),
+            ),
+            Some(ConnectionState::Disconnected { .. }) => (
+                status_dot(p.rose, false),
+                "coqod · not connected",
+                Some(("daemon-retry", "Retry")),
+            ),
             None => (
                 status_dot(p.text_subtle, false),
                 "coqod · not connected",
-                false,
+                None,
             ),
         };
         let mut pill = div()
@@ -746,10 +957,18 @@ pub(crate) fn register_status_slot(cx: &mut App) {
             .text_color(p.text_muted.hsla())
             .child(dot)
             .child(label);
-        if retry {
+        if connected {
+            let daemon = daemon.clone();
+            pill = pill.cursor_pointer().on_click(move |_, _, cx| {
+                if let Some(daemon) = &daemon {
+                    daemon.update(cx, |d, cx| d.toggle_menu(handle, cx));
+                }
+            });
+        }
+        if let Some((id, text)) = button {
             pill = pill.child(
                 div()
-                    .id("daemon-retry")
+                    .id(id)
                     .test_support()
                     .flex()
                     .items_center()
@@ -758,14 +977,135 @@ pub(crate) fn register_status_slot(cx: &mut App) {
                     .text_color(p.blue.hsla())
                     .cursor_pointer()
                     .child(icon(Icon::RotateCw, px(12.), p.blue.hsla()))
-                    .child("Retry")
+                    .child(text)
                     .on_click(|_, _, cx| {
                         if let Some(daemon) = Daemon::global(cx) {
-                            daemon.update(cx, |d, cx| d.retry(cx));
+                            daemon.update(cx, |d, cx| {
+                                if d.is_stopped() {
+                                    d.start(cx);
+                                } else {
+                                    d.retry(cx);
+                                }
+                            });
                         }
                     }),
             );
         }
-        pill.into_any_element()
+        let mut slot = div().relative().child(pill);
+        if let (Some(menu), Some(daemon)) = (menu, daemon) {
+            slot = slot.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top(px(34.))
+                        .child(menu_card(&menu, &daemon, cx)),
+                )
+                .with_priority(3),
+            );
+        }
+        slot.into_any_element()
     });
+}
+
+/// The badge's menu: Restart and Stop, or the question before ending
+/// running work.
+fn menu_card(menu: &Menu, daemon: &Entity<Daemon>, cx: &App) -> coqo_ui::gpui::AnyElement {
+    let t = cx.tokens();
+    let (p, m) = (t.palette.clone(), t.metrics.clone());
+    let out = daemon.clone();
+    let mut card = popup("daemon-menu", cx)
+        .test_support()
+        .bg(p.panel_raised.hsla())
+        .w(px(260.))
+        .p(px(6.))
+        .gap(px(2.))
+        .text_size(m.text_sm)
+        .text_color(p.text.hsla())
+        .on_mouse_down_out(move |_, _, cx| out.update(cx, |d, cx| d.close_menu(cx)));
+    let item = |id: &'static str, text: String| {
+        div()
+            .id(id)
+            .test_support()
+            .px(px(10.))
+            .py(px(6.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(p.panel.hsla()))
+            .child(text)
+    };
+    if let Some(confirm) = &menu.confirm {
+        let verb = confirm.action.verb();
+        let action = confirm.action;
+        card = card
+            .p(px(12.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("{verb} coqod?")),
+            )
+            .child(div().text_color(p.text_muted.hsla()).child(format!(
+                "{} will end what is running:",
+                if action == ShutdownAction::Restart {
+                    "Restarting"
+                } else {
+                    "Stopping"
+                }
+            )));
+        for work in confirm.busy.iter().take(8) {
+            card = card.child(
+                div()
+                    .text_color(p.text_muted.hsla())
+                    .child(format!("• {work}")),
+            );
+        }
+        if confirm.busy.len() > 8 {
+            card = card.child(
+                div()
+                    .text_color(p.text_muted.hsla())
+                    .child(format!("and {} more", confirm.busy.len() - 8)),
+            );
+        }
+        let (cancel, go) = (daemon.clone(), daemon.clone());
+        card = card.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.))
+                .child(
+                    item("daemon-cancel", "Cancel".into())
+                        .on_click(move |_, _, cx| cancel.update(cx, |d, cx| d.close_menu(cx))),
+                )
+                .child(
+                    item("daemon-confirm", format!("{verb} anyway"))
+                        .text_color(p.rose.hsla())
+                        .on_click(move |_, _, cx| {
+                            go.update(cx, |d, cx| d.shut_down(action, true, cx));
+                        }),
+                ),
+        );
+    } else {
+        let (restart, stop) = (daemon.clone(), daemon.clone());
+        card = card
+            .child(
+                item("daemon-restart", "Restart coqod".into()).on_click(move |_, _, cx| {
+                    restart.update(cx, |d, cx| d.shut_down(ShutdownAction::Restart, false, cx));
+                }),
+            )
+            .child(
+                item("daemon-stop", "Stop coqod".into()).on_click(move |_, _, cx| {
+                    stop.update(cx, |d, cx| d.shut_down(ShutdownAction::Stop, false, cx));
+                }),
+            );
+        if let Some(error) = &menu.error {
+            card = card.child(
+                div()
+                    .px(px(10.))
+                    .text_color(p.rose.hsla())
+                    .child(error.clone()),
+            );
+        }
+    }
+    card.into_any_element()
 }
