@@ -26,6 +26,7 @@ use std::{
 };
 
 use coqo_protocol::methods::{
+    intellisense::LanguageState,
     lsp::{self as lspm, Location, Pos, Target, TextRange},
     settings as setm,
     workspace::{RootId, WorkspaceId},
@@ -47,6 +48,7 @@ use super::{
     hierarchy::{HierarchyKind, HierarchyTab, State as HierarchyState},
     readonly::{Body, ReadOnlyDoc},
     results::ResultsTab,
+    source::{AnsweredBy, Why},
 };
 use crate::{
     daemon::{self, DaemonConfig},
@@ -67,11 +69,17 @@ fn mock_lsp_server() {
         return;
     }
     let mut args = vec!["--name".to_owned(), "kotlin-lsp".to_owned()];
-    // What [`server_script_with`] asks it to say once initialized.
-    if let Ok(then) = std::env::var(ON_INITIALIZED) {
-        let then: Vec<serde_json::Value> = serde_json::from_str(&then).unwrap_or_default();
-        for n in then {
-            args.extend(["--on-initialized".to_owned(), n.to_string()]);
+    // What [`server_script_with`] asks it to say once initialized, and
+    // when a change inserts `READY_NOW`.
+    for (var, flag) in [
+        (ON_INITIALIZED, "--on-initialized"),
+        (ON_READY_NOW, "--on-ready-now"),
+    ] {
+        if let Ok(then) = std::env::var(var) {
+            let then: Vec<serde_json::Value> = serde_json::from_str(&then).unwrap_or_default();
+            for n in then {
+                args.extend([flag.to_owned(), n.to_string()]);
+            }
         }
     }
     coqo_lsp_client::mock::run(&args);
@@ -81,22 +89,37 @@ fn mock_lsp_server() {
 const CART: &str = "class Cart\nfn total\nval sum = total\n";
 const ORDER: &str = "class Order\n  double total here\n";
 
-/// The environment variable carrying the mock's `--on-initialized`
-/// notifications (a JSON array) through the script.
+/// The environment variables carrying the mock's `--on-initialized` and
+/// `--on-ready-now` notifications (JSON arrays) through the script.
 const ON_INITIALIZED: &str = "COQO_TEST_MOCK_ON_INITIALIZED";
+const ON_READY_NOW: &str = "COQO_TEST_MOCK_ON_READY_NOW";
+
+/// kotlin-lsp's ready signal: its project import is over (#520).
+fn import_finished() -> serde_json::Value {
+    json!({
+        "method": "intellij/workspaceImportState",
+        "params": {"phase": "FINISHED"},
+    })
+}
 
 /// The script the daemon runs as Kotlin's server, which sends `then` (JSON
-/// `{method, params}` notifications) once initialized.
-fn server_script_with(dir: &Path, then: &[serde_json::Value]) -> PathBuf {
+/// `{method, params}` notifications) once initialized, and `ready_now` when
+/// a change inserts `READY_NOW`.
+fn server_script_with(
+    dir: &Path,
+    then: &[serde_json::Value],
+    ready_now: &[serde_json::Value],
+) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let exe = std::env::current_exe().unwrap();
     let script = dir.join("mock-kotlin-lsp");
     let then = serde_json::Value::from(then.to_vec()).to_string();
-    assert!(!then.contains('\''));
+    let ready_now = serde_json::Value::from(ready_now.to_vec()).to_string();
+    assert!(!then.contains('\'') && !ready_now.contains('\''));
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\nexport {ON_INITIALIZED}='{then}'\nexec '{}' codenav::tests::mock_lsp_server --exact --nocapture --quiet --test-threads=1 {MARKER}\n",
+            "#!/bin/sh\nexport {ON_INITIALIZED}='{then}'\nexport {ON_READY_NOW}='{ready_now}'\nexec '{}' codenav::tests::mock_lsp_server --exact --nocapture --quiet --test-threads=1 {MARKER}\n",
             exe.display()
         ),
     )
@@ -112,17 +135,27 @@ struct Ui {
     shell: Entity<Shell>,
 }
 
+/// A window on a small Kotlin and Java project, whose Kotlin server is Ready
+/// once on.
 fn open_ui() -> Ui {
-    open_ui_with(&[])
+    open_ui_with(&[import_finished()])
 }
 
-/// [`open_ui`] with a server that sends `then` once initialized.
+/// [`open_ui`] with a server that sends `then` once initialized: without
+/// its ready signal among them, it stays loading the project.
 fn open_ui_with(then: &[serde_json::Value]) -> Ui {
     let fixture = Fixture::new();
     write(&fixture.project, "pom.xml", "<project/>\n");
     write(&fixture.project, "src/main/kotlin/Cart.kt", CART);
     write(&fixture.project, "src/main/java/Order.java", ORDER);
-    let script = server_script_with(fixture.tmp.path(), then);
+    open_ui_on(fixture, then, &[])
+}
+
+/// A window on `fixture`'s project, with the mock as Kotlin's server: it
+/// sends `then` once initialized, and `ready_now` when a change inserts
+/// `READY_NOW`.
+fn open_ui_on(fixture: Fixture, then: &[serde_json::Value], ready_now: &[serde_json::Value]) -> Ui {
+    let script = server_script_with(fixture.tmp.path(), then, ready_now);
     fixture.daemon.with_client(async |client| {
         client
             .request::<setm::Set>(setm::SetParams {
@@ -205,13 +238,17 @@ impl Ui {
         self.frame(|window, cx| Navigator::for_window(window, cx).expect("a navigator"))
     }
 
-    /// Start Kotlin's server by switching Kotlin on with the bolt. A server
-    /// started with `lsp/start` behind the switch's back is stopped the next
-    /// time the daemon applies the switches, which happens on any settings
-    /// change, such as macOS's late event for the settings this fixture
-    /// wrote (#543).
+    /// Start Kotlin's server by switching Kotlin on with the bolt, and wait
+    /// until the window knows it is Ready: only a Ready server answers
+    /// navigation (#620). A server started with `lsp/start` behind the
+    /// switch's back is stopped the next time the daemon applies the
+    /// switches, which happens on any settings change, such as macOS's late
+    /// event for the settings this fixture wrote (#543).
     fn start_server(&mut self) {
         turn_kotlin_on(self);
+        self.wait_for("Kotlin ready", |ui| {
+            ui.kotlin().is_some_and(|l| l.state == LanguageState::Ready)
+        });
     }
 
     /// Open `path` in a file tab and wait for its editor.
@@ -430,6 +467,15 @@ fn references_open_a_panel_grouped_by_file() {
         groups,
         [("Cart.kt".to_owned(), 2), ("Order.java".to_owned(), 1)]
     );
+    // The Ready server answered, and the header says so (#620).
+    assert_eq!(
+        ui.cx.read(|cx| results.read(cx).source().clone()),
+        AnsweredBy::Server {
+            servers: vec!["kotlin-lsp".into()],
+            problems: Vec::new(),
+        }
+    );
+    ui.frame(|window, _| assert!(window.try_find("nav-results-source").is_some()));
     ui.wait_for("the preview lines", |ui| {
         ui.cx.read(|cx| results.read(cx).previews().len() == 3)
     });
@@ -785,6 +831,18 @@ fn navigation_screenshots() {
             Vec::new(),
         ),
     ];
+    // Who answered (#620): jdtls the implementations; the symbol index the
+    // references and the peek, while the Java server loads the project.
+    let server = AnsweredBy::Server {
+        servers: vec!["jdtls".into()],
+        problems: Vec::new(),
+    };
+    let index = AnsweredBy::Index {
+        why: Why::Indexing {
+            language: "Java".into(),
+        },
+        problems: Vec::new(),
+    };
     for (shot, picker) in [
         ("picker", Some(true)),
         ("references", Some(false)),
@@ -795,6 +853,7 @@ fn navigation_screenshots() {
             let (origin, info) = (origin.clone(), info.clone());
             let (implementations, references) = (implementations.clone(), references.clone());
             let hierarchy = hierarchy.clone();
+            let (server, index) = (server.clone(), index.clone());
             let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
                 crate::workspace::init(None, cx);
                 crate::shell::init(cx);
@@ -817,12 +876,18 @@ fn navigation_screenshots() {
                                     origin,
                                     implementations,
                                     false,
+                                    server.clone(),
                                     window,
                                     cx,
                                 ),
-                                (_, Some(false)) => {
-                                    nav.open_results(&origin, references, false, window, cx)
-                                }
+                                (_, Some(false)) => nav.open_results(
+                                    &origin,
+                                    references,
+                                    true,
+                                    index.clone(),
+                                    window,
+                                    cx,
+                                ),
                                 ("hierarchy", None) => {
                                     let mut origin = origin;
                                     origin.word = Some("PriceRules".into());
@@ -832,7 +897,8 @@ fn navigation_screenshots() {
                                     nav.open_results(
                                         &origin,
                                         references.clone(),
-                                        false,
+                                        true,
+                                        index.clone(),
                                         window,
                                         cx,
                                     );
@@ -842,10 +908,13 @@ fn navigation_screenshots() {
                                             implementations[0].clone(),
                                             implementations[2].clone(),
                                         ],
+                                        index.clone(),
                                         coqo_ui::gpui::point(px(760.), px(330.)),
                                         window,
                                         cx,
-                                    )
+                                    );
+                                    // The status bar's chip, as after a jump.
+                                    nav.set_last_source(NavKind::Definition, index.clone(), cx);
                                 }
                             })
                         })
@@ -1057,6 +1126,14 @@ fn peek_shows_the_definition_inline_and_opens_it() {
     });
     assert_eq!(snippet.first, 0);
     assert_eq!(snippet.lines[1], "fn total");
+    // Its header says the Ready server answered (#620).
+    let source = ui.cx.read(|cx| {
+        nav.read(cx)
+            .peek_card()
+            .map(|p| p.read(cx).source().label())
+    });
+    assert_eq!(source.as_deref(), Some("kotlin-lsp"));
+    ui.frame(|window, _| assert!(window.try_find("nav-peek-source").is_some()));
     // The cursor has not moved.
     assert_eq!(ui.cursor(&cart).map(|p| p.line), Some(2));
     // Escape closes it.
@@ -1170,8 +1247,7 @@ impl Ui {
 /// index answers meanwhile (#516): never a click that does nothing.
 #[test]
 fn a_server_still_loading_says_so_and_the_index_answers() {
-    use coqo_protocol::methods::intellisense::LanguageState;
-    let mut ui = open_ui();
+    let mut ui = open_ui_with(&[]);
     ui.cx
         .update(|cx| super::fallback::set_fallback(Rc::new(Fixed(vec![])), cx));
     // The mock never sends kotlin-lsp's ready signal: it stays loading.
@@ -1201,13 +1277,26 @@ fn a_server_still_loading_says_so_and_the_index_answers() {
                 .is_some_and(|p| p.read(cx).is_approximate())
         })
     });
+    // It says the index answered, and why.
+    let source = ui
+        .cx
+        .read(|cx| nav.read(cx).picker().map(|p| p.read(cx).source().clone()));
+    assert_eq!(
+        source,
+        Some(AnsweredBy::Index {
+            why: Why::Indexing {
+                language: "Kotlin".into()
+            },
+            problems: Vec::new(),
+        })
+    );
+    ui.frame(|window, _| assert!(window.try_find("nav-picker-source").is_some()));
 }
 
 /// A ready server's empty answer says why when its server said so, and a
 /// server's error is shown, not swallowed (#516).
 #[test]
 fn an_empty_answer_says_why_and_a_server_error_shows() {
-    use coqo_protocol::methods::intellisense::LanguageState;
     // Ready, but the import failed (#522).
     let mut ui = open_ui_with(&[json!({
         "method": "intellij/workspaceImportState",
@@ -1301,4 +1390,212 @@ fn the_bolt_closes_when_the_window_loses_focus() {
     assert!(ui.cx.read(|cx| bolt.read(cx).is_open_in(window)));
     ui.cx.update(coqo_ui::dismiss::window_deactivated);
     assert!(!ui.cx.read(|cx| bolt.read(cx).is_open_in(window)));
+}
+
+// ---- which source answers (#620, ADR 0049) ----------------------------------
+
+const DISCOUNT_SERVICE: &str = "checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt";
+const CHECKOUT_SERVICE: &str = "checkout-app/src/main/java/com/acme/checkout/CheckoutService.java";
+const LOYALTY_CLIENT: &str =
+    "checkout-core/src/main/java/com/acme/checkout/loyalty/LoyaltyClient.java";
+const BROKEN_KT: &str = "checkout-core/src/main/kotlin/com/acme/checkout/Broken.kt";
+/// A class the mock server fails to find the definition of.
+const BROKEN: &str = "package com.acme.checkout\n\nclass BROKEN\n\nval broken = BROKEN()\n";
+
+/// Copy `from`'s files into `to`, recursively.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
+/// A fixture whose project is `fixtures/checkout-service` (Java and Kotlin,
+/// which the symbol index resolves across, #574), plus [`BROKEN_KT`].
+fn checkout_service() -> Fixture {
+    let fixture = Fixture::with_free_jvm_servers();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/checkout-service");
+    copy_tree(&source, &fixture.project);
+    write(&fixture.project, BROKEN_KT, BROKEN);
+    fixture
+}
+
+impl Ui {
+    /// Wait until the symbol index has indexed a definition named `name`.
+    fn wait_for_index(&mut self, name: &str) {
+        use coqo_protocol::methods::symbols as symm;
+        let (workspace, _) = self.workspace().unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let ws = workspace.clone();
+            let indexed = self.fixture.daemon.with_client(async |client| {
+                client
+                    .request::<symm::Search>(symm::SearchParams {
+                        workspace: ws,
+                        query: name.into(),
+                        kinds: None,
+                        path: None,
+                        limit: None,
+                    })
+                    .await
+                    .is_ok_and(|r| r.symbols.iter().any(|s| s.name == name))
+            });
+            if indexed {
+                return;
+            }
+            assert!(Instant::now() < deadline, "the index never found {name}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The file and line the active file tab's cursor is on.
+    fn at_line(&mut self) -> Option<(String, u32)> {
+        let tab = self.active_tab::<FileEditor>()?;
+        let line = self.cursor(&tab)?.line;
+        Some((self.cx.read(|cx| tab.read(cx).path().to_owned()), line))
+    }
+
+    /// Who answered the last request that found something.
+    fn last_source(&mut self) -> Option<AnsweredBy> {
+        let nav = self.navigator();
+        self.cx
+            .read(|cx| nav.read(cx).last_source().map(|(_, s)| s.clone()))
+    }
+
+    /// Go to the definition of the first `word` on 0-based `line` of `path`,
+    /// and wait until an answer that found something is in.
+    fn go_to_definition(&mut self, path: &str, line: u32, word: &str) {
+        let tab = self.open(path);
+        let editor = self.code(&tab).unwrap();
+        let text = self.cx.read(|cx| editor.read(cx).text(cx));
+        let start: usize = text
+            .split_inclusive('\n')
+            .take(line as usize)
+            .map(str::len)
+            .sum();
+        let col = text[start..].find(word).expect("the word on the line");
+        self.put_cursor(&tab, start + col + 1);
+        self.navigate(&tab, NavKind::Definition);
+        self.wait_for("the answer", |ui| ui.last_source().is_some());
+    }
+}
+
+/// With Java off, go to definition in a Java file of the checkout-service
+/// fixture answers from the symbol index, and the status bar says so (#620's
+/// first criterion).
+#[test]
+fn with_java_off_go_to_definition_answers_from_the_symbol_index() {
+    let mut ui = open_ui_on(checkout_service(), &[import_finished()], &[]);
+    ui.wait_for_index("DiscountService");
+    // `DiscountService discounts;`: the Kotlin class, in the same package.
+    ui.go_to_definition(CHECKOUT_SERVICE, 16, "DiscountService");
+    ui.wait_for("DiscountService.kt", |ui| {
+        ui.at_line() == Some((DISCOUNT_SERVICE.to_owned(), 12))
+    });
+    assert_eq!(
+        ui.last_source(),
+        Some(AnsweredBy::Index {
+            why: Why::Off {
+                what: "Java".into()
+            },
+            problems: Vec::new(),
+        })
+    );
+    assert_eq!(ui.notice(), None, "a resolved definition is no guess");
+    ui.frame(|window, _| assert!(window.try_find("status-nav-source").is_some()));
+}
+
+/// Kotlin's server in each state, in the checkout-service fixture. Off, and
+/// loading the project, the index answers at once (`LoyaltyClient`, a Java
+/// interface); Ready, the server answers (the mock: the word's first
+/// occurrence, its import); failing the request, the index answers it and
+/// the server's error is kept.
+#[test]
+fn navigation_follows_the_kotlin_servers_state() {
+    let mut ui = open_ui_on(checkout_service(), &[], &[import_finished()]);
+    ui.wait_for_index("LoyaltyClient");
+    ui.wait_for_index("BROKEN");
+    let kotlin = || "Kotlin".to_owned();
+    // `private val loyalty: LoyaltyClient,`
+    let ask = |ui: &mut Ui| ui.go_to_definition(DISCOUNT_SERVICE, 14, "LoyaltyClient");
+    let in_loyalty_client = |ui: &mut Ui| ui.at_line() == Some((LOYALTY_CLIENT.to_owned(), 3));
+
+    // Off.
+    ui.wait_for("Kotlin's row", |ui| ui.kotlin().is_some());
+    ask(&mut ui);
+    ui.wait_for("LoyaltyClient.java", in_loyalty_client);
+    assert_eq!(
+        ui.last_source(),
+        Some(AnsweredBy::Index {
+            why: Why::Off { what: kotlin() },
+            problems: Vec::new(),
+        })
+    );
+
+    // On, loading the project: the mock sends no ready signal yet.
+    turn_kotlin_on(&mut ui);
+    ui.wait_for("Kotlin indexing", |ui| {
+        ui.kotlin()
+            .is_some_and(|l| l.state == LanguageState::Indexing)
+    });
+    ask(&mut ui);
+    ui.wait_for("LoyaltyClient.java", in_loyalty_client);
+    assert_eq!(
+        ui.last_source(),
+        Some(AnsweredBy::Index {
+            why: Why::Indexing { language: kotlin() },
+            problems: Vec::new(),
+        })
+    );
+
+    // Ready: a change inserting `READY_NOW` makes the mock send its signal.
+    let tab = ui.open(DISCOUNT_SERVICE);
+    let editor = ui.code(&tab).unwrap();
+    ui.frame(|window, cx| {
+        editor.update(cx, |e, cx| {
+            let end = e.text(cx).len();
+            e.focus(window, cx);
+            e.set_selections(&[end..end], cx);
+            e.type_text("// READY_NOW", window, cx);
+        })
+    });
+    ui.wait_for("Kotlin ready", |ui| {
+        ui.kotlin().is_some_and(|l| l.state == LanguageState::Ready)
+    });
+    ask(&mut ui);
+    // `import com.acme.checkout.loyalty.LoyaltyClient`.
+    ui.wait_for("the import", |ui| {
+        ui.at_line() == Some((DISCOUNT_SERVICE.to_owned(), 2))
+    });
+    assert_eq!(
+        ui.last_source(),
+        Some(AnsweredBy::Server {
+            servers: vec!["kotlin-lsp".into()],
+            problems: Vec::new(),
+        })
+    );
+    ui.frame(|window, _| assert!(window.try_find("status-nav-source").is_some()));
+
+    // Failing the request: the index answers it, keeping the error.
+    ui.go_to_definition(BROKEN_KT, 4, "BROKEN");
+    ui.wait_for("class BROKEN", |ui| {
+        ui.at_line() == Some((BROKEN_KT.to_owned(), 2))
+    });
+    let source = ui.last_source();
+    assert!(
+        matches!(
+            &source,
+            Some(AnsweredBy::Index {
+                why: Why::ServerFailed { server: Some(s) },
+                problems,
+            }) if s == "kotlin-lsp" && problems.iter().any(|p| p.message.contains("BROKEN"))
+        ),
+        "{source:?}"
+    );
 }

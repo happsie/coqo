@@ -5,8 +5,9 @@
 //! (`docs/design/search.md`): a file row (chevron, glyph, name, folder,
 //! count, language) and indented reference rows (the line in mono, the
 //! symbol tinted, the line number on the right). Clicking a reference
-//! opens it, remembered for back. Results the fallback found without a
-//! server are labelled approximate.
+//! opens it, remembered for back. The header says who answered (the
+//! language server or the symbol index, #620); the index's references
+//! are labelled approximate.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -28,7 +29,10 @@ use coqo_ui::{
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, section_label},
 };
 
-use super::{Navigator, Origin, display_parts, language_of, navigator};
+use super::{
+    NavKind, Navigator, Origin, display_parts, language_of, navigator,
+    source::{self, AnsweredBy},
+};
 
 /// The tab kind.
 pub const KIND: &str = "nav-results";
@@ -78,6 +82,7 @@ pub struct ResultsTab {
     groups: Vec<Group>,
     previews: Vec<Option<String>>,
     approximate: bool,
+    source: AnsweredBy,
     folded: BTreeSet<usize>,
     focus: FocusHandle,
     _previews: Task<()>,
@@ -97,6 +102,7 @@ impl ResultsTab {
         origin: Origin,
         locations: Vec<Location>,
         approximate: bool,
+        source: AnsweredBy,
         roots: Rc<Vec<(RootId, PathBuf)>>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -110,6 +116,7 @@ impl ResultsTab {
             locations,
             previews: Vec::new(),
             approximate,
+            source,
             folded: BTreeSet::new(),
             focus: cx.focus_handle(),
             _previews: previews,
@@ -119,6 +126,11 @@ impl ResultsTab {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn groups(&self) -> &[Group] {
         &self.groups
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn source(&self) -> &AnsweredBy {
+        &self.source
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -365,9 +377,15 @@ impl Render for ResultsTab {
                                 .test_support()
                                 .text_size(m.text_xs)
                                 .text_color(p.sand.hsla())
-                                .child("· approximate, intellisense is off"),
+                                .child("· approximate"),
                         )
-                    }),
+                    })
+                    .child(source::chip(
+                        "nav-results-source",
+                        &self.source,
+                        NavKind::References,
+                        cx,
+                    )),
             )
             .child(
                 div()

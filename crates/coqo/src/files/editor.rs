@@ -326,8 +326,9 @@ pub struct FileEditor {
     pending_nav: Option<coqo_protocol::methods::lsp::TextRange>,
     /// The language server's outline being asked for (#451).
     outline_request: Task<()>,
-    /// Whether the file's language was on at the last look.
-    language_on: bool,
+    /// Whether the file's language server was Ready at the last look (its
+    /// outline is asked for only then, ADR 0049).
+    outline_ready: bool,
     /// The workspace's questions.
     questions: Option<Entity<WorkspaceQuestions>>,
     /// The open question popover.
@@ -508,7 +509,7 @@ impl FileEditor {
             pending_reveal: None,
             pending_nav: None,
             outline_request: Task::ready(()),
-            language_on: false,
+            outline_ready: false,
             questions,
             popover: None,
             ask: None,

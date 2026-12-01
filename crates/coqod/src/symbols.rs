@@ -27,8 +27,10 @@
 //! them: a provider answers `workspace/symbol`, and `symbols/search` merges
 //! its results (`source: "lsp"`, preferred over the index's entry for the
 //! same place). [`LspSymbols`] is the one the daemon registers: the LSP
-//! framework's (#47) running servers, which run only while their language's
-//! ⚡ bolt is on, so with it off nothing is asked.
+//! framework's (#47) Ready servers, which run only while their language's
+//! ⚡ bolt is on, so with it off nothing is asked; one still starting or
+//! loading the project isn't asked either, so the index's answer never
+//! waits for it (ADR 0049, #620).
 //!
 //! **Access:** `symbols/search` and `symbols/referencesAt` also take a
 //! session token for its own workspace (the `find_symbol` and
@@ -1181,8 +1183,8 @@ impl WorkspaceSymbolProvider for LspSymbols {
         let (workspace, query) = (workspace.clone(), query.to_owned());
         Box::pin(async move {
             use coqo_protocol::methods::lsp::Target;
-            // No running server is the common case (bolt off): an error.
-            let ask = manager.workspace_symbols(None, &workspace.0, &query, limit);
+            // No Ready server is the common case (bolt off): an error.
+            let ask = manager.ready_workspace_symbols(&workspace.0, &query, limit);
             let Ok(Ok(found)) = tokio::time::timeout(LSP_BUDGET, ask).await else {
                 return Vec::new();
             };

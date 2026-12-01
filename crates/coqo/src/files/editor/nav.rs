@@ -167,13 +167,14 @@ impl FileEditor {
         })
     }
 
-    /// Ask the language server for the file's outline, when its language is
-    /// on (the ⚡ bolt): it replaces the parsed outline and breadcrumbs for
-    /// the text it was made of. Quiet after `delay` (typing), and dropped
-    /// when the text moved on meanwhile.
+    /// Ask the language server for the file's outline, when its server is
+    /// on (the ⚡ bolt) and Ready (ADR 0049, #620): it replaces the parsed
+    /// outline and breadcrumbs for the text it was made of. Until then, and
+    /// when it fails, the parsed outline stays. Quiet after `delay`
+    /// (typing), and dropped when the text moved on meanwhile.
     pub(super) fn ask_outline(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        self.language_on = self.language_is_on(cx);
-        if !self.language_on {
+        self.outline_ready = self.server_ready(cx);
+        if !self.outline_ready {
             self.outline_request = Task::ready(());
             return;
         }
@@ -222,8 +223,15 @@ impl FileEditor {
         crate::intellisense::on_for_file(cx, &self.workspace, file_name)
     }
 
+    /// Whether the file's language server is on and Ready.
+    fn server_ready(&self, cx: &App) -> bool {
+        let file_name = self.path.rsplit('/').next().unwrap_or(&self.path);
+        crate::intellisense::language_for_file(cx, &self.workspace, file_name)
+            .is_some_and(|l| crate::codenav::source::server_ready(&l))
+    }
+
     /// The bolt changed: switch word completion, and ask for the outline when
-    /// the language came on.
+    /// the language's server became Ready.
     pub(super) fn bolt_changed(&mut self, cx: &mut Context<Self>) {
         // Words from the syntax layer only while no server serves the file (#196).
         let words = !self.language_is_on(cx);
@@ -234,7 +242,7 @@ impl FileEditor {
                 }
             });
         }
-        if !self.language_on && self.language_is_on(cx) {
+        if self.outline_ready != self.server_ready(cx) {
             self.ask_outline(Duration::ZERO, cx);
         }
     }

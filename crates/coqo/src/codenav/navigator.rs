@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use coqo_protocol::methods::{
     codes,
-    intellisense::{LanguageInfo, LanguageState},
     lsp::{self as lspm, AtParams, Location, NavResult, ReferencesParams, ServerProblem, Target},
     workspace::WorkspaceId,
 };
@@ -24,6 +23,7 @@ use coqo_ui::{
         SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
         Window, deferred, div, px,
     },
+    slots::{Slot, Slots},
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, popover},
 };
 
@@ -33,6 +33,7 @@ use super::{
     language_of,
     peek::{self, Peek, PeekEvent},
     readonly, results,
+    source::{self, AnsweredBy, Route, Why},
 };
 use crate::{
     daemon::{Daemon, DaemonError},
@@ -51,7 +52,57 @@ const PICKER_ROWS: f32 = 10.;
 const ROW_HEIGHT: f32 = 44.;
 const OVERLAY_WIDTH: f32 = 600.;
 
-pub(super) fn init(_: &mut App) {}
+pub(super) fn init(cx: &mut App) {
+    Slots::register(cx, Slot::StatusBarStart, "nav-source", 30, status_item);
+}
+
+/// The status bar's "who answered" chips, by window.
+#[derive(Default)]
+struct StatusViews(Vec<(AnyWindowHandle, Entity<SourceStatus>)>);
+
+impl Global for StatusViews {}
+
+/// The status bar's chip saying who answered the window's last navigation
+/// request that found something (#620): a jump has no list to say it on.
+struct SourceStatus {
+    nav: WeakEntity<Navigator>,
+    _observe: Subscription,
+}
+
+/// The status bar's item in `window`.
+fn status_item(window: &mut Window, cx: &mut App) -> AnyElement {
+    let Some(nav) = Navigator::for_window(window, cx) else {
+        return div().into_any_element();
+    };
+    let handle = window.window_handle();
+    let open = cx.windows();
+    let views = cx.default_global::<StatusViews>();
+    views.0.retain(|(h, _)| *h == handle || open.contains(h));
+    if let Some((_, view)) = views.0.iter().find(|(h, _)| *h == handle) {
+        return view.clone().into_any_element();
+    }
+    let view = cx.new(|cx| SourceStatus {
+        nav: nav.downgrade(),
+        _observe: cx.observe(&nav, |_, _, cx| cx.notify()),
+    });
+    cx.default_global::<StatusViews>()
+        .0
+        .push((handle, view.clone()));
+    view.into_any_element()
+}
+
+impl Render for SourceStatus {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let last = self
+            .nav
+            .upgrade()
+            .and_then(|nav| nav.read(cx).last_source().cloned());
+        match last {
+            Some((kind, source)) => source::chip("status-nav-source", &source, kind, cx),
+            None => div().into_any_element(),
+        }
+    }
+}
 
 /// The navigators, by window.
 #[derive(Default)]
@@ -94,6 +145,9 @@ pub struct Navigator {
     _request: Option<Task<()>>,
     _busy_timer: Option<Task<()>>,
     _notice_timer: Option<Task<()>>,
+    /// Who answered the last request that found something, for the status
+    /// bar (#620).
+    last_source: Option<(NavKind, AnsweredBy)>,
 }
 
 impl std::fmt::Debug for Navigator {
@@ -107,42 +161,23 @@ impl std::fmt::Debug for Navigator {
 
 /// A request's outcome, before it is shown.
 enum Answer {
-    /// The servers' answer (the symbol's own definition left out of a
-    /// definition), what failed, and what the language's server says keeps
-    /// it from working (its bolt row's message).
-    Found {
+    /// The language server's answer (the symbol's own definition left out
+    /// of a definition), the servers that failed, and what the language's
+    /// server says keeps it from working (its bolt row's message).
+    Server {
         locations: Vec<Location>,
         problems: Vec<ServerProblem>,
         said: Option<String>,
     },
-    /// No server runs for the file; the fallback's answer, if it has one.
-    NoServer {
-        language: Option<&'static str>,
-        approximate: Option<fallback::Approximate>,
-    },
-    /// The language's server is still starting or loading the project and
-    /// had no answer (#516); the fallback's, if it has one.
-    Loading {
-        language: String,
-        starting: bool,
-        approximate: Option<fallback::Approximate>,
+    /// The symbol index's answer, if it has one; why the server didn't
+    /// answer, and the errors of a Ready server that failed the request.
+    Index {
+        found: Option<fallback::Approximate>,
+        why: Why,
+        problems: Vec<ServerProblem>,
     },
     Failed(String),
     Superseded,
-}
-
-/// Whether `lang`'s server is on but not ready yet: `Some(true)` while it
-/// starts (it answers nothing until it is up), `Some(false)` while it
-/// loads the project (its answers may be missing).
-fn loading(lang: &LanguageInfo) -> Option<bool> {
-    if !crate::intellisense::is_running(lang) {
-        return None;
-    }
-    match lang.state {
-        LanguageState::Sleeping | LanguageState::Starting => Some(true),
-        LanguageState::Indexing => Some(false),
-        _ => None,
-    }
 }
 
 /// The file name of a `/`-separated path.
@@ -164,7 +199,8 @@ async fn approximate(
 }
 
 /// How the index's answer is labelled (#574): `None` for a definition it
-/// resolved (shown like a server's), `""` when it found nothing.
+/// resolved (no notice; its source chip says the index answered), `""`
+/// when it found nothing.
 fn index_label(kind: NavKind, found: &fallback::Approximate) -> Option<&'static str> {
     if found.external {
         return Some("it is defined outside the workspace");
@@ -179,15 +215,21 @@ fn index_label(kind: NavKind, found: &fallback::Approximate) -> Option<&'static 
     }
 }
 
+/// Whether the index `found` something to show for `kind` at `origin`.
+fn has_answer(kind: NavKind, origin: &Origin, found: Option<&fallback::Approximate>) -> bool {
+    found.is_some_and(|a| a.external || a.locations.iter().any(|l| useful_one(kind, origin, l)))
+}
+
+fn useful_one(kind: NavKind, origin: &Origin, location: &Location) -> bool {
+    kind == NavKind::References || !is_at(location, origin)
+}
+
 /// `locations` worth going to: the symbol's own definition is no answer to
 /// "go to definition".
 fn useful(kind: NavKind, origin: &Origin, locations: Vec<Location>) -> Vec<Location> {
-    if kind == NavKind::References {
-        return locations;
-    }
     locations
         .into_iter()
-        .filter(|l| !is_at(l, origin))
+        .filter(|l| useful_one(kind, origin, l))
         .collect()
 }
 
@@ -205,6 +247,7 @@ impl Navigator {
             _request: None,
             _busy_timer: None,
             _notice_timer: None,
+            last_source: None,
         });
         // A picker or a peek doesn't outlive the window's focus.
         nav.update(cx, |_, cx| {
@@ -258,6 +301,19 @@ impl Navigator {
         }
     }
 
+    /// Who answered the last request that found something, and its kind;
+    /// cleared when the next one is asked.
+    pub fn last_source(&self) -> Option<&(NavKind, AnsweredBy)> {
+        self.last_source.as_ref()
+    }
+
+    /// Say `source` answered `kind` in the status bar (screenshots).
+    #[cfg(test)]
+    pub fn set_last_source(&mut self, kind: NavKind, source: AnsweredBy, cx: &mut Context<Self>) {
+        self.last_source = Some((kind, source));
+        cx.notify();
+    }
+
     /// Whether the "Finding…" chip shows.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_busy(&self) -> bool {
@@ -279,7 +335,15 @@ impl Navigator {
         let Some(daemon) = Daemon::global(cx) else {
             return;
         };
-        let request = request(&daemon, kind, &origin, cx);
+        self.last_source = None;
+        let (ws, file) = (origin.workspace.clone(), file_name(&origin.path));
+        let lang = crate::intellisense::language_for_file(cx, &ws, &file);
+        let route = source::route(lang.as_ref());
+        // A server that runs but isn't Ready is asked too, so a sleeping one
+        // wakes; the index answers without waiting for it.
+        let asks_server =
+            route == Route::Server || lang.as_ref().is_some_and(crate::intellisense::is_running);
+        let request = asks_server.then(|| request(&daemon, kind, &origin, cx));
         // Quiet for the first 100 ms: a warm server answers before anything
         // would flash.
         self._busy_timer = Some(cx.spawn_in(window, async move |this, cx| {
@@ -292,57 +356,61 @@ impl Navigator {
             })
             .ok();
         }));
-        let (ws, file) = (origin.workspace.clone(), file_name(&origin.path));
-        let at_start = crate::intellisense::language_for_file(cx, &ws, &file);
+        let server = lang.map(|l| l.server);
         self._request = Some(cx.spawn_in(window, async move |this, cx| {
-            let answer = 'answer: {
-                // A server still starting answers nothing until it is up
-                // (a JVM server: many seconds): the index answers meanwhile.
-                if let Some(lang) = at_start.filter(|l| loading(l) == Some(true)) {
-                    let found = approximate(&this, kind, &origin, cx).await;
-                    if found
-                        .as_ref()
-                        .is_some_and(|a| a.external || !a.locations.is_empty())
-                    {
-                        break 'answer Answer::Loading {
-                            language: lang.name,
-                            starting: true,
-                            approximate: found,
-                        };
-                    }
-                }
-                match request.await {
+            let answer = match (route, request) {
+                // Not Ready: the index, at once.
+                (Route::Index(why), _) => Answer::Index {
+                    found: approximate(&this, kind, &origin, cx).await,
+                    why,
+                    problems: Vec::new(),
+                },
+                (Route::Server, None) => Answer::Superseded,
+                (Route::Server, Some(request)) => match request.await {
                     Ok(result) => {
                         let locations = useful(kind, &origin, result.locations);
-                        if !locations.is_empty() {
-                            break 'answer Answer::Found {
-                                locations,
-                                problems: Vec::new(),
-                                said: None,
-                            };
-                        }
-                        // Nothing: a server still loading the project may
-                        // not know yet; one that failed to load says why.
-                        let lang = this
-                            .update(cx, |_, cx| {
+                        // Nothing, from a server that failed or could not
+                        // load the project (its bolt row says why): the
+                        // index beneath.
+                        let said = if locations.is_empty() {
+                            this.update(cx, |_, cx| {
                                 crate::intellisense::language_for_file(cx, &ws, &file)
                             })
                             .ok()
-                            .flatten();
-                        if let Some(lang) = lang.as_ref()
-                            && let Some(starting) = loading(lang)
-                        {
-                            let found = approximate(&this, kind, &origin, cx).await;
-                            break 'answer Answer::Loading {
-                                language: lang.name.clone(),
-                                starting,
-                                approximate: found,
-                            };
-                        }
-                        Answer::Found {
-                            locations,
-                            problems: result.problems,
-                            said: lang.and_then(|l| l.message),
+                            .flatten()
+                            .and_then(|l| l.message)
+                        } else {
+                            None
+                        };
+                        let failed =
+                            locations.is_empty() && (!result.problems.is_empty() || said.is_some());
+                        let found = if failed {
+                            approximate(&this, kind, &origin, cx).await
+                        } else {
+                            None
+                        };
+                        if has_answer(kind, &origin, found.as_ref()) {
+                            let mut problems = result.problems;
+                            if let (Some(said), Some(server)) = (said, server.clone()) {
+                                problems.push(ServerProblem {
+                                    server,
+                                    message: said,
+                                });
+                            }
+                            let failed = problems.first().map(|p| p.server.clone());
+                            Answer::Index {
+                                found,
+                                why: Why::ServerFailed {
+                                    server: failed.or(server),
+                                },
+                                problems,
+                            }
+                        } else {
+                            Answer::Server {
+                                locations,
+                                problems: result.problems,
+                                said,
+                            }
                         }
                     }
                     Err(e) => match e.code() {
@@ -351,14 +419,36 @@ impl Navigator {
                             codes::LSP_NOT_RUNNING
                             | codes::LSP_NO_SERVER
                             | codes::LSP_SERVER_MISSING,
-                        ) => Answer::NoServer {
-                            language: coqo_syntax::Language::for_path(&origin.path)
-                                .map(coqo_syntax::Language::name),
-                            approximate: approximate(&this, kind, &origin, cx).await,
+                        ) => Answer::Index {
+                            found: approximate(&this, kind, &origin, cx).await,
+                            why: Why::Off {
+                                what: coqo_syntax::Language::for_path(&origin.path)
+                                    .map_or("this file", coqo_syntax::Language::name)
+                                    .to_owned(),
+                            },
+                            problems: Vec::new(),
                         },
-                        _ => Answer::Failed(e.to_string()),
+                        // The server failed the request: the index answers
+                        // it, and the server's error is kept.
+                        _ => {
+                            let found = approximate(&this, kind, &origin, cx).await;
+                            if has_answer(kind, &origin, found.as_ref()) {
+                                Answer::Index {
+                                    found,
+                                    problems: vec![ServerProblem {
+                                        server: server
+                                            .clone()
+                                            .unwrap_or_else(|| "language server".into()),
+                                        message: e.to_string(),
+                                    }],
+                                    why: Why::ServerFailed { server },
+                                }
+                            } else {
+                                Answer::Failed(e.to_string())
+                            }
+                        }
                     },
-                }
+                },
             };
             this.update_in(cx, |this, window, cx| {
                 if this.generation != generation {
@@ -403,9 +493,10 @@ impl Navigator {
             },
             at: origin.at,
         };
-        let (locations, approximate) = match answer {
+        let (locations, approximate, source) = match answer {
             Answer::Superseded => return,
             Answer::Failed(message) => {
+                self.peek_at = None;
                 self.show_notice(
                     NavNotice {
                         text: format!("Could not find the {}: {message}", kind.noun()).into(),
@@ -416,69 +507,48 @@ impl Navigator {
                 );
                 return;
             }
-            Answer::NoServer {
-                language,
-                approximate,
+            Answer::Index {
+                found,
+                why,
+                problems,
             } => {
-                let what = language.unwrap_or("this file");
-                let found = approximate.unwrap_or_default();
-                // A definition the index resolved is the answer: no label.
-                let label = index_label(kind, &found);
-                if let Some(label) = label {
-                    let text = match label {
-                        "" => format!("Intellisense is off for {what}"),
-                        label => format!("Intellisense is off for {what}: {label}"),
-                    };
-                    self.show_notice(
-                        NavNotice {
-                            text: text.into(),
-                            bolt: true,
-                        },
-                        window,
-                        cx,
-                    );
-                }
-                if found.locations.is_empty() {
-                    return;
-                }
-                (found.locations, label.is_some())
-            }
-            Answer::Loading {
-                language,
-                starting,
-                approximate,
-            } => {
-                let mut found = approximate.unwrap_or_default();
+                let mut found = found.unwrap_or_default();
                 found.locations = useful(kind, &origin, std::mem::take(&mut found.locations));
-                let busy = if starting {
-                    format!("The {language} server is starting")
-                } else {
-                    format!("The {language} server is still loading the project")
-                };
+                // A definition the index resolved is the answer: no notice,
+                // the source chip says where it came from.
                 let label = index_label(kind, &found);
                 let text = match label {
                     _ if found.locations.is_empty() && !found.external => {
-                        Some(format!("No {} found yet. {busy}", kind.noun()))
+                        Some(if why.is_loading() {
+                            format!("No {} found yet. {}", kind.noun(), why.sentence())
+                        } else {
+                            why.sentence()
+                        })
                     }
                     None => None,
-                    Some(label) => Some(format!("{busy}: {label}")),
+                    Some(label) => Some(format!("{}: {label}", why.sentence())),
                 };
                 if let Some(text) = text {
                     self.show_notice(
                         NavNotice {
                             text: text.into(),
-                            bolt: false,
+                            bolt: why.offers_bolt(),
                         },
                         window,
                         cx,
                     );
                 }
                 if found.locations.is_empty() {
+                    self.peek_at = None;
                     return;
                 }
-                (found.locations, label.is_some())
+                (
+                    found.locations,
+                    label.is_some(),
+                    AnsweredBy::Index { why, problems },
+                )
             }
-            Answer::Found {
+            Answer::Server {
                 locations,
                 problems,
                 said,
@@ -506,13 +576,18 @@ impl Navigator {
                     );
                     return;
                 }
-                (locations, false)
+                let source = AnsweredBy::servers(&locations, problems);
+                (locations, false, source)
             }
         };
         let locations = useful(kind, &origin, locations);
+        if !locations.is_empty() {
+            // The status bar says who answered, a jump included.
+            self.last_source = Some((kind, source.clone()));
+        }
         if kind == NavKind::References {
             let notice = self.notice().cloned();
-            self.open_results(&origin, locations, approximate, window, cx);
+            self.open_results(&origin, locations, approximate, source, window, cx);
             if let Some(notice) = notice {
                 self.show_notice(notice, window, cx);
             }
@@ -521,7 +596,7 @@ impl Navigator {
         if let Some(anchor) = self.peek_at.take()
             && !locations.is_empty()
         {
-            self.show_peek(origin, locations, anchor, window, cx);
+            self.show_peek(origin, locations, source, anchor, window, cx);
             return;
         }
         match locations.len() {
@@ -538,7 +613,7 @@ impl Navigator {
                 let location = locations.into_iter().next().expect("one");
                 self.jump(&origin.workspace, &location, Some(from), window, cx);
             }
-            _ => self.show_picker(kind, origin, locations, approximate, window, cx),
+            _ => self.show_picker(kind, origin, locations, approximate, source, window, cx),
         }
     }
 
@@ -569,17 +644,20 @@ impl Navigator {
         cx.notify();
     }
 
+    #[allow(clippy::too_many_arguments)] // what the picker shows, and where
     pub(super) fn show_picker(
         &mut self,
         kind: NavKind,
         origin: Origin,
         locations: Vec<Location>,
         approximate: bool,
+        source: AnsweredBy,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let roots = roots(&origin.workspace, window, cx);
-        let picker = cx.new(|cx| Picker::new(kind, origin, locations, approximate, roots, cx));
+        let picker =
+            cx.new(|cx| Picker::new(kind, origin, locations, approximate, source, roots, cx));
         let sub = cx.subscribe_in(&picker, window, |this, picker, event, window, cx| {
             let (workspace, from) = {
                 let p = picker.read(cx);
@@ -602,12 +680,13 @@ impl Navigator {
         &mut self,
         origin: Origin,
         locations: Vec<Location>,
+        source: AnsweredBy,
         anchor: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let roots = roots(&origin.workspace, window, cx);
-        let card = cx.new(|cx| Peek::new(origin, locations, roots, cx));
+        let card = cx.new(|cx| Peek::new(origin, locations, source, roots, cx));
         let sub = cx.subscribe_in(&card, window, |this, card, event, window, cx| {
             let (workspace, from) = {
                 let p = card.read(cx);
@@ -650,6 +729,7 @@ impl Navigator {
         origin: &Origin,
         locations: Vec<Location>,
         approximate: bool,
+        source: AnsweredBy,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -658,7 +738,8 @@ impl Navigator {
         };
         let roots = roots(&origin.workspace, window, cx);
         let origin = origin.clone();
-        let tab = cx.new(|cx| results::ResultsTab::new(origin, locations, approximate, roots, cx));
+        let tab = cx
+            .new(|cx| results::ResultsTab::new(origin, locations, approximate, source, roots, cx));
         dock.update(cx, |dock, cx| {
             dock.open_tab(AnyTab::new(tab), window, cx);
         });
@@ -1155,6 +1236,7 @@ pub struct Picker {
     locations: Vec<Location>,
     previews: Vec<Option<String>>,
     approximate: bool,
+    source: AnsweredBy,
     selected: usize,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -1184,6 +1266,7 @@ impl Picker {
         origin: Origin,
         locations: Vec<Location>,
         approximate: bool,
+        source: AnsweredBy,
         roots: Rc<Vec<(coqo_protocol::methods::workspace::RootId, PathBuf)>>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1201,6 +1284,7 @@ impl Picker {
             locations,
             previews: Vec::new(),
             approximate,
+            source,
             selected: 0,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -1232,6 +1316,11 @@ impl Picker {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_approximate(&self) -> bool {
         self.approximate
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn source(&self) -> &AnsweredBy {
+        &self.source
     }
 
     pub fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -1389,6 +1478,12 @@ impl Render for Picker {
                                 }),
                         )
                     })
+                    .child(source::chip(
+                        "nav-picker-source",
+                        &self.source,
+                        self.kind,
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_size(m.text_xs)

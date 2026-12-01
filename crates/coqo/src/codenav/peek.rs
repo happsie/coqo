@@ -23,7 +23,10 @@ use coqo_ui::{
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, popover},
 };
 
-use super::{Origin, display_parts, language_of, line_label, navigator};
+use super::{
+    NavKind, Origin, display_parts, language_of, line_label, navigator,
+    source::{self, AnsweredBy},
+};
 use crate::daemon::Daemon;
 
 /// The peek's key context.
@@ -54,6 +57,7 @@ pub struct Peek {
     pub(super) origin: Origin,
     locations: Vec<Location>,
     snippets: Vec<Option<Snippet>>,
+    source: AnsweredBy,
     selected: usize,
     pub(super) focus: FocusHandle,
     _loading: Task<()>,
@@ -71,6 +75,7 @@ impl Peek {
     pub fn new(
         origin: Origin,
         locations: Vec<Location>,
+        source: AnsweredBy,
         roots: Rc<Vec<(RootId, PathBuf)>>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -79,6 +84,7 @@ impl Peek {
             snippets: vec![None; locations.len()],
             origin,
             locations,
+            source,
             selected: 0,
             focus: cx.focus_handle(),
             _loading: loading,
@@ -88,6 +94,11 @@ impl Peek {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn snippet(&self, ix: usize) -> Option<&Snippet> {
         self.snippets.get(ix)?.as_ref()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn source(&self) -> &AnsweredBy {
+        &self.source
     }
 
     fn select(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -294,6 +305,12 @@ impl Render for Peek {
                 row.child(icon(Icon::Lock, px(12.), p.text_subtle.hsla()))
             })
             .children(language.map(|l| navigator::language_chip(l, cx)))
+            .child(source::chip(
+                "nav-peek-source",
+                &self.source,
+                NavKind::Definition,
+                cx,
+            ))
             .child(
                 div()
                     .id("nav-peek-open")

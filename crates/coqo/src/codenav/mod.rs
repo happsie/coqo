@@ -19,10 +19,14 @@
 //! - **Speed:** nothing shows for the first 100 ms of a request; a slower
 //!   one shows a quiet "Finding…" chip. A newer request supersedes an older
 //!   one in the daemon (`LSP_CANCELLED`), and its late answer is dropped.
-//! - **No server:** servers start only from the ⚡ bolt (#48). When the
-//!   file's server is not running (`LSP_NOT_RUNNING`), the [`fallback`]
-//!   answers approximately (a tree-sitter index, #301), labelled so, and a
-//!   notice says that intellisense is off, linking to the bolt.
+//! - **Which source answers** ([`source`], ADR 0049, #620): the file's
+//!   language server when it is enabled and Ready; otherwise (off, missing,
+//!   starting, loading the project, crashed) the symbol index
+//!   ([`fallback`], #301, #574) at once. A request the Ready server fails
+//!   falls back to the index, keeping the server's error. Every answer
+//!   shows a chip saying who answered, with the details in its tooltip.
+//!   With nothing found, a notice says why, linking to the ⚡ bolt when
+//!   the language is off.
 //! - **Peek:** a definition's lines inline, under the line it was asked
 //!   from ([`peek`]).
 //! - **Hierarchies:** the type hierarchy (subtypes, supertypes) and the
@@ -42,6 +46,7 @@ pub mod navigator;
 pub mod peek;
 pub mod readonly;
 pub mod results;
+pub mod source;
 
 use coqo_protocol::methods::lsp::{Location, Pos, Target, TextRange};
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};

@@ -1757,15 +1757,46 @@ impl LspManager {
         query: &str,
         limit: usize,
     ) -> Result<WorkspaceSymbolsResult, ErrorObject> {
-        let servers: Vec<Arc<Server>> = {
+        self.workspace_symbols_of(caller, workspace, query, limit, false)
+            .await
+    }
+
+    /// [`workspace_symbols`](Self::workspace_symbols) from the instances
+    /// that are Ready only: one still starting or loading the project is not
+    /// asked, so its answer is not waited for (ADR 0049: the symbol index
+    /// answers meanwhile). `LSP_NOT_RUNNING` when none is Ready.
+    pub async fn ready_workspace_symbols(
+        &self,
+        workspace: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<WorkspaceSymbolsResult, ErrorObject> {
+        self.workspace_symbols_of(None, workspace, query, limit, true)
+            .await
+    }
+
+    async fn workspace_symbols_of(
+        &self,
+        caller: Option<Caller>,
+        workspace: &str,
+        query: &str,
+        limit: usize,
+        ready_only: bool,
+    ) -> Result<WorkspaceSymbolsResult, ErrorObject> {
+        let instances: Vec<Arc<Instance>> = {
             let st = self.state();
             st.instances
                 .values()
                 .filter(|i| i.key.0 == workspace)
-                .filter_map(|i| i.server())
-                .filter(|s| s.has("workspaceSymbolProvider"))
+                .cloned()
                 .collect()
         };
+        let servers: Vec<Arc<Server>> = instances
+            .iter()
+            .filter(|i| !ready_only || i.status().state == Some(ServerState::Ready))
+            .filter_map(|i| i.server())
+            .filter(|s| s.has("workspaceSymbolProvider"))
+            .collect();
         if servers.is_empty() {
             return Err(err(
                 codes::LSP_NOT_RUNNING,
