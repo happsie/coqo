@@ -24,6 +24,7 @@
 //! tinted when something inside is. **Auto-reveal** (`files.auto_reveal`):
 //! switching to a file tab reveals its file here, without taking the focus.
 
+use coqo_ui::popup::popup;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     ops::Range,
@@ -2158,9 +2159,7 @@ impl FileTree {
         let (duplicate, copy_entry, paste_into) = (target.clone(), target.clone(), target.folder());
         let can_paste = self.copied.is_some();
         let undo_rows = self.render_undo_items(cx);
-        let mut card = popover(cx)
-            .id("file-menu")
-            .occlude()
+        let mut card = popup("file-menu", cx)
             .test_support()
             .w(px(230.))
             .py(px(6.))

@@ -26,6 +26,7 @@
 //!   accept and Esc closes it. Up in an empty composer recalls the last
 //!   prompt; Up and Down then step through the earlier ones.
 
+use coqo_ui::popup::popup;
 use std::{
     collections::{HashSet, VecDeque},
     ops::Range,
@@ -53,7 +54,7 @@ use coqo_ui::{
         deferred, div, prelude::FluentBuilder as _, px, relative, white,
     },
     input::{Mention, MentionSpan, PromptKey},
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, section_label, tooltip},
+    widgets::{Icon, TestSupportExt as _, icon, primary, raised, section_label, tooltip},
 };
 use futures_util::future::join_all;
 
@@ -1914,8 +1915,8 @@ impl ChatTab {
     fn render_completion(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let card = popover(cx)
-            .id("chat-completion")
+        let card = popup("chat-completion", cx)
+            .when_some(coqo_ui::popup::room(110., cx), |d, h| d.max_h(h))
             .test_support()
             .w_full()
             .text_size(m.text_sm);
@@ -2060,8 +2061,8 @@ impl ChatTab {
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let popover_state = self.popover.as_ref().filter(|p| p.is_menu())?;
         let selected = popover_state.selected();
-        let mut card = popover(cx)
-            .id("chat-menu")
+        let mut card = popup("chat-menu", cx)
+            .when_some(coqo_ui::popup::room(110., cx), |d, h| d.max_h(h))
             .test_support()
             .w(px(300.))
             .py(px(6.))
@@ -2287,8 +2288,8 @@ impl ChatTab {
                         );
                     }
                     sub_el = Some(
-                        popover(cx)
-                            .id("chat-submenu")
+                        popup("chat-submenu", cx)
+                            .when_some(coqo_ui::popup::room(110., cx), |d, h| d.max_h(h))
                             .test_support()
                             .flex_none()
                             .w(px(SUBMENU_W))

@@ -3,6 +3,7 @@
 //! The inbox tab: board 5's left column. See the module docs of
 //! [`crate::inbox`] and `docs/design/pr-inbox.md`.
 
+use coqo_ui::popup::popup;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -989,9 +990,8 @@ impl InboxTab {
                             .child(n.to_string())
                     }))
             };
-            let mut menu = popover(cx)
-                .id("inbox-repo-menu")
-                .occlude()
+            let mut menu = popup("inbox-repo-menu", cx)
+                .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
                 .test_support()
                 .w(px(300.))
                 .max_h(px(360.))

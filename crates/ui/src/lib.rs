@@ -15,6 +15,9 @@ pub mod dock;
 pub mod editor;
 pub mod input;
 pub mod keys;
+pub mod popup;
+#[cfg(test)]
+mod popup_tests;
 pub mod slots;
 pub mod text;
 pub mod theme;
@@ -114,6 +117,7 @@ pub fn open_window<V: Render>(
     gpui_kit::open_window(options, cx, move |window, cx| {
         let choice = cx.global::<Tokens>().choice;
         theme::apply(choice, Some(window), cx);
+        popup::track_window(window, cx);
         let view = build(window, cx);
         window
             .observe_window_appearance(theme::on_system_appearance_changed)

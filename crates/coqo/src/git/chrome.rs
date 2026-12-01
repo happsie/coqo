@@ -15,6 +15,7 @@
 //! it re-renders by itself when `git/changes` lands, with no help from the
 //! shell.
 
+use coqo_ui::popup::popup;
 use std::time::{Duration, Instant};
 
 use coqo_ui::{
@@ -25,7 +26,7 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
         px,
     },
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, popover},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
 };
 
 use super::model::{GitModel, GitModelEvent, RemoteOp};
@@ -354,9 +355,8 @@ impl GitChrome {
             .collect();
         let notice = network::notice(&self.model, "status-git", false, cx)
             .map(|n| div().px(px(8.)).pb(px(4.)).child(n));
-        popover(cx)
-            .id("status-git-menu")
-            .occlude()
+        popup("status-git-menu", cx)
+            .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
             .test_support()
             .w(px(300.))
             .py(px(6.))

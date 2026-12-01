@@ -42,6 +42,7 @@
 //!   [`ReviewState::open_file_composer`]): on the work tree's version of the
 //!   file, listed in the root's unstaged diff.
 
+use coqo_ui::popup::popup;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -1762,8 +1763,7 @@ impl ThreadsOverlay {
             self.state.downgrade(),
             self.state.downgrade(),
         );
-        let card = popover(cx)
-            .id("review-send-popover")
+        let card = popup("review-send-popover", cx)
             .test_support()
             .w(px(440.))
             .rounded(px(18.))

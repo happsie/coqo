@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The bolt's chrome (board 1): the top bar's button and its popover, and
+//! The bolt's chrome (board 1): the top bar's button and its and
 //! the status bar's summary and memory. Each is a small view per window
 //! over the app's [`Bolt`], so it re-renders when the daemon answers.
 
 use coqo_protocol::methods::intellisense::{LanguageInfo, LanguageState, ListResult};
 use coqo_protocol::methods::workspace::WorkspaceId;
+use coqo_ui::popup::popup;
 use coqo_ui::{
     ActiveTokens as _, Rgb,
     gpui::{
@@ -14,7 +15,7 @@ use coqo_ui::{
         SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred,
         div, hsla, point, prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, popover, raised},
+    widgets::{Icon, TestSupportExt as _, icon, raised},
 };
 
 use super::{Bolt, button_label, is_running, row_tooltip, state_word, summary, total_memory};
@@ -221,9 +222,8 @@ impl BoltItem {
             Some(_) => "No files here have a language server Coqo knows.",
         };
         let close = self.bolt.clone();
-        popover(cx)
-            .id("bolt-popover")
-            .occlude()
+        popup("bolt-popover", cx)
+            .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
             .test_support()
             .w(px(360.))
             .rounded(m.radius_panel)
