@@ -43,7 +43,9 @@ use coqo_ui::{
         deferred, div, hsla, point, px,
     },
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, panel, tab_frame},
+    widgets::{
+        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, logo_mark, panel, tab_frame,
+    },
 };
 
 use crate::{
@@ -1641,13 +1643,11 @@ fn top_bar(
     let t = cx.tokens();
     let (p, m) = (&t.palette, &t.metrics);
 
-    let brand = div().flex().items_center().gap(px(10.)).child(
-        div()
-            .size(px(18.))
-            .rounded_full()
-            .border_2()
-            .border_color(p.sage.hsla()),
-    );
+    let brand = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(logo_mark(px(20.), cx).id("top-bar-mark").test_support());
     let brand = match workspace_name {
         Some(name) => brand.child(
             div()
