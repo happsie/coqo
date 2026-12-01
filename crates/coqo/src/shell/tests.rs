@@ -549,6 +549,20 @@ fn mods_fill_the_status_bar_and_top_bar_slots() {
     });
 }
 
+#[test]
+fn the_coqo_mark_sits_left_of_the_project_name_in_both_themes() {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let mut h = open(appearance);
+        h.frame(|window, _| {
+            let mark = window.find("top-bar-mark").bounds();
+            let top = window.find("top-bar").bounds();
+            assert!(top.contains(&mark.center()));
+            assert!(mark.size.width > px(0.) && mark.size.height <= top.size.height);
+            assert!(mark.right() <= window.find("workspace-name").bounds().left());
+        });
+    }
+}
+
 /// A sidebar pane that opens a note tab, as the file tree will open files.
 struct OpenerPane {
     dock: coqo_ui::gpui::WeakEntity<Dock>,
