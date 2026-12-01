@@ -1402,6 +1402,39 @@ fn the_mode_dropdown_switches_the_mode() {
     });
 }
 
+#[test]
+fn the_chat_menus_fit_a_small_window_and_keep_the_wheel() {
+    let provider = ScriptedProvider::new().on_start([
+        AgentUpdate::Modes(test_modes()),
+        AgentUpdate::ConfigOptions(test_config_options()),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let _chat = ui.new_chat();
+    ui.wait_for("the model chip", |ui| ui.shows("chat-config"));
+    ui.frame(|window, _| window.resize(size(px(800.), px(500.))));
+    ui.frame(|window, cx| window.click("chat-config", cx));
+    ui.frame(|window, cx| window.click("chat-menu-item-model", cx));
+    ui.frame(|window, _| {
+        let view = window.viewport_size();
+        for id in ["chat-menu", "chat-submenu"] {
+            let card = window.find(id).bounds();
+            assert!(card.top() >= px(0.), "{id}: {card:?}");
+            assert!(card.bottom() <= view.height, "{id}: {card:?}");
+            assert!(card.right() <= view.width, "{id}: {card:?}");
+        }
+    });
+    // The wheel over the open menu is the menu's, not the chat's.
+    ui.frame(|window, cx| {
+        window.scroll(
+            "chat-menu",
+            coqo_ui::gpui::ScrollDelta::Pixels(coqo_ui::gpui::point(px(0.), px(-400.))),
+            cx,
+        )
+    });
+    assert!(ui.shows("chat-menu"), "scrolling does not close the menu");
+}
+
 /// The current value's name of the chat's config option `id`.
 fn option_value(ui: &mut Ui, chat: &Entity<ChatTab>, id: &str) -> Option<String> {
     ui.cx.read(|cx| {

@@ -22,6 +22,7 @@
 //! Keys: ↑/↓ move, Enter runs, Esc closes. The field is a text field, so no
 //! plain-key shortcut fires while typing in it (#266).
 
+use coqo_ui::popup::popup;
 use std::{any::TypeId, ops::Range, rc::Rc};
 
 use coqo_protocol::methods::{agents::AgentState, workspace::WorkspaceId};
@@ -36,7 +37,7 @@ use coqo_ui::{
         Window, div, px,
     },
     input::{InputEnter, PromptInput, PromptInputEvent, PromptKey},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, popover},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd},
 };
 
 /// The palette's key context.
@@ -931,8 +932,8 @@ impl Render for Palette {
                 )))
         });
 
-        let card = popover(cx)
-            .id("command-palette")
+        let card = popup("command-palette", cx)
+            .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
             .test_support()
             .key_context(KEY_CONTEXT)
             .occlude()

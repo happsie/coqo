@@ -3,6 +3,7 @@
 //! The bell, the alert center and the toast (board 6's alert column and
 //! desktop notification, board 1's rail bell). See `docs/design/alerts.md`.
 
+use coqo_ui::popup::popup;
 use std::rc::Rc;
 
 use coqo_protocol::methods::alerts::{Alert, AlertId, AlertKind};
@@ -266,9 +267,8 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
         );
     }
     let dismiss_all = Rc::clone(&actions.dismiss_all);
-    popover(cx)
-        .id("alerts-center")
-        .occlude()
+    popup("alerts-center", cx)
+        .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
         .test_support()
         // Board 6's column: `panel_raised`, unread rows on `surface`.
         .bg(p.panel_raised.hsla())

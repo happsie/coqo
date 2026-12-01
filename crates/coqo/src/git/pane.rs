@@ -19,6 +19,7 @@
 //! each file loses: tracked files go back to their index version, and
 //! untracked ones go to the trash, which the note after it can undo.
 
+use coqo_ui::popup::popup;
 use std::time::{Duration, Instant};
 
 use coqo_protocol::methods::{
@@ -683,9 +684,8 @@ impl GitPane {
                 .on_click(cx.listener(|this, _, window, cx| this.start_new_branch(window, cx)))
                 .into_any_element(),
         };
-        popover(cx)
-            .id("git-branch-picker")
-            .occlude()
+        popup("git-branch-picker", cx)
+            .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
             .test_support()
             .w_full()
             .min_w(px(220.))

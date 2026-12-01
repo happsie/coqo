@@ -12,6 +12,7 @@
 //!   the cursor selected and scrolled into view, with a filter. Clicking a
 //!   row moves the cursor to the symbol.
 
+use coqo_ui::popup::popup;
 use coqo_ui::{
     ActiveTokens as _,
     editor::{CodeEditor, Symbol, SymbolKind},
@@ -22,7 +23,7 @@ use coqo_ui::{
         Window, deferred, div, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, popover},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
 };
 
 #[allow(unused_imports)]
@@ -264,8 +265,8 @@ impl Breadcrumbs {
             .collect();
         deferred(
             div().absolute().top(px(24.)).left(px(0.)).child(
-                popover(cx)
-                    .id("crumb-dropdown")
+                popup("crumb-dropdown", cx)
+                    .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
                     .test_support()
                     .min_w(px(180.))
                     .max_w(px(360.))

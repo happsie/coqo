@@ -4,6 +4,7 @@
 //! chip at the start of a run, the tab and chip context menus, and naming.
 
 use super::*;
+use crate::popup::popup;
 
 impl Dock {
     /// Put a tab in a cluster of its group.
@@ -197,9 +198,7 @@ impl Dock {
         let renaming = self.renaming.as_ref()?;
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
-        let card = popover(cx)
-            .id("cluster-rename")
-            .occlude()
+        let card = popup("cluster-rename", cx)
             .test_support()
             .w(px(240.))
             .p(px(12.))
@@ -231,9 +230,7 @@ impl Dock {
         let pane = self.tree.group(menu.pane)?;
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let mut card = popover(cx)
-            .id("dock-menu")
-            .occlude()
+        let mut card = popup("dock-menu", cx)
             .test_support()
             .w(px(220.))
             .py(px(6.))

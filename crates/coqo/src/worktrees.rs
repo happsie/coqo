@@ -40,6 +40,7 @@ use coqo_protocol::methods::{
     },
     workspace::WorkspaceInfo,
 };
+use coqo_ui::popup::popup;
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
@@ -49,7 +50,7 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, tooltip},
+    widgets::{Icon, TestSupportExt as _, icon, primary, raised, tooltip},
 };
 
 use crate::{
@@ -817,9 +818,7 @@ impl WorktreeSwitcher {
             .enumerate()
             .map(|(ix, wt)| self.render_row(ix, wt, wt.path == current, light, cx))
             .collect();
-        let mut card = popover(cx)
-            .id("worktree-popover")
-            .occlude()
+        let mut card = popup("worktree-popover", cx)
             .test_support()
             .w(px(320.))
             .py(px(6.))

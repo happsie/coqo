@@ -26,6 +26,7 @@
 //!   ([`crate::alerts`]); opening an alert there is a [`RailEvent`] the
 //!   window acts on.
 
+use coqo_ui::popup::popup as popup_card;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -743,9 +744,7 @@ impl Rail {
                 .map(|w| w.id.clone())
                 .collect::<Vec<_>>(),
         );
-        let mut card = popover(cx)
-            .id("workspace-menu")
-            .occlude()
+        let mut card = popup_card("workspace-menu", cx)
             .test_support()
             .w(px(230.))
             .py(px(6.))
@@ -869,9 +868,7 @@ fn popup(card: AnyElement, cx: &App) -> AnyElement {
 fn render_rename(renaming: &Renaming, cx: &mut Context<Rail>) -> AnyElement {
     let t = cx.tokens();
     let (p, m) = (&t.palette, &t.metrics);
-    let card = popover(cx)
-        .id("workspace-rename")
-        .occlude()
+    let card = popup_card("workspace-rename", cx)
         .test_support()
         .w(px(260.))
         .p(px(12.))

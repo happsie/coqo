@@ -4,6 +4,7 @@
 //! answer, keeps the history, and draws the picker, the "Finding…" chip and
 //! the notices over the workbench.
 
+use coqo_ui::popup::popup;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -1439,8 +1440,8 @@ impl Render for Picker {
             .enumerate()
             .map(|(ix, l)| self.render_row(ix, l, cx))
             .collect();
-        popover(cx)
-            .id("nav-picker")
+        popup("nav-picker", cx)
+            .when_some(coqo_ui::popup::room(48., cx), |d, h| d.max_h(h))
             .test_support()
             .key_context(OVERLAY_CONTEXT)
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Dismissed)))

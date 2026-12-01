@@ -19,6 +19,7 @@
 //!   message, author, date and refs, with Show commit, Blame before this
 //!   commit and Copy hash.
 
+use coqo_ui::popup::popup;
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use coqo_protocol::methods::{
@@ -34,7 +35,7 @@ use coqo_ui::{
         SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
         anchored, canvas, deferred, div, point, px,
     },
-    widgets::{FluentBuilder as _, TestSupportExt as _, popover, raised},
+    widgets::{FluentBuilder as _, TestSupportExt as _, raised},
 };
 
 use super::{
@@ -861,8 +862,7 @@ impl Render for BlameCard {
                 .child(label)
         };
         let can_step_back = self.can_step_back();
-        popover(cx)
-            .id("blame-card")
+        popup("blame-card", cx)
             .test_support()
             .w(px(400.))
             .font_family(m.font_ui.clone())

@@ -5,6 +5,7 @@
 //! card). See `docs/design/updates.md`.
 
 use coqo_protocol::methods::update::{OffReason, UpdateState, UpdateStatus};
+use coqo_ui::popup::popup;
 use coqo_ui::{
     ActiveTokens as _, Rgb,
     gpui::{
@@ -13,7 +14,7 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div,
         prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised},
+    widgets::{Icon, TestSupportExt as _, icon, primary, raised},
 };
 
 use super::{Busy, Updates};
@@ -321,9 +322,7 @@ fn card(updates: &Entity<Updates>, cx: &App) -> AnyElement {
         }
     };
 
-    let mut body = popover(cx)
-        .id("update-popover")
-        .occlude()
+    let mut body = popup("update-popover", cx)
         .test_support()
         .bg(p.panel_raised.hsla())
         .w(px(380.))

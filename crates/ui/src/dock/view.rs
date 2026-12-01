@@ -26,7 +26,7 @@ use super::{
 use crate::{
     input::{PromptInput, PromptInputEvent},
     theme::{ActiveTokens as _, Palette, Rgb},
-    widgets::{Icon, TestSupportExt as _, icon, panel, popover, raised, tab_frame},
+    widgets::{Icon, TestSupportExt as _, icon, panel, raised, tab_frame},
 };
 
 mod clusters;
