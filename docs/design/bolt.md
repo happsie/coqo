@@ -29,7 +29,9 @@ The popover opens under the button, aligned to its right edge. It is 360 px wide
   - **A tooltip on the whole row** holds everything else, one item per line: `server · state · memory · woken by an agent`, what Install fetches, why Coqo can't install it, "Needs …" text, and the server's own words about what keeps it from working. None of it is on the row.
 - **The agent policy:** a 14 px checkbox (sage when checked) and "Let agents wake a sleeping server for a tool call (sleeps again after 10 min idle)" in `text_muted`. It writes `intellisense.agents_wake` to the user's settings.
 
-Java and Kotlin are two rows. With JetBrains' IntelliJ server, both name it and show its one process's state and memory, and it runs while either is on (ADR 0047). The status bar counts its memory once. Without it, each row runs its own free server, with its own memory (ADR 0041).
+A row runs one of its language's alternatives ([ADR 0049](../adr/0049-language-servers-defaults-and-layering.md)), and its tooltip names the one that runs. With `intellisense.<language>.server` on *Automatic*, that is the first one installed, and with none installed the row offers to install the first one Coqo can install. A server picked in Settings runs alone: when it isn't installed, the row is `missing` and its tooltip says that the pick isn't installed and that nothing else runs in its place.
+
+Java and Kotlin are two rows, and each runs its free server by default: JDT LS and kotlin-lsp, each with its own memory (ADR 0041). JetBrains' IntelliJ server is the opt-in: it runs only for a row that picks it in Settings, never under *Automatic*, even when it is the only one found. When both rows pick it, both name it and show its one process's state and memory, and it runs while either is on (ADR 0047). The status bar then counts its memory once.
 
 ## Status bar
 

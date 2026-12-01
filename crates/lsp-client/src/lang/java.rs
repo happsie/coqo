@@ -53,6 +53,11 @@ use crate::registry::{
 
 /// The server's id.
 pub const ID: &str = "jdtls";
+/// The bolt language it serves.
+pub const LANGUAGE: &str = "java";
+/// Java's alternatives (ADR 0049): JDT LS, then the IntelliJ server, which
+/// runs only when picked.
+pub const ALTERNATIVES: &[&str] = &[ID, super::intellij::ID];
 
 /// `lsp.jdtls.java_home`: the Java runtime JDT LS itself runs on.
 pub const JAVA_HOME: &str = "java_home";

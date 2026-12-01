@@ -284,12 +284,6 @@ impl Fixture {
         Self::with_user_settings(None)
     }
 
-    /// With the free JVM servers (jdtls, kotlin-lsp) registered: the tests
-    /// that run a scripted kotlin-lsp or jdtls (#515).
-    pub fn with_free_jvm_servers() -> Self {
-        Self::with_user_settings(Some("[intellisense]\njvm_free_servers = true\n"))
-    }
-
     /// With the daemon's user `settings.toml` as `settings`, read at start.
     pub fn with_user_settings(settings: Option<&str>) -> Self {
         let tmp = tempfile::tempdir().unwrap();

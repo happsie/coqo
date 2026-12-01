@@ -6,8 +6,16 @@
 //! **Adding a language** (#81, #82, #448, #449 follow `rust`):
 //!
 //! 1. A module `lang::<language>` with `pub fn server() -> ServerDef` (or
-//!    `servers()` for several), called from
+//!    one function per server), called from
 //!    [`Registry::builtin`](crate::Registry::builtin) in priority order.
+//!    A language with **alternatives** (several servers that do the same
+//!    job, one of which runs: `lang::php`) lists their ids in order in an
+//!    `ALTERNATIVES` constant, returned by [`alternatives`]: under
+//!    *Automatic* the first one installed runs, and with none installed the
+//!    bolt offers to install the first one with a recipe. A server the user
+//!    must pick to run (the IntelliJ server) is marked
+//!    [`only_when_picked`](crate::ServerDef::only_when_picked), and goes
+//!    after the default.
 //! 2. Its **install recipe** ([`InstallRecipe`](crate::registry::InstallRecipe)),
 //!    version pinned with its SHA-256, for #452's installer. Prefer the user's
 //!    own copy: `commands` on `PATH`, then a `probe` (`rustup which`); list
@@ -27,9 +35,14 @@
 //!    user brings under their own license (`lang::intellij`) has no recipe,
 //!    `needs` instead, known install places (`locate`), a check that a
 //!    program found is it (`accept`), and `notice`s in its own words.
-//! 5. **Companions** (`companion_of`): servers that run alongside a bolt
-//!    language's own server, without a switch (ESLint for TypeScript).
-//!    `replies` answers their custom requests.
+//! 5. **Additions** (`companion_of`): servers that run alongside whichever
+//!    of a bolt language's alternatives runs, without a switch (ESLint for
+//!    TypeScript), and are installed with it. One a project must ask for (a
+//!    linter with its own config) takes [`only_with`](crate::ServerDef::only_with)
+//!    markers, a file or a TOML table (`ruff.toml`,
+//!    `pyproject.toml#tool.ruff`): it runs only in a project root that has
+//!    one, or under a folder that has one. `replies` answers their custom
+//!    requests.
 //! 6. A **formatter** the project brings, if the language has one the
 //!    project pins (Prettier: `lang::web`), as an
 //!    [`ExternalFormatter`](crate::registry::ExternalFormatter).
@@ -49,6 +62,17 @@ pub mod rust;
 pub mod web;
 
 use std::path::Path;
+
+/// Each language's alternatives, in order (ADR 0049), for
+/// [`Registry::builtin`](crate::Registry::builtin). A language with one
+/// server needs none.
+pub fn alternatives() -> Vec<(&'static str, &'static [&'static str])> {
+    vec![
+        (java::LANGUAGE, java::ALTERNATIVES),
+        (kotlin::LANGUAGE, kotlin::ALTERNATIVES),
+        (php::LANGUAGE, php::ALTERNATIVES),
+    ]
+}
 
 /// A stable 64-bit FNV-1a hash of `path`, for per-project folders under
 /// Coqo's data folder.

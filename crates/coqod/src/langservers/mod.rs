@@ -42,7 +42,7 @@ pub mod unpack;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -56,11 +56,10 @@ use coqo_protocol::methods::langservers::{
 use coqo_protocol::methods::lsp::{CommandSource, Progress};
 use coqo_protocol::{Access, ErrorObject, Router, SeqLog};
 use coqo_updater::http::Http;
-use futures_util::StreamExt as _;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use crate::intellisense::{Gate, InstallProgress, ServerInstaller, hidden_servers};
+use crate::intellisense::{InstallProgress, ServerInstaller};
 use crate::settings::SettingsService;
 use crate::workspace::WorkspaceService;
 
@@ -104,9 +103,6 @@ pub struct LangServersConfig {
     /// looked in (the IntelliJ server in a VS Code extension, #460);
     /// `None`: not looked in.
     pub home: Option<PathBuf>,
-    /// Servers listed only while a setting is on (the free JVM servers,
-    /// #557).
-    pub gates: Vec<Gate>,
 }
 
 impl LangServersConfig {
@@ -119,7 +115,6 @@ impl LangServersConfig {
             platform: registry::current_platform().to_owned(),
             probe: true,
             home: None,
-            gates: Vec::new(),
         }
     }
 }
@@ -208,59 +203,16 @@ impl LangServers {
     }
 
     /// The daemon's, with the updater's HTTPS client: every built-in
-    /// server, the ones behind `gates` listed only while theirs is on.
-    pub fn for_daemon(
-        root: PathBuf,
-        settings: Option<Arc<SettingsService>>,
-        gates: Vec<Gate>,
-    ) -> Self {
+    /// server.
+    pub fn for_daemon(root: PathBuf, settings: Option<Arc<SettingsService>>) -> Self {
         let http = Http::new(env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string());
         let config = LangServersConfig {
             home: std::env::var_os("HOME")
                 .filter(|h| !h.is_empty())
                 .map(PathBuf::from),
-            registry: Registry::builtin_with(true),
-            gates,
             ..LangServersConfig::new(root)
         };
         Self::new(config, http, settings)
-    }
-
-    /// The servers the gates hide now.
-    fn hidden(&self) -> HashSet<String> {
-        hidden_servers(self.inner.settings.as_deref(), &self.inner.config.gates)
-    }
-
-    /// Tell `langservers/changes` subscribers when a gate opens or closes,
-    /// so Settings' Language servers lists the servers at once (#557).
-    /// Until `shutdown`. Needs a Tokio runtime.
-    pub fn follow_gates(&self, shutdown: CancellationToken) {
-        let Some(settings) = self.inner.settings.clone() else {
-            return;
-        };
-        if self.inner.config.gates.is_empty() {
-            return;
-        }
-        let Ok(feed) = settings.follow() else { return };
-        let me = self.clone();
-        tokio::spawn(async move {
-            let mut events = feed.events;
-            let mut hidden = me.hidden();
-            loop {
-                let item = tokio::select! {
-                    () = shutdown.cancelled() => return,
-                    item = events.next() => item,
-                };
-                if item.is_none() {
-                    return;
-                }
-                let now = me.hidden();
-                if now != hidden {
-                    hidden = now;
-                    me.inner.changes.publish(ServersChanged { server: None });
-                }
-            }
-        });
     }
 
     /// Tell `manager` when a managed install changes, so its next start
@@ -537,14 +489,12 @@ impl LangServers {
     pub async fn list(&self, workspace: Option<&str>) -> ListResult {
         let me = self.clone();
         let project = self.project_folders(workspace).await;
-        let hidden = self.hidden();
         let servers = tokio::task::spawn_blocking(move || {
             me.inner
                 .config
                 .registry
                 .all()
                 .iter()
-                .filter(|d| !hidden.contains(&d.id))
                 .map(|d| me.row_blocking(d, &project))
                 .collect()
         })
