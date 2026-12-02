@@ -25,6 +25,11 @@ pub const PLUGIN_NAME: &str = "coqo";
 /// The skill that writes walkthroughs.
 pub const WALKTHROUGH_SKILL: &str = "coqo-walkthrough";
 
+/// The plugin's walkthrough command as Claude Code names it
+/// (`/coqo:walkthrough`): the provider's walkthrough command role (#641)
+/// while the plugin is loaded.
+pub const WALKTHROUGH_COMMAND: &str = "coqo:walkthrough";
+
 /// The skill that proposes a change's skeleton.
 pub const SKELETON_SKILL: &str = "coqo-skeleton";
 

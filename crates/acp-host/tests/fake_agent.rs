@@ -1222,6 +1222,7 @@ fn claude_shaped_roles() -> ProviderRoles {
         plan_mode: Some("plan".into()),
         asking_mode: Some("default".into()),
         cheap_model: Some("haiku".into()),
+        walkthrough_command: None,
     }
 }
 
@@ -1284,6 +1285,7 @@ async fn always_starts_a_plain_agent_in_the_plan_mode_its_provider_names() {
             plan_mode: Some("architect".into()),
             asking_mode: Some("ask".into()),
             cheap_model: None,
+            walkthrough_command: None,
         };
     });
     let manager = env.manager_with(provider, Some(Arc::new(|_| SkeletonMode::Always)));
@@ -1314,6 +1316,12 @@ async fn a_plain_acp_agent_keeps_its_mode_and_the_skeleton_gate_still_holds() {
         env.logged("session/set_mode").is_empty(),
         "no plan mode to switch to"
     );
+    // Coqo's guide reaches it as the `coqo-editor` server's instructions
+    // (MCP `initialize`), once: the host appends no system prompt of its
+    // own (#641).
+    let new = &env.logged("session/new")[0];
+    assert_eq!(new["mcpServers"][0]["name"], "coqo-editor", "{new}");
+    assert!(new.get("systemPrompt").is_none(), "{new}");
     assert_eq!(
         manager.snapshot(&id).unwrap().info.mode.as_deref(),
         Some("ask")

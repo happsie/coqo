@@ -12251,6 +12251,13 @@
             "string",
             "null"
           ]
+        },
+        "walkthroughCommand": {
+          "description": "The slash command (its name, without the slash) that writes a Coqo\nwalkthrough of what its argument names, such as one from a plugin\nthe provider loads into its sessions (#641). Used when the session\nadvertises it, or before its commands are in. Without it, a\nwalkthrough prompt says the method in words.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "type": "object"

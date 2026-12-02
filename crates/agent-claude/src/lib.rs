@@ -118,7 +118,8 @@ pub fn guide() -> String {
         .to_owned()
 }
 
-/// Which of Claude Code's modes and models play a part Coqo needs (#640):
+/// Which of Claude Code's modes and models play a part Coqo needs (#640)
+/// (the walkthrough command is added while Coqo's plugin is loaded, #641):
 /// `plan`, its read-only plan mode, for skeleton mode `always`; `default`
 /// ("Manual"), which asks before every change, for commit drafts (not
 /// `plan`: Claude Code runs plan mode on a model of its own, whatever the
@@ -128,6 +129,7 @@ pub fn roles() -> coqo_agents::model::ProviderRoles {
         plan_mode: Some("plan".into()),
         asking_mode: Some("default".into()),
         cheap_model: Some("haiku".into()),
+        walkthrough_command: None,
     }
 }
 

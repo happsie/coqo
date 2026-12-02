@@ -50,7 +50,7 @@ use tokio::sync::Notify;
 
 use super::{
     view::{PrTab, PrView},
-    walkthrough::{PrWalkthroughPanel, ROOT, Stage, coverage_label, prompt},
+    walkthrough::{PrWalkthroughPanel, ROOT, Stage, coverage_label, prompt, walkthrough_command},
 };
 use crate::{
     daemon::{self, DaemonConfig},
@@ -535,24 +535,58 @@ pub(super) fn working(release: &Arc<Notify>) -> Vec<Script> {
 // ---- pure -------------------------------------------------------------------------
 
 #[test]
-fn the_prompt_names_the_skill_the_scope_and_both_commits() {
-    let claude = prompt(
+fn the_prompt_names_the_command_or_the_method_the_scope_and_both_commits() {
+    let command = prompt(
         &id(),
         "Volume discount",
         "mb1",
         "hd2",
-        agm::CLAUDE_PROVIDER_ID,
+        Some("coqo:walkthrough"),
     );
     assert!(
-        claude.starts_with("/coqo:walkthrough pull request acme/app#7"),
-        "{claude}"
+        command.starts_with("/coqo:walkthrough pull request acme/app#7"),
+        "{command}"
     );
-    assert!(claude.contains("scope `pr` with base mb1 (the merge base) and head hd2"));
-    assert!(claude.contains("git diff -U0 mb1 hd2"));
-    let other = prompt(&id(), "Volume discount", "mb1", "hd2", "fake");
-    assert!(other.contains("coqo-walkthrough skill"), "{other}");
-    assert!(other.contains("publish_walkthrough"), "{other}");
-    assert!(!other.starts_with('/'));
+    assert!(command.contains("scope `pr` with base mb1 (the merge base) and head hd2"));
+    assert!(command.contains("git diff -U0 mb1 hd2"));
+    // No command: the method in words, no skill named (#641).
+    let words = prompt(&id(), "Volume discount", "mb1", "hd2", None);
+    assert!(!words.starts_with('/'));
+    assert!(words.contains("scope `pr` with base mb1"), "{words}");
+    assert!(words.contains("publish_walkthrough"), "{words}");
+    assert!(words.contains(wtm::SCHEMA_URI), "{words}");
+    assert!(words.contains("trivial_hunks"), "{words}");
+    assert!(words.contains("COVERAGE INCOMPLETE"), "{words}");
+    assert!(!words.contains("skill"), "{words}");
+    assert!(!words.contains("{schema}"), "{words}");
+
+    // The provider's command, while the session advertises it or has sent
+    // no commands yet; never one it doesn't have.
+    let named = agm::ProviderRoles {
+        walkthrough_command: Some("coqo:walkthrough".into()),
+        ..agm::ProviderRoles::default()
+    };
+    let advertised = |names: &[&str]| -> Vec<agm::AvailableCommand> {
+        names
+            .iter()
+            .map(|n| agm::AvailableCommand {
+                name: (*n).into(),
+                description: String::new(),
+                input_hint: None,
+            })
+            .collect()
+    };
+    assert_eq!(walkthrough_command(&named, &[]), Some("coqo:walkthrough"));
+    assert_eq!(
+        walkthrough_command(&named, &advertised(&["review", "coqo:walkthrough"])),
+        Some("coqo:walkthrough")
+    );
+    assert_eq!(walkthrough_command(&named, &advertised(&["review"])), None);
+    let none = agm::ProviderRoles::default();
+    assert_eq!(
+        walkthrough_command(&none, &advertised(&["coqo:walkthrough"])),
+        None
+    );
 
     let c: wtm::WalkthroughCoverage =
         serde_json::from_value(json!({"total": 14, "covered": 11, "trivial": 1})).unwrap();
