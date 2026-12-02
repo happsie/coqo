@@ -76,7 +76,11 @@ fn copy_tree(from: &Path, to: &Path) {
             continue;
         }
         let (src, dst) = (entry.path(), to.join(&name));
-        if entry.file_type().unwrap().is_dir() {
+        let kind = entry.file_type().unwrap();
+        if kind.is_symlink() {
+            // As it is (ripgrep links a folder).
+            std::os::unix::fs::symlink(std::fs::read_link(&src).unwrap(), &dst).unwrap();
+        } else if kind.is_dir() {
             copy_tree(&src, &dst);
         } else {
             std::fs::copy(&src, &dst).unwrap();
@@ -1174,6 +1178,1064 @@ async fn kotlin_failed_import_is_said() {
     assert!(m.contains("Maven import of the project failed"), "{m}");
 }
 
+// ---- The real-server checklist for Rust (#623) ---------------------------
+
+/// The sites of one Rust file the checklist asks about: method calls (at
+/// the name, just after the dot), the inside of call argument lists, names
+/// in paths and types, and where the first function's body starts.
+struct RustSites {
+    calls: Vec<Spot>,
+    arguments: Vec<Spot>,
+    names: Vec<Spot>,
+    /// Byte offset just after the first function body's `{`, and the
+    /// indentation of its first statement.
+    body: Option<(usize, String)>,
+}
+
+fn rust_sites(text: &str) -> RustSites {
+    let lang = coqo_syntax::Language::for_path("a.rs").unwrap();
+    let doc = coqo_syntax::Document::new(lang, text.to_owned());
+    let pos = |p: coqo_syntax::tree_sitter::Point| Pos::new(p.row as u32, p.column as u32);
+    let mut out = RustSites {
+        calls: Vec::new(),
+        arguments: Vec::new(),
+        names: Vec::new(),
+        body: None,
+    };
+    let mut stack = vec![doc.tree().root_node()];
+    let mut nodes = Vec::new();
+    while let Some(n) = stack.pop() {
+        nodes.push(n);
+        let mut c = n.walk();
+        stack.extend(n.children(&mut c));
+    }
+    nodes.sort_by_key(|n| n.start_byte());
+    for n in nodes {
+        let name = &text[n.byte_range()];
+        match n.kind() {
+            "call_expression" => {
+                let Some(f) = n.child_by_field_name("function") else {
+                    continue;
+                };
+                if f.kind() == "field_expression"
+                    && let Some(m) = f.child_by_field_name("field")
+                {
+                    out.calls.push(Spot {
+                        what: format!("call {}", &text[m.byte_range()]),
+                        at: pos(m.start_position()),
+                    });
+                }
+                if let Some(args) = n.child_by_field_name("arguments")
+                    && args.named_child_count() > 0
+                {
+                    let mut p = args.start_position();
+                    p.column += 1;
+                    out.arguments.push(Spot {
+                        what: format!("arguments of {}", &text[f.byte_range()]),
+                        at: pos(p),
+                    });
+                }
+            }
+            "type_identifier" => out.names.push(Spot {
+                what: format!("type {name}"),
+                at: pos(n.start_position()),
+            }),
+            // A path's last segment (`HashMap::new`, a name in a `use`).
+            "scoped_identifier" | "scoped_type_identifier" => {
+                if let Some(last) = n.child_by_field_name("name") {
+                    out.names.push(Spot {
+                        what: format!("path {name}"),
+                        at: pos(last.start_position()),
+                    });
+                }
+            }
+            "function_item" if out.body.is_none() => {
+                let Some(body) = n.child_by_field_name("body") else {
+                    continue;
+                };
+                let mut c = body.walk();
+                let Some(first) = body
+                    .named_children(&mut c)
+                    .find(|c| !c.kind().ends_with("comment"))
+                else {
+                    continue;
+                };
+                let line_start = text[..first.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+                let indent = text[line_start..first.start_byte()].to_owned();
+                if indent.trim().is_empty() && line_start > body.start_byte() {
+                    out.body = Some((body.start_byte() + 1, indent));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The Rust files under `dir`, without build output.
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if !matches!(e.file_name().to_str(), Some("target" | ".git")) {
+                rust_files(&p, out);
+            }
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// The traits declared under `root`: their file, name, and the name's
+/// position.
+fn rust_traits(root: &Path) -> Vec<(String, String, Pos)> {
+    let mut files = Vec::new();
+    rust_files(root, &mut files);
+    files.sort();
+    let lang = coqo_syntax::Language::for_path("a.rs").unwrap();
+    let mut out = Vec::new();
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        let doc = coqo_syntax::Document::new(lang, text.clone());
+        let mut stack = vec![doc.tree().root_node()];
+        while let Some(n) = stack.pop() {
+            let mut c = n.walk();
+            stack.extend(n.children(&mut c));
+            if n.kind() == "trait_item"
+                && let Some(name) = n.child_by_field_name("name")
+            {
+                let p = name.start_position();
+                out.push((
+                    f.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    text[name.byte_range()].to_owned(),
+                    Pos::new(p.row as u32, p.column as u32),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Where a Rust location points: the project, std (`rust-src`), a crate of
+/// the cargo registry (or a git dependency), another file.
+fn rust_target_kind(l: &lspm::Location) -> &'static str {
+    match &l.target {
+        lspm::Target::Workspace { .. } => "project",
+        lspm::Target::External { path } => {
+            let path = path.replace('\\', "/");
+            if path.contains("/lib/rustlib/src/rust/library/") {
+                "std"
+            } else if path.contains("/registry/src/") || path.contains("/git/checkouts/") {
+                "registry"
+            } else {
+                "external file"
+            }
+        }
+        lspm::Target::Virtual { .. } => "virtual",
+    }
+}
+
+/// Follow the row of `.ext` like [`settle`], noting the states and the work
+/// in progress it showed on the way.
+async fn settle_noting(
+    client: &Client,
+    ws: &WorkspaceId,
+    ext: &str,
+    budget: Duration,
+) -> (LanguageInfo, Duration, Vec<String>) {
+    let t0 = Instant::now();
+    let mut last = None;
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let lang = row(client, ws, ext).await;
+        let progress = lang
+            .progress
+            .as_ref()
+            .map(|p| format!("{} {}", p.title, p.message.as_deref().unwrap_or("")));
+        let word = (lang.state, lang.message.clone(), progress);
+        if last.as_ref() != Some(&word) {
+            eprintln!(
+                "[{:6.1}s] {} {:?} {:?} progress {:?}",
+                t0.elapsed().as_secs_f64(),
+                lang.server,
+                word.0,
+                word.1,
+                word.2
+            );
+            let state = format!("{:?}", lang.state);
+            if seen.last() != Some(&state) {
+                seen.push(state);
+            }
+            if let Some(p) = &lang.progress
+                && !seen.contains(&p.title)
+            {
+                seen.push(p.title.clone());
+            }
+            last = Some(word);
+        }
+        let settled = match lang.state {
+            LanguageState::Ready | LanguageState::Failed => true,
+            LanguageState::Missing => lang.install.is_none() || lang.message.is_some(),
+            _ => false,
+        };
+        if settled || t0.elapsed() >= budget {
+            return (lang, t0.elapsed(), seen);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// The real-server checklist of #623 for rust-analyzer, through a real
+/// `coqod`, as the UI asks: the bolt installs (or finds) the server and
+/// starts it, one instance at the Cargo workspace's root, *Indexing* until
+/// it has loaded the project (build scripts and proc macros included), then
+/// outline, workspace symbols, definition (the project, std, a registry
+/// crate), hover, references, implementation, completion, signature help,
+/// diagnostics on unsaved text, format (rustfmt), and a crash with unsaved
+/// text. It prints a `CHECK` line per item and fails naming the ones that
+/// failed.
+///
+/// - `COQO_CHECKLIST_PROJECT`: a Cargo project to copy and check (default:
+///   `fixtures/rust-workspace`).
+/// - `COQO_CHECKLIST_FILE`: the Rust file in it to check (default: the
+///   fixture's `crates/app/src/main.rs`).
+/// - `COQO_CHECKLIST_SETTINGS`: the user's `settings.toml`, such as
+///   `[lsp.rust-analyzer]` options.
+/// - `COQO_SMOKE_DATA_DIR`, `COQO_SMOKE_BUDGET`: as for the smoke tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
+async fn checklist_rust_analyzer() {
+    use coqo_protocol::methods::buffer as bufm;
+    use futures_util::StreamExt as _;
+    if !enabled() {
+        return;
+    }
+    let budget = Duration::from_secs(
+        std::env::var("COQO_SMOKE_BUDGET")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(600),
+    );
+    let ask = Duration::from_secs(60);
+    let source = std::env::var_os("COQO_CHECKLIST_PROJECT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo().join("fixtures/rust-workspace"));
+    let file =
+        std::env::var("COQO_CHECKLIST_FILE").unwrap_or_else(|_| "crates/app/src/main.rs".into());
+    let data = std::env::var_os("COQO_SMOKE_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("smoke-data"));
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    copy_tree(&source, &project);
+    let settings = std::env::var("COQO_CHECKLIST_SETTINGS").unwrap_or_default();
+    let (daemon, client) = daemon_on(tmp.path(), &data, &settings, "checklist-rust-analyzer").await;
+    let mut checks = Checks::default();
+    let ws = client
+        .request::<wsm::Open>(OpenParams {
+            path: Some(project.display().to_string()),
+            ..OpenParams::default()
+        })
+        .await
+        .unwrap();
+    let root = ws.roots[0].id;
+    let wid = ws.id.clone();
+    let ra_info = async || {
+        client
+            .request::<lspm::Servers>(lspm::ServersParams {
+                workspace: wid.clone(),
+            })
+            .await
+            .unwrap()
+            .servers
+            .into_iter()
+            .find(|s| s.id == "rust-analyzer")
+            .expect("rust-analyzer is registered")
+    };
+
+    // 1. The bolt installs the server (or finds it), and startup ends.
+    let before = row(&client, &wid, "rs").await;
+    client
+        .request::<ism::Set>(ism::SetParams {
+            workspace: wid.clone(),
+            language: before.id.clone(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    let (ready, took, seen) = settle_noting(&client, &wid, "rs", budget).await;
+    let info = ra_info().await;
+    checks.add(
+        "install",
+        ready.server == "rust-analyzer" && ready.state != LanguageState::Missing,
+        format!(
+            "runs {}; before: {:?}, install {:?}; command {:?}",
+            ready.server, before.state, before.install, info.command
+        ),
+    );
+    checks.add(
+        "startup ends",
+        ready.state == LanguageState::Ready && ready.message.is_none(),
+        format!(
+            "{:?} after {:.1}s, message {:?}; on the way: {seen:?}",
+            ready.state,
+            took.as_secs_f64(),
+            ready.message
+        ),
+    );
+    assert_eq!(
+        ready.state,
+        LanguageState::Ready,
+        "rust-analyzer never got ready: {ready:?}"
+    );
+
+    // The file, open as the UI opens it.
+    let opened = client
+        .request::<bufm::Open>(bufm::OpenParams {
+            workspace: wid.clone(),
+            root,
+            path: file.clone(),
+            replica: None,
+        })
+        .await
+        .unwrap();
+    let mut watching = client
+        .subscribe::<bufm::Changes>(
+            bufm::ChangesParams {
+                buffer: opened.buffer,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    // One instance, at the Cargo workspace's root, serves every member.
+    let workspace_root = std::fs::read_to_string(project.join("Cargo.toml"))
+        .is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with("[workspace")));
+    let roots: Vec<String> = ra_info()
+        .await
+        .instances
+        .iter()
+        .map(|i| i.root.clone())
+        .collect();
+    checks.add(
+        "one instance at the workspace root",
+        !workspace_root || (roots.len() == 1 && Path::new(&roots[0]) == project.as_path()),
+        format!("a [workspace] at the top: {workspace_root}; instances at {roots:?}"),
+    );
+    let text = opened.text.clone();
+    let sites = rust_sites(&text);
+    let at = |p: Pos, rev: Option<u64>| AtParams {
+        workspace: wid.clone(),
+        root,
+        path: file.clone(),
+        at: p,
+        rev,
+    };
+    let doc = |rev: Option<u64>| lspm::DocParams {
+        workspace: wid.clone(),
+        root,
+        path: file.clone(),
+        rev,
+    };
+
+    // 2. Outline and workspace symbols.
+    let outline = ask_until(
+        ask,
+        || client.request::<lspm::DocumentSymbols>(doc(None)),
+        |r| r.as_ref().is_ok_and(|r| !r.symbols.is_empty()),
+    )
+    .await;
+    let named = outline
+        .as_ref()
+        .ok()
+        .and_then(|o| {
+            o.symbols.iter().find(|s| {
+                matches!(
+                    s.kind,
+                    lspm::SymbolKind::Struct
+                        | lspm::SymbolKind::Enum
+                        | lspm::SymbolKind::Interface
+                        | lspm::SymbolKind::Function
+                )
+            })
+        })
+        .map(|s| s.name.clone());
+    checks.add(
+        "outline",
+        named.is_some(),
+        format!(
+            "{} symbols: {:?}",
+            outline.as_ref().map_or(0, |o| o.symbols.len()),
+            outline.as_ref().ok().map(|o| o
+                .symbols
+                .iter()
+                .take(5)
+                .map(|s| (s.name.clone(), s.kind))
+                .collect::<Vec<_>>())
+        ),
+    );
+    if let Some(name) = named {
+        let found = ask_until(
+            ask,
+            || {
+                client.request::<lspm::WorkspaceSymbols>(lspm::WorkspaceSymbolsParams {
+                    workspace: wid.clone(),
+                    query: name.clone(),
+                    limit: Some(50),
+                })
+            },
+            |r| {
+                r.as_ref()
+                    .is_ok_and(|r| r.symbols.iter().any(|s| s.name == name))
+            },
+        )
+        .await;
+        let hit = found.as_ref().ok().and_then(|r| {
+            r.symbols.iter().find(|s| {
+                s.name == name
+                    && matches!(&s.target, lspm::Target::Workspace { path, .. } if *path == file)
+            })
+        });
+        checks.add(
+            "workspace symbols",
+            hit.is_some(),
+            format!(
+                "{name}: {:?}",
+                found.as_ref().map(|r| r
+                    .symbols
+                    .iter()
+                    .take(3)
+                    .map(|s| (s.name.clone(), s.target.clone()))
+                    .collect::<Vec<_>>())
+            ),
+        );
+    }
+
+    // 3. Definition: into the project, std, a registry crate.
+    let registry_deps = std::fs::read_to_string(project.join("Cargo.lock"))
+        .is_ok_and(|t| t.contains("source = \"registry+"));
+    let mut project_site: Option<(Spot, lspm::Location)> = None;
+    let mut std_site: Option<(Spot, lspm::Location)> = None;
+    let mut registry: Option<(Spot, lspm::Location)> = None;
+    let mut misses = Vec::new();
+    // In the file's order: a registry crate is often used in only a few
+    // places.
+    let mut spots: Vec<&Spot> = sites.calls.iter().chain(&sites.names).collect();
+    spots.sort_by_key(|s| (s.at.line, s.at.col));
+    for spot in spots.into_iter().take(400) {
+        if project_site.is_some() && std_site.is_some() && (registry.is_some() || !registry_deps) {
+            break;
+        }
+        let r = client.request::<lspm::Definition>(at(spot.at, None)).await;
+        let Some(l) = r.as_ref().ok().and_then(|r| r.locations.first()) else {
+            if misses.len() < 5 {
+                misses.push(format!("{} → {}", spot.what, listed(&r)));
+            }
+            continue;
+        };
+        let slot = match rust_target_kind(l) {
+            "project" => &mut project_site,
+            "std" => &mut std_site,
+            "registry" => &mut registry,
+            other => {
+                if misses.len() < 5 {
+                    misses.push(format!("{} → {other} {}", spot.what, describe(l)));
+                }
+                continue;
+            }
+        };
+        if slot.is_none() {
+            *slot = Some((spot.clone(), l.clone()));
+        }
+    }
+    if !misses.is_empty() {
+        eprintln!("definitions that went nowhere: {misses:?}");
+    }
+    let show = |s: &Option<(Spot, lspm::Location)>| {
+        s.as_ref().map_or_else(
+            || "no site found".to_owned(),
+            |(spot, l)| {
+                format!(
+                    "{} at {}:{} → {}:{}",
+                    spot.what,
+                    spot.at.line + 1,
+                    spot.at.col + 1,
+                    describe(l),
+                    l.range.start.line + 1
+                )
+            },
+        )
+    };
+    checks.add(
+        "definition in the project",
+        project_site.is_some(),
+        show(&project_site),
+    );
+    // Outside the workspace the UI opens the file from disk, read-only.
+    let readable = |s: &Option<(Spot, lspm::Location)>| {
+        s.as_ref().is_some_and(|(_, l)| {
+            matches!(&l.target, lspm::Target::External { path }
+                if std::fs::read_to_string(path).is_ok_and(|t| !t.is_empty()))
+        })
+    };
+    checks.add("definition into std", readable(&std_site), show(&std_site));
+    if registry_deps {
+        checks.add(
+            "definition into a registry crate",
+            readable(&registry),
+            show(&registry),
+        );
+    } else {
+        eprintln!("CHECK definition into a registry crate: n/a — no registry dependencies");
+    }
+
+    // 4. Hover, references and implementation.
+    if let Some((spot, _)) = &project_site {
+        let hover = ask_until(
+            ask,
+            || client.request::<lspm::HoverInfo>(at(spot.at, None)),
+            |r| r.as_ref().is_ok_and(|r| !r.hovers.is_empty()),
+        )
+        .await;
+        let first = hover
+            .as_ref()
+            .ok()
+            .and_then(|h| h.hovers.first())
+            .map(|h| h.contents.value.clone());
+        checks.add(
+            "hover",
+            first.as_deref().is_some_and(|h| h.contains("```rust")),
+            format!(
+                "{}: {:?}",
+                spot.what,
+                first.map(|f| f.chars().take(240).collect::<String>().replace('\n', "⏎"))
+            ),
+        );
+        let references = client
+            .request::<lspm::References>(ReferencesParams {
+                workspace: wid.clone(),
+                root,
+                path: file.clone(),
+                at: spot.at,
+                rev: None,
+                include_declaration: true,
+            })
+            .await;
+        checks.add(
+            "references",
+            references.as_ref().is_ok_and(|r| r.locations.len() >= 2),
+            format!("{}: {}", spot.what, listed(&references)),
+        );
+    }
+    // Implementation: of the project's traits, the first one implemented
+    // somewhere else than its declaration.
+    let mut implementation = None;
+    for (path, name, p) in rust_traits(&project).into_iter().take(40) {
+        let Ok(r) = client
+            .request::<lspm::Implementation>(AtParams {
+                workspace: wid.clone(),
+                root,
+                path: path.clone(),
+                at: p,
+                rev: None,
+            })
+            .await
+        else {
+            continue;
+        };
+        let elsewhere = r.locations.iter().find(|l| match &l.target {
+            lspm::Target::Workspace { path: there, .. } => {
+                *there != path || l.range.start.line != p.line
+            }
+            _ => false,
+        });
+        if let Some(l) = elsewhere {
+            implementation = Some(format!(
+                "trait {name} ({path}) → {}:{} ({} found)",
+                describe(l),
+                l.range.start.line + 1,
+                r.locations.len()
+            ));
+            break;
+        }
+    }
+    checks.add(
+        "implementation",
+        implementation.is_some(),
+        implementation.unwrap_or_else(|| "no trait with an implementation".into()),
+    );
+
+    // 5. Completion and signature help.
+    if let Some(spot) = sites.calls.first() {
+        let c = client
+            .request::<lspm::Completion>(lspm::CompletionParams {
+                workspace: wid.clone(),
+                root,
+                path: file.clone(),
+                at: spot.at,
+                rev: None,
+                trigger: Some(".".into()),
+            })
+            .await;
+        checks.add(
+            "completion",
+            c.as_ref().is_ok_and(|c| !c.items.is_empty()),
+            format!(
+                "after the dot of {}: {:?}",
+                spot.what,
+                c.as_ref().map(|c| (
+                    c.items.len(),
+                    c.items
+                        .iter()
+                        .take(4)
+                        .map(|i| i.label.clone())
+                        .collect::<Vec<_>>()
+                ))
+            ),
+        );
+    }
+    let mut help = None;
+    for spot in sites.arguments.iter().take(10) {
+        if let Ok(r) = client
+            .request::<lspm::SignatureHelpInfo>(at(spot.at, None))
+            .await
+            && let Some(h) = r.help
+        {
+            help = Some(format!(
+                "{}: {:?}",
+                spot.what,
+                h.signatures
+                    .iter()
+                    .map(|s| s.label.clone())
+                    .collect::<Vec<_>>()
+            ));
+            break;
+        }
+    }
+    checks.add(
+        "signature help",
+        help.is_some(),
+        help.unwrap_or_else(|| "none".into()),
+    );
+
+    // 6. Diagnostics, on unsaved text, and clearing after the fix.
+    let Some((body, indent)) = sites.body.clone() else {
+        panic!("{file} has no function body to break");
+    };
+    let broken = format!("\n{indent}let coqo_broken: i32 = \"no\";");
+    let mut rev = opened.rev;
+    let mut seq = 0;
+    let mut edit = async |edits: Vec<bufm::TextEdit>, rev: &mut u64| {
+        seq += 1;
+        client
+            .notify::<bufm::Edit>(bufm::EditParams {
+                buffer: opened.buffer,
+                replica: opened.replica.clone(),
+                base_rev: *rev,
+                client_seq: seq,
+                edits,
+            })
+            .await
+            .unwrap();
+        *rev += 1;
+        let ack = tokio::time::timeout(Duration::from_secs(10), watching.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack.event.rev, *rev);
+    };
+    let body_line = text[..body].matches('\n').count() as u32;
+    let is_ours = |d: &lspm::Diagnostic| {
+        d.severity == Some(lspm::Severity::Error) && d.range.start.line == body_line + 1
+    };
+    let errors = |r: &lspm::DiagnosticsResult| {
+        r.diagnostics
+            .iter()
+            .filter(|d| d.severity == Some(lspm::Severity::Error))
+            .map(|d| format!("{}: {}", d.range.start.line + 1, d.message))
+            .collect::<Vec<_>>()
+    };
+    let baseline = client.request::<lspm::Diagnostics>(doc(None)).await;
+    eprintln!(
+        "errors before the edit: {:?}",
+        baseline.as_ref().map(errors)
+    );
+    edit(vec![bufm::TextEdit::insert(body, broken.clone())], &mut rev).await;
+    let t = Instant::now();
+    let shown = ask_until(
+        ask,
+        || client.request::<lspm::Diagnostics>(doc(Some(rev))),
+        |r| r.as_ref().is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+    )
+    .await;
+    checks.add(
+        "diagnostics appear",
+        shown
+            .as_ref()
+            .is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+        format!(
+            "after {:.1}s: {:?}",
+            t.elapsed().as_secs_f64(),
+            shown.as_ref().map(errors)
+        ),
+    );
+    edit(
+        vec![bufm::TextEdit::new(body..body + broken.len(), "")],
+        &mut rev,
+    )
+    .await;
+    let t = Instant::now();
+    let cleared = ask_until(
+        ask,
+        || client.request::<lspm::Diagnostics>(doc(Some(rev))),
+        |r| r.as_ref().is_ok_and(|r| !r.diagnostics.iter().any(is_ours)),
+    )
+    .await;
+    checks.add(
+        "diagnostics clear",
+        cleared
+            .as_ref()
+            .is_ok_and(|r| !r.diagnostics.iter().any(is_ours)),
+        format!(
+            "after {:.1}s: {:?}",
+            t.elapsed().as_secs_f64(),
+            cleared.as_ref().map(errors)
+        ),
+    );
+
+    // 7. Format (rustfmt, through rust-analyzer): an over-indented
+    // statement comes back.
+    let extra = "      ";
+    let first_stmt = body + 1 + indent.len();
+    edit(vec![bufm::TextEdit::insert(first_stmt, extra)], &mut rev).await;
+    let formatted = client
+        .request::<lspm::Format>(lspm::FormatParams {
+            workspace: wid.clone(),
+            root,
+            path: file.clone(),
+            range: None,
+            rev: Some(rev),
+            tab_size: 4,
+            insert_spaces: true,
+            file_indent: false,
+            apply: false,
+        })
+        .await;
+    checks.add(
+        "format",
+        formatted
+            .as_ref()
+            .is_ok_and(|f| !f.edits.is_empty() && f.server.as_deref() == Some("rust-analyzer")),
+        format!(
+            "{:?}",
+            formatted.as_ref().map(|f| (
+                f.server.clone(),
+                f.edits.len(),
+                f.edits
+                    .iter()
+                    .take(3)
+                    .map(|e| (e.range.start, e.text.clone()))
+                    .collect::<Vec<_>>(),
+                f.problems.clone()
+            ))
+        ),
+    );
+    edit(
+        vec![bufm::TextEdit::new(
+            first_stmt..first_stmt + extra.len(),
+            "",
+        )],
+        &mut rev,
+    )
+    .await;
+
+    // 8. A crash, with unsaved text: it comes back, and has the text.
+    edit(vec![bufm::TextEdit::insert(body, broken.clone())], &mut rev).await;
+    let _ = ask_until(
+        ask,
+        || client.request::<lspm::Diagnostics>(doc(Some(rev))),
+        |r| r.as_ref().is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+    )
+    .await;
+    let before = ra_info().await.instances[0].clone();
+    let pid = before.pid.expect("rust-analyzer's pid");
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid as i32),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .unwrap();
+    // It leaves Ready, then settles again.
+    let t = Instant::now();
+    let mut left = None;
+    while t.elapsed() < Duration::from_secs(30) {
+        let r = row(&client, &wid, "rs").await;
+        if r.state != LanguageState::Ready {
+            left = Some((r.state, r.message));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (back, took, _) = settle_noting(&client, &wid, "rs", budget).await;
+    let after = ra_info().await.instances[0].clone();
+    // The unsaved line moved the code below it one line down: a definition
+    // one line lower answers only if the server has the unsaved text.
+    let mut same = None;
+    let mut errors_back = None;
+    if back.state == LanguageState::Ready {
+        errors_back = Some(
+            ask_until(
+                ask,
+                || client.request::<lspm::Diagnostics>(doc(Some(rev))),
+                |r| r.as_ref().is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+            )
+            .await
+            .is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+        );
+        if let Some((spot, l)) = &project_site {
+            let mut p = spot.at;
+            if p.line > body_line {
+                p.line += 1;
+            }
+            let r = ask_until(
+                ask,
+                || client.request::<lspm::Definition>(at(p, Some(rev))),
+                |r| r.as_ref().is_ok_and(|r| !r.locations.is_empty()),
+            )
+            .await;
+            same = Some(r.as_ref().is_ok_and(|r| {
+                r.locations
+                    .iter()
+                    .any(|x| x.target == l.target && x.range == l.range)
+            }));
+        }
+    }
+    checks.add(
+        "crash recovery",
+        left.is_some()
+            && back.state == LanguageState::Ready
+            && after.pid != Some(pid)
+            && errors_back == Some(true)
+            && same != Some(false),
+        format!(
+            "left Ready as {left:?}; {:?} again after {:.1}s (message {:?}, pid {pid} → {:?}, restarts {}); \
+             the unsaved error shown again: {errors_back:?}; definition below the unsaved line: {same:?}",
+            back.state,
+            took.as_secs_f64(),
+            back.message,
+            after.pid,
+            after.restarts
+        ),
+    );
+    edit(
+        vec![bufm::TextEdit::new(body..body + broken.len(), "")],
+        &mut rev,
+    )
+    .await;
+
+    println!(
+        "CHECKLIST rust-analyzer ({:?}) on {} ({file})",
+        info.command,
+        source.display()
+    );
+    for (item, pass, detail) in &checks.0 {
+        println!(
+            "CHECK {item}: {} — {detail}",
+            if *pass { "pass" } else { "FAIL" }
+        );
+    }
+    drop(daemon);
+    let failed: Vec<&str> = checks
+        .0
+        .iter()
+        .filter(|l| !l.1)
+        .map(|l| l.0.as_str())
+        .collect();
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// The checklist's ways for Rust to fail (#623), each of which must end
+/// visibly, saying what to do: no Rust toolchain at all, a toolchain
+/// without `rust-src` that rustup doesn't manage (a distro's Rust), and a
+/// broken `Cargo.toml`. On `fixtures/rust-workspace`, with Coqo's install of
+/// rust-analyzer (it needs `PATH` and Cargo's home without one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
+async fn checklist_rust_analyzer_failures() {
+    use std::ffi::OsString;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    if !enabled() {
+        return;
+    }
+    let budget = Duration::from_secs(
+        std::env::var("COQO_SMOKE_BUDGET")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(600),
+    );
+    let data = std::env::var_os("COQO_SMOKE_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("smoke-data"));
+    let real_sysroot = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .expect("the machine's own Rust, to fake a distro's");
+    let mut checks = Checks::default();
+    // Each case: the project's change, the environment, what the row must
+    // say, and a definition into std that must say why it found nothing.
+    let cases: [(&str, &str, &[&str]); 3] = [
+        ("no Rust toolchain", "", &["rustup.rs"]),
+        ("a Rust without rust-src or rustup", "", &["rust-src"]),
+        ("a broken Cargo.toml", "members = [", &["Cargo.toml"]),
+    ];
+    for (what, cargo_toml, says) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        copy_tree(&repo().join("fixtures/rust-workspace"), &project);
+        if !cargo_toml.is_empty() {
+            let manifest = project.join("Cargo.toml");
+            let text = std::fs::read_to_string(&manifest).unwrap();
+            std::fs::write(
+                &manifest,
+                text.replacen("members = [\"crates/*\"]", cargo_toml, 1),
+            )
+            .unwrap();
+        }
+        // No `~/.cargo/bin`: an empty Cargo home, and a PATH without it.
+        let cargo_home = tmp.path().join("cargo-home");
+        std::fs::create_dir_all(&cargo_home).unwrap();
+        let mut path = OsString::from("/usr/bin:/bin");
+        if what.contains("without rust-src") {
+            // A sysroot like a distro's: the toolchain, without rust-src.
+            let sysroot = tmp.path().join("distro-rust");
+            std::fs::create_dir_all(sysroot.join("lib")).unwrap();
+            for d in ["libexec", "lib/rustlib/x86_64-unknown-linux-gnu"] {
+                let from = real_sysroot.join(d);
+                if from.exists() {
+                    std::fs::create_dir_all(sysroot.join(d).parent().unwrap()).unwrap();
+                    symlink(&from, sysroot.join(d)).unwrap();
+                }
+            }
+            let bin = sysroot.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            symlink(real_sysroot.join("bin/cargo"), bin.join("cargo")).unwrap();
+            let rustc = bin.join("rustc");
+            std::fs::write(
+                &rustc,
+                format!(
+                    "#!/bin/sh\nif [ \"$*\" = \"--print sysroot\" ]; then echo '{}'; exit 0; fi\nexec '{}' \"$@\"\n",
+                    sysroot.display(),
+                    real_sysroot.join("bin/rustc").display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path = OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
+        } else if !what.contains("no Rust") {
+            // The machine's own Rust.
+            path = OsString::from(format!(
+                "{}:/usr/bin:/bin",
+                real_sysroot.join("bin").display()
+            ));
+        }
+        eprintln!("{what}");
+        let (daemon, client) = daemon_env(
+            tmp.path(),
+            &data,
+            "",
+            "checklist-rust-analyzer-failure",
+            &[
+                ("PATH", path),
+                ("CARGO_HOME", cargo_home.into_os_string()),
+                // What `cargo test` and rustup's proxy set for this test.
+                ("CARGO", OsString::new()),
+                ("RUSTC", OsString::new()),
+                ("RUSTUP_TOOLCHAIN", OsString::new()),
+            ],
+        )
+        .await;
+        let ws = client
+            .request::<wsm::Open>(OpenParams {
+                path: Some(project.display().to_string()),
+                ..OpenParams::default()
+            })
+            .await
+            .unwrap();
+        let lang = row(&client, &ws.id, "rs").await;
+        client
+            .request::<ism::Set>(ism::SetParams {
+                workspace: ws.id.clone(),
+                language: lang.id.clone(),
+                on: true,
+            })
+            .await
+            .unwrap();
+        let (settled, took, seen) = settle_noting(&client, &ws.id, "rs", budget).await;
+        // A notice may follow Ready: give the server a moment to report.
+        let later = ask_until(
+            Duration::from_secs(60),
+            || async { Ok::<_, ()>(row(&client, &ws.id, "rs").await) },
+            |r| {
+                r.as_ref().is_ok_and(|r| {
+                    r.message
+                        .as_deref()
+                        .is_some_and(|m| says.iter().all(|s| m.contains(s)))
+                })
+            },
+        )
+        .await
+        .unwrap();
+        // What a click on std gets.
+        let std_def = client
+            .request::<lspm::Definition>(AtParams {
+                workspace: ws.id.clone(),
+                root: ws.roots[0].id,
+                path: "crates/app/src/main.rs".into(),
+                at: Pos::new(4, 23),
+                rev: None,
+            })
+            .await;
+        drop(daemon);
+        checks.add(
+            &format!("{what} is shown"),
+            settled.state != LanguageState::Indexing
+                && later
+                    .message
+                    .as_deref()
+                    .is_some_and(|m| says.iter().all(|s| m.contains(s))),
+            format!(
+                "{:?} after {:.1}s ({seen:?}); the row says {:?}; definition of HashMap: {}",
+                settled.state,
+                took.as_secs_f64(),
+                later.message,
+                listed(&std_def)
+            ),
+        );
+    }
+    for (item, pass, detail) in &checks.0 {
+        println!(
+            "CHECK {item}: {} — {detail}",
+            if *pass { "pass" } else { "FAIL" }
+        );
+    }
+    let failed: Vec<&str> = checks
+        .0
+        .iter()
+        .filter(|l| !l.1)
+        .map(|l| l.0.as_str())
+        .collect();
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
 // ---- Accuracy of navigation without a server (#574) ----------------------
 
 /// Where a sampled identifier is.
@@ -1901,19 +2963,41 @@ impl Checks {
 /// Start `coqod` on `data`, with `settings` as the user's settings, and
 /// connect. Its log is `<data>/<log>.log`.
 async fn daemon_on(tmp: &Path, data: &Path, settings: &str, log: &str) -> (Daemon, Client) {
+    daemon_env(tmp, data, settings, log, &[]).await
+}
+
+/// [`daemon_on`], with more environment variables for `coqod` (a `PATH`
+/// without a runtime); an empty value removes the variable (`CARGO`, which
+/// `cargo test` sets).
+async fn daemon_env(
+    tmp: &Path,
+    data: &Path,
+    settings: &str,
+    log: &str,
+    env: &[(&str, std::ffi::OsString)],
+) -> (Daemon, Client) {
     let (run, config) = (tmp.join("run"), tmp.join("config"));
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("settings.toml"), settings).unwrap();
     std::fs::create_dir_all(data).unwrap();
     let log = std::fs::File::create(data.join(format!("{log}.log"))).unwrap();
+    let mut command = Command::new(COQOD);
+    command
+        .args(["--foreground", "--always-on"])
+        .env(RUNTIME_DIR_ENV, &run)
+        .env(DATA_DIR_ENV, data)
+        .env(CONFIG_DIR_ENV, &config)
+        .env("COQO_LOG", "info")
+        .env(coqo_kernel::shell_env::SHELL_ENV_VAR, "0");
+    for (k, v) in env {
+        if v.is_empty() {
+            command.env_remove(k);
+        } else {
+            command.env(k, v);
+        }
+    }
     let daemon = Daemon(
-        Command::new(COQOD)
-            .args(["--foreground", "--always-on"])
-            .env(RUNTIME_DIR_ENV, &run)
-            .env(DATA_DIR_ENV, data)
-            .env(CONFIG_DIR_ENV, &config)
-            .env("COQO_LOG", "info")
-            .env(coqo_kernel::shell_env::SHELL_ENV_VAR, "0")
+        command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)

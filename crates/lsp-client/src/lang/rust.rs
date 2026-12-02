@@ -27,8 +27,11 @@
 //!   they count in the problems panel (#50).
 //! - **Navigation** into std (`rust-src`) and dependencies (the cargo
 //!   registry) gives `External` targets, opened read-only (#451). Std needs
-//!   the `rust-src` component (`rustup component add rust-src`) or
-//!   `RUST_SRC_PATH`.
+//!   the `rust-src` component or `RUST_SRC_PATH`: when the project's
+//!   toolchain has no `rust-src` and rustup manages it, Coqo adds it
+//!   (`rustup component add rust-src`, run in the project so it is for the
+//!   project's toolchain) before rust-analyzer starts, so std just works
+//!   (#623).
 //! - **Inlay hints** wait for the editor's inline virtual text (#133); the
 //!   client does not ask for them until then.
 //! - **Ready and healthy** (#522): Coqo asks for `experimental/serverStatus`.
@@ -39,11 +42,13 @@
 //!   to load showed "indexed" and every click found nothing.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::registry::{
-    ArchiveAsset, ArchiveFormat, ConfigContext, Configured, DocumentFilter, InstallRecipe,
+    ArchiveAsset, ArchiveFormat, ConfigContext, Configured, DocumentFilter, InstallRecipe, Launch,
     OptionKind, RootMode, Said, ServerDef, ServerOption,
 };
 
@@ -111,6 +116,7 @@ pub fn server() -> ServerDef {
     .roots(RootMode::Outermost, &["Cargo.toml", "rust-project.json"])
     .root_finder(cargo_root)
     .version_args(&["--version"])
+    .launch(launch)
     .ready_when(SERVER_STATUS, "/quiescent", true)
     .notice(notice)
     .options(options())
@@ -208,6 +214,151 @@ pub fn cargo_root(file: &Path, top: &Path) -> Option<PathBuf> {
     package
 }
 
+/// How long adding `rust-src` may take (a download of a few megabytes)
+/// before rust-analyzer starts without it.
+const RUST_SRC_WAIT: Duration = Duration::from_secs(180);
+
+/// What [`ensure_rust_src`] found or did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RustSrc {
+    /// The toolchain has the sources.
+    There,
+    /// rustup added the component.
+    Added,
+    /// They are missing, and Coqo could not add them: why.
+    Missing(String),
+}
+
+/// The standard library's sources in `sysroot` (the `rust-src` component).
+fn sysroot_src(sysroot: &Path) -> PathBuf {
+    sysroot.join("lib/rustlib/src/rust/library")
+}
+
+/// Make sure the toolchain of the project at `root` has `rust-src`, which
+/// rust-analyzer needs to navigate into std: when it is missing, add it
+/// with `rustup component add rust-src`, run in `root` so it is for the
+/// project's toolchain (its `rust-toolchain.toml`). `rustc` and `rustup`
+/// are the programs to run. Blocking. A toolchain rustup doesn't manage (a
+/// distro's Rust) is left as it is.
+pub fn ensure_rust_src(root: &Path, rustc: &Path, rustup: &Path) -> RustSrc {
+    let sysroot = || {
+        Command::new(rustc)
+            .args(["--print", "sysroot"])
+            .current_dir(root)
+            // A toolchain the project pins and the user lacks is installed
+            // by cargo, as rust-analyzer loads the project, showing its
+            // progress: not here, before it starts.
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+            .filter(|s| !s.as_os_str().is_empty())
+    };
+    let Some(sys) = sysroot() else {
+        return RustSrc::Missing(format!("{} does not run here", rustc.display()));
+    };
+    if sysroot_src(&sys).is_dir() {
+        return RustSrc::There;
+    }
+    let child = Command::new(rustup)
+        .args(["component", "add", "rust-src"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            return RustSrc::Missing(format!(
+                "the toolchain at {} has no rust-src, and rustup does not run here ({e})",
+                sys.display()
+            ));
+        }
+    };
+    // Read as it comes, so a full pipe never holds rustup up.
+    let stderr = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut err = String::new();
+            let _ = std::io::Read::read_to_string(&mut e, &mut err);
+            err
+        })
+    });
+    // A download: bounded, so a network that hangs can't keep the server
+    // from starting.
+    let t0 = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if t0.elapsed() < RUST_SRC_WAIT => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let err = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
+    match status {
+        Some(s) if s.success() && sysroot().is_some_and(|s| sysroot_src(&s).is_dir()) => {
+            RustSrc::Added
+        }
+        Some(_) => RustSrc::Missing(format!(
+            "rustup component add rust-src failed: {}",
+            err.trim()
+        )),
+        None => RustSrc::Missing(format!(
+            "rustup component add rust-src took over {}s",
+            RUST_SRC_WAIT.as_secs()
+        )),
+    }
+}
+
+/// One of rustup's programs: on `PATH`, else in Cargo's home
+/// (`~/.cargo/bin`, where rustup puts them), as rust-analyzer finds them.
+fn rustup_program(name: &str) -> PathBuf {
+    let on_path = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+    });
+    on_path
+        .or_else(|| {
+            std::env::var_os("CARGO_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))
+                .map(|c| c.join("bin").join(name))
+                .filter(|p| p.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// Before rust-analyzer starts on a project, its toolchain gets `rust-src`
+/// if it lacks it ([`ensure_rust_src`]); the server runs as is.
+fn launch(def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<Launch, String> {
+    if std::env::var_os("RUST_SRC_PATH").is_none() {
+        match ensure_rust_src(cx.root, &rustup_program("rustc"), &rustup_program("rustup")) {
+            RustSrc::There => {}
+            RustSrc::Added => {
+                tracing::info!(root = %cx.root.display(), "added rust-src, for navigation into std");
+            }
+            RustSrc::Missing(why) => {
+                tracing::warn!(root = %cx.root.display(), why = %why, "no rust-src: navigation into std won't work");
+            }
+        }
+    }
+    Ok(Launch {
+        program: program.to_path_buf(),
+        args: def.args.clone(),
+        env: def.env.clone(),
+    })
+}
+
 /// rust-analyzer's target dir for project `root`, by default.
 pub fn default_target_dir(data_dir: &Path, root: &Path) -> PathBuf {
     data_dir
@@ -253,11 +404,75 @@ fn configure(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
     }
 }
 
+/// What `experimental/serverStatus` says when the project did not load, and
+/// nothing more: the reason is only in its log (`FetchWorkspaceError: …`).
+const FAILED_TO_LOAD: &str = "Failed to load workspaces.";
+
+/// The notice for a machine without Rust: rust-analyzer loads a project
+/// with the project's own cargo and rustc, which Coqo doesn't install.
+pub const NO_TOOLCHAIN: &str = "rust-analyzer: no Rust toolchain (cargo, rustc) found to load \
+     the project with. Install Rust with rustup (https://rustup.rs), then turn Rust off and on \
+     again.";
+
+/// Whether rust-analyzer's `message` says there is no cargo or rustc to run.
+fn no_toolchain(message: &str) -> bool {
+    message.contains("could not execute process `rustc")
+        || (message.contains("Failed to run `")
+            && message.contains("\"metadata\"")
+            && message.contains("No such file or directory"))
+}
+
+/// rust-analyzer's `message` as a notice, saying what to do where Coqo knows
+/// better than its words: no toolchain at all, a toolchain without
+/// `rust-src` that Coqo could not add it to, and the first line of cargo's
+/// error for a project that does not load (a broken `Cargo.toml`).
+fn explain(message: &str) -> String {
+    let message = message.trim();
+    if no_toolchain(message) {
+        return NO_TOOLCHAIN.to_owned();
+    }
+    if let Some((_, rest)) = message.split_once("can't load standard library from sysroot") {
+        let sysroot = rest
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("its sysroot");
+        return format!(
+            "rust-analyzer: the Rust toolchain at {sysroot} has no standard library sources \
+             (rust-src), so go to definition can't reach std. It isn't rustup's, so Coqo can't \
+             add them: install your system's rust-src package, or Rust from rustup \
+             (https://rustup.rs)."
+        );
+    }
+    if let Some((before, cargo)) = message.split_once("`cargo metadata` exited with an error:") {
+        let error = cargo
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("")
+            .trim_start_matches("error:")
+            .trim();
+        let manifest = before
+            .split_once("Failed to load the project at ")
+            .and_then(|(_, p)| p.split_once(": "))
+            .map_or("the project", |(p, _)| p);
+        return format!("rust-analyzer can't load {manifest}: cargo says \"{error}\"");
+    }
+    format!("rust-analyzer: {message}")
+}
+
 /// Its notice from `experimental/serverStatus`: a `warning` or `error`
-/// health with its message, cleared by `ok`.
+/// health with its message, cleared by `ok`. When the project did not load
+/// the status says only that, and why is on stderr (`FetchWorkspaceError`,
+/// which rust-analyzer always logs): the notice is that line's, whichever
+/// arrives first.
 pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
-    let Said::Notification { method, params } = *said else {
-        return None;
+    let (method, params) = match *said {
+        Said::Notification { method, params } => (method, params),
+        Said::Stderr(line) => {
+            let (_, why) = line.split_once("FetchWorkspaceError: ")?;
+            return Some(Some(explain(why)));
+        }
     };
     if method != SERVER_STATUS {
         return None;
@@ -270,7 +485,10 @@ pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
                 .unwrap_or("it reports a problem with the project");
-            Some(Some(format!("rust-analyzer: {message}")))
+            if message == FAILED_TO_LOAD {
+                return None;
+            }
+            Some(Some(explain(message)))
         }
         Some(_) => Some(None),
         None => None,
@@ -322,6 +540,66 @@ mod tests {
             }),
             None
         );
+    }
+
+    /// What rust-analyzer 2026-11-23 says when a project doesn't load, made
+    /// into what to do (#623): the row said only "Failed to load
+    /// workspaces." for a broken Cargo.toml and for a machine without Rust.
+    #[test]
+    fn a_project_that_does_not_load_says_why() {
+        let status = |health: &str, message: &str| {
+            notice(&Said::Notification {
+                method: SERVER_STATUS,
+                params: &json!({"health": health, "quiescent": true, "message": message}),
+            })
+        };
+        // The status says nothing more: it leaves the notice to stderr's
+        // line, which may come before or after it.
+        assert_eq!(status("error", "Failed to load workspaces."), None);
+        let broken = "2026-12-02T07:48:29.248786271+01:00 ERROR FetchWorkspaceError: rust-analyzer \
+            failed to load workspace: Failed to load the project at /w/p/Cargo.toml: Failed to read \
+            Cargo metadata from Cargo.toml file /w/p/Cargo.toml, Some(Version { major: 1, minor: \
+            100, patch: 0 }): Failed to run `cd \"/w/p\" && RUSTUP_AUTO_INSTALL=\"0\" \
+            \"/t/bin/cargo\" \"metadata\" \"--format-version\" \"1\"`: `cargo metadata` exited with \
+            an error: error: missing comma between array elements, expected `,`";
+        assert_eq!(
+            notice(&Said::Stderr(broken)),
+            Some(Some(
+                "rust-analyzer can't load /w/p/Cargo.toml: cargo says \"missing comma between \
+                 array elements, expected `,`\""
+                    .into()
+            ))
+        );
+        // No cargo, or no rustc: install Rust.
+        let no_cargo = "ERROR FetchWorkspaceError: rust-analyzer failed to load workspace: Failed \
+            to load the project at /w/p/Cargo.toml: Failed to read Cargo metadata from Cargo.toml \
+            file /w/p/Cargo.toml, None: Failed to run `cd \"/w/p\" && RUSTUP_AUTO_INSTALL=\"0\" \
+            \"cargo\" \"metadata\" \"--format-version\" \"1\"`: No such file or directory (os \
+            error 2)";
+        assert_eq!(
+            notice(&Said::Stderr(no_cargo)),
+            Some(Some(NO_TOOLCHAIN.into()))
+        );
+        let no_rustc = "Failed to read Cargo metadata with dependencies for `/w/p/Cargo.toml`: \
+            `cargo metadata` exited with an error: error: could not execute process `rustc -vV` \
+            (never executed)\n\nCaused by:\n  No such file or directory (os error 2)";
+        assert_eq!(status("warning", no_rustc), Some(Some(NO_TOOLCHAIN.into())));
+        // A Rust without rust-src that Coqo couldn't add it to.
+        let Some(Some(src)) = status(
+            "warning",
+            "Workspace `/w/p/Cargo.toml` has sysroot errors: can't load standard library from \
+             sysroot\n/usr/lib/rust\n(discovered via `rustc --print sysroot`)\ntry installing \
+             `rust-src` the same way you installed `rustc`",
+        ) else {
+            panic!("a notice");
+        };
+        assert!(src.contains("/usr/lib/rust has no standard library sources (rust-src)"));
+        assert!(
+            src.contains("install your system's rust-src package"),
+            "{src}"
+        );
+        // Other lines of its log are not notices.
+        assert_eq!(notice(&Said::Stderr("INFO loaded 3 crates")), None);
     }
 
     fn write(p: &Path, text: &str) {
@@ -513,6 +791,78 @@ mod tests {
         std::fs::remove_file(bin.join("rust-analyzer")).unwrap();
         exe(&bin.join("rust-analyzer"));
         assert_eq!(resolve(&def, &lookup).source, Some(CommandSource::Path));
+    }
+
+    /// A toolchain without `rust-src` gets it from rustup, run in the
+    /// project (its `rust-toolchain.toml`); one with it is left alone, and
+    /// one rustup doesn't manage says why (#623: navigation into std found
+    /// nothing until the user added the component by hand).
+    #[test]
+    fn rust_src_is_added_when_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let sysroot = dir.path().join("toolchain");
+        std::fs::create_dir_all(&sysroot).unwrap();
+        let script = |name: &str, body: &str| {
+            let p = dir.path().join("bin").join(name);
+            write(&p, &format!("#!/bin/sh\n{body}\n"));
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let rustc = script(
+            "rustc",
+            &format!(
+                "[ \"$*\" = \"--print sysroot\" ] || exit 2\necho '{}'",
+                sysroot.display()
+            ),
+        );
+        let calls = dir.path().join("rustup-calls");
+        let rustup = script(
+            "rustup",
+            &format!(
+                "echo \"$PWD $*\" >> '{}'\nmkdir -p '{}'",
+                calls.display(),
+                sysroot_src(&sysroot).display()
+            ),
+        );
+        assert_eq!(ensure_rust_src(&root, &rustc, &rustup), RustSrc::Added);
+        assert_eq!(
+            std::fs::read_to_string(&calls).unwrap().trim(),
+            // The shell's `$PWD` is the real path (macOS's temp folder is
+            // behind `/var` → `/private/var`).
+            format!(
+                "{} component add rust-src",
+                root.canonicalize().unwrap().display()
+            )
+        );
+        // Now there: rustup isn't asked again.
+        assert_eq!(ensure_rust_src(&root, &rustc, &rustup), RustSrc::There);
+        assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+
+        // Without rustup (a distro's Rust), or when it fails: why.
+        std::fs::remove_dir_all(sysroot_src(&sysroot)).unwrap();
+        let none = dir.path().join("bin/no-rustup");
+        let RustSrc::Missing(why) = ensure_rust_src(&root, &rustc, &none) else {
+            panic!("no rustup");
+        };
+        assert!(why.contains("has no rust-src"), "{why}");
+        let failing = script(
+            "rustup-offline",
+            "echo 'error: could not download' >&2\nexit 1",
+        );
+        assert_eq!(
+            ensure_rust_src(&root, &rustc, &failing),
+            RustSrc::Missing(
+                "rustup component add rust-src failed: error: could not download".into()
+            )
+        );
+        // No toolchain at all: nothing to add to.
+        let RustSrc::Missing(why) = ensure_rust_src(&root, &none, &rustup) else {
+            panic!("no rustc");
+        };
+        assert!(why.contains("does not run"), "{why}");
     }
 
     #[test]
