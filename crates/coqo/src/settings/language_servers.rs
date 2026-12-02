@@ -106,6 +106,12 @@ pub fn confirm(s: &ManagedServer) -> Option<String> {
             offer.version,
             size.map(|s| format!(", {s}")).unwrap_or_default()
         ),
+        "pip" => format!(
+            "{verb} runs your uv (or Python's pip) to fetch {} {} from PyPI{}, into a virtualenv of Coqo's own, each wheel checked against its pinned SHA-256.",
+            offer.what,
+            offer.version,
+            size.map(|s| format!(", {s}")).unwrap_or_default()
+        ),
         _ => format!(
             "{verb} runs your Go to build {}@{} from the Go module proxy{}.",
             offer.what,

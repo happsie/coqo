@@ -498,6 +498,54 @@ pub enum InstallRecipe {
         /// fetch a newer toolchain. Empty: `version`, whatever the Go.
         by_go: Vec<GoPin>,
     },
+    /// Python packages, installed from wheels into a private virtualenv in
+    /// the folder (`venv/`) with the user's uv, else with Python's own
+    /// `venv` and pip (ADR 0045). Every package is pinned with the SHA-256
+    /// of each wheel it may use (`--require-hashes`), its dependencies
+    /// listed too (`--no-deps`), and only wheels install (`--only-binary
+    /// :all:`), so no package's build code runs. The program is
+    /// `bin/<bin>`, a launcher Coqo writes: the virtualenv's own scripts
+    /// name the staging folder it was made in.
+    Pip {
+        /// The server's package first, then its dependencies.
+        packages: Vec<PipPackage>,
+        /// The program, a script or binary in the virtualenv's `bin/`.
+        bin: String,
+    },
+}
+
+/// One pinned package of an [`InstallRecipe::Pip`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PipPackage {
+    /// Its name on the package index (`basedpyright`).
+    pub name: String,
+    /// The pinned version.
+    pub version: String,
+    /// The SHA-256 of every wheel of it Coqo accepts (one per platform),
+    /// copied from the index's published digests.
+    pub sha256: Vec<String>,
+}
+
+impl PipPackage {
+    /// `name==version`, accepting wheels with these SHA-256s.
+    pub fn pinned(name: &str, version: &str, sha256: &[&str]) -> Self {
+        Self {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            sha256: sha256.iter().map(|h| (*h).to_owned()).collect(),
+        }
+    }
+
+    /// Its line in a pip requirements file:
+    /// `name==version --hash=sha256:<hex> ...`.
+    pub fn requirement(&self) -> String {
+        let mut line = format!("{}=={}", self.name, self.version);
+        for h in &self.sha256 {
+            line.push_str(" --hash=sha256:");
+            line.push_str(h);
+        }
+        line
+    }
 }
 
 /// A `go install` version and the oldest Go that builds it (the `go` line
@@ -557,12 +605,14 @@ pub fn parse_go_version(text: &str) -> Option<(u32, u32, u32)> {
 }
 
 impl InstallRecipe {
-    /// The pinned version.
+    /// The pinned version: an [`InstallRecipe::Pip`]'s is its first
+    /// package's.
     pub fn version(&self) -> &str {
         match self {
             Self::Npm { version, .. }
             | Self::Archive { version, .. }
             | Self::GoInstall { version, .. } => version,
+            Self::Pip { packages, .. } => packages.first().map_or("", |p| p.version.as_str()),
         }
     }
 
@@ -572,7 +622,17 @@ impl InstallRecipe {
             Self::Npm { bin, .. } => Path::new("node_modules").join(".bin").join(bin),
             Self::Archive { entry, .. } => PathBuf::from(entry),
             Self::GoInstall { bin, .. } => PathBuf::from(bin),
+            Self::Pip { bin, .. } => Path::new("bin").join(bin),
         }
+    }
+
+    /// An [`InstallRecipe::Pip`]'s requirements file: every package, pinned
+    /// to its version and hashes, one per line.
+    pub fn requirements(&self) -> Option<String> {
+        let Self::Pip { packages, .. } = self else {
+            return None;
+        };
+        Some(packages.iter().map(|p| p.requirement() + "\n").collect())
     }
 
     /// The download of an [`InstallRecipe::Archive`] for `platform`: its
@@ -621,6 +681,10 @@ impl InstallRecipe {
             Self::Npm { package, .. } => ("npm", package.clone()),
             Self::Archive { url_template, .. } => ("archive", url_template.clone()),
             Self::GoInstall { module, .. } => ("goInstall", module.clone()),
+            Self::Pip { packages, .. } => (
+                "pip",
+                packages.first().map(|p| p.name.clone()).unwrap_or_default(),
+            ),
         };
         InstallInfo {
             method: method.to_owned(),
@@ -1286,6 +1350,9 @@ fn builtin_defs() -> Vec<ServerDef> {
         crate::lang::php::intelephense(),
         crate::lang::go::server(),
         crate::lang::rust::server(),
+        crate::lang::python::basedpyright(),
+        crate::lang::python::pyright(),
+        crate::lang::python::ruff(),
     ]
 }
 

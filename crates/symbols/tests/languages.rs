@@ -221,6 +221,41 @@ function format_price(int $n): string { return (string) $n; }
 }
 
 #[test]
+fn python() {
+    let found = index(
+        "src/shop/service.py",
+        r#"from shop.gateways import PaymentGateway
+
+TAX_RATE = 25
+
+class CheckoutService:
+    retries: int = 3
+
+    def __init__(self, gateway: PaymentGateway) -> None:
+        self.gateway = gateway
+
+    @staticmethod
+    def checkout(order) -> str:
+        return ""
+
+def with_tax(amount: int) -> int:
+    return amount
+"#,
+    );
+    has(
+        &found,
+        &[
+            "constant TAX_RATE",
+            "class CheckoutService",
+            "field CheckoutService.retries",
+            "constructor CheckoutService.__init__",
+            "method CheckoutService.checkout",
+            "function with_tax",
+        ],
+    );
+}
+
+#[test]
 fn go() {
     let found = index(
         "pkg/shop/cart.go",

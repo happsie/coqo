@@ -58,6 +58,7 @@ pub mod intellij;
 pub mod java;
 pub mod kotlin;
 pub mod php;
+pub mod python;
 pub mod rust;
 pub mod web;
 
@@ -71,6 +72,7 @@ pub fn alternatives() -> Vec<(&'static str, &'static [&'static str])> {
         (java::LANGUAGE, java::ALTERNATIVES),
         (kotlin::LANGUAGE, kotlin::ALTERNATIVES),
         (php::LANGUAGE, php::ALTERNATIVES),
+        (python::LANGUAGE, python::ALTERNATIVES),
     ]
 }
 

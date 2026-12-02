@@ -621,6 +621,15 @@ mod tests {
             &[("func", "lavender"), ("\"hello\"", "green")],
         ),
         (
+            "sample.py",
+            "python",
+            &[
+                ("class Shape", "lavender"),
+                ("\"shape\"", "green"),
+                ("\"\"\"A sample", "green"),
+            ],
+        ),
+        (
             "sample.php",
             "php",
             &[("class", "lavender"), ("/**", "text_subtle")],

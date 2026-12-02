@@ -294,6 +294,31 @@ COQO_ACCURACY_SAMPLE=<sites; default 300> \
   in `crates/symbols/tests/bench.rs` (`COQO_BENCH_PROJECT`, `COQO_BENCH_SITES`):
   `cargo test --release -p coqo-symbols --test bench -- --ignored --nocapture`.
 
+### Python's checklist (#628)
+
+`python_checklist_fixture` and `python_checklist_project`, in
+`crates/coqod/tests/real_servers/python.rs`, run issue #628's checklist
+through `coqod`, as the UI asks it: the bolt installs basedpyright and Ruff,
+then hover, navigation into the project, its `.venv` and the standard
+library, references, implementation, symbols, completion, signature help,
+diagnostics (basedpyright's and Ruff's), Ruff's formatting and a crash with
+unsaved text. Each prints `CHECK <item>: PASS|FAIL …` lines for the PR. They
+need uv, which makes the project's `.venv`. pyright has no implementation
+provider, so that item says `N/A` on pyright.
+
+```sh
+git clone --depth 1 https://github.com/encode/httpx <scratch>/httpx
+COQO_REAL_SERVERS=1 \
+COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+COQO_PYTHON_PROJECT=<scratch>/httpx \
+COQO_PYTHON_SERVER=<pyright, to check pyright instead; optional> \
+  nice -n 19 cargo test -p coqod --test real_servers python_checklist -- --ignored --nocapture --test-threads=1
+```
+
+`crates/lsp-client/tests/python.rs` checks the servers directly, with
+`COQO_TEST_BASEDPYRIGHT`, `COQO_TEST_PYRIGHT` and `COQO_TEST_RUFF` (Coqo's
+installs under `<data>/language-servers/` work).
+
 ### JetBrains' IntelliJ server (Java and Kotlin, #460)
 
 The server is licensed to the user, and Coqo never accepts its EULA or
