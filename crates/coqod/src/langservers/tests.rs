@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coqo_lsp_client::registry::{
-    ArchiveAsset, ArchiveFormat, DocumentFilter, InstallRecipe, Runtime,
+    ArchiveAsset, ArchiveFormat, DocumentFilter, GoPin, InstallRecipe, Runtime,
 };
 use coqo_lsp_client::{Registry, ServerDef, managed};
 use coqo_protocol::methods::codes;
@@ -695,12 +695,125 @@ printf '#!/bin/sh\n' > "$GOBIN/fakels"
             module: "example.com/fakels".into(),
             version: "v0.1.0".into(),
             bin: "fakels".into(),
+            by_go: Vec::new(),
         },
         Some(Runtime::new("go", Some(1))),
     );
     let svc = fx.service(vec![def.clone()]);
     install(&svc, &def).await.unwrap();
     assert!(managed::is_usable(&fx.root.join("fakels/v0.1.0/fakels")));
+}
+
+/// A fake `go` reporting `version`, whose `go install` logs its arguments
+/// and `GOTOOLCHAIN` and builds `fakels`, or fails as Go does for
+/// `v0.2.0`, which needs Go 1.27.
+fn fake_go(fx: &Fixture, version: &str, log: &Path) {
+    script(
+        &fx.bin,
+        "go",
+        &format!(
+            r#"if [ "$1" = "version" ]; then echo "go version go{version}-X:nodwarf5 linux/amd64"; exit 0; fi
+[ "$1" = "install" ] || exit 2
+echo "$2 GOTOOLCHAIN=$GOTOOLCHAIN" >> {log}
+if [ "$2" = "example.com/fakels@v0.2.0" ]; then
+  echo "go: downloading example.com/fakels v0.2.0" >&2
+  echo "go: example.com/fakels@v0.2.0 requires go >= 1.27.0 (running go {version}; GOTOOLCHAIN=local)" >&2
+  exit 1
+fi
+printf '#!/bin/sh\n' > "$GOBIN/fakels"
+/bin/chmod +x "$GOBIN/fakels""#,
+            log = log.display()
+        ),
+    );
+}
+
+/// gopls's shape: v0.2.0 for Go 1.27, v0.1.5 for Go 1.26, v0.1.0 for 1.24.2.
+fn by_go_def(by_go: bool) -> ServerDef {
+    ServerDef::new("fakels", "Go (fake)", "fakels-not-on-path", doc()).install(
+        InstallRecipe::GoInstall {
+            module: "example.com/fakels".into(),
+            version: "v0.2.0".into(),
+            bin: "fakels".into(),
+            by_go: if by_go {
+                vec![
+                    GoPin::new("1.27.0", "v0.2.0"),
+                    GoPin::new("1.26.0", "v0.1.5"),
+                    GoPin::new("1.24.2", "v0.1.0"),
+                ]
+            } else {
+                Vec::new()
+            },
+        },
+        Some(Runtime::new("go", Some(1))),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn go_installs_the_newest_version_the_users_go_builds() {
+    // #536: Go 1.26.5 can't build the pinned v0.2.0, so v0.1.5 is installed,
+    // with the user's own Go and no toolchain download.
+    let fx = Fixture::new();
+    let log = fx.bin.join("go.log");
+    fake_go(&fx, "1.26.5", &log);
+    let def = by_go_def(true);
+    let svc = fx.service(vec![def.clone()]);
+    let before = row(&svc, "fakels").await;
+    assert_eq!(before.pinned.as_deref(), Some("v0.1.5"));
+    assert_eq!(before.offer.unwrap().version, "v0.1.5");
+    assert_eq!(before.blocked, None);
+
+    assert_eq!(install(&svc, &def).await.unwrap(), "v0.1.5");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "example.com/fakels@v0.1.5 GOTOOLCHAIN=local\n"
+    );
+    assert!(managed::is_usable(&fx.root.join("fakels/v0.1.5/fakels")));
+    let after = row(&svc, "fakels").await;
+    assert_eq!(after.in_use.unwrap().source, CommandSource::Managed);
+    // Not "Update to v0.2.0": this Go can't build it.
+    assert_eq!(after.update, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_go_too_old_for_any_version_names_the_go_to_get() {
+    let fx = Fixture::new();
+    let log = fx.bin.join("go.log");
+    fake_go(&fx, "1.22.9", &log);
+    let def = by_go_def(true);
+    let svc = fx.service(vec![def.clone()]);
+    let blocked = row(&svc, "fakels").await.blocked.unwrap();
+    let want_start = "fakels needs Go 1.24.2 or newer to build; found Go 1.22.9 at ";
+    assert!(blocked.starts_with(want_start), "{blocked}");
+    assert!(
+        blocked.ends_with(". Update Go from go.dev, then Install again."),
+        "{blocked}"
+    );
+    let e = install(&svc, &def).await.unwrap_err();
+    assert_eq!(e.code, codes::LSP_INSTALL_BLOCKED);
+    assert_eq!(e.message, blocked);
+    assert!(!log.exists(), "go install never ran");
+    assert!(fx.listing("fakels").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn go_saying_it_is_too_old_becomes_the_action_to_take() {
+    // No per-Go versions: Go's own refusal, reworded as what to do.
+    let fx = Fixture::new();
+    let log = fx.bin.join("go.log");
+    fake_go(&fx, "1.26.5", &log);
+    let def = by_go_def(false);
+    let svc = fx.service(vec![def.clone()]);
+    let e = install(&svc, &def).await.unwrap_err();
+    assert_eq!(
+        e.message,
+        "fakels v0.2.0 needs Go 1.27.0 or newer to build; you have Go 1.26.5. Update Go from \
+         go.dev, then Install again; nothing was installed."
+    );
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "example.com/fakels@v0.2.0 GOTOOLCHAIN=local\n"
+    );
+    assert!(fx.listing("fakels").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

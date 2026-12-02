@@ -54,6 +54,8 @@ fn output(program: &Path, args: &[&str], env: &Env) -> Option<String> {
     if let Some(path) = &env.path {
         cmd.env("PATH", path);
     }
+    // The Go that is there, not one it would fetch for a `go.mod` (#536).
+    cmd.env("GOTOOLCHAIN", "local");
     let mut child = cmd.spawn().ok()?;
     let deadline = std::time::Instant::now() + PROBE_TIMEOUT;
     loop {
@@ -116,10 +118,23 @@ pub fn find(name: &str, env: &Env) -> Option<Found> {
         "java" => output(&program, &["-version"], env).and_then(|t| java_major(&t)),
         // `go version go1.24.1 linux/amd64`
         "go" => output(&program, &["version"], env)
-            .and_then(|t| t.split("go").nth(2).and_then(first_number)),
+            .and_then(|t| coqo_lsp_client::registry::parse_go_version(&t))
+            .map(|(major, _, _)| major),
         _ => output(&program, &["--version"], env).and_then(|t| first_number(&t)),
     };
     Some(Found { program, major })
+}
+
+/// The Go found, and its version when it said.
+pub type GoFound = Option<(PathBuf, Option<(u32, u32, u32)>)>;
+
+/// The Go on [`Env::path`] and its version (`go1.26.5` is `(1, 26, 5)`),
+/// the toolchain itself and never one it would fetch. Blocking.
+pub fn go_version(env: &Env) -> GoFound {
+    let program = env.which("go")?;
+    let version = output(&program, &["version"], env)
+        .and_then(|t| coqo_lsp_client::registry::parse_go_version(&t));
+    Some((program, version))
 }
 
 /// What `name` is called in messages.

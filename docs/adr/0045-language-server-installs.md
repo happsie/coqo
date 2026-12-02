@@ -38,7 +38,7 @@ The managed program is the one `current` names, else the pinned version, else th
 |---|---|---|
 | **Archive** (JDT LS, kotlin-lsp, phpactor, rust-analyzer) | Coqo downloads it with the updater's HTTPS client: `https` only (plain `http` exists only behind the `loopback-http` test feature, and only for loopback hosts), redirects only to `https`, only a `User-Agent`, no cookies or tokens. The body is capped at the pinned size. | The SHA-256 pinned in the registry, copied from the upstream's own published checksum, is compared **before anything is unpacked**. A mismatch is refused ("does not match the checksum Coqo pins … refused, nothing was installed") and the staging folder is deleted. An asset without a pinned checksum is never fetched. |
 | **Npm** (vtsls) | The user's own `npm install --prefix <staging> --ignore-scripts --no-audit --no-fund <package>@<version>`, with their npm configuration (registry, proxy). | npm's lockfile integrity (`sha512` from the registry). **No install scripts run**: none of the pinned servers has a `preinstall`, `install`, `postinstall` or `prepare` script (checked for vtsls 0.3.0), so there is no exception. |
-| **GoInstall** (gopls) | The user's own `GOBIN=<staging> go install <module>@<version>`. | Go's checksum database (`sum.golang.org`). Go may fetch a newer toolchain itself (`GOTOOLCHAIN=auto`), verified the same way. Its module cache is the user's usual one. |
+| **GoInstall** (gopls) | The user's own `GOBIN=<staging> GOTOOLCHAIN=local go install <module>@<version>`, where the version is the newest one the user's Go builds (see *gopls and the user's Go* below). | Go's checksum database (`sum.golang.org`). Go never fetches a toolchain for it (`GOTOOLCHAIN=local`). Its module cache is the user's usual one. |
 
 Every install runs in `<id>/.staging-<version>-<random>/`. Only when the program is there and executable is `root/` renamed to `<version>/`; then `current` is written. Anything else (a failure, a cancel, a crash) leaves no version folder; a crash leaves only a staging folder, which nothing uses and the next install deletes. Installs of one server are serialised; a second request while one runs waits and then finds it installed.
 
@@ -48,7 +48,32 @@ The unpacker (`coqod::langservers::unpack`) allows folders, regular files and sy
 
 ### Runtimes
 
-Coqo detects, never installs: `node` and `npm` for npm servers (Node ≥ 18), `go` for gopls, a Java runtime (`$JAVA_HOME/bin/java`, else `java` on `PATH`, major version from `java -version`) for JDT LS, `php` for phpactor. A missing or old one fails the install with a sentence the bolt and the page show, such as "Eclipse JDT Language Server needs a Java runtime 25 or newer; found 21 at /usr/bin/java. Install one, or set JAVA_HOME to one, then try again." kotlin-lsp's standalone archive brings its own JetBrains Runtime 25, so it needs no JDK to run. JDT LS ≥ 1.63 needs Java 25 (ADR 0041); its `bin/jdtls` launcher also needs `python3`, which #81 removes by launching the equinox jar directly.
+Coqo detects, never installs: `node` and `npm` for npm servers (Node ≥ 18), `go` for gopls (1.23.4 or newer; which gopls depends on it), a Java runtime (`$JAVA_HOME/bin/java`, else `java` on `PATH`, major version from `java -version`) for JDT LS, `php` for phpactor. A missing or old one fails the install with a sentence the bolt and the page show, such as "Eclipse JDT Language Server needs a Java runtime 25 or newer; found 21 at /usr/bin/java. Install one, or set JAVA_HOME to one, then try again." kotlin-lsp's standalone archive brings its own JetBrains Runtime 25, so it needs no JDK to run. JDT LS ≥ 1.63 needs Java 25 (ADR 0041); its `bin/jdtls` launcher also needs `python3`, which #81 removes by launching the equinox jar directly.
+
+### gopls and the user's Go (#536)
+
+Each gopls release builds only with a recent Go: the `go` line of its `go.mod` (gopls v0.24.0 needs Go 1.27.0, v0.23.0 needs 1.26.0). With an older Go, `go install` either fails (`GOTOOLCHAIN=local`, Fedora's default) or downloads a newer Go toolchain first (`GOTOOLCHAIN=auto`, Go's default). Turning Go on with Go 1.26.5 failed with "gopls@v0.24.0 requires go >= 1.27.0", which the user could act on only by updating Go.
+
+**Decision: pin gopls per Go version.** The recipe carries a table, newest first, of each gopls version and the oldest Go that builds it (`lang/go.rs`, `BY_GO`):
+
+| Go | gopls |
+|---|---|
+| 1.27.0 and newer | v0.24.0 |
+| 1.26.0 | v0.23.0 |
+| 1.25.0 | v0.21.1 |
+| 1.24.2 | v0.20.0 |
+| 1.23.4 | v0.18.1 |
+
+The installer asks the user's Go its version (`go version`, with `GOTOOLCHAIN=local` so it answers for itself, cached like the other runtime checks) and installs the newest gopls that Go builds, always with `GOTOOLCHAIN=local`. That version is the row's pinned version too, so **Update** is offered when the user's Go gets newer and a newer gopls is built, and never for a gopls this Go can't build.
+
+- An older Go than any row (1.22) blocks the install before Go runs: "gopls needs Go 1.23.4 or newer to build; found Go 1.22.9 at /usr/bin/go. Update Go from go.dev, then Install again."
+- If Go still refuses (a wrong table, or a Go whose version Coqo can't read, which gets the newest pin), Go's "requires go >= X (running go Y)" becomes "gopls v0.24.0 needs Go 1.27.0 or newer to build; you have Go 1.26.5. Update Go from go.dev, then Install again; nothing was installed."
+- The table is refreshed with the pin; each row's Go is the `go` line of `https://proxy.golang.org/golang.org/x/tools/gopls/@v/<version>.mod`.
+
+Rejected:
+
+- **`GOTOOLCHAIN=auto`** for the install: it works with any Go ≥ 1.21, but it downloads a whole Go toolchain (about 70 MB) on top of gopls, a second thing fetched that the consent line didn't name, and it overrides a distribution's deliberate `local` default. gopls loads packages with the user's own `go` command anyway, so a gopls built by that Go loses nothing a newer one could load.
+- **Keep the single pin, only reword the error:** correct, but it leaves every user of a slightly older Go (the common case on distributions that lag a release) without a server, for no reason they can fix from Coqo.
 
 ### Updates and rollback
 
@@ -67,7 +92,7 @@ Each archive was downloaded once on a developer machine (outside the repository)
 | rust-analyzer | 2026-11-23 | linux-x64 · `rust-analyzer-x86_64-unknown-linux-gnu.gz` · 15 737 791 | `99748126…7adf13` | GitHub's asset digest of release `2026-11-23` of rust-lang/rust-analyzer |
 | rust-analyzer | 2026-11-23 | darwin-arm64 · `rust-analyzer-aarch64-apple-darwin.gz` · 14 346 545 | `9d996784…1bc0a5` | the same (linux-arm64 and darwin-x64 are pinned too, by #453, from the same digests) |
 | vtsls | 0.3.0 (npm `@vtsls/language-server`, MIT) | | npm integrity | registry.npmjs.org |
-| gopls | v0.24.0 (`golang.org/x/tools/gopls`, BSD-3-Clause) | | Go checksum database | proxy.golang.org |
+| gopls | v0.24.0, or the newest the user's Go builds (`golang.org/x/tools/gopls`, BSD-3-Clause) | | Go checksum database | proxy.golang.org |
 
 The full hashes are in `crates/lsp-client/src/registry.rs` and, for rust-analyzer, `crates/lsp-client/src/lang/rust.rs`. The language issues move the other definitions into `lang/*.rs` (#81, #82, #448, #449, #49) and keep the pins. Other platforms of kotlin-lsp (linux-arm64, darwin-x64) get pins when one of them verifies them.
 
