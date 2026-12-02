@@ -33,9 +33,9 @@ use std::sync::Arc;
 use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestion, AgentState, AgentTools, AuthStatus, AvailableCommand, ConfigValue, ContentBlock,
-    PermissionOption, PermissionOutcome, PlanEntry, ProviderCapabilities, ProviderStatus,
-    SessionConfigOption, SessionId, SessionModes, SessionUpdate, StopReason, ToolCall,
-    ToolCallUpdate, Usage,
+    PermissionOption, PermissionOutcome, PlanEntry, ProviderCapabilities, ProviderRoles,
+    ProviderStatus, SessionConfigOption, SessionId, SessionModes, SessionUpdate, StopReason,
+    ToolCall, ToolCallUpdate, Usage,
 };
 
 /// An MCP server to inject into a session (ACP `session/new.mcpServers`),
@@ -154,6 +154,13 @@ pub enum ProviderError {
 pub trait AgentProvider: Send + Sync + 'static {
     /// What it supports.
     fn capabilities(&self) -> ProviderCapabilities;
+
+    /// Which of its modes and models play a part Coqo needs (#640): its
+    /// plan mode, its mode that asks before every change, its cheap model.
+    /// The default names none, and the features that need them fall back.
+    fn roles(&self) -> ProviderRoles {
+        ProviderRoles::default()
+    }
 
     /// Whether it is set up on this machine, and the setup and sign-in
     /// actions it offers. Called for every `agents/providers`, so keep it

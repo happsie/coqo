@@ -42,12 +42,12 @@ use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestionKind, AgentState, AgentStatus, AgentTools, ChatCommandParams, ChatCommandResult,
     ConfigValue, ContentBlock, CreateSessionParams, CriterionAuthor, EDITOR_TOOLS_SERVER,
-    EditorTools, ListSessionsParams, PermissionOptionKind, PermissionOutcome, PermissionRequest,
-    PermissionRequestId, PermissionRule, PermissionRuleId, PromptResult, PromptSource,
-    ProviderInfo, QuestionAnswer, RunActionParams, SessionId, SessionInfo, SessionList,
-    SessionOrigin, SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams,
+    EditorTools, ListSessionsParams, ModeChange, PermissionOptionKind, PermissionOutcome,
+    PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId, PromptResult,
+    PromptSource, ProviderInfo, QuestionAnswer, RunActionParams, SessionId, SessionInfo,
+    SessionList, SessionOrigin, SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams,
     SkippedSession, StartFrom, StatusProgress, StopReason, ToolCallUpdate, ToolKind,
-    WorktreeActivity,
+    WorktreeActivity, current_mode, mode_change,
 };
 use coqo_protocol::methods::questions::Question;
 use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};
@@ -1037,11 +1037,6 @@ impl EventSink for Sink {
 /// Why Coqo refused an edit under `skeleton.mode = always`.
 pub const SKELETON_FIRST: &str = "Propose a skeleton first: skeleton mode is Always";
 
-/// The agent's plan mode (ACP session mode id; Claude Code's). An agent
-/// without it keeps its mode and only the skeleton gate applies; #640 has
-/// the provider name the role instead.
-const PLAN_MODE: &str = "plan";
-
 const INTERRUPTED: &str = "interrupted: the daemon stopped during the turn";
 
 /// What the pending requests make the session wait for, if anything.
@@ -1875,27 +1870,48 @@ impl SessionManager {
         Ok(self.inner.store.delete_rule(id)?)
     }
 
-    /// Under `always`, a session whose agent has a `plan` mode starts in it
-    /// (ACP sessions only: a terminal session has no modes of ours to
-    /// change). A failure is logged: the session still works, and edits
+    /// Under `always`, a session starts in its provider's plan mode
+    /// ([`ProviderRoles::plan_mode`](coqo_protocol::methods::agents::ProviderRoles),
+    /// through its session modes or a `mode` config option). ACP sessions
+    /// only: a terminal session has no modes of ours to change. A provider
+    /// that names no plan mode, or a session that doesn't offer it, keeps
+    /// its mode. A failure is logged: the session still works, and edits
     /// are refused until a skeleton is approved anyway.
     async fn start_in_plan(&self, id: &SessionId) {
-        let wanted = {
+        let change = {
             let Ok(s) = self.inner.session(id) else {
                 return;
             };
             let st = lock(&s.state);
-            self.inner.skeleton_mode(&st) == SkeletonMode::Always
-                && !st.fold.skeleton_approved
-                && st.fold.turns == 0
-                && st.fold.mode().is_some_and(|m| m != PLAN_MODE)
-                && st
-                    .fold
-                    .modes
-                    .as_ref()
-                    .is_some_and(|m| m.available_modes.iter().any(|m| m.id == PLAN_MODE))
+            let fold = &st.fold;
+            let wanted = self.inner.skeleton_mode(&st) == SkeletonMode::Always
+                && !fold.skeleton_approved
+                && fold.turns == 0;
+            let plan = self
+                .inner
+                .providers
+                .provider(&st.info().provider)
+                .and_then(|p| p.roles().plan_mode);
+            match plan {
+                Some(plan)
+                    if wanted
+                        && current_mode(fold.modes.as_ref(), &fold.config_options)
+                            .is_some_and(|m| m != plan) =>
+                {
+                    mode_change(fold.modes.as_ref(), &fold.config_options, &plan)
+                }
+                _ => None,
+            }
         };
-        if wanted && let Err(e) = self.set_mode(id, PLAN_MODE.to_owned()).await {
+        let done = match change {
+            None => return,
+            Some(ModeChange::Mode(mode)) => self.set_mode(id, mode).await,
+            Some(ModeChange::ConfigOption { config_id, value }) => {
+                self.set_config_option(id, config_id, ConfigValue::Value(value))
+                    .await
+            }
+        };
+        if let Err(e) = done {
             tracing::warn!(session = %id, error = %e, "cannot start the session in plan mode");
         }
     }

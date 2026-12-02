@@ -1216,15 +1216,25 @@ async fn ask_user_question_forms_are_answered_declined_and_cancelled() {
     assert_eq!(answer_of(&rest)["action"], "cancel");
 }
 
+/// The roles `coqo-agent-claude` names, for the Claude-shaped profile.
+fn claude_shaped_roles() -> ProviderRoles {
+    ProviderRoles {
+        plan_mode: Some("plan".into()),
+        asking_mode: Some("default".into()),
+        cheap_model: Some("haiku".into()),
+    }
+}
+
 /// `skeleton.mode = always` over real ACP (#280): the session starts in the
-/// agent's plan mode (`session/set_mode`), and the agent's file edit is
+/// plan mode the provider names (`session/set_mode`), and the agent's file edit is
 /// refused with a plain deny, so the turn goes on and ends; nothing is
 /// written and the user is not asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn always_starts_in_plan_and_refuses_edits_until_a_skeleton_is_approved() {
     use coqo_protocol::methods::skeletons::SkeletonMode;
     let env = Env::new();
-    let manager = env.manager_with(env.provider(&[]), Some(Arc::new(|_| SkeletonMode::Always)));
+    let provider = env.provider_with(&[], |o| o.roles = claude_shaped_roles());
+    let manager = env.manager_with(provider, Some(Arc::new(|_| SkeletonMode::Always)));
     let info = manager.create(env.params("ws-1")).await.unwrap();
     let id = info.id;
     assert_eq!(env.logged("session/set_mode")[0]["modeId"], "plan");
@@ -1261,6 +1271,29 @@ async fn always_starts_in_plan_and_refuses_edits_until_a_skeleton_is_approved() 
         .collect();
     assert_eq!(asked.len(), 1);
     assert!(asked[0].contains("Propose a skeleton first"), "{asked:?}");
+}
+
+/// A plain ACP agent whose provider names its own plan mode (#640):
+/// `always` starts the session in it, whatever its id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn always_starts_a_plain_agent_in_the_plan_mode_its_provider_names() {
+    use coqo_protocol::methods::skeletons::SkeletonMode;
+    let env = Env::new();
+    let provider = env.provider_with(&[("FAKE_ACP_PLAIN", "1")], |o| {
+        o.roles = ProviderRoles {
+            plan_mode: Some("architect".into()),
+            asking_mode: Some("ask".into()),
+            cheap_model: None,
+        };
+    });
+    let manager = env.manager_with(provider, Some(Arc::new(|_| SkeletonMode::Always)));
+    let id = manager.create(env.params("ws-1")).await.unwrap().id;
+    assert_eq!(env.logged("session/set_mode")[0]["modeId"], "architect");
+    assert_eq!(
+        manager.snapshot(&id).unwrap().info.mode.as_deref(),
+        Some("architect")
+    );
+    manager.shutdown().await;
 }
 
 /// A plain ACP agent (none of the Claude adapter's `_meta`, modes without

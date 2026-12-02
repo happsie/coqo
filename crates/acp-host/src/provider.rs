@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::schema as acp;
 use coqo_agents::model::{
-    ConfigValue, ContentBlock, ProviderCapabilities, SessionConfigOption, StopReason,
-    config_category,
+    ConfigValue, ContentBlock, ProviderCapabilities, ProviderRoles, SessionConfigOption,
+    StopReason, config_category,
 };
 use coqo_agents::{
     AgentProvider, AgentUpdate, ProviderError, ProviderSession, ResumeRequest, SessionContext,
@@ -97,6 +97,11 @@ pub struct AcpOptions {
     pub name: String,
     /// What the provider reports in `agents/providers`.
     pub capabilities: ProviderCapabilities,
+    /// Which of the agent's modes and models play a part Coqo needs (its
+    /// plan mode, its mode that asks before every change, its cheap
+    /// model), by their ACP ids. ACP has no standard for these, so the
+    /// agent's provider names them; the default names none.
+    pub roles: ProviderRoles,
     /// Where `fs/*` and announced edits go.
     pub fs: FsHandle,
     /// Where `terminal/*` commands run. Offered to agents (the `terminal`
@@ -139,6 +144,7 @@ impl AcpOptions {
                 images: true,
                 embedded_context: true,
             },
+            roles: ProviderRoles::default(),
             fs: FsHandle::new(),
             terminals: TerminalHandle::new(),
             restart: RestartPolicy::default(),
@@ -481,6 +487,10 @@ impl AcpProvider {
 impl AgentProvider for AcpProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         self.inner.options.capabilities
+    }
+
+    fn roles(&self) -> ProviderRoles {
+        self.inner.options.roles.clone()
     }
 
     fn start_session(

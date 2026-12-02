@@ -22,10 +22,11 @@ PLAN §7.7 asks for commits "with an agent-drafted message". The Git pane's comm
   - isn't listed under CHATS and doesn't count in the workspace's activity badges;
   - isn't covered by the workspace's permission rules;
   - gets no Coqo MCP tools.
-- **Mode:** the mode that asks before every change, set first: Claude Code's `default` ("Manual"), when the agent has it and isn't in it. The user's default may be one that acts on its own (`auto`, `acceptEdits`).
+- **Mode:** the mode that asks before every change, set first. The user's default may be one that acts on its own (`auto`, `acceptEdits`). The provider names that mode (`ProviderInfo.roles.askingMode`, #640): ACP has no standard for it, and shared code never knows a mode id. Coqo reaches it through the session's modes or a `mode` config option. For Claude Code it is `default` ("Manual").
+  - A provider that names no asking mode doesn't draft: the button is off and says why. A session that doesn't offer the named mode, or doesn't end up in it, is closed with a reason before anything is asked. Otherwise a mode that acts without asking would leave nothing to reject.
   - `plan` mode was tried first, against the real Claude Code. In plan mode Claude Code runs the turn on a model of its own (Sonnet), even while the session's `model` option reads Haiku.
 - **Settings:** the cheapest settings the agent offers, for this session only, through `sessions/setConfigOption`. They are chosen after the mode is set, because a mode can change the model:
-  - a Haiku model, when the `model` option has one;
+  - the provider's cheap model (`roles.cheapModel`, a part of a model's value or name; Haiku for Claude Code), when the `model` option has one;
   - else the lowest `thought_level` value.
   
   Coqo saves nothing, so the user's chats and their next session keep their own settings.

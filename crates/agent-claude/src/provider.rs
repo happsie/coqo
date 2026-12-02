@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use coqo_acp_host::{AcpOptions, AcpProvider, FsHandle};
-use coqo_agents::model::{ProviderAction, ProviderActionRun, ProviderCapabilities, ProviderStatus};
+use coqo_agents::model::{
+    ProviderAction, ProviderActionRun, ProviderCapabilities, ProviderRoles, ProviderStatus,
+};
 use coqo_agents::{
     ActionRequest, AgentProvider, ProviderError, ProviderSession, ResumeRequest, SessionContext,
     SessionEvents,
@@ -65,6 +67,7 @@ impl ClaudeOptions {
             path: None,
             acp: AcpOptions {
                 extensions: std::sync::Arc::new(crate::ClaudeExtensions),
+                roles: crate::roles(),
                 ..AcpOptions::new(crate::ADAPTER_BIN)
             },
         }
@@ -325,6 +328,10 @@ pub fn status(found: &Detection, installing: bool) -> ProviderStatus {
 impl AgentProvider for ClaudeProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         self.inner.acp.capabilities()
+    }
+
+    fn roles(&self) -> ProviderRoles {
+        self.inner.acp.roles()
     }
 
     fn status(&self) -> Option<ProviderStatus> {

@@ -3217,6 +3217,7 @@ fn features_prefer_the_claude_code_provider() {
         available,
         capabilities: None,
         status: None,
+        roles: Default::default(),
     };
     assert_eq!(super::PREFERRED_PROVIDER, "claude-acp");
     let pick =

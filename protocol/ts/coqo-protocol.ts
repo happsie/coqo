@@ -4018,6 +4018,8 @@ export type ProviderInfo = {
   kind: ProviderKind;
   /** Display name. */
   name: string;
+  /** Which of its modes and models play a part Coqo needs; absent when it names none. */
+  roles?: ProviderRoles;
   /** Whether it is set up, and what the user can do about it; `null` when the provider has nothing to report (always ready). */
   status?: ProviderStatus | null;
 };
@@ -4034,6 +4036,16 @@ export type ProviderInfo2 = {
 
 /** How an agent provider runs (mirrors the kernel's `AgentProviderKind`). */
 export type ProviderKind = "acp" | "terminal" | "native";
+
+/** Which of a provider's modes and models play a part Coqo needs (#640). ACP has no standard for these, so the provider names them. Each is optional; without it, the feature that needs it falls back safely.  A mode is named by its id: an id of the session's modes, or a value of its `mode` config option (an agent may offer either, or both). */
+export type ProviderRoles = {
+  /** The mode that asks before every change: commit drafts run in it, and every request is turned down. Without it, Coqo won't draft with this provider, as its mode might act without asking. */
+  askingMode?: string | null;
+  /** The cheap, quick model for small jobs such as commit drafts: a part of a value or name of the session's `model` option, matched without case (so a dated model id still matches). Without it, or when no model matches, a draft runs at the lowest effort instead. */
+  cheapModel?: string | null;
+  /** The read-only planning mode: a session under skeleton mode `always` starts in it. Without it, the session keeps its mode, and edits are still refused until a skeleton is approved. */
+  planMode?: string | null;
+};
 
 /** Whether a provider can start sessions on this machine, such as Claude Code being installed and the ACP adapter set up. */
 export type ProviderStatus = {

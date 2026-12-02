@@ -12,13 +12,14 @@ use std::{
 
 use coqo_agents::{
     AgentUpdate, PermissionAsk,
-    testing::{Call, ScriptedProvider, Step, test_config_options},
+    testing::{Call, ScriptedProvider, Step, test_config_options, test_modes},
 };
 use coqo_client::DaemonPaths;
 use coqo_git::testing::Fixture as Repo;
 use coqo_protocol::methods::agents::{
-    self as agm, ConfigValue, ContentBlock, ListSessionsParams, PermissionOption,
-    PermissionOptionKind, PermissionOutcome, ProviderStatus, StopReason,
+    self as agm, ConfigOptionKind, ConfigOptionValue, ConfigValue, ContentBlock,
+    ListSessionsParams, PermissionOption, PermissionOptionKind, PermissionOutcome, ProviderRoles,
+    ProviderStatus, SessionConfigOption, SessionMode, SessionModes, StopReason, config_category,
 };
 use coqo_ui::{
     Appearance,
@@ -207,7 +208,7 @@ fn prompt_text(calls: &[Call]) -> String {
 #[test]
 fn a_draft_fills_the_commit_box_and_commits_nothing() {
     // The user's default mode is one that doesn't ask ("plan" stands in).
-    let mut modes = coqo_agents::testing::test_modes();
+    let mut modes = test_modes();
     modes.current_mode_id = "plan".into();
     let provider = ScriptedProvider::new()
         .on_start([
@@ -372,6 +373,117 @@ fn a_draft_can_be_cancelled() {
     assert_eq!(ui.message(&pane), "wip", "the commit box keeps what it had");
     assert_eq!(ui.state(&pane), DraftState::Idle);
     assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+}
+
+/// A draft with a plain ACP agent whose provider names its own modes
+/// (#640): its asking mode is `ask`, never Claude's `default`, and comes as
+/// a session mode or as a value of a `mode` config option.
+#[test]
+fn a_draft_runs_in_the_asking_mode_the_provider_names() {
+    let mode = |id: &str| SessionMode {
+        id: id.into(),
+        name: id.into(),
+        description: None,
+    };
+    let mode_option = |current: &str| SessionConfigOption {
+        id: "persona".into(),
+        name: "Mode".into(),
+        description: None,
+        category: Some(config_category::MODE.into()),
+        kind: ConfigOptionKind::Select {
+            current_value: current.into(),
+            options: ["ask", "auto"]
+                .map(|v| ConfigOptionValue {
+                    value: v.into(),
+                    name: v.into(),
+                    description: None,
+                    group: None,
+                })
+                .to_vec(),
+        },
+    };
+    let roles = ProviderRoles {
+        asking_mode: Some("ask".into()),
+        ..ProviderRoles::default()
+    };
+    let session_modes = AgentUpdate::Modes(SessionModes {
+        current_mode_id: "auto".into(),
+        available_modes: vec![mode("ask"), mode("auto")],
+    });
+    let as_option = AgentUpdate::ConfigOptions(vec![mode_option("auto")]);
+    for (start, switched) in [
+        (session_modes, Call::SetMode("ask".into())),
+        (
+            as_option,
+            Call::SetConfigOption("persona".into(), ConfigValue::Value("ask".into())),
+        ),
+    ] {
+        let provider = ScriptedProvider::new()
+            .roles(roles.clone())
+            .on_start([start])
+            .turn([
+                reply("docs(readme): describe the demo"),
+                Step::Stop(StopReason::EndTurn),
+            ]);
+        let (mut ui, _repo) = open(&provider);
+        let pane = ui.show_git();
+        ui.wait_for("the agent", |ui| ui.unavailable(&pane).is_none());
+        ui.click("git-draft");
+        ui.wait_for("the draft", |ui| {
+            ui.message(&pane) == "docs(readme): describe the demo"
+        });
+        let calls = provider.calls();
+        let switch = calls.iter().position(|c| *c == switched);
+        let prompt = calls.iter().position(|c| matches!(c, Call::Prompt(_)));
+        assert!(
+            switch.is_some() && switch < prompt,
+            "the asking mode before the prompt: {calls:?}"
+        );
+    }
+}
+
+/// A provider that names no asking mode doesn't draft: the session might
+/// act without asking (#640). The button says why, and nothing starts.
+#[test]
+fn without_an_asking_mode_the_button_is_off() {
+    let provider = ScriptedProvider::new().roles(ProviderRoles::default());
+    let (mut ui, _repo) = open(&provider);
+    let pane = ui.show_git();
+    ui.wait_for("the providers", |ui| {
+        ui.unavailable(&pane)
+            .is_some_and(|why| why.contains("names no mode that asks before every change"))
+    });
+    ui.click("git-draft");
+    ui.cx.run_until_parked();
+    assert_eq!(ui.state(&pane), DraftState::Idle);
+    assert!(provider.calls().is_empty(), "no session was started");
+}
+
+/// A session that doesn't offer the provider's asking mode doesn't draft:
+/// it is closed with a reason, and nothing is asked of the agent.
+#[test]
+fn a_session_without_the_asking_mode_does_not_draft() {
+    let provider = ScriptedProvider::new().roles(ProviderRoles {
+        asking_mode: Some("ask".into()),
+        ..ProviderRoles::default()
+    });
+    let (mut ui, _repo) = open(&provider);
+    let pane = ui.show_git();
+    ui.wait_for("the agent", |ui| ui.unavailable(&pane).is_none());
+    ui.click("git-draft");
+    ui.wait_for("the refusal", |ui| {
+        matches!(ui.state(&pane), DraftState::Failed(why) if why.contains("asks before every change"))
+    });
+    assert!(
+        !provider
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::Prompt(_))),
+        "nothing was asked"
+    );
+    ui.wait_for("the session closed", |ui| {
+        ui.sessions().iter().all(|s| s.closed)
+    });
 }
 
 #[test]

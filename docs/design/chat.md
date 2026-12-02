@@ -148,6 +148,7 @@ The chat talks ACP so that any ACP agent can sit behind it (Codex, Gemini, a cus
 - **Words:** user-facing text in shared code says "the agent" or the provider's name (`ProviderInfo.name`). Agent-specific instructions come from the provider: `ProviderStatus.message`, and a `ProviderAction`'s `label` and `description`.
 - **The extension hook (#603):** `coqo-acp-host`'s `AcpExtensions` trait (`AcpOptions.extensions`) is where an agent's own `_meta` is read: the client-capability `_meta` to advertise, and what a tool call's `_meta` says (its parent call, its display terminal's output). The default, `AcpStandard`, reads nothing. `coqo-agent-claude`'s `ClaudeExtensions` reads the Claude adapter's shapes and maps them onto neutral protocol fields (`ToolCall.parent`, `ToolCall.output`). #639 moves the remaining hooks below into the same trait.
 - **Adapter hooks:** shared code may read a Claude adapter shape only as a labelled hook. Its doc comment says "Adapter hook (Claude)" or names the adapter's shape. It has to be tolerant, so that an agent that doesn't send the shape gets the plain ACP behaviour. Each hook is listed below with the issue that moves it into `crates/agent-claude` (#639). Don't add a hook without a follow-up issue.
+- **Roles (#640):** where Coqo needs one of the agent's modes or models for a part (the plan mode for skeleton mode `always`, the mode that asks before every change for commit drafts, the cheap model), the provider names it in `ProviderInfo.roles` (`AgentProvider::roles`, `AcpOptions.roles`). `coqo-agent-claude` names `plan`, `default` and Haiku. Shared code uses the names and never an id of its own; with none, the feature falls back as below.
 - **Fallbacks:** when an agent doesn't send something (no plan mode, no tool name, no usage, no sign-in help), the feature degrades safely and visibly. It never assumes Claude.
 - **Tests:** fixtures may be shaped like Claude's adapter. Where behaviour depends on the agent, add a run against the fake ACP agent's plain profile too (`FAKE_ACP_PLAIN=1`: no Claude `_meta`, modes `ask` and `auto` without `plan`).
 
@@ -161,8 +162,8 @@ What the #604 review found in shared code, and where each finding goes:
 | `acp-host` `elicit.rs` | an option preview in `_meta.*.preview` | no preview | hook → #639 |
 | `agents` `tool_use.rs` | Claude Code's `mcp__<server>__<tool>` names | `coqo-editor` tools count as the agent's | hook → #639 |
 | chat `tab.rs` `COMPACTION_TITLE` | the adapter's "Compact conversation" call | its own title | hook → #639 |
-| `agents` `manager.rs` `PLAN_MODE` | the plan mode's id is `plan` | no plan mode; the skeleton gate still refuses edits | #640 |
-| `git/draft.rs` `ASKING_MODE`, `cheap_settings` | the `default` mode asks; Haiku is cheap | stays in its mode; lowest effort | #640 |
+| `agents` `manager.rs` `PLAN_MODE` | the plan mode's id is `plan` | the plan mode its provider names (`ProviderRoles`), through session modes or a `mode` config option; none named: no plan mode, and the skeleton gate still refuses edits | fixed in #640 |
+| `git/draft.rs` `ASKING_MODE`, `cheap_settings` | the `default` mode asks; Haiku is cheap | the asking mode and cheap model its provider names; no asking mode named: no draft (the button says why); no cheap model: lowest effort | fixed in #640 |
 | `agent-claude` guide, `pr_view/walkthrough.rs` | the guide and the walkthrough skill reach Claude only; the prompt branches on the provider id | no guide; a skill it doesn't have | #641 |
 | chat `mod.rs` `PREFERRED_PROVIDER` | Claude first | the first available provider | #642 |
 | chat sign-in help | "run `claude` and use `/login`" | neutral text, provider's `description` | fixed in #604 |

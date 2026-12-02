@@ -115,6 +115,7 @@ pub fn provider_info(
         available: provider.is_some() && status.as_ref().is_none_or(|s| s.ready),
         capabilities: provider.map(|p| p.capabilities()),
         status,
+        roles: provider.map(|p| p.roles()).unwrap_or_default(),
     }
 }
 

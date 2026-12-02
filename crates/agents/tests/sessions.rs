@@ -2525,6 +2525,58 @@ mod skeleton_mode {
         assert!(set_modes(&provider).is_empty());
     }
 
+    /// The plan mode is the one the provider names (#640), never an id
+    /// Coqo knows: reached through a `mode` config option when the agent
+    /// has no session modes, and left alone when the provider names none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn always_starts_in_the_plan_mode_the_provider_names() {
+        let modes = |current: &str| SessionConfigOption {
+            id: "persona".into(),
+            name: "Mode".into(),
+            description: None,
+            category: Some(config_category::MODE.into()),
+            kind: ConfigOptionKind::Select {
+                current_value: current.into(),
+                options: ["ask", "architect"]
+                    .map(|v| ConfigOptionValue {
+                        value: v.into(),
+                        name: v.into(),
+                        description: None,
+                        group: None,
+                    })
+                    .to_vec(),
+            },
+        };
+        let named = ProviderRoles {
+            plan_mode: Some("architect".into()),
+            ..ProviderRoles::default()
+        };
+        let provider = ScriptedProvider::new()
+            .roles(named)
+            .on_start([AgentUpdate::ConfigOptions(vec![modes("ask")])]);
+        let d = daemon_with(memory(), &provider, setting(SkeletonMode::Always));
+        let client = d.connect().await;
+        let id = create(&client).await.id;
+        assert!(set_modes(&provider).is_empty());
+        assert!(provider.calls().contains(&Call::SetConfigOption(
+            "persona".into(),
+            ConfigValue::Value("architect".into())
+        )));
+        let snap = snapshot(&client, &id).await;
+        assert_eq!(
+            current_mode(snap.modes.as_ref(), &snap.config_options),
+            Some("architect")
+        );
+
+        // A provider that names no plan mode keeps its mode, even one
+        // called `plan`.
+        let provider = ScriptedProvider::new().roles(ProviderRoles::default());
+        let d = daemon_with(memory(), &provider, setting(SkeletonMode::Always));
+        let info = create(&d.connect().await).await;
+        assert!(set_modes(&provider).is_empty());
+        assert_eq!(info.mode.as_deref(), Some("default"));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_sessions_own_choice_beats_the_setting_and_is_stored() {
         let tmp = tempfile::tempdir().unwrap();
