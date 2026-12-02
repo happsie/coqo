@@ -147,6 +147,18 @@ pub enum Busy {
     SendingBack,
 }
 
+/// A revision (or an edit of the one shown) whose files are being read.
+/// It is shown together with them: the skeleton, its files and the rows
+/// built from both always change at once, so nothing (the rows, the
+/// outline, the seen marks) pairs one revision's elements with another's
+/// files (#680).
+#[derive(Clone)]
+struct Loading {
+    skeleton: Rc<Skeleton>,
+    previous: Option<Rc<Skeleton>>,
+    compare: Compare,
+}
+
 /// The syntax highlights of one side of a file, per line.
 type LineStyles = Vec<Vec<(Range<usize>, HighlightStyle)>>;
 
@@ -159,9 +171,13 @@ struct FileStyles {
 /// The review of one skeleton.
 pub struct SkeletonReview {
     id: SkeletonId,
+    /// The revision shown, with the `previous`, `compare` and `files` it
+    /// is shown with.
     skeleton: Option<Rc<Skeleton>>,
     previous: Option<Rc<Skeleton>>,
     files: Vec<StubFile>,
+    /// What replaces the revision shown once its files are read.
+    loading: Option<Loading>,
     styles: Vec<FileStyles>,
     /// The syntax theme `styles` was computed with ([`coqo_ui::editor::highlight_theme_id`]).
     styles_theme: usize,
@@ -231,6 +247,8 @@ pub struct SkeletonReview {
     reveal: Option<code::Reveal>,
     focus: FocusHandle,
     _load: Option<Task<()>>,
+    /// Reading `loading`'s files.
+    _files: Option<Task<()>>,
     _refresh: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _tick: Option<Task<()>>,
@@ -257,6 +275,7 @@ impl SkeletonReview {
             skeleton: None,
             previous: None,
             files: Vec::new(),
+            loading: None,
             styles: Vec::new(),
             styles_theme: 0,
             compare: Compare::WorkingTree,
@@ -295,6 +314,7 @@ impl SkeletonReview {
             reveal: None,
             focus: cx.focus_handle(),
             _load: None,
+            _files: None,
             _refresh: None,
             _changes: None,
             _tick: None,
@@ -670,9 +690,8 @@ impl SkeletonReview {
                 }
                 let ok = this.update_in(cx, |this, window, cx| {
                     let same = this
-                        .skeleton
-                        .as_ref()
-                        .is_some_and(|s| s.revision == change.summary.revision);
+                        .latest()
+                        .is_some_and(|l| l.skeleton.revision == change.summary.revision);
                     if same && change.kind == SkeletonChangeKind::Reviewed {
                         this.refresh(window, cx);
                     } else {
@@ -723,9 +742,8 @@ impl SkeletonReview {
             };
             this.update_in(cx, |this, window, cx| {
                 let same = this
-                    .skeleton
-                    .as_ref()
-                    .is_some_and(|old| old.revision == s.revision);
+                    .latest()
+                    .is_some_and(|l| l.skeleton.revision == s.revision);
                 // An edit since: its own result is newer.
                 if !(same && this.edit_seq != seq) {
                     this.loaded(s, previous, window, cx)
@@ -740,7 +758,7 @@ impl SkeletonReview {
         let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
             return;
         };
-        let Some(revision) = self.skeleton.as_ref().map(|s| s.revision) else {
+        let Some(revision) = self.latest().map(|l| l.skeleton.revision) else {
             return;
         };
         let get = daemon.read(cx).request::<skm::Get>(SkeletonParams {
@@ -751,18 +769,23 @@ impl SkeletonReview {
         self._refresh = Some(cx.spawn_in(window, async move |this, cx| {
             if let Ok(s) = get.await {
                 this.update_in(cx, |this, window, cx| {
-                    let Some(old) = this.skeleton.clone() else {
+                    let Some(latest) = this.latest() else {
                         return;
                     };
-                    if old.revision != s.revision || this.edit_seq != seq {
+                    if latest.skeleton.revision != s.revision || this.edit_seq != seq {
                         return;
                     }
                     // Edited elsewhere: the stubs or steps are new.
-                    let reload = old.elements != s.elements;
-                    this.skeleton = Some(Rc::new(s));
+                    let reload = latest.skeleton.elements != s.elements;
+                    let skeleton = Rc::new(s);
                     if reload {
-                        this.load_files(window, cx);
+                        this.load_files(Loading { skeleton, ..latest }, window, cx);
+                    } else if let Some(loading) = &mut this.loading {
+                        // The same files: this review state (answers,
+                        // seen) shows with them once they are read.
+                        loading.skeleton = skeleton;
                     } else {
+                        this.skeleton = Some(skeleton);
                         this.rebuild(cx);
                     }
                 })
@@ -778,10 +801,71 @@ impl SkeletonReview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let compare = match self.latest() {
+            Some(l) if l.skeleton.revision == s.revision => l.compare,
+            _ if s.revision > 1 && previous.is_some() => Compare::Previous,
+            _ => Compare::WorkingTree,
+        };
+        self.error = None;
+        self.follow_questions(&s.workspace, cx);
+        let next = Loading {
+            skeleton: Rc::new(s),
+            previous: previous.map(Rc::new),
+            compare,
+        };
+        self.load_files(next, window, cx);
+        cx.notify();
+    }
+
+    /// The newest revision known: the one loading, else the one shown.
+    fn latest(&self) -> Option<Loading> {
+        self.loading.clone().or_else(|| {
+            Some(Loading {
+                skeleton: self.skeleton.clone()?,
+                previous: self.previous.clone(),
+                compare: self.compare,
+            })
+        })
+    }
+
+    /// Read `next`'s files through the diff source, then show `next` with
+    /// them.
+    fn load_files(&mut self, next: Loading, window: &mut Window, cx: &mut Context<Self>) {
+        let source =
+            SkeletonDiffSource::new(next.skeleton.clone(), next.previous.clone(), next.compare);
+        let load = source.stub_files(cx);
+        self.loading = Some(next);
+        self._files = Some(cx.spawn_in(window, async move |this, cx| {
+            let files = load.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(next) = this.loading.take() else {
+                    return;
+                };
+                match files {
+                    Ok(files) => this.show(next, files, window, cx),
+                    // Nothing shown yet: the error is. Else the revision
+                    // shown stays, with the error as a notice.
+                    Err(e) if this.skeleton.is_none() => this.error = Some(e),
+                    Err(e) => this.notice = Some(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// Show `next` with its files, and rebuild.
+    fn show(
+        &mut self,
+        next: Loading,
+        files: Vec<StubFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let new_revision = self
             .skeleton
             .as_ref()
-            .is_none_or(|old| old.revision != s.revision);
+            .is_none_or(|old| old.revision != next.skeleton.revision);
         if new_revision {
             // The comments went back with the revision before.
             self.comments.clear();
@@ -798,63 +882,30 @@ impl SkeletonReview {
             self.reported.clear();
             self.card = None;
             self.question = None;
-            self.compare = if s.revision > 1 && previous.is_some() {
-                Compare::Previous
-            } else {
-                Compare::WorkingTree
-            };
         }
-        self.error = None;
-        self.follow_questions(&s.workspace, cx);
-        self.skeleton = Some(Rc::new(s));
-        self.previous = previous.map(Rc::new);
-        self.load_files(window, cx);
-        cx.notify();
-    }
-
-    /// Read the files through the diff source and rebuild.
-    fn load_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.skeleton.clone() else {
-            return;
-        };
-        let source = SkeletonDiffSource::new(s, self.previous.clone(), self.compare);
-        let load = source.stub_files(cx);
-        let compare = self.compare;
-        self._load = Some(cx.spawn_in(window, async move |this, cx| {
-            let files = load.await;
-            this.update_in(cx, |this, window, cx| {
-                if this.compare != compare {
-                    return;
-                }
-                match files {
-                    Ok(files) => {
-                        this.styles = files.iter().map(|f| file_styles(f, cx)).collect();
-                        this.styles_theme = coqo_ui::editor::highlight_theme_id(cx);
-                        let same = files.len() == this.files.len()
-                            && files.iter().zip(&this.files).all(|(a, b)| a.path == b.path);
-                        if !same {
-                            // Other files: their editors go, and the first shows.
-                            let shown = this.files.get(this.shown).map(|f| f.path.clone());
-                            this.shown = shown
-                                .and_then(|p| files.iter().position(|f| f.path == p))
-                                .unwrap_or(0);
-                            this.editors = (0..files.len()).map(|_| None).collect();
-                            this.overlay_at = None;
-                        }
-                        this.files = files;
-                        this.rebuild(cx);
-                        this.show_first_decision(window, cx);
-                        if this.pending_unseen {
-                            this.pending_unseen = false;
-                            this.next_unseen(window, cx);
-                        }
-                    }
-                    Err(e) => this.error = Some(e),
-                }
-                cx.notify();
-            })
-            .ok();
-        }));
+        self.skeleton = Some(next.skeleton);
+        self.previous = next.previous;
+        self.compare = next.compare;
+        self.styles = files.iter().map(|f| file_styles(f, cx)).collect();
+        self.styles_theme = coqo_ui::editor::highlight_theme_id(cx);
+        let same = files.len() == self.files.len()
+            && files.iter().zip(&self.files).all(|(a, b)| a.path == b.path);
+        if !same {
+            // Other files: their editors go, and the first shows.
+            let shown = self.files.get(self.shown).map(|f| f.path.clone());
+            self.shown = shown
+                .and_then(|p| files.iter().position(|f| f.path == p))
+                .unwrap_or(0);
+            self.editors = (0..files.len()).map(|_| None).collect();
+            self.overlay_at = None;
+        }
+        self.files = files;
+        self.rebuild(cx);
+        self.show_first_decision(window, cx);
+        if self.pending_unseen {
+            self.pending_unseen = false;
+            self.next_unseen(window, cx);
+        }
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
@@ -909,12 +960,15 @@ impl SkeletonReview {
     /// Compare a later revision with the one before, or with the working
     /// tree.
     pub fn set_compare(&mut self, compare: Compare, window: &mut Window, cx: &mut Context<Self>) {
-        if self.compare == compare || (compare == Compare::Previous && self.previous.is_none()) {
+        let Some(latest) = self.latest() else {
+            return;
+        };
+        if latest.compare == compare || (compare == Compare::Previous && latest.previous.is_none())
+        {
             return;
         }
-        self.compare = compare;
         self.close_card(window, cx);
-        self.load_files(window, cx);
+        self.load_files(Loading { compare, ..latest }, window, cx);
         cx.notify();
     }
 
@@ -1496,13 +1550,11 @@ impl SkeletonReview {
             this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(s) => {
-                        if this
-                            .skeleton
-                            .as_ref()
-                            .is_none_or(|old| old.revision != s.revision)
-                        {
+                        let Some(latest) =
+                            this.latest().filter(|l| l.skeleton.revision == s.revision)
+                        else {
                             return;
-                        }
+                        };
                         this.edit_seq += 1;
                         // A step added here is the user's.
                         if let Some(flow) = s
@@ -1537,8 +1589,8 @@ impl SkeletonReview {
                         if this.card == Some(Card::NewStep) {
                             this.card = None;
                         }
-                        this.skeleton = Some(Rc::new(s));
-                        this.load_files(window, cx);
+                        let skeleton = Rc::new(s);
+                        this.load_files(Loading { skeleton, ..latest }, window, cx);
                     }
                     Err(e) => this.notice = Some(message(e)),
                 }
