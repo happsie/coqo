@@ -34,6 +34,10 @@ use futures_util::StreamExt as _;
 
 const COQOD: &str = env!("CARGO_BIN_EXE_coqod");
 
+/// PHP on Intelephense (#624).
+#[path = "real_servers/php.rs"]
+mod php;
+
 /// Python's checklist (#628).
 #[path = "real_servers/python.rs"]
 mod python;
