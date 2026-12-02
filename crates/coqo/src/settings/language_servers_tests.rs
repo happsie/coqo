@@ -141,6 +141,24 @@ fn row_texts_say_what_where_and_how_big() {
         "Install runs your npm to fetch @vtsls/language-server@0.3.0 from the npm registry, \
          about 45 MB, without running its install scripts."
     );
+
+    // A Python server: pinned wheels into Coqo's own virtualenv (#628).
+    let mut pip = server("basedpyright");
+    pip.offer = Some(InstallOffer {
+        method: "pip".into(),
+        what: "basedpyright".into(),
+        version: "1.40.2".into(),
+        from: "PyPI".into(),
+        bytes: Some(75 * MB),
+        approximate: true,
+        runtime: Some("python".into()),
+    });
+    assert_eq!(
+        confirm(&pip).unwrap(),
+        "Install runs your uv (or Python's pip) to fetch basedpyright 1.40.2 from PyPI, \
+         about 75 MB, into a virtualenv of Coqo's own, each wheel checked against its \
+         pinned SHA-256."
+    );
 }
 
 struct Ui {

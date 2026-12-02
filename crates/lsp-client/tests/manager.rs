@@ -564,6 +564,70 @@ async fn a_crashed_server_restarts_with_backoff_and_gets_the_buffers_again() {
     assert_eq!(info[0].instances[0].restarts, 1);
 }
 
+/// #625: a server that can't run at all (its `#!/usr/bin/env node` finds
+/// no Node.js) crashes until the supervisor gives up. It stays listed as
+/// Failed, with what it said, instead of vanishing (which showed its
+/// language as sleeping, with nothing said); starting it again starts it
+/// afresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_keeps_crashing_stays_failed_and_says_why() {
+    use coqo_lsp_client::registry::{ConfigContext, Launch, Said};
+    fn no_node(_: &ServerDef, _: &Path, _: &ConfigContext<'_>) -> Result<Launch, String> {
+        Ok(Launch {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                "echo \"/usr/bin/env: 'node': No such file or directory\" >&2; exit 127".into(),
+            ],
+            env: Vec::new(),
+        })
+    }
+    fn notice(said: &Said<'_>) -> Option<Option<String>> {
+        match said {
+            Said::Stderr(line) if line.contains("'node'") => Some(Some("needs Node.js".into())),
+            _ => None,
+        }
+    }
+    let def = mock_def("mock-a", "ma", &[]).launch(no_node).notice(notice);
+    let f = Fixture::new(vec![def], &[("a.ma", A)]);
+    f.open("a.ma", A);
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    // Failed, with its notice (its stderr is read beside the restarts).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let info = loop {
+        let info = f.mgr.mgr_info().await;
+        if info
+            .instances
+            .iter()
+            .any(|i| i.state == ServerState::Failed && i.notice.is_some())
+        {
+            break info;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "never listed as Failed with its notice: {info:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(info.enabled);
+    assert_eq!(info.instances.len(), 1, "{info:?}");
+    let failed = &info.instances[0];
+    assert!(
+        failed
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("kept crashing")),
+        "{failed:?}"
+    );
+    assert_eq!(failed.notice.as_deref(), Some("needs Node.js"));
+
+    // Started again: a new instance, which runs (and fails) afresh.
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    let again = f.mgr.mgr_info().await;
+    assert_eq!(again.instances.len(), 1);
+    assert_ne!(again.instances[0].state, ServerState::Failed, "{again:?}");
+}
+
 /// A small deterministic generator.
 struct Lcg(u64);
 impl Lcg {

@@ -205,7 +205,10 @@ pub fn copy_dir(from: &Path, to: &Path) {
         let e = e.unwrap();
         let dest = to.join(e.file_name());
         if e.file_type().unwrap().is_dir() {
-            if e.file_name() != "target" && e.file_name() != "node_modules" {
+            if !matches!(
+                e.file_name().to_str(),
+                Some("target" | "node_modules" | ".venv" | "__pycache__")
+            ) {
                 copy_dir(&e.path(), &dest);
             }
         } else {

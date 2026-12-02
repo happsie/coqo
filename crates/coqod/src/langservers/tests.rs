@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use coqo_lsp_client::registry::{
-    ArchiveAsset, ArchiveFormat, DocumentFilter, GoPin, InstallRecipe, Runtime,
+    ArchiveAsset, ArchiveFormat, DocumentFilter, GoPin, InstallRecipe, PipPackage, Runtime,
 };
 use coqo_lsp_client::{Registry, ServerDef, managed};
 use coqo_protocol::methods::codes;
@@ -816,6 +816,190 @@ async fn go_saying_it_is_too_old_becomes_the_action_to_take() {
     assert!(fx.listing("fakels").is_empty());
 }
 
+/// A server installed from pinned Python wheels, `fakels` and a dependency.
+fn pip_def() -> ServerDef {
+    ServerDef::new("fakels", "Fake LS", "fakels-not-on-path", doc()).install(
+        InstallRecipe::Pip {
+            packages: vec![
+                PipPackage::pinned("fakels", "1.0.0", &[&"a".repeat(64), &"b".repeat(64)]),
+                PipPackage::pinned("fakedep", "2.0", &[&"c".repeat(64)]),
+            ],
+            bin: "fakels".into(),
+        },
+        Some(Runtime::new("python", Some(3))),
+    )
+}
+
+/// Runs the installed launcher of `fakels` with `arg`: what it printed.
+fn run_launcher(fx: &Fixture, arg: &str) -> String {
+    let out = std::process::Command::new(fx.root.join("fakels/1.0.0/bin/fakels"))
+        .arg(arg)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pip_installs_pinned_wheels_into_a_private_virtualenv_with_uv() {
+    let fx = Fixture::new();
+    let log = fx.bin.join("uv.log");
+    // A fake uv: `venv` makes a virtualenv whose python echoes its
+    // arguments; `pip install` puts a console script in it, whose `#!` line
+    // names the staging folder, as a real install's does.
+    script(
+        &fx.bin,
+        "uv",
+        &format!(
+            r#"echo "$@" >> {log}
+if [ "$1" = venv ]; then
+  for a; do dir="$a"; done
+  /bin/mkdir -p "$dir/bin"
+  echo 'home = /usr/bin' > "$dir/pyvenv.cfg"
+  printf '#!/bin/sh\necho "python $@"\n' > "$dir/bin/python"
+  /bin/chmod +x "$dir/bin/python"
+  exit 0
+fi
+if [ "$1" = pip ]; then
+  prev=""
+  for a; do
+    [ "$prev" = --python ] && py="$a"
+    [ "$prev" = -r ] && req="$a"
+    prev="$a"
+  done
+  /bin/cat "$req" >> {log}
+  printf '#!%s\nprint(1)\n' "$py" > "${{py%/python}}/fakels"
+  /bin/chmod +x "${{py%/python}}/fakels"
+  exit 0
+fi
+exit 2"#,
+            log = log.display()
+        ),
+    );
+    let def = pip_def();
+    let svc = fx.service(vec![def.clone()]);
+    let offer = row(&svc, "fakels").await.offer.unwrap();
+    assert_eq!(
+        (
+            offer.method.as_str(),
+            offer.what.as_str(),
+            offer.version.as_str()
+        ),
+        ("pip", "fakels", "1.0.0")
+    );
+    install(&svc, &def).await.unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        said.contains("venv --quiet --no-project --no-python-downloads ")
+            && said.contains(".staging-1.0.0-"),
+        "a virtualenv in staging, never downloading a Python: {said}"
+    );
+    assert!(
+        said.contains("pip install --quiet --no-deps --require-hashes --only-binary :all: "),
+        "only the pinned wheels, checked: {said}"
+    );
+    let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+    assert!(
+        said.contains(&format!(
+            "fakels==1.0.0 --hash=sha256:{a} --hash=sha256:{b}\nfakedep==2.0 --hash=sha256:{c}\n"
+        )),
+        "{said}"
+    );
+    assert_eq!(fx.listing("fakels"), ["1.0.0", "current"]);
+    // The launcher runs the script with the virtualenv's Python, from where
+    // the install is now, not the staging folder the script names.
+    assert!(managed::is_usable(&fx.root.join("fakels/1.0.0/bin/fakels")));
+    let ran = run_launcher(&fx, "--stdio");
+    assert!(
+        ran.starts_with("python ") && ran.ends_with("/fakels/1.0.0/bin/../venv/bin/fakels --stdio"),
+        "{ran}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pip_without_uv_uses_pythons_own_venv_and_pip() {
+    let fx = Fixture::new();
+    let log = fx.bin.join("python.log");
+    // A fake python3 that can make a virtualenv (a copy of itself); in it,
+    // `-m pip install` puts a program that is not a script (Ruff's binary).
+    script(
+        &fx.bin,
+        "python3",
+        &format!(
+            r#"echo "$@" >> {log}
+case "$1" in
+  --version) echo "Python 3.12.1" ;;
+  -c) echo venv-ok ;;
+  -m)
+    if [ "$2" = venv ]; then
+      /bin/mkdir -p "$3/bin"
+      echo 'home = /usr/bin' > "$3/pyvenv.cfg"
+      /bin/cp "$0" "$3/bin/python"
+    elif [ "$2" = pip ]; then
+      bin="${{0%/python}}"
+      printf 'ELF' > "$bin/fakels"
+      /bin/chmod +x "$bin/fakels"
+    fi ;;
+esac"#,
+            log = log.display()
+        ),
+    );
+    let def = pip_def();
+    let svc = fx.service(vec![def.clone()]);
+    assert_eq!(row(&svc, "fakels").await.blocked, None);
+    install(&svc, &def).await.unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(said.contains("-m venv "), "{said}");
+    assert!(
+        said.contains(
+            "-m pip install --quiet --no-input --disable-pip-version-check --no-deps \
+             --require-hashes --only-binary :all: -r "
+        ),
+        "{said}"
+    );
+    // A binary runs as it is.
+    let launcher = std::fs::read_to_string(fx.root.join("fakels/1.0.0/bin/fakels")).unwrap();
+    assert!(
+        launcher.contains("exec \"$venv/bin/fakels\" \"$@\""),
+        "{launcher}"
+    );
+    assert!(!launcher.contains("bin/python"), "{launcher}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_python_server_without_python_or_venv_says_what_to_install() {
+    let fx = Fixture::new();
+    let def = pip_def();
+    let svc = fx.service(vec![def.clone()]);
+    let e = install(&svc, &def).await.unwrap_err();
+    assert_eq!(e.code, codes::LSP_INSTALL_BLOCKED);
+    assert_eq!(
+        e.message,
+        "Fake LS needs uv, or Python 3 or newer; neither was found. Install uv \
+         (docs.astral.sh/uv), or Python 3 with its venv module, then try again."
+    );
+    // A Python without ensurepip (Debian's, without python3-venv).
+    script(
+        &fx.bin,
+        "python3",
+        "case \"$1\" in --version) echo 'Python 3.11.2' ;; *) echo 'No module named ensurepip' >&2; exit 1 ;; esac",
+    );
+    let svc = fx.service(vec![def.clone()]);
+    let blocked = row(&svc, "fakels").await.blocked.unwrap();
+    assert!(
+        blocked.starts_with("Fake LS needs uv, or Python's venv module with pip; ")
+            && blocked.ends_with(
+                "has no ensurepip. Install uv (docs.astral.sh/uv), or your system's \
+                 python3-venv package, then try again."
+            ),
+        "{blocked}"
+    );
+    // uv is enough: it finds a Python of its own.
+    script(&fx.bin, "uv", "exit 0");
+    let svc = fx.service(vec![def.clone()]);
+    assert_eq!(row(&svc, "fakels").await.blocked, None);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_missing_or_old_runtime_is_explained() {
     let fx = Fixture::new();
@@ -874,11 +1058,28 @@ async fn a_missing_or_old_runtime_is_explained() {
         },
         Some(Runtime::new("node", Some(18))),
     );
-    let svc = fx.service(vec![npm]);
+    // Another server on the same runtime: its own name, not the first
+    // one's (#625).
+    let other = ServerDef::new("otherls", "ESLint", "otherls-not-on-path", doc()).install(
+        InstallRecipe::Npm {
+            package: "y".into(),
+            version: "1".into(),
+            bin: "y".into(),
+        },
+        Some(Runtime::new("node", Some(18))),
+    );
+    let svc = fx.service(vec![npm, other]);
     let e = svc.start_install("npmls").await.unwrap_err();
     assert!(
         e.message
             .starts_with("TypeScript needs Node.js 18 or newer; none was found."),
+        "{}",
+        e.message
+    );
+    let e = svc.start_install("otherls").await.unwrap_err();
+    assert!(
+        e.message
+            .starts_with("ESLint needs Node.js 18 or newer; none was found."),
         "{}",
         e.message
     );

@@ -26,6 +26,14 @@
 //!   <module>@<version>`, the version being the newest the user's Go
 //!   builds (#536); Go checks the module against its checksum database and
 //!   never fetches a toolchain.
+//! - **Pip:** a private virtualenv in the staging folder (`venv/`), made by
+//!   the user's uv (`uv venv`, never downloading a Python), else by
+//!   Python's own `python3 -m venv`; then `uv pip install` (or the
+//!   virtualenv's pip) of the pinned wheels with `--require-hashes
+//!   --no-deps --only-binary :all:`, so every wheel is checked against its
+//!   pinned SHA-256 and no package's build code runs. The program is a
+//!   launcher Coqo writes ([`pip_launcher`]): the virtualenv's own scripts
+//!   name the staging folder in their `#!` line.
 //!
 //! **Atomic.** Everything goes into `<id>/.staging-<version>-<random>/`
 //! first; only a finished, verified install is renamed to `<version>/`,
@@ -83,6 +91,10 @@ fn approx_bytes(server: &str) -> Option<u64> {
         "vtsls" => 45 * MB,
         "intelephense" => 30 * MB,
         "gopls" => 40 * MB,
+        // basedpyright's wheel and the Node.js wheel it runs on.
+        "basedpyright" => 75 * MB,
+        "pyright" => 20 * MB,
+        "ruff" => 11 * MB,
         _ => return None,
     })
 }
@@ -341,6 +353,15 @@ impl LangServers {
                 approximate: true,
                 runtime: runtime.or_else(|| Some("go".into())),
             },
+            InstallRecipe::Pip { packages, .. } => InstallOffer {
+                method: "pip".into(),
+                what: packages.first().map(|p| p.name.clone()).unwrap_or_default(),
+                version: recipe.version().to_owned(),
+                from: "PyPI, with your uv or Python's pip, into a virtualenv of Coqo's own".into(),
+                bytes: approx_bytes(&def.id),
+                approximate: true,
+                runtime: runtime.or_else(|| Some("python".into())),
+            },
             InstallRecipe::Archive { version, .. } => {
                 let (asset, url) =
                     recipe
@@ -380,6 +401,10 @@ impl LangServers {
                 out.push(("npm".to_owned(), None));
             }
             Some(InstallRecipe::GoInstall { .. }) => out.push(("go".to_owned(), None)),
+            Some(InstallRecipe::Pip { .. }) => {
+                let min = def.runtime.as_ref().and_then(|r| r.min_major);
+                out.push(("python".to_owned(), min));
+            }
             _ => {
                 if let Some(r) = &def.runtime {
                     out.push((r.name.clone(), r.min_major));
@@ -434,7 +459,9 @@ impl LangServers {
     /// `None`. Blocking (it runs `java -version`); cached a little.
     fn runtime_problem(&self, def: &ServerDef) -> Option<String> {
         for (name, min) in Self::needs(def) {
-            let key = format!("{name}:{min:?}");
+            // Per server: the problem names the server it is for (#625:
+            // Emmet's row said "JSON … needs Node.js").
+            let key = format!("{}:{name}:{min:?}", def.id);
             let cached = self
                 .state()
                 .runtimes
@@ -979,7 +1006,78 @@ impl LangServers {
                     .await
                     .map_err(|e| go_too_old(e, bin, version))
             }
+            InstallRecipe::Pip { bin, .. } => {
+                let requirements = recipe.requirements().unwrap_or_default();
+                let file = staging.join("requirements.txt");
+                tokio::fs::write(&file, &requirements).await.map_err(|e| {
+                    failed(id, "io", format!("cannot write {}: {e}", file.display()))
+                })?;
+                let what: Vec<&str> = requirements
+                    .lines()
+                    .filter_map(|l| l.split(' ').next())
+                    .collect();
+                let what = what.join(" ");
+                let (uv, python) = self.python_tools();
+                let venv = unpacked.join("venv");
+                let venv_python = venv.join("bin").join("python");
+                // Only the pinned wheels, each checked against its hash.
+                let pinned = ["--no-deps", "--require-hashes", "--only-binary", ":all:"];
+                if let Some(uv) = uv {
+                    step("uv venv", None);
+                    let mut cmd = tokio::process::Command::new(&uv);
+                    cmd.args(["venv", "--quiet", "--no-project", "--no-python-downloads"]);
+                    if let Some(p) = &python {
+                        cmd.arg("--python").arg(p);
+                    }
+                    cmd.arg(&venv)
+                        .env("UV_PYTHON_DOWNLOADS", "never")
+                        .current_dir(unpacked);
+                    self.run_tool(id, "uv", cmd).await?;
+                    step(&format!("uv pip install {what}"), None);
+                    let mut cmd = tokio::process::Command::new(&uv);
+                    cmd.args(["pip", "install", "--quiet"])
+                        .args(pinned)
+                        .arg("--python")
+                        .arg(&venv_python)
+                        .arg("-r")
+                        .arg(&file)
+                        .env("UV_PYTHON_DOWNLOADS", "never")
+                        .current_dir(unpacked);
+                    self.run_tool(id, "uv", cmd).await?;
+                } else {
+                    let python = python.ok_or_else(|| blocked(id, "Python was not found"))?;
+                    step("python3 -m venv", None);
+                    let mut cmd = tokio::process::Command::new(&python);
+                    cmd.args(["-m", "venv"]).arg(&venv).current_dir(unpacked);
+                    self.run_tool(id, "python", cmd).await?;
+                    step(&format!("pip install {what}"), None);
+                    let mut cmd = tokio::process::Command::new(&venv_python);
+                    cmd.args(["-m", "pip", "install", "--quiet", "--no-input"])
+                        .arg("--disable-pip-version-check")
+                        .args(pinned)
+                        .arg("-r")
+                        .arg(&file)
+                        .current_dir(unpacked);
+                    self.run_tool(id, "pip", cmd).await?;
+                }
+                let (bin, into) = (bin.clone(), unpacked.to_path_buf());
+                tokio::task::spawn_blocking(move || pip_launcher(&into, &bin))
+                    .await
+                    .map_err(|e| ErrorObject::internal(e.to_string()))?
+                    .map_err(|e| failed(id, "io", format!("cannot write the launcher: {e}")))
+            }
         }
+    }
+
+    /// The uv and the Python an [`InstallRecipe::Pip`] install runs: the
+    /// user's, on `PATH`. The one place that picks them, so Coqo's own
+    /// managed uv and Python (#688) can come in here, behind the user's.
+    fn python_tools(&self) -> (Option<PathBuf>, Option<PathBuf>) {
+        let env = &self.inner.config.env;
+        (
+            env.which("uv"),
+            runtime::find("python", env).map(|f| f.program),
+        )
     }
 
     /// Run npm or Go, killed if the install is dropped (cancelled).
@@ -1062,6 +1160,37 @@ fn prune(root: &Path, id: &str, current: &str) {
             let _ = std::fs::remove_dir_all(managed::server_dir(root, id).join(v));
         }
     }
+}
+
+/// Write `bin/<bin>` in install folder `root`: a launcher that runs
+/// `<bin>` from the install's virtualenv `venv/`, wherever the folder is.
+/// A script (`#!`) runs with the virtualenv's Python, as its own `#!` line
+/// names the staging folder the virtualenv was made in; a binary (Ruff)
+/// runs as it is. Nothing is written when the virtualenv has no `<bin>`.
+fn pip_launcher(root: &Path, bin: &str) -> std::io::Result<()> {
+    use std::io::Read as _;
+    let program = root.join("venv").join("bin").join(bin);
+    let mut head = [0u8; 2];
+    let script = match std::fs::File::open(&program) {
+        Ok(mut f) => f.read_exact(&mut head).is_ok() && head == *b"#!",
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let run = if script {
+        format!("exec \"$venv/bin/python\" \"$venv/bin/{bin}\" \"$@\"")
+    } else {
+        format!("exec \"$venv/bin/{bin}\" \"$@\"")
+    };
+    let text = format!(
+        "#!/bin/sh\n\
+         # Coqo's launcher for {bin} in this install's virtualenv (ADR 0045).\n\
+         venv=\"$(dirname -- \"$0\")/../venv\"\n\
+         {run}\n"
+    );
+    let launcher = root.join("bin").join(bin);
+    std::fs::create_dir_all(root.join("bin"))?;
+    std::fs::write(&launcher, text)?;
+    make_executable(&launcher)
 }
 
 fn make_executable(p: &Path) -> std::io::Result<()> {

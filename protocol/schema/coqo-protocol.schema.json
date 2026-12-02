@@ -7915,7 +7915,7 @@
       "description": "How Coqo can install a missing server (#452).",
       "properties": {
         "method": {
-          "description": "`npm`, `archive` or `goInstall`.",
+          "description": "`npm`, `archive`, `goInstall` or `pip`.",
           "type": "string"
         },
         "package": {
@@ -7963,7 +7963,7 @@
           "type": "string"
         },
         "method": {
-          "description": "`npm`, `archive` or `goInstall`.",
+          "description": "`npm`, `archive`, `goInstall` or `pip`.",
           "type": "string"
         },
         "runtime": {

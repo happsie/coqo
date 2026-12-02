@@ -270,6 +270,34 @@ COQO_KOTLIN_GRADLE_PROJECT=<a shallow clone of sksamuel/hoplite, for the Gradle 
   daemon. It finds Coqo's own install (the bolt's), or
   `COQO_TEST_KOTLIN_LSP`.
 
+### TypeScript's checklist (#625)
+
+`web::checklist_vtsls` (`crates/coqod/tests/real_servers/web.rs`) runs
+#625's real-server checklist through the routes the UI calls: the bolt
+installs vtsls and its companions, then startup, ESLint beside vtsls,
+outline, workspace and palette symbols, definition (in the project, on a
+JSX tag, into `node_modules` typings), hover, references, implementation,
+completion, signature help, diagnostics of vtsls and ESLint on unsaved text
+and after the fix, a file outside every `tsconfig`, `.js`/`.mjs`/`.cjs`/`.jsx`
+files, format, and a crash with unsaved text. It prints a `CHECK` line per
+item and fails naming the failed ones. `web::checklist_vtsls_without_node`
+checks that, without Node.js, the row says to install it, before vtsls is
+installed and after.
+
+```sh
+COQO_REAL_SERVERS=1 \
+COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+COQO_CHECKLIST_PROJECT=<a TypeScript project with its packages installed; default: a copy of fixtures/web-storefront, npm ci'd> \
+COQO_CHECKLIST_FILE=<a .tsx or .ts file in it; default src/App.tsx> \
+  nice -n 19 cargo test -p coqod --test real_servers web:: -- --ignored --nocapture --test-threads=1
+```
+
+- A project of your own is checked in place: only unsaved edits, and
+  scratch files named `coqo-625-loose*` at its root, which it removes.
+- Each daemon gets a fresh data folder, linked to `COQO_SMOKE_DATA_DIR`'s
+  `language-servers` and `lsp-logs`, so no unsaved buffer or bolt switch of
+  an earlier run comes back.
+
 ### Accuracy of navigation without a server (#574)
 
 `accuracy_jvm`, in the same file, measures how often the index's go to
@@ -293,6 +321,31 @@ COQO_ACCURACY_SAMPLE=<sites; default 300> \
 - Its speed in-process, in release, is `resolve_definitions_in_a_project`
   in `crates/symbols/tests/bench.rs` (`COQO_BENCH_PROJECT`, `COQO_BENCH_SITES`):
   `cargo test --release -p coqo-symbols --test bench -- --ignored --nocapture`.
+
+### Python's checklist (#628)
+
+`python_checklist_fixture` and `python_checklist_project`, in
+`crates/coqod/tests/real_servers/python.rs`, run issue #628's checklist
+through `coqod`, as the UI asks it: the bolt installs basedpyright and Ruff,
+then hover, navigation into the project, its `.venv` and the standard
+library, references, implementation, symbols, completion, signature help,
+diagnostics (basedpyright's and Ruff's), Ruff's formatting and a crash with
+unsaved text. Each prints `CHECK <item>: PASS|FAIL …` lines for the PR. They
+need uv, which makes the project's `.venv`. pyright has no implementation
+provider, so that item says `N/A` on pyright.
+
+```sh
+git clone --depth 1 https://github.com/encode/httpx <scratch>/httpx
+COQO_REAL_SERVERS=1 \
+COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+COQO_PYTHON_PROJECT=<scratch>/httpx \
+COQO_PYTHON_SERVER=<pyright, to check pyright instead; optional> \
+  nice -n 19 cargo test -p coqod --test real_servers python_checklist -- --ignored --nocapture --test-threads=1
+```
+
+`crates/lsp-client/tests/python.rs` checks the servers directly, with
+`COQO_TEST_BASEDPYRIGHT`, `COQO_TEST_PYRIGHT` and `COQO_TEST_RUFF` (Coqo's
+installs under `<data>/language-servers/` work).
 
 ### JetBrains' IntelliJ server (Java and Kotlin, #460)
 

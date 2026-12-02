@@ -1238,7 +1238,7 @@ pub struct CommandInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct InstallInfo {
-    /// `npm`, `archive` or `goInstall`.
+    /// `npm`, `archive`, `goInstall` or `pip`.
     pub method: String,
     /// The package, archive or module.
     pub package: String,

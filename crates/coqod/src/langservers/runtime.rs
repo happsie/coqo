@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Finding the runtimes servers need: Node and npm, Go, a Java runtime,
-//! PHP (#452). Coqo never installs one; it says which is missing.
+//! PHP, Python or uv (#452). Coqo never installs one; it says which is
+//! missing.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -105,14 +106,16 @@ pub fn java_major(text: &str) -> Option<u32> {
 /// Find runtime `name` (`node`, `npm`, `go`, `java`, `php`) and its major
 /// version. Blocking.
 pub fn find(name: &str, env: &Env) -> Option<Found> {
-    let program = if name == "java" {
-        env.java_home
+    let program = match name {
+        "java" => env
+            .java_home
             .as_ref()
             .map(|h| Path::new(h).join("bin").join("java"))
             .filter(|p| p.is_file())
-            .or_else(|| env.which("java"))?
-    } else {
-        env.which(name)?
+            .or_else(|| env.which("java"))?,
+        // `python` is Python 2 on some systems; `python3` never is.
+        "python" => env.which("python3").or_else(|| env.which("python"))?,
+        _ => env.which(name)?,
     };
     let major = match name {
         "java" => output(&program, &["-version"], env).and_then(|t| java_major(&t)),
@@ -153,6 +156,9 @@ fn label(name: &str) -> &str {
 /// people: "Java needs a Java runtime 25 or newer; found 21 at
 /// /usr/bin/java. Set JAVA_HOME to one."
 pub fn check(what: &str, name: &str, min_major: Option<u32>, env: &Env) -> Option<String> {
+    if name == "python" {
+        return check_python(what, min_major, env);
+    }
     let hint = match name {
         "node" | "npm" => " Install Node.js (it comes with npm), then try again.",
         "go" => " Install Go from go.dev, then try again.",
@@ -175,6 +181,38 @@ pub fn check(what: &str, name: &str, min_major: Option<u32>, env: &Env) -> Optio
             _ => None,
         },
     }
+}
+
+/// What a Python server's install needs: the user's uv (it finds a Python,
+/// or has one of its own), else a Python 3 whose `venv` module can make a
+/// virtualenv with pip in it (`ensurepip`, which Debian and Ubuntu ship
+/// apart, in `python3-venv`). `None` when it is there; else what to do.
+fn check_python(what: &str, min_major: Option<u32>, env: &Env) -> Option<String> {
+    if env.which("uv").is_some() {
+        return None;
+    }
+    let min = min_major.unwrap_or(3);
+    let hint = " Install uv (docs.astral.sh/uv), or Python 3 with its venv module, then try again.";
+    let Some(found) = find("python", env) else {
+        return Some(format!(
+            "{what} needs uv, or Python {min} or newer; neither was found.{hint}"
+        ));
+    };
+    if let Some(major) = found.major.filter(|m| *m < min) {
+        return Some(format!(
+            "{what} needs uv, or Python {min} or newer; found Python {major} at {}.{hint}",
+            found.program.display()
+        ));
+    }
+    let probe = ["-c", "import ensurepip, venv; print('venv-ok')"];
+    if !output(&found.program, &probe, env).is_some_and(|t| t.contains("venv-ok")) {
+        return Some(format!(
+            "{what} needs uv, or Python's venv module with pip; {} has no ensurepip. Install uv \
+             (docs.astral.sh/uv), or your system's python3-venv package, then try again.",
+            found.program.display()
+        ));
+    }
+    None
 }
 
 #[cfg(test)]

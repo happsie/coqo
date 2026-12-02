@@ -2690,7 +2690,7 @@ export type InsertFormat = "plain" | "snippet";
 
 /** How Coqo can install a missing server (#452). */
 export type InstallInfo = {
-  /** `npm`, `archive` or `goInstall`. */
+  /** `npm`, `archive`, `goInstall` or `pip`. */
   method: string;
   /** The package, archive or module. */
   package: string;
@@ -2708,7 +2708,7 @@ export type InstallOffer = {
   bytes?: number | null;
   /** Where it comes from: the download's URL, `registry.npmjs.org` (or the user's npm registry), or the Go module proxy. */
   from: string;
-  /** `npm`, `archive` or `goInstall`. */
+  /** `npm`, `archive`, `goInstall` or `pip`. */
   method: string;
   /** What it needs to run or install (`node >= 18`, `java >= 25`). */
   runtime?: string | null;

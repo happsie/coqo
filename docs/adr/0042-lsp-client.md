@@ -107,7 +107,7 @@ Full capabilities are offered:
   - its pushed diagnostics are cleared;
   - after `initialize` the new process is sent every mirrored document of its root, **with the live buffer text, unsaved edits included**;
   - requests in flight fail with a problem; requests arriving meanwhile wait up to `start_timeout` for it.
-- When the supervisor gives up, the state is `Failed` and the instance is removed. `lsp/start` tries again.
+- When the supervisor gives up, the state is `Failed`, and the instance stays listed with its message and notice until `lsp/start` replaces it and tries again (#625). Before, it was removed, and its bolt row read "sleeping" with nothing said: a vtsls with no Node.js on `PATH` (its `#!/usr/bin/env node` exits 127) gave no clue. Servers that run on Node.js read that line on stderr as a notice that says to install Node.js (`lang::web::node_notice`).
 - `lsp/stop` sends `shutdown` and then `exit`, and the process is stopped if it hangs (`shutdown_timeout`, 3 s).
 - **Idle:** an instance with no open buffer in its project root for 30 minutes is shut down. Its server stays enabled, and opening a file of that root starts it again.
 - State is `Missing`, `Starting`, `Indexing` (while the project loads: work-done progress is open, or the server's ready signal has not arrived), `Ready`, `Restarting`, `Failed` or `Stopped`, with pid, tree RSS (`tree_usage`), restarts and progress, on `lsp/servers` and the `lsp/events` topic.
@@ -194,6 +194,9 @@ Each language's servers are built in a module of `coqo_lsp_client::lang` (`lang:
   - **HTML, CSS (with SCSS and Less) and JSON** come from `vscode-langservers-extracted`. The JSON server handles only `file:` schemas, so it never downloads one. `tsconfig*.json` files are `jsonc`.
   - **Emmet** (`emmet-language-server`) gives abbreviation completions in HTML, CSS and JSX/TSX.
   - The HTML, CSS and JSON servers also format with the project's Prettier when it has one.
+  - Each companion starts as soon as its own install is done, after vtsls's (#625): ESLint no longer waits a minute for the others' installs.
+- **Workspace symbols** are named as declared: vtsls, like VS Code, adds `()` to a function's or a method's name (`App()`), and the converter drops it, so a server's symbol has the name the outline and the symbol index give it, and the palette's search (`symbols/search`) matches it to the index's entry for the same place (#625).
+- **Checked end to end** with `checklist_vtsls` in `crates/coqod/tests/real_servers/web.rs` (#625, [testing.md](../testing.md)).
 
 **Per-instance launch** (#465, `ServerDef::launch`, `fn(&ServerDef, program, &ConfigContext) -> Result<Launch, String>`): how one instance runs, from the program found and its project root: `Launch { program, args, env }`. It runs before the process starts (blocking, on a worker), so it may create folders and look at the install. An error says why the server cannot run; the instance is `Failed` with that message. Without one, the program runs with the definition's static arguments.
 
