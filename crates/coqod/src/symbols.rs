@@ -80,6 +80,12 @@ pub const SAVE_EVERY: Duration = Duration::from_secs(30);
 const REFERENCES_BUDGET: Duration = Duration::from_secs(5);
 /// The file name of a saved index in a workspace's data folder.
 const INDEX_FILE: &str = "symbols.idx";
+/// How long `symbols/search` waits for an index that is still being built
+/// (or brought up to date after a restart) before it answers with what
+/// there is, and `indexing` (#651). Like `fs/find`'s wait for the file
+/// index, so a client that asks again while `indexing` is set is paced by
+/// the daemon, not by a timer of its own.
+const SEARCH_WAIT: Duration = Duration::from_secs(2);
 
 /// A language server's workspace symbols (the bolt on): the seam for the
 /// LSP framework.
@@ -124,6 +130,15 @@ impl Drop for WorkspaceSymbols {
 impl WorkspaceSymbols {
     fn lock(&self) -> MutexGuard<'_, SymbolIndex> {
         self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Wait until it has caught up with its files once, at most `timeout`.
+    /// Whether it has.
+    async fn wait_ready(&self, timeout: Duration) -> bool {
+        let mut rx = self.ready.subscribe();
+        tokio::time::timeout(timeout, rx.wait_for(|r| *r))
+            .await
+            .is_ok_and(|r| r.is_ok())
     }
 
     fn root_path(&self, root: u32) -> Option<&Path> {
@@ -355,6 +370,10 @@ pub struct SymbolService {
     overlays: Mutex<HashMap<BufferId, Overlaid>>,
     analyzed: Mutex<AnalyzedFiles>,
     providers: Mutex<Vec<Arc<dyn WorkspaceSymbolProvider>>>,
+    /// While `true`, indexes wait before they compare with the files, so a
+    /// test sees one being built. For tests.
+    #[cfg(test)]
+    held: watch::Sender<bool>,
 }
 
 impl std::fmt::Debug for SymbolService {
@@ -428,6 +447,8 @@ impl SymbolService {
             overlays: Mutex::default(),
             analyzed: Mutex::default(),
             providers: Mutex::default(),
+            #[cfg(test)]
+            held: watch::channel(false).0,
         });
         let weak = Arc::downgrade(&svc);
         tokio::spawn(async move {
@@ -606,12 +627,14 @@ impl SymbolService {
         }
         let filter = p.path.as_deref().map(path_filter).transpose()?;
         let ws = self.index_of(&p.workspace).await?;
+        // While it is built, wait for it a little (#651).
+        let ready = *ws.ready.borrow() || ws.wait_ready(SEARCH_WAIT).await;
         let overlay = self.overlay(&p.workspace, &ws).await;
         let (snapshot, files, indexed): (Snapshot, usize, usize) = {
             let mut index = ws.lock();
             (index.snapshot(), index.files(), index.symbols())
         };
-        let indexing = !*ws.ready.borrow();
+        let indexing = !ready;
         let providers: Vec<_> = self
             .providers
             .lock()
@@ -934,10 +957,7 @@ impl SymbolService {
         let Ok(ws) = self.index_of(workspace).await else {
             return false;
         };
-        let mut rx = ws.ready.subscribe();
-        tokio::time::timeout(timeout, rx.wait_for(|r| *r))
-            .await
-            .is_ok_and(|r| r.is_ok())
+        ws.wait_ready(timeout).await
     }
 }
 
@@ -1033,6 +1053,10 @@ async fn build(
         if full {
             if !files.is_ready() && !files.wait_ready(Duration::from_secs(3600)).await {
                 continue;
+            }
+            #[cfg(test)]
+            if let Some(mut held) = service.upgrade().map(|s| s.held.subscribe()) {
+                let _ = held.wait_for(|h| !*h).await;
             }
             let (w, f) = (Arc::clone(&ws), Arc::clone(&files));
             if tokio::task::spawn_blocking(move || w.reconcile(&f))

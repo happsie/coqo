@@ -5,9 +5,12 @@
 //! split (#162). The harness serves the file commands' tests too.
 
 use std::{
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
+
+use coqo_client::DaemonPaths;
 
 use coqo_ui::{
     Appearance,
@@ -38,10 +41,13 @@ pub(super) struct Ui {
 }
 
 pub(super) fn open_ui(fixture: &Fixture) -> Ui {
+    open_ui_at(fixture.daemon.paths.clone(), fixture.project.clone())
+}
+
+/// A workbench on `folder`, against the daemon serving at `paths`.
+pub(super) fn open_ui_at(paths: DaemonPaths, folder: PathBuf) -> Ui {
     let cx = TestAppContext::single();
     cx.executor().allow_parking();
-    let paths = fixture.daemon.paths.clone();
-    let folder = fixture.project.clone();
     let (window, shell) = cx.update(|cx| {
         coqo_ui::init(Appearance::Dark, cx);
         let mut config = DaemonConfig::at(paths);

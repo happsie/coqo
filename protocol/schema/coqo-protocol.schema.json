@@ -14263,7 +14263,7 @@
           "type": "integer"
         },
         "indexing": {
-          "description": "The index is still being built (or brought up to date after a\nrestart): ask again for complete results.",
+          "description": "The index is still being built (or brought up to date after a\nrestart): ask again for complete results. The daemon waits up to\n2 s for the index before it answers so, and answers as soon as the\nindex has caught up, so asking again right away is paced.",
           "type": "boolean"
         },
         "symbols": {
