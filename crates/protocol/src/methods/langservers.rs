@@ -26,7 +26,7 @@ use crate::method::{Method, Topic};
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct InstallOffer {
-    /// `npm`, `archive` or `goInstall`.
+    /// `npm`, `archive`, `goInstall` or `pip`.
     pub method: String,
     /// The npm package, the file, or the Go module.
     pub what: String,

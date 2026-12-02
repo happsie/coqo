@@ -21,7 +21,8 @@
 //!
 //! - **Command.** The user's `lsp.vtsls.command`, then `vtsls` on `PATH`,
 //!   then Coqo's managed npm install of `@vtsls/language-server` (#452,
-//!   needs Node.js 18 or later).
+//!   needs Node.js 18 or later). Installed, but with no Node.js on `PATH`,
+//!   it and every companion say so on the bolt's row ([`node_notice`]).
 //! - **Project roots.** The outermost folder with a `tsconfig.json`,
 //!   `jsconfig.json` or `package.json`: one tsserver for a whole repository,
 //!   which serves every `tsconfig` project in it.
@@ -44,7 +45,7 @@ use serde_json::json;
 
 use crate::registry::{
     ConfigContext, Configured, DocumentFilter, ExternalFormatter, InstallRecipe, OptionKind,
-    RootMode, Runtime, ServerDef, ServerOption,
+    RootMode, Runtime, Said, ServerDef, ServerOption,
 };
 
 /// vtsls's id.
@@ -116,6 +117,29 @@ fn node() -> Option<Runtime> {
     Some(Runtime::new("node", Some(18)))
 }
 
+/// The notice of a server that runs on Node.js when there is none: its
+/// `#!/usr/bin/env node` says so on stderr (`/usr/bin/env: 'node': No
+/// such file or directory` on Linux, `env: node: No such file or
+/// directory` on macOS), and it exits before it answers. Without this, the
+/// row said only that it kept crashing (#625).
+pub fn node_notice(said: &Said<'_>) -> Option<Option<String>> {
+    let Said::Stderr(line) = *said else {
+        return None;
+    };
+    let missing = line.contains("env:")
+        && line.contains("No such file or directory")
+        && line
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|w| w == "node");
+    missing.then(|| {
+        Some(
+            "Node.js was not found, and this server runs on it (Node.js 18 or newer). \
+             Install Node.js (it comes with npm), then turn the language off and on."
+                .to_owned(),
+        )
+    })
+}
+
 /// vtsls's definition.
 pub fn vtsls() -> ServerDef {
     ServerDef::new(
@@ -148,6 +172,7 @@ pub fn vtsls() -> ServerDef {
     ])
     .configure(configure_vtsls)
     .formatter(prettier(PRETTIER_FILES))
+    .notice(node_notice)
     .install(
         InstallRecipe::Npm {
             package: "@vtsls/language-server".into(),
@@ -222,6 +247,7 @@ pub fn eslint() -> ServerDef {
     .reply("eslint/probeFailed", json!({}))
     .reply("eslint/noLibrary", json!({}))
     .reply("eslint/noConfig", json!({}))
+    .notice(node_notice)
     .install(extracted("vscode-eslint-language-server"), node())
 }
 
@@ -284,6 +310,7 @@ pub fn html() -> ServerDef {
     .settings(json!({ "html": {}, "css": {}, "javascript": {} }))
     .options(vec![prettier_option("the HTML server's formatter")])
     .formatter(prettier(&["*.html", "*.htm"]))
+    .notice(node_notice)
     .install(extracted("vscode-html-language-server"), node())
 }
 
@@ -311,6 +338,7 @@ pub fn css() -> ServerDef {
     }))
     .options(vec![prettier_option("the CSS server's formatter")])
     .formatter(prettier(&["*.css", "*.scss", "*.less"]))
+    .notice(node_notice)
     .install(extracted("vscode-css-language-server"), node())
 }
 
@@ -340,6 +368,7 @@ pub fn json() -> ServerDef {
     }))
     .options(vec![prettier_option("the JSON server's formatter")])
     .formatter(prettier(&["*.json", "*.jsonc"]))
+    .notice(node_notice)
     .install(extracted("vscode-json-language-server"), node())
 }
 
@@ -362,6 +391,7 @@ pub fn emmet() -> ServerDef {
     .project_bins(&["node_modules/.bin/emmet-language-server"])
     .roots(RootMode::Outermost, &["package.json"])
     .companion_of(&[LANGUAGE])
+    .notice(node_notice)
     .install(
         InstallRecipe::Npm {
             package: "@olrtg/emmet-language-server".into(),
@@ -453,6 +483,27 @@ mod tests {
             f.args_for(&file),
             ["--stdin-filepath", &file.display().to_string()]
         );
+    }
+
+    #[test]
+    fn a_missing_node_is_said() {
+        for line in [
+            "/usr/bin/env: 'node': No such file or directory",
+            "env: node: No such file or directory",
+        ] {
+            let n = node_notice(&Said::Stderr(line)).expect("a notice").unwrap();
+            assert!(n.contains("Install Node.js"), "{n}");
+        }
+        for line in [
+            "/usr/bin/env: 'nodejs-extra': No such file or directory",
+            "Error: Cannot find module 'node:fs'",
+            "Starting vtsls",
+        ] {
+            assert_eq!(node_notice(&Said::Stderr(line)), None, "{line}");
+        }
+        for def in [vtsls(), eslint(), html(), css(), json(), emmet()] {
+            assert!(def.notice.is_some(), "{}", def.id);
+        }
     }
 
     #[test]

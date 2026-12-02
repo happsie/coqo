@@ -1,0 +1,13 @@
+[project]
+name = "python-app"
+version = "0.1.0"
+description = "A small checkout package for the Python language servers' real-server tests."
+requires-python = ">=3.10"
+dependencies = ["attrs==26.1.0"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]

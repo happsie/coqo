@@ -34,8 +34,9 @@
 //!   servers of TypeScript) has no switch: it starts when one of them is on
 //!   (if it is installed) and stops when none is. Switching the language on
 //!   (or `intellisense/install`) installs its missing companions too, after
-//!   its own server, through the same installer; a failed one shows in the
-//!   row's message and does not fail the language. A conditional one
+//!   its own server, through the same installer, and each starts as soon
+//!   as it is installed; a failed one shows in the row's message and does
+//!   not fail the language. A conditional one
 //!   ([`ServerDef::only_with`]) runs only in projects with one of its
 //!   markers, and is installed only when the workspace has one
 //!   ([`LspManager::runs_in`](coqo_lsp_client::LspManager::runs_in)).
@@ -289,6 +290,7 @@ fn language_name(id: &str, server_name: &str) -> String {
         "kotlin" => "Kotlin".into(),
         "php" => "PHP".into(),
         "go" => "Go".into(),
+        "python" => "Python".into(),
         "rust" => "Rust".into(),
         _ => server_name.to_owned(),
     }
@@ -307,6 +309,9 @@ fn typical_bytes(server: &str) -> Option<u64> {
         "gopls" => 300 * MB,
         "phpactor" => 150 * MB,
         "intelephense" => 250 * MB,
+        "basedpyright" => 400 * MB,
+        "pyright" => 400 * MB,
+        "ruff" => 50 * MB,
         _ => return None,
     })
 }
@@ -1252,9 +1257,15 @@ impl IntellisenseService {
                         .installer
                         .install(Arc::clone(&c), Arc::new(|_| {}))
                         .await;
-                    if let Err(e) = result {
-                        tracing::warn!(workspace = %workspace.0, server = %c.id, error = %e.message, "a companion server did not install");
-                        failed.push(format!("{}: {}", c.name, e.message));
+                    match result {
+                        // It starts now, not after the others' installs
+                        // (ESLint waited a minute for HTML, CSS, JSON and
+                        // Emmet, #625).
+                        Ok(()) => svc.apply(&workspace, &language).await,
+                        Err(e) => {
+                            tracing::warn!(workspace = %workspace.0, server = %c.id, error = %e.message, "a companion server did not install");
+                            failed.push(format!("{}: {}", c.name, e.message));
+                        }
                     }
                 }
             }
@@ -1586,7 +1597,18 @@ mod tests {
     fn builtin_languages_one_switch_each() {
         let langs = languages(&Registry::builtin());
         let ids: Vec<&str> = langs.iter().map(|l| l.id.as_str()).collect();
-        assert_eq!(ids, ["typescript", "java", "kotlin", "php", "go", "rust"]);
+        assert_eq!(
+            ids,
+            [
+                "typescript",
+                "java",
+                "kotlin",
+                "php",
+                "go",
+                "rust",
+                "python"
+            ]
+        );
         let php = langs.iter().find(|l| l.id == "php").unwrap();
         assert_eq!(php.servers.len(), 2, "phpactor and intelephense");
         let ts = langs.iter().find(|l| l.id == "typescript").unwrap();
@@ -1604,6 +1626,12 @@ mod tests {
         assert_eq!(ids(kotlin), ["kotlin-lsp", "intellij-server"]);
         assert_eq!(ids(php), ["phpactor", "intelephense"]);
         assert!(Arc::ptr_eq(&java.servers[1], &kotlin.servers[1]));
+        // Python: basedpyright, then pyright; Ruff beside them (#628).
+        let python = langs.iter().find(|l| l.id == "python").unwrap();
+        assert_eq!(python.name, "Python");
+        assert_eq!(ids(python), ["basedpyright", "pyright"]);
+        let companions: Vec<&str> = python.companions.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(companions, ["ruff"]);
     }
 
     /// The declared order wins over the registry's (ADR 0049).
