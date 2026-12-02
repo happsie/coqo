@@ -4201,7 +4201,7 @@ async fn run(mgr: Arc<LspManager>, inst: Arc<Instance>) -> Next {
     }
     let def = Arc::clone(&inst.def);
     // What it needs first (#687): a managed runtime, a file to check.
-    if def.prepare.is_some() {
+    if def.may_need() {
         // Stopped meanwhile: the install is dropped, and its staging
         // folder is cleaned up by the next one.
         let provided = tokio::select! {
