@@ -6,6 +6,8 @@
 //! in the UI.
 
 use std::{
+    cell::RefCell,
+    collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -1663,6 +1665,108 @@ fn steps_are_reworded_added_moved_and_deleted() {
     ui.open_card(&review, card("s1"));
     assert!(ui.exists("skeleton-step-card"));
     assert!(!ui.exists("skeleton-step-edited"));
+}
+
+/// Whether the review's files and rows are its skeleton's own: each stub is
+/// the new side of its file and, against the working tree, the ghost rows
+/// are the flows' steps, in order.
+fn matches_skeleton(r: &SkeletonReview) -> Result<(), String> {
+    let Some(s) = r.skeleton() else {
+        return Ok(());
+    };
+    for f in r.files() {
+        let Some(ix) = f.shape else {
+            continue;
+        };
+        let Some(e) = s.elements.get(ix) else {
+            return Err(format!("{}: r{} has no element {ix}", f.path, s.revision));
+        };
+        let Some(stub) = e.shape.as_ref().and_then(|sh| sh.stub.as_deref()) else {
+            continue;
+        };
+        let new: Vec<&str> = f
+            .lines()
+            .iter()
+            .filter(|l| l.kind != LineKind::Removed)
+            .map(|l| l.text.as_str())
+            .collect();
+        if new != stub.lines().collect::<Vec<_>>() {
+            return Err(format!("{}: not r{}'s stub", f.path, s.revision));
+        }
+    }
+    if r.compare() != Compare::WorkingTree {
+        return Ok(());
+    }
+    let mut all = HashSet::new();
+    for e in &s.elements {
+        let Some(flow) = &e.flow else {
+            continue;
+        };
+        let rows: Vec<Option<usize>> = flow
+            .steps
+            .iter()
+            .map(|st| r.rows().steps.get(&st.id).copied())
+            .collect();
+        if rows.iter().any(Option::is_none) || !rows.windows(2).all(|w| w[0] < w[1]) {
+            return Err(format!("{}: the rows are not its steps: {rows:?}", e.id));
+        }
+        all.extend(flow.steps.iter().map(|st| st.id.as_str()));
+    }
+    match r.rows().steps.keys().find(|k| !all.contains(k.as_str())) {
+        Some(k) => Err(format!("step {k} has a row but is not in r{}", s.revision)),
+        None => Ok(()),
+    }
+}
+
+/// An edit's result and a new revision show together with their files:
+/// at every notify, the rows and files are the skeleton's own (#680). The
+/// revision before stays until then; a mix of the two made the rows lag
+/// on a slow file read.
+#[test]
+fn the_rows_and_files_are_the_shown_revisions_own_at_every_notify() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (session, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review_quiet(&id);
+    let mismatches = Rc::new(RefCell::new(Vec::new()));
+    let _check = ui.cx.update(|cx| {
+        let mismatches = mismatches.clone();
+        cx.observe(&review, move |review, cx| {
+            if let Err(e) = matches_skeleton(review.read(cx)) {
+                mismatches.borrow_mut().push(e);
+            }
+        })
+    });
+    assert_eq!(ui.cx.read(|cx| matches_skeleton(review.read(cx))), Ok(()));
+
+    // Edits: s1 a line down, then past s2.
+    act(&mut ui, &review, |r, window, cx| {
+        r.move_step("checks", "s1", true, window, cx)
+    });
+    ui.wait_for("s1 moved", |ui| steps(ui, &review)[0].2 == 7);
+    act(&mut ui, &review, |r, window, cx| {
+        r.move_step("checks", "s1", true, window, cx)
+    });
+    ui.wait_for("s1 after s2", |ui| steps(ui, &review)[0].0 == "s2");
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        assert!(ghost_row(r, "s2") < ghost_row(r, "s1"));
+    });
+
+    // A new revision: its policy shows with it.
+    let policy = POLICY.replace("refunds already made", "refunds made or pending");
+    propose(&mut ui, &daemon, &session, draft(&policy));
+    ui.wait_for("r2", |ui| {
+        ui.cx
+            .read(|cx| review.read(cx).skeleton().is_some_and(|s| s.revision == 2))
+    });
+    let files = ui.cx.read(|cx| review.read(cx).files().to_vec());
+    let policy_file = files.iter().find(|f| f.path == "src/policy.rs").unwrap();
+    assert_eq!(
+        (policy_file.diff.additions, policy_file.diff.deletions),
+        (1, 1)
+    );
+    assert_eq!(*mismatches.borrow(), Vec::<String>::new());
 }
 
 #[test]
