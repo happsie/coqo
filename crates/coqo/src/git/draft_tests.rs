@@ -56,13 +56,21 @@ struct Ui {
 /// A repository with `README.md` changed and staged, and a daemon whose
 /// "fake" agent is `provider`.
 fn open(provider: &ScriptedProvider) -> (Ui, Repo) {
+    open_with(provider, &[])
+}
+
+/// [`open`], with `others` as more providers, as `(id, name, agent)`.
+fn open_with(
+    provider: &ScriptedProvider,
+    others: &[(&str, &str, &ScriptedProvider)],
+) -> (Ui, Repo) {
     let tmp = tempfile::tempdir().unwrap();
     let repo = Repo::init(&tmp.path().join("demo-repo"));
     repo.write("README.md", "# Demo\n");
     repo.commit_all("feat: start the demo");
     repo.write("README.md", "# Demo\n\nWhat it shows.\n");
     repo.git(&["add", "README.md"]);
-    let daemon = AgentDaemon::with_review(&tmp.path().join("d"), provider);
+    let daemon = AgentDaemon::with_review_and(&tmp.path().join("d"), provider, others);
     let paths = daemon.paths.clone();
     let ui = open_ui(repo.path().to_owned(), daemon, paths, tmp);
     (ui, repo)
@@ -438,6 +446,40 @@ fn a_draft_runs_in_the_asking_mode_the_provider_names() {
         assert!(
             switch.is_some() && switch < prompt,
             "the asking mode before the prompt: {calls:?}"
+        );
+    }
+}
+
+/// #642: a draft goes to the agent `agents.default` names; unset, the
+/// first available one ("fake", as there is no Claude Code here).
+#[test]
+fn a_draft_goes_to_the_default_agent_setting() {
+    let turn = || {
+        [
+            reply("docs(readme): describe the demo"),
+            Step::Stop(StopReason::EndTurn),
+        ]
+    };
+    for default in [None, Some("second")] {
+        let first = ScriptedProvider::new().turn(turn());
+        let second = ScriptedProvider::new().turn(turn());
+        let (mut ui, _repo) = open_with(&first, &[("second", "Second agent", &second)]);
+        if let Some(id) = default {
+            ui.cx
+                .update(|cx| crate::settings::set_local(cx, crate::settings::AGENTS_DEFAULT, id));
+        }
+        let pane = ui.show_git();
+        ui.wait_for("the agent", |ui| ui.unavailable(&pane).is_none());
+        ui.click("git-draft");
+        ui.wait_for("the draft", |ui| {
+            ui.message(&pane) == "docs(readme): describe the demo"
+        });
+        let prompted =
+            |p: &ScriptedProvider| p.calls().iter().any(|c| matches!(c, Call::Prompt(_)));
+        assert_eq!(
+            (prompted(&first), prompted(&second)),
+            (default.is_none(), default.is_some()),
+            "{default:?}"
         );
     }
 }

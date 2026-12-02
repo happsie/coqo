@@ -347,8 +347,8 @@ impl AskPopover {
     }
 }
 
-/// Start a chat in `workspace` (with Claude if it is available, else the
-/// first available provider) and list it. Also the review's "New chat"
+/// Start a chat in `workspace` (with the user's default agent if it is
+/// available, else the first available provider) and list it. Also the review's "New chat"
 /// (#95).
 pub fn start_chat(workspace: &WorkspaceId, cx: &mut App) -> Task<Result<SessionId, String>> {
     let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
@@ -364,12 +364,13 @@ pub fn start_chat(workspace: &WorkspaceId, cx: &mut App) -> Task<Result<SessionI
     };
     let workspace = workspace.clone();
     let providers = daemon.read(cx).request::<Providers>(());
+    let preferred = crate::settings::get(cx).default_agent();
     let daemon = daemon.downgrade();
     cx.spawn(async move |cx| {
         let providers = providers
             .await
             .map_err(|e| format!("Couldn't start a chat: {e}"))?;
-        let provider = chat::preferred_provider(&providers)
+        let provider = chat::preferred_provider(&providers, &preferred)
             .ok_or_else(|| "No agent is available".to_owned())?
             .id
             .clone();

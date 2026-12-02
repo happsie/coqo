@@ -872,7 +872,7 @@ impl GitPane {
         let drafter = self.drafter.read(cx);
         let drafting = drafter.is_drafting();
         let unavailable = drafter.unavailable(repo.staged().count(), cx);
-        let provider = drafter.provider().map(|p| p.name.clone());
+        let provider = drafter.provider(cx).map(|p| p.name.clone());
         let base = raised(
             div()
                 .flex()

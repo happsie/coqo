@@ -428,11 +428,21 @@ impl AgentDaemon {
         provider: &ScriptedProvider,
         extra: impl FnOnce(Router, &AgentServices) -> Router,
     ) -> Self {
-        Self::serve_with(dir, provider, true, Some(Box::new(extra)))
+        Self::serve_with(dir, provider, true, Some(Box::new(extra)), &[])
+    }
+
+    /// [`Self::with_review`], with `others` as more providers, as
+    /// `(id, name, agent)`.
+    pub fn with_review_and(
+        dir: &Path,
+        provider: &ScriptedProvider,
+        others: &[(&str, &str, &ScriptedProvider)],
+    ) -> Self {
+        Self::serve_with(dir, provider, true, None, others)
     }
 
     fn serve(dir: &Path, provider: &ScriptedProvider, review: bool) -> Self {
-        Self::serve_with(dir, provider, review, None)
+        Self::serve_with(dir, provider, review, None, &[])
     }
 
     fn serve_with(
@@ -440,6 +450,7 @@ impl AgentDaemon {
         provider: &ScriptedProvider,
         review: bool,
         extra: Option<ExtraRoutes<'_>>,
+        others: &[(&str, &str, &ScriptedProvider)],
     ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -451,7 +462,7 @@ impl AgentDaemon {
         std::fs::create_dir_all(data.root()).unwrap();
         let stop = CancellationToken::new();
         let entered = runtime.enter();
-        let registry = StaticProviders::new().with(
+        let mut registry = StaticProviders::new().with(
             AgentProviderInfo {
                 id: "fake".parse().unwrap(),
                 name: "Fake agent".into(),
@@ -460,6 +471,17 @@ impl AgentDaemon {
             },
             Arc::new(provider.clone()),
         );
+        for (id, name, other) in others {
+            registry = registry.with(
+                AgentProviderInfo {
+                    id: id.parse().unwrap(),
+                    name: (*name).into(),
+                    kind: AgentProviderKind::Acp,
+                    description: None,
+                },
+                Arc::new((*other).clone()),
+            );
+        }
         let db = data.global_db();
         let store = SessionStore::open(&db).unwrap();
         // Who changed which file (#286), from the sessions' tool calls.
