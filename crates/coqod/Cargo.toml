@@ -105,6 +105,12 @@ which = "8"
 # on Linux, the Finder's on macOS).
 trash = "5"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Lowering the priority of the symbol index's build threads (#649):
+# `setpriority` without `unsafe` (Apache-2.0 WITH LLVM-exception OR
+# Apache-2.0 OR MIT; already in the tree).
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
+
 [dev-dependencies]
 # Installer tests download from a local HTTP server (#452).
 coqo-updater = { path = "../updater", features = ["loopback-http"] }

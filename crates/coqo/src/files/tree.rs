@@ -23,6 +23,11 @@
 //! providers say about them (git's status letters), and a folder's name is
 //! tinted when something inside is. **Auto-reveal** (`files.auto_reveal`):
 //! switching to a file tab reveals its file here, without taking the focus.
+//!
+//! **Switching workspaces** (#649): the listings, the expanded folders and
+//! the selection of a workspace are kept when the tree shows another one
+//! or is closed ([`workspace::keep`]), so switching back in the rail shows
+//! the tree as it was at once, and lists it again behind.
 
 use coqo_ui::popup::popup;
 use std::{
@@ -68,7 +73,7 @@ use crate::{
     daemon::{Daemon, DaemonError, DaemonEvent},
     settings::{self, Settings},
     welcome::shortcut,
-    workspace::{Workspaces, WorkspacesEvent, prompt_open_folder_in},
+    workspace::{self, Workspaces, WorkspacesEvent, prompt_open_folder_in},
 };
 
 /// Height of one row.
@@ -93,6 +98,15 @@ type HeldListing = (WorkspaceId, DirKey, Result<fs::ListDirResult, DaemonError>)
 
 /// A directory in the tree: a root and a `/`-separated path (`""` is the root).
 type DirKey = (RootId, String);
+
+/// What a tree showed of a workspace, kept for when it shows it again
+/// (#649).
+#[derive(Clone)]
+struct KeptTree {
+    dirs: HashMap<DirKey, Vec<DirEntry>>,
+    expanded: HashSet<DirKey>,
+    selected: Option<DirKey>,
+}
 
 /// One visible row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -408,6 +422,9 @@ impl FileTree {
         if let Some(dock) = dock.upgrade() {
             subscriptions.push(cx.observe(&dock, |this, _, cx| this.follow_active_tab(cx)));
         }
+        // A tree closes when the window switches workspaces (the shell
+        // builds its panes again): keep what it showed.
+        subscriptions.push(cx.on_release(|this, cx| this.keep_shown(cx)));
         subscriptions.push(cx.observe_global::<Settings>(|this, cx| {
             this.followed = None;
             this.follow_active_tab(cx);
@@ -528,6 +545,13 @@ impl FileTree {
         &self.rows
     }
 
+    /// Whether a listing is in flight, also behind rows already shown (a
+    /// workspace switched back to). For measurements.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_listing(&self) -> bool {
+        !self.loading.is_empty()
+    }
+
     /// The selected row's root and path.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn selected(&self) -> Option<(RootId, &str)> {
@@ -580,15 +604,37 @@ impl FileTree {
         self.workspace.as_ref().is_some_and(|w| w.roots.len() > 1)
     }
 
-    /// Show `info` (or nothing). The same workspace again (a reconnect) keeps
-    /// what's expanded and lists it again.
+    /// Show `info` (or nothing). The same workspace again (a reconnect), or
+    /// one shown before (a switch back, #649), shows what was listed and
+    /// expanded at once, and lists it again.
     fn set_workspace(&mut self, info: Option<WorkspaceInfo>, cx: &mut Context<Self>) {
         let same = self.workspace.as_ref().map(|w| &w.id) == info.as_ref().map(|w| &w.id);
         if !same {
-            self.dirs.clear();
-            self.expanded.clear();
+            self.keep_shown(cx);
+            match info
+                .as_ref()
+                .and_then(|w| workspace::kept::<KeptTree>(&w.id, cx))
+            {
+                Some(kept) => {
+                    // Its roots may have changed while it was not shown.
+                    let roots: HashSet<RootId> = info
+                        .iter()
+                        .flat_map(|w| w.roots.iter().map(|r| r.id))
+                        .collect();
+                    let shown = |k: &DirKey| roots.contains(&k.0);
+                    self.dirs = kept.dirs;
+                    self.dirs.retain(|k, _| shown(k));
+                    self.expanded = kept.expanded;
+                    self.expanded.retain(|k| shown(k));
+                    self.selected = kept.selected.filter(|k| shown(k));
+                }
+                None => {
+                    self.dirs.clear();
+                    self.expanded.clear();
+                    self.selected = None;
+                }
+            }
             self.errors.clear();
-            self.selected = None;
             self.pending_select = None;
             self.menu = None;
             self.editing = None;
@@ -621,6 +667,20 @@ impl FileTree {
             }
         }
         self.rebuild(cx);
+    }
+
+    /// Keep what the tree shows of its workspace, to show when it is shown
+    /// again.
+    fn keep_shown(&mut self, cx: &mut App) {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
+            return;
+        };
+        let state = KeptTree {
+            dirs: std::mem::take(&mut self.dirs),
+            expanded: std::mem::take(&mut self.expanded),
+            selected: self.selected.take(),
+        };
+        workspace::keep(workspace, state, cx);
     }
 
     fn load(&mut self, key: DirKey, cx: &mut Context<Self>) {
