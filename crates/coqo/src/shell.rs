@@ -1241,6 +1241,11 @@ impl Render for Shell {
             .map(git::network::on_actions)
             .map(|el| git::history::on_actions(el, cx))
             .map(|el| crate::codenav::on_actions(el, cx))
+            .on_action(
+                cx.listener(|this, _: &files::scratch::NewScratchFile, window, cx| {
+                    files::scratch::new_scratch(this.dock.downgrade(), window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &chat::NewChat, window, cx| {
                 chat::new_chat(this.dock.downgrade(), window, cx)
             }))

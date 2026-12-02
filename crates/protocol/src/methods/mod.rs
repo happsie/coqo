@@ -42,6 +42,8 @@
 //!   and the user's pending review.
 //! - [`search`]: `search/*`, project search and replace (the `coqo.search`
 //!   service).
+//! - [`scratch`]: `scratch/*`, scratch files: untitled note tabs the daemon
+//!   keeps in the workspace's own database until they are closed or saved.
 //! - [`symbols`]: `symbols/*`, the workspace symbol index: search by name,
 //!   and approximate definition and references with no language server.
 //! - [`update`]: `update/*`, the in-app updater (ADR 0031).
@@ -74,6 +76,7 @@ pub mod pr_walkthrough;
 pub mod pr_worktree;
 pub mod prs;
 pub mod questions;
+pub mod scratch;
 pub mod search;
 pub mod secrets;
 pub mod settings;

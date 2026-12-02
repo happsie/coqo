@@ -94,6 +94,21 @@ Regenerate with `COQO_SHOT_DIR=<dir> cargo test -p coqo -- --ignored preview_scr
 
 Remote changes wait while an IME composition is in progress and apply when it ends. After a reconnect the tab reopens its buffer with the same replica id and resyncs (buffer ids don't survive a daemon restart), resending any edits the daemon didn't get.
 
+## Scratch files
+
+A **scratch file** (#673, `files/scratch.rs`) is an untitled note tab to type in right away: **New scratch file** in the palette, or **New Scratch File** in the tree's context menu. It opens in the active group as **Scratch 1** (the smallest number no open scratch tab has), with a `file-pen` icon, in the same editor as a file tab (selection, find, undo), as plain text.
+
+- **Kept until closed.** The text never goes into the repository: the daemon keeps it in the workspace's own database (`scratch/*`, `scratch_files` in `workspace.db`). The tab writes it back 400 ms after typing pauses, after a reconnect, when its window closes and when the app quits; the layout keeps the tab (workspace, id and title, never the text). After a restart of the UI or `coqod` the tab is back in its place with its text and language. Agents don't see scratch files, and they are not in the tree or git status.
+- **Closing never asks.** Closing the tab forgets the scratch file at once, empty or not. Closing is the only thing that ends it.
+- **Header:** a 28 px bar like the breadcrumbs. On the left, the language (`Plain text` until one is picked) with an 11 px `chevron-down`: it opens a `popup` list of the languages Coqo highlights, the current one in `surface_selected`, and sets the highlighting without saving. On the right, **Save as…**. Both are `text_muted` text buttons that take a `surface` fill on hover.
+- **Save as…** (the button, or `Ctrl S` / `Cmd S` in the tab) turns the bar into a path field (22 px, `panel_raised`, `blue` hairline, `rose` while refused) that starts in the folder selected in the file tree, else the root; a multi-root workspace shows the root's name before it. `Enter` writes the file (missing folders too, never over an existing file: "A file with that name exists" in `rose`), `Escape` cancels. The saved file opens as an ordinary file tab in the scratch tab's place, and its extension picks the language.
+- A split of a scratch tab opens the welcome tab instead: one editor per scratch file.
+
+![A scratch tab with its language menu open](screenshots/scratch-dark.png)
+![Save as… on a scratch tab, light](screenshots/scratch-save-as-light.png)
+
+These come from `scratch_screenshots` (`COQO_SHOT_DIR=<dir> cargo test -p coqo -- --ignored scratch_screenshots`), downscaled to 1440×900.
+
 ## Light appearance
 
 ![The Files pane in the light appearance](screenshots/files-light.png)

@@ -240,3 +240,80 @@ fn tab_group_screenshots() {
         }
     }
 }
+
+/// A tab that becomes another (#673): it hands its place over when asked.
+struct Becomes {
+    next: Option<AnyTab>,
+    closed: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl gpui_kit::Render for Becomes {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        gpui_kit::div()
+    }
+}
+
+impl TabItem for Becomes {
+    fn kind(&self) -> gpui_kit::SharedString {
+        "becomes".into()
+    }
+    fn title(&self, _: &gpui_kit::App) -> gpui_kit::SharedString {
+        "before".into()
+    }
+    fn on_close(&mut self, _: &mut gpui_kit::Context<Self>) {
+        self.closed.set(true);
+    }
+    fn take_successor(&mut self, _: &mut gpui_kit::Context<Self>) -> Option<AnyTab> {
+        self.next.take()
+    }
+}
+
+#[test]
+fn a_tab_that_becomes_another_hands_over_its_place() {
+    let (mut cx, window, dock) = open();
+    let t = add_tabs(&mut cx, window, &dock, 2);
+    let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let tab = cx.new(|_| Becomes {
+        next: None,
+        closed: closed.clone(),
+    });
+    let id = window
+        .update(&mut cx, |_, window, app| {
+            dock.update(app, |d, cx| {
+                d.open_tab_at(
+                    AnyTab::new(tab.clone()),
+                    TabTarget::Before(t[1]),
+                    window,
+                    cx,
+                )
+            })
+        })
+        .unwrap();
+    redraw(&mut cx, window);
+
+    let after = AnyTab::new(cx.new(|_| Plain("after".into())));
+    cx.update(|cx| {
+        tab.update(cx, |tab, cx| {
+            tab.next = Some(after);
+            cx.notify();
+        })
+    });
+    redraw(&mut cx, window);
+
+    let (kinds, title, place, active) = cx.read(|cx| {
+        let d = dock.read(cx);
+        let tabs = d.tree().tabs();
+        let kinds: Vec<String> = tabs.iter().map(|t| t.kind.clone()).collect();
+        let place = tabs.iter().position(|s| s.id == id);
+        (kinds, d.tab(id).unwrap().title(cx), place, d.active_tab())
+    });
+    assert_eq!(kinds, ["plain", "plain", "plain"], "a new kind");
+    assert_eq!(place, Some(1), "in the same place");
+    assert_eq!(title, "after");
+    assert_eq!(active, Some(id), "still shown");
+    assert!(!closed.get(), "handing over is not closing");
+}

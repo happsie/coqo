@@ -3998,6 +3998,20 @@ export type PushResult = {
   upToDate: boolean;
 };
 
+/** Params of `scratch/put`. */
+export type PutScratchParams = {
+  /** The scratch file: made if the workspace has none with this id. */
+  id: ScratchId;
+  /** The language it is highlighted as; `None` for plain text. */
+  language?: string | null;
+  /** The whole text, at most [`MAX_TEXT_BYTES`]. */
+  text: string;
+  /** The tab's title, such as "Scratch 2". */
+  title: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
 /** A question or note, as the daemon keeps it. */
 export type Question = {
   /** The code it is about, at least one. */
@@ -4672,6 +4686,26 @@ export type SaveResult = {
   savedRev: number;
 };
 
+/** Params of `scratch/saveAs`. */
+export type SaveScratchParams = {
+  /** The scratch file to forget once the file is written. Need not have been put. */
+  id: ScratchId;
+  /** `/`-separated path of the new file, relative to the root. */
+  path: string;
+  /** The root the path is relative to. */
+  root: RootId;
+  /** What to write: the tab's current text, at most [`MAX_TEXT_BYTES`]. */
+  text: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of `scratch/saveAs`. */
+export type SavedScratch = {
+  /** The new file's path relative to the root, normalised. */
+  path: string;
+};
+
 /** What a walkthrough covers. */
 export type ScopeDraft = {
   /** The git revision the change is against (a commit, branch or tag). Default for `worktree`: `HEAD`. Required for `commits` and `pr`. */
@@ -4686,6 +4720,37 @@ export type ScopeDraft = {
 
 /** What a walkthrough covers. */
 export type ScopeKind = "worktree" | "commits" | "pr";
+
+/** Result of `scratch/delete`. */
+export type ScratchDeleted = {
+  /** Whether there was such a scratch file. */
+  deleted: boolean;
+};
+
+/** A scratch file, as `scratch/get` returns it. */
+export type ScratchFile = {
+  /** Its id. */
+  id: ScratchId;
+  /** The language it is highlighted as (a `coqo-syntax` language id such as `rust`); `None` for plain text. */
+  language?: string | null;
+  /** The text. */
+  text: string;
+  /** The tab's title, such as "Scratch 2". */
+  title: string;
+  /** When it was last written, in milliseconds since the Unix epoch. */
+  updatedAtMs: number;
+};
+
+/** A scratch file's id, chosen by the client that makes it: 1 to [`MAX_ID_BYTES`] ASCII letters, digits, `-` and `_` ([`is_valid_id`]). Unique within its workspace. */
+export type ScratchId = string;
+
+/** Params of `scratch/get` and `scratch/delete`. */
+export type ScratchParams = {
+  /** The scratch file. */
+  id: ScratchId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
 
 /** The rows in view, the cursor and the modes: what a client draws. */
 export type Screen = {
@@ -7399,6 +7464,14 @@ export interface Requests {
   "prs/walkthrough": { params: PrParams2; result: FindResult2 };
   /** Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout). (client→server) */
   "prs/importWalkthrough": { params: ImportParams; result: ImportResult };
+  /** A scratch file of a workspace: its title, text and language (1004 if unknown). (client→server) */
+  "scratch/get": { params: ScratchParams; result: ScratchFile };
+  /** Create a scratch file or replace its title, text and language (the UI's untitled note tabs). (client→server) */
+  "scratch/put": { params: PutScratchParams; result: null };
+  /** Forget a scratch file: its tab was closed. (client→server) */
+  "scratch/delete": { params: ScratchParams; result: ScratchDeleted };
+  /** Write a scratch file's text to a new file in the workspace, then forget the scratch file. (client→server) */
+  "scratch/saveAs": { params: SaveScratchParams; result: SavedScratch };
   /** Which keychain the daemon uses, whether it works, and which keys are set (never their values). (client→server) */
   "secrets/status": { params: StatusParams2; result: SecretsStatus };
   /** Store a secret in the OS keychain under a namespaced key (daemon token only). (client→server) */

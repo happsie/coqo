@@ -39,7 +39,7 @@ use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
     agents, alerts, code_hosts, file_ops, inbox, intellisense, langservers, lsp, lsp_tools,
-    methods, path_moves, pr_view, pr_walkthrough, pr_worktree, secrets, terminal, updates,
+    methods, path_moves, pr_view, pr_walkthrough, pr_worktree, scratch, secrets, terminal, updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -65,6 +65,11 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         ctx.shutdown.clone(),
     );
     let router = settings::register(router, Arc::clone(&settings_service));
+    // Scratch files (#673): untitled note tabs, kept per workspace.
+    let router = scratch::register(
+        router,
+        scratch::ScratchService::new(Arc::clone(&workspaces), ctx.data.clone()),
+    );
     // Everything keyed by a path follows a rename (issue #288).
     let moves = PathMoves::new();
     let editor_service = EditorService::new(Arc::clone(&workspaces));
