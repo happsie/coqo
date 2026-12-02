@@ -830,7 +830,12 @@ mod tests {
         assert_eq!(ensure_rust_src(&root, &rustc, &rustup), RustSrc::Added);
         assert_eq!(
             std::fs::read_to_string(&calls).unwrap().trim(),
-            format!("{} component add rust-src", root.display())
+            // The shell's `$PWD` is the real path (macOS's temp folder is
+            // behind `/var` → `/private/var`).
+            format!(
+                "{} component add rust-src",
+                root.canonicalize().unwrap().display()
+            )
         );
         // Now there: rustup isn't asked again.
         assert_eq!(ensure_rust_src(&root, &rustc, &rustup), RustSrc::There);
