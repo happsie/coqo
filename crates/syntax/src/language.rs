@@ -204,7 +204,7 @@ const fn language(
     }
 }
 
-static LANGUAGES: [Language; 15] = [
+static LANGUAGES: [Language; 16] = [
     language(
         "rust",
         "Rust",
@@ -304,6 +304,17 @@ static LANGUAGES: [Language; 15] = [
         || tree_sitter_php::LANGUAGE_PHP.into(),
         &[tree_sitter_php::HIGHLIGHTS_QUERY],
         queries!("php"),
+    ),
+    language(
+        "python",
+        "Python",
+        &["py", "pyi", "pyw"],
+        &[],
+        &["python", "pypy"],
+        Some("#"),
+        || tree_sitter_python::LANGUAGE.into(),
+        &[tree_sitter_python::HIGHLIGHTS_QUERY],
+        queries!("python"),
     ),
     language(
         "json",

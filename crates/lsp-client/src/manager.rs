@@ -3834,17 +3834,12 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         } else {
             "it exited".to_owned()
         };
+        // It stays listed as Failed, with what it said (a missing Node.js,
+        // #625), until it is started again (`start` replaces an instance
+        // that is down). Forgetting it here showed its language as
+        // sleeping, with nothing said.
         mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
         inst.phase.send_replace(Phase::Down(why));
-        // A failed instance can be started again: forget it.
-        let mut st = mgr.state();
-        if st
-            .instances
-            .get(&inst.key)
-            .is_some_and(|i| Arc::ptr_eq(i, &inst))
-        {
-            st.instances.remove(&inst.key);
-        }
     }
 }
 

@@ -1,6 +1,6 @@
 # 45. Language server installs: pinned upstream releases, verified, under the data folder, the user's own always first
 
-- **Status:** Accepted
+- **Status:** Accepted. Amended 2026-12-02 by #628: the **Pip** recipe (Python servers in a virtualenv of Coqo's own).
 - **Date:** 2026-11-29
 - **Issue:** #452 (Epic #39). Builds on [ADR 0042](0042-lsp-client.md) (resolution and the managed layout) and [ADR 0044](0044-bolt-intellisense-service.md) (the `ServerInstaller` seam).
 
@@ -39,6 +39,7 @@ The managed program is the one `current` names, else the pinned version, else th
 | **Archive** (JDT LS, kotlin-lsp, phpactor, rust-analyzer) | Coqo downloads it with the updater's HTTPS client: `https` only (plain `http` exists only behind the `loopback-http` test feature, and only for loopback hosts), redirects only to `https`, only a `User-Agent`, no cookies or tokens. The body is capped at the pinned size. | The SHA-256 pinned in the registry, copied from the upstream's own published checksum, is compared **before anything is unpacked**. A mismatch is refused ("does not match the checksum Coqo pins … refused, nothing was installed") and the staging folder is deleted. An asset without a pinned checksum is never fetched. |
 | **Npm** (vtsls) | The user's own `npm install --prefix <staging> --ignore-scripts --no-audit --no-fund <package>@<version>`, with their npm configuration (registry, proxy). | npm's lockfile integrity (`sha512` from the registry). **No install scripts run**: none of the pinned servers has a `preinstall`, `install`, `postinstall` or `prepare` script (checked for vtsls 0.3.0), so there is no exception. |
 | **GoInstall** (gopls) | The user's own `GOBIN=<staging> GOTOOLCHAIN=local go install <module>@<version>`, where the version is the newest one the user's Go builds (see *gopls and the user's Go* below). | Go's checksum database (`sum.golang.org`). Go never fetches a toolchain for it (`GOTOOLCHAIN=local`). Its module cache is the user's usual one. |
+| **Pip** (basedpyright, Ruff; #628) | A virtualenv of Coqo's own in the staging folder (`root/venv`): the user's `uv venv --no-python-downloads` when uv is on `PATH`, else `python3 -m venv`. Then `uv pip install` (or that virtualenv's `python -m pip install`) `--no-deps --require-hashes --only-binary :all: -r requirements.txt`, with the user's index configuration. The program is `root/bin/<bin>`, a launcher Coqo writes: the virtualenv's own console scripts name the staging folder in their `#!` line, so the launcher runs a script with the virtualenv's Python (`venv/bin/python venv/bin/<bin>`), and a binary (Ruff) as it is. | Every package is pinned with the SHA-256 of each wheel Coqo accepts (one per platform), copied from PyPI's published digests, and its dependencies are listed and pinned the same way (`--no-deps`): pip and uv refuse a wheel whose hash isn't listed. **Only wheels install** (`--only-binary :all:`), so no package's build code (`setup.py`) runs; a wheel runs no code when installed. Coqo never installs a Python: uv may only use one it already has. |
 
 Every install runs in `<id>/.staging-<version>-<random>/`. Only when the program is there and executable is `root/` renamed to `<version>/`; then `current` is written. Anything else (a failure, a cancel, a crash) leaves no version folder; a crash leaves only a staging folder, which nothing uses and the next install deletes. Installs of one server are serialised; a second request while one runs waits and then finds it installed.
 
@@ -48,7 +49,7 @@ The unpacker (`coqod::langservers::unpack`) allows folders, regular files and sy
 
 ### Runtimes
 
-Coqo detects, never installs: `node` and `npm` for npm servers (Node ≥ 18), `go` for gopls (1.23.4 or newer; which gopls depends on it), a Java runtime (`$JAVA_HOME/bin/java`, else `java` on `PATH`, major version from `java -version`) for JDT LS, `php` for phpactor. A missing or old one fails the install with a sentence the bolt and the page show, such as "Eclipse JDT Language Server needs a Java runtime 25 or newer; found 21 at /usr/bin/java. Install one, or set JAVA_HOME to one, then try again." kotlin-lsp's standalone archive brings its own JetBrains Runtime 25, so it needs no JDK to run. JDT LS ≥ 1.63 needs Java 25 (ADR 0041); its `bin/jdtls` launcher also needs `python3`, which #81 removes by launching the equinox jar directly.
+Coqo detects, never installs: `node` and `npm` for npm servers (Node ≥ 18), `go` for gopls (1.23.4 or newer; which gopls depends on it), a Java runtime (`$JAVA_HOME/bin/java`, else `java` on `PATH`, major version from `java -version`) for JDT LS, `php` for phpactor, and for the Pip recipe either uv (it finds a Python, or has one of its own) or a Python 3 whose `venv` module can bootstrap pip (`import ensurepip`; Debian and Ubuntu ship it apart, as `python3-venv`). A missing or old one fails the install with a sentence the bolt and the page show, such as "Eclipse JDT Language Server needs a Java runtime 25 or newer; found 21 at /usr/bin/java. Install one, or set JAVA_HOME to one, then try again." kotlin-lsp's standalone archive brings its own JetBrains Runtime 25, so it needs no JDK to run. JDT LS ≥ 1.63 needs Java 25 (ADR 0041); its `bin/jdtls` launcher also needs `python3`, which #81 removes by launching the equinox jar directly.
 
 ### gopls and the user's Go (#536)
 
@@ -95,12 +96,16 @@ Each archive was downloaded once on a developer machine (outside the repository)
 | rust-analyzer | 2026-11-23 | darwin-arm64 · `rust-analyzer-aarch64-apple-darwin.gz` · 14 346 545 | `9d996784…1bc0a5` | the same (linux-arm64 and darwin-x64 are pinned too, by #453, from the same digests) |
 | vtsls | 0.3.0 (npm `@vtsls/language-server`, MIT) | | npm integrity | registry.npmjs.org |
 | gopls | v0.24.0, or the newest the user's Go builds (`golang.org/x/tools/gopls`, BSD-3-Clause) | | Go checksum database | proxy.golang.org |
+| basedpyright | 1.40.2 (PyPI `basedpyright`, MIT) | any · `basedpyright-1.40.2-py3-none-any.whl` · 13 694 487 | `3a53aeb9…10c690` | PyPI's published digest (`https://pypi.org/pypi/basedpyright/1.40.2/json`) |
+| Node.js for basedpyright | 24.19.0 (PyPI `nodejs-wheel-binaries`, MIT) | manylinux and musllinux x64 and arm64, macOS x64 and arm64 · about 61 MB each | six pins | PyPI's published digests |
+| Ruff | 0.17.6 (PyPI `ruff`, MIT) | manylinux and musllinux x64 and arm64, macOS x64 and arm64 · about 10 MB each | six pins | PyPI's published digests |
+| pyright | 1.1.414 (npm `pyright`, MIT) | | npm integrity | registry.npmjs.org. Not PyPI's `pyright`: that is a wrapper that downloads pyright from npm the first time it runs, unchecked. |
 
-The full hashes are in `crates/lsp-client/src/registry.rs` and, for rust-analyzer, `crates/lsp-client/src/lang/rust.rs`. The language issues move the other definitions into `lang/*.rs` (#81, #82, #448, #449, #49) and keep the pins. kotlin-lsp's linux-arm64 and darwin-x64 pins were added in #82, each downloaded and checked against JetBrains' published checksum.
+The full hashes are in `crates/lsp-client/src/registry.rs` and, for rust-analyzer, `crates/lsp-client/src/lang/rust.rs`, and for the Python servers, `crates/lsp-client/src/lang/python.rs`. The language issues move the other definitions into `lang/*.rs` (#81, #82, #448, #449, #49) and keep the pins. kotlin-lsp's linux-arm64 and darwin-x64 pins were added in #82, each downloaded and checked against JetBrains' published checksum.
 
 ### Licences
 
-Coqo redistributes none of these. It fetches the upstream's own release, from the upstream, on the user's machine and at the user's request, the way a package manager does; nothing is bundled into Coqo, so Coqo's Apache-2.0 licence and its no-GPL rule are untouched. JDT LS is EPL-2.0, rust-analyzer MIT/Apache-2.0, phpactor MIT, vtsls MIT, gopls BSD-3-Clause. kotlin-lsp is JetBrains' standalone server under JetBrains' terms (ADR 0041), and the page names the file and its source so the user knows whose software it is. **Intelephense is never installed by Coqo**: it is proprietary freemium software, so it is used only when the user has it (`PATH` or `lsp.intelephense.command`), and Phpactor is PHP's default (#448).
+Coqo redistributes none of these. It fetches the upstream's own release, from the upstream, on the user's machine and at the user's request, the way a package manager does; nothing is bundled into Coqo, so Coqo's Apache-2.0 licence and its no-GPL rule are untouched. JDT LS is EPL-2.0, rust-analyzer MIT/Apache-2.0, phpactor MIT, vtsls MIT, gopls BSD-3-Clause, basedpyright, pyright, Ruff and `nodejs-wheel-binaries` MIT (Node.js itself is MIT). kotlin-lsp is JetBrains' standalone server under JetBrains' terms (ADR 0041), and the page names the file and its source so the user knows whose software it is. **Intelephense is never installed by Coqo**: it is proprietary freemium software, so it is used only when the user has it (`PATH` or `lsp.intelephense.command`), and Phpactor is PHP's default (#448).
 
 ## Consequences
 
@@ -108,6 +113,7 @@ Coqo redistributes none of these. It fetches the upstream's own release, from th
 - A wrong or tampered download can't run: it fails its checksum before it is unpacked, and nothing of it stays.
 - Pins age. Each Coqo release should refresh them (a follow-up can automate the check); an old pin keeps working because the user's copy is never touched without Update.
 - npm and Go installs depend on the user's toolchains and their configuration (registries, proxies, `GOPROXY`), which is what the user would get by typing the command; Coqo adds no credentials and reads none.
+- A Python server's virtualenv is tied to the Python it was made with. If that Python is removed, or replaced by a new minor version, the server stops starting until Remove and Install make a new one (#628).
 - Tests never download: a local HTTP server serves fake archives, and fake `npm`, `go` and `java` scripts sit on a temporary `PATH`.
 
 ## Alternatives considered
