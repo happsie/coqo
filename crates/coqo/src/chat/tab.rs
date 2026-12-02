@@ -34,11 +34,12 @@ use std::collections::{HashMap, HashSet};
 use coqo_protocol::{
     Sequenced, codes,
     methods::agents::{
-        AgentState, AuthKind, Cancel, ContentBlock, EditorTools, Get, PermissionOptionKind,
-        PermissionOutcome, PermissionRequest, PermissionRequestId, PlanEntryStatus,
-        ProviderActionRun, ProviderInfo, Providers, RespondPermission, RespondPermissionParams,
-        SessionId, SessionInfo, SessionParams, SessionSnapshot, SessionUpdate, ToolCallStatus,
-        ToolGroup, ToolKind, ToolUse, Updates,
+        AgentState, AuthKind, AutoCompactAt, Cancel, ContentBlock, ContextLimit, EditorTools, Get,
+        LimitSource, PermissionOptionKind, PermissionOutcome, PermissionRequest,
+        PermissionRequestId, PlanEntryStatus, ProviderActionRun, ProviderInfo, Providers,
+        RespondPermission, RespondPermissionParams, SessionId, SessionInfo, SessionParams,
+        SessionSnapshot, SessionUpdate, ToolCallStatus, ToolGroup, ToolKind, ToolUse, Updates,
+        auto_compact_setting,
     },
     methods::{questions::ThreadPrompt, threads::ReviewLink},
 };
@@ -184,6 +185,8 @@ impl ChatTab {
         if let Some(chats) = ChatList::global(cx) {
             subscriptions.push(cx.observe(&chats, |_, _, cx| cx.notify()));
         }
+        // The context meter follows the provider's "Auto-compact at" (#602).
+        subscriptions.push(cx.observe_global::<crate::settings::Settings>(|_, cx| cx.notify()));
         let mut this = Self {
             session,
             info: None,
@@ -711,9 +714,11 @@ fn option_rank(kind: PermissionOptionKind) -> u8 {
     }
 }
 
+/// "1M", "1.5M", "200k", "1.2k", "800".
 fn format_tokens(n: u64) -> String {
     if n >= 1_000_000 {
-        format!("{:.1}M", n as f64 / 1e6)
+        let m = format!("{:.1}", n as f64 / 1e6);
+        format!("{}M", m.strip_suffix(".0").unwrap_or(&m))
     } else if n >= 10_000 {
         format!("{}k", n / 1000)
     } else if n >= 1000 {
@@ -1884,40 +1889,117 @@ fn tool_title(call: &coqo_protocol::methods::agents::ToolCall) -> String {
     }
 }
 
-/// How full the context is, 0 to 1, when the session reports the used
-/// tokens and the context size.
-fn context_fill(t: &Transcript) -> Option<f32> {
-    let usage = t.usage.as_ref()?;
-    match (usage.used_tokens, usage.context_size) {
-        (Some(used), Some(size)) if size > 0 => Some((used as f64 / size as f64).min(1.0) as f32),
-        _ => None,
+/// What the context meter measures against (#602): where the provider's
+/// "Auto-compact at" setting puts the agent's compaction, else the window
+/// the agent reports. ACP's `usage_update` says only the window, and no
+/// agent Coqo runs reports its threshold, so the setting is the user's. It
+/// is read from ACP data and the setting alone, the same for any agent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Meter {
+    /// The limit, when known.
+    limit: Option<ContextLimit>,
+    /// Why the setting's text was ignored.
+    problem: Option<String>,
+}
+
+impl Meter {
+    /// The meter of `t`'s usage, with `setting` the provider's "Auto-compact
+    /// at" text.
+    pub(super) fn new(t: &Transcript, setting: Option<&str>) -> Self {
+        let (at, problem) = match setting.map(AutoCompactAt::parse) {
+            Some(Ok(at)) => (at, None),
+            Some(Err(problem)) => (None, Some(problem)),
+            None => (None, None),
+        };
+        Self {
+            limit: t.usage.as_ref().and_then(|u| u.context_limit(at)),
+            problem,
+        }
     }
 }
 
-/// The tokens behind the context fill, for its tooltip. ACP's
-/// `usage_update` reports the used tokens and the context size; no agent
-/// reports where it compacts, so no threshold is shown (#602).
-fn context_tip(t: &Transcript) -> Option<String> {
-    let usage = t.usage.as_ref()?;
-    match (usage.used_tokens, usage.context_size) {
-        (Some(used), Some(size)) => Some(format!(
-            "{} of {} tokens in context. The agent may compact it near the limit.",
-            format_tokens(used),
-            format_tokens(size)
-        )),
-        (Some(used), None) => Some(format!("{} tokens in context", format_tokens(used))),
-        _ => None,
+impl ChatTab {
+    /// The context meter, with the session's provider's "Auto-compact at"
+    /// as the settings have it now.
+    pub(super) fn meter(&self, cx: &App) -> Meter {
+        let setting = self.info.as_ref().and_then(|info| {
+            cx.try_global::<crate::settings::Settings>()?
+                .value(&auto_compact_setting(&info.provider), None)
+        });
+        Meter::new(&self.transcript, setting.as_ref().and_then(Value::as_str))
+    }
+
+    /// The context meter's label and tooltip, as the composer shows them.
+    #[cfg(test)]
+    pub fn context_meter(&self, cx: &App) -> (Option<String>, Option<String>) {
+        let meter = self.meter(cx);
+        (
+            usage_label(&self.transcript, &meter),
+            context_tip(&self.transcript, &meter),
+        )
     }
 }
 
-/// Context use (a percentage when the size is known), and cost where it is
-/// a real charge.
-fn usage_label(t: &Transcript) -> Option<String> {
+/// How full the context is, 0 to 1, against the meter's limit.
+fn context_fill(t: &Transcript, meter: &Meter) -> Option<f32> {
+    let used = t.usage.as_ref()?.used_tokens?;
+    let limit = meter.limit?;
+    Some((used as f64 / limit.tokens as f64).min(1.0) as f32)
+}
+
+/// The tokens behind the context fill, and where the limit comes from, for
+/// its tooltip.
+fn context_tip(t: &Transcript, meter: &Meter) -> Option<String> {
+    let usage = t.usage.as_ref()?;
+    let used = format_tokens(usage.used_tokens?);
+    let mut tip = match meter.limit {
+        Some(ContextLimit {
+            tokens,
+            source: LimitSource::Window,
+        }) => format!(
+            "{used} of {} tokens in context. Limit: the context window the agent reports. \
+             The agent may compact before it; set where in Settings › Agents.",
+            format_tokens(tokens)
+        ),
+        Some(ContextLimit {
+            tokens,
+            source: LimitSource::AutoCompact(at),
+        }) => {
+            let at = match at {
+                AutoCompactAt::Percent(p) => format!("{p}%"),
+                AutoCompactAt::Tokens(t) => format_tokens(t),
+            };
+            let of_window = usage
+                .context_size
+                .filter(|w| *w > 0)
+                .map(|w| format!(" of the {} window", format_tokens(w)))
+                .unwrap_or_default();
+            format!(
+                "{used} of {} tokens before auto-compaction. Limit: auto-compact at \
+                 {at}{of_window}, from Settings › Agents.",
+                format_tokens(tokens)
+            )
+        }
+        None => format!("{used} tokens in context."),
+    };
+    if let Some(problem) = &meter.problem {
+        tip.push_str(&format!(" Auto-compact at: {problem}."));
+    }
+    Some(tip)
+}
+
+/// Context use (a percentage of the meter's limit, "62% of 200k", when it
+/// is known), and cost where it is a real charge.
+fn usage_label(t: &Transcript, meter: &Meter) -> Option<String> {
     let usage = t.usage.as_ref()?;
     let mut parts = Vec::new();
-    match (context_fill(t), usage.used_tokens) {
-        (Some(fill), _) => parts.push(format!("{}% of context", (fill * 100.0).round())),
-        (None, Some(used)) => parts.push(format!("{} tokens", format_tokens(used))),
+    match (context_fill(t, meter), meter.limit, usage.used_tokens) {
+        (Some(fill), Some(limit), _) => parts.push(format!(
+            "{}% of {}",
+            (fill * 100.0).round(),
+            format_tokens(limit.tokens)
+        )),
+        (_, _, Some(used)) => parts.push(format!("{} tokens", format_tokens(used))),
         _ => {}
     }
     // On a plan login the SDK's cost is notional, not a charge.

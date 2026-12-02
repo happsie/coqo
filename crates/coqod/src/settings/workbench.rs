@@ -171,6 +171,15 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
              agents are not offered skeletons. Each chat can choose its own.",
         )],
     )?;
+    // Its fields come with the providers: `coqo_agents::register_provider`
+    // adds each one's `agents.<id>.auto_compact_at` (#602). Ordered with
+    // the agents' own sections ("Claude Code").
+    cx.register_settings(
+        SettingsSection::new("agents".parse()?, "Agents")
+            .with_description("Settings every agent has, by agent. The chat reads them live.")
+            .with_order(30),
+        std::iter::empty(),
+    )?;
     // Read by the inbox's poller before every poll (#104).
     cx.register_settings(
         SettingsSection::new("inbox".parse()?, "PR Inbox")

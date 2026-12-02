@@ -2521,11 +2521,12 @@ impl ChatTab {
                     .child(billing),
             );
         }
-        if let Some(usage) = usage_label(tr) {
-            let tip = context_tip(tr);
-            let bar = context_fill(tr).map(|fill| {
-                // Sand past 80%, rose past 92%: agents compact or stop
-                // near the limit.
+        let meter = self.meter(cx);
+        if let Some(usage) = usage_label(tr, &meter) {
+            let tip = context_tip(tr, &meter);
+            let bar = context_fill(tr, &meter).map(|fill| {
+                // Sand past 80%, rose past 92% of the limit: agents compact
+                // or stop near it.
                 let color = if fill > 0.92 {
                     p.rose.hsla()
                 } else if fill > 0.8 {
@@ -2639,24 +2640,81 @@ mod tests {
 
     #[test]
     fn the_context_shows_its_fill_and_never_a_made_up_threshold() {
-        use super::super::{context_fill, context_tip, usage_label};
+        use super::super::{Meter, context_fill, context_tip, usage_label};
         let mut t = Transcript::default();
-        assert_eq!(usage_label(&t), None);
+        let none = Meter::new(&t, None);
+        assert_eq!(usage_label(&t, &none), None);
         t.usage = Some(coqo_protocol::methods::agents::Usage {
             used_tokens: Some(124_000),
             context_size: Some(200_000),
             ..Default::default()
         });
-        assert_eq!(context_fill(&t), Some(0.62));
-        assert_eq!(usage_label(&t).as_deref(), Some("62% of context"));
-        let tip = context_tip(&t).unwrap();
-        assert!(tip.starts_with("124k of 200k tokens"), "{tip}");
-        assert!(!tip.contains('%'), "no threshold is reported: {tip}");
-        assert!(!tip.contains("Claude"), "any agent's meter (#604): {tip}");
+        // Nothing set (or empty): the window the agent reports.
+        for setting in [None, Some(""), Some("100%")] {
+            let meter = Meter::new(&t, setting);
+            assert_eq!(context_fill(&t, &meter), Some(0.62));
+            assert_eq!(usage_label(&t, &meter).as_deref(), Some("62% of 200k"));
+            let tip = context_tip(&t, &meter).unwrap();
+            assert!(tip.starts_with("124k of 200k tokens in context"), "{tip}");
+            assert!(
+                tip.contains("the context window the agent reports"),
+                "{tip}"
+            );
+            assert!(!tip.contains('%'), "no threshold is reported: {tip}");
+            assert!(!tip.contains("Claude"), "any agent's meter (#604): {tip}");
+        }
         // Without the size, the tokens only.
         t.usage.as_mut().unwrap().context_size = None;
-        assert_eq!(context_fill(&t), None);
-        assert_eq!(usage_label(&t).as_deref(), Some("124k tokens"));
+        let meter = Meter::new(&t, None);
+        assert_eq!(context_fill(&t, &meter), None);
+        assert_eq!(usage_label(&t, &meter).as_deref(), Some("124k tokens"));
+    }
+
+    #[test]
+    fn the_context_measures_to_the_auto_compact_setting() {
+        use super::super::{Meter, context_fill, context_tip, usage_label};
+        let mut t = Transcript::default();
+        t.usage = Some(coqo_protocol::methods::agents::Usage {
+            used_tokens: Some(124_000),
+            context_size: Some(1_000_000),
+            ..Default::default()
+        });
+        // A percent of the window.
+        let meter = Meter::new(&t, Some("20%"));
+        assert_eq!(context_fill(&t, &meter), Some(0.62));
+        assert_eq!(usage_label(&t, &meter).as_deref(), Some("62% of 200k"));
+        let tip = context_tip(&t, &meter).unwrap();
+        assert_eq!(
+            tip,
+            "124k of 200k tokens before auto-compaction. Limit: auto-compact at 20% of the \
+             1M window, from Settings › Agents."
+        );
+        // Tokens.
+        let meter = Meter::new(&t, Some("248000"));
+        assert_eq!(usage_label(&t, &meter).as_deref(), Some("50% of 248k"));
+        let tip = context_tip(&t, &meter).unwrap();
+        assert!(
+            tip.contains("auto-compact at 248k of the 1M window"),
+            "{tip}"
+        );
+        // Past it, full until the agent compacts.
+        t.usage.as_mut().unwrap().used_tokens = Some(270_000);
+        assert_eq!(context_fill(&t, &meter), Some(1.0));
+        assert_eq!(usage_label(&t, &meter).as_deref(), Some("100% of 248k"));
+        // Text that is not a limit: the window, and the tooltip says why.
+        let meter = Meter::new(&t, Some("lots"));
+        assert_eq!(usage_label(&t, &meter).as_deref(), Some("27% of 1M"));
+        let tip = context_tip(&t, &meter).unwrap();
+        assert!(
+            tip.contains("the context window the agent reports"),
+            "{tip}"
+        );
+        assert!(
+            tip.ends_with(
+                "Auto-compact at: `lots` is not a percent (80%) or a token count (160000, 160k)."
+            ),
+            "{tip}"
+        );
     }
 
     #[test]

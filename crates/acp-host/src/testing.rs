@@ -89,7 +89,8 @@
 //!   adapter's shapes (#604): its modes are `ask` ("Ask first", the
 //!   current one) and `auto`, with no `plan`, and `tool <name>`, `bash`,
 //!   `background` and `subagent` send their tool calls with no `_meta`
-//!   (`tool`'s title is the name).
+//!   (`tool`'s title is the name), and `usage` its `usage_update` with
+//!   none.
 //! - `FAKE_ACP_LOG=<file>`: appends one JSON line per event: `start` (argv
 //!   pid, argv and the `CLAUDE*`/`FAKE_ACP*` variables), then
 //!   each request with its params.
@@ -849,13 +850,20 @@ async fn turn(
             "usage" => notify(
                 &cx,
                 &id,
+                // Like the adapter (0.113): the model in `_meta`, and no
+                // compaction threshold anywhere (#602). A plain agent sends
+                // no `_meta`.
                 acp::SessionUpdate::UsageUpdate(
                     acp::UsageUpdate::new(1200, 200_000)
                         .cost(acp::Cost::new(0.25, "USD"))
                         .meta(
-                            json!({"_claude/model": "fake-model", "email": "me@example.com"})
-                                .as_object()
-                                .cloned(),
+                            (!flag("FAKE_ACP_PLAIN"))
+                                .then(|| {
+                                    json!({"_claude/model": "fake-model", "email": "me@example.com"})
+                                        .as_object()
+                                        .cloned()
+                                })
+                                .flatten(),
                         ),
                 ),
             ),

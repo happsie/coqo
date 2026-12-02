@@ -822,6 +822,110 @@ pub struct Usage {
     pub meta: Option<Value>,
 }
 
+/// The settings key of `provider`'s "Auto-compact at" (#602):
+/// `agents.<provider>.auto_compact_at`. Every registered provider has one.
+///
+/// ACP's `usage_update` reports the tokens in use and the context window,
+/// not where the agent compacts, and the Claude adapter (0.113) reports no
+/// threshold either. So the user says where their agent compacts, and the
+/// context meter measures against that ([`Usage::context_limit`]).
+pub fn auto_compact_setting(provider: &str) -> String {
+    format!("agents.{provider}.auto_compact_at")
+}
+
+/// Where an agent compacts its context, as the user set it in
+/// [`auto_compact_setting`]: a percent of the context window or a token
+/// count.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AutoCompactAt {
+    /// A percent of the window, above 0 and at most 100.
+    Percent(f64),
+    /// A token count.
+    Tokens(u64),
+}
+
+impl AutoCompactAt {
+    /// Reads a setting's text: `80%`, `160000`, `160_000`, `160k` or `1.5m`.
+    /// Empty is `Ok(None)`: the full window. The error says what was
+    /// expected, for the user.
+    pub fn parse(text: &str) -> Result<Option<Self>, String> {
+        let text: String = text
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '_' && *c != ',')
+            .collect();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let wrong = || format!("`{text}` is not a percent (80%) or a token count (160000, 160k)");
+        if let Some(percent) = text.strip_suffix('%') {
+            let p: f64 = percent.parse().map_err(|_| wrong())?;
+            return (p > 0.0 && p <= 100.0)
+                .then_some(Some(Self::Percent(p)))
+                .ok_or_else(wrong);
+        }
+        let lower = text.to_ascii_lowercase();
+        let (number, scale) = match lower.as_bytes().last() {
+            Some(b'k') => (&lower[..lower.len() - 1], 1_000.0),
+            Some(b'm') => (&lower[..lower.len() - 1], 1_000_000.0),
+            _ => (lower.as_str(), 1.0),
+        };
+        let n: f64 = number.parse().map_err(|_| wrong())?;
+        let tokens = (n * scale).round();
+        (n.is_finite() && tokens >= 1.0)
+            .then_some(Some(Self::Tokens(tokens as u64)))
+            .ok_or_else(wrong)
+    }
+
+    /// The tokens it stands for in a `window` of tokens; `None` for a
+    /// percent of an unknown window.
+    pub fn tokens(self, window: Option<u64>) -> Option<u64> {
+        match self {
+            Self::Percent(p) => window.map(|w| (w as f64 * p / 100.0).round() as u64),
+            Self::Tokens(t) => Some(t),
+        }
+    }
+}
+
+/// Where a [`ContextLimit`] comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LimitSource {
+    /// The context window the agent reports (`usage_update.size`).
+    Window,
+    /// The provider's "Auto-compact at" setting.
+    AutoCompact(AutoCompactAt),
+}
+
+/// The limit a context meter measures the tokens in use against.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContextLimit {
+    /// The limit in tokens, above 0.
+    pub tokens: u64,
+    /// Where it comes from.
+    pub source: LimitSource,
+}
+
+impl Usage {
+    /// The meter's limit: where the agent auto-compacts (`auto_compact`,
+    /// from the provider's setting) when that is below the window, else the
+    /// window the agent reports. `None` when neither is known.
+    pub fn context_limit(&self, auto_compact: Option<AutoCompactAt>) -> Option<ContextLimit> {
+        let window = self.context_size.filter(|size| *size > 0);
+        let compact_at = auto_compact.and_then(|at| Some((at, at.tokens(window)?)));
+        match compact_at {
+            Some((at, tokens)) if tokens > 0 && window.is_none_or(|w| tokens < w) => {
+                Some(ContextLimit {
+                    tokens,
+                    source: LimitSource::AutoCompact(at),
+                })
+            }
+            _ => window.map(|tokens| ContextLimit {
+                tokens,
+                source: LimitSource::Window,
+            }),
+        }
+    }
+}
+
 /// Where the agent's usage is billed (from ACP `auth/status`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -2337,5 +2441,75 @@ mod tests {
         assert!(fast.set_value(&ConfigValue::Boolean(true)));
         assert_eq!(fast.value(), ConfigValue::Boolean(true));
         assert_eq!(fast.value_name(), "On");
+    }
+
+    #[test]
+    fn auto_compact_at_reads_a_percent_or_tokens() {
+        let parse = AutoCompactAt::parse;
+        assert_eq!(parse(""), Ok(None));
+        assert_eq!(parse("  "), Ok(None));
+        assert_eq!(parse("80%"), Ok(Some(AutoCompactAt::Percent(80.0))));
+        assert_eq!(parse(" 92.5 % "), Ok(Some(AutoCompactAt::Percent(92.5))));
+        assert_eq!(parse("160000"), Ok(Some(AutoCompactAt::Tokens(160_000))));
+        assert_eq!(parse("160_000"), Ok(Some(AutoCompactAt::Tokens(160_000))));
+        assert_eq!(parse("160k"), Ok(Some(AutoCompactAt::Tokens(160_000))));
+        assert_eq!(parse("1.5M"), Ok(Some(AutoCompactAt::Tokens(1_500_000))));
+        for wrong in ["0%", "120%", "-5", "0", "lots", "%", "k", "nan"] {
+            let e = parse(wrong).unwrap_err();
+            assert!(e.contains("not a percent"), "{wrong}: {e}");
+        }
+    }
+
+    #[test]
+    fn the_context_limit_is_the_auto_compact_point_below_the_window() {
+        let usage = Usage {
+            used_tokens: Some(120_000),
+            context_size: Some(1_000_000),
+            ..Default::default()
+        };
+        let window = ContextLimit {
+            tokens: 1_000_000,
+            source: LimitSource::Window,
+        };
+        // Nothing set: the window the agent reports.
+        assert_eq!(usage.context_limit(None), Some(window));
+        // A percent of it, or tokens.
+        let at = AutoCompactAt::Percent(20.0);
+        assert_eq!(
+            usage.context_limit(Some(at)),
+            Some(ContextLimit {
+                tokens: 200_000,
+                source: LimitSource::AutoCompact(at),
+            })
+        );
+        let at = AutoCompactAt::Tokens(200_000);
+        assert_eq!(usage.context_limit(Some(at)).unwrap().tokens, 200_000);
+        // At or past the window, the window.
+        for at in [
+            AutoCompactAt::Percent(100.0),
+            AutoCompactAt::Tokens(2_000_000),
+        ] {
+            assert_eq!(usage.context_limit(Some(at)), Some(window), "{at:?}");
+        }
+        // No window: tokens still limit, a percent cannot.
+        let unsized_usage = Usage {
+            context_size: None,
+            ..usage
+        };
+        assert_eq!(unsized_usage.context_limit(None), None);
+        assert_eq!(
+            unsized_usage.context_limit(Some(AutoCompactAt::Percent(80.0))),
+            None
+        );
+        assert_eq!(
+            unsized_usage
+                .context_limit(Some(AutoCompactAt::Tokens(200_000)))
+                .map(|l| l.tokens),
+            Some(200_000)
+        );
+        assert_eq!(
+            auto_compact_setting("claude-acp"),
+            "agents.claude-acp.auto_compact_at"
+        );
     }
 }
