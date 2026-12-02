@@ -22,10 +22,15 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use coqo_client::{CONFIG_DIR_ENV, DATA_DIR_ENV, DaemonPaths, RUNTIME_DIR_ENV, connect};
+use coqo_protocol::methods::buffer as bm;
 use coqo_protocol::methods::intellisense::{self as ism, LanguageInfo, LanguageState};
-use coqo_protocol::methods::lsp::{self as lspm, AtParams, NavResult, Pos, ReferencesParams};
-use coqo_protocol::methods::workspace::{self as wsm, OpenParams, WorkspaceId};
+use coqo_protocol::methods::lsp::{
+    self as lspm, AtParams, DiagnosticsResult, DocParams, Location, NavResult, Pos,
+    ReferencesParams, Severity, Target,
+};
+use coqo_protocol::methods::workspace::{self as wsm, OpenParams, RootId, WorkspaceId};
 use coqo_protocol::{Client, ClientConfig};
+use futures_util::StreamExt as _;
 
 const COQOD: &str = env!("CARGO_BIN_EXE_coqod");
 
@@ -119,35 +124,51 @@ async fn found(
     }
 }
 
-async fn smoke(case: Case) {
-    if !enabled() {
-        return;
-    }
-    let budget = Duration::from_secs(
+fn budget() -> Duration {
+    Duration::from_secs(
         std::env::var("COQO_SMOKE_BUDGET")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(600),
-    );
+    )
+}
+
+/// A real `coqod` with a project open in it; stopped when dropped.
+struct Running {
+    client: Client,
+    ws: WorkspaceId,
+    root: RootId,
+    /// The project's folder.
+    project: PathBuf,
+    _daemon: Daemon,
+    _tmp: tempfile::TempDir,
+}
+
+/// Start `coqod` for `server` (its log is `<data>/smoke-<server>.log`) with
+/// `settings` under `[intellisense]`, and open `project` in it: a copy of
+/// it when `copy`, else the folder itself.
+async fn launch(server: &str, project: &Path, copy: bool, settings: &str) -> Running {
     let tmp = tempfile::tempdir().unwrap();
-    let (run, config, project) = (
-        tmp.path().join("run"),
-        tmp.path().join("config"),
-        tmp.path().join(case.fixture),
-    );
+    let (run, config) = (tmp.path().join("run"), tmp.path().join("config"));
     let data = std::env::var_os("COQO_SMOKE_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("smoke-data"));
-    copy_tree(&repo().join("fixtures").join(case.fixture), &project);
+    let project = if copy {
+        let to = tmp.path().join(project.file_name().unwrap());
+        copy_tree(project, &to);
+        to
+    } else {
+        project.to_path_buf()
+    };
     std::fs::create_dir_all(&config).unwrap();
-    let mut settings = String::from("[intellisense]\n");
-    if let Some((language, server)) = case.choose {
-        settings.push_str(&format!("{language}.server = \"{server}\"\n"));
-    }
-    std::fs::write(config.join("settings.toml"), settings).unwrap();
+    std::fs::write(
+        config.join("settings.toml"),
+        format!("[intellisense]\n{settings}"),
+    )
+    .unwrap();
     // Kept after the test, beside the servers' own logs.
     std::fs::create_dir_all(&data).unwrap();
-    let log = std::fs::File::create(data.join(format!("smoke-{}.log", case.server))).unwrap();
+    let log = std::fs::File::create(data.join(format!("smoke-{server}.log"))).unwrap();
     let daemon = Daemon(
         Command::new(COQOD)
             .args(["--foreground", "--always-on"])
@@ -181,12 +202,26 @@ async fn smoke(case: Case) {
         })
         .await
         .unwrap();
-    let root = ws.roots[0].id;
-    let ext = case.path.rsplit('.').next().unwrap();
-    let lang = row(&client, &ws.id, ext).await;
-    client
+    Running {
+        client,
+        root: ws.roots[0].id,
+        ws: ws.id,
+        project,
+        _daemon: daemon,
+        _tmp: tmp,
+    }
+}
+
+/// Turn on the language of `.ext` files in the bolt (installing Coqo's
+/// pinned server if it is missing) and wait until its row is `ready`:
+/// that row, and how long it took. Panics if it stops, can't run, or is not
+/// ready within the budget.
+async fn turn_on(r: &Running, ext: &str) -> (LanguageInfo, Duration) {
+    let budget = budget();
+    let lang = row(&r.client, &r.ws, ext).await;
+    r.client
         .request::<ism::Set>(ism::SetParams {
-            workspace: ws.id.clone(),
+            workspace: r.ws.clone(),
             language: lang.id.clone(),
             on: true,
         })
@@ -195,8 +230,8 @@ async fn smoke(case: Case) {
     // On, and installed if it was missing: it must reach `ready`.
     let t0 = Instant::now();
     let mut last = None;
-    let ready = loop {
-        let lang = row(&client, &ws.id, ext).await;
+    loop {
+        let lang = row(&r.client, &r.ws, ext).await;
         let word = (lang.state, lang.message.clone());
         if last.as_ref() != Some(&word) {
             eprintln!(
@@ -209,22 +244,41 @@ async fn smoke(case: Case) {
             last = Some(word);
         }
         match lang.state {
-            LanguageState::Ready => break lang,
-            LanguageState::Failed => panic!("{} stopped: {:?}", case.server, lang.message),
+            LanguageState::Ready => return (lang, t0.elapsed()),
+            LanguageState::Failed => panic!("{} stopped: {:?}", lang.server, lang.message),
             // Not installable here, or its install failed: the row says why.
             LanguageState::Missing if lang.install.is_none() || lang.message.is_some() => {
-                panic!("{} can't run here: {:?}", case.server, lang.message)
+                panic!("{} can't run here: {:?}", lang.server, lang.message)
             }
             _ => {}
         }
         assert!(
             t0.elapsed() < budget,
             "{} not ready after {budget:?}: {lang:?}",
-            case.server
+            lang.server
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
-    };
-    let ready_after = t0.elapsed();
+    }
+}
+
+async fn smoke(case: Case) {
+    if !enabled() {
+        return;
+    }
+    let mut settings = String::new();
+    if let Some((language, server)) = case.choose {
+        settings.push_str(&format!("{language}.server = \"{server}\"\n"));
+    }
+    let r = launch(
+        case.server,
+        &repo().join("fixtures").join(case.fixture),
+        true,
+        &settings,
+    )
+    .await;
+    let (client, ws, root) = (&r.client, &r.ws, r.root);
+    let ext = case.path.rsplit('.').next().unwrap();
+    let (ready, ready_after) = turn_on(&r, ext).await;
     assert_eq!(
         ready.server, case.server,
         "the language runs another server"
@@ -238,7 +292,7 @@ async fn smoke(case: Case) {
     let t1 = Instant::now();
     let definition = client
         .request::<lspm::Definition>(AtParams {
-            workspace: ws.id.clone(),
+            workspace: ws.clone(),
             root,
             path: case.path.into(),
             at,
@@ -246,11 +300,11 @@ async fn smoke(case: Case) {
         })
         .await;
     let definition_took = t1.elapsed();
-    let definitions = found("definition", &definition, &client, &ws.id, ext).await;
+    let definitions = found("definition", &definition, client, ws, ext).await;
     let t2 = Instant::now();
     let references = client
         .request::<lspm::References>(ReferencesParams {
-            workspace: ws.id.clone(),
+            workspace: ws.clone(),
             root,
             path: case.path.into(),
             at,
@@ -259,7 +313,7 @@ async fn smoke(case: Case) {
         })
         .await;
     let references_took = t2.elapsed();
-    let references = found("references", &references, &client, &ws.id, ext).await;
+    let references = found("references", &references, client, ws, ext).await;
     println!(
         "SMOKE {} ready in {:.1}s; definition: {definitions} in {:.2}s; references: {references} in {:.2}s",
         case.server,
@@ -267,7 +321,7 @@ async fn smoke(case: Case) {
         definition_took.as_secs_f64(),
         references_took.as_secs_f64(),
     );
-    drop(daemon);
+    drop(r);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -352,6 +406,768 @@ async fn smoke_phpactor() {
         at: (19, 32),
     })
     .await;
+}
+
+// ---- Kotlin's real-server checklist (#82) ---------------------------------
+
+/// Where to check one item: the `nth` (0-based) `needle` in a file, `skip`
+/// bytes into it.
+#[derive(Clone, Copy, Debug)]
+struct KtSpot {
+    path: &'static str,
+    needle: &'static str,
+    nth: usize,
+    skip: usize,
+}
+
+const fn spot(path: &'static str, needle: &'static str, skip: usize) -> KtSpot {
+    KtSpot {
+        path,
+        needle,
+        nth: 0,
+        skip,
+    }
+}
+
+/// One project's checklist: what each item asks, and what it must find.
+struct KotlinCase {
+    /// The folder, from `fixtures/` (copied) or a path (used in place).
+    project: PathBuf,
+    copy: bool,
+    /// Hover here must say this.
+    hover: (KtSpot, &'static str),
+    /// Go to definition here lands in this file of the project.
+    definition: (KtSpot, &'static str),
+    /// Go to definition here lands outside the project: the Kotlin
+    /// standard library, a dependency's JAR, the JDK.
+    libraries: Vec<(&'static str, KtSpot)>,
+    /// References here: at least this many, in at least two files.
+    references: (KtSpot, usize),
+    /// Go to implementation here finds at least one.
+    implementation: KtSpot,
+    /// The outline of this file has this symbol.
+    outline: (&'static str, &'static str),
+    /// Workspace symbols for this query find it.
+    workspace_symbol: &'static str,
+    /// Completion here offers this label.
+    completion: (KtSpot, &'static str),
+    /// Signature help here has a signature with this in its label.
+    signature: (KtSpot, &'static str),
+    /// A line of a class body: the item edits insert before it.
+    body_line: KtSpot,
+}
+
+impl KotlinCase {
+    /// `fixtures/checkout-service`: Maven, Kotlin and Java in two modules.
+    fn checkout_service() -> Self {
+        const SVC: &str = "checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt";
+        const MONEY: &str = "checkout-core/src/main/kotlin/com/acme/checkout/pricing/Money.kt";
+        const RULE: &str =
+            "checkout-core/src/main/kotlin/com/acme/checkout/pricing/DiscountRule.kt";
+        Self {
+            project: repo().join("fixtures/checkout-service"),
+            copy: true,
+            hover: (spot(SVC, "roundToCents(discount", 1), "BigDecimal"),
+            definition: (spot(SVC, "roundToCents(discount", 1), "Money.kt"),
+            libraries: vec![
+                ("the Kotlin standard library", spot(SVC, "maxOfOrNull", 1)),
+                ("a JAR (Spring)", spot(SVC, "@Service", 1)),
+                ("the JDK", spot(SVC, "BigDecimal.ZERO", 1)),
+            ],
+            references: (spot(MONEY, "fun roundToCents(", 4), 3),
+            implementation: spot(RULE, "interface DiscountRule", 10),
+            outline: (SVC, "volumeDiscount"),
+            workspace_symbol: "DiscountService",
+            completion: (spot(SVC, "order.subtotal()", 6), "subtotal"),
+            signature: (spot(SVC, "roundToCents(discount", 13), "amount"),
+            body_line: spot(SVC, "    fun volumeDiscount(", 0),
+        }
+    }
+
+    /// sksamuel/hoplite (Gradle, `build.gradle.kts`, 30 modules), cloned
+    /// at `COQO_KOTLIN_GRADLE_PROJECT` (checked at dc9bef8).
+    fn hoplite(path: PathBuf) -> Self {
+        const LOADER: &str = "hoplite-core/src/main/kotlin/com/sksamuel/hoplite/ConfigLoader.kt";
+        const DECODER: &str =
+            "hoplite-core/src/main/kotlin/com/sksamuel/hoplite/decoder/Decoder.kt";
+        Self {
+            project: path,
+            copy: false,
+            hover: (
+                spot(LOADER, "ConfigLoaderBuilder.default()", 21),
+                "ConfigLoaderBuilder",
+            ),
+            definition: (
+                spot(LOADER, "ConfigLoaderBuilder.default()", 1),
+                "ConfigLoaderBuilder.kt",
+            ),
+            libraries: vec![
+                ("the Kotlin standard library", spot(LOADER, "toList()", 1)),
+                ("the JDK", spot(LOADER, "java.lang.RuntimeException", 10)),
+            ],
+            references: (spot(DECODER, "interface Decoder<T>", 10), 3),
+            implementation: spot(DECODER, "interface Decoder<T>", 10),
+            outline: (LOADER, "loadConfigOrThrow"),
+            workspace_symbol: "ConfigLoaderBuilder",
+            completion: (spot(LOADER, "ConfigLoaderBuilder.default()", 20), "default"),
+            signature: (spot(LOADER, "throw ConfigException(err)", 22), "msg"),
+            body_line: spot(LOADER, "  companion object", 0),
+        }
+    }
+}
+
+/// `spot`'s position in `text`.
+fn pos_in(text: &str, s: KtSpot) -> Pos {
+    let off = text
+        .match_indices(s.needle)
+        .nth(s.nth)
+        .unwrap_or_else(|| panic!("{:?} not in {}", s.needle, s.path))
+        .0
+        + s.skip;
+    let line = text[..off].matches('\n').count();
+    let col = off - text[..off].rfind('\n').map_or(0, |i| i + 1);
+    Pos::new(line as u32, col as u32)
+}
+
+/// What one item found, for the PR.
+struct Outcome {
+    item: &'static str,
+    ok: bool,
+    detail: String,
+}
+
+/// Ask `ask` until `good` holds, for up to 90 s: a server answers some
+/// requests only once it has analysed the file. What it said last, and
+/// whether it was good.
+async fn until<T: std::fmt::Debug, F, Fut>(ask: F, good: impl Fn(&T) -> bool) -> (T, bool)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    until_within(Duration::from_secs(90), ask, good).await
+}
+
+/// [`until`], for up to `limit`.
+async fn until_within<T: std::fmt::Debug, F, Fut>(
+    limit: Duration,
+    ask: F,
+    good: impl Fn(&T) -> bool,
+) -> (T, bool)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    let t0 = Instant::now();
+    loop {
+        let r = ask().await;
+        if good(&r) {
+            return (r, true);
+        }
+        if t0.elapsed() > limit {
+            return (r, false);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// An open buffer the test edits, as the UI does: unsaved.
+struct Buffer {
+    id: bm::BufferId,
+    replica: bm::ReplicaId,
+    rev: u64,
+    seq: u64,
+    changes: coqo_protocol::Subscription<bm::Changes>,
+}
+
+impl Buffer {
+    async fn open(r: &Running, path: &str) -> (Self, String) {
+        let o = r
+            .client
+            .request::<bm::Open>(bm::OpenParams {
+                workspace: r.ws.clone(),
+                root: r.root,
+                path: path.into(),
+                replica: None,
+            })
+            .await
+            .unwrap();
+        let changes = r
+            .client
+            .subscribe::<bm::Changes>(bm::ChangesParams { buffer: o.buffer }, None)
+            .await
+            .unwrap();
+        (
+            Self {
+                id: o.buffer,
+                replica: o.replica,
+                rev: o.rev,
+                seq: 0,
+                changes,
+            },
+            o.text,
+        )
+    }
+
+    /// Replace `range` (UTF-8 offsets) with `text`, and wait until the
+    /// daemon has it.
+    async fn edit(&mut self, r: &Running, range: std::ops::Range<usize>, text: &str) {
+        self.seq += 1;
+        r.client
+            .notify::<bm::Edit>(bm::EditParams {
+                buffer: self.id,
+                replica: self.replica.clone(),
+                base_rev: self.rev,
+                client_seq: self.seq,
+                edits: vec![bm::TextEdit::new(range, text)],
+            })
+            .await
+            .unwrap();
+        self.rev += 1;
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(20), self.changes.next())
+                .await
+                .expect("the edit acknowledged")
+                .unwrap()
+                .unwrap();
+            if ev.event.rev >= self.rev {
+                return;
+            }
+        }
+    }
+}
+
+fn outside(l: &Location) -> bool {
+    !matches!(l.target, Target::Workspace { .. })
+}
+
+fn doc(r: &Running, path: &str) -> DocParams {
+    DocParams {
+        workspace: r.ws.clone(),
+        root: r.root,
+        path: path.into(),
+        rev: None,
+    }
+}
+
+fn at(r: &Running, path: &str, p: Pos) -> AtParams {
+    AtParams {
+        workspace: r.ws.clone(),
+        root: r.root,
+        path: path.into(),
+        at: p,
+        rev: None,
+    }
+}
+
+fn errors(d: &Result<DiagnosticsResult, impl std::fmt::Debug>) -> Vec<String> {
+    d.as_ref()
+        .map(|d| {
+            d.diagnostics
+                .iter()
+                .filter(|x| x.severity == Some(Severity::Error))
+                .map(|x| x.message.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn has_symbol(symbols: &[lspm::DocumentSymbol], name: &str) -> bool {
+    symbols
+        .iter()
+        .any(|s| s.name.contains(name) || has_symbol(&s.children, name))
+}
+
+/// Every item of #82's checklist that the daemon answers, against the real
+/// kotlin-lsp, through `coqod` as the UI asks it: the bolt turns Kotlin on
+/// (installing kotlin-lsp if missing), then hover, navigation, outline,
+/// symbols, completion, signature help, diagnostics, formatting and a crash
+/// with unsaved text. Prints a `CHECK <item>: PASS|FAIL …` line per item
+/// for the PR, and fails naming every item that did not pass.
+async fn kotlin_checklist(case: KotlinCase) {
+    let r = launch(
+        "kotlin-lsp",
+        &case.project,
+        case.copy,
+        "kotlin.server = \"kotlin-lsp\"\n",
+    )
+    .await;
+    let mut out: Vec<Outcome> = Vec::new();
+    let mut note = |item: &'static str, ok: bool, detail: String| {
+        println!(
+            "CHECK {item}: {} {detail}",
+            if ok { "PASS" } else { "FAIL" }
+        );
+        out.push(Outcome { item, ok, detail });
+    };
+    let (ready, took) = turn_on(&r, "kt").await;
+    note(
+        "startup ends in ready",
+        ready.message.is_none(),
+        format!(
+            "in {:.1}s, version {:?}, message {:?}",
+            took.as_secs_f64(),
+            ready.server_label,
+            ready.message
+        ),
+    );
+    let text = |path: &str| std::fs::read_to_string(r.project.join(path)).unwrap();
+
+    // Hover.
+    let (s, want) = case.hover;
+    let p = pos_in(&text(s.path), s);
+    let (h, ok) = until(
+        || r.client.request::<lspm::HoverInfo>(at(&r, s.path, p)),
+        |h| {
+            h.as_ref()
+                .is_ok_and(|h| h.hovers.iter().any(|x| x.contents.value.contains(want)))
+        },
+    )
+    .await;
+    let shown = h
+        .as_ref()
+        .ok()
+        .and_then(|h| h.hovers.first())
+        .map(|x| x.contents.value.chars().take(120).collect::<String>());
+    note("hover", ok, format!("{shown:?}"));
+
+    // Definition in the project.
+    let (s, file) = case.definition;
+    let p = pos_in(&text(s.path), s);
+    let t = Instant::now();
+    let (d, ok) = until(
+        || r.client.request::<lspm::Definition>(at(&r, s.path, p)),
+        |d| {
+            d.as_ref()
+                .is_ok_and(|d| d.locations.iter().any(|l| l.uri.ends_with(file)))
+        },
+    )
+    .await;
+    note(
+        "definition in the project",
+        ok,
+        format!(
+            "{} ms, {:?}",
+            t.elapsed().as_millis(),
+            d.map(|d| d.locations.first().map(|l| l.uri.clone()))
+        ),
+    );
+
+    // Definition into libraries, and their text.
+    for (what, s) in &case.libraries {
+        let p = pos_in(&text(s.path), *s);
+        let (d, ok) = until(
+            || r.client.request::<lspm::Definition>(at(&r, s.path, p)),
+            |d| d.as_ref().is_ok_and(|d| d.locations.iter().any(outside)),
+        )
+        .await;
+        let mut detail = format!(
+            "{:?}",
+            d.as_ref()
+                .map(|d| d.locations.first().map(|l| l.target.clone()))
+        );
+        let mut ok = ok;
+        if let Ok(d) = &d
+            && let Some(l) = d.locations.iter().find(|l| outside(l))
+            && let Target::Virtual {
+                fetchable: true, ..
+            } = &l.target
+        {
+            let v = r
+                .client
+                .request::<lspm::VirtualDocument>(lspm::VirtualDocumentParams {
+                    workspace: r.ws.clone(),
+                    uri: l.uri.clone(),
+                    server: l.server.clone(),
+                })
+                .await;
+            ok &= v.as_ref().is_ok_and(|v| !v.text.is_empty());
+            detail.push_str(&format!(
+                "; text: {:?}",
+                v.map(|v| v.text.chars().take(60).collect::<String>())
+            ));
+        }
+        note(
+            match *what {
+                "the JDK" => "definition into the JDK",
+                "a JAR (Spring)" => "definition into a JAR",
+                _ => "definition into the Kotlin standard library",
+            },
+            ok,
+            detail,
+        );
+    }
+
+    // References.
+    let (s, at_least) = case.references;
+    let p = pos_in(&text(s.path), s);
+    let (refs, ok) = until(
+        || {
+            r.client.request::<lspm::References>(ReferencesParams {
+                workspace: r.ws.clone(),
+                root: r.root,
+                path: s.path.into(),
+                at: p,
+                rev: None,
+                include_declaration: true,
+            })
+        },
+        |x| {
+            x.as_ref().is_ok_and(|x| {
+                let files: std::collections::BTreeSet<_> =
+                    x.locations.iter().map(|l| l.uri.as_str()).collect();
+                x.locations.len() >= at_least && files.len() >= 2
+            })
+        },
+    )
+    .await;
+    note(
+        "find references",
+        ok,
+        format!("{:?}", refs.map(|x| x.locations.len())),
+    );
+
+    // Implementation.
+    let s = case.implementation;
+    let p = pos_in(&text(s.path), s);
+    let (imp, ok) = until(
+        || r.client.request::<lspm::Implementation>(at(&r, s.path, p)),
+        |x| x.as_ref().is_ok_and(|x| !x.locations.is_empty()),
+    )
+    .await;
+    note(
+        "go to implementation",
+        ok,
+        format!(
+            "{:?}",
+            imp.map(|x| x
+                .locations
+                .iter()
+                .map(|l| l.uri.rsplit('/').next().unwrap_or("").to_owned())
+                .collect::<Vec<_>>())
+        ),
+    );
+
+    // Outline and workspace symbols.
+    let (path, name) = case.outline;
+    let (o, ok) = until(
+        || r.client.request::<lspm::DocumentSymbols>(doc(&r, path)),
+        |x| x.as_ref().is_ok_and(|x| has_symbol(&x.symbols, name)),
+    )
+    .await;
+    note(
+        "outline (document symbols)",
+        ok,
+        format!("{:?} symbols", o.map(|x| x.symbols.len())),
+    );
+    let q = case.workspace_symbol;
+    let (w, ok) = until(
+        || {
+            r.client
+                .request::<lspm::WorkspaceSymbols>(lspm::WorkspaceSymbolsParams {
+                    workspace: r.ws.clone(),
+                    query: q.into(),
+                    limit: Some(50),
+                })
+        },
+        |x| {
+            x.as_ref().is_ok_and(|x| {
+                x.symbols
+                    .iter()
+                    .any(|s| s.name == q && s.server == "kotlin-lsp")
+            })
+        },
+    )
+    .await;
+    note(
+        "workspace symbols",
+        ok,
+        format!("{:?} found", w.map(|x| x.symbols.len())),
+    );
+
+    // Completion and signature help.
+    let (s, label) = case.completion;
+    let p = pos_in(&text(s.path), s);
+    let (c, ok) = until(
+        || {
+            r.client
+                .request::<lspm::Completion>(lspm::CompletionParams {
+                    workspace: r.ws.clone(),
+                    root: r.root,
+                    path: s.path.into(),
+                    at: p,
+                    rev: None,
+                    trigger: Some(".".into()),
+                })
+        },
+        |x| {
+            x.as_ref()
+                .is_ok_and(|x| x.items.iter().any(|i| i.label.starts_with(label)))
+        },
+    )
+    .await;
+    note(
+        "completion",
+        ok,
+        format!("{:?} items", c.map(|x| x.items.len())),
+    );
+    let (s, want) = case.signature;
+    let p = pos_in(&text(s.path), s);
+    let (sh, ok) = until(
+        || {
+            r.client
+                .request::<lspm::SignatureHelpInfo>(at(&r, s.path, p))
+        },
+        |x| {
+            x.as_ref().is_ok_and(|x| {
+                x.help
+                    .as_ref()
+                    .is_some_and(|h| h.signatures.iter().any(|g| g.label.contains(want)))
+            })
+        },
+    )
+    .await;
+    note(
+        "signature help",
+        ok,
+        format!(
+            "{:?}",
+            sh.map(|x| x
+                .help
+                .and_then(|h| h.signatures.first().map(|g| g.label.clone())))
+        ),
+    );
+
+    // Diagnostics: an error in the unsaved buffer shows, then clears.
+    let s = case.body_line;
+    let (mut buf, opened) = Buffer::open(&r, s.path).await;
+    // Start from the file on disk. A Gradle project is used in place with
+    // a kept data directory, so the daemon's journal can bring back the
+    // unsaved edits of an earlier run that ended before its last edit was
+    // written (the daemon is killed when a run ends).
+    let original = std::fs::read_to_string(r.project.join(s.path)).unwrap();
+    if opened != original {
+        buf.edit(&r, 0..opened.len(), &original).await;
+    }
+    let line_at = original.find(s.needle).unwrap();
+    let bad = "    val coqoBroken: Int = \"no\"\n";
+    let (d0, _) = until(
+        || r.client.request::<lspm::Diagnostics>(doc(&r, s.path)),
+        |d| d.is_ok(),
+    )
+    .await;
+    let before = errors(&d0);
+    buf.edit(&r, line_at..line_at, bad).await;
+    let t = Instant::now();
+    let (d, shown) = until(
+        || r.client.request::<lspm::Diagnostics>(doc(&r, s.path)),
+        |d| errors(d).len() > before.len(),
+    )
+    .await;
+    let shown_in = t.elapsed();
+    let new: Vec<String> = errors(&d)
+        .into_iter()
+        .filter(|e| !before.contains(e))
+        .collect();
+    buf.edit(&r, line_at..line_at + bad.len(), "").await;
+    let (d, cleared) = until(
+        || r.client.request::<lspm::Diagnostics>(doc(&r, s.path)),
+        |d| errors(d).len() <= before.len(),
+    )
+    .await;
+    note(
+        "diagnostics appear and clear",
+        shown && cleared,
+        format!(
+            "{new:?} in {} ms; before {before:?}; after {:?}",
+            shown_in.as_millis(),
+            errors(&d)
+        ),
+    );
+
+    // Format document: a badly spaced line comes back formatted.
+    let messy = "    fun   coqoMessy( )  :Int=1\n";
+    buf.edit(&r, line_at..line_at, messy).await;
+    let messy_line = original[..line_at].matches('\n').count() as u32;
+    let (f, ok) = until(
+        || {
+            r.client.request::<lspm::Format>(lspm::FormatParams {
+                workspace: r.ws.clone(),
+                root: r.root,
+                path: s.path.into(),
+                range: None,
+                rev: None,
+                tab_size: 4,
+                insert_spaces: true,
+                file_indent: true,
+                apply: false,
+            })
+        },
+        |x| {
+            x.as_ref().is_ok_and(|x| {
+                x.edits
+                    .iter()
+                    .any(|e| e.range.start.line <= messy_line && e.range.end.line >= messy_line)
+            })
+        },
+    )
+    .await;
+    note(
+        "format document",
+        ok,
+        format!("{:?}", f.map(|x| (x.server, x.edits.len(), x.problems))),
+    );
+    buf.edit(&r, line_at..line_at + messy.len(), "").await;
+
+    // A crash: the server comes back with the unsaved text.
+    let probe = "    fun coqoUnsavedProbe(): Int = 42\n";
+    buf.edit(&r, line_at..line_at, probe).await;
+    let pid = {
+        let servers = r
+            .client
+            .request::<lspm::Servers>(lspm::ServersParams {
+                workspace: r.ws.clone(),
+            })
+            .await
+            .unwrap();
+        servers
+            .servers
+            .iter()
+            .find(|s| s.id == "kotlin-lsp")
+            .and_then(|s| s.instances.first())
+            .and_then(|i| i.pid)
+    };
+    let mut ok = false;
+    let mut detail = format!("pid {pid:?}");
+    if let Some(pid) = pid {
+        let killed = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .is_ok_and(|s| s.success());
+        let t = Instant::now();
+        // Down, then up again.
+        let (_, went) = until(
+            || async {
+                r.client
+                    .request::<lspm::Servers>(lspm::ServersParams {
+                        workspace: r.ws.clone(),
+                    })
+                    .await
+                    .unwrap()
+                    .servers
+                    .into_iter()
+                    .find(|s| s.id == "kotlin-lsp")
+                    .and_then(|s| s.instances.first().and_then(|i| i.pid))
+            },
+            |now| *now != Some(pid),
+        )
+        .await;
+        // A restarted server imports the project again, as at startup, so
+        // it gets the startup's budget.
+        let (row_now, back) = until_within(
+            budget(),
+            || row(&r.client, &r.ws, "kt"),
+            |l| l.state == LanguageState::Ready,
+        )
+        .await;
+        let (o, sees) = until(
+            || r.client.request::<lspm::DocumentSymbols>(doc(&r, s.path)),
+            |x| {
+                x.as_ref()
+                    .is_ok_and(|x| has_symbol(&x.symbols, "coqoUnsavedProbe"))
+            },
+        )
+        .await;
+        ok = killed && went && back && sees;
+        detail = format!(
+            "killed {killed}, restarted {went}, ready again {back} in {:.1}s ({:?}), \
+             sees the unsaved text {sees} ({:?} symbols)",
+            t.elapsed().as_secs_f64(),
+            row_now.message,
+            o.map(|x| x.symbols.len())
+        );
+    }
+    note("crash: back with the unsaved text", ok, detail);
+    buf.edit(&r, line_at..line_at + probe.len(), "").await;
+
+    let failed: Vec<String> = out
+        .iter()
+        .filter(|o| !o.ok)
+        .map(|o| format!("{}: {}", o.item, o.detail))
+        .collect();
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
+async fn kotlin_checklist_maven() {
+    if !enabled() {
+        return;
+    }
+    kotlin_checklist(KotlinCase::checkout_service()).await;
+}
+
+/// A real open-source Gradle project with `build.gradle.kts`: clone
+/// sksamuel/hoplite shallowly outside the repository and set
+/// `COQO_KOTLIN_GRADLE_PROJECT` to it. Its first import downloads Gradle,
+/// a JDK 11 toolchain and the dependencies.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
+async fn kotlin_checklist_gradle() {
+    if !enabled() {
+        return;
+    }
+    let Some(path) = std::env::var_os("COQO_KOTLIN_GRADLE_PROJECT") else {
+        eprintln!("skipped: set COQO_KOTLIN_GRADLE_PROJECT to a clone of sksamuel/hoplite");
+        return;
+    };
+    kotlin_checklist(KotlinCase::hoplite(PathBuf::from(path))).await;
+}
+
+/// A Maven import that fails (a pom.xml that is not XML) ends ready, and
+/// the row says the import failed: before #82 it read plain "ready", and
+/// every click found nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
+async fn kotlin_failed_import_is_said() {
+    if !enabled() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("broken-pom");
+    let fixture = repo().join("fixtures/checkout-service");
+    std::fs::create_dir_all(project.join(".mvn/wrapper")).unwrap();
+    std::fs::create_dir_all(project.join("src/main/kotlin")).unwrap();
+    std::fs::copy(fixture.join("mvnw"), project.join("mvnw")).unwrap();
+    std::fs::copy(
+        fixture.join(".mvn/wrapper/maven-wrapper.properties"),
+        project.join(".mvn/wrapper/maven-wrapper.properties"),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("pom.xml"),
+        "<project><modelVersion>4.0.0</modelVersion><groupId>a</groupId>\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("src/main/kotlin/Main.kt"),
+        "fun main() = println(\"hi\")\n",
+    )
+    .unwrap();
+    let r = launch(
+        "kotlin-lsp-failed",
+        &project,
+        false,
+        "kotlin.server = \"kotlin-lsp\"\n",
+    )
+    .await;
+    let (ready, took) = turn_on(&r, "kt").await;
+    println!(
+        "CHECK a failed import is said: {:.1}s, {:?}",
+        took.as_secs_f64(),
+        ready.message
+    );
+    let m = ready.message.unwrap_or_default();
+    assert!(m.contains("Maven import of the project failed"), "{m}");
 }
 
 // ---- Accuracy of navigation without a server (#574) ----------------------

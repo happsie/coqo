@@ -3065,7 +3065,7 @@ impl LspManager {
             };
             if let Some(notice) = f(&said) {
                 claimed = true;
-                self.set_notice(inst, notice);
+                self.said_notice(inst, notice);
             }
         }
         match method {
@@ -3215,6 +3215,17 @@ impl LspManager {
             }
             _ => {}
         }
+    }
+
+    /// A notice `inst`'s definition read from what it said: set (or
+    /// cleared), unless the definition keeps the first cause it said
+    /// ([`ServerDef::notice_keeps_cause`](crate::registry::ServerDef::notice_keeps_cause))
+    /// and one is already shown.
+    fn said_notice(&self, inst: &Instance, notice: Option<String>) {
+        if notice.is_some() && inst.def.notice_keeps_cause && inst.status().notice.is_some() {
+            return;
+        }
+        self.set_notice(inst, notice);
     }
 
     /// Set (or clear) `inst`'s notice, telling followers when it changed.
@@ -3541,7 +3552,7 @@ fn follow_stderr(
                 && let Some(notice) = f(&Said::Stderr(line))
                 && let Some(m) = mgr.upgrade()
             {
-                m.set_notice(&inst, notice);
+                m.said_notice(&inst, notice);
             }
         }
     });

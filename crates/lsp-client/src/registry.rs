@@ -808,6 +808,11 @@ pub struct ServerDef {
     pub accept: Option<AcceptFn>,
     /// Turns what it says into a notice for the user.
     pub notice: Option<NoticeFn>,
+    /// Its first notice stays until [`notice`](Self::notice) clears it or
+    /// the server restarts: a later summary ("Gradle sync failed") does not
+    /// replace the cause it said first ("needs a JDK 17"). Without it, the
+    /// latest notice wins.
+    pub notice_keeps_cause: bool,
     /// What the user must bring: Coqo never installs it (its licence is
     /// the user's), and the bolt says this and links its docs instead.
     pub needs: Option<Needs>,
@@ -856,6 +861,7 @@ impl ServerDef {
             known_places: Vec::new(),
             accept: None,
             notice: None,
+            notice_keeps_cause: false,
             needs: None,
             per_language: false,
             globs: Arc::default(),
@@ -1051,6 +1057,13 @@ impl ServerDef {
     /// With notices in its own words.
     pub fn notice(mut self, notice: NoticeFn) -> Self {
         self.notice = Some(notice);
+        self
+    }
+
+    /// Its first notice stays until it clears it
+    /// ([`notice_keeps_cause`](Self::notice_keeps_cause)).
+    pub fn keep_first_notice(mut self) -> Self {
+        self.notice_keeps_cause = true;
         self
     }
 

@@ -425,20 +425,61 @@ pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
         }
         Said::Stderr(line) if about_terms(line) => Some(Some(with_note(line))),
         Said::Notification { method, params } if method == IMPORT_STATE => {
-            (params.get("phase").and_then(Value::as_str) == Some("FAILED"))
-                .then(|| Some(import_failed(params)))
+            import_problem(params).map(Some)
         }
         _ => None,
     }
 }
 
-/// "The Gradle import of the project failed…", from an
-/// `intellij/workspaceImportState` whose phase is `FAILED` (#522): the
-/// server is ready then, but knows nothing of the project's modules.
-fn import_failed(params: &Value) -> String {
-    let tool = params
-        .pointer("/folders/0/tool")
-        .and_then(Value::as_str)
+/// What went wrong with the project import, from an
+/// `intellij/workspaceImportState` (#522, #82): its phase `FAILED`, or a
+/// folder whose `status` is `FAILED` or `BLOCKED`. The IntelliJ family
+/// (kotlin-lsp 271) reports a failed Maven or Gradle import as phase
+/// `FINISHED` with the folder `FAILED`, and a folder it would not import
+/// (no build, or both Gradle and Maven) as `BLOCKED`: the server is ready
+/// then, but knows nothing of the project's modules and libraries. `None`:
+/// nothing went wrong, or it is not over.
+pub(crate) fn import_problem(params: &Value) -> Option<String> {
+    let folders = params
+        .get("folders")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let status = |f: &Value, want: &str| f.get("status").and_then(Value::as_str) == Some(want);
+    if let Some(f) = folders.iter().find(|f| status(f, "BLOCKED")) {
+        return Some(import_blocked(
+            f.get("message").and_then(Value::as_str).unwrap_or(""),
+        ));
+    }
+    if let Some(f) = folders.iter().find(|f| status(f, "FAILED")) {
+        return Some(import_failed(f.get("tool").and_then(Value::as_str)));
+    }
+    (params.get("phase").and_then(Value::as_str) == Some("FAILED"))
+        .then(|| import_failed(params.pointer("/folders/0/tool").and_then(Value::as_str)))
+}
+
+/// Why a folder was not imported, from its `BLOCKED` reason.
+fn import_blocked(reason: &str) -> String {
+    match reason {
+        "ambiguousBuildSystem" => "The project has both a Gradle and a Maven build, and the \
+             server imports only one when told which: it imported neither, so code in other \
+             modules and libraries won't resolve."
+            .to_owned(),
+        "noBuildSystemFound" => "The server found no Maven or Gradle build in the project \
+             root, so it imported nothing: code in other modules and libraries won't resolve. \
+             Open the folder that has the pom.xml or build.gradle.kts."
+            .to_owned(),
+        other => format!(
+            "The server skipped the project import ({other}): code in other modules and \
+             libraries won't resolve. The server's log says why."
+        ),
+    }
+}
+
+/// "The Gradle import of the project failed…": the server is ready, but
+/// knows nothing of the project's modules.
+fn import_failed(tool: Option<&str>) -> String {
+    let tool = tool
         .map(|t| {
             let mut c = t.chars();
             c.next()
@@ -706,6 +747,36 @@ mod tests {
                 .starts_with("The project import failed")
         );
         assert_eq!(said(json!({"phase": "FINISHED"})), None);
+        // How kotlin-lsp 271 says a Maven or Gradle import failed: the
+        // phase is over, the folder failed (#82).
+        let text = said(json!({
+            "phase": "FINISHED",
+            "folders": [{"folderUri": "file:///w/", "tool": "maven", "status": "FAILED",
+                         "message": "Failed to import Maven project"}],
+        }))
+        .flatten()
+        .unwrap();
+        assert!(
+            text.starts_with("The Maven import of the project failed"),
+            "{text}"
+        );
+        // A folder it would not import.
+        let text = said(json!({
+            "phase": "FINISHED",
+            "folders": [{"folderUri": "file:///w/", "status": "BLOCKED",
+                         "message": "ambiguousBuildSystem"}],
+        }))
+        .flatten()
+        .unwrap();
+        assert!(text.contains("both a Gradle and a Maven build"), "{text}");
+        // A finished import says nothing, so a license notice stays.
+        assert_eq!(
+            said(json!({
+                "phase": "FINISHED",
+                "folders": [{"folderUri": "file:///w/", "tool": "maven", "status": "SUCCESS"}],
+            })),
+            None
+        );
     }
 
     #[test]
