@@ -37,7 +37,7 @@ use coqo_ui::{
 use super::{
     context,
     editor::{Content, FileEditor, HIGHLIGHT_FOR, HoldOpens, KIND},
-    tree::{FileTree, Row},
+    tree::{FileTree, HoldListings, Row},
 };
 use crate::{
     daemon::{self, ConnectionState, Daemon, DaemonConfig},
@@ -1770,6 +1770,55 @@ fn undoes_and_redoes_file_operations_in_the_tree() {
         Some("Can't undo the delete of “gone.txt”. “gone.txt” was deleted permanently.")
     );
     assert_eq!(ui.next_undo(), None, "dropped");
+}
+
+/// Duplicate's name field takes keys at once. The daemon answers `fs/copy`
+/// before the tree has listed the folder again; the field was in the copy's
+/// row, which wasn't there yet, so the field had the focus but wasn't in the
+/// window, and the keys typed in it were lost (#662).
+#[test]
+fn a_copys_name_field_takes_keys_before_its_folder_is_listed() {
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    let tree = ui.tree();
+    // The daemon is slow to list: the copy's reply comes first.
+    ui.cx.update(|cx| cx.set_global(HoldListings));
+    ui.right_click_row("README.md");
+    ui.click("file-menu-duplicate");
+    ui.wait_for("the copy's name field", |ui| {
+        ui.cx.read(|cx| tree.read(cx).name_field().is_some())
+    });
+    assert!(fixture.project.join("README copy.md").is_file());
+    let editing: Vec<String> = ui
+        .rows()
+        .iter()
+        .filter(|r| r.editing)
+        .map(|r| r.path.clone())
+        .collect();
+    assert_eq!(editing, ["README copy.md"]);
+
+    // Typed keys reach the field, and Escape closes it.
+    let window = ui.window;
+    ui.cx.simulate_input(window, "x");
+    let text = ui.cx.read(|cx| {
+        tree.read(cx)
+            .name_field()
+            .map(|(_, input)| input.read(cx).text(cx))
+    });
+    assert!(text.as_deref().is_some_and(|t| t.contains('x')), "{text:?}");
+    ui.press("escape");
+    ui.cx.run_until_parked();
+    assert!(ui.cx.read(|cx| tree.read(cx).name_field().is_none()));
+
+    // When the listing comes, the copy is a row like any other.
+    ui.cx.update(|cx| cx.remove_global::<HoldListings>());
+    ui.frame(|_, cx| tree.update(cx, |tree, cx| tree.release_listings(cx)));
+    ui.wait_for("README copy.md listed", |ui| {
+        ui.rows()
+            .iter()
+            .any(|r| r.path == "README copy.md" && !r.editing)
+    });
 }
 
 /// Copy, paste and duplicate in the tree (issue #290), with a real daemon:
