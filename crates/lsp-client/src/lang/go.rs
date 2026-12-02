@@ -21,6 +21,13 @@
 //!   `External` targets, opened read-only (#451). Definition, references,
 //!   implementations (both directions), call and type hierarchy and
 //!   workspace symbols are gopls's own.
+//! - **`go.mod` and `go.work`** are gopls's too: their errors show in the
+//!   editor, and an edit reaches gopls before it is saved.
+//! - **A project that does not load** (a `go.mod` or `go.work` that doesn't
+//!   parse, a module that can't be resolved) is the row's notice, from
+//!   gopls's errors on those files ([`notice`], #622): gopls itself stays
+//!   ready, and every click in the project found nothing without a word.
+//!   It clears when gopls reports the file clean again.
 
 use std::path::{Path, PathBuf};
 
@@ -28,7 +35,7 @@ use serde_json::{Map, Value, json};
 
 use crate::registry::{
     ConfigContext, Configured, DocumentFilter, GoPin, InstallRecipe, OptionKind, RootMode, Runtime,
-    ServerDef, ServerOption,
+    Said, ServerDef, ServerOption,
 };
 
 /// The server's id.
@@ -65,10 +72,15 @@ pub fn server() -> ServerDef {
         ID,
         "Go (gopls)",
         "gopls",
-        vec![DocumentFilter::new("go", &["*.go"])],
+        vec![
+            DocumentFilter::new("go", &["*.go"]),
+            DocumentFilter::new("go.mod", &["go.mod"]),
+            DocumentFilter::new("go.work", &["go.work"]),
+        ],
     )
     .roots(RootMode::Outermost, &["go.work", "go.mod"])
     .root_finder(go_root)
+    .notice(notice)
     .version_args(&["version"])
     .options(options())
     .configure(configure)
@@ -136,6 +148,56 @@ pub fn go_root(file: &Path, top: &Path) -> Option<PathBuf> {
         dir = d.parent();
     }
     work.or(module)
+}
+
+/// What keeps gopls from loading the project (#622): an error it reports
+/// on a `go.mod` or `go.work` ("go.mod:6: syntax error"), cleared when it
+/// reports that kind of file clean again. gopls says nothing else: it stays
+/// ready, and asks of every file in the project fail with "no package
+/// metadata".
+pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
+    let Said::Notification {
+        method: "textDocument/publishDiagnostics",
+        params,
+    } = *said
+    else {
+        return None;
+    };
+    let uri = params.get("uri").and_then(Value::as_str)?;
+    let path = uri.strip_prefix("file://").unwrap_or(uri);
+    let mut parts = path.rsplit('/');
+    let name = parts.next()?;
+    if name != "go.mod" && name != "go.work" {
+        return None;
+    }
+    let shown = match parts.next().filter(|d| !d.is_empty()) {
+        Some(dir) => format!("{dir}/{name}"),
+        None => name.to_owned(),
+    };
+    let error = params
+        .get("diagnostics")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|d| {
+            d.get("severity")
+                .and_then(Value::as_u64)
+                .is_none_or(|s| s == 1)
+        });
+    let Some(error) = error else {
+        return Some(None);
+    };
+    let line = error
+        .pointer("/range/start/line")
+        .and_then(Value::as_u64)
+        .map_or(String::new(), |l| format!(":{}", l + 1));
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .map_or("an error", str::trim);
+    Some(Some(format!(
+        "gopls can't load the project: {shown}{line}: {message}. Fix {name}; Go loads the \
+         project again by itself."
+    )))
 }
 
 /// gopls's configuration: `initializationOptions` and the `gopls` section.
@@ -273,6 +335,69 @@ mod tests {
         assert_eq!(pick("go1.22.9"), Err("1.23.4"));
         // An unknown Go: the pin, and Go says what it needs.
         assert_eq!(recipe.version_for_go(None), Ok(VERSION));
+    }
+
+    /// #622: a go.mod that doesn't parse left gopls ready and every click
+    /// dead; its error is the row's notice until gopls reports it clean.
+    #[test]
+    fn a_project_that_does_not_load_is_a_notice() {
+        let said = |uri: &str, diagnostics: Value| {
+            let params = json!({"uri": uri, "diagnostics": diagnostics});
+            notice(&Said::Notification {
+                method: "textDocument/publishDiagnostics",
+                params: &params,
+            })
+        };
+        let broken = json!([{
+            "range": {"start": {"line": 5, "character": 0}, "end": {"line": 5, "character": 0}},
+            "severity": 1,
+            "source": "syntax",
+            "message": "syntax error (unterminated block started at /w/a/go.mod:5:1)"
+        }]);
+        assert_eq!(
+            said("file:///w/a/go.mod", broken),
+            Some(Some(
+                "gopls can't load the project: a/go.mod:6: syntax error (unterminated block \
+                 started at /w/a/go.mod:5:1). Fix go.mod; Go loads the project again by itself."
+                    .into()
+            ))
+        );
+        let work = json!([{"range": {"start": {"line": 2, "character": 0}, "end": {"line": 2, "character": 3}},
+            "message": "directory ./c does not contain a module"}]);
+        assert_eq!(
+            said("file:///w/go.work", work),
+            Some(Some(
+                "gopls can't load the project: w/go.work:3: directory ./c does not contain a \
+                 module. Fix go.work; Go loads the project again by itself."
+                    .into()
+            ))
+        );
+        // Clean again: cleared. A warning (an unused requirement) is no reason.
+        assert_eq!(said("file:///w/a/go.mod", json!([])), Some(None));
+        let warning = json!([{"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}},
+            "severity": 2, "message": "x is not used in this module"}]);
+        assert_eq!(said("file:///w/a/go.mod", warning), Some(None));
+        // Go files' errors are the editor's, not the row's.
+        assert_eq!(said("file:///w/a/main.go", json!([])), None);
+        let other = json!({"type": 1, "message": "boom"});
+        assert_eq!(
+            notice(&Said::Notification {
+                method: "window/logMessage",
+                params: &other
+            }),
+            None
+        );
+    }
+
+    #[test]
+    fn go_mod_and_go_work_are_goplss_too() {
+        let def = server();
+        assert_eq!(def.languages(), ["go", "go.mod", "go.work"]);
+        let lang = |f: &str| def.language_of(Path::new(f)).map(str::to_owned);
+        assert_eq!(lang("/w/a/go.mod").as_deref(), Some("go.mod"));
+        assert_eq!(lang("/w/go.work").as_deref(), Some("go.work"));
+        assert_eq!(lang("/w/a/x.go").as_deref(), Some("go"));
+        assert_eq!(lang("/w/a/go.sum"), None);
     }
 
     #[test]

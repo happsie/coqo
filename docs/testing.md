@@ -342,6 +342,26 @@ COQO_REAL_SERVERS=1 \
 COQO_CHECKLIST_PROJECT=<a Cargo project; default fixtures/rust-workspace> \
 COQO_CHECKLIST_FILE=<a Rust file in it> \
   nice -n 19 cargo test -p coqod --test real_servers checklist_rust_analyzer -- --ignored --nocapture --test-threads=1
+
+### Go's checklist through the daemon (#622)
+
+The same checklist for gopls is in `real_servers/go.rs`. It prints `CHECK <project> <item>: PASS|FAIL …`:
+
+- `go_checklist_fixture` runs on `fixtures/go-service`.
+- `go_checklist_workspace` runs on a `go.work` of 18 modules: a shallow clone of getsentry/sentry-go,
+  outside the repo. It covers definitions across modules, into the
+  standard library and into the module cache.
+- `go_checklist_vendored` runs on a copy of that clone after `go work vendor`.
+- `go_load_error_is_said`, `go_excluded_file_is_said` and
+  `go_missing_go_is_said` check that a `go.mod` that doesn't parse, a file
+  its build tags leave out and a machine with no Go end visibly.
+
+```sh
+git clone --depth 1 https://github.com/getsentry/sentry-go <scratch>/sentry-go
+COQO_REAL_SERVERS=1 \
+COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+COQO_GO_WORK_PROJECT=<scratch>/sentry-go \
+  nice -n 19 cargo test -p coqod --test real_servers go:: -- --ignored --nocapture --test-threads=1
 ```
 
 

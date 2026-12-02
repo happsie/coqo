@@ -6,7 +6,7 @@
 //! Locally it finds gopls on `PATH`, or at `COQO_TEST_GOPLS`:
 //!
 //! ```sh
-//! GOBIN=/some/tools/bin go install golang.org/x/tools/gopls@v0.24.0
+//! GOBIN=/some/tools/bin go install golang.org/x/tools/gopls@v0.23.0  # lang/go.rs BY_GO, per Go
 //! COQO_TEST_GOPLS=/some/tools/bin/gopls \
 //!   cargo test -p coqo-lsp-client --test go -- --nocapture
 //! ```
