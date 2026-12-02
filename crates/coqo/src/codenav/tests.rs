@@ -1395,6 +1395,7 @@ fn the_bolt_closes_when_the_window_loses_focus() {
 // ---- which source answers (#620, ADR 0049) ----------------------------------
 
 const DISCOUNT_SERVICE: &str = "checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt";
+const PRICING_CONFIG: &str = "checkout-app/src/main/kotlin/com/acme/checkout/PricingConfig.kt";
 const CHECKOUT_SERVICE: &str = "checkout-app/src/main/java/com/acme/checkout/CheckoutService.java";
 const LOYALTY_CLIENT: &str =
     "checkout-core/src/main/java/com/acme/checkout/loyalty/LoyaltyClient.java";
@@ -1581,6 +1582,25 @@ fn navigation_follows_the_kotlin_servers_state() {
         })
     );
     ui.frame(|window, _| assert!(window.try_find("status-nav-source").is_some()));
+
+    // Finding nothing (#83): `private val config: PricingConfig,` is the
+    // word's only place in what the mock has open, so its answer is the
+    // symbol itself, no answer. The index answers, saying the server found
+    // nothing.
+    ui.wait_for_index("PricingConfig");
+    ui.go_to_definition(DISCOUNT_SERVICE, 15, "PricingConfig");
+    ui.wait_for("data class PricingConfig", |ui| {
+        ui.at_line() == Some((PRICING_CONFIG.to_owned(), 7))
+    });
+    assert_eq!(
+        ui.last_source(),
+        Some(AnsweredBy::Index {
+            why: Why::ServerFoundNothing {
+                server: Some("kotlin-lsp".into())
+            },
+            problems: Vec::new(),
+        })
+    );
 
     // Failing the request: the index answers it, keeping the error.
     ui.go_to_definition(BROKEN_KT, 4, "BROKEN");

@@ -2894,3 +2894,747 @@ async fn checklist_jdtls_failures() {
 
 #[path = "real_servers/web.rs"]
 mod web;
+
+// ---- Mixed Java and Kotlin (#83) -------------------------------------------
+
+/// The Maven modules' source folders of `fixtures/checkout-service`.
+const CORE: &str = "checkout-core/src/main";
+const APP: &str = "checkout-app/src/main";
+
+/// A file of the fixture by its name (ADR 0041's cases name files so).
+fn mixed_file(name: &str) -> String {
+    let (dir, sub) = match name {
+        "Order.java" => (CORE, "java/com/acme/checkout/order"),
+        "OrderLine.kt" => (CORE, "kotlin/com/acme/checkout/order"),
+        "Money.kt" | "DiscountRule.kt" | "SeasonalDiscountRule.kt" => {
+            (CORE, "kotlin/com/acme/checkout/pricing")
+        }
+        "AbstractDiscountRule.java" | "VolumeDiscountRule.java" => {
+            (CORE, "java/com/acme/checkout/pricing")
+        }
+        "LoyaltyClient.java" => (CORE, "java/com/acme/checkout/loyalty"),
+        "PaymentGateway.java" => (CORE, "java/com/acme/checkout/payment"),
+        "PaymentResult.kt" | "CardPaymentGateway.kt" => (CORE, "kotlin/com/acme/checkout/payment"),
+        "DiscountService.kt" | "PricingConfig.kt" => (APP, "kotlin/com/acme/checkout"),
+        "PricingConfigTest.java" => ("checkout-app/src/test", "java/com/acme/checkout"),
+        "DiscountServiceTest.kt" => ("checkout-app/src/test", "kotlin/com/acme/checkout"),
+        _ => (APP, "java/com/acme/checkout"),
+    };
+    format!("{dir}/{sub}/{name}")
+}
+
+/// The 0-based line of the first line of `name` containing `sub`.
+fn mixed_line(project: &Path, name: &str, sub: &str) -> u32 {
+    let text = std::fs::read_to_string(project.join(mixed_file(name))).unwrap();
+    text.lines()
+        .position(|l| l.contains(sub))
+        .unwrap_or_else(|| panic!("{sub:?} is not in {name}")) as u32
+}
+
+/// The position of `token` at or after `at` on the first line of `name`
+/// containing `at` (spike S1's rule).
+fn mixed_pos(project: &Path, name: &str, at: &str, token: &str) -> Pos {
+    let text = std::fs::read_to_string(project.join(mixed_file(name))).unwrap();
+    let (n, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains(at))
+        .unwrap_or_else(|| panic!("{at:?} is not in {name}"));
+    let start = line.find(at).unwrap();
+    let col = line[start..]
+        .find(token)
+        .map(|i| start + i)
+        .or_else(|| line.find(token))
+        .unwrap();
+    Pos::new(n as u32, col as u32)
+}
+
+/// Whether `l` is in file `name` and, with a `sub`, covers the line
+/// containing it.
+fn mixed_hit(project: &Path, l: &Location, name: &str, sub: Option<&str>) -> bool {
+    let Target::Workspace { path, .. } = &l.target else {
+        return false;
+    };
+    if !path.ends_with(&format!("/{name}")) {
+        return false;
+    }
+    let Some(sub) = sub else { return true };
+    // `a | b`: either line (the spike took either too).
+    sub.split(" | ").any(|sub| {
+        let line = mixed_line(project, name, sub);
+        l.range.start.line <= line && line <= l.range.end.line.max(l.range.start.line)
+    })
+}
+
+fn mixed_brief(l: &Location) -> String {
+    match &l.target {
+        Target::Workspace { path, .. } => format!(
+            "{}:{}",
+            path.rsplit('/').next().unwrap_or(path),
+            l.range.start.line + 1
+        ),
+        Target::External { path } => format!("external {path}"),
+        Target::Virtual { name, .. } => format!("virtual {name}"),
+    }
+}
+
+type Want = &'static [(&'static str, Option<&'static str>)];
+
+/// ADR 0041's navigation cases that #83 covers: kind, id, file, the text
+/// the position is on, the token, and what must be found.
+const MIXED_CASES: &[(&str, &str, &str, &str, &str, Want)] = &[
+    (
+        "definition",
+        "D01 J→K method",
+        "CheckoutService.java",
+        "discounts.volumeDiscount(order)",
+        "volumeDiscount",
+        &[("DiscountService.kt", Some("fun volumeDiscount("))],
+    ),
+    (
+        "definition",
+        "D02 J→K class (field type)",
+        "CheckoutService.java",
+        "private final DiscountService discounts;",
+        "DiscountService",
+        &[("DiscountService.kt", Some("class DiscountService("))],
+    ),
+    (
+        "definition",
+        "D03 J→K top-level fn (@JvmName)",
+        "Order.java",
+        "return Money.roundToCents(sum);",
+        "roundToCents",
+        &[("Money.kt", Some("fun roundToCents("))],
+    ),
+    (
+        "definition",
+        "D04 J→K extension fn",
+        "AbstractDiscountRule.java",
+        "return Money.percent(",
+        "percent",
+        &[("Money.kt", Some("fun BigDecimal.percent("))],
+    ),
+    (
+        "definition",
+        "D05 J→K data class getter",
+        "Order.java",
+        "count += line.getQuantity();",
+        "getQuantity",
+        &[("OrderLine.kt", Some("val quantity: Int"))],
+    ),
+    (
+        "definition",
+        "D06 J→K companion @JvmStatic",
+        "PricingConfigTest.java",
+        "PricingConfig.defaults();",
+        "defaults",
+        &[("PricingConfig.kt", Some("fun defaults()"))],
+    ),
+    (
+        "definition",
+        "D07 J→K Companion.fn",
+        "PricingConfigTest.java",
+        "PricingConfig.Companion.volumeOnly(",
+        "volumeOnly",
+        &[("PricingConfig.kt", Some("fun volumeOnly("))],
+    ),
+    (
+        "definition",
+        "D08 J→K const val",
+        "PricingConfiguration.java",
+        "> PricingConfig.MAX_ALLOWED_PERCENT)",
+        "MAX_ALLOWED_PERCENT",
+        &[("PricingConfig.kt", Some("const val MAX_ALLOWED_PERCENT"))],
+    ),
+    (
+        "definition",
+        "D09 J→K is-property getter",
+        "CheckoutController.java",
+        "result.isApproved()",
+        "isApproved",
+        &[("PaymentResult.kt", Some("val isApproved: Boolean"))],
+    ),
+    (
+        "definition",
+        "D10 J→K @JvmOverloads ctor",
+        "PricingConfiguration.java",
+        "return new CardPaymentGateway();",
+        "CardPaymentGateway",
+        &[("CardPaymentGateway.kt", Some("class CardPaymentGateway"))],
+    ),
+    (
+        "definition",
+        "D11 J→K implemented interface",
+        "AbstractDiscountRule.java",
+        "implements DiscountRule",
+        "DiscountRule",
+        &[("DiscountRule.kt", Some("interface DiscountRule"))],
+    ),
+    (
+        "definition",
+        "D12 K→J method",
+        "DiscountService.kt",
+        "val subtotal = order.subtotal()",
+        "subtotal()",
+        &[("Order.java", Some("public BigDecimal subtotal()"))],
+    ),
+    (
+        "definition",
+        "D13 K→J getter as property",
+        "DiscountService.kt",
+        "loyalty.isMember(order.customerId)",
+        "customerId",
+        &[("Order.java", Some("public String getCustomerId()"))],
+    ),
+    (
+        "definition",
+        "D14 K→J interface method",
+        "DiscountService.kt",
+        "loyalty.isMember(order.customerId)",
+        "isMember",
+        &[("LoyaltyClient.java", Some("boolean isMember("))],
+    ),
+    (
+        "definition",
+        "D15 K→J superclass",
+        "SeasonalDiscountRule.kt",
+        ") : AbstractDiscountRule(",
+        "AbstractDiscountRule",
+        &[(
+            "AbstractDiscountRule.java",
+            Some("public abstract class AbstractDiscountRule | protected AbstractDiscountRule("),
+        )],
+    ),
+    (
+        "definition",
+        "D16 J→J control",
+        "CheckoutService.java",
+        "Order order = orders.create(req);",
+        "create",
+        &[("OrderRepository.java", Some("public Order create("))],
+    ),
+    (
+        "definition",
+        "D17 K→K control",
+        "OrderLine.kt",
+        "fun total(): BigDecimal = roundToCents(",
+        "roundToCents",
+        &[("Money.kt", Some("fun roundToCents("))],
+    ),
+    (
+        "references",
+        "R01 K decl, used from Java",
+        "DiscountService.kt",
+        "fun volumeDiscount(",
+        "volumeDiscount",
+        &[
+            (
+                "CheckoutService.java",
+                Some("discounts.volumeDiscount(order)"),
+            ),
+            ("DiscountServiceTest.kt", None),
+        ],
+    ),
+    (
+        "references",
+        "R02 K top-level fn, used from Java and Kotlin",
+        "Money.kt",
+        "fun roundToCents(",
+        "roundToCents",
+        &[
+            ("Order.java", Some("return Money.roundToCents(sum);")),
+            ("Order.java", Some("this.discount = Money.roundToCents(")),
+            ("OrderLine.kt", Some("roundToCents(unitPrice")),
+            ("DiscountService.kt", Some("return roundToCents(")),
+        ],
+    ),
+    (
+        "references",
+        "R03 J decl, used from Kotlin and Java",
+        "Order.java",
+        "public BigDecimal subtotal()",
+        "subtotal",
+        &[
+            (
+                "DiscountService.kt",
+                Some("val subtotal = order.subtotal()"),
+            ),
+            ("SeasonalDiscountRule.kt", Some("order.subtotal()")),
+            (
+                "AbstractDiscountRule.java",
+                Some("Money.percent(order.subtotal()"),
+            ),
+            ("CheckoutService.java", Some("order.subtotal()")),
+        ],
+    ),
+    (
+        "references",
+        "R04 K property, used from Java",
+        "OrderLine.kt",
+        "val quantity: Int",
+        "quantity",
+        &[
+            ("Order.java", Some("count += line.getQuantity();")),
+            (
+                "VolumeDiscountRule.java",
+                Some("line.getQuantity() >= threshold"),
+            ),
+        ],
+    ),
+    (
+        "references",
+        "R05 J use of a K fn: Kotlin uses too",
+        "CheckoutService.java",
+        "discounts.volumeDiscount(order)",
+        "volumeDiscount",
+        &[
+            (
+                "CheckoutService.java",
+                Some("discounts.volumeDiscount(order)"),
+            ),
+            ("DiscountServiceTest.kt", None),
+        ],
+    ),
+    (
+        "references",
+        "R06 K use of a J method: Java uses too",
+        "DiscountService.kt",
+        "val subtotal = order.subtotal()",
+        "subtotal()",
+        &[
+            ("CheckoutService.java", Some("order.subtotal()")),
+            (
+                "AbstractDiscountRule.java",
+                Some("Money.percent(order.subtotal()"),
+            ),
+            ("SeasonalDiscountRule.kt", Some("order.subtotal()")),
+        ],
+    ),
+    (
+        "implementation",
+        "I01 K interface → J and K impls",
+        "DiscountRule.kt",
+        "interface DiscountRule",
+        "DiscountRule",
+        &[
+            (
+                "AbstractDiscountRule.java",
+                Some("public abstract class AbstractDiscountRule"),
+            ),
+            (
+                "SeasonalDiscountRule.kt",
+                Some("class SeasonalDiscountRule("),
+            ),
+        ],
+    ),
+    (
+        "implementation",
+        "I02 J interface → K impl",
+        "PaymentGateway.java",
+        "public interface PaymentGateway",
+        "PaymentGateway",
+        &[("CardPaymentGateway.kt", Some("class CardPaymentGateway"))],
+    ),
+    (
+        "implementation",
+        "I03 J abstract method → J and K overrides",
+        "AbstractDiscountRule.java",
+        "protected abstract boolean appliesTo(",
+        "appliesTo",
+        &[
+            (
+                "VolumeDiscountRule.java",
+                Some("protected boolean appliesTo("),
+            ),
+            ("SeasonalDiscountRule.kt", Some("override fun appliesTo(")),
+        ],
+    ),
+];
+
+/// The real-server checklist of #83: Java and Kotlin in one Maven project
+/// (`fixtures/checkout-service`), JDT LS for `.java` and kotlin-lsp for
+/// `.kt`, through a real `coqod` as the UI asks. Both languages are turned
+/// on in the bolt; then:
+///
+/// - the glue: the Kotlin classes reach JDT LS, and Java that uses Kotlin
+///   has no errors (S03);
+/// - ADR 0041's navigation cases: definition both ways (D01–D17),
+///   references (R01–R06), implementations (I01–I03), workspace symbols
+///   (W01, W02), each through the daemon's routes;
+/// - an edit: a new Kotlin function used from Java navigates before any
+///   compile, and saving the Kotlin file clears Java's error (compile on
+///   save), timed against S1's 3.1 s.
+///
+/// Prints a `CHECK` line per item, and fails naming the ones that failed.
+/// `COQO_SMOKE_DATA_DIR`, `COQO_SMOKE_BUDGET`: as for the smoke tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
+async fn checklist_jvm_mixed() {
+    use coqo_protocol::methods::buffer as bufm;
+    if !enabled() {
+        return;
+    }
+    let budget = budget();
+    let ask = Duration::from_secs(90);
+    let data = std::env::var_os("COQO_SMOKE_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("smoke-data"));
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("checkout-service");
+    copy_tree(&repo().join("fixtures/checkout-service"), &project);
+    let (daemon, client) = daemon_on(tmp.path(), &data, "", "checklist-jvm-mixed").await;
+    let mut checks = Checks::default();
+    let ws = client
+        .request::<wsm::Open>(OpenParams {
+            path: Some(project.display().to_string()),
+            ..OpenParams::default()
+        })
+        .await
+        .unwrap();
+    let root = ws.roots[0].id;
+    let wid = ws.id.clone();
+    let at = |name: &str, p: Pos| AtParams {
+        workspace: wid.clone(),
+        root,
+        path: mixed_file(name),
+        at: p,
+        rev: None,
+    };
+
+    // 1. Both languages on: each reaches Ready with its own server.
+    let t0 = Instant::now();
+    for ext in ["java", "kt"] {
+        let lang = row(&client, &wid, ext).await;
+        client
+            .request::<ism::Set>(ism::SetParams {
+                workspace: wid.clone(),
+                language: lang.id.clone(),
+                on: true,
+            })
+            .await
+            .unwrap();
+    }
+    let mut versions = Vec::new();
+    for (ext, server) in [("java", "jdtls"), ("kt", "kotlin-lsp")] {
+        let (ready, took) = settle(&client, &wid, ext, budget).await;
+        let info = client
+            .request::<lspm::Servers>(lspm::ServersParams {
+                workspace: wid.clone(),
+            })
+            .await
+            .unwrap()
+            .servers
+            .into_iter()
+            .find(|s| s.id == server)
+            .unwrap();
+        let version = info.command.version.clone();
+        versions.push(format!("{server} {version:?}"));
+        checks.add(
+            &format!("routing: .{ext} runs {server}"),
+            ready.server == server && ready.state == LanguageState::Ready,
+            format!(
+                "{} {:?} after {:.1}s, message {:?}, version {version:?}",
+                ready.server,
+                ready.state,
+                took.as_secs_f64(),
+                ready.message
+            ),
+        );
+        assert_eq!(
+            ready.state,
+            LanguageState::Ready,
+            "{server} never got ready"
+        );
+    }
+    eprintln!("both ready after {:.1}s", t0.elapsed().as_secs_f64());
+
+    // 2. The glue: the Kotlin classes reach JDT LS's classpath.
+    let t = Instant::now();
+    let lib = project
+        .join("checkout-app/target/coqo-kotlin-classes/com/acme/checkout/DiscountService.class");
+    let classpath = project.join("checkout-app/.classpath");
+    let entry =
+        || std::fs::read_to_string(&classpath).is_ok_and(|c| c.contains("coqo-kotlin-classes"));
+    while t.elapsed() < budget && !(lib.is_file() && entry()) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    checks.add(
+        "glue: Kotlin classes on JDT LS's classpath",
+        lib.is_file() && entry(),
+        format!(
+            "after {:.1}s: the copied class {}, the .classpath entry {}",
+            t.elapsed().as_secs_f64(),
+            lib.is_file(),
+            entry()
+        ),
+    );
+    let java_doc = |name: &str, rev: Option<u64>| DocParams {
+        workspace: wid.clone(),
+        root,
+        path: mixed_file(name),
+        rev,
+    };
+    let t = Instant::now();
+    let clean = ask_until(
+        Duration::from_secs(120),
+        || client.request::<lspm::Diagnostics>(java_doc("CheckoutService.java", None)),
+        |r| r.is_ok() && errors(r).is_empty(),
+    )
+    .await;
+    checks.add(
+        "S03 Java file using Kotlin is clean",
+        clean.is_ok() && errors(&clean).is_empty(),
+        format!(
+            "after {:.1}s: {:?}",
+            t.elapsed().as_secs_f64(),
+            errors(&clean)
+        ),
+    );
+
+    // 3. Navigation: ADR 0041's cases.
+    for (kind, id, file, at_text, token, want) in MIXED_CASES {
+        let p = mixed_pos(&project, file, at_text, token);
+        let t = Instant::now();
+        let ok = |r: &Result<NavResult, coqo_protocol::ProtocolError>| {
+            r.as_ref().is_ok_and(|r| {
+                want.iter()
+                    .all(|(n, s)| r.locations.iter().any(|l| mixed_hit(&project, l, n, *s)))
+            })
+        };
+        let r = ask_until(
+            ask,
+            || async {
+                match *kind {
+                    "definition" => client.request::<lspm::Definition>(at(file, p)).await,
+                    "implementation" => client.request::<lspm::Implementation>(at(file, p)).await,
+                    _ => {
+                        client
+                            .request::<lspm::References>(ReferencesParams {
+                                workspace: wid.clone(),
+                                root,
+                                path: mixed_file(file),
+                                at: p,
+                                rev: None,
+                                include_declaration: false,
+                            })
+                            .await
+                    }
+                }
+            },
+            ok,
+        )
+        .await;
+        checks.add(
+            id,
+            ok(&r),
+            format!(
+                "{:.2}s: {:?}",
+                t.elapsed().as_secs_f64(),
+                r.as_ref().map(|r| (
+                    r.locations.iter().map(mixed_brief).collect::<Vec<_>>(),
+                    r.problems.clone()
+                ))
+            ),
+        );
+    }
+    for (id, query, file) in [
+        (
+            "W01 workspace symbol, Kotlin class",
+            "DiscountService",
+            "DiscountService.kt",
+        ),
+        (
+            "W02 workspace symbol, Java class",
+            "AbstractDiscountRule",
+            "AbstractDiscountRule.java",
+        ),
+    ] {
+        let found = |r: &Result<lspm::WorkspaceSymbolsResult, coqo_protocol::ProtocolError>| {
+            r.as_ref().is_ok_and(|r| {
+                r.symbols.iter().any(
+                    |s| matches!(&s.target, Target::Workspace { path, .. } if path.ends_with(file)),
+                )
+            })
+        };
+        let r = ask_until(
+            ask,
+            || {
+                client.request::<lspm::WorkspaceSymbols>(lspm::WorkspaceSymbolsParams {
+                    workspace: wid.clone(),
+                    query: query.into(),
+                    limit: Some(50),
+                })
+            },
+            found,
+        )
+        .await;
+        checks.add(
+            id,
+            found(&r),
+            format!(
+                "{:?}",
+                r.as_ref().map(|r| r
+                    .symbols
+                    .iter()
+                    .take(4)
+                    .map(|s| (s.name.clone(), s.server.clone()))
+                    .collect::<Vec<_>>())
+            ),
+        );
+    }
+
+    // 4. An edit: a new Kotlin function, used from Java.
+    let open = async |name: &str| {
+        let o = client
+            .request::<bufm::Open>(bufm::OpenParams {
+                workspace: wid.clone(),
+                root,
+                path: mixed_file(name),
+                replica: None,
+            })
+            .await
+            .unwrap();
+        let w = client
+            .subscribe::<bufm::Changes>(bufm::ChangesParams { buffer: o.buffer }, None)
+            .await
+            .unwrap();
+        (o, w)
+    };
+    let edit = async |o: &bufm::OpenResult,
+                      w: &mut coqo_protocol::Subscription<bufm::Changes>,
+                      rev: &mut u64,
+                      at: usize,
+                      text: &str| {
+        client
+            .notify::<bufm::Edit>(bufm::EditParams {
+                buffer: o.buffer,
+                replica: o.replica.clone(),
+                base_rev: *rev,
+                client_seq: *rev + 1,
+                edits: vec![bufm::TextEdit::insert(at, text)],
+            })
+            .await
+            .unwrap();
+        *rev += 1;
+        loop {
+            let ev = tokio::time::timeout(Duration::from_secs(20), w.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if ev.event.rev >= *rev {
+                break;
+            }
+        }
+    };
+    let (kt, mut kt_w) = open("DiscountService.kt").await;
+    let (java, mut java_w) = open("CheckoutService.java").await;
+    let (mut kt_rev, mut java_rev) = (kt.rev, java.rev);
+    let fun = "\n    fun loyaltyBonus(order: Order): BigDecimal = BigDecimal.ONE\n";
+    let kt_at = kt.text.rfind('}').unwrap();
+    edit(&kt, &mut kt_w, &mut kt_rev, kt_at, fun).await;
+    let fun_line = kt.text[..kt_at].matches('\n').count() as u32 + 1;
+    let anchor = "BigDecimal discount = discounts.volumeDiscount(order);";
+    let java_at = java.text.find(anchor).unwrap() + anchor.len();
+    let call = "\n        discounts.loyaltyBonus(order);";
+    edit(&java, &mut java_w, &mut java_rev, java_at, call).await;
+    client
+        .request::<bufm::Save>(bufm::SaveParams {
+            buffer: java.buffer,
+            force: false,
+        })
+        .await
+        .unwrap();
+    let call_pos = Pos::new(java.text[..java_at].matches('\n').count() as u32 + 1, 18);
+    let in_kt = |l: &Location, line: u32| {
+        matches!(&l.target, Target::Workspace { path, .. } if path.ends_with("DiscountService.kt"))
+            && l.range.start.line == line
+    };
+    let t = Instant::now();
+    let early = ask_until(
+        ask,
+        || {
+            client.request::<lspm::Definition>(AtParams {
+                rev: Some(java_rev),
+                ..at("CheckoutService.java", call_pos)
+            })
+        },
+        |r| {
+            r.as_ref()
+                .is_ok_and(|r| r.locations.iter().any(|l| in_kt(l, fun_line)))
+        },
+    )
+    .await;
+    checks.add(
+        "edit: J→K definition of a new Kotlin fn before any compile",
+        early
+            .as_ref()
+            .is_ok_and(|r| r.locations.iter().any(|l| in_kt(l, fun_line))),
+        format!(
+            "after {:.2}s: {:?}",
+            t.elapsed().as_secs_f64(),
+            early
+                .as_ref()
+                .map(|r| r.locations.iter().map(mixed_brief).collect::<Vec<_>>())
+        ),
+    );
+    let ours = |r: &Result<DiagnosticsResult, coqo_protocol::ProtocolError>| {
+        errors(r)
+            .into_iter()
+            .filter(|e| e.contains("loyaltyBonus"))
+            .collect::<Vec<_>>()
+    };
+    let before = ask_until(
+        Duration::from_secs(30),
+        || client.request::<lspm::Diagnostics>(java_doc("CheckoutService.java", Some(java_rev))),
+        |r| !ours(r).is_empty(),
+    )
+    .await;
+    let t = Instant::now();
+    client
+        .request::<bufm::Save>(bufm::SaveParams {
+            buffer: kt.buffer,
+            force: false,
+        })
+        .await
+        .unwrap();
+    let after = ask_until(
+        Duration::from_secs(60),
+        || client.request::<lspm::Diagnostics>(java_doc("CheckoutService.java", Some(java_rev))),
+        |r| r.is_ok() && ours(r).is_empty(),
+    )
+    .await;
+    let took = t.elapsed();
+    checks.add(
+        "compile on save: Java's error clears",
+        !ours(&before).is_empty() && after.is_ok() && ours(&after).is_empty(),
+        format!(
+            "error before the save {:?}; cleared {:.2}s after it (S1: about 3.1 s, a 2.3 s \
+             compile and 0.8 s for JDT LS); errors now {:?}",
+            ours(&before),
+            took.as_secs_f64(),
+            errors(&after)
+        ),
+    );
+    let _ = (kt_rev, &mut kt_w, &mut java_w);
+
+    println!(
+        "CHECKLIST jvm-mixed on fixtures/checkout-service ({})",
+        versions.join(", ")
+    );
+    for (item, pass, detail) in &checks.0 {
+        println!(
+            "CHECK {item}: {} — {detail}",
+            if *pass { "pass" } else { "FAIL" }
+        );
+    }
+    drop(daemon);
+    let failed: Vec<&str> = checks
+        .0
+        .iter()
+        .filter(|l| !l.1)
+        .map(|l| l.0.as_str())
+        .collect();
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}

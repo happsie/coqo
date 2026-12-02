@@ -54,6 +54,7 @@ use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::convert::{Converter, file_uri, target, uri_path};
+use crate::hook::{NavRoute, RequestHook};
 use crate::log::ServerLog;
 use crate::registry::{
     ConfigContext, Lookup, Registry, Resolution, Said, ServerDef, probe_version, resolve,
@@ -108,6 +109,9 @@ pub struct ManagerConfig {
     /// line on stderr) for this long is `stalled`: it may be stuck (#516).
     /// `None`: never.
     pub stall_after: Option<Duration>,
+    /// Middleware around the navigation routes, in order
+    /// ([`crate::hook`]); [`crate::hook::builtin`] by default.
+    pub hooks: Vec<Arc<dyn RequestHook>>,
 }
 
 impl Default for ManagerConfig {
@@ -131,6 +135,7 @@ impl Default for ManagerConfig {
             home: None,
             idle_after: Some(Duration::from_secs(30 * 60)),
             stall_after: Some(Duration::from_secs(60)),
+            hooks: crate::hook::builtin(),
         }
     }
 }
@@ -179,6 +184,16 @@ pub trait LspHost: Send + Sync + 'static {
 /// Who is asking, for superseding stale requests: a connection id, say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Caller(pub u64);
+
+/// What happened to a file Coqo wrote, for [`LspManager::notify_changed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileChange {
+    /// New: a server adds it (and a new folder) to what it knows. JDT LS
+    /// ignores a `Changed` file it has never seen (#83).
+    Created,
+    Changed,
+    Deleted,
+}
 
 /// The indentation [`LspManager::format`] formats with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1126,22 +1141,32 @@ impl LspManager {
 
     /// A buffer was saved.
     pub fn save_doc(&self, workspace: &str, path: &Path) {
-        let st = self.state();
-        let Some(doc) = st.docs.get(&(workspace.to_owned(), path.to_path_buf())) else {
-            return;
-        };
-        for k in &doc.open_in {
-            if let Some(s) = st.instances.get(k).and_then(|i| i.server()) {
-                match s.wants_save() {
-                    Some(true) => s.notify(
-                        "textDocument/didSave",
-                        json!({"textDocument": {"uri": doc.uri}, "text": doc.text.to_string_lossless()}),
-                    ),
-                    Some(false) => {
-                        s.notify("textDocument/didSave", json!({"textDocument": {"uri": doc.uri}}));
+        {
+            let st = self.state();
+            let Some(doc) = st.docs.get(&(workspace.to_owned(), path.to_path_buf())) else {
+                return;
+            };
+            for k in &doc.open_in {
+                if let Some(s) = st.instances.get(k).and_then(|i| i.server()) {
+                    match s.wants_save() {
+                        Some(true) => s.notify(
+                            "textDocument/didSave",
+                            json!({"textDocument": {"uri": doc.uri}, "text": doc.text.to_string_lossless()}),
+                        ),
+                        Some(false) => {
+                            s.notify(
+                                "textDocument/didSave",
+                                json!({"textDocument": {"uri": doc.uri}}),
+                            );
+                        }
+                        None => {}
                     }
-                    None => {}
                 }
+            }
+        }
+        if let Some(me) = self.me.upgrade() {
+            for hook in &self.config.hooks {
+                hook.saved(&me, workspace, path);
             }
         }
     }
@@ -1163,7 +1188,7 @@ impl LspManager {
             .map(|d| d.rev)
     }
 
-    /// The mirror's text of a document. For tests.
+    /// The mirror's text of a document, unsaved edits included.
     pub fn doc_text(&self, workspace: &str, path: &Path) -> Option<String> {
         self.state()
             .docs
@@ -1580,6 +1605,88 @@ impl LspManager {
         Ok(out)
     }
 
+    /// A navigation route: the servers' merged answer, then each hook's
+    /// ([`crate::hook`]).
+    async fn nav(
+        &self,
+        caller: Option<Caller>,
+        route: NavRoute,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<NavResult, ErrorObject> {
+        let mut out = self.nav_raw_as(caller, route, doc, at).await?;
+        if self.config.hooks.is_empty() {
+            return Ok(out);
+        }
+        let Some(me) = self.me.upgrade() else {
+            return Ok(out);
+        };
+        for hook in &self.config.hooks {
+            out = hook.after(&me, route, doc, at, out).await;
+        }
+        Ok(out)
+    }
+
+    /// A navigation route without hooks: the servers' merged answer. For
+    /// hooks, which ask other servers through it.
+    pub async fn nav_raw(
+        &self,
+        route: NavRoute,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<NavResult, ErrorObject> {
+        self.nav_raw_as(None, route, doc, at).await
+    }
+
+    async fn nav_raw_as(
+        &self,
+        caller: Option<Caller>,
+        route: NavRoute,
+        doc: &DocRef,
+        at: Pos,
+    ) -> Result<NavResult, ErrorObject> {
+        let definition = ("textDocument/definition", "definitionProvider", json!({}));
+        let (method, capability, extra) = match route {
+            NavRoute::Definition => definition,
+            NavRoute::Declaration => {
+                match self
+                    .goto(
+                        caller,
+                        doc,
+                        at,
+                        "textDocument/declaration",
+                        "declarationProvider",
+                        json!({}),
+                    )
+                    .await
+                {
+                    // Servers without declarations are asked for the
+                    // definition.
+                    Err(e) if e.code == codes::LSP_UNSUPPORTED => definition,
+                    r => return r,
+                }
+            }
+            NavRoute::TypeDefinition => (
+                "textDocument/typeDefinition",
+                "typeDefinitionProvider",
+                json!({}),
+            ),
+            NavRoute::Implementation => (
+                "textDocument/implementation",
+                "implementationProvider",
+                json!({}),
+            ),
+            NavRoute::References {
+                include_declaration,
+            } => (
+                "textDocument/references",
+                "referencesProvider",
+                json!({"context": {"includeDeclaration": include_declaration}}),
+            ),
+        };
+        self.goto(caller, doc, at, method, capability, extra).await
+    }
+
     /// `lsp/definition`.
     pub async fn definition(
         &self,
@@ -1587,15 +1694,7 @@ impl LspManager {
         doc: &DocRef,
         at: Pos,
     ) -> Result<NavResult, ErrorObject> {
-        self.goto(
-            caller,
-            doc,
-            at,
-            "textDocument/definition",
-            "definitionProvider",
-            json!({}),
-        )
-        .await
+        self.nav(caller, NavRoute::Definition, doc, at).await
     }
 
     /// `lsp/declaration`: servers without declarations are asked for the
@@ -1606,20 +1705,7 @@ impl LspManager {
         doc: &DocRef,
         at: Pos,
     ) -> Result<NavResult, ErrorObject> {
-        match self
-            .goto(
-                caller,
-                doc,
-                at,
-                "textDocument/declaration",
-                "declarationProvider",
-                json!({}),
-            )
-            .await
-        {
-            Err(e) if e.code == codes::LSP_UNSUPPORTED => self.definition(caller, doc, at).await,
-            r => r,
-        }
+        self.nav(caller, NavRoute::Declaration, doc, at).await
     }
 
     /// `lsp/typeDefinition`.
@@ -1629,15 +1715,7 @@ impl LspManager {
         doc: &DocRef,
         at: Pos,
     ) -> Result<NavResult, ErrorObject> {
-        self.goto(
-            caller,
-            doc,
-            at,
-            "textDocument/typeDefinition",
-            "typeDefinitionProvider",
-            json!({}),
-        )
-        .await
+        self.nav(caller, NavRoute::TypeDefinition, doc, at).await
     }
 
     /// `lsp/implementation`.
@@ -1647,15 +1725,7 @@ impl LspManager {
         doc: &DocRef,
         at: Pos,
     ) -> Result<NavResult, ErrorObject> {
-        self.goto(
-            caller,
-            doc,
-            at,
-            "textDocument/implementation",
-            "implementationProvider",
-            json!({}),
-        )
-        .await
+        self.nav(caller, NavRoute::Implementation, doc, at).await
     }
 
     /// `lsp/references`.
@@ -1666,13 +1736,13 @@ impl LspManager {
         at: Pos,
         include_declaration: bool,
     ) -> Result<NavResult, ErrorObject> {
-        self.goto(
+        self.nav(
             caller,
+            NavRoute::References {
+                include_declaration,
+            },
             doc,
             at,
-            "textDocument/references",
-            "referencesProvider",
-            json!({"context": {"includeDeclaration": include_declaration}}),
         )
         .await
     }
@@ -1775,10 +1845,36 @@ impl LspManager {
             .await
     }
 
+    /// Workspace symbols from `server`'s instances in `workspace` only, for
+    /// hooks. `LSP_NOT_RUNNING` when none runs.
+    pub async fn server_symbols(
+        &self,
+        workspace: &str,
+        server: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<WorkspaceSymbolsResult, ErrorObject> {
+        self.symbols_from(None, workspace, Some(server), query, limit, false)
+            .await
+    }
+
     async fn workspace_symbols_of(
         &self,
         caller: Option<Caller>,
         workspace: &str,
+        query: &str,
+        limit: usize,
+        ready_only: bool,
+    ) -> Result<WorkspaceSymbolsResult, ErrorObject> {
+        self.symbols_from(caller, workspace, None, query, limit, ready_only)
+            .await
+    }
+
+    async fn symbols_from(
+        &self,
+        caller: Option<Caller>,
+        workspace: &str,
+        only: Option<&str>,
         query: &str,
         limit: usize,
         ready_only: bool,
@@ -1788,6 +1884,7 @@ impl LspManager {
             st.instances
                 .values()
                 .filter(|i| i.key.0 == workspace)
+                .filter(|i| only.is_none_or(|id| i.key.1 == id))
                 .cloned()
                 .collect()
         };
@@ -3038,6 +3135,62 @@ impl LspManager {
             .and_then(|i| i.server())
     }
 
+    /// The project root `server` would serve `path` from in `workspace`
+    /// (its root rule within the workspace root holding it), for hooks.
+    pub fn project_root_of(&self, workspace: &str, server: &str, path: &Path) -> Option<PathBuf> {
+        let top = self.top_of(workspace, path)?;
+        let def = self.registry().get(server)?;
+        Some(def.project_root(path, &top))
+    }
+
+    /// The workspace's roots, for hooks.
+    pub fn workspace_roots(&self, workspace: &str) -> Vec<(RootId, PathBuf)> {
+        self.roots(workspace)
+    }
+
+    /// Whether `server`'s instance for `root` runs and has said it is ready.
+    pub fn is_ready(&self, workspace: &str, server: &str, root: &Path) -> bool {
+        self.state()
+            .instances
+            .get(&(workspace.to_owned(), server.to_owned(), root.to_path_buf()))
+            .is_some_and(|i| i.server().is_some() && i.status().state == Some(ServerState::Ready))
+    }
+
+    /// Tell `server`'s instance for `root` that `changes` happened, in
+    /// order, whatever it registered to watch: for files Coqo
+    /// itself writes where the workspace watcher doesn't look (build
+    /// output), ADR 0041.
+    pub fn notify_changed(
+        &self,
+        workspace: &str,
+        server: &str,
+        root: &Path,
+        changes: &[(PathBuf, FileChange)],
+    ) -> bool {
+        let Some(s) = self.server_for(workspace, server, root) else {
+            return false;
+        };
+        if changes.is_empty() {
+            return true;
+        }
+        let events: Vec<Value> = changes
+            .iter()
+            .map(|(p, change)| {
+                let kind = match change {
+                    FileChange::Created => 1,
+                    FileChange::Changed => 2,
+                    FileChange::Deleted => 3,
+                };
+                json!({"uri": file_uri(p), "type": kind})
+            })
+            .collect();
+        s.notify(
+            "workspace/didChangeWatchedFiles",
+            json!({"changes": events}),
+        );
+        true
+    }
+
     /// The process id of an instance, for tests.
     pub fn pid_of(&self, workspace: &str, server: &str, root: &Path) -> Option<u32> {
         self.state()
@@ -3183,6 +3336,11 @@ impl LspManager {
             {
                 inst.status().signalled = true;
                 self.settle(inst);
+                if let Some(me) = self.me.upgrade() {
+                    for hook in &self.config.hooks {
+                        hook.ready(&me, &inst.key.0, &inst.def.id, &inst.key.2);
+                    }
+                }
             }
             "window/showMessage" => {
                 let level = match params.get("type").and_then(Value::as_u64) {

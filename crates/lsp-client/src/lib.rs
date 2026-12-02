@@ -25,6 +25,7 @@
 
 pub mod capabilities;
 pub mod convert;
+pub mod hook;
 pub mod indent;
 pub mod lang;
 pub mod log;
