@@ -9,13 +9,16 @@ on:
 permissions:
   contents: read
 
-# A newer push cancels the older run still going: per PR, and on main. On
-# main only the newest commit is tested end to end (it contains every earlier
-# merge), so a burst of merges costs one run, not one queued run each. A red
-# main still opens the main-red issue (a cancelled run is not a failure).
+# A newer push cancels the older run still going on a PR. On main nothing
+# running is cancelled: the run in flight finishes (the macOS jobs take ~25
+# min, so cancelling would mean they never finish during a burst of merges),
+# and GitHub keeps only the newest waiting run, replacing older waiting ones.
+# A burst of merges therefore costs at most two runs, and the last commit
+# always gets a complete one. A cancelled run is not a failure: the aggregate
+# jobs are skipped and no main-red issue is opened.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -172,7 +175,9 @@ jobs:
   rust:
     name: fmt, clippy, test (${{ matrix.os }})
     needs: [changes, fmt, clippy, test]
-    if: always() && needs.changes.outputs.code == 'true'
+    # Not when the run is cancelled (a PR superseded by a newer push): the
+    # needs then end cancelled or abandoned, and that is not a failure.
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
     strategy:
       matrix:
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","macos-latest"]') }}
@@ -255,7 +260,7 @@ jobs:
   main-red:
     name: report a red main
     needs: [rust, policy, fixtures]
-    if: failure() && github.event_name == 'push'
+    if: ${{ failure() && !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
