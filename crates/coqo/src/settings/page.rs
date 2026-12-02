@@ -36,17 +36,18 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, TabItem, register_tab_kind},
     gpui::{
-        AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, FontWeight,
-        Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-        prelude::FluentBuilder as _, px,
+        AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+        FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+        deferred, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, panel, raised},
+    popup::popup,
+    widgets::{Icon, TestSupportExt as _, panel, raised, tooltip},
 };
 use serde_json::Value;
 
-use super::{Settings, get, set};
+use super::{Settings, fonts, get, set};
 use crate::workspace::Workspaces;
 
 #[allow(unused_imports)]
@@ -257,7 +258,19 @@ pub struct SettingsPage {
     pages: HashMap<SharedString, AnyView>,
     /// A text field's save, waiting for the typing to pause, by key.
     typing: HashMap<String, Task<()>>,
+    /// The installed font families, read on first use (#594).
+    families: Option<Rc<fonts::Families>>,
+    /// The open font family dropdown.
+    font_pick: Option<FontPick>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// An open font family dropdown.
+struct FontPick {
+    key: String,
+    query: Entity<PromptInput>,
+    show_all: bool,
+    _typing: Subscription,
 }
 
 impl std::fmt::Debug for SettingsPage {
@@ -288,6 +301,8 @@ impl SettingsPage {
             input_errors: HashMap::new(),
             pages: HashMap::new(),
             typing: HashMap::new(),
+            families: None,
+            font_pick: None,
             _subscriptions: subscriptions,
         }
     }
@@ -759,6 +774,187 @@ impl SettingsPage {
             .into_any_element()
     }
 
+    /// The font family dropdown: a one-line button and, when open, a
+    /// searchable list of the installed families (#594).
+    fn render_font_control(
+        &mut self,
+        key: &str,
+        current: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let families = match &self.families {
+            Some(f) => f.clone(),
+            None => {
+                let f = Rc::new(fonts::Families::installed(window.text_system()));
+                self.families = Some(f.clone());
+                f
+            }
+        };
+        let value = current.as_str().unwrap_or_default().trim().to_owned();
+        let missing = !value.is_empty()
+            && !families
+                .mono
+                .iter()
+                .chain(&families.other)
+                .any(|f| *f == value);
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let label = if value.is_empty() {
+            "Editor font".to_owned()
+        } else {
+            value.clone()
+        };
+        let open = self.font_pick.as_ref().is_some_and(|f| f.key == key);
+        let toggle_key = key.to_owned();
+        let button = div()
+            .id(SharedString::from(format!("setting-{key}")))
+            .test_support()
+            .w(px(260.))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(9.))
+            .bg(p.ground.hsla())
+            .text_size(m.text_sm)
+            .cursor_pointer()
+            .flex()
+            .justify_between()
+            .gap(px(8.))
+            .text_color(if missing {
+                p.rose.hsla()
+            } else {
+                p.text.hsla()
+            })
+            .when(missing, |d| {
+                d.tooltip(|_, cx| tooltip("This font is not installed on this computer.", cx))
+            })
+            .child(div().truncate().child(label))
+            .child(
+                div()
+                    .text_color(p.text_subtle.hsla())
+                    .child(if open { "▴" } else { "▾" }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.font_pick.as_ref().is_some_and(|f| f.key == toggle_key) {
+                    this.font_pick = None;
+                } else {
+                    this.open_fonts(&toggle_key, window, cx);
+                }
+                cx.notify();
+            }));
+        let mut slot = div().relative().child(button);
+        if let Some(pick) = self.font_pick.as_ref().filter(|f| f.key == key) {
+            let query = pick.query.read(cx).text(cx);
+            let rows: Vec<AnyElement> = fonts::choices(&families, &value, &query, pick.show_all)
+                .into_iter()
+                .enumerate()
+                .map(|(ix, choice)| {
+                    let name = choice.name.clone();
+                    let key = key.to_owned();
+                    let chosen = choice.name == value;
+                    div()
+                        .id(SharedString::from(format!("font-choice-{ix}")))
+                        .test_support()
+                        .px(px(10.))
+                        .py(px(4.))
+                        .rounded(px(8.))
+                        .truncate()
+                        .cursor_pointer()
+                        .text_color(if choice.missing {
+                            p.rose.hsla()
+                        } else {
+                            p.text.hsla()
+                        })
+                        .when(chosen, |d| d.bg(p.surface_selected.hsla()))
+                        .hover(|s| s.bg(p.surface_selected.hsla()))
+                        .when(choice.missing, |d| {
+                            d.tooltip(|_, cx| {
+                                tooltip("Not installed on this computer; kept as your choice.", cx)
+                            })
+                        })
+                        .child(choice.name)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.font_pick = None;
+                            this.write(&key, Some(Value::String(name.clone())), cx);
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            let empty = rows.is_empty();
+            let show_all = pick.show_all;
+            let card = popup("font-popup", cx)
+                .test_support()
+                .bg(p.panel_raised.hsla())
+                .w(px(300.))
+                .p(px(6.))
+                .gap(px(4.))
+                .text_size(m.text_sm)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.font_pick = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .bg(p.ground.hsla())
+                        .child(pick.query.clone()),
+                )
+                .child(
+                    div()
+                        .id("font-show-all")
+                        .test_support()
+                        .px(px(10.))
+                        .py(px(3.))
+                        .text_size(m.text_xs)
+                        .text_color(p.text_subtle.hsla())
+                        .cursor_pointer()
+                        .tooltip(|_, cx| {
+                            tooltip("Monospaced families are listed first; show every installed family.", cx)
+                        })
+                        .child(if show_all { "Monospace only" } else { "Show all fonts" })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(pick) = &mut this.font_pick {
+                                pick.show_all = !pick.show_all;
+                            }
+                            cx.notify();
+                        })),
+                )
+                .children(rows)
+                .when(empty, |d| {
+                    d.child(
+                        div()
+                            .px(px(10.))
+                            .text_color(p.text_subtle.hsla())
+                            .child("No installed font matches"),
+                    )
+                });
+            slot = slot.child(
+                deferred(div().absolute().right_0().top(px(34.)).child(card)).with_priority(3),
+            );
+        }
+        slot.into_any_element()
+    }
+
+    /// Open the dropdown for `key`, its search field focused.
+    fn open_fonts(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let query = cx.new(|cx| PromptInput::new("Search fonts", 1, 1, window, cx));
+        let typing = cx.subscribe(&query, |_, _, event: &PromptInputEvent, cx| {
+            if matches!(event, PromptInputEvent::Changed) {
+                cx.notify();
+            }
+        });
+        let handle = query.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.font_pick = Some(FontPick {
+            key: key.to_owned(),
+            query,
+            show_all: false,
+            _typing: typing,
+        });
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_field(
         &mut self,
@@ -815,6 +1011,9 @@ impl SettingsPage {
                     })
                     .collect();
                 segmented(cx).children(options).into_any_element()
+            }
+            _ if fonts::is_family_key(&field.key) => {
+                self.render_font_control(&key, &current, window, cx)
             }
             _ => {
                 let input = self.input(field, &current, window, cx);

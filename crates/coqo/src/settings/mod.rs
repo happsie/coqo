@@ -22,6 +22,7 @@
 
 pub mod about;
 pub mod code_hosts;
+pub mod fonts;
 pub mod keybindings;
 pub mod language_servers;
 pub mod page;

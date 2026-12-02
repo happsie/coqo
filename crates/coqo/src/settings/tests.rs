@@ -21,7 +21,7 @@ use coqo_ui::{
 };
 
 use super::page::{self, OpenSettings, SettingsPage};
-use super::{AUTO_REVEAL, THEME};
+use super::{AUTO_REVEAL, THEME, fonts};
 use crate::daemon::{self, DaemonConfig};
 use crate::shell::{DEFAULT_WORKSPACE, Shell};
 use crate::test_support::{Fixture, TIMEOUT};
@@ -446,4 +446,39 @@ fn the_keyboard_page_inside_settings_stays_in_the_window_and_scrolls() {
     ui.cx.run_until_parked();
     let after = ui.frame(|window, _| window.find(name("kb-search")).bounds());
     assert_eq!(before, after);
+}
+
+#[test]
+fn the_terminal_font_is_picked_from_a_dropdown() {
+    let missing = "Zzz Not Installed Mono";
+    let mut ui = open_ui(&format!("[terminal]\nfont_family = \"{missing}\"\n"));
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-terminal"));
+    ui.click("settings-nav-terminal");
+    ui.wait_for("the font control", |ui| {
+        ui.shows("setting-terminal.font_family")
+    });
+    // Open: the current value that is not installed stays, first.
+    ui.click("setting-terminal.font_family");
+    ui.wait_for("the list", |ui| ui.shows("font-choice-0"));
+    ui.click("font-show-all");
+    // Any installed family is a row after it; picking one saves it and
+    // the terminal reads it live.
+    let installed = ui.frame(|window, _| {
+        let all = fonts::Families::installed(window.text_system());
+        all.mono.len() + all.other.len()
+    });
+    if installed > 0 {
+        ui.wait_for("an installed family", |ui| ui.shows("font-choice-1"));
+        ui.click("font-choice-1");
+        ui.wait_for("the saved family", |ui| {
+            ui.cx.read(|cx| {
+                super::get(cx)
+                    .value(super::TERMINAL_FONT_FAMILY, None)
+                    .is_some_and(|v| v.as_str().is_some_and(|s| s != missing && !s.is_empty()))
+            })
+        });
+        assert!(!ui.file().contains(missing), "{}", ui.file());
+        assert!(!ui.shows("font-choice-0"));
+    }
 }
