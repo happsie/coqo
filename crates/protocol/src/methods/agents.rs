@@ -152,6 +152,13 @@ pub struct ProviderRoles {
     /// model matches, a draft runs at the lowest effort instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cheap_model: Option<String>,
+    /// The slash command (its name, without the slash) that writes a Coqo
+    /// walkthrough of what its argument names, such as one from a plugin
+    /// the provider loads into its sessions (#641). Used when the session
+    /// advertises it, or before its commands are in. Without it, a
+    /// walkthrough prompt says the method in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub walkthrough_command: Option<String>,
 }
 
 impl ProviderRoles {

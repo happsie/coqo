@@ -21,9 +21,9 @@
 //!   the change request out and stores it in the worktree.
 //! - **None:** "Generate a walkthrough" checks the change request out
 //!   ("Checking out #123 locally…"), starts an agent session there with the
-//!   user's own agent (Claude Code when it is available), asks it to walk
-//!   through the change with the coqo-walkthrough skill ([`prompt`]: scope
-//!   `pr`, the merge base to the head), shows the session's progress with a
+//!   user's default agent, asks it to walk through the change ([`prompt`]:
+//!   scope `pr`, the merge base to the head; the provider's walkthrough
+//!   command when it has one, else the method in words), shows the session's progress with a
 //!   link to its chat, and plays the walkthrough when it is published
 //!   (`walkthroughs/changes`).
 //!
@@ -35,8 +35,8 @@
 use coqo_protocol::Method;
 use coqo_protocol::methods::{
     agents::{
-        self as agm, AgentState, CLAUDE_PROVIDER_ID, ContentBlock, CreateSessionParams,
-        PromptParams, SessionId, SessionInfo,
+        self as agm, AgentState, AvailableCommand, ContentBlock, CreateSessionParams, PromptParams,
+        ProviderRoles, SessionId, SessionInfo, SessionParams,
     },
     codes,
     git::{CloneParams, CloneRepo},
@@ -147,26 +147,55 @@ impl std::fmt::Debug for PrWalkthroughPanel {
     }
 }
 
-/// The prompt that asks `agent` to walk through change request `id`
+/// The prompt that asks the agent to walk through change request `id`
 /// (titled `title`) in its worktree: scope `pr`, from the merge base to the
 /// head, both as commits (the merge base is an ancestor of the fetched
 /// head, so it is always there, and the guard's diff is then the host's).
-/// Claude Code gets Coqo's plugin command; another agent the same in words
-/// (#641 picks it from the session's commands instead of the provider id).
-pub fn prompt(id: &ChangeRef, title: &str, merge_base: &str, head: &str, provider: &str) -> String {
+/// With `command` (the provider's walkthrough command, [`walkthrough_command`])
+/// it runs that; otherwise it says the method in words, so an agent with
+/// no skill for it can follow it with the `coqo-editor` tools (#641).
+pub fn prompt(
+    id: &ChangeRef,
+    title: &str,
+    merge_base: &str,
+    head: &str,
+    command: Option<&str>,
+) -> String {
     let what = format!(
         "pull request {}/{}#{} \"{title}\": use scope `pr` with base {merge_base} (the merge base) and head {head}. \
          This folder is checked out at the head, so anchor the lines as they are here, \
          and cover every hunk of `git diff -U0 {merge_base} {head}`.",
         id.repo.owner, id.repo.name, id.number,
     );
-    if provider == CLAUDE_PROVIDER_ID {
-        format!("/coqo:walkthrough {what}")
-    } else {
-        format!(
-            "Write a code walkthrough of {what} Follow the coqo-walkthrough skill and publish it with the coqo-editor tool publish_walkthrough."
-        )
+    match command {
+        Some(command) => format!("/{command} {what}"),
+        None => format!(
+            "Write a code walkthrough of {what}\n\n{}",
+            WALKTHROUGH_METHOD.replace("{schema}", wtm::SCHEMA_URI)
+        ),
     }
+}
+
+/// How to write a walkthrough, for an agent that has no command or skill
+/// for it: the essentials of Coqo's walkthrough skill.
+const WALKTHROUGH_METHOD: &str = "\
+Publish it with the coqo-editor MCP tool publish_walkthrough (its input schema is also the MCP resource {schema}). How:
+1. List the changed hunks with the `git diff -U0` above. In `@@ -a,b +c,d @@`, lines c to c+d-1 are the hunk in the file as it is now.
+2. Group the hunks into steps in the order a reader follows the code: the entry point, then the flow, the data model, the logic, the edge cases and the tests (kinds entry_point, flow, data_model, logic, edge_case, test; config and migration right before the step that needs them). One idea per step; most changes need 3 to 8.
+3. Each step has an id, a kind, a title, `what` the code does now, `why` it is built this way, its `risks` (severity low, med or high, and the text) and `anchors`: path, 1-based start_line and end_line in the file as it is now, and `text`, one distinctive line from that range.
+4. Every hunk overlaps a step's anchor or is listed in trivial_hunks with path, lines and a reason (formatting, imports, renames, generated files).
+5. Call publish_walkthrough with title, summary (two to five sentences), scope, steps and trivial_hunks. If it refuses, fix every problem it lists and call it again; if the result starts with COVERAGE INCOMPLETE, cover the hunks it lists and publish again with the same title and scope. Never drop a step or a hunk to get it accepted.
+6. Then tell the user in one or two sentences: Coqo shows the walkthrough.";
+
+/// The walkthrough command to use: the provider's
+/// ([`ProviderRoles::walkthrough_command`]), when the session advertises it
+/// or hasn't sent its commands yet.
+pub fn walkthrough_command<'a>(
+    roles: &'a ProviderRoles,
+    commands: &[AvailableCommand],
+) -> Option<&'a str> {
+    let command = roles.walkthrough_command.as_deref()?;
+    (commands.is_empty() || commands.iter().any(|c| c.name == command)).then_some(command)
 }
 
 /// "12 of 14 hunks covered", or why coverage was not checked.
@@ -474,7 +503,18 @@ impl PrWalkthroughPanel {
             if followed.is_err() {
                 return;
             }
-            let text = prompt(&id, &title, &merge_base, &head, &provider.id);
+            // What the session advertises decides the command.
+            let commands = call::<agm::Get>(
+                SessionParams {
+                    session: session.clone(),
+                },
+                cx,
+            )
+            .await
+            .map(|s| s.available_commands)
+            .unwrap_or_default();
+            let command = walkthrough_command(&provider.roles, &commands);
+            let text = prompt(&id, &title, &merge_base, &head, command);
             let asked = call::<agm::Prompt>(
                 PromptParams {
                     session,

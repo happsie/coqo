@@ -176,6 +176,7 @@ pub fn test_roles() -> ProviderRoles {
         plan_mode: Some("plan".into()),
         asking_mode: Some("default".into()),
         cheap_model: Some("haiku".into()),
+        walkthrough_command: None,
     }
 }
 

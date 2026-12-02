@@ -4045,6 +4045,8 @@ export type ProviderRoles = {
   cheapModel?: string | null;
   /** The read-only planning mode: a session under skeleton mode `always` starts in it. Without it, the session keeps its mode, and edits are still refused until a skeleton is approved. */
   planMode?: string | null;
+  /** The slash command (its name, without the slash) that writes a Coqo walkthrough of what its argument names, such as one from a plugin the provider loads into its sessions (#641). Used when the session advertises it, or before its commands are in. Without it, a walkthrough prompt says the method in words. */
+  walkthroughCommand?: string | null;
 };
 
 /** Whether a provider can start sessions on this machine, such as Claude Code being installed and the ACP adapter set up. */

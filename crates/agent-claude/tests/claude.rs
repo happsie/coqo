@@ -337,6 +337,11 @@ async fn sessions_load_coqos_plugin_from_the_data_directory() {
             {"type": "local", "path": dir.display().to_string()}
         ]}}})
     );
+    // The walkthrough goes through the plugin's command (#641).
+    assert_eq!(
+        claude(&manager).roles.walkthrough_command.as_deref(),
+        Some(plugin::WALKTHROUGH_COMMAND)
+    );
     manager.close(&session.id).await.unwrap();
 
     // Turned off: no plugin.
@@ -350,6 +355,7 @@ async fn sessions_load_coqos_plugin_from_the_data_directory() {
     let created = env.logged("session/new");
     assert!(created[0].get("_meta").is_none(), "{}", created[0]);
     assert!(!env.data.join("claude-plugins").exists());
+    assert_eq!(claude(&manager).roles.walkthrough_command, None);
     manager.close(&session.id).await.unwrap();
 }
 

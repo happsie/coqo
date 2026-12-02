@@ -117,7 +117,10 @@ impl ClaudeProvider {
         if options.plugin {
             let dir = options.plugin_dir();
             match crate::plugin::install(&dir) {
-                Ok(()) => acp.session_meta = Some(crate::plugin::session_meta(&dir)),
+                Ok(()) => {
+                    acp.session_meta = Some(crate::plugin::session_meta(&dir));
+                    acp.roles.walkthrough_command = Some(crate::plugin::WALKTHROUGH_COMMAND.into());
+                }
                 Err(e) => tracing::warn!(
                     dir = %dir.display(),
                     error = %e,
