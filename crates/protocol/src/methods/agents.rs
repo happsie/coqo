@@ -223,6 +223,124 @@ pub enum ProviderActionRun {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
     },
+    /// Send `text` as a prompt to the workspace's open chats of the
+    /// provider (`agents/chatCommand`), such as a command the agent serves
+    /// in a chat. Offered by a row of `agents/tools`; the chat shows the
+    /// turn as one compact row ([`PromptSource::Settings`]).
+    ChatCommand {
+        /// The prompt, sent verbatim.
+        text: String,
+        /// Only these sessions (the provider knows which chats need it);
+        /// `null` for every open chat of the provider in the workspace. An
+        /// empty list sends to none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sessions: Option<Vec<SessionId>>,
+    },
+}
+
+// ---- tools (MCP servers and plugins, ADR 0050) ---------------------------------
+
+/// An agent's MCP servers and plugins in a workspace (`agents/tools`),
+/// with what the user can do about each. ACP has no such list, so each
+/// provider supplies it; every label and sentence comes from the provider.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTools {
+    /// The agent's MCP servers; `null` when the provider doesn't report
+    /// them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_servers: Option<Vec<McpServerRow>>,
+    /// The agent's plugins; `null` when the provider doesn't report them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<PluginRow>>,
+    /// A note from the provider for the whole list, such as why a list is
+    /// missing or empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl AgentTools {
+    /// Whether the provider reports neither list: the client says the agent
+    /// doesn't report its MCP servers or plugins.
+    pub fn reports_nothing(&self) -> bool {
+        self.mcp_servers.is_none() && self.plugins.is_none()
+    }
+}
+
+/// One of an agent's MCP servers, as its provider reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerRow {
+    /// Stable id within the provider: the `target` of its daemon actions.
+    pub id: String,
+    /// The server's name, as the agent shows it.
+    pub name: String,
+    /// Where it is configured, a label from the provider (such as `user`
+    /// or `project`).
+    pub source: String,
+    /// Its state.
+    pub state: McpServerState,
+    /// Why it failed, in the agent's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// A further line from the provider, such as where the server runs or
+    /// in how many open chats it is down.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// What the user can do with it, such as sign in or reconnect.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ProviderAction>,
+}
+
+/// An MCP server's state, mapped by the provider from the agent's own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum McpServerState {
+    /// Connected; its tools are available.
+    Connected,
+    /// It failed to start or connect.
+    Failed,
+    /// It needs the user to sign in (OAuth).
+    NeedsSignIn,
+    /// It is connecting.
+    Connecting,
+    /// It is turned off.
+    Disabled,
+    /// The user hasn't approved it yet (such as a project's server).
+    PendingApproval,
+    /// A state the provider doesn't map, in the agent's words.
+    Other {
+        /// The agent's words.
+        text: String,
+    },
+}
+
+/// One of an agent's plugins, as its provider reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRow {
+    /// Stable id within the provider: the `target` of its daemon actions.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// What it does, in a line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Whether it is on.
+    pub enabled: bool,
+    /// Where it is installed, a label from the provider (such as `user`).
+    pub scope: String,
+    /// A further line from the provider, such as that a change applies to
+    /// new chats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// What the user can do with it, such as enable or disable it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ProviderAction>,
 }
 
 // ---- content -----------------------------------------------------------------
@@ -1476,6 +1594,11 @@ pub enum SessionUpdate {
     UserMessage {
         /// The prompt.
         content: Vec<ContentBlock>,
+        /// Where it came from, when the user didn't type it in the chat:
+        /// the chat shows a command sent from Settings as one compact row,
+        /// not as a bubble.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<PromptSource>,
     },
     /// Part of a user message replayed by the agent (when Coqo rebuilds a
     /// transcript it lost from the agent's own history).
@@ -1592,6 +1715,19 @@ pub enum SessionUpdate {
     /// its context, or a fork): its first prompt carries that transcript
     /// to the agent as context.
     StartedFrom(SessionOrigin),
+}
+
+/// Where a prompt came from, when the user didn't type it in the chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PromptSource {
+    /// A provider action's chat command, pressed in Settings
+    /// (`agents/chatCommand`). It is sent verbatim, with no notes or
+    /// context; it doesn't title the chat and isn't what `sessions/retry`
+    /// sends; and when its turn ends normally the session's state, reason
+    /// and status are what they were before it.
+    Settings,
 }
 
 /// Where a session started from: another session's transcript, through
@@ -1729,21 +1865,122 @@ impl Method for Providers {
 pub struct RunActionParams {
     /// Provider id.
     pub provider: String,
-    /// A daemon action's id, from the provider's status.
+    /// A daemon action's id, from the provider's status or from a row of
+    /// `agents/tools`.
     pub action: String,
+    /// For a row's action, the row's id (an MCP server's or a plugin's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// For a row's action, the workspace the row was listed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
-/// `agents/runAction`: run one of a provider's daemon-side setup actions
-/// (such as installing its adapter) at the user's request. Returns when it
-/// is done, with the provider's new info. Fails with `UNKNOWN_PROVIDER`,
-/// `UNSUPPORTED` (no such action) or `PROVIDER_ERROR` (it failed; the
-/// message says why).
+impl RunActionParams {
+    /// Provider `provider`'s setup action `action`, with no row.
+    pub fn setup(provider: impl Into<String>, action: impl Into<String>) -> Self {
+        Self {
+            provider: provider.into(),
+            action: action.into(),
+            target: None,
+            workspace: None,
+        }
+    }
+}
+
+/// `agents/runAction`: run one of a provider's daemon-side actions at the
+/// user's request: a setup action (such as installing its adapter), or a
+/// row's action from `agents/tools` (with `target` and `workspace`).
+/// Returns when it is done, with the provider's new info. Fails with
+/// `UNKNOWN_PROVIDER`, `UNSUPPORTED` (no such action) or `PROVIDER_ERROR`
+/// (it failed; the message says why).
 #[derive(Debug)]
 pub enum RunAction {}
 impl Method for RunAction {
     const NAME: &'static str = "agents/runAction";
     type Params = RunActionParams;
     type Result = ProviderInfo;
+}
+
+/// Params of `agents/tools`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ToolsParams {
+    /// Provider id.
+    pub provider: String,
+    /// The workspace: its roots are where the agent's project settings
+    /// live, and its open chats are where chat commands go.
+    pub workspace: String,
+}
+
+/// `agents/tools`: a provider's MCP servers and plugins in a workspace,
+/// with their actions (ADR 0050). Asked on the user's request (a page
+/// view, Refresh), never polled: a provider may run the agent's own CLI,
+/// which can take seconds. A provider that reports neither list returns
+/// both as `null` (see [`AgentTools::reports_nothing`]). Fails with
+/// `UNKNOWN_PROVIDER`.
+#[derive(Debug)]
+pub enum Tools {}
+impl Method for Tools {
+    const NAME: &'static str = "agents/tools";
+    type Params = ToolsParams;
+    type Result = AgentTools;
+}
+
+/// Params of `agents/chatCommand`: a [`ProviderActionRun::ChatCommand`]'s
+/// fields, with where it goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ChatCommandParams {
+    /// Provider id.
+    pub provider: String,
+    /// The workspace whose open chats get it.
+    pub workspace: String,
+    /// The prompt, sent verbatim.
+    pub text: String,
+    /// Only these sessions; `null` for every open chat. Sessions of another
+    /// provider or workspace, closed ones, and ones whose agent isn't
+    /// running are left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<Vec<SessionId>>,
+}
+
+/// A session a chat command wasn't sent to, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct SkippedSession {
+    /// The session.
+    pub session: SessionId,
+    /// Why, such as that a turn is running in it.
+    pub reason: String,
+}
+
+/// Result of `agents/chatCommand`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ChatCommandResult {
+    /// The sessions it started a turn in.
+    pub sent: Vec<SessionId>,
+    /// The open chats it didn't start a turn in (one is running there, or
+    /// the prompt failed), and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SkippedSession>,
+}
+
+/// `agents/chatCommand`: run a [`ProviderActionRun::ChatCommand`] at the
+/// user's request. Sends `text` as a prompt to the workspace's open chats
+/// of the provider whose agent is running, or to the listed ones among
+/// them. Each chat is its own agent process: one whose agent isn't running
+/// (after a restart) starts anew when it is next prompted, so it is left
+/// out. Each turn is recorded with `from: settings`
+/// ([`PromptSource::Settings`]). Returns once the turns have started.
+/// Fails with `UNKNOWN_PROVIDER`, or `INVALID_PARAMS` for an empty text.
+#[derive(Debug)]
+pub enum ChatCommand {}
+impl Method for ChatCommand {
+    const NAME: &'static str = "agents/chatCommand";
+    type Params = ChatCommandParams;
+    type Result = ChatCommandResult;
 }
 
 /// Params naming one session.
@@ -2380,6 +2617,193 @@ mod tests {
         assert_eq!(
             v,
             json!({"type": "resource_link", "uri": "file:///a.rs", "name": "a.rs"})
+        );
+    }
+
+    #[test]
+    fn agent_tools_round_trip() {
+        let tools = AgentTools {
+            mcp_servers: Some(vec![
+                McpServerRow {
+                    id: "docs".into(),
+                    name: "Team docs".into(),
+                    source: "user".into(),
+                    state: McpServerState::NeedsSignIn,
+                    error: None,
+                    detail: Some("in 2 open chats".into()),
+                    actions: vec![
+                        ProviderAction {
+                            id: "sign-in".into(),
+                            label: "Sign in".into(),
+                            description: Some("The agent opens your browser.".into()),
+                            run: ProviderActionRun::Terminal {
+                                program: "/bin/agent".into(),
+                                args: vec!["login".into(), "Team docs".into()],
+                            },
+                        },
+                        ProviderAction {
+                            id: "reconnect".into(),
+                            label: "Reconnect".into(),
+                            description: None,
+                            run: ProviderActionRun::ChatCommand {
+                                text: "/reconnect Team docs".into(),
+                                sessions: Some(vec![SessionId("s1".into())]),
+                            },
+                        },
+                    ],
+                },
+                McpServerRow {
+                    id: "odd".into(),
+                    name: "odd".into(),
+                    source: "project".into(),
+                    state: McpServerState::Other {
+                        text: "Sleeping".into(),
+                    },
+                    error: Some("timed out".into()),
+                    detail: None,
+                    actions: vec![],
+                },
+            ]),
+            plugins: Some(vec![PluginRow {
+                id: "fmt@builtin".into(),
+                name: "Formatter".into(),
+                summary: None,
+                enabled: true,
+                scope: "user".into(),
+                detail: None,
+                actions: vec![ProviderAction {
+                    id: "disable".into(),
+                    label: "Disable".into(),
+                    description: None,
+                    run: ProviderActionRun::Daemon,
+                }],
+            }]),
+            note: None,
+        };
+        let v = serde_json::to_value(&tools).unwrap();
+        assert_eq!(
+            v,
+            json!({
+                "mcpServers": [
+                    {
+                        "id": "docs", "name": "Team docs", "source": "user",
+                        "state": {"kind": "needs_sign_in"}, "detail": "in 2 open chats",
+                        "actions": [
+                            {
+                                "id": "sign-in", "label": "Sign in",
+                                "description": "The agent opens your browser.",
+                                "run": {"kind": "terminal", "program": "/bin/agent",
+                                        "args": ["login", "Team docs"]},
+                            },
+                            {
+                                "id": "reconnect", "label": "Reconnect",
+                                "run": {"kind": "chat_command", "text": "/reconnect Team docs",
+                                        "sessions": ["s1"]},
+                            },
+                        ],
+                    },
+                    {
+                        "id": "odd", "name": "odd", "source": "project",
+                        "state": {"kind": "other", "text": "Sleeping"}, "error": "timed out",
+                    },
+                ],
+                "plugins": [{
+                    "id": "fmt@builtin", "name": "Formatter", "enabled": true, "scope": "user",
+                    "actions": [{"id": "disable", "label": "Disable", "run": {"kind": "daemon"}}],
+                }],
+            })
+        );
+        assert_eq!(serde_json::from_value::<AgentTools>(v).unwrap(), tools);
+
+        // A provider that reports nothing.
+        let none: AgentTools = serde_json::from_value(json!({})).unwrap();
+        assert!(none.reports_nothing());
+        assert_eq!(serde_json::to_value(&none).unwrap(), json!({}));
+        assert!(
+            !AgentTools {
+                plugins: Some(vec![]),
+                ..AgentTools::default()
+            }
+            .reports_nothing()
+        );
+
+        // A chat command for every open chat leaves `sessions` out.
+        let all = ProviderActionRun::ChatCommand {
+            text: "/x".into(),
+            sessions: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&all).unwrap(),
+            json!({"kind": "chat_command", "text": "/x"})
+        );
+    }
+
+    #[test]
+    fn run_action_takes_a_row_target_and_settings_prompts_are_marked() {
+        let setup: RunActionParams =
+            serde_json::from_value(json!({"provider": "p", "action": "install"})).unwrap();
+        assert_eq!(setup, RunActionParams::setup("p", "install"));
+        let row = RunActionParams {
+            target: Some("fmt@builtin".into()),
+            workspace: Some("w1".into()),
+            ..RunActionParams::setup("p", "disable")
+        };
+        let v = serde_json::to_value(&row).unwrap();
+        assert_eq!(
+            v,
+            json!({"provider": "p", "action": "disable", "target": "fmt@builtin", "workspace": "w1"})
+        );
+        assert_eq!(serde_json::from_value::<RunActionParams>(v).unwrap(), row);
+
+        let command = ChatCommandParams {
+            provider: "p".into(),
+            workspace: "w1".into(),
+            text: "/reconnect docs".into(),
+            sessions: None,
+        };
+        let v = serde_json::to_value(&command).unwrap();
+        assert_eq!(
+            v,
+            json!({"provider": "p", "workspace": "w1", "text": "/reconnect docs"})
+        );
+        assert_eq!(
+            serde_json::from_value::<ChatCommandParams>(v).unwrap(),
+            command
+        );
+        let result = ChatCommandResult {
+            sent: vec![SessionId("s1".into())],
+            skipped: vec![SkippedSession {
+                session: SessionId("s2".into()),
+                reason: "busy".into(),
+            }],
+        };
+        let v = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            v,
+            json!({"sent": ["s1"], "skipped": [{"session": "s2", "reason": "busy"}]})
+        );
+        assert_eq!(
+            serde_json::from_value::<ChatCommandResult>(v).unwrap(),
+            result
+        );
+
+        let typed = SessionUpdate::UserMessage {
+            content: vec![ContentBlock::text("hi")],
+            from: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&typed).unwrap(),
+            json!({"update": "user_message", "content": [{"type": "text", "text": "hi"}]})
+        );
+        let from_settings = SessionUpdate::UserMessage {
+            content: vec![ContentBlock::text("/reconnect docs")],
+            from: Some(PromptSource::Settings),
+        };
+        let v = serde_json::to_value(&from_settings).unwrap();
+        assert_eq!(v["from"], json!("settings"));
+        assert_eq!(
+            serde_json::from_value::<SessionUpdate>(v).unwrap(),
+            from_settings
         );
     }
 

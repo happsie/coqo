@@ -1344,7 +1344,7 @@ fn a_provider_that_isnt_set_up_offers_its_setup_and_starts_after_it() {
     let chat = ui.chat();
     assert_eq!(
         fixture.provider.calls()[0],
-        Call::RunAction("install-adapter".into())
+        Call::RunAction(coqo_agents::ActionRequest::new("install-adapter"))
     );
     ui.wait_for("the chat in the sidebar", |ui| ui.listed().len() == 1);
     assert!(!ui.shows("chat-action-install-adapter"));
@@ -2150,6 +2150,7 @@ fn chat_screenshots() {
     };
     let updates = vec![
         SessionUpdate::UserMessage {
+            from: None,
             content: vec![ContentBlock::text(
                 "Add a free-shipping threshold to the cart totals. Keep the rule in \
                  `ShippingPolicy` and cover it with tests.",
@@ -2282,6 +2283,7 @@ fn chat_screenshots() {
     let asking = |plan: bool| {
         let mut u = vec![
             SessionUpdate::UserMessage {
+                from: None,
                 content: vec![ContentBlock::text(
                     "Add a free-shipping threshold to the cart totals.",
                 )],
@@ -2396,6 +2398,7 @@ fn chat_screenshots() {
     let short = |ended: bool| {
         let mut u = vec![
             SessionUpdate::UserMessage {
+                from: None,
                 content: vec![ContentBlock::text(
                     "Add a free-shipping threshold to the cart totals.",
                 )],
@@ -2627,6 +2630,7 @@ fn tool_rows_screenshots() {
     };
     let updates = vec![
         SessionUpdate::UserMessage {
+            from: None,
             content: vec![ContentBlock::text(
                 "Run the shop tests, and find the TODOs left in the cart.",
             )],

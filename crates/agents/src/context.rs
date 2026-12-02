@@ -27,9 +27,19 @@ pub(crate) fn render(title: Option<&str>, updates: &[SessionUpdate]) -> Option<S
     };
     for update in updates {
         match update {
-            SessionUpdate::UserMessage { content } => {
+            SessionUpdate::UserMessage {
+                content,
+                from: None,
+            } => {
                 flush(&mut reply, &mut parts);
                 parts.push(format!("User: {}", blocks(content)));
+            }
+            SessionUpdate::UserMessage {
+                content,
+                from: Some(_),
+            } => {
+                flush(&mut reply, &mut parts);
+                parts.push(format!("[Command from Settings: {}]", blocks(content)));
             }
             SessionUpdate::AgentMessageChunk { content } => {
                 reply.push_str(&blocks(std::slice::from_ref(content)))
@@ -101,6 +111,7 @@ mod tests {
     fn user(text: &str) -> SessionUpdate {
         SessionUpdate::UserMessage {
             content: vec![ContentBlock::text(text)],
+            from: None,
         }
     }
 
@@ -133,13 +144,19 @@ mod tests {
                 SessionUpdate::ToolCall(call),
                 said("Fixed."),
                 SessionUpdate::TurnStarted { turn: 1 },
+                SessionUpdate::UserMessage {
+                    content: vec![ContentBlock::text("/reconnect docs")],
+                    from: Some(coqo_protocol::methods::agents::PromptSource::Settings),
+                },
+                said("Reconnected."),
             ],
         )
         .unwrap();
         assert!(text.starts_with("This chat continues an earlier one (\"Flaky test\")."));
         assert!(text.contains(
             "<earlier-chat>\nUser: Fix the flaky test\n\nAssistant: Looking at it.\n\n\
-             [Tool call: Run cargo test]\n\nAssistant: Fixed.\n</earlier-chat>"
+             [Tool call: Run cargo test]\n\nAssistant: Fixed.\n\n\
+             [Command from Settings: /reconnect docs]\n\nAssistant: Reconnected.\n</earlier-chat>"
         ));
     }
 

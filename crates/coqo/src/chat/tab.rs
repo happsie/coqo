@@ -55,7 +55,7 @@ use coqo_ui::{
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised, section_label},
+    widgets::{Icon, TestSupportExt as _, icon, primary, raised, section_label, tooltip},
 };
 
 use super::{
@@ -738,6 +738,7 @@ impl ChatTab {
                 Some(link) => self.render_review(ix, &link, &content, cx),
                 None => self.render_user(ix, &content, cx),
             },
+            Entry::Command { text } => self.render_command(ix, text, cx),
             Entry::TurnStart { .. } => self.render_turn_start(ix, cx),
             Entry::Agent { text } => self.render_agent(ix, text, cx),
             Entry::Thought { text } => self.render_thought(ix, text, cx),
@@ -1268,6 +1269,27 @@ impl ChatTab {
             .into_any_element()
     }
 
+    /// A command sent from Settings: one muted line, the whole text in
+    /// its tooltip.
+    fn render_command(&self, ix: usize, text: String, cx: &App) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        let line = format!("From Settings: {text}");
+        let tip = line.clone();
+        div()
+            .id(("chat-command", ix))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(m.text_sm)
+            .text_color(p.text_subtle.hsla())
+            .child(icon(Icon::Settings, px(13.), p.text_subtle.hsla()))
+            .child(div().flex_1().min_w_0().truncate().child(line))
+            .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+            .into_any_element()
+    }
+
     fn render_notice(&self, ix: usize, kind: NoticeKind, text: String, cx: &App) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
@@ -1439,7 +1461,7 @@ impl ChatTab {
                     ProviderActionRun::Terminal { program, args } => {
                         Some((a.label, RunInTerminal { program, args }))
                     }
-                    ProviderActionRun::Daemon => None,
+                    ProviderActionRun::Daemon | ProviderActionRun::ChatCommand { .. } => None,
                 });
             let button = sign_in.map(|(label, action)| {
                 primary(div().mt_1().px(px(10.)).py(px(4.)).rounded(px(8.)), cx)

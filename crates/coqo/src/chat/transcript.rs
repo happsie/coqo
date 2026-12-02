@@ -289,6 +289,12 @@ pub enum Entry {
     User {
         content: Vec<ContentBlock>,
     },
+    /// A command sent to the agent from Settings (a provider action's
+    /// chat command): one compact row, not a bubble. The agent's reply
+    /// follows as usual.
+    Command {
+        text: String,
+    },
     /// Where an agent turn starts: the provider and model line.
     TurnStart {
         turn: u64,
@@ -427,9 +433,19 @@ impl Transcript {
         }
         self.head = seq;
         match update {
-            SessionUpdate::UserMessage { content } => {
+            SessionUpdate::UserMessage {
+                content,
+                from: None,
+            } => {
                 self.prompt_seqs.insert(self.entries.len(), seq);
                 self.push(Entry::User { content }, changes);
+            }
+            SessionUpdate::UserMessage {
+                content,
+                from: Some(_),
+            } => {
+                let text = content.iter().map(block_text).collect::<Vec<_>>().join(" ");
+                self.push(Entry::Command { text }, changes);
             }
             SessionUpdate::UserMessageChunk { content } => {
                 if let Some(Entry::User { content: blocks }) = self.entries.last_mut() {
@@ -763,7 +779,12 @@ impl Transcript {
     pub fn turn_paths(&self, ix: usize) -> Vec<String> {
         let start = self.entries[..ix]
             .iter()
-            .rposition(|e| matches!(e, Entry::User { .. } | Entry::TurnStart { .. }))
+            .rposition(|e| {
+                matches!(
+                    e,
+                    Entry::User { .. } | Entry::Command { .. } | Entry::TurnStart { .. }
+                )
+            })
             .unwrap_or(0);
         let mut paths: Vec<String> = Vec::new();
         for entry in &self.entries[start..ix] {
@@ -995,12 +1016,44 @@ mod tests {
     }
 
     #[test]
+    fn a_command_from_settings_is_a_compact_row_not_a_prompt() {
+        let mut t = Transcript::default();
+        t.apply_all([
+            (
+                1,
+                SessionUpdate::UserMessage {
+                    from: Some(coqo_protocol::methods::agents::PromptSource::Settings),
+                    content: vec![text("/reconnect docs")],
+                },
+            ),
+            (2, SessionUpdate::TurnStarted { turn: 1 }),
+            (
+                3,
+                SessionUpdate::AgentMessageChunk {
+                    content: text("Reconnected."),
+                },
+            ),
+        ]);
+        assert!(matches!(
+            &t.entries[0],
+            Entry::Command { text } if text == "/reconnect docs"
+        ));
+        assert!(matches!(&t.entries.last(), Some(Entry::Agent { text }) if text == "Reconnected."));
+        assert!(
+            !t.entries.iter().any(|e| matches!(e, Entry::User { .. })),
+            "no user bubble"
+        );
+        assert!(t.prompt_seqs.is_empty(), "not a prompt to fork or retry");
+    }
+
+    #[test]
     fn chunks_stream_into_one_message_and_repeats_are_skipped() {
         let mut t = Transcript::default();
         let c = t.apply_all([
             (
                 1,
                 SessionUpdate::UserMessage {
+                    from: None,
                     content: vec![text("hi")],
                 },
             ),

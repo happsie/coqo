@@ -456,6 +456,9 @@ pub fn press_action(
             run_daemon_action(dock, provider, action, window, cx);
             return;
         }
+        // A row action of `agents/tools`, never a setup step: there is no
+        // open chat to send it to before setup.
+        ProviderActionRun::ChatCommand { .. } => return,
     };
     window.dispatch_action(Box::new(RunInTerminal { program, args }), cx);
 }
@@ -471,10 +474,9 @@ fn run_daemon_action(
         list_error(Some("coqod isn't connected".into()), cx);
         return;
     };
-    let run = daemon.read(cx).request::<RunAction>(RunActionParams {
-        provider: provider.clone(),
-        action: action.id.clone(),
-    });
+    let run = daemon
+        .read(cx)
+        .request::<RunAction>(RunActionParams::setup(provider.clone(), action.id.clone()));
     list_error(Some(format!("{}…", action.label)), cx);
     if let Some(list) = list::ChatList::global(cx) {
         list.update(cx, |l, cx| l.set_creating(true, cx));

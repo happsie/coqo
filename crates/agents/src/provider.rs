@@ -18,6 +18,7 @@
 //! | `session_info_update` (title) | [`AgentUpdate::Title`] |
 //! | `session/request_permission` | [`SessionEvents::request_permission`] |
 //! | `auth/status` | [`AgentUpdate::AuthStatus`] |
+//! | (none: each agent has its own) | [`AgentProvider::tools`], [`AgentProvider::run_action`] |
 //!
 //! The session manager owns the session: it persists the transcript, runs
 //! the state machine, answers permission requests from whichever UI is
@@ -31,7 +32,7 @@ use std::sync::Arc;
 
 use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
-    AgentQuestion, AgentState, AuthStatus, AvailableCommand, ConfigValue, ContentBlock,
+    AgentQuestion, AgentState, AgentTools, AuthStatus, AvailableCommand, ConfigValue, ContentBlock,
     PermissionOption, PermissionOutcome, PlanEntry, ProviderCapabilities, ProviderStatus,
     SessionConfigOption, SessionId, SessionModes, SessionUpdate, StopReason, ToolCall,
     ToolCallUpdate, Usage,
@@ -85,6 +86,44 @@ pub struct ResumeRequest {
     pub config_options: Vec<SessionConfigOption>,
 }
 
+/// The workspace a provider is asked about, for its MCP servers and
+/// plugins ([`AgentProvider::tools`]) and their actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceContext {
+    /// The workspace's id.
+    pub workspace: String,
+    /// Its folder roots, in order (empty if it has none). The first is
+    /// where an agent's CLI finds the project's settings.
+    pub roots: Vec<PathBuf>,
+    /// Its open sessions of this provider whose agent is running: the chats
+    /// a [`ChatCommand`](coqo_protocol::methods::agents::ProviderActionRun::ChatCommand)
+    /// reaches. Coqo's ids, as in [`SessionContext::session`].
+    pub sessions: Vec<SessionId>,
+}
+
+/// A daemon action the user pressed (`agents/runAction`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActionRequest {
+    /// The action's id, from [`AgentProvider::status`] or a row of
+    /// [`AgentProvider::tools`].
+    pub action: String,
+    /// For a row's action, the row's id.
+    pub target: Option<String>,
+    /// For a row's action, the workspace the row was listed for.
+    pub workspace: Option<WorkspaceContext>,
+}
+
+impl ActionRequest {
+    /// Setup action `action`, with no row.
+    pub fn new(action: impl Into<String>) -> Self {
+        Self {
+            action: action.into(),
+            target: None,
+            workspace: None,
+        }
+    }
+}
+
 /// Why a provider call failed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProviderError {
@@ -124,13 +163,27 @@ pub trait AgentProvider: Send + Sync + 'static {
         None
     }
 
-    /// Runs the daemon-side setup action `action` from [`status`](Self::status)
-    /// (`agents/runAction`), at the user's explicit request. The default
-    /// has none.
-    fn run_action(&self, action: String) -> BoxFuture<'_, Result<(), ProviderError>> {
+    /// Runs a daemon action (`agents/runAction`) at the user's explicit
+    /// request: a setup action from [`status`](Self::status), or a row's
+    /// action from [`tools`](Self::tools), with the row's id as the
+    /// `target`. Check the action and the target against what is offered:
+    /// a client may send anything. The default has none.
+    fn run_action(&self, request: ActionRequest) -> BoxFuture<'_, Result<(), ProviderError>> {
         Box::pin(std::future::ready(Err(ProviderError::Unsupported(
-            format!("action `{action}`"),
+            format!("action `{}`", request.action),
         ))))
+    }
+
+    /// The agent's MCP servers and plugins in `workspace`, with what the
+    /// user can do about each (`agents/tools`, ADR 0050). ACP has no such
+    /// list, so a provider that knows its agent supplies one; every label
+    /// and sentence in it is the provider's. Called when the user looks (a
+    /// page view, Refresh), never polled, so it may run the agent's own
+    /// CLI. `None`, the default, means the agent doesn't report them (plain
+    /// ACP agents): the client says so.
+    fn tools(&self, workspace: WorkspaceContext) -> BoxFuture<'_, Option<AgentTools>> {
+        let _ = workspace;
+        Box::pin(std::future::ready(None))
     }
 
     /// Starts a new session (ACP `session/new`). `events` is where the

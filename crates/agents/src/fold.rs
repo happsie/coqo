@@ -88,7 +88,12 @@ impl Fold {
             SessionUpdate::ToolCallUpdate(u) => {
                 self.tools.entry(u.id.clone()).or_default().apply(u);
             }
-            SessionUpdate::UserMessage { content } => self.last_prompt = Some(content.clone()),
+            // A command from Settings is not the user's prompt to retry.
+            SessionUpdate::UserMessage {
+                content,
+                from: None,
+            } => self.last_prompt = Some(content.clone()),
+            SessionUpdate::UserMessage { from: Some(_), .. } => {}
             SessionUpdate::Ended { reason } => self.ended = Some(reason.clone()),
             SessionUpdate::StartedFrom(origin) => self.started_from = Some(origin.clone()),
             SessionUpdate::Skeleton(s) => {

@@ -40,12 +40,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
-    AgentQuestionKind, AgentState, AgentStatus, ConfigValue, ContentBlock, CreateSessionParams,
-    CriterionAuthor, EDITOR_TOOLS_SERVER, EditorTools, ListSessionsParams, PermissionOptionKind,
-    PermissionOutcome, PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId,
-    PromptResult, ProviderInfo, QuestionAnswer, SessionId, SessionInfo, SessionList, SessionOrigin,
-    SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams, StartFrom, StatusProgress,
-    StopReason, ToolCallUpdate, ToolKind, WorktreeActivity,
+    AgentQuestionKind, AgentState, AgentStatus, AgentTools, ChatCommandParams, ChatCommandResult,
+    ConfigValue, ContentBlock, CreateSessionParams, CriterionAuthor, EDITOR_TOOLS_SERVER,
+    EditorTools, ListSessionsParams, PermissionOptionKind, PermissionOutcome, PermissionRequest,
+    PermissionRequestId, PermissionRule, PermissionRuleId, PromptResult, PromptSource,
+    ProviderInfo, QuestionAnswer, RunActionParams, SessionId, SessionInfo, SessionList,
+    SessionOrigin, SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams,
+    SkippedSession, StartFrom, StatusProgress, StopReason, ToolCallUpdate, ToolKind,
+    WorktreeActivity,
 };
 use coqo_protocol::methods::questions::Question;
 use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};
@@ -58,8 +60,9 @@ use crate::error::AgentError;
 use crate::feed::{Page, feed};
 use crate::fold::Fold;
 use crate::provider::{
-    AgentUpdate, EventSink, KeepAlive, McpServer, PermissionAsk, ProviderError, ProviderSession,
-    ResumeRequest, SessionContext, SessionEvents, TURN_BUSY_PREFIX,
+    ActionRequest, AgentUpdate, EventSink, KeepAlive, McpServer, PermissionAsk, ProviderError,
+    ProviderSession, ResumeRequest, SessionContext, SessionEvents, TURN_BUSY_PREFIX,
+    WorkspaceContext,
 };
 use crate::registry::ProviderRegistry;
 use crate::rules::{self, Subject};
@@ -197,6 +200,9 @@ struct SessionState {
     live: Option<Arc<dyn ProviderSession>>,
     /// The running turn.
     turn: Option<u64>,
+    /// While the running turn is a command from Settings: the state before
+    /// it, restored when it ends normally.
+    command_turn: Option<Tracked>,
     /// Providers waiting for an answer, by request.
     waiters: HashMap<PermissionRequestId, oneshot::Sender<PermissionOutcome>>,
     /// Drop agent updates: the provider is replaying history we already have.
@@ -731,6 +737,7 @@ impl Inner {
             },
         )?;
         st.turn = None;
+        let before = st.command_turn.take();
         self.transition(
             s,
             &mut st,
@@ -738,7 +745,18 @@ impl Inner {
                 stop: stop_reason,
                 error,
             },
-        )
+        )?;
+        match before {
+            Some(before)
+                if !matches!(
+                    stop_reason,
+                    StopReason::Cancelled | StopReason::Error | StopReason::Interrupted
+                ) =>
+            {
+                self.transition(s, &mut st, Event::Restored(before))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Applies a provider's or a daemon feature's reported state.
@@ -780,6 +798,7 @@ impl Session {
                 fold,
                 live: None,
                 turn: None,
+                command_turn: None,
                 waiters: HashMap::new(),
                 replaying: false,
                 busy: None,
@@ -1143,25 +1162,138 @@ impl SessionManager {
         self.inner.providers.providers()
     }
 
-    /// Runs a provider's setup action (`agents/runAction`) and returns the
-    /// provider's new info. Holds the daemon open while it runs.
+    /// Runs a provider's setup action (`agents/runAction` with no row) and
+    /// returns the provider's new info. Holds the daemon open while it runs.
     pub async fn run_action(&self, provider: &str, action: String) -> Result<ProviderInfo> {
+        self.run_action_with(RunActionParams::setup(provider, action))
+            .await
+    }
+
+    /// Runs a provider's daemon action (`agents/runAction`): a setup
+    /// action, or a row's action from [`tools`](Self::tools) with its
+    /// target and workspace. Returns the provider's new info. Holds the
+    /// daemon open while it runs.
+    pub async fn run_action_with(&self, params: RunActionParams) -> Result<ProviderInfo> {
+        let RunActionParams {
+            provider,
+            action,
+            target,
+            workspace,
+        } = params;
         let runtime = self
             .inner
             .providers
-            .provider(provider)
-            .ok_or_else(|| AgentError::UnknownProvider(provider.to_owned()))?;
+            .provider(&provider)
+            .ok_or_else(|| AgentError::UnknownProvider(provider.clone()))?;
+        let workspace = workspace
+            .map(|w| self.workspace_context(&provider, &w))
+            .transpose()?;
         let _busy = self
             .inner
             .options
             .keep_alive
             .as_ref()
             .map(|k| k.hold(format!("agent provider {provider}: {action}")));
-        runtime.run_action(action).await?;
+        runtime
+            .run_action(ActionRequest {
+                action,
+                target,
+                workspace,
+            })
+            .await?;
         self.providers()
             .into_iter()
             .find(|p| p.id == provider)
-            .ok_or_else(|| AgentError::UnknownProvider(provider.to_owned()))
+            .ok_or_else(|| AgentError::UnknownProvider(provider.clone()))
+    }
+
+    /// Provider `provider`'s MCP servers and plugins in `workspace`
+    /// (`agents/tools`); both lists `None` when it doesn't report them.
+    /// Holds the daemon open while the provider looks.
+    pub async fn tools(&self, provider: &str, workspace: &str) -> Result<AgentTools> {
+        let runtime = self
+            .inner
+            .providers
+            .provider(provider)
+            .ok_or_else(|| AgentError::UnknownProvider(provider.to_owned()))?;
+        let cx = self.workspace_context(provider, workspace)?;
+        let _busy = self
+            .inner
+            .options
+            .keep_alive
+            .as_ref()
+            .map(|k| k.hold(format!("agent provider {provider}: tools")));
+        Ok(runtime.tools(cx).await.unwrap_or_default())
+    }
+
+    /// Sends a provider action's chat command (`agents/chatCommand`) to the
+    /// workspace's open sessions of the provider whose agent is running,
+    /// or to the listed ones among them, as a prompt from Settings. A
+    /// session running a turn, or whose prompt fails, is skipped with the
+    /// reason.
+    pub async fn chat_command(&self, params: ChatCommandParams) -> Result<ChatCommandResult> {
+        let ChatCommandParams {
+            provider,
+            workspace,
+            text,
+            sessions,
+        } = params;
+        if self.inner.providers.provider(&provider).is_none() {
+            return Err(AgentError::UnknownProvider(provider));
+        }
+        if text.trim().is_empty() {
+            return Err(AgentError::InvalidParams("empty chat command".into()));
+        }
+        let mut targets = self.running_sessions(&provider, &workspace);
+        if let Some(only) = sessions {
+            targets.retain(|id| only.contains(id));
+        }
+        let mut result = ChatCommandResult::default();
+        for id in targets {
+            let content = vec![ContentBlock::text(text.clone())];
+            match self
+                .prompt_from(&id, content, Some(PromptSource::Settings))
+                .await
+            {
+                Ok(_) => result.sent.push(id),
+                Err(e) => result.skipped.push(SkippedSession {
+                    session: id,
+                    reason: e.to_string(),
+                }),
+            }
+        }
+        Ok(result)
+    }
+
+    /// What a provider is told about `workspace`: its roots and its open
+    /// sessions of `provider` whose agent is running.
+    fn workspace_context(&self, provider: &str, workspace: &str) -> Result<WorkspaceContext> {
+        Ok(WorkspaceContext {
+            workspace: workspace.to_owned(),
+            roots: self.inner.store.workspace_roots(workspace)?,
+            sessions: self.running_sessions(provider, workspace),
+        })
+    }
+
+    /// `workspace`'s open sessions of `provider` whose agent is running (a
+    /// live provider session), oldest first. Only a session in memory can
+    /// be live, so nothing is loaded from the store.
+    fn running_sessions(&self, provider: &str, workspace: &str) -> Vec<SessionId> {
+        let sessions: Vec<Arc<Session>> = lock(&self.inner.sessions).values().cloned().collect();
+        let mut running: Vec<(i64, SessionId)> = sessions
+            .iter()
+            .filter_map(|s| {
+                let st = lock(&s.state);
+                let info = st.info();
+                (st.live.is_some()
+                    && !info.closed
+                    && info.provider == provider
+                    && info.workspace.as_deref() == Some(workspace))
+                .then(|| (info.created_at, s.id.clone()))
+            })
+            .collect();
+        running.sort();
+        running.into_iter().map(|(_, id)| id).collect()
     }
 
     /// Sessions, most recently updated first, and the `sessions/changes`
@@ -1297,7 +1429,22 @@ impl SessionManager {
         id: &SessionId,
         content: Vec<coqo_protocol::methods::agents::ContentBlock>,
     ) -> Result<PromptResult> {
+        self.prompt_from(id, content, None).await
+    }
+
+    /// [`prompt`](Self::prompt), for a prompt the user didn't type in the
+    /// chat (`from`). A command from Settings goes to the agent verbatim:
+    /// no notes, and no earlier chat's context (that waits for the user's
+    /// first prompt). It doesn't title the session, and when its turn ends
+    /// normally the session's state is what it was before.
+    async fn prompt_from(
+        &self,
+        id: &SessionId,
+        content: Vec<ContentBlock>,
+        from: Option<PromptSource>,
+    ) -> Result<PromptResult> {
         let inner = &self.inner;
+        let command = from.is_some();
         if content.is_empty() {
             return Err(AgentError::InvalidParams("empty prompt".into()));
         }
@@ -1313,18 +1460,23 @@ impl SessionManager {
         };
         check(&lock(&s.state))?;
         let live = inner.ensure_live(&s).await?;
-        // A session started from another's transcript sends it with its
-        // first prompt.
+        // A session started from another's transcript sends it with the
+        // user's first prompt (commands from Settings don't count).
         let origin = {
             let st = lock(&s.state);
-            st.fold.started_from.clone().filter(|_| st.fold.turns == 0)
+            st.fold
+                .started_from
+                .clone()
+                .filter(|_| !command && st.fold.last_prompt.is_none())
         };
         let context = match origin {
             Some(origin) => inner.context(&origin)?,
             None => None,
         };
         // What a service tells the agent goes before the user's words.
-        let notes: Vec<PromptNote> = {
+        let notes: Vec<PromptNote> = if command {
+            Vec::new()
+        } else {
             let sources: Vec<_> = lock(&inner.notes)
                 .iter()
                 .filter_map(Weak::upgrade)
@@ -1339,16 +1491,20 @@ impl SessionManager {
             let mut st = lock(&s.state);
             check(&st)?;
             let turn = st.fold.turns + 1;
+            let before = command.then(|| st.tracked());
             let seq = inner.record(
                 &s,
                 &mut st,
                 SessionUpdate::UserMessage {
                     content: content.clone(),
+                    from,
                 },
             )?;
             inner.record(&s, &mut st, SessionUpdate::TurnStarted { turn })?;
             st.turn = Some(turn);
-            let titled = st.info().title.is_none()
+            st.command_turn = before;
+            let titled = !command
+                && st.info().title.is_none()
                 && title::derive(&content).is_some_and(|t| {
                     st.stored.info.title = Some(t);
                     st.stored.title_source = Some(TitleSource::Prompt);

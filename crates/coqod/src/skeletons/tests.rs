@@ -1661,7 +1661,7 @@ async fn user_messages(ui: &Client, session: &agm::SessionId) -> Vec<String> {
         .head;
     let mut said = Vec::new();
     while let Ok(Some(Ok(u))) = tokio::time::timeout(TIMEOUT, feed.next()).await {
-        if let SessionUpdate::UserMessage { content } = &u.event {
+        if let SessionUpdate::UserMessage { content, .. } = &u.event {
             for b in content {
                 if let agm::ContentBlock::Text { text } = b {
                     said.push(text.clone());

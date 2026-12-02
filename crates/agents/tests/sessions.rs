@@ -11,8 +11,8 @@ use std::time::Duration;
 use coqo_agents::model::*;
 use coqo_agents::testing::{Call, ScriptedProvider, Step};
 use coqo_agents::{
-    AgentUpdate, KeepAlive, ManagerOptions, McpServer, PermissionAsk, ProviderError,
-    SessionManager, SessionStore, StaticProviders, rpc,
+    ActionRequest, AgentUpdate, KeepAlive, ManagerOptions, McpServer, PermissionAsk, ProviderError,
+    SessionManager, SessionStore, StaticProviders, WorkspaceContext, rpc,
 };
 use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
 use coqo_protocol::methods::codes as app_codes;
@@ -1198,15 +1198,15 @@ async fn setup_status_and_actions_over_the_protocol() {
     assert_eq!(listed[0].status.as_ref().unwrap().actions[0].id, "install");
 
     let info = client
-        .request::<RunAction>(RunActionParams {
-            provider: "fake".into(),
-            action: "install".into(),
-        })
+        .request::<RunAction>(RunActionParams::setup("fake", "install"))
         .await
         .unwrap();
     assert!(info.available);
     assert!(info.status.unwrap().ready);
-    assert_eq!(provider.calls(), [Call::RunAction("install".into())]);
+    assert_eq!(
+        provider.calls(),
+        [Call::RunAction(ActionRequest::new("install"))]
+    );
     assert_eq!(d.busy.held(), 0);
 
     for (provider, action, code) in [
@@ -1214,10 +1214,7 @@ async fn setup_status_and_actions_over_the_protocol() {
         ("nope", "install", app_codes::UNKNOWN_PROVIDER),
     ] {
         let err = client
-            .request::<RunAction>(RunActionParams {
-                provider: provider.into(),
-                action: action.into(),
-            })
+            .request::<RunAction>(RunActionParams::setup(provider, action))
             .await
             .unwrap_err();
         assert_eq!(app_error(err), code);
@@ -1913,7 +1910,7 @@ async fn a_session_the_agent_cant_resume_is_ended_not_restarted() {
     }));
     assert!(
         !all.iter().any(
-            |u| matches!(u, SessionUpdate::UserMessage { content } if content == &[text("second")])
+            |u| matches!(u, SessionUpdate::UserMessage { content, .. } if content == &[text("second")])
         ),
         "the refused prompt is not recorded"
     );
@@ -2012,7 +2009,8 @@ async fn a_new_chat_and_a_fork_carry_the_transcript_as_context() {
         transcript(&client, &new.id)
             .await
             .contains(&SessionUpdate::UserMessage {
-                content: vec![text("And the other one?")]
+                content: vec![text("And the other one?")],
+                from: None,
             })
     );
 
@@ -2673,4 +2671,396 @@ mod skeleton_mode {
         assert!(provider.outcomes().is_empty());
         assert_eq!(waiting.pending_permissions.len(), 1);
     }
+}
+
+// ---- agents/tools and chat commands (#674, ADR 0050) ------------------------
+
+fn tools_fixture() -> AgentTools {
+    let daemon_action = |id: &str, label: &str| ProviderAction {
+        id: id.into(),
+        label: label.into(),
+        description: None,
+        run: ProviderActionRun::Daemon,
+    };
+    AgentTools {
+        mcp_servers: Some(vec![McpServerRow {
+            id: "docs".into(),
+            name: "Team docs".into(),
+            source: "user".into(),
+            state: McpServerState::Failed,
+            error: Some("connection refused".into()),
+            detail: None,
+            actions: vec![ProviderAction {
+                id: "reconnect".into(),
+                label: "Reconnect".into(),
+                description: None,
+                run: ProviderActionRun::ChatCommand {
+                    text: "/reconnect docs".into(),
+                    sessions: None,
+                },
+            }],
+        }]),
+        plugins: Some(vec![PluginRow {
+            id: "fmt@builtin".into(),
+            name: "Formatter".into(),
+            summary: Some("Formats on save".into()),
+            enabled: true,
+            scope: "user".into(),
+            detail: None,
+            actions: vec![daemon_action("disable", "Disable")],
+        }]),
+        note: None,
+    }
+}
+
+async fn tools(
+    client: &Client,
+    provider: &str,
+    workspace: &str,
+) -> Result<AgentTools, ProtocolError> {
+    client
+        .request::<Tools>(ToolsParams {
+            provider: provider.into(),
+            workspace: workspace.into(),
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_provider_without_tools_reports_nothing() {
+    let provider = ScriptedProvider::new();
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let client = d.connect().await;
+    let listed = tools(&client, "fake", "ws-1").await.unwrap();
+    assert!(listed.reports_nothing());
+    assert_eq!(listed, AgentTools::default());
+    assert_eq!(
+        provider.calls(),
+        [Call::Tools(WorkspaceContext {
+            workspace: "ws-1".into(),
+            roots: vec![],
+            sessions: vec![],
+        })]
+    );
+    let e = tools(&client, "nope", "ws-1").await.unwrap_err();
+    assert_eq!(app_error(e), app_codes::UNKNOWN_PROVIDER);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tools_and_row_actions_reach_the_provider_with_the_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    let db = tmp.path().join("coqo.db");
+    let store = SessionStore::open(&db).unwrap();
+    add_workspace(&db, &root);
+    let provider = ScriptedProvider::new()
+        .tools(tools_fixture())
+        .action("disable", None);
+    let d = daemon(store, &provider);
+    let client = d.connect().await;
+
+    // Two open chats in the workspace, one closed, one elsewhere.
+    let first = create_in(&client, &root).await;
+    let second = create_in(&client, &root).await;
+    let closed = create_in(&client, &root).await;
+    client
+        .request::<Close>(SessionParams {
+            session: closed.clone(),
+        })
+        .await
+        .unwrap();
+    create(&client).await;
+
+    let listed = tools(&client, "fake", "ws-rules").await.unwrap();
+    assert_eq!(listed, tools_fixture());
+    let Some(Call::Tools(cx)) = provider
+        .calls()
+        .into_iter()
+        .find(|c| matches!(c, Call::Tools(_)))
+    else {
+        panic!("tools was asked");
+    };
+    assert_eq!(cx.workspace, "ws-rules");
+    assert_eq!(cx.roots, std::slice::from_ref(&root));
+    let mut open = cx.sessions.clone();
+    open.sort();
+    let mut expected = vec![first.clone(), second.clone()];
+    expected.sort();
+    assert_eq!(open, expected, "the open chats of the workspace only");
+
+    // A row's daemon action carries its target and the workspace.
+    let info = client
+        .request::<RunAction>(RunActionParams {
+            target: Some("fmt@builtin".into()),
+            workspace: Some("ws-rules".into()),
+            ..RunActionParams::setup("fake", "disable")
+        })
+        .await
+        .unwrap();
+    assert_eq!(info.id, "fake");
+    let Some(Call::RunAction(request)) = provider.calls().into_iter().last() else {
+        panic!("runAction reached the provider");
+    };
+    assert_eq!(request.action, "disable");
+    assert_eq!(request.target.as_deref(), Some("fmt@builtin"));
+    assert_eq!(request.workspace, Some(cx));
+    assert_eq!(d.busy.held(), 0);
+}
+
+/// Adds a note to every prompt, as the skeleton and threads services do.
+struct AlwaysNote(Arc<AtomicUsize>);
+
+impl coqo_agents::PromptNotes for AlwaysNote {
+    fn note(&self, _: &SessionId) -> Option<coqo_agents::PromptNote> {
+        let sent = Arc::clone(&self.0);
+        Some(coqo_agents::PromptNote {
+            text: "A note".into(),
+            sent: Box::new(move || {
+                sent.fetch_add(1, Ordering::SeqCst);
+            }),
+        })
+    }
+}
+
+async fn chat_command(
+    client: &Client,
+    text: &str,
+    sessions: Option<Vec<SessionId>>,
+) -> Result<ChatCommandResult, ProtocolError> {
+    client
+        .request::<ChatCommand>(ChatCommandParams {
+            provider: "fake".into(),
+            workspace: "ws-rules".into(),
+            text: text.into(),
+            sessions,
+        })
+        .await
+}
+
+fn from_settings(text: &str) -> SessionUpdate {
+    SessionUpdate::UserMessage {
+        content: vec![ContentBlock::text(text)],
+        from: Some(PromptSource::Settings),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_command_goes_to_the_workspaces_open_chats_of_the_provider() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    let db = tmp.path().join("coqo.db");
+    let store = SessionStore::open(&db).unwrap();
+    add_workspace(&db, &root);
+    let provider = ScriptedProvider::new();
+    let d = daemon(store, &provider);
+    let notes_sent = Arc::new(AtomicUsize::new(0));
+    let notes: Arc<dyn coqo_agents::PromptNotes> = Arc::new(AlwaysNote(Arc::clone(&notes_sent)));
+    d.manager.add_prompt_notes(Arc::downgrade(&notes));
+    let client = d.connect().await;
+
+    let waiting = create_in(&client, &root).await;
+    let idle = create_in(&client, &root).await;
+    let busy = create_in(&client, &root).await;
+    let closed = create_in(&client, &root).await;
+    client
+        .request::<Close>(SessionParams {
+            session: closed.clone(),
+        })
+        .await
+        .unwrap();
+    let elsewhere = create(&client).await.id;
+
+    // `waiting` says it is blocked; `busy` runs a turn.
+    set_status(
+        &client,
+        &waiting,
+        "Waiting for the API key",
+        Some(StatusState::Blocked),
+        None,
+    )
+    .await
+    .unwrap();
+    let release = Arc::new(Notify::new());
+    provider.push_turn([
+        Step::Wait(Arc::clone(&release)),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let mut busy_sub = subscribe(&client, &busy, Some(0)).await;
+    prompt(&client, &busy, "Long job").await.unwrap();
+    wait_for(&client, &busy, |s| s.running).await;
+    let before = provider.calls().len();
+
+    let e = chat_command(&client, "  ", None).await.unwrap_err();
+    assert_eq!(e.rpc().unwrap().code, codes::INVALID_PARAMS);
+
+    let mut subs = Vec::new();
+    for id in [&waiting, &idle] {
+        subs.push(subscribe(&client, id, Some(0)).await);
+    }
+    let result = chat_command(&client, "/reconnect docs", None)
+        .await
+        .unwrap();
+    let mut sent = result.sent.clone();
+    sent.sort();
+    let mut expected = vec![waiting.clone(), idle.clone()];
+    expected.sort();
+    assert_eq!(sent, expected, "the open, idle chats of the workspace");
+    assert_eq!(result.skipped.len(), 1);
+    assert_eq!(result.skipped[0].session, busy);
+    for sub in &mut subs {
+        until(sub, turn_ended).await;
+    }
+
+    // Sent verbatim: no note, no context.
+    let prompts: Vec<_> = provider.calls()[before..]
+        .iter()
+        .filter(|c| matches!(c, Call::Prompt(_)))
+        .cloned()
+        .collect();
+    assert_eq!(
+        prompts,
+        [
+            Call::Prompt(vec![text("/reconnect docs")]),
+            Call::Prompt(vec![text("/reconnect docs")])
+        ]
+    );
+    assert_eq!(
+        notes_sent.load(Ordering::SeqCst),
+        1,
+        "only the user's prompt took a note"
+    );
+
+    // Marked as from Settings, in those chats only.
+    for id in [&waiting, &idle] {
+        assert!(
+            transcript(&client, id)
+                .await
+                .contains(&from_settings("/reconnect docs"))
+        );
+    }
+    for id in [&closed, &elsewhere] {
+        assert!(
+            !transcript(&client, id)
+                .await
+                .iter()
+                .any(|u| matches!(u, SessionUpdate::UserMessage { .. }))
+        );
+    }
+
+    // The blocked chat is still blocked, with its status; nothing got a
+    // title from the command, and there is no prompt to retry.
+    let snap = wait_for(&client, &waiting, |s| !s.running).await;
+    assert_eq!(snap.info.state, AgentState::Blocked);
+    assert_eq!(
+        snap.info.state_reason.as_deref(),
+        Some("Waiting for the API key")
+    );
+    assert_eq!(
+        snap.info.status.map(|s| s.text).as_deref(),
+        Some("Waiting for the API key")
+    );
+    assert_eq!(snap.info.title, None);
+    let e = client
+        .request::<Retry>(SessionParams {
+            session: idle.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(e.rpc().unwrap().code, codes::INVALID_PARAMS);
+
+    // Narrowed by the provider: only the listed open chats of the
+    // workspace, never another workspace's.
+    release.notify_one();
+    until(&mut busy_sub, turn_ended).await;
+    let mut busy_after = subscribe(&client, &busy, None).await;
+    let result = chat_command(
+        &client,
+        "/reconnect docs",
+        Some(vec![busy.clone(), elsewhere.clone(), closed.clone()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.sent, std::slice::from_ref(&busy));
+    assert!(result.skipped.is_empty());
+    until(&mut busy_after, turn_ended).await;
+    // A normal turn before it: the command leaves `done` as it was.
+    let snap = wait_for(&client, &busy, |s| !s.running).await;
+    assert_eq!(snap.info.state, AgentState::Done);
+    assert!(
+        !transcript(&client, &elsewhere)
+            .await
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::UserMessage { .. }))
+    );
+
+    // An empty list goes nowhere.
+    let result = chat_command(&client, "/reconnect docs", Some(vec![]))
+        .await
+        .unwrap();
+    assert_eq!(result, ChatCommandResult::default());
+
+    let e = client
+        .request::<ChatCommand>(ChatCommandParams {
+            provider: "nope".into(),
+            workspace: "ws-rules".into(),
+            text: "/x".into(),
+            sessions: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(app_error(e), app_codes::UNKNOWN_PROVIDER);
+    drop(notes);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_started_from_another_sends_its_context_with_the_users_first_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    let db = tmp.path().join("coqo.db");
+    let store = SessionStore::open(&db).unwrap();
+    add_workspace(&db, &root);
+    let provider = ScriptedProvider::new();
+    let d = daemon(store, &provider);
+    let client = d.connect().await;
+
+    let old = create_in(&client, &root).await;
+    let mut sub = subscribe(&client, &old, Some(0)).await;
+    turn(&client, &mut sub, &old, "Fix the cart").await;
+    let new = client
+        .request::<Create>(CreateSessionParams {
+            provider: "fake".into(),
+            cwd: root.to_string_lossy().into_owned(),
+            workspace: Some("ws-rules".into()),
+            title: None,
+            mode: None,
+            from: Some(StartFrom {
+                session: old.clone(),
+                through: None,
+            }),
+        })
+        .await
+        .unwrap()
+        .id;
+    let mut sub = subscribe(&client, &new, Some(0)).await;
+    let result = chat_command(&client, "/reconnect docs", Some(vec![new.clone()]))
+        .await
+        .unwrap();
+    assert_eq!(result.sent, std::slice::from_ref(&new));
+    until(&mut sub, turn_ended).await;
+    turn(&client, &mut sub, &new, "Go on").await;
+
+    let prompts: Vec<Vec<ContentBlock>> = provider
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            Call::Prompt(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts[1], [text("/reconnect docs")], "the command alone");
+    assert_eq!(prompts[2].len(), 2, "the context, then the user's prompt");
+    assert_eq!(prompts[2][1], text("Go on"));
 }

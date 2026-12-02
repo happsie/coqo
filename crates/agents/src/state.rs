@@ -28,6 +28,7 @@
 //! | turn cancelled | any | `idle` | cleared |
 //! | turn failed or interrupted, provider failed | any | `error` | cleared |
 //! | closed | `working` / `needs_permission` | `idle` | kept |
+//! | a command from Settings ended normally (after its turn ended) | any | as before its turn | as before its turn |
 //!
 //! While a permission request waits (`needs_permission`), reports and
 //! statuses do not change the state (only `error` does): the agent is
@@ -77,6 +78,10 @@ pub(crate) enum Event {
     Failed(String),
     /// The session was closed.
     Closed,
+    /// A turn that only ran a command from Settings (`agents/chatCommand`)
+    /// ended normally: the state, reason and status from before it come
+    /// back, so a reconnect doesn't make a waiting chat look done.
+    Restored(Tracked),
 }
 
 /// The state after `event`.
@@ -162,6 +167,7 @@ pub(crate) fn next(current: &Tracked, event: Event) -> Tracked {
             to(S::Idle, None, kept())
         }
         Event::Closed => same(kept()),
+        Event::Restored(before) => before,
     }
 }
 
@@ -253,6 +259,26 @@ mod tests {
                 "{from:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_command_from_settings_restores_the_state_before_it() {
+        let before = Tracked {
+            reason: Some("Waiting for the API key".into()),
+            ..with_status(
+                S::Blocked,
+                status("Waiting for the API key", Some(StatusState::Blocked)),
+            )
+        };
+        let ended = next(
+            &next(&before, Event::TurnStarted),
+            Event::TurnEnded {
+                stop: StopReason::EndTurn,
+                error: None,
+            },
+        );
+        assert_eq!(ended, at(S::Done));
+        assert_eq!(next(&ended, Event::Restored(before.clone())), before);
     }
 
     #[test]
