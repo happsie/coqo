@@ -240,6 +240,14 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     );
     langservers_service.attach(Arc::clone(lsp_service.manager()));
     langservers_service.attach_workspaces(Arc::clone(&workspaces));
+    // What servers need before they start (#687): JDKs, Maven, a Gradle
+    // wrapper checked against gradle.org. Runtimes no server used for a
+    // month go.
+    lsp_service.set_provider(langservers_service.clone());
+    {
+        let s = langservers_service.clone();
+        tokio::spawn(async move { s.sweep_runtimes().await });
+    }
     let router = langservers::register(router, langservers_service.clone());
     // The ⚡ bolt (#48): which languages' servers run.
     let intellisense_service = intellisense::IntellisenseService::new(

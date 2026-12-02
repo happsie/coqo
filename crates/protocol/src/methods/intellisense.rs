@@ -125,6 +125,10 @@ pub struct LanguageInfo {
     /// it has one (#516).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// A question its server asks, answered with one click on the row
+    /// ([`Answer`]): trust a Gradle wrapper (#687).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<super::lsp::Ask>,
 }
 
 /// A server the user brings themselves: what to say, and where its docs
@@ -187,6 +191,19 @@ pub struct InstallParams {
     pub language: String,
 }
 
+/// Params of [`Answer`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct AnswerParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The language whose row asks.
+    pub language: String,
+    /// The question's value as the row showed it: the answer is refused if
+    /// the row asks something else by now.
+    pub value: String,
+}
+
 /// An event of [`Changes`]: something about the workspace's languages
 /// changed; list them again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +259,16 @@ method!(
     LanguageInfo
 );
 
+method!(
+    /// `intellisense/answer`: answer the question a language's row asks
+    /// ([`LanguageInfo::ask`]) with its one action, then restart the
+    /// language's server (#687).
+    Answer,
+    "intellisense/answer",
+    AnswerParams,
+    LanguageInfo
+);
+
 /// `intellisense/changes`: a workspace's languages changed (a switch, a
 /// server's state, an install); list them again. Live only.
 #[derive(Debug)]
@@ -278,6 +305,7 @@ mod tests {
             needs: None,
             stalled: false,
             log: None,
+            ask: None,
         };
         assert_eq!(
             serde_json::to_value(&l).unwrap(),

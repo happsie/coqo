@@ -430,6 +430,16 @@ export type AnswerDecisionParams = {
 
 /** Params of [`Answer`]. */
 export type AnswerParams = {
+  /** The language whose row asks. */
+  language: string;
+  /** The question's value as the row showed it: the answer is refused if the row asks something else by now. */
+  value: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Params of [`Answer`]. */
+export type AnswerParams2 = {
   /** The question. */
   id: QuestionId;
   /** The chosen option's id. Required for a confirmation and info; a decision takes an option, `text`, or both. */
@@ -474,6 +484,18 @@ export type ApproveSkeletonParams = {
   note?: string | null;
   /** The revision under review. */
   revision: number;
+};
+
+/** A question a server's row asks, answered with one click (#687). Only the daemon knows the answer's effect: a client says "answer the row's question" (`intellisense/answer`), never what to write. */
+export type Ask = {
+  /** The button: "Trust this Gradle wrapper". */
+  label: string;
+  /** Answering adds `value` to the server's list option `option` (`lsp.<server>.<option>`) in the user's settings, then restarts the server. */
+  option: string;
+  /** What is asked and why, for people. */
+  text: string;
+  /** What is added (a SHA-256). */
+  value: string;
 };
 
 /** Params of [`Ask`]. */
@@ -2734,6 +2756,8 @@ export type InstallParams2 = {
 
 /** One server process for one project root. */
 export type InstanceInfo = {
+  /** A question for the user, answered with one click (#687): trust a Gradle wrapper that isn't an official Gradle release's. */
+  ask?: Ask | null;
   /** Its log: what it wrote to stderr and the LSP messages both ways (absolute path), when it has one (#516). */
   log?: string | null;
   /** The last crash or error, if any. */
@@ -2772,6 +2796,8 @@ export type KeyStatus = {
 
 /** One language of the bolt. */
 export type LanguageInfo = {
+  /** A question its server asks, answered with one click on the row ([`Answer`]): trust a Gradle wrapper (#687). */
+  ask?: Ask | null;
   /** About how much memory it takes when on: the most it took in this workspace before, else a typical figure. */
   estimateBytes?: number | null;
   /** File extensions it covers, without the dot (`kt`, `kts`). */
@@ -7380,6 +7406,8 @@ export interface Requests {
   "intellisense/set": { params: SetParams; result: LanguageInfo };
   /** Install a language's missing server, in the background (fails when Coqo can't install it here). (client→server) */
   "intellisense/install": { params: InstallParams2; result: LanguageInfo };
+  /** Answer the one-click question a language's row asks (trust a Gradle wrapper); its server restarts. (client→server) */
+  "intellisense/answer": { params: AnswerParams; result: LanguageInfo };
   /** Every language server: what runs it (the user's or Coqo's), Coqo's installs, updates and what an install fetches. (client→server) */
   "langservers/list": { params: ListParams2; result: ListResult3 };
   /** Install or update a server to its pinned version under Coqo's data folder, in the background. (client→server) */
@@ -7417,7 +7445,7 @@ export interface Requests {
   /** One question, anchors resolved now. (client→server) */
   "questions/get": { params: QuestionParams; result: Question };
   /** Answer an open question. (client→server) */
-  "questions/answer": { params: AnswerParams; result: Question };
+  "questions/answer": { params: AnswerParams2; result: Question };
   /** Close a question without an answer, or a note. (client→server) */
   "questions/dismiss": { params: QuestionParams; result: Question };
   /** The user asks an agent session about code: a thread pinned to it. (client→server) */

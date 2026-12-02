@@ -524,6 +524,45 @@ impl KotlinCase {
     }
 }
 
+impl KotlinCase {
+    /// spring-petclinic/spring-petclinic-kotlin (Gradle, `build.gradle.kts`
+    /// with `jvmToolchain(17)`), cloned at `COQO_KOTLIN_TOOLCHAIN_PROJECT`
+    /// (checked at 3ff038c): on a machine without a JDK 17, Coqo installs
+    /// one for its toolchain (#687).
+    fn petclinic_kotlin(path: PathBuf) -> Self {
+        const OWNERS: &str =
+            "src/main/kotlin/org/springframework/samples/petclinic/owner/OwnerController.kt";
+        const REPO: &str =
+            "src/main/kotlin/org/springframework/samples/petclinic/owner/OwnerRepository.kt";
+        const BASE: &str =
+            "src/main/kotlin/org/springframework/samples/petclinic/model/BaseEntity.kt";
+        Self {
+            project: path,
+            copy: false,
+            hover: (spot(OWNERS, "owners.findByLastName", 8), "findByLastName"),
+            definition: (
+                spot(OWNERS, "owners.findByLastName", 8),
+                "OwnerRepository.kt",
+            ),
+            libraries: vec![
+                (
+                    "the Kotlin standard library",
+                    spot(OWNERS, "results.first()", 8),
+                ),
+                ("a JAR (Spring)", spot(OWNERS, "@Controller", 1)),
+                ("the JDK", spot(BASE, "Serializable {", 1)),
+            ],
+            references: (spot(REPO, "fun findByLastName(", 4), 2),
+            implementation: spot(BASE, "class BaseEntity", 6),
+            outline: (OWNERS, "showOwner"),
+            workspace_symbol: "OwnerController",
+            completion: (spot(OWNERS, "owners.findByLastName", 7), "findByLastName"),
+            signature: (spot(OWNERS, "owners.findById(ownerId)", 16), "id"),
+            body_line: spot(OWNERS, "    fun showOwner(", 0),
+        }
+    }
+}
+
 /// `spot`'s position in `text`.
 fn pos_in(text: &str, s: KtSpot) -> Pos {
     let off = text
@@ -1129,6 +1168,25 @@ async fn kotlin_checklist_gradle() {
         return;
     };
     kotlin_checklist(KotlinCase::hoplite(PathBuf::from(path))).await;
+}
+
+/// A Gradle build that pins a toolchain the machine lacks (#687): clone
+/// spring-petclinic-kotlin outside the repository and set
+/// `COQO_KOTLIN_TOOLCHAIN_PROJECT` to it. Without a JDK 17, Coqo installs
+/// one under `<data>/runtimes/jdk/17` before kotlin-lsp starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
+async fn kotlin_checklist_toolchain() {
+    if !enabled() {
+        return;
+    }
+    let Some(path) = std::env::var_os("COQO_KOTLIN_TOOLCHAIN_PROJECT") else {
+        eprintln!(
+            "skipped: set COQO_KOTLIN_TOOLCHAIN_PROJECT to a clone of spring-petclinic-kotlin"
+        );
+        return;
+    };
+    kotlin_checklist(KotlinCase::petclinic_kotlin(PathBuf::from(path))).await;
 }
 
 /// A Maven import that fails (a pom.xml that is not XML) ends ready, and

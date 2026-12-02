@@ -231,6 +231,7 @@ impl Fixture {
                 platform: "linux-x64".into(),
                 probe: false,
                 home: None,
+                runtimes: Vec::new(),
             },
             Ok(Http::loopback_for_tests("test")),
             None,
@@ -272,6 +273,7 @@ async fn the_free_jvm_servers_are_listed_by_default() {
             platform: "linux-x64".into(),
             probe: false,
             home: None,
+            runtimes: coqo_lsp_client::lang::runtime_recipes(),
         },
         Ok(Http::loopback_for_tests("test")),
         None,
@@ -1266,4 +1268,199 @@ async fn the_projects_own_server_is_preferred_and_shown_as_the_projects() {
         // Without a workspace there is no project.
         assert_eq!(in_use(svc.list(None).await).source, CommandSource::Path);
     }
+}
+
+/// Runtimes (#687): a fake JDK 17 served by the local server, pinned to
+/// `body`'s checksum (`sha256`, when given, instead).
+fn runtime_service(fx: &Fixture, base: &str, body: &[u8], sha256: Option<String>) -> LangServers {
+    use coqo_lsp_client::runtimes::{RuntimeAsset, RuntimeRecipe};
+    let svc = fx.service(Vec::new());
+    let mut config = svc.inner.config.clone();
+    config.runtimes = vec![RuntimeRecipe {
+        name: "jdk".into(),
+        version: "17".into(),
+        label: "JDK 17".into(),
+        release: "17.0.21.1+2".into(),
+        url_template: format!("{base}/{{asset}}"),
+        assets: vec![RuntimeAsset::new(
+            ArchiveAsset::pinned(
+                "linux-x64",
+                "jdk17.tar.gz",
+                ArchiveFormat::TarGz,
+                &sha256.unwrap_or_else(|| sha(body)),
+                body.len() as u64,
+            ),
+            "jdk-17.0.21.1+2",
+        )],
+        entry: "bin/javac".into(),
+    }];
+    LangServers::new(config, Ok(Http::loopback_for_tests("test")), None)
+}
+
+fn fake_jdk() -> Vec<u8> {
+    tar_gz(
+        &[
+            ("jdk-17.0.21.1+2/bin/java", "#!/bin/sh\n", 0o755),
+            ("jdk-17.0.21.1+2/bin/javac", "#!/bin/sh\n", 0o755),
+            (
+                "jdk-17.0.21.1+2/release",
+                "JAVA_VERSION=\"17.0.21.1\"\n",
+                0o644,
+            ),
+        ],
+        &[],
+    )
+}
+
+/// What a provide reported, by title and message.
+fn recorder() -> (
+    coqo_lsp_client::ProvideProgress,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s = Arc::clone(&seen);
+    let progress: coqo_lsp_client::ProvideProgress = Arc::new(move |p| {
+        s.lock()
+            .unwrap()
+            .push(format!("{}: {}", p.title, p.message.unwrap_or_default()));
+    });
+    (progress, seen)
+}
+
+/// A runtime a server needs is installed verified under
+/// `<data>/runtimes/<name>/<version>`, found there the next time without a
+/// download, and removed once no server used it for a month.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runtime_installs_verified_is_shared_and_is_swept_when_unused() {
+    use coqo_lsp_client::runtimes::{self, Requirement};
+    let fx = Fixture::new();
+    let body = fake_jdk();
+    let base = server(Serve::Body(body.clone())).await;
+    let svc = runtime_service(&fx, &base, &body, None);
+    let data = fx.root.parent().unwrap().to_path_buf();
+    let (progress, seen) = recorder();
+    let need = Requirement::runtime("jdk", "17", "for this Gradle build");
+    tokio::time::timeout(TIMEOUT, svc.provide("jdtls", vec![need], progress))
+        .await
+        .unwrap()
+        .unwrap();
+    let home = runtimes::home(&data, "jdk", "17").expect("installed");
+    assert_eq!(
+        home,
+        data.join("runtimes/jdk/17/jdk-17.0.21.1+2"),
+        "under <data>/runtimes/<name>/<version>"
+    );
+    assert!(home.join("bin/javac").is_file());
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .all(|s| s.starts_with("Installing JDK 17 for this Gradle build: ")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().any(|s| s.contains("Downloading jdk17.tar.gz")),
+        "{seen:?}"
+    );
+    let names: Vec<String> = std::fs::read_dir(data.join("runtimes/jdk"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.starts_with(".staging")),
+        "{names:?}"
+    );
+
+    // Another server finds it without a download: the server is gone.
+    let svc2 = runtime_service(&fx, "http://127.0.0.1:9", &body, None);
+    let (progress, seen) = recorder();
+    let again = svc2
+        .ensure_runtime("jdk", "17", "for kotlin-lsp", &progress)
+        .await
+        .unwrap();
+    assert_eq!(again, home);
+    assert!(seen.lock().unwrap().is_empty(), "nothing was installed");
+
+    // Used recently: kept. Unused for long: removed.
+    svc.sweep_runtimes().await;
+    assert!(runtimes::home(&data, "jdk", "17").is_some());
+    let used = data.join("runtimes/jdk/.used-17");
+    let old = std::time::SystemTime::now() - runtimes::UNUSED_AFTER - Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&used)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    svc.sweep_runtimes().await;
+    assert!(runtimes::home(&data, "jdk", "17").is_none());
+    assert!(!data.join("runtimes/jdk/17").exists());
+}
+
+/// A corrupted runtime download is refused before it is unpacked, the
+/// server says why, and nothing of it stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_corrupted_runtime_download_is_refused_and_leaves_nothing() {
+    use coqo_lsp_client::runtimes::{self, Requirement};
+    let fx = Fixture::new();
+    let body = fake_jdk();
+    let mut corrupted = body.clone();
+    let mid = corrupted.len() / 2;
+    corrupted[mid] ^= 0xff;
+    let base = server(Serve::Body(corrupted)).await;
+    let svc = runtime_service(&fx, &base, &body, None);
+    let data = fx.root.parent().unwrap().to_path_buf();
+    let (progress, _) = recorder();
+    let need = Requirement::runtime("jdk", "17", "for JDT LS");
+    let e = tokio::time::timeout(TIMEOUT, svc.provide("jdtls", vec![need], progress))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(e.starts_with("Couldn't install JDK 17 for JDT LS: "), "{e}");
+    assert!(e.contains("does not match the checksum Coqo pins"), "{e}");
+    assert!(e.contains("nothing was installed"), "{e}");
+    assert!(runtimes::home(&data, "jdk", "17").is_none());
+    let left: Vec<String> = std::fs::read_dir(data.join("runtimes/jdk"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // Coqo has no download of a version it doesn't pin.
+    let (progress, _) = recorder();
+    let need = Requirement::runtime("jdk", "23", "for this Gradle build");
+    let e = svc
+        .provide("jdtls", vec![need], progress)
+        .await
+        .unwrap_err();
+    assert!(e.contains("Coqo has no jdk 23"), "{e}");
+}
+
+/// A Gradle wrapper whose SHA-256 is the one gradle.org publishes for its
+/// version is recorded as official; another is not (#687).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_official_wrapper_is_recorded_and_another_is_not() {
+    use coqo_lsp_client::runtimes;
+    let fx = Fixture::new();
+    let data = fx.root.parent().unwrap().to_path_buf();
+    let jar = fx.bin.join("gradle-wrapper.jar");
+    std::fs::write(&jar, b"the official wrapper").unwrap();
+    let official = sha(b"the official wrapper");
+    let base = server(Serve::Body(format!("{official}\n").into_bytes())).await;
+    let svc = fx.service(Vec::new());
+    let url = format!("{base}/gradle-9.2.1-wrapper.jar.sha256");
+    svc.check_official(&jar, &url).await.unwrap();
+    assert!(runtimes::official(&data).contains(&official));
+
+    let other = fx.bin.join("other-wrapper.jar");
+    std::fs::write(&other, b"someone's own wrapper").unwrap();
+    let e = svc.check_official(&other, &url).await.unwrap_err();
+    assert!(e.contains("is not the one"), "{e}");
+    assert!(!runtimes::official(&data).contains(&sha(b"someone's own wrapper")));
+    // Not knowing doesn't stop the server: it decides, and asks.
+    let (progress, _) = recorder();
+    let need = coqo_lsp_client::runtimes::Requirement::OfficialFile {
+        file: other,
+        checksum_url: url,
+    };
+    svc.provide("jdtls", vec![need], progress).await.unwrap();
 }

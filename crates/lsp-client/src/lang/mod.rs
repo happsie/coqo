@@ -56,6 +56,7 @@
 pub mod go;
 pub mod intellij;
 pub mod java;
+pub mod jdk;
 pub mod jvm;
 pub mod kotlin;
 pub mod php;
@@ -75,6 +76,14 @@ pub fn alternatives() -> Vec<(&'static str, &'static [&'static str])> {
         (php::LANGUAGE, php::ALTERNATIVES),
         (python::LANGUAGE, python::ALTERNATIVES),
     ]
+}
+
+/// The runtimes Coqo can install for servers and builds
+/// ([`crate::runtimes`], ADR 0045): a language adds its own here.
+pub fn runtime_recipes() -> Vec<crate::runtimes::RuntimeRecipe> {
+    let mut out = Vec::new();
+    out.extend(jdk::runtime_recipes());
+    out
 }
 
 /// A stable 64-bit FNV-1a hash of `path`, for per-project folders under

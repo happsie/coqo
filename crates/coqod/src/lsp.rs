@@ -18,6 +18,10 @@
 //!   buffer gets one `replace` (or `format`) change, refused if it moved on
 //!   since the server computed it; other files are written atomically.
 //!   Files outside the workspace are never written.
+//! - **What a server needs** before it starts (#687): a managed runtime
+//!   (a JDK, Maven) or a check of a project file (a Gradle wrapper), is
+//!   provided by the installer ([`LspService::set_provider`]), with the
+//!   instance showing what it installs.
 //! - **Settings.** `lsp.<server>.command` (user-only: a repository's
 //!   settings must not choose a program to run) overrides how a server is
 //!   started. A server's own options (`lsp.<server>.<key>`, declared by its
@@ -31,9 +35,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use coqo_lsp_client::runtimes::Requirement;
 use coqo_lsp_client::{
     BoxFuture, Caller, DocRef, EditOrigin, HostEdit, Indent, LspHost, LspManager, ManagerConfig,
-    registry,
+    ProvideProgress, ServerDef, registry,
 };
 use coqo_protocol::methods::buffer::{BufferId, OriginKind};
 use coqo_protocol::methods::fs::ChangesParams;
@@ -45,6 +50,7 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
 use crate::buffers::{BufferLifecycle, BufferService, FileReplace};
+use crate::langservers::LangServers;
 use crate::settings::SettingsService;
 use crate::workspace::WorkspaceService;
 
@@ -54,6 +60,8 @@ struct Host {
     buffers: Arc<BufferService>,
     workspaces: Arc<WorkspaceService>,
     settings: Option<Arc<SettingsService>>,
+    /// Installs what servers need before they start (#687).
+    provider: Mutex<Option<LangServers>>,
 }
 
 impl LspHost for Host {
@@ -84,6 +92,27 @@ impl LspHost for Host {
                 Some((o.key.clone(), settings.set_value(Some(workspace), &key)?))
             })
             .collect()
+    }
+
+    fn provide(
+        &self,
+        _workspace: &str,
+        def: &ServerDef,
+        needs: Vec<Requirement>,
+        progress: ProvideProgress,
+    ) -> BoxFuture<Result<(), String>> {
+        let provider = self
+            .provider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let server = def.id.clone();
+        Box::pin(async move {
+            match provider {
+                Some(p) => p.provide(&server, needs, progress).await,
+                None => Ok(()),
+            }
+        })
     }
 
     fn apply_edits(&self, workspace: &str, edits: Vec<HostEdit>) -> BoxFuture<Applied> {
@@ -154,6 +183,7 @@ struct Tracked {
 #[derive(Debug)]
 pub struct LspService {
     manager: Arc<LspManager>,
+    host: Arc<Host>,
     buffers: Arc<BufferService>,
     workspaces: Arc<WorkspaceService>,
     /// Workspaces the manager knows (roots set, watcher followed).
@@ -182,9 +212,11 @@ impl LspService {
             buffers: Arc::clone(&buffers),
             workspaces: Arc::clone(&workspaces),
             settings,
+            provider: Mutex::new(None),
         });
         let svc = Arc::new(Self {
-            manager: LspManager::new(config, host),
+            manager: LspManager::new(config, Arc::clone(&host)),
+            host,
             buffers,
             workspaces,
             known: tokio::sync::Mutex::default(),
@@ -198,6 +230,13 @@ impl LspService {
             manager.shutdown().await;
         });
         svc
+    }
+
+    /// Install what servers need before they start through `provider`
+    /// (#687): without one, nothing is installed and a server whose
+    /// runtime is missing says so when it starts.
+    pub fn set_provider(&self, provider: LangServers) {
+        *self.host.provider.lock().unwrap_or_else(|e| e.into_inner()) = Some(provider);
     }
 
     /// The manager, for tests and language integrations.

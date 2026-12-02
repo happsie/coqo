@@ -165,6 +165,14 @@ pub struct HostEdit {
     pub origin: EditOrigin,
 }
 
+/// Hears how providing an instance's requirements goes
+/// ([`LspHost::provide`]).
+pub type ProvideProgress = Arc<dyn Fn(Progress) + Send + Sync>;
+
+/// The token of the progress an instance shows while the daemon provides
+/// what it needs ([`LspHost::provide`]): a managed runtime installing.
+pub const PROVIDE_TOKEN: &str = "coqo/provide";
+
 /// What the manager needs of the daemon.
 pub trait LspHost: Send + Sync + 'static {
     /// The user's `lsp.<server>.command`, if set.
@@ -179,6 +187,22 @@ pub trait LspHost: Send + Sync + 'static {
     /// Apply edits through the normal write path: open buffers are edited,
     /// other files written.
     fn apply_edits(&self, workspace: &str, edits: Vec<HostEdit>) -> BoxFuture<Applied>;
+    /// Provide what an instance of `def` in `workspace` needs before it
+    /// starts ([`ServerDef::prepare`](crate::ServerDef::prepare), #687):
+    /// install managed runtimes, check files against their upstream's
+    /// checksums. `progress` shows on the instance meanwhile. `Err` says
+    /// why it can't start, for people. Provides nothing by default (tools
+    /// and tests without an installer).
+    fn provide(
+        &self,
+        workspace: &str,
+        def: &ServerDef,
+        needs: Vec<crate::runtimes::Requirement>,
+        progress: ProvideProgress,
+    ) -> BoxFuture<Result<(), String>> {
+        let _ = (workspace, def, needs, progress);
+        Box::pin(async { Ok(()) })
+    }
 }
 
 /// Who is asking, for superseding stale requests: a connection id, say.
@@ -268,6 +292,9 @@ struct Status {
     /// What the server says keeps it from working
     /// ([`ServerDef::notice`](crate::registry::ServerDef::notice)).
     notice: Option<String>,
+    /// A one-click question for the user
+    /// ([`ServerDef::ask`](crate::registry::ServerDef::ask)).
+    ask: Option<coqo_protocol::methods::lsp::Ask>,
     /// Its last lines on stderr, for the message when it exits.
     stderr: VecDeque<String>,
     /// Starting or loading, it has said nothing for
@@ -382,6 +409,10 @@ struct State {
     /// [`LspManager::shutdown`] began: nothing starts any more, so a start
     /// racing it can't leave a server running past it.
     closing: bool,
+    /// What servers said they lack and Coqo provided, by workspace and
+    /// server (#687): each once, so a server that still lacks it says so
+    /// instead of restarting again and again.
+    remedied: HashSet<(String, String, String)>,
 }
 
 /// Every language server of every workspace.
@@ -952,6 +983,7 @@ impl LspManager {
                 progress: s.progress_list(),
                 stalled: s.stalled,
                 log: inst.log_path(),
+                ask: s.ask.clone(),
             });
         }
         infos.sort_by(|a, b| a.root.cmp(&b.root));
@@ -3221,6 +3253,22 @@ impl LspManager {
                 self.said_notice(inst, notice);
             }
         }
+        if let Some(f) = inst.def.ask
+            && let Some(ask) = f(&Said::Notification {
+                method,
+                params: &params,
+            })
+        {
+            self.set_ask(inst, ask);
+        }
+        if let Some(f) = inst.def.remedy
+            && let Some(need) = f(&Said::Notification {
+                method,
+                params: &params,
+            })
+        {
+            self.remedy(inst, need);
+        }
         match method {
             "textDocument/publishDiagnostics" => {
                 let Some(uri) = params.get("uri").and_then(Value::as_str).map(str::to_owned) else {
@@ -3384,6 +3432,64 @@ impl LspManager {
             return;
         }
         self.set_notice(inst, notice);
+    }
+
+    /// Set (or clear) `inst`'s question, telling followers when it changed.
+    /// Provide `need`, which `inst` said it lacks, then restart its server
+    /// with it (#687). Once per need, workspace and server; a failure is
+    /// the instance's notice.
+    fn remedy(&self, inst: &Arc<Instance>, need: crate::runtimes::Requirement) {
+        let once = (inst.key.0.clone(), inst.def.id.clone(), format!("{need:?}"));
+        if !self.state().remedied.insert(once) {
+            return;
+        }
+        let Some(mgr) = self.me.upgrade() else {
+            return;
+        };
+        let inst = Arc::clone(inst);
+        tokio::spawn(async move {
+            let (ws, id) = (inst.key.0.clone(), inst.def.id.clone());
+            tracing::info!(workspace = %ws, server = %id, need = ?need, "a language server lacks what Coqo can provide");
+            let provided = tokio::select! {
+                r = provide_needs(&mgr, &inst, vec![need]) => r,
+                () = inst.stop.cancelled() => return,
+            };
+            match provided {
+                Ok(()) if mgr.is_enabled(&ws, &id) => {
+                    let _ = mgr.stop(&ws, &id).await;
+                    if let Err(e) = mgr.start(&ws, &id).await {
+                        tracing::warn!(workspace = %ws, server = %id, error = %e.message, "a language server did not restart");
+                    }
+                }
+                Ok(()) => {}
+                Err(why) => mgr.said_notice(&inst, Some(why)),
+            }
+        });
+    }
+
+    fn set_ask(&self, inst: &Instance, ask: Option<coqo_protocol::methods::lsp::Ask>) {
+        let (state, restarts, message) = {
+            let mut s = inst.status();
+            if s.ask == ask {
+                return;
+            }
+            s.ask.clone_from(&ask);
+            (
+                s.state.unwrap_or(ServerState::Starting),
+                s.restarts,
+                s.notice.clone(),
+            )
+        };
+        self.emit(
+            &inst.key.0,
+            LspEvent::State {
+                server: inst.def.id.clone(),
+                root: inst.key.2.display().to_string(),
+                state,
+                message,
+                restarts,
+            },
+        );
     }
 
     /// Set (or clear) `inst`'s notice, telling followers when it changed.
@@ -3712,8 +3818,96 @@ fn follow_stderr(
             {
                 m.said_notice(&inst, notice);
             }
+            if let Some(f) = inst.def.ask
+                && let Some(ask) = f(&Said::Stderr(line))
+                && let Some(m) = mgr.upgrade()
+            {
+                m.set_ask(&inst, ask);
+            }
         }
     });
+}
+
+/// Provide what `inst` needs before it starts ([`LspHost::provide`]),
+/// showing its progress on the instance, and removing it after.
+async fn provide(
+    mgr: &Arc<LspManager>,
+    inst: &Arc<Instance>,
+    program: &Path,
+) -> Result<(), String> {
+    let needs = {
+        let (d, root, program) = (
+            Arc::clone(&inst.def),
+            inst.key.2.clone(),
+            program.to_path_buf(),
+        );
+        let data = mgr.config.data_dir.clone();
+        let options = mgr.host.server_options(&inst.key.0, &inst.def);
+        tokio::task::spawn_blocking(move || {
+            d.requirements(
+                &program,
+                &ConfigContext {
+                    root: &root,
+                    data_dir: data.as_deref(),
+                    options: &options,
+                },
+            )
+        })
+        .await
+        .unwrap_or_default()
+    };
+    provide_needs(mgr, inst, needs).await
+}
+
+/// Provide `needs` for `inst`, showing the progress on it.
+async fn provide_needs(
+    mgr: &Arc<LspManager>,
+    inst: &Arc<Instance>,
+    needs: Vec<crate::runtimes::Requirement>,
+) -> Result<(), String> {
+    if needs.is_empty() {
+        return Ok(());
+    }
+    let weak = Arc::downgrade(mgr);
+    let shown = Arc::clone(inst);
+    let progress: ProvideProgress = Arc::new(move |p: Progress| {
+        let Some(m) = weak.upgrade() else { return };
+        let p = Progress {
+            token: PROVIDE_TOKEN.to_owned(),
+            ..p
+        };
+        // First in line: it is what the row shows.
+        shown
+            .status()
+            .progress
+            .insert(PROVIDE_TOKEN.to_owned(), (0, p.clone()));
+        m.emit(
+            &shown.key.0,
+            LspEvent::Progress {
+                server: shown.def.id.clone(),
+                root: shown.key.2.display().to_string(),
+                progress: p,
+                done: false,
+            },
+        );
+    });
+    let result = mgr
+        .host
+        .provide(&inst.key.0, &inst.def, needs, progress)
+        .await;
+    let ended = inst.status().progress.remove(PROVIDE_TOKEN);
+    if let Some((_, p)) = ended {
+        mgr.emit(
+            &inst.key.0,
+            LspEvent::Progress {
+                server: inst.def.id.clone(),
+                root: inst.key.2.display().to_string(),
+                progress: p,
+                done: true,
+            },
+        );
+    }
+    result
 }
 
 async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
@@ -3728,6 +3922,21 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         return;
     };
     let def = Arc::clone(&inst.def);
+    // What it needs first (#687): a managed runtime, a file to check.
+    if def.prepare.is_some() {
+        // Stopped meanwhile: the install is dropped, and its staging
+        // folder is cleaned up by the next one.
+        let provided = tokio::select! {
+            r = provide(&mgr, &inst, &program) => r,
+            () = inst.stop.cancelled() => return,
+        };
+        if let Err(why) = provided {
+            tracing::warn!(server = %def.id, why = %why, "a language server's needs were not met");
+            mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
+            inst.phase.send_replace(Phase::Down(why));
+            return;
+        }
+    }
     // How this instance runs: its arguments may depend on its root (JDT
     // LS's `-data`, #465) and on the program found.
     let launch = {
@@ -3842,6 +4051,7 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             s.signalled = false;
             // A new process says again what keeps it from working.
             s.notice = None;
+            s.ask = None;
         }
         log.restart(&started_as);
         mgr.set_state(&inst, ServerState::Starting, None);

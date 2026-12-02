@@ -485,7 +485,7 @@ fn maven_java_home() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("JAVA_HOME").filter(|h| !h.is_empty()) {
         return Some(PathBuf::from(home));
     }
-    intellij::project_jdk(None, &java::machine_jdks(&[])).map(|j| j.home)
+    intellij::project_jdk(None, &java::machine_jdks(&[], None)).map(|j| j.home)
 }
 
 /// Run Maven in `root` with `args`: whether it worked, and its last lines.

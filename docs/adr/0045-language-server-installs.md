@@ -2,6 +2,7 @@
 
 - **Status:** Accepted. Amended 2026-12-02 by #628: the **Pip** recipe (Python servers in a virtualenv of Coqo's own).
 - **Date:** 2026-11-29
+- **Amended:** 2026-12-02 by #687: managed runtimes (a JDK, Maven), Gradle toolchain JDKs, Gradle wrapper trust.
 - **Issue:** #452 (Epic #39). Builds on [ADR 0042](0042-lsp-client.md) (resolution and the managed layout) and [ADR 0044](0044-bolt-intellisense-service.md) (the `ServerInstaller` seam).
 
 ## Context
@@ -49,7 +50,7 @@ The unpacker (`coqod::langservers::unpack`) allows folders, regular files and sy
 
 ### Runtimes
 
-Coqo detects, never installs: `node` and `npm` for npm servers (Node ≥ 18), `go` for gopls (1.23.4 or newer; which gopls depends on it), a Java runtime (`$JAVA_HOME/bin/java`, else `java` on `PATH`, major version from `java -version`) for JDT LS, `php` for phpactor, and for the Pip recipe either uv (it finds a Python, or has one of its own) or a Python 3 whose `venv` module can bootstrap pip (`import ensurepip`; Debian and Ubuntu ship it apart, as `python3-venv`). A missing or old one fails the install with a sentence the bolt and the page show, such as "Eclipse JDT Language Server needs a Java runtime 25 or newer; found 21 at /usr/bin/java. Install one, or set JAVA_HOME to one, then try again." kotlin-lsp's standalone archive brings its own JetBrains Runtime 25, so it needs no JDK to run. JDT LS ≥ 1.63 needs Java 25 (ADR 0041); its `bin/jdtls` launcher also needs `python3`, which #81 removes by launching the equinox jar directly.
+Coqo detects `node` and `npm` for npm servers (Node ≥ 18), `go` for gopls (1.23.4 or newer; which gopls depends on it), `php` for phpactor, and for the Pip recipe either uv (it finds a Python, or has one of its own) or a Python 3 whose `venv` module can bootstrap pip (`import ensurepip`; Debian and Ubuntu ship it apart, as `python3-venv`). A missing or old one fails the install with a sentence the bolt and the page show. kotlin-lsp's standalone archive brings its own JetBrains Runtime 25, so it needs no JDK to run. JDT LS ≥ 1.63 needs Java 25 (ADR 0041). **What a server needs that Coqo can install, it installs (#687)**: a JDK and Maven, as *managed runtimes* (below), so turning Java or Kotlin on is all the user does. #688 adds Node, Python (through uv), PHP and `rust-src` the same way.
 
 ### gopls and the user's Go (#536)
 
@@ -110,6 +111,7 @@ Coqo redistributes none of these. It fetches the upstream's own release, from th
 ## Consequences
 
 - Turning on Kotlin, Java, TypeScript, PHP or Go with no server installs one, with progress in the bolt and the page, and starts it.
+- Java and Kotlin need nothing installed by hand (#687): a JDK, the build's toolchain JDKs and Maven come as managed runtimes, and an official Gradle wrapper is trusted. A first start on a machine without Java downloads one JDK 25 (~140 MB) and, for a build pinning another toolchain, one more.
 - A wrong or tampered download can't run: it fails its checksum before it is unpacked, and nothing of it stays.
 - Pins age. Each Coqo release should refresh them (a follow-up can automate the check); an old pin keeps working because the user's copy is never touched without Update.
 - npm and Go installs depend on the user's toolchains and their configuration (registries, proxies, `GOPROXY`), which is what the user would get by typing the command; Coqo adds no credentials and reads none.
@@ -121,4 +123,7 @@ Coqo redistributes none of these. It fetches the upstream's own release, from th
 - **Install into `~/.local/bin` or with the system package manager.** Rejected: system-wide changes, sudo, and a server Coqo can't roll back or remove cleanly.
 - **Trust HTTPS alone, or fetch the upstream's checksum file at install time.** Rejected: a compromised release host would serve a matching checksum. Pinning in the Coqo build moves the trust to Coqo's reviewed source.
 - **The `zip` crate.** Rejected for now: its optional codecs bring a large dependency tree into the daemon for one macOS archive; the reader needed here is small.
-- **A pinned standalone Node.js download** for users without Node. Deferred: a follow-up if users ask; for now the page says to install Node.js.
+- **A pinned standalone Node.js download** for users without Node. Deferred: a follow-up if users ask; for now the page says to install Node.js. (#688 does it as a managed runtime.)
+- **Runtimes resolved through the Adoptium API at install time** (the newest 17.x). Rejected: the checksum would come from the same place as the download. Pins per major keep the trust in Coqo's reviewed source; a newer Coqo moves them.
+- **Gradle's toolchain auto-download.** Rejected: it works only when the build applies a toolchain resolver plugin (most don't, petclinic doesn't), and it downloads into the user's Gradle home without the user's knowledge.
+- **Trusting any wrapper, or asking for every wrapper.** Rejected: a wrapper runs code; an official one is checkable, so only an unknown one asks.

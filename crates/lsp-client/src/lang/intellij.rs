@@ -341,7 +341,7 @@ pub(crate) fn launched_in(
 }
 
 fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<Launch, String> {
-    let jdks = java::machine_jdks(&[]);
+    let jdks = java::machine_jdks(&[], cx.data_dir);
     launched(program, cx, project_jdk(cx.str(JAVA_HOME), &jdks).as_ref())
 }
 
@@ -355,7 +355,7 @@ pub fn configured(jdk: Option<&Jdk>) -> Configured {
 }
 
 fn configure(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
-    let jdks = java::machine_jdks(&[]);
+    let jdks = java::machine_jdks(&[], cx.data_dir);
     configured(project_jdk(cx.str(JAVA_HOME), &jdks).as_ref())
 }
 

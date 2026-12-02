@@ -51,6 +51,7 @@ fn lang(id: &str, name: &str, ext: &str, server: &str) -> LanguageInfo {
         needs: None,
         stalled: false,
         log: None,
+        ask: None,
     }
 }
 
@@ -361,6 +362,66 @@ fn a_missing_server_says_what_install_fetches_before_it_does() {
     // What Install fetches is in the row's tooltip, not on the row.
     assert!(!ui.shows("bolt-confirm-go"));
     assert!(!ui.shows("bolt-blocked-go"));
+}
+
+/// What a server needs before it starts reads in the state word while it
+/// installs; a server's one-click question is a button on its one-line
+/// row (#687).
+#[test]
+fn a_runtime_install_and_a_question_show_on_the_row() {
+    use coqo_protocol::methods::lsp::{Ask, Progress};
+    let installing = LanguageInfo {
+        on: true,
+        state: LanguageState::Installing,
+        message: Some("Installing JDK 25 for JDT LS…".into()),
+        progress: Some(Progress {
+            token: "coqo/provide".into(),
+            title: "Installing JDK 25 for JDT LS".into(),
+            message: Some("Downloading OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz".into()),
+            percentage: Some(40),
+        }),
+        ..lang("java", "Java", "java", "jdtls")
+    };
+    assert_eq!(state_word(&installing), "installing JDK 25 40%");
+    // The server's own install says only that.
+    let server = LanguageInfo {
+        message: None,
+        ..installing.clone()
+    };
+    assert_eq!(state_word(&server), "installing 40%");
+
+    let mut list = board();
+    list.languages[1] = LanguageInfo {
+        on: true,
+        state: LanguageState::Ready,
+        message: Some("JDT LS did not import the Gradle build: its Gradle wrapper …".into()),
+        ask: Some(Ask {
+            text: "JDT LS did not import the Gradle build: …".into(),
+            label: "Trust this Gradle wrapper".into(),
+            option: "gradle_wrappers".into(),
+            value: "ab".repeat(32),
+        }),
+        ..lang("java", "Java", "java", "jdtls")
+    };
+    let mut ui = Ui::open(list);
+    ui.click("bolt");
+    assert!(ui.shows("bolt-ask-java"));
+    assert!(!ui.shows("bolt-ask-kotlin"));
+    let (row, ask, popover) = ui
+        .cx
+        .update_window(ui.window, |_, window, _| {
+            (
+                window.find(name("bolt-row-java")).bounds(),
+                window.find(name("bolt-ask-java")).bounds(),
+                window.find(name("bolt-popover")).bounds(),
+            )
+        })
+        .unwrap();
+    assert!(row.size.height < px(46.), "one line: {:?}", row.size);
+    assert!(ask.right() <= popover.right(), "the button fits");
+    // Without a daemon nothing is sent; the popover stays.
+    ui.click("bolt-ask-java");
+    assert!(ui.shows("bolt-popover"));
 }
 
 #[test]
