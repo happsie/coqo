@@ -1,0 +1,33 @@
+// Zen tokens
+@use "sass:math";
+
+$panel: #1e1e24;
+$gap: 8px;
+
+@mixin rail($width: 4rem) {
+  width: $width;
+  padding: $gap;
+}
+
+@function double($n) {
+  @return $n * 2;
+}
+
+:root {
+  --panel: #{$panel};
+}
+
+.shell {
+  @include rail(5rem);
+  color: var(--panel);
+
+  &__title {
+    margin: double($gap);
+  }
+}
+
+@media (max-width: 600px) {
+  .rail {
+    display: none;
+  }
+}

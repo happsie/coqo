@@ -28,6 +28,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("sample.yaml", "yaml"),
     ("sample.html", "html"),
     ("sample.css", "css"),
+    ("sample.scss", "scss"),
     ("pom.xml", "xml"),
 ];
 

@@ -383,6 +383,17 @@ static LANGUAGES: [Language; 16] = [
         queries!("css"),
     ),
     language(
+        "scss",
+        "SCSS",
+        &["scss"],
+        &[],
+        &[],
+        Some("//"),
+        || tree_sitter_scss::language(),
+        &[tree_sitter_scss::HIGHLIGHTS_QUERY],
+        queries!("scss"),
+    ),
+    language(
         "xml",
         "XML",
         &[
