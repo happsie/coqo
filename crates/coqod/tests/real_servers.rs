@@ -4722,3 +4722,8 @@ async fn checklist_jvm_mixed() {
         .collect();
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
+
+// ---- Go's real-server checklist (#622) -----------------------------------
+
+#[path = "real_servers/go.rs"]
+mod go;
