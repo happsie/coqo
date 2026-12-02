@@ -1397,3 +1397,39 @@ async fn long_and_background_commands_and_subagents_without_extensions_are_plain
         manager.shutdown().await;
     }
 }
+
+/// The context meter's limit (#602) comes from ACP's `usage_update` and the
+/// provider's "Auto-compact at" alone. The adapter-shaped agent and a plain
+/// one report the same window and neither says where it compacts, so the
+/// limit is the full window until the user sets one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_context_limit_is_the_reported_window_unless_auto_compact_is_set() {
+    for profile in [&[("FAKE_ACP_PLAIN", "1")][..], &[]] {
+        let env = Env::new();
+        let manager = env.manager(env.provider(profile));
+        let id = manager.create(env.params("ws-1")).await.unwrap().id;
+        let since = head(&manager, &id);
+        prompt(&manager, &id, "usage").await;
+        until(&manager, &id, since, turn_ended).await;
+        let usage = manager.snapshot(&id).unwrap().usage.expect("usage");
+        assert_eq!(usage.used_tokens, Some(1200), "{profile:?}");
+        assert_eq!(usage.context_size, Some(200_000), "{profile:?}");
+        // Only the adapter-shaped agent names its model in `_meta`.
+        assert_eq!(usage.model.is_some(), profile.is_empty(), "{profile:?}");
+        assert_eq!(
+            usage.context_limit(None),
+            Some(ContextLimit {
+                tokens: 200_000,
+                source: LimitSource::Window,
+            }),
+            "{profile:?}"
+        );
+        let at = AutoCompactAt::parse("80%").unwrap();
+        assert_eq!(
+            usage.context_limit(at).map(|l| l.tokens),
+            Some(160_000),
+            "{profile:?}"
+        );
+        manager.shutdown().await;
+    }
+}

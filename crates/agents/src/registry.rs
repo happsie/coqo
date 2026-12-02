@@ -8,7 +8,8 @@
 //!   provider picker;
 //! - its runtime, an `Arc<dyn AgentProvider>`, to [`AgentProviderImpls`].
 //!
-//! [`register_provider`] does both. Each provider is a separate
+//! [`register_provider`] does both, and adds the provider's
+//! `agents.<id>.auto_compact_at` setting (#602). Each provider is a separate
 //! contribution, not a service: the service registry keeps one active
 //! provider per service id, and Coqo runs several agent providers at once.
 //!
@@ -20,9 +21,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 
-use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind};
+use coqo_kernel::contrib::{AgentProviderInfo, AgentProviderKind, Setting};
 use coqo_kernel::{ContributionPoint, ContributionRegistry, KernelError, Registrar, points};
-use coqo_protocol::methods::agents::{ProviderInfo, ProviderKind};
+use coqo_protocol::methods::agents::{self as agm, ProviderInfo, ProviderKind};
 
 use crate::provider::AgentProvider;
 
@@ -47,11 +48,39 @@ pub fn register_provider(
     cx.declare::<AgentProviderImpls>()?;
     let id = info.id.clone();
     cx.contribute_as::<AgentProviderImpls>(id.clone(), provider)?;
+    let setting = auto_compact_setting(&info);
     if let Err(e) = cx.contribute::<points::AgentProviders>(info) {
         let _ = cx.withdraw::<AgentProviderImpls>(&id);
         return Err(e);
     }
+    // The meter works without it (the full window), so the provider stays.
+    match setting {
+        Ok(setting) => {
+            if let Err(error) = cx.contribute::<points::Settings>(setting) {
+                tracing::warn!(provider = %id, %error, "no auto-compact setting");
+            }
+        }
+        Err(error) => tracing::warn!(provider = %id, %error, "no auto-compact setting"),
+    }
     Ok(())
+}
+
+/// The provider's "Auto-compact at" setting (#602), keyed by its id
+/// ([`agm::auto_compact_setting`]): where the agent compacts its context,
+/// which the chat's context meter measures against. ACP reports only the
+/// window, so the user says it; empty is the full window.
+fn auto_compact_setting(info: &AgentProviderInfo) -> Result<Setting, KernelError> {
+    let key = agm::auto_compact_setting(info.id.as_str()).parse()?;
+    Ok(
+        Setting::string(key, format!("{}: auto-compact at", info.name), "")
+            .with_description(format!(
+                "Where {} compacts its context, as a percent of the context window (80%) \
+             or in tokens (160000, 160k). The chat's context meter measures to it. \
+             Empty: the full window the agent reports.",
+                info.name
+            ))
+            .user_only(),
+    )
 }
 
 /// Where the session manager finds providers.
@@ -166,5 +195,50 @@ impl ProviderRegistry for ContributionRegistry {
         let id = id.parse().ok()?;
         let c = self.get_of::<AgentProviderImpls>(&id).ok()??;
         Some(Arc::clone(&*c.value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use coqo_kernel::Registries;
+    use coqo_kernel::contrib::SettingType;
+
+    use super::*;
+    use crate::testing::ScriptedProvider;
+
+    #[test]
+    fn every_provider_gets_an_auto_compact_setting_keyed_by_its_id() {
+        let registries = Registries::new();
+        for (id, name) in [("claude-acp", "Claude Code"), ("other", "Other agent")] {
+            let info = AgentProviderInfo {
+                id: id.parse().unwrap(),
+                name: name.into(),
+                kind: AgentProviderKind::Acp,
+                description: None,
+            };
+            let cx = registries.registrar(format!("p-{id}").parse().unwrap());
+            register_provider(&cx, info, Arc::new(ScriptedProvider::new())).unwrap();
+        }
+        let settings = registries
+            .contributions
+            .contributions_of::<points::Settings>()
+            .unwrap();
+        let mut keys: Vec<_> = settings.iter().map(|c| c.value.key.as_str()).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "agents.claude-acp.auto_compact_at",
+                "agents.other.auto_compact_at"
+            ]
+        );
+        let setting = settings
+            .iter()
+            .map(|c| &c.value)
+            .find(|s| s.key.as_str().contains("claude"))
+            .unwrap();
+        assert_eq!(setting.ty, SettingType::String);
+        assert_eq!(setting.default_value(), serde_json::json!(""));
+        assert_eq!(setting.title_or_key(), "Claude Code: auto-compact at");
     }
 }

@@ -1075,6 +1075,53 @@ fn a_remembered_rule_answers_the_next_matching_request_without_a_card() {
     );
 }
 
+/// The context meter measures to where the session's provider
+/// auto-compacts, as its setting says, and follows the setting live (#602).
+#[test]
+fn the_context_meter_follows_the_providers_auto_compact_setting() {
+    use coqo_protocol::methods::agents::{Usage, auto_compact_setting};
+    let provider = ScriptedProvider::new().turn([
+        Step::Update(AgentUpdate::Usage(Usage {
+            used_tokens: Some(124_000),
+            context_size: Some(1_000_000),
+            ..Default::default()
+        })),
+        chunk("Done"),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Go");
+    let meter = |ui: &mut Ui| {
+        let chat = chat.clone();
+        ui.cx.read(|cx| chat.read(cx).context_meter(cx))
+    };
+    ui.wait_for("the usage", |ui| meter(ui).0.is_some());
+    // Nothing set: the full window.
+    let (label, tip) = meter(&mut ui);
+    assert_eq!(label.as_deref(), Some("12% of 1M"));
+    assert!(
+        tip.unwrap()
+            .contains("the context window the agent reports")
+    );
+    // Another provider's setting is not this one's.
+    ui.cx.update(|cx| {
+        crate::settings::set_local(cx, &auto_compact_setting("other"), "10%");
+    });
+    assert_eq!(meter(&mut ui).0.as_deref(), Some("12% of 1M"));
+    ui.cx.update(|cx| {
+        crate::settings::set_local(cx, &auto_compact_setting("fake"), "20%");
+    });
+    let (label, tip) = meter(&mut ui);
+    assert_eq!(label.as_deref(), Some("62% of 200k"));
+    let tip = tip.unwrap();
+    assert!(
+        tip.contains("before auto-compaction. Limit: auto-compact at 20% of the 1M window"),
+        "{tip}"
+    );
+}
+
 #[test]
 fn escape_and_stop_cancel_the_running_turn() {
     let never = Arc::new(Notify::new());
