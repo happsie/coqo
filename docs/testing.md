@@ -270,6 +270,34 @@ COQO_KOTLIN_GRADLE_PROJECT=<a shallow clone of sksamuel/hoplite, for the Gradle 
   daemon. It finds Coqo's own install (the bolt's), or
   `COQO_TEST_KOTLIN_LSP`.
 
+### TypeScript's checklist (#625)
+
+`web::checklist_vtsls` (`crates/coqod/tests/real_servers/web.rs`) runs
+#625's real-server checklist through the routes the UI calls: the bolt
+installs vtsls and its companions, then startup, ESLint beside vtsls,
+outline, workspace and palette symbols, definition (in the project, on a
+JSX tag, into `node_modules` typings), hover, references, implementation,
+completion, signature help, diagnostics of vtsls and ESLint on unsaved text
+and after the fix, a file outside every `tsconfig`, `.js`/`.mjs`/`.cjs`/`.jsx`
+files, format, and a crash with unsaved text. It prints a `CHECK` line per
+item and fails naming the failed ones. `web::checklist_vtsls_without_node`
+checks that, without Node.js, the row says to install it, before vtsls is
+installed and after.
+
+```sh
+COQO_REAL_SERVERS=1 \
+COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+COQO_CHECKLIST_PROJECT=<a TypeScript project with its packages installed; default: a copy of fixtures/web-storefront, npm ci'd> \
+COQO_CHECKLIST_FILE=<a .tsx or .ts file in it; default src/App.tsx> \
+  nice -n 19 cargo test -p coqod --test real_servers web:: -- --ignored --nocapture --test-threads=1
+```
+
+- A project of your own is checked in place: only unsaved edits, and
+  scratch files named `coqo-625-loose*` at its root, which it removes.
+- Each daemon gets a fresh data folder, linked to `COQO_SMOKE_DATA_DIR`'s
+  `language-servers` and `lsp-logs`, so no unsaved buffer or bolt switch of
+  an earlier run comes back.
+
 ### Accuracy of navigation without a server (#574)
 
 `accuracy_jvm`, in the same file, measures how often the index's go to

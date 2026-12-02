@@ -817,6 +817,87 @@ async fn turning_a_language_on_installs_its_missing_companions() {
     );
 }
 
+/// [`LinkInstaller`], with the install of `kotlin-broken` (the last
+/// companion) held until the test lets it go.
+#[derive(Debug)]
+struct HeldInstaller {
+    inner: LinkInstaller,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl ServerInstaller for HeldInstaller {
+    fn can_install(&self, def: &ServerDef) -> bool {
+        self.inner.can_install(def)
+    }
+
+    fn install(
+        &self,
+        def: Arc<ServerDef>,
+        progress: InstallProgress,
+    ) -> BoxFuture<Result<(), ErrorObject>> {
+        let release = Arc::clone(&self.release);
+        let held = def.id == "kotlin-broken";
+        let install = self.inner.install(def, progress);
+        Box::pin(async move {
+            if held {
+                let _ = release.acquire().await;
+            }
+            install.await
+        })
+    }
+}
+
+/// #625: a companion starts as soon as it is installed, not once every
+/// other companion's install is over (ESLint waited a minute for HTML,
+/// CSS, JSON and Emmet).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_companion_starts_as_soon_as_it_is_installed() {
+    let env = Env::new(None, None, Options::default()).await;
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let installer = Arc::new(HeldInstaller {
+        inner: LinkInstaller {
+            bin: env.dir.path().join("bin"),
+        },
+        release: Arc::clone(&release),
+    });
+    let (dir, root, ws) = (
+        Arc::clone(&env.dir),
+        env.root.clone(),
+        env.workspace.clone(),
+    );
+    drop(env);
+    let env = Env::start(
+        dir,
+        root,
+        Some(ws),
+        Options {
+            installer: Some(installer),
+            ..Options::default()
+        },
+    )
+    .await;
+    env.set("kotlin", true).await;
+    // kotlin-missing runs while kotlin-broken's install is still held.
+    let deadline = Instant::now() + TIMEOUT;
+    while env.pid("kotlin-missing").is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "kotlin-missing waited for the other companion's install"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    release.add_permits(1);
+    let row = env
+        .wait_row("kotlin", "the held install over", |r| r.message.is_some())
+        .await;
+    assert!(
+        row.message
+            .as_deref()
+            .is_some_and(|m| m.contains("Kotlin broken helper")),
+        "{row:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn companions_run_with_their_language() {
     let env = Env::new(None, None, Options::default()).await;
