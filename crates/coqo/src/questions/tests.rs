@@ -1494,8 +1494,14 @@ If the cap should hold for what they pay, subtract the bonus first and cap \
         );
         cx.update_window(handle, |_, window, cx| {
             code.update(cx, |code, cx| {
+                code.focus(window, cx);
                 code.set_selections(std::slice::from_ref(&(start..stop)), cx)
             });
+        })
+        .unwrap();
+        // The ask button next to the selection (#606).
+        shoot(&mut cx, format!("coqo-ask-button-{name}.png"));
+        cx.update_window(handle, |_, window, cx| {
             tab.update(cx, |tab, cx| tab.ask_about(15..17, window, cx));
         })
         .unwrap();

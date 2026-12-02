@@ -132,6 +132,10 @@ impl Default for CodeMarker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MarkerClicked(pub u64);
 
+/// The ask button's chip, in pixels; the button's hit area is the gutter gap
+/// wide and a line tall.
+const ASK_CHIP: f32 = 18.;
+
 /// The ask button was clicked: ask about these lines (0-based, `end`
 /// exclusive).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -788,7 +792,23 @@ impl CodeEditor {
                         .justify_center()
                         .cursor_pointer()
                         .occlude()
-                        .child(icon(Icon::MessageCircle, px(13.), p.blue.hsla()))
+                        .child(
+                            // A filled chip, so it stands out from the
+                            // line numbers around it (#606).
+                            div()
+                                .id("code-ask-chip")
+                                .test_support()
+                                .size(px(ASK_CHIP))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(p.blue.alpha(0.6))
+                                .bg(p.blue.alpha(0.28))
+                                .hover(|d| d.bg(p.blue.alpha(0.5)))
+                                .child(icon(Icon::MessageCircle, px(13.), p.text.hsla())),
+                        )
                         .when_some(tip, |d, tip| {
                             d.tooltip(move |_, cx| crate::widgets::tooltip(tip.clone(), cx))
                         })

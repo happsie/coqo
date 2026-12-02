@@ -677,6 +677,29 @@ fn a_tracked_overlay_follows_edits_above_and_inside_its_lines() {
 }
 
 #[test]
+fn the_ask_button_is_a_visible_chip_on_the_selection() {
+    let mut h = open(TEXT);
+    h.with(|editor, window, cx| {
+        editor.set_ask_enabled(true, cx);
+        editor.focus(window, cx);
+        editor.set_selections(&[at(TEXT, "beta")..at(TEXT, "gamma")], cx);
+    });
+    h.frame();
+    h.frame();
+    // A full-line-tall hit area around a filled chip.
+    let hit = h.find("code-ask").expect("the ask button");
+    let chip = h.find("code-ask-chip").expect("its chip");
+    assert!(
+        hit.size.width >= px(20.) && hit.size.height >= px(20.),
+        "{hit:?}"
+    );
+    assert!(
+        chip.size.width >= px(18.) && chip.size.height >= px(18.),
+        "{chip:?}"
+    );
+}
+
+#[test]
 fn the_ask_button_has_the_owners_tooltip() {
     let mut h = open(TEXT);
     let hover = |h: &mut Harness| {
