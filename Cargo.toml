@@ -26,6 +26,14 @@ gpui-base = { path = "third_party/gpui-base" }
 # See third_party/gpui-component/PATCHES.md. It is the exact 0.11.0 that gpui-kit pins.
 gpui-component = { path = "third_party/gpui-component" }
 
+# Dev and test builds keep only line tables (file and line in backtraces), and
+# dependencies keep no debug info. Full debug info made each coqod test binary
+# about 0.9 GB, and agent worktrees grew to 25-90 GB each (#711). Use a
+# release-with-debug build, or flip this locally, when you need a debugger's
+# variable view.
+[profile.dev]
+debug = "line-tables-only"
+
 # Dependencies are optimised a little in dev and test builds. The UI tests
 # spend most of their time in GPUI, tree-sitter and SQLite, and at -O0 the
 # whole test suite took 3.9 times the CPU (#584). Dependencies are compiled
@@ -33,6 +41,7 @@ gpui-component = { path = "third_party/gpui-component" }
 # overflow checks stay on.
 [profile.dev.package."*"]
 opt-level = 1
+debug = false
 
 # Except the two vendored GPUI crates: as path dependencies, CI compiles them
 # on every run (its cache keeps only registry crates). At -O1 they take 115 s
