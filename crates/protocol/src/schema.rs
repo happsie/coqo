@@ -239,7 +239,17 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         request::<agents::RunAction>(
             g,
             "client→server",
-            "Run a provider's setup action (such as installing its adapter) at the user's request.",
+            "Run a provider's daemon action at the user's request: a setup action (such as installing its adapter), or a row's action from agents/tools with its target.",
+        ),
+        request::<agents::Tools>(
+            g,
+            "client→server",
+            "A provider's MCP servers and plugins in a workspace, with their actions (null lists: not reported).",
+        ),
+        request::<agents::ChatCommand>(
+            g,
+            "client→server",
+            "Send a provider action's chat command as a prompt to the workspace's open chats of that provider (marked from: settings).",
         ),
         request::<agents::List>(
             g,
@@ -1597,6 +1607,8 @@ fn schema_covers_every_builtin_method() {
         update::Install::NAME,
         agents::Providers::NAME,
         agents::RunAction::NAME,
+        agents::Tools::NAME,
+        agents::ChatCommand::NAME,
         agents::Create::NAME,
         agents::Prompt::NAME,
         agents::SetStatus::NAME,

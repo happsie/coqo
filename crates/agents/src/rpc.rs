@@ -2,13 +2,14 @@
 
 //! The protocol routes of `coqo.agents@1` (`agents/*`, `sessions/*`), with
 //! the workspaces' permission rules (`agents/permissionRules`,
-//! `agents/deletePermissionRule`).
+//! `agents/deletePermissionRule`) and the agents' MCP servers and plugins
+//! (`agents/tools`, `agents/chatCommand`).
 
 use coqo_protocol::methods::agents::CriterionAuthor;
 use coqo_protocol::methods::agents::{
-    Cancel, Changes, Close, Create, DeletePermissionRule, Get, List, PermissionRules, Prompt,
-    Providers, Rename, Reopen, RespondPermission, Retry, RunAction, SetConfigOption, SetCriteria,
-    SetMode, SetSkeletonMode, SetStatus, Updates,
+    Cancel, Changes, ChatCommand, Close, Create, DeletePermissionRule, Get, List, PermissionRules,
+    Prompt, Providers, Rename, Reopen, RespondPermission, Retry, RunAction, SetConfigOption,
+    SetCriteria, SetMode, SetSkeletonMode, SetStatus, Tools, Updates,
 };
 use coqo_protocol::{Access, Router, Scope};
 
@@ -25,6 +26,8 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
     let m = manager;
     let providers = m.clone();
     let run_action = m.clone();
+    let tools = m.clone();
+    let chat_command = m.clone();
     let list = m.clone();
     let get = m.clone();
     let create = m.clone();
@@ -51,11 +54,15 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
         })
         .method_with::<RunAction, _, _>(Access::daemon(), move |_, p| {
             let m = run_action.clone();
-            async move {
-                m.run_action(&p.provider, p.action)
-                    .await
-                    .map_err(Into::into)
-            }
+            async move { m.run_action_with(p).await.map_err(Into::into) }
+        })
+        .method_with::<Tools, _, _>(Access::daemon(), move |_, p| {
+            let m = tools.clone();
+            async move { m.tools(&p.provider, &p.workspace).await.map_err(Into::into) }
+        })
+        .method_with::<ChatCommand, _, _>(Access::daemon(), move |_, p| {
+            let m = chat_command.clone();
+            async move { m.chat_command(p).await.map_err(Into::into) }
         })
         .method_with::<List, _, _>(Access::daemon(), move |_, p| {
             let r = list.list(&p).map_err(Into::into);

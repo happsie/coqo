@@ -418,6 +418,39 @@
       ],
       "type": "object"
     },
+    "AgentTools": {
+      "description": "An agent's MCP servers and plugins in a workspace (`agents/tools`),\nwith what the user can do about each. ACP has no such list, so each\nprovider supplies it; every label and sentence comes from the provider.",
+      "properties": {
+        "mcpServers": {
+          "description": "The agent's MCP servers; `null` when the provider doesn't report\nthem.",
+          "items": {
+            "$ref": "#/$defs/McpServerRow"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "note": {
+          "description": "A note from the provider for the whole list, such as why a list is\nmissing or empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plugins": {
+          "description": "The agent's plugins; `null` when the provider doesn't report them.",
+          "items": {
+            "$ref": "#/$defs/PluginRow"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Alert": {
       "description": "One alert, as it is now.",
       "properties": {
@@ -2108,6 +2141,62 @@
     },
     "ChangesParams9": {
       "description": "Params of [`Changes`].",
+      "type": "object"
+    },
+    "ChatCommandParams": {
+      "description": "Params of `agents/chatCommand`: a [`ProviderActionRun::ChatCommand`]'s\nfields, with where it goes.",
+      "properties": {
+        "provider": {
+          "description": "Provider id.",
+          "type": "string"
+        },
+        "sessions": {
+          "description": "Only these sessions; `null` for every open chat. Sessions of another\nprovider or workspace, closed ones, and ones whose agent isn't\nrunning are left out.",
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The prompt, sent verbatim.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "The workspace whose open chats get it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "workspace",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ChatCommandResult": {
+      "description": "Result of `agents/chatCommand`.",
+      "properties": {
+        "sent": {
+          "description": "The sessions it started a turn in.",
+          "items": {
+            "$ref": "#/$defs/SessionId"
+          },
+          "type": "array"
+        },
+        "skipped": {
+          "description": "The open chats it didn't start a turn in (one is running there, or\nthe prompt failed), and why.",
+          "items": {
+            "$ref": "#/$defs/SkippedSession"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sent"
+      ],
       "type": "object"
     },
     "CheckOutcome": {
@@ -9370,6 +9459,156 @@
       ],
       "type": "object"
     },
+    "McpServerRow": {
+      "description": "One of an agent's MCP servers, as its provider reports it.",
+      "properties": {
+        "actions": {
+          "description": "What the user can do with it, such as sign in or reconnect.",
+          "items": {
+            "$ref": "#/$defs/ProviderAction"
+          },
+          "type": "array"
+        },
+        "detail": {
+          "description": "A further line from the provider, such as where the server runs or\nin how many open chats it is down.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why it failed, in the agent's words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Stable id within the provider: the `target` of its daemon actions.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The server's name, as the agent shows it.",
+          "type": "string"
+        },
+        "source": {
+          "description": "Where it is configured, a label from the provider (such as `user`\nor `project`).",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/McpServerState",
+          "description": "Its state."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "source",
+        "state"
+      ],
+      "type": "object"
+    },
+    "McpServerState": {
+      "description": "An MCP server's state, mapped by the provider from the agent's own.",
+      "oneOf": [
+        {
+          "description": "Connected; its tools are available.",
+          "properties": {
+            "kind": {
+              "const": "connected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It failed to start or connect.",
+          "properties": {
+            "kind": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It needs the user to sign in (OAuth).",
+          "properties": {
+            "kind": {
+              "const": "needs_sign_in",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It is connecting.",
+          "properties": {
+            "kind": {
+              "const": "connecting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "It is turned off.",
+          "properties": {
+            "kind": {
+              "const": "disabled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The user hasn't approved it yet (such as a project's server).",
+          "properties": {
+            "kind": {
+              "const": "pending_approval",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A state the provider doesn't map, in the agent's words.",
+          "properties": {
+            "kind": {
+              "const": "other",
+              "type": "string"
+            },
+            "text": {
+              "description": "The agent's words.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "MemoryUsage": {
       "description": "The memory of the daemon and its child processes (`daemon/status`).",
       "properties": {
@@ -10322,6 +10561,55 @@
           "type": "string"
         }
       ]
+    },
+    "PluginRow": {
+      "description": "One of an agent's plugins, as its provider reports it.",
+      "properties": {
+        "actions": {
+          "description": "What the user can do with it, such as enable or disable it.",
+          "items": {
+            "$ref": "#/$defs/ProviderAction"
+          },
+          "type": "array"
+        },
+        "detail": {
+          "description": "A further line from the provider, such as that a change applies to\nnew chats.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Whether it is on.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Stable id within the provider: the `target` of its daemon actions.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "Where it is installed, a label from the provider (such as `user`).",
+          "type": "string"
+        },
+        "summary": {
+          "description": "What it does, in a line.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "enabled",
+        "scope"
+      ],
+      "type": "object"
     },
     "Pos": {
       "description": "A position: 0-based line, and column in UTF-8 bytes within the line.",
@@ -11677,6 +11965,16 @@
       ],
       "type": "object"
     },
+    "PromptSource": {
+      "description": "Where a prompt came from, when the user didn't type it in the chat.",
+      "oneOf": [
+        {
+          "const": "settings",
+          "description": "A provider action's chat command, pressed in Settings\n(`agents/chatCommand`). It is sent verbatim, with no notes or\ncontext; it doesn't title the chat and isn't what `sessions/retry`\nsends; and when its turn ends normally the session's state, reason\nand status are what they were before it.",
+          "type": "string"
+        }
+      ]
+    },
     "ProtocolVersion": {
       "description": "A protocol version: `major.minor`.",
       "properties": {
@@ -11767,6 +12065,34 @@
           "required": [
             "kind",
             "program"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Send `text` as a prompt to the workspace's open chats of the\nprovider (`agents/chatCommand`), such as a command the agent serves\nin a chat. Offered by a row of `agents/tools`; the chat shows the\nturn as one compact row ([`PromptSource::Settings`]).",
+          "properties": {
+            "kind": {
+              "const": "chat_command",
+              "type": "string"
+            },
+            "sessions": {
+              "description": "Only these sessions (the provider knows which chats need it);\n`null` for every open chat of the provider in the workspace. An\nempty list sends to none.",
+              "items": {
+                "$ref": "#/$defs/SessionId"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "The prompt, sent verbatim.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
           ],
           "type": "object"
         }
@@ -13874,12 +14200,26 @@
       "description": "Params of `agents/runAction`.",
       "properties": {
         "action": {
-          "description": "A daemon action's id, from the provider's status.",
+          "description": "A daemon action's id, from the provider's status or from a row of\n`agents/tools`.",
           "type": "string"
         },
         "provider": {
           "description": "Provider id.",
           "type": "string"
+        },
+        "target": {
+          "description": "For a row's action, the row's id (an MCP server's or a plugin's).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "For a row's action, the workspace the row was listed for.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -15521,6 +15861,17 @@
                 "$ref": "#/$defs/ContentBlock"
               },
               "type": "array"
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PromptSource"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where it came from, when the user didn't type it in the chat:\nthe chat shows a command sent from Settings as one compact row,\nnot as a bubble."
             },
             "update": {
               "const": "user_message",
@@ -17409,6 +17760,24 @@
           "type": "string"
         }
       ]
+    },
+    "SkippedSession": {
+      "description": "A session a chat command wasn't sent to, and why.",
+      "properties": {
+        "reason": {
+          "description": "Why, such as that a turn is running in it.",
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        }
+      },
+      "required": [
+        "session",
+        "reason"
+      ],
+      "type": "object"
     },
     "Span": {
       "description": "A run of cells with one style, starting at column `col`. Each character\nof `text` takes one cell, or two in a `wide` span (CJK, emoji). Blank\ndefault-styled cells are left out.",
@@ -19885,6 +20254,24 @@
       "type": "object"
     },
     "ToolsParams": {
+      "description": "Params of `agents/tools`.",
+      "properties": {
+        "provider": {
+          "description": "Provider id.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "The workspace: its roots are where the agent's project settings\nlive, and its open chats are where chat commands go.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "workspace"
+      ],
+      "type": "object"
+    },
+    "ToolsParams2": {
       "description": "Params of [`Tools`] and the [`ToolsChanged`] topic.",
       "properties": {
         "workspace": {
@@ -21829,6 +22216,17 @@
         "$ref": "#/$defs/ChangedSinceResult"
       }
     },
+    "agents/chatCommand": {
+      "description": "Send a provider action's chat command as a prompt to the workspace's open chats of that provider (marked from: settings).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ChatCommandParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ChatCommandResult"
+      }
+    },
     "agents/deletePermissionRule": {
       "description": "Delete a permission rule. Result is true if it existed.",
       "direction": "client→server",
@@ -21869,7 +22267,7 @@
       }
     },
     "agents/runAction": {
-      "description": "Run a provider's setup action (such as installing its adapter) at the user's request.",
+      "description": "Run a provider's daemon action at the user's request: a setup action (such as installing its adapter), or a row's action from agents/tools with its target.",
       "direction": "client→server",
       "kind": "request",
       "params": {
@@ -21877,6 +22275,17 @@
       },
       "result": {
         "$ref": "#/$defs/ProviderInfo"
+      }
+    },
+    "agents/tools": {
+      "description": "A provider's MCP servers and plugins in a workspace, with their actions (null lists: not reported).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ToolsParams"
+      },
+      "result": {
+        "$ref": "#/$defs/AgentTools"
       }
     },
     "alerts/changes": {
@@ -23189,7 +23598,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/ToolsParams"
+        "$ref": "#/$defs/ToolsParams2"
       },
       "result": {
         "$ref": "#/$defs/ToolsResult"
@@ -23203,7 +23612,7 @@
       },
       "kind": "topic",
       "params": {
-        "$ref": "#/$defs/ToolsParams"
+        "$ref": "#/$defs/ToolsParams2"
       }
     },
     "prs/checkout": {

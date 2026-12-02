@@ -224,6 +224,16 @@ export type AgentStatus = {
   updatedAt: number;
 };
 
+/** An agent's MCP servers and plugins in a workspace (`agents/tools`), with what the user can do about each. ACP has no such list, so each provider supplies it; every label and sentence comes from the provider. */
+export type AgentTools = {
+  /** The agent's MCP servers; `null` when the provider doesn't report them. */
+  mcpServers?: Array<McpServerRow> | null;
+  /** A note from the provider for the whole list, such as why a list is missing or empty. */
+  note?: string | null;
+  /** The agent's plugins; `null` when the provider doesn't report them. */
+  plugins?: Array<PluginRow> | null;
+};
+
 /** One alert, as it is now. */
 export type Alert = {
   /** More detail (the question, the error), plain text. */
@@ -785,6 +795,26 @@ export type ChangesParams8 = {
 
 /** Params of [`Changes`]. */
 export type ChangesParams9 = Record<string, unknown>;
+
+/** Params of `agents/chatCommand`: a [`ProviderActionRun::ChatCommand`]'s fields, with where it goes. */
+export type ChatCommandParams = {
+  /** Provider id. */
+  provider: string;
+  /** Only these sessions; `null` for every open chat. Sessions of another provider or workspace, closed ones, and ones whose agent isn't running are left out. */
+  sessions?: Array<SessionId> | null;
+  /** The prompt, sent verbatim. */
+  text: string;
+  /** The workspace whose open chats get it. */
+  workspace: string;
+};
+
+/** Result of `agents/chatCommand`. */
+export type ChatCommandResult = {
+  /** The sessions it started a turn in. */
+  sent: Array<SessionId>;
+  /** The open chats it didn't start a turn in (one is running there, or the prompt failed), and why. */
+  skipped?: Array<SkippedSession>;
+};
 
 /** How one check stands. */
 export type CheckOutcome = "passed" | "failed" | "pending" | "skipped";
@@ -3148,6 +3178,43 @@ export type MatchAt = {
   start: number;
 };
 
+/** One of an agent's MCP servers, as its provider reports it. */
+export type McpServerRow = {
+  /** What the user can do with it, such as sign in or reconnect. */
+  actions?: Array<ProviderAction>;
+  /** A further line from the provider, such as where the server runs or in how many open chats it is down. */
+  detail?: string | null;
+  /** Why it failed, in the agent's words. */
+  error?: string | null;
+  /** Stable id within the provider: the `target` of its daemon actions. */
+  id: string;
+  /** The server's name, as the agent shows it. */
+  name: string;
+  /** Where it is configured, a label from the provider (such as `user` or `project`). */
+  source: string;
+  /** Its state. */
+  state: McpServerState;
+};
+
+/** An MCP server's state, mapped by the provider from the agent's own. */
+export type McpServerState = {
+  kind: "connected";
+} | {
+  kind: "failed";
+} | {
+  kind: "needs_sign_in";
+} | {
+  kind: "connecting";
+} | {
+  kind: "disabled";
+} | {
+  kind: "pending_approval";
+} | {
+  kind: "other";
+  /** The agent's words. */
+  text: string;
+};
+
 /** The memory of the daemon and its child processes (`daemon/status`). */
 export type MemoryUsage = {
   /** How many processes: the daemon and its descendants. */
@@ -3441,6 +3508,24 @@ export type PlanEntryStatus = "pending" | "in_progress" | "completed";
 
 /** Priority of a plan entry. */
 export type PlanPriority = "high" | "medium" | "low";
+
+/** One of an agent's plugins, as its provider reports it. */
+export type PluginRow = {
+  /** What the user can do with it, such as enable or disable it. */
+  actions?: Array<ProviderAction>;
+  /** A further line from the provider, such as that a change applies to new chats. */
+  detail?: string | null;
+  /** Whether it is on. */
+  enabled: boolean;
+  /** Stable id within the provider: the `target` of its daemon actions. */
+  id: string;
+  /** Display name. */
+  name: string;
+  /** Where it is installed, a label from the provider (such as `user`). */
+  scope: string;
+  /** What it does, in a line. */
+  summary?: string | null;
+};
 
 /** A position: 0-based line, and column in UTF-8 bytes within the line. */
 export type Pos = {
@@ -3867,6 +3952,9 @@ export type PromptResult = {
   turn: number;
 };
 
+/** Where a prompt came from, when the user didn't type it in the chat. */
+export type PromptSource = "settings";
+
 /** A protocol version: `major.minor`. */
 export type ProtocolVersion = {
   /** Incremented for breaking changes. */
@@ -3896,6 +3984,12 @@ export type ProviderActionRun = {
   kind: "terminal";
   /** The program (absolute path). */
   program: string;
+} | {
+  kind: "chat_command";
+  /** Only these sessions (the provider knows which chats need it); `null` for every open chat of the provider in the workspace. An empty list sends to none. */
+  sessions?: Array<SessionId> | null;
+  /** The prompt, sent verbatim. */
+  text: string;
 };
 
 /** What a provider supports. */
@@ -4654,10 +4748,14 @@ export type RuleParams = {
 
 /** Params of `agents/runAction`. */
 export type RunActionParams = {
-  /** A daemon action's id, from the provider's status. */
+  /** A daemon action's id, from the provider's status or from a row of `agents/tools`. */
   action: string;
   /** Provider id. */
   provider: string;
+  /** For a row's action, the row's id (an MCP server's or a plugin's). */
+  target?: string | null;
+  /** For a row's action, the workspace the row was listed for. */
+  workspace?: string | null;
 };
 
 /** Params of [`Run`]. */
@@ -5202,6 +5300,8 @@ export type SessionToken = string;
 export type SessionUpdate = {
   /** The prompt. */
   content: Array<ContentBlock>;
+  /** Where it came from, when the user didn't type it in the chat: the chat shows a command sent from Settings as one compact row, not as a bubble. */
+  from?: PromptSource | null;
   update: "user_message";
 } | {
   /** The chunk. */
@@ -5747,6 +5847,14 @@ export type SkeletonSummary = {
 
 /** How a proposal ended. */
 export type SkeletonVerdict = "approved" | "changes_requested" | "superseded" | "abandoned";
+
+/** A session a chat command wasn't sent to, and why. */
+export type SkippedSession = {
+  /** Why, such as that a turn is running in it. */
+  reason: string;
+  /** The session. */
+  session: SessionId;
+};
 
 /** A run of cells with one style, starting at column `col`. Each character of `text` takes one cell, or two in a `wide` span (CJK, emoji). Blank default-styled cells are left out. */
 export type Span = {
@@ -6455,8 +6563,16 @@ export type ToolsChangedEvent = {
   generation: number;
 };
 
-/** Params of [`Tools`] and the [`ToolsChanged`] topic. */
+/** Params of `agents/tools`. */
 export type ToolsParams = {
+  /** Provider id. */
+  provider: string;
+  /** The workspace: its roots are where the agent's project settings live, and its open chats are where chat commands go. */
+  workspace: string;
+};
+
+/** Params of [`Tools`] and the [`ToolsChanged`] topic. */
+export type ToolsParams2 = {
   /** The workspace the tools are for. */
   workspace: WorkspaceId;
 };
@@ -7140,8 +7256,12 @@ export interface Requests {
   "fs/find": { params: FindParams; result: FindResult };
   /** Every agent provider, with whether it is available. (client→server) */
   "agents/providers": { params: null; result: Array<ProviderInfo> };
-  /** Run a provider's setup action (such as installing its adapter) at the user's request. (client→server) */
+  /** Run a provider's daemon action at the user's request: a setup action (such as installing its adapter), or a row's action from agents/tools with its target. (client→server) */
   "agents/runAction": { params: RunActionParams; result: ProviderInfo };
+  /** A provider's MCP servers and plugins in a workspace, with their actions (null lists: not reported). (client→server) */
+  "agents/tools": { params: ToolsParams; result: AgentTools };
+  /** Send a provider action's chat command as a prompt to the workspace's open chats of that provider (marked from: settings). (client→server) */
+  "agents/chatCommand": { params: ChatCommandParams; result: ChatCommandResult };
   /** Agent sessions, with the sessions/changes seq the list reflects. (client→server) */
   "sessions/list": { params: ListSessionsParams; result: SessionList };
   /** One session's folded state and the seq of its last update. (client→server) */
@@ -7289,7 +7409,7 @@ export interface Requests {
   /** Ask the UI to open a file and select a range. (client→server) */
   "editor/reveal": { params: RevealParams; result: RevealResult };
   /** The MCP tools the daemon runs, as the coqo-editor bridge offers them. (client→server) */
-  "mcp/tools": { params: ToolsParams; result: ToolsResult };
+  "mcp/tools": { params: ToolsParams2; result: ToolsResult };
   /** Call one of the daemon's MCP tools for an agent session. (client→server) */
   "mcp/call": { params: CallParams; result: CallResult };
   /** A workspace's questions and notes, anchors resolved now, with the changes seq. (client→server) */
@@ -7539,7 +7659,7 @@ export interface Topics {
   /** Reveal requests for UIs to act on (live only). */
   "editor/reveals": { params: RevealsParams; event: RevealEvent };
   /** The daemon's MCP tools changed; list them again (live only). */
-  "mcp/toolsChanged": { params: ToolsParams; event: ToolsChangedEvent };
+  "mcp/toolsChanged": { params: ToolsParams2; event: ToolsChangedEvent };
   /** Questions whose state changed, as their latest state (resumable). */
   "questions/changes": { params: ChangesParams4; event: Question };
   /** One question for the agent that asked: its state now, then every change. */

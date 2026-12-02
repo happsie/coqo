@@ -169,6 +169,8 @@ What the #604 review found in shared code, and where each finding goes:
 | chat rules note, context tooltip | "Claude's permission requests", "Claude Code compacts" | neutral text | fixed in #604 |
 | live tool calls, subagents (#603) | the adapter's `_meta.terminal_*` and `_meta.claudeCode.parentToolUseId` | running rows from `status`; a call still running after its turn is a background row; a flat list | `ClaudeExtensions` in `agent-claude` |
 
+The MCP servers and plugins list (`agents/tools`, ADR 0050, #674) follows the rule without a new hook: `AgentProvider::tools` defaults to `None`, which plain ACP agents and `AcpStandard` keep, and the client then says the agent doesn't report them. A provider fills the rows, their labels and their actions; a `ChatCommand` action's text goes to the open chats verbatim, so shared code never parses a slash command. A turn sent from Settings is a `user_message` with `from: settings`, and the chat shows it as one compact row ("From Settings: …") instead of a bubble.
+
 The review found these neutral already: permission cards and rules, which work by ACP kind and raw-input keys such as `command`/`cmd`, `file_path`/`path` and `cwd`/`workdir`. Also the model and mode menus (ACP config-option categories), slash commands (`available_commands`), titles, usage, plan approval (`switch_mode`), elicitation questions and the client capabilities Coqo advertises. The context meter's limit (#602) follows the same rule: it comes from `usage_update` and a setting keyed by provider id, never from a model id or the adapter's `_meta`. Live tool calls and subagents (#603) follow it through the extension hook.
 
 ## Reattaching

@@ -14,7 +14,8 @@ use std::time::Duration;
 use coqo_acp_host::{AcpOptions, AcpProvider, FsHandle};
 use coqo_agents::model::{ProviderAction, ProviderActionRun, ProviderCapabilities, ProviderStatus};
 use coqo_agents::{
-    AgentProvider, ProviderError, ProviderSession, ResumeRequest, SessionContext, SessionEvents,
+    ActionRequest, AgentProvider, ProviderError, ProviderSession, ResumeRequest, SessionContext,
+    SessionEvents,
 };
 use coqo_kernel::BoxFuture;
 use tokio::io::AsyncReadExt as _;
@@ -331,11 +332,11 @@ impl AgentProvider for ClaudeProvider {
         Some(status(&self.detect(), installing))
     }
 
-    fn run_action(&self, action: String) -> BoxFuture<'_, Result<(), ProviderError>> {
+    fn run_action(&self, request: ActionRequest) -> BoxFuture<'_, Result<(), ProviderError>> {
         Box::pin(async move {
-            match action.as_str() {
-                INSTALL_ACTION => self.install().await,
-                _ => Err(ProviderError::Unsupported(format!("action `{action}`"))),
+            match (request.action.as_str(), &request.target) {
+                (INSTALL_ACTION, None) => self.install().await,
+                (action, _) => Err(ProviderError::Unsupported(format!("action `{action}`"))),
             }
         })
     }

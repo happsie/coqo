@@ -140,6 +140,18 @@ If the adapter later exposes structured MCP status or control (an ACP extension 
 - Terminal mode (the official TUI) keeps Claude Code's own `/mcp` and `/plugin` menus. The Settings page shows the CLI's lists there too.
 - Generic ACP agents get an honest empty state, and no Claude name reaches the neutral crates.
 
+## As built (#674)
+
+The neutral shape follows the decision, with these details:
+
+- `agents/tools` returns `{mcpServers?, plugins?, note?}`; a provider whose `AgentProvider::tools` returns `None` (the default) gets both lists omitted. The provider gets the workspace's id, its roots, and its open sessions of that provider whose agent is running (`WorkspaceContext`).
+- Wire names follow the protocol's convention for tagged enums: an MCP state is `{"kind": "needs_sign_in"}` (also `connected`, `failed`, `connecting`, `disabled`, `pending_approval`, and `other` with `text`), and the new action kind is `{"kind": "chat_command", "text", "sessions"?}`.
+- Rows have an optional `detail` line from the provider, for "in 2 open chats" (#677) or "Applies to new chats" (#675).
+- `ChatCommand.sessions` is optional: absent means every open chat of the provider in the workspace, and an empty list means none, so a narrowed list that comes out empty never widens to all.
+- A chat command runs through its own method, `agents/chatCommand {provider, workspace, text, sessions?}`, which returns the sessions it was sent to and the ones it skipped (a turn running there). "Open" means not closed and with its agent running: a chat whose agent isn't running starts anew when it is next prompted, so a reconnect has nothing to do there.
+- `agents/runAction` takes `target` and `workspace`; the provider gets them as an `ActionRequest` and checks both against what it offered.
+- A turn from Settings is a `user_message` with `from: "settings"`. It goes to the agent verbatim (no prompt notes, no earlier-chat context), doesn't title the chat, isn't what `sessions/retry` sends, and when it ends normally the session's state, reason and status go back to what they were before it, so a reconnect doesn't make a blocked chat look done.
+
 ## Follow-up issues
 
 Filed under epic #52 (M4):

@@ -26,16 +26,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
-    AgentState, ConfigOptionKind, ConfigOptionValue, ConfigValue, ContentBlock, PermissionOutcome,
-    ProviderCapabilities, ProviderStatus, SessionConfigOption, SessionMode, SessionModes,
-    StopReason, config_category,
+    AgentState, AgentTools, ConfigOptionKind, ConfigOptionValue, ConfigValue, ContentBlock,
+    PermissionOutcome, ProviderCapabilities, ProviderStatus, SessionConfigOption, SessionMode,
+    SessionModes, StopReason, config_category,
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::provider::{
-    AgentProvider, AgentUpdate, PermissionAsk, ProviderError, ProviderSession, ResumeRequest,
-    SessionContext, SessionEvents,
+    ActionRequest, AgentProvider, AgentUpdate, PermissionAsk, ProviderError, ProviderSession,
+    ResumeRequest, SessionContext, SessionEvents, WorkspaceContext,
 };
 
 /// One step of a scripted turn.
@@ -96,7 +96,9 @@ pub enum Call {
     /// `close`.
     Close,
     /// `run_action`.
-    RunAction(String),
+    RunAction(ActionRequest),
+    /// `tools`.
+    Tools(WorkspaceContext),
 }
 
 #[derive(Default)]
@@ -109,6 +111,8 @@ struct Script {
     /// The status reported, and what each action changes it to.
     status: Mutex<Option<ProviderStatus>>,
     actions: Vec<(String, Option<ProviderStatus>)>,
+    /// What `tools` returns.
+    tools: Option<AgentTools>,
     turns: Mutex<VecDeque<Vec<Step>>>,
     calls: Mutex<Vec<Call>>,
     contexts: Mutex<Vec<SessionContext>>,
@@ -281,10 +285,15 @@ impl ScriptedProvider {
         self.edit(|s| *lock(&s.status) = Some(status))
     }
 
-    /// Offers the daemon action `id`; running it sets the status to
-    /// `after`.
+    /// Offers the daemon action `id` (with any target); running it sets
+    /// the status to `after`.
     pub fn action(self, id: &str, after: Option<ProviderStatus>) -> Self {
         self.edit(|s| s.actions.push((id.to_owned(), after)))
+    }
+
+    /// Reports `tools` in `agents/tools` (by default, nothing: `None`).
+    pub fn tools(self, tools: AgentTools) -> Self {
+        self.edit(|s| s.tools = Some(tools))
     }
 
     /// Appends a scripted turn.
@@ -357,8 +366,9 @@ impl AgentProvider for ScriptedProvider {
         lock(&self.script.status).clone()
     }
 
-    fn run_action(&self, action: String) -> BoxFuture<'_, Result<(), ProviderError>> {
-        self.call(Call::RunAction(action.clone()));
+    fn run_action(&self, request: ActionRequest) -> BoxFuture<'_, Result<(), ProviderError>> {
+        let action = request.action.clone();
+        self.call(Call::RunAction(request));
         let result = match self.script.actions.iter().find(|(id, _)| *id == action) {
             Some((_, after)) => {
                 *lock(&self.script.status) = after.clone();
@@ -367,6 +377,11 @@ impl AgentProvider for ScriptedProvider {
             None => Err(ProviderError::Unsupported(format!("action `{action}`"))),
         };
         Box::pin(std::future::ready(result))
+    }
+
+    fn tools(&self, workspace: WorkspaceContext) -> BoxFuture<'_, Option<AgentTools>> {
+        self.call(Call::Tools(workspace));
+        Box::pin(std::future::ready(self.script.tools.clone()))
     }
 
     fn start_session(

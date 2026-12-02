@@ -67,8 +67,9 @@ pub use manager::{
     SkeletonDefault, UpdateObserver,
 };
 pub use provider::{
-    AgentProvider, AgentUpdate, KeepAlive, McpServer, PermissionAsk, ProviderError,
+    ActionRequest, AgentProvider, AgentUpdate, KeepAlive, McpServer, PermissionAsk, ProviderError,
     ProviderSession, ResumeRequest, SessionContext, SessionEvents, TURN_BUSY_PREFIX,
+    WorkspaceContext,
 };
 pub use registry::{
     AgentProviderImpls, ProviderRegistry, StaticProviders, provider_info, register_provider,
