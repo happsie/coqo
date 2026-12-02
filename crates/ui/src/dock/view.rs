@@ -290,7 +290,7 @@ impl Dock {
     }
 
     fn adopt(&mut self, id: TabId, tab: AnyTab, cx: &mut Context<Self>) {
-        self.observers.insert(id, tab.observe(cx));
+        self.observers.insert(id, tab.observe(id, cx));
         self.tabs.insert(id, tab);
     }
 
@@ -319,6 +319,19 @@ impl Dock {
             }
             self.changed(cx);
         }
+    }
+
+    /// Put `tab` in the place of the open tab `id`, which is dropped without
+    /// [`on_close`](super::TabItem::on_close) (it became `tab`, see
+    /// [`TabItem::take_successor`](super::TabItem::take_successor)). The
+    /// new tab keeps the id, so it stays where it was, shown if it was.
+    pub fn replace_tab(&mut self, id: TabId, tab: AnyTab, cx: &mut Context<Self>) {
+        if !self.tabs.contains_key(&id) {
+            return;
+        }
+        self.tree.set_kind(id, &tab.kind(cx));
+        self.adopt(id, tab, cx);
+        self.changed(cx);
     }
 
     /// Close a group and every tab in it.

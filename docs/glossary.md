@@ -112,6 +112,8 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Review thread.** A comment thread on code, pinned by anchor; one model for local diffs (backend `local`) and GitHub (backend `host`). Agent replies arrive through `reply_to_review`. Code: `crates/coqod/src/threads/`. [ADR 0022](adr/0022-review-threads.md).
 
+**Scratch file.** An untitled note tab ("Scratch 1") to type in without saving. The daemon keeps its text in the workspace's database, never in the repository, so it survives restarts until its tab is closed (which never asks); **Save as…** turns it into an ordinary file tab. Agents don't see it. UI: board 1 (a tab kind). Code: `crates/coqo/src/files/scratch.rs`, `crates/coqod/src/scratch.rs` (`scratch/*`). [design](design/files.md#scratch-files).
+
 **Session.** An agent conversation, owned by the daemon (`sessions/*` methods), with a state: `idle`, `working`, `needs_input`, `needs_permission`, `blocked`, `error`, `done`. A *chat tab* views it; closing the tab doesn't end it. Code: `crates/agents`, `crates/coqod/src/agents.rs`. [ADR 0015](adr/0015-agent-state-and-status.md).
 
 **Session panel.** The 300 px column at the right of a chat tab: status card, plan, acceptance criteria, walkthroughs, changes, rules, and the skeleton's stage line. UI: board 1. Code: `crates/coqo/src/chat/tab/`.

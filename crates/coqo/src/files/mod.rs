@@ -18,6 +18,7 @@
 //! tab's file ([`actions`]). In a file tab: `Ctrl S`
 //! (`Cmd S`) saves, `Ctrl F` finds, `Ctrl Z` / `Ctrl Y` undo and redo this
 //! tab's own edits. `Ctrl P` (`Cmd P`) finds a file by name ([`finder`]).
+//! **New scratch file** opens an untitled note tab ([`scratch`]).
 //!
 //! Rows carry what other features say about them, such as git's status
 //! letters, through [`decorations`]; with `files.auto_reveal` on, the tree
@@ -33,6 +34,7 @@ pub mod history;
 pub mod navigation;
 pub mod ops;
 pub mod preview;
+pub mod scratch;
 pub mod symbols;
 pub mod tree;
 
@@ -133,6 +135,7 @@ pub fn init(cx: &mut App) {
     actions::init(cx);
     editor::init(cx);
     finder::init(cx);
+    scratch::init(cx);
     symbols::init(cx);
     register_tab_kind(cx, editor::KIND, |state, window, cx| {
         editor::restore(state, window, cx)
@@ -153,6 +156,8 @@ mod finder_tests;
 mod navigation_tests;
 #[cfg(test)]
 mod palette_tests;
+#[cfg(test)]
+mod scratch_tests;
 #[cfg(test)]
 mod status_tests;
 #[cfg(test)]

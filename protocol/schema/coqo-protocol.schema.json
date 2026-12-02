@@ -12069,6 +12069,41 @@
       ],
       "type": "object"
     },
+    "PutScratchParams": {
+      "description": "Params of `scratch/put`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScratchId",
+          "description": "The scratch file: made if the workspace has none with this id."
+        },
+        "language": {
+          "description": "The language it is highlighted as; `None` for plain text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The whole text, at most [`MAX_TEXT_BYTES`].",
+          "type": "string"
+        },
+        "title": {
+          "description": "The tab's title, such as \"Scratch 2\".",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "id",
+        "title",
+        "text"
+      ],
+      "type": "object"
+    },
     "Question": {
       "description": "A question or note, as the daemon keeps it.",
       "properties": {
@@ -13922,6 +13957,52 @@
       ],
       "type": "object"
     },
+    "SaveScratchParams": {
+      "description": "Params of `scratch/saveAs`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScratchId",
+          "description": "The scratch file to forget once the file is written. Need not have\nbeen put."
+        },
+        "path": {
+          "description": "`/`-separated path of the new file, relative to the root.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "text": {
+          "description": "What to write: the tab's current text, at most [`MAX_TEXT_BYTES`].",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "id",
+        "root",
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
+    "SavedScratch": {
+      "description": "Result of `scratch/saveAs`.",
+      "properties": {
+        "path": {
+          "description": "The new file's path relative to the root, normalised.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
     "ScopeDraft": {
       "additionalProperties": false,
       "description": "What a walkthrough covers.",
@@ -13980,6 +14061,78 @@
           "type": "string"
         }
       ]
+    },
+    "ScratchDeleted": {
+      "description": "Result of `scratch/delete`.",
+      "properties": {
+        "deleted": {
+          "description": "Whether there was such a scratch file.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "type": "object"
+    },
+    "ScratchFile": {
+      "description": "A scratch file, as `scratch/get` returns it.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScratchId",
+          "description": "Its id."
+        },
+        "language": {
+          "description": "The language it is highlighted as (a `coqo-syntax` language id such\nas `rust`); `None` for plain text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "The text.",
+          "type": "string"
+        },
+        "title": {
+          "description": "The tab's title, such as \"Scratch 2\".",
+          "type": "string"
+        },
+        "updatedAtMs": {
+          "description": "When it was last written, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "text",
+        "updatedAtMs"
+      ],
+      "type": "object"
+    },
+    "ScratchId": {
+      "description": "A scratch file's id, chosen by the client that makes it: 1 to\n[`MAX_ID_BYTES`] ASCII letters, digits, `-` and `_` ([`is_valid_id`]).\nUnique within its workspace.",
+      "type": "string"
+    },
+    "ScratchParams": {
+      "description": "Params of `scratch/get` and `scratch/delete`.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ScratchId",
+          "description": "The scratch file."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "id"
+      ],
+      "type": "object"
     },
     "Screen": {
       "description": "The rows in view, the cursor and the modes: what a client draws.",
@@ -23348,6 +23501,50 @@
       },
       "result": {
         "$ref": "#/$defs/SentReview"
+      }
+    },
+    "scratch/delete": {
+      "description": "Forget a scratch file: its tab was closed.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ScratchParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ScratchDeleted"
+      }
+    },
+    "scratch/get": {
+      "description": "A scratch file of a workspace: its title, text and language (1004 if unknown).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ScratchParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ScratchFile"
+      }
+    },
+    "scratch/put": {
+      "description": "Create a scratch file or replace its title, text and language (the UI's untitled note tabs).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PutScratchParams"
+      },
+      "result": {
+        "type": "null"
+      }
+    },
+    "scratch/saveAs": {
+      "description": "Write a scratch file's text to a new file in the workspace, then forget the scratch file.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/SaveScratchParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SavedScratch"
       }
     },
     "search/replace": {

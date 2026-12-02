@@ -43,11 +43,11 @@ use coqo_ui::{
     ActiveTokens as _, Rgb,
     dock::{AnyTab, Dock},
     gpui::{
-        AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-        Focusable, FontWeight, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-        ParentElement as _, Pixels, Point, Render, ScrollStrategy, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
-        WeakEntity, Window, anchored, deferred, div, px, uniform_list,
+        AnyElement, AnyWindowHandle, App, AppContext as _, ClickEvent, ClipboardItem, Context,
+        Entity, FocusHandle, Focusable, FontWeight, Global, InteractiveElement as _, IntoElement,
+        MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollStrategy,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+        UniformListScrollHandle, WeakEntity, Window, anchored, deferred, div, px, uniform_list,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{Icon, TestSupportExt as _, icon, kbd, popover, raised, section_label},
@@ -316,11 +316,32 @@ const DELETE_KEY_LABEL: &str = "⌘⌫";
 #[cfg(not(target_os = "macos"))]
 const DELETE_KEY_LABEL: &str = "Del";
 
+/// The file tree of each window, once its pane was built.
+#[derive(Default)]
+struct Trees(Vec<(AnyWindowHandle, WeakEntity<FileTree>)>);
+
+impl Global for Trees {}
+
 impl FileTree {
+    /// `window`'s file tree, if its pane was built.
+    pub fn for_window(window: &Window, cx: &App) -> Option<Entity<FileTree>> {
+        let handle = window.window_handle();
+        cx.try_global::<Trees>()?
+            .0
+            .iter()
+            .rev()
+            .find(|(w, _)| *w == handle)
+            .and_then(|(_, tree)| tree.upgrade())
+    }
+
     pub fn new(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         coqo_ui::dismiss::on_window_deactivated(cx, |this, cx| {
             this.close_menu(cx);
         });
+        let me = (window.window_handle(), cx.weak_entity());
+        let trees = cx.default_global::<Trees>();
+        trees.0.retain(|(_, tree)| tree.upgrade().is_some());
+        trees.0.push(me);
         let mut subscriptions = Vec::new();
         let workspaces = Workspaces::for_window(window, cx);
         if let Some(workspaces) = &workspaces {
@@ -483,6 +504,17 @@ impl FileTree {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn selected(&self) -> Option<(RootId, &str)> {
         self.selected.as_ref().map(|(r, p)| (*r, p.as_str()))
+    }
+
+    /// The folder new entries would go in: the selected folder, or the
+    /// selected file's folder.
+    pub fn selected_folder(&self) -> Option<(RootId, String)> {
+        let (root, path) = self.selected.as_ref()?;
+        let row = self
+            .rows
+            .iter()
+            .find(|r| r.root == *root && &r.path == path)?;
+        Some(row.target().folder())
     }
 
     /// What the open context menu is for.
@@ -2182,6 +2214,19 @@ impl FileTree {
                         this.start_create(new_folder.clone(), EntryKind::Dir, window, cx)
                     }),
                 ),
+            )
+            .child(
+                item(
+                    "file-menu-new-scratch",
+                    Icon::FilePen,
+                    "New Scratch File",
+                    None,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.menu = None;
+                    super::scratch::new_scratch(this.dock.clone(), window, cx);
+                    cx.notify();
+                })),
             );
         if !is_root {
             card = card.child(separator()).child(

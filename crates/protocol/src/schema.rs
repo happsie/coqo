@@ -27,8 +27,8 @@ use crate::message::{ErrorObject, codes};
 use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
     self, agents, alerts, buffer, codehosts, editor, fs, git, inbox, intellisense, langservers,
-    lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, search, secrets, settings, skeletons,
-    symbols, syntax, terminal, threads, update, walkthroughs, workspace,
+    lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, scratch, search, secrets, settings,
+    skeletons, symbols, syntax, terminal, threads, update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -1004,6 +1004,26 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout).",
         ),
+        request::<scratch::Get>(
+            g,
+            "client→server",
+            "A scratch file of a workspace: its title, text and language (1004 if unknown).",
+        ),
+        request::<scratch::Put>(
+            g,
+            "client→server",
+            "Create a scratch file or replace its title, text and language (the UI's untitled note tabs).",
+        ),
+        request::<scratch::Delete>(
+            g,
+            "client→server",
+            "Forget a scratch file: its tab was closed.",
+        ),
+        request::<scratch::SaveAs>(
+            g,
+            "client→server",
+            "Write a scratch file's text to a new file in the workspace, then forget the scratch file.",
+        ),
         request::<secrets::Status>(
             g,
             "client→server",
@@ -1677,6 +1697,10 @@ fn schema_covers_the_application_methods() {
         secrets::Status::NAME,
         secrets::Set::NAME,
         secrets::Delete::NAME,
+        scratch::Get::NAME,
+        scratch::Put::NAME,
+        scratch::Delete::NAME,
+        scratch::SaveAs::NAME,
         codehosts::List::NAME,
         codehosts::Add::NAME,
         codehosts::Remove::NAME,

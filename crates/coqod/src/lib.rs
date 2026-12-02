@@ -56,6 +56,8 @@
 //!   session's tool calls work in (a subagent's `.claude/worktrees/…`).
 //! - [`search`]: project search and replace (`search/*`), from the
 //!   `coqo.search` mod; open buffers are searched and edited in place.
+//! - [`scratch`]: scratch files (`scratch/*`), untitled note tabs kept in
+//!   the workspace database until closed or saved as a file.
 //!
 //! Clients reach the daemon through `coqo-client`, never this crate.
 
@@ -87,6 +89,7 @@ pub mod pr_worktree;
 pub mod provenance;
 pub mod questions;
 pub mod routes;
+pub mod scratch;
 pub mod search;
 pub mod secrets;
 pub mod settings;

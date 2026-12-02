@@ -257,6 +257,15 @@ impl PaneTree {
         self.normalize();
     }
 
+    /// Record that `tab` is now of `kind` (another tab took its place).
+    pub fn set_kind(&mut self, tab: TabId, kind: &str) {
+        self.root.for_each_group_mut(&mut |g| {
+            for t in g.tabs.iter_mut().filter(|t| t.id == tab) {
+                kind.clone_into(&mut t.kind);
+            }
+        });
+    }
+
     /// A fresh id, unique among every node and tab this tree has held.
     pub fn alloc_id(&mut self) -> u64 {
         let id = self.next_id;

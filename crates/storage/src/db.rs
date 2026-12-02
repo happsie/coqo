@@ -511,8 +511,8 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.
 ///
-/// Version 1 holds a key/value `meta` table and version 2 the buffer
-/// journal; annotations, walkthroughs and the like add their tables as later
+/// Version 1 holds a key/value `meta` table, version 2 the buffer journal
+/// and version 3 the scratch files; annotations, walkthroughs and the like add their tables as later
 /// migrations.
 pub const WORKSPACE_MIGRATIONS: &[Migration] = &[
     Migration {
@@ -554,6 +554,22 @@ pub const WORKSPACE_MIGRATIONS: &[Migration] = &[
                 change TEXT    NOT NULL,
                 PRIMARY KEY (path, rev)
             ) WITHOUT ROWID;
+        ",
+    },
+    Migration {
+        version: 3,
+        name: "scratch files",
+        // Untitled note tabs (#673): kept here, never in the repository,
+        // until their tab is closed or they are saved as a file. `id` is
+        // the UI's; `language` is NULL for plain text.
+        sql: "
+            CREATE TABLE scratch_files (
+                id         TEXT    PRIMARY KEY NOT NULL,
+                title      TEXT    NOT NULL,
+                text       TEXT    NOT NULL,
+                language   TEXT,
+                updated_at INTEGER NOT NULL
+            );
         ",
     },
 ];
