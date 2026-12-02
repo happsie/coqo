@@ -79,7 +79,11 @@ pub fn server() -> ServerDef {
             bin: "gopls".into(),
             by_go: BY_GO.iter().map(|(go, v)| GoPin::new(go, v)).collect(),
         },
-        Some(Runtime::new("go", Some(1))),
+        // Coqo's Go when there is none (#688).
+        Some(
+            Runtime::new("go", Some(1))
+                .provided_on_path(super::tools::GO, super::tools::GO_VERSION),
+        ),
     )
 }
 

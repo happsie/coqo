@@ -892,9 +892,9 @@ exit 2"#,
     install(&svc, &def).await.unwrap();
     let said = std::fs::read_to_string(&log).unwrap();
     assert!(
-        said.contains("venv --quiet --no-project --no-python-downloads ")
+        said.contains("venv --quiet --no-project --managed-python --python 3.13 ")
             && said.contains(".staging-1.0.0-"),
-        "a virtualenv in staging, never downloading a Python: {said}"
+        "a virtualenv in staging; with no Python on PATH, uv fetches one (#688): {said}"
     );
     assert!(
         said.contains("pip install --quiet --no-deps --require-hashes --only-binary :all: "),
@@ -1463,4 +1463,268 @@ async fn an_official_wrapper_is_recorded_and_another_is_not() {
         checksum_url: url,
     };
     svc.provide("jdtls", vec![need], progress).await.unwrap();
+}
+
+/// #688: a service whose one runtime recipe, `name`/`version`, is
+/// `body` served from `base`, its home `home` and program `entry`, and
+/// whose servers are `defs`.
+fn tool_service(
+    fx: &Fixture,
+    defs: Vec<ServerDef>,
+    recipe: (&str, &str, &str, &str),
+    base: &str,
+    body: &[u8],
+) -> LangServers {
+    use coqo_lsp_client::runtimes::{RuntimeAsset, RuntimeRecipe};
+    let (name, version, home, entry) = recipe;
+    let svc = fx.service(defs);
+    let mut config = svc.inner.config.clone();
+    config.runtimes = vec![RuntimeRecipe {
+        name: name.into(),
+        version: version.into(),
+        label: format!("{name} {version}"),
+        release: version.into(),
+        url_template: format!("{base}/{{asset}}"),
+        assets: vec![RuntimeAsset::new(
+            ArchiveAsset::pinned(
+                "linux-x64",
+                &format!("{name}.tar.gz"),
+                ArchiveFormat::TarGz,
+                &sha(body),
+                body.len() as u64,
+            ),
+            home,
+        )],
+        entry: entry.into(),
+    }];
+    LangServers::new(config, Ok(Http::loopback_for_tests("test")), None)
+}
+
+/// A fake npm script: logs its arguments and `PATH` to `log`, and puts
+/// `fakels` in `--prefix`'s `node_modules/.bin`.
+fn fake_npm(log: &Path) -> String {
+    format!(
+        r#"if [ "$1" = "--version" ]; then echo 10.2.0; exit 0; fi
+echo "$@" > {log}
+echo "PATH=$PATH" >> {log}
+prefix=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--prefix" ]; then prefix="$2"; fi
+  shift
+done
+/bin/mkdir -p "$prefix/node_modules/.bin"
+printf '#!/bin/sh\n' > "$prefix/node_modules/.bin/fakels"
+/bin/chmod +x "$prefix/node_modules/.bin/fakels""#,
+        log = log.display()
+    )
+}
+
+/// With no Node.js on `PATH`, an npm server's install gets Coqo's Node.js
+/// first, verified, and runs its npm with Coqo's Node.js first on `PATH`;
+/// nothing tells the user to install Node.js (#688). The user's Node.js
+/// 18 or newer wins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_npm_server_without_node_installs_coqos_node_first() {
+    let fx = Fixture::new();
+    let log = fx.bin.join("npm.log");
+    // Node's tarball: `bin/node` (here a shell), and npm's own script.
+    let npm = fake_npm(&log);
+    let body = tar_gz(
+        &[
+            (
+                "node-v26/bin/node",
+                "#!/bin/sh\nexec /bin/sh \"$@\"\n",
+                0o755,
+            ),
+            ("node-v26/lib/node_modules/npm/bin/npm-cli.js", &npm, 0o644),
+        ],
+        &[],
+    );
+    let base = server(Serve::Body(body.clone())).await;
+    let def = ServerDef::new("fakels", "Fake LS", "fakels-not-on-path", doc()).install(
+        InstallRecipe::Npm {
+            package: "fakels".into(),
+            version: "1.2.3".into(),
+            bin: "fakels".into(),
+        },
+        Some(Runtime::new("node", Some(18)).provided_on_path("node", "26")),
+    );
+    let recipe = ("node", "26", "node-v26", "bin/node");
+    let svc = tool_service(&fx, vec![def.clone()], recipe, &base, &body);
+    // Not blocked: Coqo provides it.
+    assert_eq!(row(&svc, "fakels").await.blocked, None);
+    install(&svc, &def).await.unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
+    let node_bin = fx
+        .root
+        .parent()
+        .unwrap()
+        .join("runtimes/node/26/node-v26/bin");
+    assert!(said.contains("install --prefix "), "{said}");
+    assert!(said.contains("fakels@1.2.3"), "{said}");
+    assert!(
+        said.contains(&format!("PATH={}:", node_bin.display())),
+        "Coqo's Node.js first on npm's PATH: {said}"
+    );
+    assert!(managed::is_usable(
+        &fx.root.join("fakels/1.2.3/node_modules/.bin/fakels")
+    ));
+
+    // The user's Node.js 18 or newer wins: nothing of Coqo's is installed.
+    let fx = Fixture::new();
+    script(&fx.bin, "node", "echo v20.11.0");
+    let theirs = fx.bin.join("theirs.log");
+    script(&fx.bin, "npm", &fake_npm(&theirs));
+    let svc = tool_service(&fx, vec![def.clone()], recipe, &base, &body);
+    install(&svc, &def).await.unwrap();
+    assert!(theirs.exists());
+    assert!(!fx.root.parent().unwrap().join("runtimes/node").exists());
+}
+
+/// By hand (#688): the real pinned Node.js, uv and Go, and the real npm,
+/// Python and Go servers installed with them, on a `PATH` with none of
+/// them (only `env` and `sh`). `COQO_REAL_RUNTIMES` is the data folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "downloads the real runtimes and servers into COQO_REAL_RUNTIMES"]
+async fn real_runtimes_install_servers_with_nothing_on_path() {
+    let Some(data) = std::env::var_os("COQO_REAL_RUNTIMES").map(PathBuf::from) else {
+        return;
+    };
+    let bin = data.join("688-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for tool in ["env", "sh"] {
+        let _ = std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), bin.join(tool));
+    }
+    let mut config = LangServersConfig::new(data.join("language-servers"));
+    config.env = runtime::Env {
+        path: Some(bin.clone().into_os_string()),
+        java_home: None,
+    };
+    config.probe = false;
+    let svc = LangServers::new(config, Http::new("0.0.0").map_err(|e| e.to_string()), None);
+    let registry = Registry::builtin();
+    for id in ["vtsls", "pyright", "basedpyright", "gopls"] {
+        let def = registry.get(id).unwrap();
+        let started = std::time::Instant::now();
+        let v = svc
+            .install_now(Arc::clone(def), None)
+            .await
+            .unwrap_or_else(|e| panic!("{id}: {}", e.message));
+        eprintln!("{id} {v} installed in {:?}", started.elapsed());
+    }
+}
+
+/// With no `go` on `PATH`, gopls's install gets Coqo's Go first (#688).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_go_server_without_go_installs_coqos_go_first() {
+    let fx = Fixture::new();
+    let go = r#"#!/bin/sh
+if [ "$1" = "version" ]; then echo "go version go1.27.4 linux/amd64"; exit 0; fi
+[ "$1" = "install" ] || exit 2
+[ "$GOTOOLCHAIN" = local ] || exit 4
+printf '#!/bin/sh\n' > "$GOBIN/fakels"
+/bin/chmod +x "$GOBIN/fakels"
+"#;
+    let body = tar_gz(&[("go/bin/go", go, 0o755)], &[]);
+    let base = server(Serve::Body(body.clone())).await;
+    let def = ServerDef::new("fakels", "Fake LS", "fakels-not-on-path", doc()).install(
+        InstallRecipe::GoInstall {
+            module: "example.com/fakels".into(),
+            version: "v0.1.0".into(),
+            bin: "fakels".into(),
+            by_go: Vec::new(),
+        },
+        Some(Runtime::new("go", Some(1)).provided_on_path("go", "1.27.4")),
+    );
+    let recipe = ("go", "1.27.4", "go", "bin/go");
+    let svc = tool_service(&fx, vec![def.clone()], recipe, &base, &body);
+    assert_eq!(row(&svc, "fakels").await.blocked, None);
+    install(&svc, &def).await.unwrap();
+    assert!(managed::is_usable(&fx.root.join("fakels/v0.1.0/fakels")));
+    assert!(managed::is_usable(
+        &fx.root
+            .parent()
+            .unwrap()
+            .join("runtimes/go/1.27.4/go/bin/go")
+    ));
+}
+
+/// With neither uv nor a Python whose `venv` works, a Python server's
+/// install gets Coqo's uv, which fetches a Python into Coqo's folder when
+/// there is none, and uses the user's Python when there is one (#688).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_python_server_without_uv_or_python_installs_coqos_uv() {
+    let fx = Fixture::new();
+    let log = fx.bin.join("uv.log");
+    let uv = format!(
+        r#"#!/bin/sh
+echo "$@ UV_PYTHON_DOWNLOADS=$UV_PYTHON_DOWNLOADS UV_PYTHON_INSTALL_DIR=$UV_PYTHON_INSTALL_DIR" >> {log}
+if [ "$1" = venv ]; then
+  for a; do dir="$a"; done
+  /bin/mkdir -p "$dir/bin"
+  printf '#!/bin/sh\necho "python $@"\n' > "$dir/bin/python"
+  /bin/chmod +x "$dir/bin/python"
+  exit 0
+fi
+if [ "$1" = pip ]; then
+  prev=""
+  for a; do
+    [ "$prev" = --python ] && py="$a"
+    prev="$a"
+  done
+  printf '#!%s\nprint(1)\n' "$py" > "${{py%/python}}/fakels"
+  /bin/chmod +x "${{py%/python}}/fakels"
+  exit 0
+fi
+exit 2
+"#,
+        log = log.display()
+    );
+    let home = "uv-x86_64-unknown-linux-gnu";
+    let body = tar_gz(&[(&format!("{home}/uv"), &uv, 0o755)], &[]);
+    let base = server(Serve::Body(body.clone())).await;
+    let def = ServerDef::new("fakels", "Fake LS", "fakels-not-on-path", doc()).install(
+        InstallRecipe::Pip {
+            packages: vec![PipPackage::pinned("fakels", "1.0.0", &[&"a".repeat(64)])],
+            bin: "fakels".into(),
+        },
+        Some(Runtime::new("python", Some(3)).provided_by("uv", "0.13.12")),
+    );
+    let recipe = ("uv", "0.13.12", home, "uv");
+    let svc = tool_service(&fx, vec![def.clone()], recipe, &base, &body);
+    assert_eq!(row(&svc, "fakels").await.blocked, None);
+    install(&svc, &def).await.unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
+    let data = fx.root.parent().unwrap();
+    assert!(
+        said.contains(&format!(
+            "venv --quiet --no-project --managed-python --python {} ",
+            coqo_lsp_client::lang::tools::PYTHON
+        )) && said.contains(&format!(
+            "UV_PYTHON_DOWNLOADS=automatic UV_PYTHON_INSTALL_DIR={}",
+            data.join("runtimes/.uv-python").display()
+        )),
+        "uv fetches a Python into Coqo's folder: {said}"
+    );
+    assert!(managed::is_usable(&fx.root.join("fakels/1.0.0/bin/fakels")));
+
+    // A Python without ensurepip (Debian's without python3-venv): Coqo's
+    // uv makes the virtualenv with it, downloading nothing.
+    let fx = Fixture::new();
+    let python = script(
+        &fx.bin,
+        "python3",
+        "case \"$1\" in --version) echo 'Python 3.11.2' ;; *) echo 'No module named ensurepip' >&2; exit 1 ;; esac",
+    );
+    let svc = tool_service(&fx, vec![def.clone()], recipe, &base, &body);
+    std::fs::remove_file(&log).unwrap();
+    install(&svc, &def).await.unwrap();
+    let said = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        said.contains(&format!(
+            "venv --quiet --no-project --no-python-downloads --python {} ",
+            python.display()
+        )) && said.contains("UV_PYTHON_DOWNLOADS=never"),
+        "{said}"
+    );
 }

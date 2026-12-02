@@ -35,6 +35,12 @@
 //!   launcher Coqo writes ([`pip_launcher`]): the virtualenv's own scripts
 //!   name the staging folder in their `#!` line.
 //!
+//! - **Runtimes** (#688): with no Node.js 18 or newer and npm, no `go`, or
+//!   neither uv nor a working `python3 -m venv` on `PATH`, Coqo's own
+//!   Node.js, Go or uv is installed first (`provide`, pinned and
+//!   verified), and npm, Go or uv runs from it; a uv without a Python
+//!   fetches one into `<data>/runtimes/.uv-python`.
+//!
 //! **Atomic.** Everything goes into `<id>/.staging-<version>-<random>/`
 //! first; only a finished, verified install is renamed to `<version>/`,
 //! and `current` is written (through a rename) after. An interrupted
@@ -58,6 +64,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use coqo_lsp_client::lang::tools;
 use coqo_lsp_client::registry::{self, InstallRecipe, Lookup, Resolution};
 use coqo_lsp_client::{BoxFuture, LspManager, Registry, ServerDef, managed};
 use coqo_protocol::methods::codes;
@@ -166,6 +173,15 @@ struct Inner {
 #[derive(Clone, Debug)]
 pub struct LangServers {
     inner: Arc<Inner>,
+}
+
+/// The uv and the Python a Python server's install runs
+/// ([`LangServers::python_tools`]).
+struct PythonTools {
+    /// uv: the user's, or Coqo's.
+    uv: Option<PathBuf>,
+    /// A Python 3; `None`: uv fetches one.
+    python: Option<PathBuf>,
 }
 
 /// Why an install failed.
@@ -399,6 +415,19 @@ impl LangServers {
     /// installs itself when missing (#687, [`registry::Runtime::provided_by`]).
     fn needs(&self, def: &ServerDef) -> Vec<(String, Option<u32>)> {
         let mut out = Vec::new();
+        // Node.js and npm, uv or a Python, Go: Coqo's when the user has
+        // none (#688, [`Self::install_runtime`]).
+        if matches!(
+            def.install,
+            Some(
+                InstallRecipe::Npm { .. }
+                    | InstallRecipe::GoInstall { .. }
+                    | InstallRecipe::Pip { .. }
+            )
+        ) && self.provided(def).is_some()
+        {
+            return out;
+        }
         match &def.install {
             Some(InstallRecipe::Npm { .. }) => {
                 let min = def.runtime.as_ref().and_then(|r| r.min_major);
@@ -426,6 +455,43 @@ impl LangServers {
             }
         }
         out
+    }
+
+    /// The managed runtime Coqo installs for `def` when the user has none
+    /// that qualifies (`node`/`26`), if it can on this platform.
+    fn provided(&self, def: &ServerDef) -> Option<(String, String)> {
+        let (name, version) = def.runtime.as_ref()?.provided_by.clone()?;
+        let recipe = self.runtime_recipe(&name, &version)?;
+        let (asset, _) = recipe.asset_for(&self.inner.config.platform)?;
+        asset.archive.sha256.is_some().then_some((name, version))
+    }
+
+    /// Install `def`'s managed runtime for an install (#688), showing its
+    /// progress as the install's: its home.
+    async fn install_runtime(
+        &self,
+        def: &ServerDef,
+        progress: &InstallProgress,
+    ) -> Result<PathBuf, ErrorObject> {
+        let id = def.id.clone();
+        let (name, version) = self.provided(def).ok_or_else(|| {
+            blocked(
+                &id,
+                format!("Coqo has no runtime to install for {} here.", def.name),
+            )
+        })?;
+        let shown: coqo_lsp_client::ProvideProgress = {
+            let (progress, token) = (Arc::clone(progress), format!("install-{id}"));
+            Arc::new(move |p: Progress| {
+                progress(Progress {
+                    token: token.clone(),
+                    ..p
+                });
+            })
+        };
+        self.ensure_runtime(&name, &version, &format!("for {}", def.name), &shown)
+            .await
+            .map_err(|why| failed(&id, "runtime", why))
     }
 
     /// The Go on `PATH` and its version. Blocking; cached a little.
@@ -911,14 +977,26 @@ impl LangServers {
             InstallRecipe::Npm {
                 package, version, ..
             } => {
-                let npm = self
-                    .inner
-                    .config
-                    .env
-                    .which("npm")
-                    .ok_or_else(|| blocked(id, "npm was not found"))?;
+                let env = &self.inner.config.env;
+                let min = def.runtime.as_ref().and_then(|r| r.min_major);
+                let theirs = runtime::check(&def.name, "node", min, env).is_none()
+                    && runtime::check(&def.name, "npm", None, env).is_none();
+                let mut cmd = if theirs {
+                    let npm = env
+                        .which("npm")
+                        .ok_or_else(|| blocked(id, "npm was not found"))?;
+                    tokio::process::Command::new(npm)
+                } else {
+                    // Coqo's Node.js and the npm it comes with (#688).
+                    let home = self.install_runtime(def, progress).await?;
+                    let mut cmd = tokio::process::Command::new(home.join("bin").join("node"));
+                    cmd.arg(home.join("lib/node_modules/npm/bin/npm-cli.js"));
+                    if let Some(path) = tools::path_with(&home.join("bin"), env.path.as_deref()) {
+                        cmd.env("PATH", path);
+                    }
+                    cmd
+                };
                 step(&format!("npm install {package}@{version}"), None);
-                let mut cmd = tokio::process::Command::new(npm);
                 cmd.arg("install")
                     .arg("--prefix")
                     .arg(unpacked)
@@ -932,14 +1010,21 @@ impl LangServers {
                 self.run_tool(id, "npm", cmd).await
             }
             InstallRecipe::GoInstall { module, bin, .. } => {
-                let go = self
-                    .inner
-                    .config
-                    .env
-                    .which("go")
-                    .ok_or_else(|| blocked(id, "Go was not found"))?;
+                let env = &self.inner.config.env;
+                let mut cmd = match env.which("go") {
+                    Some(go) => tokio::process::Command::new(go),
+                    None => {
+                        // Coqo's Go, when there is none (#688).
+                        let home = self.install_runtime(def, progress).await?;
+                        let mut cmd = tokio::process::Command::new(home.join("bin").join("go"));
+                        if let Some(path) = tools::path_with(&home.join("bin"), env.path.as_deref())
+                        {
+                            cmd.env("PATH", path);
+                        }
+                        cmd
+                    }
+                };
                 step(&format!("go install {module}@{version}"), None);
-                let mut cmd = tokio::process::Command::new(go);
                 cmd.arg("install")
                     .arg(format!("{module}@{version}"))
                     .env("GOBIN", unpacked)
@@ -962,7 +1047,8 @@ impl LangServers {
                     .filter_map(|l| l.split(' ').next())
                     .collect();
                 let what = what.join(" ");
-                let (uv, python) = self.python_tools();
+                let tools = self.python_tools(def, progress).await?;
+                let (uv, python) = (tools.uv, tools.python);
                 let venv = unpacked.join("venv");
                 let venv_python = venv.join("bin").join("python");
                 // Only the pinned wheels, each checked against its hash.
@@ -970,13 +1056,27 @@ impl LangServers {
                 if let Some(uv) = uv {
                     step("uv venv", None);
                     let mut cmd = tokio::process::Command::new(&uv);
-                    cmd.args(["venv", "--quiet", "--no-project", "--no-python-downloads"]);
-                    if let Some(p) = &python {
-                        cmd.arg("--python").arg(p);
+                    cmd.args(["venv", "--quiet", "--no-project"]);
+                    match &python {
+                        Some(p) => {
+                            cmd.arg("--no-python-downloads")
+                                .arg("--python")
+                                .arg(p)
+                                .env("UV_PYTHON_DOWNLOADS", "never");
+                        }
+                        None => {
+                            // No Python: uv fetches one (checked against
+                            // the checksums uv pins) into Coqo's folder
+                            // (#688).
+                            step(&format!("uv venv --python {}", tools::PYTHON), None);
+                            cmd.arg("--managed-python")
+                                .arg("--python")
+                                .arg(tools::PYTHON)
+                                .env("UV_PYTHON_DOWNLOADS", "automatic")
+                                .env("UV_PYTHON_INSTALL_DIR", tools::python_dir(&self.data_dir()));
+                        }
                     }
-                    cmd.arg(&venv)
-                        .env("UV_PYTHON_DOWNLOADS", "never")
-                        .current_dir(unpacked);
+                    cmd.arg(&venv).current_dir(unpacked);
                     self.run_tool(id, "uv", cmd).await?;
                     step(&format!("uv pip install {what}"), None);
                     let mut cmd = tokio::process::Command::new(&uv);
@@ -1015,14 +1115,36 @@ impl LangServers {
     }
 
     /// The uv and the Python an [`InstallRecipe::Pip`] install runs: the
-    /// user's, on `PATH`. The one place that picks them, so Coqo's own
-    /// managed uv and Python (#688) can come in here, behind the user's.
-    fn python_tools(&self) -> (Option<PathBuf>, Option<PathBuf>) {
-        let env = &self.inner.config.env;
-        (
-            env.which("uv"),
-            runtime::find("python", env).map(|f| f.program),
-        )
+    /// user's uv, else the user's Python 3 when its `venv` module works,
+    /// else Coqo's uv (#688). A uv without a Python fetches one
+    /// ([`tools::PYTHON`]). The one place that picks them.
+    async fn python_tools(
+        &self,
+        def: &ServerDef,
+        progress: &InstallProgress,
+    ) -> Result<PythonTools, ErrorObject> {
+        let env = self.inner.config.env.clone();
+        let (uv, python, venv_ok) = {
+            let min = def.runtime.as_ref().and_then(|r| r.min_major);
+            let name = def.name.clone();
+            tokio::task::spawn_blocking(move || {
+                let python = runtime::find("python", &env)
+                    .filter(|f| f.major.is_none_or(|m| m >= min.unwrap_or(3)))
+                    .map(|f| f.program);
+                let venv_ok = runtime::check_python_venv(&name, min, &env).is_none();
+                (env.which("uv"), python, venv_ok)
+            })
+            .await
+            .map_err(|e| ErrorObject::internal(e.to_string()))?
+        };
+        if uv.is_some() || venv_ok {
+            return Ok(PythonTools { uv, python });
+        }
+        let home = self.install_runtime(def, progress).await?;
+        Ok(PythonTools {
+            uv: Some(home.join(tools::UV)),
+            python,
+        })
     }
 
     /// Download `asset` from `url` into `staging`, refuse it unless it has
@@ -1119,7 +1241,10 @@ impl LangServers {
         tool: &str,
         mut cmd: tokio::process::Command,
     ) -> Result<(), ErrorObject> {
-        if let Some(path) = &self.inner.config.env.path {
+        let has_path = cmd.as_std().get_envs().any(|(k, _)| k == "PATH");
+        if let Some(path) = &self.inner.config.env.path
+            && !has_path
+        {
             cmd.env("PATH", path);
         }
         cmd.stdin(std::process::Stdio::null())

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Finding the runtimes servers need: Node and npm, Go, a Java runtime,
-//! PHP, Python or uv (#452). Coqo never installs one; it says which is
-//! missing.
+//! PHP, Python or uv (#452). What Coqo can't install (#687, #688) it says
+//! is missing.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -191,6 +191,12 @@ fn check_python(what: &str, min_major: Option<u32>, env: &Env) -> Option<String>
     if env.which("uv").is_some() {
         return None;
     }
+    check_python_venv(what, min_major, env)
+}
+
+/// Whether a Python 3 whose `venv` module can make a virtualenv with pip
+/// is on `PATH`: `None` when it is; else why not, for people.
+pub fn check_python_venv(what: &str, min_major: Option<u32>, env: &Env) -> Option<String> {
     let min = min_major.unwrap_or(3);
     let hint = " Install uv (docs.astral.sh/uv), or Python 3 with its venv module, then try again.";
     let Some(found) = find("python", env) else {

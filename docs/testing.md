@@ -377,6 +377,31 @@ wrapper recorded and an unknown one asking
 (`an_official_wrapper_is_recorded_and_another_is_not`,
 `an_unknown_gradle_wrapper_asks_and_an_official_one_is_trusted`).
 
+### A machine without Node.js, uv, Python or Go (#688)
+
+TypeScript and the web servers, Python and Go must work with nothing
+installed by hand: Coqo installs Node.js, uv (which fetches a Python) and Go
+as managed runtimes (ADR 0045). Two checks, each on a fresh data folder:
+
+```sh
+# The real pinned runtimes and vtsls, pyright, basedpyright and gopls,
+# installed on a PATH with only `env` and `sh`.
+mkdir -p <an empty folder>
+COQO_REAL_RUNTIMES=<that folder> \
+  nice -n 19 cargo test -p coqod --lib real_runtimes_install -- --ignored --nocapture
+# TypeScript reaches Ready on a PATH without Node.js, before and after vtsls
+# is installed.
+COQO_REAL_SERVERS=1 COQO_SMOKE_DATA_DIR=<an empty folder> \
+  nice -n 19 cargo test -p coqod --test real_servers checklist_vtsls_without_node -- --ignored --nocapture
+```
+
+Then look under `<data>/runtimes/`: `node/26`, `uv/0.13.12`, `go/1.27.4`,
+and the Python uv fetched in `.uv-python/`. Unit tests cover the rest
+without the network (`an_npm_server_without_node_installs_coqos_node_first`,
+`a_go_server_without_go_installs_coqos_go_first`,
+`a_python_server_without_uv_or_python_installs_coqos_uv`, and
+`the_users_node_wins_else_coqos_goes_first_on_path` in `coqo-lsp-client`).
+
 ### Accuracy of navigation without a server (#574)
 
 `accuracy_jvm`, in the same file, measures how often the index's go to

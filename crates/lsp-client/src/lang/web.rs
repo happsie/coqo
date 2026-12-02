@@ -21,8 +21,10 @@
 //!
 //! - **Command.** The user's `lsp.vtsls.command`, then `vtsls` on `PATH`,
 //!   then Coqo's managed npm install of `@vtsls/language-server` (#452,
-//!   needs Node.js 18 or later). Installed, but with no Node.js on `PATH`,
-//!   it and every companion say so on the bolt's row ([`node_notice`]).
+//!   needs Node.js 18 or later). With no Node.js 18 or newer on `PATH`,
+//!   Coqo installs its own and runs vtsls and every companion on it
+//!   (#688, [`super::tools`]); a Node.js that is gone still says so on the
+//!   bolt's row ([`node_notice`]).
 //! - **Project roots.** The outermost folder with a `tsconfig.json`,
 //!   `jsconfig.json` or `package.json`: one tsserver for a whole repository,
 //!   which serves every `tsconfig` project in it.
@@ -113,8 +115,12 @@ fn extracted(bin: &str) -> InstallRecipe {
     }
 }
 
-fn node() -> Option<Runtime> {
-    Some(Runtime::new("node", Some(18)))
+/// Node.js 18 or newer; Coqo's when the user has none (#688).
+pub fn node() -> Option<Runtime> {
+    Some(
+        Runtime::new("node", Some(18))
+            .provided_on_path(super::tools::NODE, super::tools::NODE_MAJOR),
+    )
 }
 
 /// The notice of a server that runs on Node.js when there is none: its
@@ -134,7 +140,7 @@ pub fn node_notice(said: &Said<'_>) -> Option<Option<String>> {
     missing.then(|| {
         Some(
             "Node.js was not found, and this server runs on it (Node.js 18 or newer). \
-             Install Node.js (it comes with npm), then turn the language off and on."
+             Turn the language off and on: Coqo installs Node.js when there is none."
                 .to_owned(),
         )
     })
@@ -179,7 +185,7 @@ pub fn vtsls() -> ServerDef {
             version: VTSLS_VERSION.into(),
             bin: "vtsls".into(),
         },
-        Some(Runtime::new("node", Some(18))),
+        node(),
     )
 }
 
@@ -492,7 +498,7 @@ mod tests {
             "env: node: No such file or directory",
         ] {
             let n = node_notice(&Said::Stderr(line)).expect("a notice").unwrap();
-            assert!(n.contains("Install Node.js"), "{n}");
+            assert!(n.contains("Coqo installs Node.js"), "{n}");
         }
         for line in [
             "/usr/bin/env: 'nodejs-extra': No such file or directory",
