@@ -63,6 +63,14 @@
 //!   line), or why Coqo can't install it here. [`NoInstaller`] is the
 //!   installer of a daemon built without one: it refuses with
 //!   `UNSUPPORTED`.
+//! - **What a server needs** before it starts (#687: a JDK, Maven) is
+//!   installed as the instance starts; meanwhile the row is *Installing*
+//!   and says what ("Installing JDK 17 for this Gradle build"), and a
+//!   failure stops it with the reason.
+//! - **Questions** (#687): a server's one-click question
+//!   ([`LanguageInfo::ask`], "Trust this Gradle wrapper") is answered with
+//!   `intellisense/answer`: its value goes into the user's list option the
+//!   question names, and the language's server restarts.
 //!
 //! **Access:** daemon token only.
 
@@ -77,6 +85,7 @@ use coqo_protocol::methods::intellisense::{
     self as ism, LanguageInfo, LanguageState, LanguagesChanged, ListResult, OnSource,
 };
 use coqo_protocol::methods::lsp::{InstanceInfo, LspEvent, Progress, ServerInfo, ServerState};
+use coqo_protocol::methods::settings::SetParams as SettingsSetParams;
 use coqo_protocol::methods::workspace::{SetStateParams, WorkspaceId, WorkspaceParams};
 use coqo_protocol::{Access, ErrorObject, Router, SeqLog};
 use futures_util::StreamExt as _;
@@ -1002,7 +1011,14 @@ impl IntellisenseService {
         let missing = info.is_some_and(|i| i.command.source.is_none());
         let instances = info.map(|i| i.instances.as_slice()).unwrap_or_default();
         let enabled = info.is_some_and(|i| i.enabled);
-        let state = if installing.is_some() {
+        // What it needs before it starts, installing (#687).
+        let providing = instances.iter().find_map(|i| {
+            i.progress
+                .iter()
+                .find(|p| p.token == coqo_lsp_client::PROVIDE_TOKEN)
+                .cloned()
+        });
+        let state = if installing.is_some() || providing.is_some() {
             LanguageState::Installing
         } else if missing {
             LanguageState::Missing
@@ -1030,15 +1046,19 @@ impl IntellisenseService {
             .reduce(|a, b| a + b);
         let progress = installing
             .flatten()
+            .or_else(|| providing.clone())
             .or_else(|| instances.iter().find_map(|i| i.progress.first().cloned()));
         let stall = stall_message(&lang.name, state, instances);
         let stalled = stall.is_some();
         // What went wrong: a start error, a server that says nothing, what
         // the server itself says (an IntelliJ server without a license),
         // else why it stopped.
+        let ask = instances.iter().find_map(|i| i.ask.clone());
         let message = error
             .or(stall)
+            .or_else(|| providing.map(|p| format!("{}…", p.title)))
             .or_else(|| instances.iter().find_map(|i| i.notice.clone()))
+            .or_else(|| ask.as_ref().map(|a| a.text.clone()))
             .or_else(|| {
                 instances
                     .iter()
@@ -1069,6 +1089,7 @@ impl IntellisenseService {
             needs: if missing { server.needs.clone() } else { None },
             stalled,
             log: instances.iter().find_map(|i| i.log.clone()),
+            ask,
         }
     }
 
@@ -1160,6 +1181,70 @@ impl IntellisenseService {
             Some(server),
             companions,
         );
+        self.changed(workspace, Some(language));
+        self.one(workspace, language).await
+    }
+
+    /// `intellisense/answer`: answer the question `language`'s row asks
+    /// (#687). The row must still ask it with `value`. Only a list option
+    /// the server declares as user-only can be answered into, in the
+    /// user's settings; then the server restarts with it.
+    pub async fn answer(
+        self: &Arc<Self>,
+        workspace: &WorkspaceId,
+        language: &str,
+        value: &str,
+    ) -> Result<LanguageInfo, ErrorObject> {
+        use coqo_lsp_client::registry::{OptionKind, option_key};
+        self.ensure(workspace).await?;
+        let row = self.one(workspace, language).await?;
+        let invalid =
+            |m: &str| ErrorObject::new(coqo_protocol::message::codes::INVALID_PARAMS, m.to_owned());
+        let ask = row
+            .ask
+            .clone()
+            .filter(|a| a.value == value)
+            .ok_or_else(|| invalid("the row doesn't ask that (any more)"))?;
+        let lang = self.language(language)?;
+        let server = lang
+            .servers
+            .iter()
+            .find(|s| s.id == row.server)
+            .cloned()
+            .ok_or_else(|| ErrorObject::internal("the language has no server"))?;
+        let option = server
+            .options
+            .iter()
+            .find(|o| o.key == ask.option && o.user_only && o.kind == OptionKind::StringList)
+            .ok_or_else(|| invalid("the question names no list option of its server"))?;
+        let settings = self
+            .settings
+            .as_ref()
+            .ok_or_else(|| ErrorObject::internal("no settings to write"))?;
+        let key = option_key(&server.id, &option.key);
+        let mut list: Vec<Value> = settings
+            .set_value(None, &key)
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        if !list.iter().any(|v| v.as_str() == Some(value)) {
+            list.push(json!(value));
+        }
+        settings
+            .set(SettingsSetParams {
+                key,
+                value: Some(Value::Array(list)),
+                workspace: None,
+            })
+            .await?;
+        tracing::info!(workspace = %workspace.0, server = %server.id, option = %option.key, "answered a server's question");
+        // Restart it with the answer.
+        let manager = self.lsp.manager();
+        if manager.is_enabled(&workspace.0, &server.id) {
+            let _ = manager.stop(&workspace.0, &server.id).await;
+            if let Err(e) = manager.start(&workspace.0, &server.id).await {
+                tracing::warn!(workspace = %workspace.0, server = %server.id, error = %e.message, "a language server did not restart");
+            }
+        }
         self.changed(workspace, Some(language));
         self.one(workspace, language).await
     }
@@ -1472,6 +1557,11 @@ pub fn register(router: Router, svc: Arc<IntellisenseService>) -> Router {
         async move { s.install(&p.workspace, &p.language).await }
     });
     let s = Arc::clone(&svc);
+    let r = r.method_with::<ism::Answer, _, _>(Access::daemon(), move |_ctx, p| {
+        let s = Arc::clone(&s);
+        async move { s.answer(&p.workspace, &p.language, &p.value).await }
+    });
+    let s = Arc::clone(&svc);
     r.topic_with::<ism::Changes, _, _>(Access::daemon(), move |_ctx, p, since| {
         let s = Arc::clone(&s);
         async move { s.changes(&p.workspace).subscribe(since) }
@@ -1534,6 +1624,7 @@ mod tests {
             progress: Vec::new(),
             stalled,
             log: None,
+            ask: None,
         };
         assert_eq!(
             stall_message("Kotlin", LanguageState::Indexing, &[inst(true)]).as_deref(),

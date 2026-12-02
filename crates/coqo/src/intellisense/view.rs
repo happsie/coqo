@@ -442,6 +442,33 @@ impl BoltItem {
                     )
                     .child(state_word(lang)),
             )
+            // A one-click question (#687: "Trust this Gradle wrapper"); what
+            // and why is the row's tooltip.
+            .when_some(lang.ask.clone(), |d, ask| {
+                let bolt = self.bolt.clone();
+                let (ws, id, value) = (ws.clone(), lang.id.clone(), ask.value.clone());
+                d.child(
+                    raised(
+                        div()
+                            .px(px(10.))
+                            .py(px(3.))
+                            .rounded(m.radius_control)
+                            .text_size(m.text_sm)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text.hsla()),
+                        cx,
+                    )
+                    .id(SharedString::from(format!("bolt-ask-{}", lang.id)))
+                    .test_support()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        bolt.update(cx, |b, cx| b.answer(&ws, &id, &value, cx));
+                    })
+                    .child(ask.label),
+                )
+            })
             .child(control)
             .into_any_element()
     }

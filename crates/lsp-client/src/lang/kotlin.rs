@@ -17,7 +17,14 @@
 //! - **Project JDK** ([`intellij::project_jdk`]): `JAVA_HOME` for the
 //!   Maven and Gradle import and `initializationOptions.defaultSdk`. A
 //!   daemon started from the desktop does not have the shell's
-//!   `JAVA_HOME`, so Coqo finds the JDK itself.
+//!   `JAVA_HOME`, so Coqo finds the JDK itself (the user's first, then the
+//!   ones Coqo installed).
+//! - **What the import needs** (#687, [`prepare`]): the JDKs a Gradle
+//!   build's toolchains ask for that no JDK found has, and Maven for a
+//!   Maven project without `mvnw` when there is no `mvn` on `PATH`, are
+//!   installed by Coqo before the server starts ([`super::jdk`]). Gradle
+//!   hears of Coqo's JDKs through `org.gradle.java.installations.paths`,
+//!   and Coqo's Maven is first on the server's `PATH`.
 //! - **Ready** once `intellij/workspaceImportState` reports its import over;
 //!   its endless short "Indexing" progress after that is background work
 //!   (#520). It always arrives, with phase `FINISHED`, whether the import
@@ -39,10 +46,12 @@ use serde_json::Value;
 
 use super::intellij;
 use super::java;
+use super::jdk;
 use crate::registry::{
     ArchiveAsset, ArchiveFormat, ConfigContext, Configured, DocumentFilter, InstallRecipe, Launch,
     OptionKind, RootMode, Said, ServerDef, ServerOption,
 };
+use crate::runtimes::Requirement;
 
 /// The server's id.
 pub const ID: &str = "kotlin-lsp";
@@ -84,6 +93,8 @@ pub fn server() -> ServerDef {
     // A failed import in its own words (#522, #82).
     .notice(notice)
     .keep_first_notice()
+    .prepare(prepare)
+    .remedy(remedy)
     .options(options())
     .configure(configure)
     .launch(launch)
@@ -158,16 +169,74 @@ pub fn system_path(data_dir: Option<&Path>, root: &Path) -> PathBuf {
 }
 
 fn project_jdk(cx: &ConfigContext<'_>) -> Option<java::Jdk> {
-    intellij::project_jdk(cx.str(JAVA_HOME), &java::machine_jdks(&[]))
+    intellij::project_jdk(cx.str(JAVA_HOME), &java::machine_jdks(&[], cx.data_dir))
+}
+
+/// What an instance needs before it starts (#687): the JDKs the Gradle
+/// build's toolchains ask for that no JDK found has, and Maven when the
+/// project is a Maven build without `mvnw` and there is no `mvn` on
+/// `PATH`. Blocking.
+fn prepare(_def: &ServerDef, _program: &Path, cx: &ConfigContext<'_>) -> Vec<Requirement> {
+    let jdks = java::machine_jdks(&[], cx.data_dir);
+    let mut out = jdk::toolchain_requirements(cx.root, &jdks);
+    let path = std::env::var_os("PATH");
+    if jdk::needs_maven(cx.root, path.as_deref()) {
+        out.push(Requirement::runtime(
+            jdk::MAVEN,
+            jdk::MAVEN_VERSION,
+            "for this Maven build",
+        ));
+    }
+    out
+}
+
+/// What a failed import lacks that Coqo installs (#687), from its
+/// [`ImportCause`]: a toolchain JDK the build files didn't name plainly
+/// (a version from a variable), or Maven. Then the server restarts.
+pub fn remedy(said: &Said<'_>) -> Option<Requirement> {
+    let Said::Notification { method, params } = *said else {
+        return None;
+    };
+    if method != IMPORT_LOG {
+        return None;
+    }
+    match import_cause(params)? {
+        ImportCause::MissingToolchainJdk { version } => {
+            jdk::jdk_requirement(version.parse().ok()?, "for this Gradle build")
+        }
+        ImportCause::MavenNotRunnable => Some(Requirement::runtime(
+            jdk::MAVEN,
+            jdk::MAVEN_VERSION,
+            "for this Maven build",
+        )),
+    }
 }
 
 fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<Launch, String> {
-    intellij::launched_in(
+    let mut launch = intellij::launched_in(
         program,
         cx,
         project_jdk(cx).as_ref(),
         &system_path(cx.data_dir, cx.root),
-    )
+    )?;
+    launch.env.extend(jdk::gradle_env(
+        cx.data_dir,
+        &jdk::in_use(cx.data_dir),
+        std::env::var_os(jdk::JABBA_HOME).as_deref(),
+    ));
+    // Coqo's Maven, when it installed one, before the rest of `PATH`.
+    if let Some(maven) = jdk::managed_maven(cx.data_dir) {
+        let mut dirs = vec![maven.join("bin")];
+        if let Some(path) = std::env::var_os("PATH") {
+            dirs.extend(std::env::split_paths(&path));
+        }
+        if let Ok(path) = std::env::join_paths(dirs) {
+            launch
+                .env
+                .push(("PATH".to_owned(), path.to_string_lossy().into_owned()));
+        }
+    }
+    Ok(launch)
 }
 
 fn configure(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
@@ -287,6 +356,42 @@ mod tests {
     /// that asks for a JDK 17 toolchain on a machine without one
     /// (spring-petclinic-kotlin), and on a Maven project without `mvnw`
     /// and without `mvn` on `PATH` (#82).
+    /// What Coqo installs itself when an import says it lacks it (#687):
+    /// a pinned toolchain JDK, Maven; not a JDK Coqo has no pin for.
+    #[test]
+    fn a_missing_jdk_or_maven_is_installed() {
+        let remedied = |message: &str, failed: bool| {
+            remedy(&Said::Notification {
+                method: IMPORT_LOG,
+                params: &log(message, failed),
+            })
+        };
+        let toolchain = |v: &str| {
+            format!(
+                "> Cannot find a Java installation on your machine (Linux) matching: \
+                 {{languageVersion={v}, vendor=any vendor}}."
+            )
+        };
+        assert_eq!(
+            remedied(&toolchain("17"), false),
+            Some(Requirement::runtime(
+                jdk::JDK,
+                "17",
+                "for this Gradle build"
+            ))
+        );
+        assert_eq!(remedied(&toolchain("23"), false), None, "not pinned");
+        assert_eq!(
+            remedied("Cannot run program \"mvn\" (in directory \"/w\")", true),
+            Some(Requirement::runtime(
+                jdk::MAVEN,
+                jdk::MAVEN_VERSION,
+                "for this Maven build"
+            ))
+        );
+        assert_eq!(remedied("[ERROR] something else", true), None);
+    }
+
     #[test]
     fn a_cause_with_a_clear_fix_is_the_notice() {
         let toolchain = "      > Cannot find a Java installation on your machine (Linux \

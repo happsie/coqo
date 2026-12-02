@@ -1784,3 +1784,120 @@ async fn a_kotlin_class_file_from_java_is_its_kotlin_source() {
         );
     }
 }
+
+/// A host whose [`LspHost::provide`] reports a step, then waits for the
+/// test before it ends with `fail` (#687).
+#[derive(Debug, Default)]
+struct Providing {
+    fail: Option<String>,
+    release: Arc<tokio::sync::Notify>,
+    asked: std::sync::Mutex<Vec<coqo_lsp_client::runtimes::Requirement>>,
+}
+
+impl coqo_lsp_client::LspHost for Providing {
+    fn command_override(&self, _server: &str) -> Option<String> {
+        None
+    }
+
+    fn apply_edits(
+        &self,
+        _workspace: &str,
+        _edits: Vec<coqo_lsp_client::HostEdit>,
+    ) -> coqo_lsp_client::BoxFuture<coqo_protocol::methods::lsp::Applied> {
+        Box::pin(async { coqo_protocol::methods::lsp::Applied::default() })
+    }
+
+    fn provide(
+        &self,
+        _workspace: &str,
+        _def: &ServerDef,
+        needs: Vec<coqo_lsp_client::runtimes::Requirement>,
+        progress: coqo_lsp_client::ProvideProgress,
+    ) -> coqo_lsp_client::BoxFuture<Result<(), String>> {
+        self.asked.lock().unwrap().extend(needs);
+        progress(coqo_protocol::methods::lsp::Progress {
+            token: String::new(),
+            title: "Installing JDK 17 for this test".into(),
+            message: Some("Downloading".into()),
+            percentage: Some(40),
+        });
+        let (release, fail) = (Arc::clone(&self.release), self.fail.clone());
+        Box::pin(async move {
+            release.notified().await;
+            fail.map_or(Ok(()), Err)
+        })
+    }
+}
+
+/// What a server needs is provided before it starts, shown on the
+/// instance meanwhile; when it can't be, the instance fails saying why
+/// (#687).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_server_needs_is_provided_first_and_a_failure_says_why() {
+    use coqo_lsp_client::runtimes::Requirement;
+    let def = mock_def("mock-a", "ma", &[])
+        .prepare(|_, _, _| vec![Requirement::runtime("jdk", "17", "for this test")]);
+    let why = "Couldn't install JDK 17 for this test: the network is down";
+    for fail in [None, Some(why.to_owned())] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::write(root.join("mock.root"), "").unwrap();
+        std::fs::write(root.join("a.ma"), "one\n").unwrap();
+        let host = Arc::new(Providing {
+            fail: fail.clone(),
+            ..Providing::default()
+        });
+        let mgr = LspManager::new(config(vec![def.clone()]), Arc::clone(&host));
+        mgr.set_workspace(WS, vec![(RootId(0), root.clone())]);
+        let m = Arc::clone(&mgr);
+        let started = tokio::spawn(async move { m.start(WS, "mock-a").await });
+        let instance = |mgr: Arc<LspManager>| async move {
+            let infos = mgr.servers(WS).await;
+            infos
+                .into_iter()
+                .find(|s| s.id == "mock-a")
+                .and_then(|s| s.instances.into_iter().next())
+        };
+        // Meanwhile: starting, saying what it installs.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let i = instance(Arc::clone(&mgr)).await;
+            if let Some(i) = &i
+                && let Some(p) = i.progress.first()
+            {
+                assert_eq!(i.state, ServerState::Starting);
+                assert_eq!(p.token, coqo_lsp_client::PROVIDE_TOKEN);
+                assert_eq!(p.title, "Installing JDK 17 for this test");
+                assert_eq!(p.percentage, Some(40));
+                break;
+            }
+            assert!(Instant::now() < deadline, "never provided: {i:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        host.release.notify_one();
+        let _ = started.await.unwrap();
+        let want = if fail.is_some() {
+            ServerState::Failed
+        } else {
+            ServerState::Ready
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let i = loop {
+            let i = instance(Arc::clone(&mgr)).await;
+            if let Some(i) = i.filter(|i| i.state == want) {
+                break i;
+            }
+            assert!(Instant::now() < deadline, "never {want:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(i.progress.is_empty(), "{i:?}");
+        if fail.is_some() {
+            assert_eq!(i.message.as_deref(), Some(why));
+        }
+        assert_eq!(
+            *host.asked.lock().unwrap(),
+            [Requirement::runtime("jdk", "17", "for this test")]
+        );
+        mgr.shutdown().await;
+    }
+}

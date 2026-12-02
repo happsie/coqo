@@ -540,6 +540,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Install a language's missing server, in the background (fails when Coqo can't install it here).",
         ),
+        request::<intellisense::Answer>(
+            g,
+            "client→server",
+            "Answer the one-click question a language's row asks (trust a Gradle wrapper); its server restarts.",
+        ),
         topic::<intellisense::Changes>(
             g,
             "A workspace's bolt languages changed; list them again (live only).",

@@ -480,7 +480,7 @@ impl Bolt {
             language: language.to_owned(),
             on,
         });
-        self.answer(workspace, language, call, cx);
+        self.answer_with(workspace, language, call, cx);
     }
 
     /// Restart `server` in `workspace` (#516): stop it, then start it.
@@ -504,6 +504,29 @@ impl Bolt {
         .detach();
     }
 
+    /// Answer the question `language`'s row asks with `value` (#687: trust
+    /// a Gradle wrapper); its server restarts.
+    pub fn answer(
+        &mut self,
+        workspace: &WorkspaceId,
+        language: &str,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        self.pending
+            .insert((workspace.clone(), language.to_owned()));
+        cx.notify();
+        let call = daemon.read(cx).request::<ism::Answer>(ism::AnswerParams {
+            workspace: workspace.clone(),
+            language: language.to_owned(),
+            value: value.to_owned(),
+        });
+        self.answer_with(workspace, language, call, cx);
+    }
+
     /// Install `language`'s missing server.
     pub fn install(&mut self, workspace: &WorkspaceId, language: &str, cx: &mut Context<Self>) {
         let Some(daemon) = Daemon::global(cx) else {
@@ -516,10 +539,10 @@ impl Bolt {
             workspace: workspace.clone(),
             language: language.to_owned(),
         });
-        self.answer(workspace, language, call, cx);
+        self.answer_with(workspace, language, call, cx);
     }
 
-    fn answer(
+    fn answer_with(
         &mut self,
         workspace: &WorkspaceId,
         language: &str,
@@ -693,11 +716,25 @@ pub fn state_word(lang: &LanguageInfo) -> String {
         LanguageState::Ready => "ready".to_owned(),
         LanguageState::Failed => "stopped".to_owned(),
         LanguageState::Missing => "missing".to_owned(),
-        LanguageState::Installing => match lang.progress.as_ref().and_then(|p| p.percentage) {
-            Some(pc) => format!("installing {pc}%"),
-            None => "installing".to_owned(),
-        },
+        LanguageState::Installing => {
+            // What it needs before it starts (#687): "installing JDK 25".
+            let what = installing_what(lang)
+                .map(|w| format!(" {w}"))
+                .unwrap_or_default();
+            match lang.progress.as_ref().and_then(|p| p.percentage) {
+                Some(pc) => format!("installing{what} {pc}%"),
+                None => format!("installing{what}"),
+            }
+        }
     }
+}
+
+/// What a server's row installs besides the server, from its message
+/// ("Installing JDK 25 for JDT LS…" is `JDK 25`), #687.
+pub fn installing_what(lang: &LanguageInfo) -> Option<String> {
+    let rest = lang.message.as_deref()?.strip_prefix("Installing ")?;
+    let what = rest.split(" for ").next()?.trim_end_matches('…').trim();
+    (!what.is_empty() && what.len() <= 24).then(|| what.to_owned())
 }
 
 /// The row's tooltip: [`detail`], then what Install fetches, why it can't

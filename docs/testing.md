@@ -344,6 +344,39 @@ COQO_CHECKLIST_FILE=<a Rust file in it> \
   nice -n 19 cargo test -p coqod --test real_servers checklist_rust_analyzer -- --ignored --nocapture --test-threads=1
 ```
 
+
+### A machine without a JDK (#687)
+
+Java and Kotlin must work with nothing installed by hand: Coqo installs a
+JDK 25 for JDT LS, the build's toolchain JDKs and Maven as managed runtimes
+(ADR 0045). Check it with the checklists above on a **fresh data folder**,
+with `JAVA_HOME` unset and no JDK on `PATH`. A Java *runtime* may stay (a
+JRE without `javac` doesn't qualify, which is the case to check, #659):
+
+```sh
+env -u JAVA_HOME PATH=<PATH without any JDK's bin> \
+COQO_REAL_SERVERS=1 COQO_SMOKE_DATA_DIR=<an empty folder> \
+COQO_CHECKLIST_PROJECT=<a clone of spring-projects/spring-petclinic> \
+COQO_CHECKLIST_FILE=src/main/java/org/springframework/samples/petclinic/owner/OwnerController.java \
+  nice -n 19 cargo test -p coqod --test real_servers checklist_jdtls -- --ignored --nocapture --test-threads=1
+```
+
+For Kotlin, the same with `kotlin_checklist_maven` (checkout-service) and
+`kotlin_checklist_toolchain`, which needs
+`COQO_KOTLIN_TOOLCHAIN_PROJECT=<a clone of spring-petclinic/spring-petclinic-kotlin>`
+(a `build.gradle.kts` with `jvmToolchain(17)`).
+
+Then look under `<data>/runtimes/`: `jdk/25` (JDT LS's), `jdk/17`
+(petclinic's `JavaLanguageVersion.of(17)`), and for a Maven project without
+`mvnw` under kotlin-lsp, `maven/3.10.2`. The row said "installing JDK 25 …%"
+meanwhile; the log (`<data>/checklist-jdtls.log`) has "installed a runtime"
+lines. Unit tests cover the rest without the network: a corrupted download
+refused (`a_corrupted_runtime_download_is_refused_and_leaves_nothing`), the
+user's JDK winning (`the_users_jdk_wins_then_coqos`), an official Gradle
+wrapper recorded and an unknown one asking
+(`an_official_wrapper_is_recorded_and_another_is_not`,
+`an_unknown_gradle_wrapper_asks_and_an_official_one_is_trusted`).
+
 ### Accuracy of navigation without a server (#574)
 
 `accuracy_jvm`, in the same file, measures how often the index's go to

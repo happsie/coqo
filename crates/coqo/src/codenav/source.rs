@@ -250,6 +250,7 @@ mod unit {
             needs: None,
             stalled: false,
             log: None,
+            ask: None,
         }
     }
 

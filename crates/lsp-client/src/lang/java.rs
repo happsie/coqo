@@ -13,14 +13,22 @@
 //!   (`--java-executable`, `-configuration`, `-data`).
 //! - **Its Java runtime** is separate from the project's JDK: JDT LS 1.63
 //!   and later need Java 25 (on 21 it never answers `initialize`), older
-//!   ones Java 21. Coqo uses `lsp.jdtls.java_home`, then `JAVA_HOME`, then
-//!   the newest JDK installed on the machine ([`jdks`]), then `java` on
-//!   `PATH`, whichever is new enough first. Without one it fails, saying so.
+//!   ones Java 21. Coqo uses `lsp.jdtls.java_home`, then the first full JDK
+//!   new enough of `JAVA_HOME` and the JDKs installed on the machine
+//!   ([`jdks`]), then Coqo's own. **When the user has no full JDK that new,
+//!   Coqo installs one** (a pinned Temurin JDK 25, [`super::jdk`], #687)
+//!   before JDT LS starts, and the row says so. A Java runtime without
+//!   `javac` doesn't count: JDT LS runs on it but can't build (#659).
 //! - **The project's JDKs.** Every JDK found is passed as
 //!   `java.configuration.runtimes` (`JavaSE-21`, …), `JAVA_HOME`'s as the
 //!   default, so a project built for Java 21 compiles against a Java 21
 //!   library even though JDT LS runs on 25. `lsp.jdtls.jdks` adds JDKs
-//!   kept elsewhere, preferred to the ones found.
+//!   kept elsewhere, preferred to the ones found; Coqo's own come last. A
+//!   full JDK 25 compiles a Java 8, 11, 17 or 21 project at its level from
+//!   its `ct.sym`, so one is enough.
+//! - **Gradle toolchains** a build pins (`jvmToolchain(17)`) that no JDK
+//!   found has are installed the same way, and every JDK Coqo installed
+//!   reaches Gradle as `org.gradle.java.installations.paths`.
 //! - **Per-project state** (#465): each project root has its own `-data`
 //!   workspace (the Maven import and the index) and a writable
 //!   `-configuration` area under `<data>/lsp-cache/jdtls/<project>-<hash>/`,
@@ -33,9 +41,14 @@
 //!   the Kotlin compiler wrote to `target/classes`, and the user's next
 //!   incremental `mvn compile` fails (ADR 0041).
 //! - **Maven and Gradle import** is on, and a changed build file updates the
-//!   project configuration without asking. A Gradle wrapper JDT LS doesn't
-//!   know (a Gradle newer than JDT LS) stops the import; the user trusts it
-//!   with `lsp.jdtls.gradle_wrappers` ([`untrusted_wrapper`]).
+//!   project configuration without asking. JDT LS imports a Gradle build
+//!   only when it knows its wrapper's checksum, and it knows only the
+//!   Gradle releases before its own; so Coqo checks the wrapper against
+//!   the checksum gradle.org publishes for the version it names, and an
+//!   official one is trusted with no prompt. Another stops the import, and
+//!   the row asks once, with one click, whether to trust it
+//!   ([`untrusted_wrapper`], [`ask`]); the answer is kept in
+//!   `lsp.jdtls.gradle_wrappers`.
 //! - **Fast defaults** for large projects: no code lenses (Coqo shows none),
 //!   no sources jar downloads during the import.
 //! - **What stops it is a notice on the bolt's row** (#537, #621), never a
@@ -52,12 +65,15 @@
 
 use std::path::{Path, PathBuf};
 
+use coqo_protocol::methods::lsp::Ask;
 use serde_json::{Value, json};
 
+use super::jdk;
 use crate::registry::{
     ArchiveAsset, ArchiveFormat, ConfigContext, Configured, DocumentFilter, InstallRecipe, Launch,
     OptionKind, RootMode, Runtime, Said, ServerDef, ServerOption,
 };
+use crate::runtimes::Requirement;
 
 /// The server's id.
 pub const ID: &str = "jdtls";
@@ -115,11 +131,15 @@ pub fn server() -> ServerDef {
     .virtual_docs(&["jdt"], Some("java/classFileContents"))
     .ready_when("language/status", "/type", "ServiceReady")
     .notice(notice)
+    .ask(ask)
+    .prepare(prepare)
+    .remedy(remedy)
     .options(options())
     .configure(configure)
     .launch(launch)
     // ADR 0041: 1.63 or later, run on Java 25 (on 21 it never answers
-    // `initialize`). Pinned in ADR 0045.
+    // `initialize`). Pinned in ADR 0045; Coqo installs the JDK when the
+    // user has none (#687).
     .install(
         InstallRecipe::Archive {
             url_template: "https://download.eclipse.org/jdtls/milestones/{version}/{asset}".into(),
@@ -133,7 +153,7 @@ pub fn server() -> ServerDef {
             )],
             entry: "bin/jdtls".into(),
         },
-        Some(Runtime::new("java", Some(25))),
+        Some(Runtime::new("java", Some(JAVA_FOR_163)).provided_by(jdk::JDK, "25")),
     )
 }
 
@@ -144,8 +164,8 @@ fn options() -> Vec<ServerOption> {
             "Java runtime for JDT LS",
             OptionKind::String(String::new()),
             "The JDK JDT LS itself runs on (JDT LS 1.63 and later need Java 25). Empty: \
-             JAVA_HOME, else the newest JDK installed. Your project still builds against \
-             the JDK it asks for.",
+             JAVA_HOME, else the newest JDK installed, else one Coqo installs. Your project \
+             still builds against the JDK it asks for.",
         )
         .user_only(),
         ServerOption::new(
@@ -161,9 +181,8 @@ fn options() -> Vec<ServerOption> {
             "Trusted Gradle wrappers",
             OptionKind::StringList,
             "SHA-256 checksums of Gradle wrappers (gradle/wrapper/gradle-wrapper.jar) you \
-             trust. JDT LS imports a Gradle build only when it knows its wrapper, and a \
-             wrapper newer than JDT LS is unknown to it. Compare the checksum with \
-             gradle.org/release-checksums first.",
+             trust that are not an official Gradle release's (official ones are trusted \
+             without asking). Trust on the bolt's Java row adds one here.",
         )
         .user_only(),
         ServerOption::new(
@@ -314,9 +333,10 @@ fn env_path(name: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The JDKs of option `lsp.jdtls.jdks` (`extra`), then the daemon's.
-/// Blocking.
-pub fn machine_jdks(extra: &[String]) -> Vec<Jdk> {
+/// The JDKs of option `lsp.jdtls.jdks` (`extra`), then the daemon's, then
+/// the ones Coqo installed under `data_dir` (#687): the user's always
+/// first. Blocking.
+pub fn machine_jdks(extra: &[String], data_dir: Option<&Path>) -> Vec<Jdk> {
     let mut out: Vec<Jdk> = extra
         .iter()
         .map(|h| PathBuf::from(h.trim()))
@@ -336,6 +356,7 @@ pub fn machine_jdks(extra: &[String]) -> Vec<Jdk> {
             out.push(j);
         }
     }
+    out.extend(jdk::managed_jdks(data_dir));
     out
 }
 
@@ -355,13 +376,27 @@ fn has_javac(home: &Path) -> bool {
 }
 
 /// `java.configuration.runtimes`: one per major version, `default`'s
-/// version the default. A version's runtime is its first JDK in `jdks`,
-/// else its first runtime without `javac` (#537).
+/// version the default. A version's runtime is its first JDK in `jdks`
+/// (#537). A runtime without `javac` is listed only when there is no JDK
+/// at all: JDT LS can't build on one (#659), and a full JDK of a newer
+/// version compiles for the older one from its `ct.sym`.
 pub fn runtimes(jdks: &[Jdk], default: Option<&Path>) -> Value {
+    let any_jdk = jdks.iter().any(|j| has_javac(&j.home));
+    let usable: Vec<&Jdk> = jdks
+        .iter()
+        .filter(|j| !any_jdk || has_javac(&j.home))
+        .collect();
     let default_major = default.and_then(|d| jdks.iter().find(|j| j.home == d).map(|j| j.major));
+    // A runtime as the default stands for its version's JDK, else the
+    // newest JDK.
+    let default_major = match (default_major, default) {
+        (Some(m), _) if usable.iter().any(|j| j.major == m) => Some(m),
+        (_, Some(_)) if any_jdk => usable.iter().map(|j| j.major).max(),
+        _ => None,
+    };
     let mut out: Vec<Value> = Vec::new();
     let mut majors = Vec::new();
-    for j in jdks {
+    for j in usable {
         if majors.contains(&j.major) {
             continue;
         }
@@ -605,6 +640,36 @@ fn build_problem(uri: &str, text: &str) -> Option<String> {
     })
 }
 
+/// What a failed Gradle import lacks that Coqo installs (#687), in
+/// Gradle's words on a build file: the JDK its toolchain asks for (a
+/// version the build files don't name plainly), or a JDK of the major of
+/// a Java runtime Gradle picked. Then the server restarts.
+pub fn remedy(said: &Said<'_>) -> Option<Requirement> {
+    let Said::Notification {
+        method: "textDocument/publishDiagnostics",
+        params,
+    } = *said
+    else {
+        return None;
+    };
+    let diagnostics = params.get("diagnostics")?.as_array()?;
+    diagnostics
+        .iter()
+        .filter_map(|d| d.get("message")?.as_str())
+        .find_map(|text| {
+            let major = super::kotlin::missing_toolchain(text)
+                .and_then(|v| v.parse().ok())
+                .or_else(|| {
+                    let (_, rest) = text.split_once("Toolchain installation '")?;
+                    let (home, rest) = rest.split_once('\'')?;
+                    rest.contains("JAVA_COMPILER")
+                        .then(|| jdk_major(Path::new(home)))
+                        .flatten()
+                })?;
+            jdk::jdk_requirement(major, "for this Gradle build")
+        })
+}
+
 /// What to install when a Gradle import failed for want of a JDK (#621),
 /// from Gradle's own words: a toolchain that is a runtime ("Toolchain
 /// installation '<home>' does not provide the required capabilities:
@@ -708,25 +773,58 @@ pub fn skipped_modules(imported: &[PathBuf]) -> Vec<String> {
 /// hits this with a genuine wrapper. The notice says how to trust it in
 /// Coqo's words ([`GRADLE_WRAPPERS`]).
 pub fn untrusted_wrapper(text: &str) -> Option<String> {
+    let (jar, sum) = refused_wrapper(text)?;
+    Some(format!(
+        "JDT LS did not import the Gradle build: its Gradle wrapper, {jar}, is not an official \
+         Gradle release's (SHA-256 {sum}), and the wrapper runs code on this machine. Trust it \
+         only if you know where it comes from."
+    ))
+}
+
+/// The jar and the SHA-256 of a wrapper JDT LS refused, from its
+/// "Security Warning!".
+fn refused_wrapper(text: &str) -> Option<(&str, &str)> {
     let (_, rest) = text.split_once("The gradle wrapper '")?;
     let (jar, rest) = rest.split_once('\'')?;
     let (_, rest) = rest.split_once("\"sha256\": \"")?;
     let (sum, _) = rest.split_once('"')?;
-    Some(format!(
-        "JDT LS did not import the Gradle build: it doesn't know its Gradle wrapper, {jar} \
-         (a Gradle newer than JDT LS, or a changed wrapper). If the wrapper's SHA-256, {sum}, \
-         is on gradle.org/release-checksums, add it to lsp.jdtls.gradle_wrappers in \
-         Settings, then turn Java off and on."
-    ))
+    crate::runtimes::is_sha256(sum).then_some((jar, sum))
 }
 
-/// `java.imports.gradle.wrapper.checksums` from [`GRADLE_WRAPPERS`]: the
-/// well-formed SHA-256 sums, allowed.
-fn trusted_wrappers(sums: &[String]) -> Value {
+/// The row's one-click question when JDT LS refused a Gradle wrapper
+/// (#687): trust it, which adds its SHA-256 to [`GRADLE_WRAPPERS`] and
+/// restarts JDT LS. Only a wrapper Coqo could not match with an official
+/// Gradle release's checksum gets here: official ones are passed to JDT LS
+/// as trusted before it starts.
+pub fn ask(said: &Said<'_>) -> Option<Option<Ask>> {
+    let Said::Notification { method, params } = *said else {
+        return None;
+    };
+    if !matches!(method, "window/showMessage" | "window/logMessage") {
+        return None;
+    }
+    let text = params.get("message").and_then(Value::as_str)?;
+    let (_, sum) = refused_wrapper(text)?;
+    Some(Some(Ask {
+        text: untrusted_wrapper(text)?,
+        label: "Trust this Gradle wrapper".to_owned(),
+        option: GRADLE_WRAPPERS.to_owned(),
+        value: sum.to_ascii_lowercase(),
+    }))
+}
+
+/// `java.imports.gradle.wrapper.checksums`: the well-formed SHA-256 sums
+/// of [`GRADLE_WRAPPERS`] and the official ones Coqo checked, allowed.
+fn trusted_wrappers(sums: &[String], official: &[String]) -> Value {
+    let mut out: Vec<String> = Vec::new();
+    for s in sums.iter().chain(official) {
+        let s = s.trim().to_ascii_lowercase();
+        if crate::runtimes::is_sha256(&s) && !out.contains(&s) {
+            out.push(s);
+        }
+    }
     Value::Array(
-        sums.iter()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        out.into_iter()
             .map(|s| json!({ "sha256": s, "allowed": true }))
             .collect(),
     )
@@ -770,7 +868,12 @@ pub fn server_java(option: Option<&str>, jdks: &[Jdk], min: u32) -> Result<PathB
             )),
         };
     }
-    if let Some(j) = jdks.iter().find(|j| j.major >= min) {
+    // A full JDK first (it can also build), then any runtime.
+    if let Some(j) = jdks
+        .iter()
+        .find(|j| j.major >= min && has_javac(&j.home))
+        .or_else(|| jdks.iter().find(|j| j.major >= min))
+    {
         return Ok(j.home.join("bin/java"));
     }
     if let Ok(java) = which::which("java")
@@ -860,13 +963,53 @@ fn heap(option: Option<&str>) -> String {
 
 /// How one instance runs (see the module docs). Creates its state folders
 /// and the preferences file. Blocking.
-fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<Launch, String> {
-    let install = install_of(program);
-    let min = match install.as_ref().and_then(|(dir, _)| install_version(dir)) {
+/// Whether Coqo must install a JDK for JDT LS: there is no full JDK of
+/// Java `min` or newer among `jdks` (the user's and Coqo's). A runtime
+/// without `javac` doesn't count: JDT LS runs on it but can't build
+/// (#659).
+pub fn needs_server_jdk(jdks: &[Jdk], min: u32) -> bool {
+    !jdks.iter().any(|j| j.major >= min && has_javac(&j.home))
+}
+
+/// The Java the JDT LS install of `program` needs to run.
+fn java_needed(program: &Path) -> u32 {
+    match install_of(program).and_then(|(dir, _)| install_version(&dir)) {
         Some(v) if v < (1, 63) => JAVA_BEFORE_163,
         _ => JAVA_FOR_163,
-    };
-    let java = server_java(cx.str(JAVA_HOME), &machine_jdks(&cx.strings(JDKS)), min)?;
+    }
+}
+
+/// What an instance needs before it starts (#687): a full JDK new enough
+/// to run JDT LS when the user has none, the JDKs the Gradle build's
+/// toolchains ask for that no JDK found has, and its wrapper checked
+/// against Gradle's published checksum. Blocking.
+fn prepare(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Vec<Requirement> {
+    let jdks = machine_jdks(&cx.strings(JDKS), cx.data_dir);
+    let mut out = Vec::new();
+    let chosen = cx.str(JAVA_HOME).is_some_and(|h| !h.trim().is_empty());
+    let min = java_needed(program);
+    if !chosen && needs_server_jdk(&jdks, min) {
+        out.extend(jdk::jdk_requirement(min, "for JDT LS"));
+    }
+    out.extend(jdk::toolchain_requirements(cx.root, &jdks));
+    out.extend(jdk::gradle_wrapper(cx.root));
+    out
+}
+
+fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<Launch, String> {
+    let install = install_of(program);
+    let min = java_needed(program);
+    let java = server_java(
+        cx.str(JAVA_HOME),
+        &machine_jdks(&cx.strings(JDKS), cx.data_dir),
+        min,
+    )?;
+    // Gradle hears of the JDKs Coqo installed (its toolchains).
+    let env: Vec<(String, String)> = jdk::gradle_env(
+        cx.data_dir,
+        &jdk::in_use(cx.data_dir),
+        std::env::var_os(jdk::JABBA_HOME).as_deref(),
+    );
     let state = project_state(cx.data_dir, cx.root);
     let (data, configuration) = (state.join("workspace"), state.join("configuration"));
     for d in [&data, &configuration] {
@@ -905,7 +1048,7 @@ fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<La
         return Ok(Launch {
             program: program.to_path_buf(),
             args,
-            env: Vec::new(),
+            env,
         });
     };
     let mut args: Vec<String> = vec![
@@ -940,7 +1083,7 @@ fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<La
     Ok(Launch {
         program: java,
         args,
-        env: Vec::new(),
+        env,
     })
 }
 
@@ -959,7 +1102,10 @@ fn java_settings(cx: &ConfigContext<'_>, jdks: &[Jdk], java_home: Option<&Path>)
             "gradle": { "enabled": true },
         },
         "imports": {
-            "gradle": { "wrapper": { "checksums": trusted_wrappers(&cx.strings(GRADLE_WRAPPERS)) } },
+            "gradle": { "wrapper": { "checksums": trusted_wrappers(
+                &cx.strings(GRADLE_WRAPPERS),
+                &cx.data_dir.map(crate::runtimes::official).unwrap_or_default(),
+            ) } },
         },
         // Builds on save and on change: the diagnostics of files not open.
         "autobuild": { "enabled": true },
@@ -980,7 +1126,7 @@ fn java_settings(cx: &ConfigContext<'_>, jdks: &[Jdk], java_home: Option<&Path>)
 
 fn configure(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
     let java_home = env_path("JAVA_HOME");
-    let jdks = machine_jdks(&cx.strings(JDKS));
+    let jdks = machine_jdks(&cx.strings(JDKS), cx.data_dir);
     let default = java_home.or_else(|| jdks.first().map(|j| j.home.clone()));
     configured(cx, &jdks, default.as_deref())
 }
@@ -1086,12 +1232,13 @@ mod jdk_tests {
         );
     }
 
-    /// JDT LS refusing a Gradle wrapper it doesn't know is a notice in
-    /// Coqo's words, and the wrappers the user trusts reach JDT LS (#621:
-    /// spring-petclinic on Gradle 9.9.3, newer than JDT LS 1.63, imported
-    /// nothing, and the row asked for a preference Coqo has no setting for).
+    /// JDT LS refusing a Gradle wrapper is a notice in Coqo's words and a
+    /// one-click question, and the wrappers the user trusts reach JDT LS
+    /// with the official ones Coqo checked (#621: spring-petclinic on Gradle
+    /// 9.9.3, newer than JDT LS 1.63, imported nothing; #687: official
+    /// ones pass with no prompt, an unknown one asks once).
     #[test]
-    fn an_unknown_gradle_wrapper_says_how_to_trust_it() {
+    fn an_unknown_gradle_wrapper_asks_and_an_official_one_is_trusted() {
         let sum = "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8";
         // JDT LS 1.63's own words.
         let message = format!(
@@ -1107,16 +1254,33 @@ mod jdk_tests {
         .unwrap();
         assert!(
             said.starts_with(
-                "JDT LS did not import the Gradle build: it doesn't know its Gradle wrapper, \
-                 /w/petclinic/gradle/wrapper/gradle-wrapper.jar"
+                "JDT LS did not import the Gradle build: its Gradle wrapper, \
+                 /w/petclinic/gradle/wrapper/gradle-wrapper.jar, is not an official"
             ),
             "{said}"
         );
-        assert!(
-            said.contains(sum) && said.contains("lsp.jdtls.gradle_wrappers"),
-            "{said}"
-        );
+        assert!(said.contains(sum), "{said}");
         assert!(!said.contains("java.imports"), "{said}");
+        // The row asks once, with one click; the answer is kept in
+        // `lsp.jdtls.gradle_wrappers`.
+        let asked = ask(&Said::Notification {
+            method: "window/showMessage",
+            params: &json!({"type": 1, "message": message}),
+        })
+        .flatten()
+        .unwrap();
+        assert_eq!(asked.label, "Trust this Gradle wrapper");
+        assert_eq!(asked.option, GRADLE_WRAPPERS);
+        assert_eq!(asked.value, sum);
+        assert_eq!(asked.text, said);
+        // Anything else asks nothing.
+        assert_eq!(
+            ask(&Said::Notification {
+                method: "window/showMessage",
+                params: &json!({"type": 1, "message": "Failed to load"}),
+            }),
+            None
+        );
 
         let options: std::collections::BTreeMap<String, Value> = [(
             GRADLE_WRAPPERS.to_owned(),
@@ -1136,6 +1300,23 @@ mod jdk_tests {
         assert_eq!(
             c.init_options.unwrap()["settings"]["java"]["imports"]["gradle"]["wrapper"]["checksums"],
             json!([{"sha256": sum, "allowed": true}])
+        );
+
+        // An official wrapper Coqo checked against gradle.org is trusted
+        // without the user's word.
+        let data = tempfile::tempdir().unwrap();
+        let official = "ad16bca46cb71bb5887c546860d93992aeee35c1fdaf4a242b0a612375d937e0";
+        crate::runtimes::record_official(data.path(), official, "https://services.gradle.org/x")
+            .unwrap();
+        let none = std::collections::BTreeMap::new();
+        let cx = ConfigContext {
+            root: Path::new("/w/petclinic"),
+            data_dir: Some(data.path()),
+            options: &none,
+        };
+        assert_eq!(
+            configured(&cx, &[], None).section(Some("java.imports.gradle.wrapper.checksums")),
+            json!([{"sha256": official, "allowed": true}])
         );
     }
 
@@ -1243,6 +1424,17 @@ mod jdk_tests {
                 .starts_with("JDT LS can't import petclinic: the Gradle build asks for a JDK 17"))
         );
         assert_eq!(gradle_jdk_problem(gradle, System::Fedora), None);
+        // Coqo installs what both lack, then restarts JDT LS (#687).
+        let remedied = |text: &str| {
+            remedy(&Said::Notification {
+                method: "textDocument/publishDiagnostics",
+                params: &diag("file:///w/petclinic", 1, text),
+            })
+        };
+        let jdk = |v: &str| Some(Requirement::runtime(jdk::JDK, v, "for this Gradle build"));
+        assert_eq!(remedied(&none), jdk("17"));
+        assert_eq!(remedied(&runtime), jdk("25"));
+        assert_eq!(remedied(gradle), None);
 
         // A module JDT LS skipped.
         assert_eq!(
@@ -1432,6 +1624,69 @@ mod tests {
                 "{e}"
             );
         }
+    }
+
+    /// The user's own full JDK always wins; without one, Coqo's JDK runs
+    /// JDT LS and is installed first; a Java runtime without `javac` is not
+    /// enough (#687, #659).
+    #[test]
+    fn the_users_jdk_wins_then_coqos() {
+        let d = tempfile::tempdir().unwrap();
+        let full = |dir: &Path, version: &str| {
+            let home = jdk(dir, version);
+            std::fs::write(home.join("bin/javac"), "").unwrap();
+            home
+        };
+        let data = d.path().join("data");
+        let mine = full(&d.path().join("my-jdk-25"), "25.0.1");
+        let jre = jdk(&d.path().join("jre-25"), "25.0.1");
+        // Coqo's own JDK 25, installed as a managed runtime.
+        let managed_dir = crate::runtimes::name_dir(&data, jdk::JDK).join("25");
+        let coqos = full(&managed_dir.join("jdk-25.0.5.1+2"), "25.0.5.1");
+        crate::runtimes::write_marker(
+            &managed_dir,
+            &crate::runtimes::Marker {
+                release: "25.0.5.1+2".into(),
+                home: "jdk-25.0.5.1+2".into(),
+            },
+        )
+        .unwrap();
+        let ours = |extra: &[&Path], data: Option<&Path>| -> Vec<Jdk> {
+            let extra: Vec<String> = extra.iter().map(|p| p.display().to_string()).collect();
+            // Only these: the machine's own JDKs are not the test's.
+            machine_jdks(&extra, data)
+                .into_iter()
+                .filter(|j| j.home.starts_with(d.path()))
+                .collect()
+        };
+
+        // The user's full JDK: nothing to install, and it runs JDT LS.
+        let jdks = ours(&[&mine], Some(&data));
+        assert_eq!(jdks.last().unwrap().home, coqos, "Coqo's come last");
+        assert!(!needs_server_jdk(&jdks, 25));
+        assert_eq!(server_java(None, &jdks, 25).unwrap(), mine.join("bin/java"));
+
+        // Only a runtime: it doesn't qualify, Coqo's JDK runs JDT LS.
+        let jdks = ours(&[&jre], Some(&data));
+        assert_eq!(
+            server_java(None, &jdks, 25).unwrap(),
+            coqos.join("bin/java")
+        );
+        let r = runtimes(&jdks, Some(&jre));
+        assert_eq!(r.as_array().unwrap().len(), 1, "{r}");
+        assert_eq!(r[0]["path"], coqos.display().to_string());
+        assert_eq!(r[0]["default"], true);
+        // … and without Coqo's yet, it must be installed first.
+        let jdks = ours(&[&jre], None);
+        assert!(needs_server_jdk(&jdks, 25));
+        assert!(!needs_server_jdk(&ours(&[&mine], None), 25));
+
+        // The user's own setting is used as it is, even with Coqo's there.
+        let j = mine.display().to_string();
+        assert_eq!(
+            server_java(Some(&j), &ours(&[], Some(&data)), 25).unwrap(),
+            mine.join("bin/java")
+        );
     }
 
     #[test]

@@ -1095,6 +1095,29 @@
     "AnswerParams": {
       "description": "Params of [`Answer`].",
       "properties": {
+        "language": {
+          "description": "The language whose row asks.",
+          "type": "string"
+        },
+        "value": {
+          "description": "The question's value as the row showed it: the answer is refused if\nthe row asks something else by now.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "language",
+        "value"
+      ],
+      "type": "object"
+    },
+    "AnswerParams2": {
+      "description": "Params of [`Answer`].",
+      "properties": {
         "id": {
           "$ref": "#/$defs/QuestionId",
           "description": "The question."
@@ -1215,6 +1238,34 @@
       "required": [
         "id",
         "revision"
+      ],
+      "type": "object"
+    },
+    "Ask": {
+      "description": "A question a server's row asks, answered with one click (#687). Only\nthe daemon knows the answer's effect: a client says \"answer the row's\nquestion\" (`intellisense/answer`), never what to write.",
+      "properties": {
+        "label": {
+          "description": "The button: \"Trust this Gradle wrapper\".",
+          "type": "string"
+        },
+        "option": {
+          "description": "Answering adds `value` to the server's list option `option`\n(`lsp.<server>.<option>`) in the user's settings, then restarts the\nserver.",
+          "type": "string"
+        },
+        "text": {
+          "description": "What is asked and why, for people.",
+          "type": "string"
+        },
+        "value": {
+          "description": "What is added (a SHA-256).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "label",
+        "option",
+        "value"
       ],
       "type": "object"
     },
@@ -8024,6 +8075,17 @@
     "InstanceInfo": {
       "description": "One server process for one project root.",
       "properties": {
+        "ask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ask"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A question for the user, answered with one click (#687): trust a\nGradle wrapper that isn't an official Gradle release's."
+        },
         "log": {
           "description": "Its log: what it wrote to stderr and the LSP messages both ways\n(absolute path), when it has one (#516).",
           "type": [
@@ -8130,6 +8192,17 @@
     "LanguageInfo": {
       "description": "One language of the bolt.",
       "properties": {
+        "ask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ask"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A question its server asks, answered with one click on the row\n([`Answer`]): trust a Gradle wrapper (#687)."
+        },
         "estimateBytes": {
           "description": "About how much memory it takes when on: the most it took in this\nworkspace before, else a typical figure.",
           "format": "uint64",
@@ -23162,6 +23235,17 @@
         "$ref": "#/$defs/InboxSnapshot"
       }
     },
+    "intellisense/answer": {
+      "description": "Answer the one-click question a language's row asks (trust a Gradle wrapper); its server restarts.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/AnswerParams"
+      },
+      "result": {
+        "$ref": "#/$defs/LanguageInfo"
+      }
+    },
     "intellisense/changes": {
       "description": "A workspace's bolt languages changed; list them again (live only).",
       "direction": "server→client",
@@ -23805,7 +23889,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/AnswerParams"
+        "$ref": "#/$defs/AnswerParams2"
       },
       "result": {
         "$ref": "#/$defs/Question"

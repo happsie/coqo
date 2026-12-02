@@ -263,6 +263,25 @@ pub enum Said<'a> {
 /// `Some(None)` clears it, `None` leaves it as it is.
 pub type NoticeFn = fn(&Said<'_>) -> Option<Option<String>>;
 
+/// What one instance needs before it starts that the user may not have
+/// (#687, ADR 0045): a managed runtime, a file to check against its
+/// upstream's checksum. Computed from the program found and the instance's
+/// [`ConfigContext`]; only what is missing (a qualifying copy the user has
+/// wins). Blocking (it may look at files). The daemon provides it
+/// ([`LspHost::provide`](crate::LspHost::provide)) while the row says what
+/// it installs.
+pub type PrepareFn = fn(&ServerDef, &Path, &ConfigContext<'_>) -> Vec<crate::runtimes::Requirement>;
+
+/// Reads what a server says for a question to the user, answered with one
+/// click (#687: trust a Gradle wrapper): `Some(Some(ask))` sets the
+/// instance's question, `Some(None)` clears it, `None` leaves it.
+pub type AskFn = fn(&Said<'_>) -> Option<Option<coqo_protocol::methods::lsp::Ask>>;
+
+/// Reads what a server says for something it lacks that Coqo can provide
+/// (#687: a toolchain JDK a Gradle import asks for, Maven): the manager
+/// provides it and restarts the server, once.
+pub type RemedyFn = fn(&Said<'_>) -> Option<crate::runtimes::Requirement>;
+
 /// Finds a file's project root within workspace root `top` when root
 /// markers are not enough (a Cargo workspace). `None`: use the markers.
 pub type RootFinder = fn(file: &Path, top: &Path) -> Option<PathBuf>;
@@ -702,6 +721,9 @@ pub struct Runtime {
     pub name: String,
     /// The lowest major version it works with.
     pub min_major: Option<u32>,
+    /// The managed runtime (`jdk`, `25`) Coqo installs when the user has
+    /// none that qualifies (#687): a missing one then blocks nothing.
+    pub provided_by: Option<(String, String)>,
 }
 
 impl Runtime {
@@ -710,7 +732,15 @@ impl Runtime {
         Self {
             name: name.to_owned(),
             min_major,
+            provided_by: None,
         }
+    }
+
+    /// Coqo installs managed runtime `name` at `version` for it when the
+    /// user has none ([`crate::runtimes`]).
+    pub fn provided_by(mut self, name: &str, version: &str) -> Self {
+        self.provided_by = Some((name.to_owned(), version.to_owned()));
+        self
     }
 
     /// `java >= 25`.
@@ -872,6 +902,12 @@ pub struct ServerDef {
     pub accept: Option<AcceptFn>,
     /// Turns what it says into a notice for the user.
     pub notice: Option<NoticeFn>,
+    /// Turns what it says into a one-click question for the user.
+    pub ask: Option<AskFn>,
+    /// What an instance needs before it starts (#687).
+    pub prepare: Option<PrepareFn>,
+    /// What it says it lacks, for Coqo to provide (#687).
+    pub remedy: Option<RemedyFn>,
     /// Its first notice stays until [`notice`](Self::notice) clears it or
     /// the server restarts: a later summary ("Gradle sync failed") does not
     /// replace the cause it said first ("needs a JDK 17"). Without it, the
@@ -926,6 +962,9 @@ impl ServerDef {
             accept: None,
             notice: None,
             notice_keeps_cause: false,
+            ask: None,
+            prepare: None,
+            remedy: None,
             needs: None,
             per_language: false,
             globs: Arc::default(),
@@ -1129,6 +1168,37 @@ impl ServerDef {
     pub fn keep_first_notice(mut self) -> Self {
         self.notice_keeps_cause = true;
         self
+    }
+
+    /// With one-click questions read from what it says.
+    pub fn ask(mut self, ask: AskFn) -> Self {
+        self.ask = Some(ask);
+        self
+    }
+
+    /// With what an instance needs before it starts.
+    pub fn prepare(mut self, prepare: PrepareFn) -> Self {
+        self.prepare = Some(prepare);
+        self
+    }
+
+    /// With what it lacks read from what it says, for Coqo to provide.
+    pub fn remedy(mut self, remedy: RemedyFn) -> Self {
+        self.remedy = Some(remedy);
+        self
+    }
+
+    /// What an instance running `program` needs before it starts
+    /// ([`ServerDef::prepare`]); nothing without a prepare function.
+    /// Blocking.
+    pub fn requirements(
+        &self,
+        program: &Path,
+        cx: &ConfigContext<'_>,
+    ) -> Vec<crate::runtimes::Requirement> {
+        self.prepare
+            .map(|f| f(self, program, cx))
+            .unwrap_or_default()
     }
 
     /// The user brings it: `label`, and its docs at `url`.

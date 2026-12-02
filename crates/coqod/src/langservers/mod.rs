@@ -46,6 +46,7 @@
 //! page offers Update; nothing updates by itself. The version before is
 //! kept for Roll back (two versions in all). Remove deletes `<id>/`.
 
+mod provide;
 pub mod runtime;
 pub mod unpack;
 
@@ -117,6 +118,8 @@ pub struct LangServersConfig {
     /// looked in (the IntelliJ server in a VS Code extension, #460);
     /// `None`: not looked in.
     pub home: Option<PathBuf>,
+    /// The runtimes Coqo installs for servers (#687): the builtin ones.
+    pub runtimes: Vec<coqo_lsp_client::runtimes::RuntimeRecipe>,
 }
 
 impl LangServersConfig {
@@ -129,6 +132,7 @@ impl LangServersConfig {
             platform: registry::current_platform().to_owned(),
             probe: true,
             home: None,
+            runtimes: coqo_lsp_client::lang::runtime_recipes(),
         }
     }
 }
@@ -391,8 +395,9 @@ impl LangServers {
         })
     }
 
-    /// The runtimes `def` needs, as `(name, min_major)`.
-    fn needs(def: &ServerDef) -> Vec<(String, Option<u32>)> {
+    /// The runtimes `def` needs, as `(name, min_major)`: none that Coqo
+    /// installs itself when missing (#687, [`registry::Runtime::provided_by`]).
+    fn needs(&self, def: &ServerDef) -> Vec<(String, Option<u32>)> {
         let mut out = Vec::new();
         match &def.install {
             Some(InstallRecipe::Npm { .. }) => {
@@ -407,7 +412,16 @@ impl LangServers {
             }
             _ => {
                 if let Some(r) = &def.runtime {
-                    out.push((r.name.clone(), r.min_major));
+                    let provided = r.provided_by.as_ref().is_some_and(|(name, version)| {
+                        self.runtime_recipe(name, version).is_some_and(|recipe| {
+                            recipe
+                                .asset_for(&self.inner.config.platform)
+                                .is_some_and(|(a, _)| a.archive.sha256.is_some())
+                        })
+                    });
+                    if !provided {
+                        out.push((r.name.clone(), r.min_major));
+                    }
                 }
             }
         }
@@ -458,7 +472,7 @@ impl LangServers {
     /// Why `def` can't be installed and run here (a missing runtime), or
     /// `None`. Blocking (it runs `java -version`); cached a little.
     fn runtime_problem(&self, def: &ServerDef) -> Option<String> {
-        for (name, min) in Self::needs(def) {
+        for (name, min) in self.needs(def) {
             // Per server: the problem names the server it is for (#625:
             // Emmet's row said "JSON … needs Node.js").
             let key = format!("{}:{name}:{min:?}", def.id);
@@ -891,77 +905,8 @@ impl LangServers {
                 let (asset, url) = recipe
                     .archive_for(&self.inner.config.platform)
                     .ok_or_else(|| blocked(id, "no download for this platform"))?;
-                let expected = asset
-                    .sha256
-                    .clone()
-                    .ok_or_else(|| blocked(id, "no pinned checksum"))?
-                    .to_ascii_lowercase();
-                let http = self
-                    .inner
-                    .http
-                    .as_ref()
-                    .map_err(|e| failed(id, "network", e.clone()))?;
-                let file = staging.join("download");
-                let cap = asset.size.unwrap_or(MAX_DOWNLOAD);
-                step(&format!("Downloading {}", asset.asset), Some(0));
-                let mut last = u32::MAX;
-                let mut on_chunk = |written: u64, total: Option<u64>| {
-                    let total = total.or(asset.size).unwrap_or(0);
-                    if total == 0 {
-                        return;
-                    }
-                    let pc = ((written.min(total) * 90) / total) as u32;
-                    if pc != last {
-                        last = pc;
-                        step(&format!("Downloading {}", asset.asset), Some(pc));
-                    }
-                };
-                let (got, _) = http
-                    .download_with_progress(&url, &file, cap, &asset.asset, &mut on_chunk)
+                self.download_unpack(id, asset, &url, staging, unpacked, &recipe.entry(), &step)
                     .await
-                    .map_err(|e| match e {
-                        coqo_updater::UpdateError::Mismatch { .. } => failed(
-                            id,
-                            "checksum",
-                            format!(
-                                "The download of {} is larger than the {cap} bytes Coqo pins; refused, nothing was installed.",
-                                asset.asset
-                            ),
-                        ),
-                        other => failed(
-                            id,
-                            "network",
-                            format!("Couldn't download {}: {other}", asset.asset),
-                        ),
-                    })?;
-                // Verified before anything is unpacked.
-                if got != expected {
-                    return Err(failed(
-                        id,
-                        "checksum",
-                        format!(
-                            "The download of {} does not match the checksum Coqo pins (sha256 {got}, expected {expected}); refused, nothing was installed.",
-                            asset.asset
-                        ),
-                    ));
-                }
-                step("Unpacking", Some(92));
-                let (format, into, entry) = (asset.format, unpacked.to_path_buf(), recipe.entry());
-                tokio::task::spawn_blocking(move || -> Result<(), unpack::UnpackError> {
-                    unpack::unpack(&file, format, &into, &entry)?;
-                    let _ = std::fs::remove_file(&file);
-                    make_executable(&into.join(&entry))
-                        .map_err(|e| unpack::UnpackError::Io(e.to_string()))
-                })
-                .await
-                .map_err(|e| ErrorObject::internal(e.to_string()))?
-                .map_err(|e| {
-                    let reason = match e {
-                        unpack::UnpackError::Unsafe(_) => "unsafe",
-                        unpack::UnpackError::Io(_) => "io",
-                    };
-                    failed(id, reason, format!("{e}; nothing was installed."))
-                })
             }
             InstallRecipe::Npm {
                 package, version, ..
@@ -1078,6 +1023,93 @@ impl LangServers {
             env.which("uv"),
             runtime::find("python", env).map(|f| f.program),
         )
+    }
+
+    /// Download `asset` from `url` into `staging`, refuse it unless it has
+    /// the pinned SHA-256 (checked before anything is unpacked), then
+    /// unpack it safely into `unpacked` and make `entry` executable. `id`
+    /// names what is installed in errors (a server, a runtime).
+    #[allow(clippy::too_many_arguments)]
+    async fn download_unpack(
+        &self,
+        id: &str,
+        asset: &registry::ArchiveAsset,
+        url: &str,
+        staging: &Path,
+        unpacked: &Path,
+        entry: &Path,
+        step: &(dyn Fn(&str, Option<u32>) + Sync),
+    ) -> Result<(), ErrorObject> {
+        let expected = asset
+            .sha256
+            .clone()
+            .ok_or_else(|| blocked(id, "no pinned checksum"))?
+            .to_ascii_lowercase();
+        let http = self
+            .inner
+            .http
+            .as_ref()
+            .map_err(|e| failed(id, "network", e.clone()))?;
+        let file = staging.join("download");
+        let cap = asset.size.unwrap_or(MAX_DOWNLOAD);
+        step(&format!("Downloading {}", asset.asset), Some(0));
+        let mut last = u32::MAX;
+        let mut on_chunk = |written: u64, total: Option<u64>| {
+            let total = total.or(asset.size).unwrap_or(0);
+            if total == 0 {
+                return;
+            }
+            let pc = ((written.min(total) * 90) / total) as u32;
+            if pc != last {
+                last = pc;
+                step(&format!("Downloading {}", asset.asset), Some(pc));
+            }
+        };
+        let (got, _) = http
+            .download_with_progress(url, &file, cap, &asset.asset, &mut on_chunk)
+            .await
+            .map_err(|e| match e {
+                coqo_updater::UpdateError::Mismatch { .. } => failed(
+                    id,
+                    "checksum",
+                    format!(
+                        "The download of {} is larger than the {cap} bytes Coqo pins; refused, nothing was installed.",
+                        asset.asset
+                    ),
+                ),
+                other => failed(
+                    id,
+                    "network",
+                    format!("Couldn't download {}: {other}", asset.asset),
+                ),
+            })?;
+        // Verified before anything is unpacked.
+        if got != expected {
+            return Err(failed(
+                id,
+                "checksum",
+                format!(
+                    "The download of {} does not match the checksum Coqo pins (sha256 {got}, expected {expected}); refused, nothing was installed.",
+                    asset.asset
+                ),
+            ));
+        }
+        step("Unpacking", Some(92));
+        let (format, into, entry) = (asset.format, unpacked.to_path_buf(), entry.to_path_buf());
+        tokio::task::spawn_blocking(move || -> Result<(), unpack::UnpackError> {
+            unpack::unpack(&file, format, &into, &entry)?;
+            let _ = std::fs::remove_file(&file);
+            make_executable(&into.join(&entry)).map_err(|e| unpack::UnpackError::Io(e.to_string()))
+        })
+        .await
+        .map_err(|e| ErrorObject::internal(e.to_string()))?
+        .map_err(|e| {
+            let reason = match e {
+                unpack::UnpackError::Unsafe(_) => "unsafe",
+                unpack::UnpackError::Io(_) => "io",
+            };
+            failed(id, reason, format!("{e}; nothing was installed."))
+        })
     }
 
     /// Run npm or Go, killed if the install is dropped (cancelled).

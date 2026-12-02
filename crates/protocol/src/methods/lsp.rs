@@ -1324,6 +1324,29 @@ pub struct InstanceInfo {
     /// (absolute path), when it has one (#516).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log: Option<String>,
+    /// A question for the user, answered with one click (#687): trust a
+    /// Gradle wrapper that isn't an official Gradle release's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask: Option<Ask>,
+}
+
+/// A question a server's row asks, answered with one click (#687). Only
+/// the daemon knows the answer's effect: a client says "answer the row's
+/// question" (`intellisense/answer`), never what to write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Ask {
+    /// What is asked and why, for people.
+    pub text: String,
+    /// The button: "Trust this Gradle wrapper".
+    pub label: String,
+    /// Answering adds `value` to the server's list option `option`
+    /// (`lsp.<server>.<option>`) in the user's settings, then restarts the
+    /// server.
+    pub option: String,
+    /// What is added (a SHA-256).
+    pub value: String,
 }
 
 /// A language server Coqo knows.
