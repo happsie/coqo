@@ -27,14 +27,28 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::registry::{
-    ConfigContext, Configured, DocumentFilter, InstallRecipe, OptionKind, RootMode, Runtime,
+    ConfigContext, Configured, DocumentFilter, GoPin, InstallRecipe, OptionKind, RootMode, Runtime,
     ServerDef, ServerOption,
 };
 
 /// The server's id.
 pub const ID: &str = "gopls";
-/// The pinned `go install` version.
+/// The pinned `go install` version, for the newest Go.
 pub const VERSION: &str = "v0.24.0";
+
+/// The gopls to install per Go toolchain, newest first (#536, ADR 0045):
+/// `(oldest Go that builds it, gopls version)`, the Go being the `go` line
+/// of that gopls's `go.mod` (`proxy.golang.org/golang.org/x/tools/gopls/
+/// @v/<version>.mod`). Each gopls needs a recent Go to build, and Go would
+/// otherwise fetch a newer toolchain or fail (`GOTOOLCHAIN=local`), so the
+/// user's Go gets the newest gopls it builds. Refresh with [`VERSION`].
+pub const BY_GO: &[(&str, &str)] = &[
+    ("1.27.0", VERSION),
+    ("1.26.0", "v0.23.0"),
+    ("1.25.0", "v0.21.1"),
+    ("1.24.2", "v0.20.0"),
+    ("1.23.4", "v0.18.1"),
+];
 
 /// `lsp.gopls.gofumpt`: format with gofumpt's stricter rules.
 pub const GOFUMPT: &str = "gofumpt";
@@ -63,6 +77,7 @@ pub fn server() -> ServerDef {
             module: "golang.org/x/tools/gopls".into(),
             version: VERSION.into(),
             bin: "gopls".into(),
+            by_go: BY_GO.iter().map(|(go, v)| GoPin::new(go, v)).collect(),
         },
         Some(Runtime::new("go", Some(1))),
     )
@@ -233,6 +248,44 @@ mod tests {
         assert_eq!(g["staticcheck"], json!(true));
         assert_eq!(g["buildFlags"], json!(["-tags=integration"]));
         assert_eq!(g["env"], json!({"GOFLAGS": "-mod=vendor"}));
+    }
+
+    #[test]
+    fn each_go_gets_the_newest_gopls_it_builds() {
+        use crate::registry::parse_go_version as go;
+        let recipe = server().install.unwrap();
+        // The table: newest first, starting with the pin.
+        assert_eq!(BY_GO[0].1, VERSION);
+        let needs: Vec<_> = BY_GO.iter().map(|(g, _)| go(g).unwrap()).collect();
+        assert!(needs.windows(2).all(|w| w[0] > w[1]), "{needs:?}");
+
+        let pick = |v: &str| recipe.version_for_go(go(v));
+        assert_eq!(pick("go version go1.27.0 linux/amd64"), Ok(VERSION));
+        assert_eq!(pick("go1.28.1"), Ok(VERSION));
+        // This machine's Fedora Go (#536).
+        assert_eq!(pick("go1.26.5-X:nodwarf5"), Ok("v0.23.0"));
+        // A release candidate of 1.27 is not 1.27.0 yet.
+        assert_eq!(pick("go1.27rc1"), Ok("v0.23.0"));
+        assert_eq!(pick("go1.25.3"), Ok("v0.21.1"));
+        assert_eq!(pick("go1.24.1"), Ok("v0.18.1"));
+        assert_eq!(pick("go1.24.2"), Ok("v0.20.0"));
+        // Older than any: the oldest Go any of them needs.
+        assert_eq!(pick("go1.22.9"), Err("1.23.4"));
+        // An unknown Go: the pin, and Go says what it needs.
+        assert_eq!(recipe.version_for_go(None), Ok(VERSION));
+    }
+
+    #[test]
+    fn go_versions_parse() {
+        use crate::registry::parse_go_version as go;
+        assert_eq!(
+            go("go version go1.26.5-X:nodwarf5 linux/amd64"),
+            Some((1, 26, 5))
+        );
+        assert_eq!(go("go1.25"), Some((1, 25, 0)));
+        assert_eq!(go("1.24.2"), Some((1, 24, 2)));
+        assert_eq!(go("go1.27beta1"), Some((1, 26, u32::MAX)));
+        assert_eq!(go("devel"), None);
     }
 
     #[test]

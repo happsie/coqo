@@ -488,11 +488,72 @@ pub enum InstallRecipe {
     GoInstall {
         /// The module.
         module: String,
-        /// The pinned version.
+        /// The pinned version: the newest, for the newest Go.
         version: String,
         /// The binary it builds.
         bin: String,
+        /// The version to install per Go toolchain, newest first, the first
+        /// being `version`: the newest one the user's Go builds is
+        /// installed ([`InstallRecipe::version_for_go`]), so Go never has to
+        /// fetch a newer toolchain. Empty: `version`, whatever the Go.
+        by_go: Vec<GoPin>,
     },
+}
+
+/// A `go install` version and the oldest Go that builds it (the `go` line
+/// of its `go.mod`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GoPin {
+    /// The oldest Go toolchain that builds it: `1.26.0`.
+    pub go: String,
+    /// The module version: `v0.23.0`.
+    pub version: String,
+}
+
+impl GoPin {
+    /// `version`, built by Go `go` and newer.
+    pub fn new(go: &str, version: &str) -> Self {
+        Self {
+            go: go.to_owned(),
+            version: version.to_owned(),
+        }
+    }
+}
+
+/// A Go toolchain's version in `go version` or `go env GOVERSION` output:
+/// `go1.26.5-X:nodwarf5` is `(1, 26, 5)` and `1.25` is `(1, 25, 0)`. A
+/// pre-release (`go1.27rc1`) comes before its release, after every
+/// `1.26.x`.
+pub fn parse_go_version(text: &str) -> Option<(u32, u32, u32)> {
+    let word = text.split_whitespace().find_map(|w| {
+        let w = w.strip_prefix("go").unwrap_or(w);
+        w.starts_with(|c: char| c.is_ascii_digit()).then_some(w)
+    })?;
+    fn number(rest: &mut &str) -> Option<u32> {
+        let end = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let n = rest[..end].parse().ok()?;
+        *rest = &rest[end..];
+        Some(n)
+    }
+    let mut rest = word;
+    let major = number(&mut rest)?;
+    let (mut minor, mut patch, mut pre) = (0, 0, false);
+    if let Some(r) = rest.strip_prefix('.') {
+        rest = r;
+        minor = number(&mut rest)?;
+        if let Some(r) = rest.strip_prefix('.') {
+            rest = r;
+            patch = number(&mut rest)?;
+        } else {
+            pre = rest.starts_with("rc") || rest.starts_with("beta");
+        }
+    }
+    Some(match minor.checked_sub(1) {
+        Some(before) if pre => (major, before, u32::MAX),
+        _ => (major, minor, patch),
+    })
 }
 
 impl InstallRecipe {
@@ -534,6 +595,25 @@ impl InstallRecipe {
             .replace("{version}", version)
             .replace("{asset}", &asset.asset);
         Some((asset, url))
+    }
+
+    /// The version to install with Go `go` ([`parse_go_version`]'s): the
+    /// newest of an [`InstallRecipe::GoInstall`]'s `by_go` that it builds.
+    /// `Err` with the oldest Go any of them needs when `go` is older than
+    /// that; the pinned version when `go` is unknown or the recipe has no
+    /// per-Go versions.
+    pub fn version_for_go(&self, go: Option<(u32, u32, u32)>) -> Result<&str, &str> {
+        let (Self::GoInstall { by_go, .. }, Some(have)) = (self, go) else {
+            return Ok(self.version());
+        };
+        let Some(oldest) = by_go.last() else {
+            return Ok(self.version());
+        };
+        by_go
+            .iter()
+            .find(|p| parse_go_version(&p.go).is_some_and(|needs| needs <= have))
+            .map(|p| p.version.as_str())
+            .ok_or(oldest.go.as_str())
     }
 
     fn summary(&self, runtime: Option<&Runtime>) -> InstallInfo {

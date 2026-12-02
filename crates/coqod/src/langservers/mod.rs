@@ -22,8 +22,10 @@
 //!   --ignore-scripts <package>@<version>`: no package's install scripts
 //!   run (none of the pinned servers needs one); npm checks the registry's
 //!   integrity hashes.
-//! - **GoInstall:** `GOBIN=<staging> go install <module>@<version>`; Go
-//!   checks the module against its checksum database.
+//! - **GoInstall:** `GOBIN=<staging> GOTOOLCHAIN=local go install
+//!   <module>@<version>`, the version being the newest the user's Go
+//!   builds (#536); Go checks the module against its checksum database and
+//!   never fetches a toolchain.
 //!
 //! **Atomic.** Everything goes into `<id>/.staging-<version>-<random>/`
 //! first; only a finished, verified install is renamed to `<version>/`,
@@ -127,6 +129,8 @@ struct State {
     errors: HashMap<String, String>,
     /// Runtime checks: when, and why it is missing (`None`: fine).
     runtimes: HashMap<String, (Instant, Option<String>)>,
+    /// The Go check: when, and the Go found with its version.
+    go: Option<(Instant, runtime::GoFound)>,
 }
 
 #[derive(Debug)]
@@ -326,12 +330,12 @@ impl LangServers {
                 approximate: true,
                 runtime,
             },
-            InstallRecipe::GoInstall {
-                module, version, ..
-            } => InstallOffer {
+            InstallRecipe::GoInstall { module, .. } => InstallOffer {
                 method: "goInstall".into(),
                 what: module.clone(),
-                version: version.clone(),
+                version: self
+                    .install_version(def)
+                    .unwrap_or_else(|_| recipe.version().to_owned()),
                 from: "the Go module proxy, with your Go".into(),
                 bytes: approx_bytes(&def.id),
                 approximate: true,
@@ -385,6 +389,47 @@ impl LangServers {
         out
     }
 
+    /// The Go on `PATH` and its version. Blocking; cached a little.
+    fn go_found(&self) -> runtime::GoFound {
+        if let Some((at, found)) = &self.state().go
+            && at.elapsed() < RUNTIME_TTL
+        {
+            return found.clone();
+        }
+        let found = runtime::go_version(&self.inner.config.env);
+        self.state().go = Some((Instant::now(), found.clone()));
+        found
+    }
+
+    /// The version of `def` to install here: the pinned one, or for a
+    /// `go install` the newest the user's Go builds (#536). `Err`: why
+    /// none can be, for people. Blocking (it may run `go version`).
+    fn install_version(&self, def: &ServerDef) -> Result<String, String> {
+        let Some(recipe) = &def.install else {
+            return Err(format!("Coqo has no way to install {}.", def.name));
+        };
+        let InstallRecipe::GoInstall { by_go, bin, .. } = recipe else {
+            return Ok(recipe.version().to_owned());
+        };
+        if by_go.is_empty() {
+            return Ok(recipe.version().to_owned());
+        }
+        let Some((go, have)) = self.go_found() else {
+            // No Go: the runtime check says so.
+            return Ok(recipe.version().to_owned());
+        };
+        recipe
+            .version_for_go(have)
+            .map(str::to_owned)
+            .map_err(|needs| {
+                let (major, minor, patch) = have.unwrap_or_default();
+                format!(
+                    "{bin} needs Go {needs} or newer to build; found Go {major}.{minor}.{patch} at {}. Update Go from go.dev, then Install again.",
+                    go.display()
+                )
+            })
+    }
+
     /// Why `def` can't be installed and run here (a missing runtime), or
     /// `None`. Blocking (it runs `java -version`); cached a little.
     fn runtime_problem(&self, def: &ServerDef) -> Option<String> {
@@ -410,7 +455,7 @@ impl LangServers {
                 return problem;
             }
         }
-        None
+        self.install_version(def).err()
     }
 
     // ---- reading -----------------------------------------------------------------
@@ -420,7 +465,10 @@ impl LangServers {
         let resolution: Resolution =
             registry::resolve(def, &self.lookup(&def.id, project.to_vec()));
         let installed = managed::installed_versions(self.root(), &def.id);
-        let pinned = def.install.as_ref().map(|r| r.version().to_owned());
+        let pinned = def.install.as_ref().map(|r| {
+            self.install_version(def)
+                .unwrap_or_else(|_| r.version().to_owned())
+        });
         let in_use = resolution.program.as_ref().map(|p| InUse {
             path: p.display().to_string(),
             source: resolution.source.unwrap_or(CommandSource::Path),
@@ -674,7 +722,14 @@ impl LangServers {
             .install
             .clone()
             .ok_or_else(|| blocked(&id, format!("Coqo has no way to install {}.", def.name)))?;
-        let version = recipe.version().to_owned();
+        let version = {
+            let me = self.clone();
+            let d = Arc::clone(def);
+            tokio::task::spawn_blocking(move || me.install_version(&d))
+                .await
+                .map_err(|e| ErrorObject::internal(e.to_string()))?
+                .map_err(|why| blocked(&id, why))?
+        };
         if !managed::is_version_name(&version) {
             return Err(failed(&id, "io", format!("{version:?} is not a version")));
         }
@@ -734,7 +789,7 @@ impl LangServers {
             )
         })?;
 
-        let work = self.fetch(def, &recipe, &staging, &unpacked, progress);
+        let work = self.fetch(def, &recipe, &version, &staging, &unpacked, progress);
         let result = tokio::select! {
             r = work => r,
             () = token.cancelled() => Err(failed(&id, "cancelled", format!("The {} install was cancelled; nothing was installed.", def.name))),
@@ -785,11 +840,12 @@ impl LangServers {
         Ok(version)
     }
 
-    /// Fetch `recipe` into `unpacked` (inside `staging`).
+    /// Fetch `recipe`'s `version` into `unpacked` (inside `staging`).
     async fn fetch(
         &self,
         def: &Arc<ServerDef>,
         recipe: &InstallRecipe,
+        version: &str,
         staging: &Path,
         unpacked: &Path,
         progress: &InstallProgress,
@@ -903,9 +959,7 @@ impl LangServers {
                     .current_dir(unpacked);
                 self.run_tool(id, "npm", cmd).await
             }
-            InstallRecipe::GoInstall {
-                module, version, ..
-            } => {
+            InstallRecipe::GoInstall { module, bin, .. } => {
                 let go = self
                     .inner
                     .config
@@ -917,8 +971,13 @@ impl LangServers {
                 cmd.arg("install")
                     .arg(format!("{module}@{version}"))
                     .env("GOBIN", unpacked)
+                    // The user's Go builds it, or it fails and says so; Go
+                    // never fetches a toolchain behind their back (#536).
+                    .env("GOTOOLCHAIN", "local")
                     .current_dir(unpacked);
-                self.run_tool(id, "go", cmd).await
+                self.run_tool(id, "go", cmd)
+                    .await
+                    .map_err(|e| go_too_old(e, bin, version))
             }
         }
     }
@@ -965,6 +1024,25 @@ impl LangServers {
             ),
         ))
     }
+}
+
+/// `go install`'s "requires go >= 1.27.0 (running go 1.26.5; ...)" as the
+/// one thing to do; any other error as it was.
+fn go_too_old(mut e: ErrorObject, bin: &str, version: &str) -> ErrorObject {
+    let word = |after: &str| {
+        let at = e.message.find(after)? + after.len();
+        let rest = &e.message[at..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == ';' || c == ')')
+            .unwrap_or(rest.len());
+        Some(rest[..end].to_owned()).filter(|w| !w.is_empty())
+    };
+    if let (Some(needs), Some(have)) = (word("requires go >= "), word("(running go ")) {
+        e.message = format!(
+            "{bin} {version} needs Go {needs} or newer to build; you have Go {have}. Update Go from go.dev, then Install again; nothing was installed."
+        );
+    }
+    e
 }
 
 /// Keep the version in use and the newest other one; delete the rest.

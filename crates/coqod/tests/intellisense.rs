@@ -107,6 +107,7 @@ fn registry() -> Registry {
                 module: "golang.org/x/tools/gopls".into(),
                 version: "v0.0.0".into(),
                 bin: "gopls".into(),
+                by_go: Vec::new(),
             },
             None,
         ),
@@ -119,6 +120,7 @@ fn recipe(bin: &str) -> InstallRecipe {
         module: "example.com/fake".into(),
         version: "v0.0.0".into(),
         bin: bin.into(),
+        by_go: Vec::new(),
     }
 }
 
