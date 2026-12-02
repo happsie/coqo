@@ -11,11 +11,14 @@
 //! - the default provider (the user's own Claude Code over ACP when it is
 //!   available, PLAN §7.3), titled "Commit message", with no workspace (so
 //!   it isn't listed under CHATS and no workspace permission rule applies);
-//! - the mode that asks before every change (Claude Code's `default`,
-//!   "Manual"), so anything but an answer is a permission request, and
-//!   every one is rejected;
-//! - the cheapest settings the agent offers, for this session only: a Haiku
-//!   model if there is one, else the lowest effort;
+//! - the mode that asks before every change, as the provider names it
+//!   ([`ProviderRoles::asking_mode`]), so anything but an answer is a
+//!   permission request, and every one is rejected. A provider that names
+//!   none, or a session that can't be put in it, doesn't draft: its mode
+//!   might act without asking;
+//! - the cheapest settings the agent offers, for this session only: the
+//!   provider's cheap model ([`ProviderRoles::cheap_model`]) if the session
+//!   offers it, else the lowest effort;
 //! - one prompt with the staged diff (`HEAD` → index, capped) and the last
 //!   commit subjects, asking for the message only and no tools;
 //! - closed when the reply is in, or when the user cancels.
@@ -25,9 +28,9 @@ use coqo_protocol::{
     methods::{
         agents::{
             self as agm, ConfigOptionKind, ConfigValue, ContentBlock, CreateSessionParams,
-            PermissionOptionKind, PermissionOutcome, PermissionRequest, ProviderInfo,
-            RespondPermissionParams, SessionConfigOption, SessionId, SessionModes, SessionParams,
-            SessionUpdate, StopReason, config_category,
+            ModeChange, PermissionOptionKind, PermissionOutcome, PermissionRequest, ProviderInfo,
+            ProviderRoles, RespondPermissionParams, SessionConfigOption, SessionId, SessionParams,
+            SessionSnapshot, SessionUpdate, StopReason, config_category, current_mode, mode_change,
         },
         git::{self as gm, ChangedFile, DiffSide, FileDiff, LineKind},
         workspace::{RootId, WorkspaceId},
@@ -42,11 +45,9 @@ use crate::daemon::{Daemon, DaemonEvent};
 
 /// The draft session's title.
 pub const SESSION_TITLE: &str = "Commit message";
-/// The mode a draft runs in, when the agent has it: Claude Code's "Manual",
-/// which asks before every change. Not `plan`: Claude Code runs plan mode
-/// on a model of its own, whatever the session's model says. Claude's id:
-/// #640 has the provider name the role instead.
-const ASKING_MODE: &str = "default";
+/// Why a draft won't run in the session's mode.
+const NOT_ASKING: &str =
+    "Didn't draft: the agent couldn't be put in a mode that asks before every change";
 
 /// The button's tooltip while the provider list loads.
 const LOOKING: &str = "Looking for an agent…";
@@ -158,8 +159,7 @@ impl CommitDrafter {
         self.state == DraftState::Drafting
     }
 
-    /// The provider a draft goes to: Claude Code when it is available, else
-    /// the first available one.
+    /// The provider a draft goes to: the preferred available one.
     pub fn provider(&self) -> Option<&ProviderInfo> {
         preferred_provider(self.providers.as_deref()?)
     }
@@ -187,6 +187,9 @@ impl CommitDrafter {
                 })
                 .unwrap_or_else(|| "No agent provider is installed yet".into());
             return Some(format!("No agent to draft with: {why}"));
+        }
+        if let Some(why) = preferred_provider(providers).and_then(cannot_draft) {
+            return Some(why);
         }
         (staged == 0).then(|| "Stage changes to draft a message".into())
     }
@@ -300,12 +303,14 @@ async fn draft(
         .await
         .map_err(|e| format!("Couldn't find an agent: {e}"))?;
     let provider = preferred_provider(&providers)
-        .ok_or_else(|| "No agent is available to draft a message".to_owned())?
-        .id
-        .clone();
+        .ok_or_else(|| "No agent is available to draft a message".to_owned())?;
+    if let Some(why) = cannot_draft(provider) {
+        return Err(why);
+    }
+    let roles = provider.roles.clone();
     let info = call::<agm::Create>(
         CreateSessionParams {
-            provider,
+            provider: provider.id.clone(),
             cwd: request.cwd.clone(),
             workspace: None,
             title: Some(SESSION_TITLE.into()),
@@ -331,7 +336,7 @@ async fn draft(
         let _ = call::<agm::Close>(SessionParams { session }, cx).await;
         return Err(CANCELLED.into());
     }
-    let reply = converse(&session, prompt, cx).await;
+    let reply = converse(&session, &roles, prompt, cx).await;
     // Whatever happened, the session is done (closing it again after a
     // cancel is harmless).
     let _ = call::<agm::Close>(SessionParams { session }, cx).await;
@@ -345,9 +350,21 @@ async fn draft(
     Ok(message)
 }
 
+/// Why `provider` can't draft, if it can't: it names no mode that asks
+/// before every change.
+fn cannot_draft(provider: &ProviderInfo) -> Option<String> {
+    provider.roles.asking_mode.is_none().then(|| {
+        format!(
+            "{} can't draft: it names no mode that asks before every change",
+            provider.name
+        )
+    })
+}
+
 /// Set the session up, send `prompt`, and collect the reply.
 async fn converse(
     session: &SessionId,
+    roles: &ProviderRoles,
     prompt: String,
     cx: &mut AsyncApp,
 ) -> Result<String, String> {
@@ -356,24 +373,14 @@ async fn converse(
     };
     // The provider has started: its modes and config options are in. The
     // mode goes first, as a mode can change the model: the cheap settings
-    // are chosen from the options as they are after it.
+    // are chosen from the options as they are after it. Without the
+    // asking mode there is no draft: the session's mode might act without
+    // asking, leaving nothing to reject.
+    let asking = roles.asking_mode.as_deref().ok_or(NOT_ASKING)?;
     let snapshot = call::<agm::Get>(params(), cx).await?;
-    let snapshot = match asking_mode(snapshot.modes.as_ref()) {
-        Some(mode) => {
-            // Best effort: a refused setting leaves the agent's default.
-            let _ = call::<agm::SetMode>(
-                agm::SetModeParams {
-                    session: session.clone(),
-                    mode_id: mode,
-                },
-                cx,
-            )
-            .await;
-            call::<agm::Get>(params(), cx).await?
-        }
-        None => snapshot,
-    };
-    for (config_id, value) in cheap_settings(&snapshot.config_options) {
+    let snapshot = in_mode(session, snapshot, asking, cx).await?;
+    for (config_id, value) in cheap_settings(&snapshot.config_options, roles.cheap_model.as_deref())
+    {
         let _ = call::<agm::SetConfigOption>(
             agm::SetConfigOptionParams {
                 session: session.clone(),
@@ -457,9 +464,65 @@ fn reject(request: &PermissionRequest) -> PermissionOutcome {
         })
 }
 
+/// Put `session` (as `snapshot` has it) in mode `mode`, through its
+/// session modes or a `mode` config option, and return the snapshot after.
+/// An error if it doesn't offer the mode or doesn't end up in it.
+async fn in_mode(
+    session: &SessionId,
+    snapshot: SessionSnapshot,
+    mode: &str,
+    cx: &mut AsyncApp,
+) -> Result<SessionSnapshot, String> {
+    if current_mode(snapshot.modes.as_ref(), &snapshot.config_options) == Some(mode) {
+        return Ok(snapshot);
+    }
+    let change =
+        mode_change(snapshot.modes.as_ref(), &snapshot.config_options, mode).ok_or(NOT_ASKING)?;
+    // A refused change shows in the snapshot after.
+    let _ = match change {
+        ModeChange::Mode(mode_id) => {
+            call::<agm::SetMode>(
+                agm::SetModeParams {
+                    session: session.clone(),
+                    mode_id,
+                },
+                cx,
+            )
+            .await
+        }
+        ModeChange::ConfigOption { config_id, value } => {
+            call::<agm::SetConfigOption>(
+                agm::SetConfigOptionParams {
+                    session: session.clone(),
+                    config_id,
+                    value: ConfigValue::Value(value),
+                },
+                cx,
+            )
+            .await
+        }
+    };
+    let snapshot = call::<agm::Get>(
+        SessionParams {
+            session: session.clone(),
+        },
+        cx,
+    )
+    .await?;
+    if current_mode(snapshot.modes.as_ref(), &snapshot.config_options) == Some(mode) {
+        Ok(snapshot)
+    } else {
+        Err(NOT_ASKING.into())
+    }
+}
+
 /// The settings that make a draft cheap and quick, for this session only:
-/// a Haiku model if the agent offers one, else the lowest effort.
-pub fn cheap_settings(options: &[SessionConfigOption]) -> Vec<(String, ConfigValue)> {
+/// the provider's cheap model (`cheap_model`, a part of a model's value or
+/// name, without case) if the session offers it, else the lowest effort.
+pub fn cheap_settings(
+    options: &[SessionConfigOption],
+    cheap_model: Option<&str>,
+) -> Vec<(String, ConfigValue)> {
     let select = |o: &SessionConfigOption| match &o.kind {
         ConfigOptionKind::Select {
             current_value,
@@ -467,23 +530,27 @@ pub fn cheap_settings(options: &[SessionConfigOption]) -> Vec<(String, ConfigVal
         } => Some((current_value.clone(), options.clone())),
         ConfigOptionKind::Boolean { .. } => None,
     };
-    let model = options
-        .iter()
-        .filter(|o| o.is(config_category::MODEL) || o.id == "model")
-        .find_map(|o| {
-            let (current, values) = select(o)?;
-            let haiku = values.iter().find(|v| {
-                v.value.to_lowercase().contains("haiku") || v.name.to_lowercase().contains("haiku")
-            })?;
-            (haiku.value != current)
-                .then(|| (o.id.clone(), ConfigValue::Value(haiku.value.clone())))
-        });
-    let has_haiku = model.is_some()
-        || options.iter().any(|o| {
-            (o.is(config_category::MODEL) || o.id == "model")
-                && select(o).is_some_and(|(current, _)| current.to_lowercase().contains("haiku"))
-        });
-    if has_haiku {
+    let cheap = cheap_model.map(str::to_lowercase).filter(|c| !c.is_empty());
+    let is_cheap = |text: &str| {
+        cheap
+            .as_deref()
+            .is_some_and(|c| text.to_lowercase().contains(c))
+    };
+    let models = || {
+        options
+            .iter()
+            .filter(|o| o.is(config_category::MODEL) || o.id == "model")
+    };
+    let model = models().find_map(|o| {
+        let (current, values) = select(o)?;
+        let cheap = values
+            .iter()
+            .find(|v| is_cheap(&v.value) || is_cheap(&v.name))?;
+        (cheap.value != current).then(|| (o.id.clone(), ConfigValue::Value(cheap.value.clone())))
+    });
+    let on_cheap = model.is_some()
+        || models().any(|o| select(o).is_some_and(|(current, _)| is_cheap(&current)));
+    if on_cheap {
         return model.into_iter().collect();
     }
     options
@@ -499,16 +566,6 @@ pub fn cheap_settings(options: &[SessionConfigOption]) -> Vec<(String, ConfigVal
         })
         .into_iter()
         .collect()
-}
-
-/// The agent's mode that asks before every change, if it has one and isn't
-/// in it (the user's default may be one that acts on its own, such as
-/// Claude Code's `auto` or `acceptEdits`).
-fn asking_mode(modes: Option<&SessionModes>) -> Option<String> {
-    let modes = modes?;
-    (modes.current_mode_id != ASKING_MODE
-        && modes.available_modes.iter().any(|m| m.id == ASKING_MODE))
-    .then(|| ASKING_MODE.to_owned())
 }
 
 /// The prompt for what `request.root` has staged.
@@ -758,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn cheap_settings_prefer_haiku_then_low_effort() {
+    fn cheap_settings_prefer_the_named_cheap_model_then_low_effort() {
         let model = |current| {
             select(
                 "model",
@@ -773,22 +830,23 @@ mod tests {
             "high",
             &["low", "medium", "high"],
         );
+        let haiku = Some("Haiku");
         assert_eq!(
-            cheap_settings(&[model("opus"), effort.clone()]),
+            cheap_settings(&[model("opus"), effort.clone()], haiku),
             [(
                 "model".to_owned(),
                 ConfigValue::Value("claude-haiku-4-5".into())
             )]
         );
-        // Already on Haiku: nothing to change.
-        assert!(cheap_settings(&[model("claude-haiku-4-5"), effort.clone()]).is_empty());
-        // No Haiku: the lowest effort.
+        // Already on it: nothing to change.
+        assert!(cheap_settings(&[model("claude-haiku-4-5"), effort.clone()], haiku).is_empty());
+        // The session doesn't offer it, or the provider names none: the
+        // lowest effort.
+        let low = [("effort".to_owned(), ConfigValue::Value("low".into()))];
         let no_haiku = select("model", config_category::MODEL, "opus", &["opus", "sonnet"]);
-        assert_eq!(
-            cheap_settings(&[no_haiku, effort]),
-            [("effort".to_owned(), ConfigValue::Value("low".into()))]
-        );
-        assert!(cheap_settings(&[]).is_empty());
+        assert_eq!(cheap_settings(&[no_haiku, effort.clone()], haiku), low);
+        assert_eq!(cheap_settings(&[model("opus"), effort], None), low);
+        assert!(cheap_settings(&[], haiku).is_empty());
     }
 
     #[test]

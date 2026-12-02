@@ -12161,6 +12161,10 @@
           "description": "Display name.",
           "type": "string"
         },
+        "roles": {
+          "$ref": "#/$defs/ProviderRoles",
+          "description": "Which of its modes and models play a part Coqo needs; absent when it\nnames none."
+        },
         "status": {
           "anyOf": [
             {
@@ -12223,6 +12227,33 @@
           "type": "string"
         }
       ]
+    },
+    "ProviderRoles": {
+      "description": "Which of a provider's modes and models play a part Coqo needs (#640).\nACP has no standard for these, so the provider names them. Each is\noptional; without it, the feature that needs it falls back safely.\n\nA mode is named by its id: an id of the session's modes, or a value of\nits `mode` config option (an agent may offer either, or both).",
+      "properties": {
+        "askingMode": {
+          "description": "The mode that asks before every change: commit drafts run in it,\nand every request is turned down. Without it, Coqo won't draft with\nthis provider, as its mode might act without asking.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cheapModel": {
+          "description": "The cheap, quick model for small jobs such as commit drafts: a part\nof a value or name of the session's `model` option, matched without\ncase (so a dated model id still matches). Without it, or when no\nmodel matches, a draft runs at the lowest effort instead.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "planMode": {
+          "description": "The read-only planning mode: a session under skeleton mode `always`\nstarts in it. Without it, the session keeps its mode, and edits are\nstill refused until a skeleton is approved.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "ProviderStatus": {
       "description": "Whether a provider can start sessions on this machine, such as Claude\nCode being installed and the ACP adapter set up.",

@@ -126,6 +126,41 @@ pub struct ProviderCapabilities {
     pub embedded_context: bool,
 }
 
+/// Which of a provider's modes and models play a part Coqo needs (#640).
+/// ACP has no standard for these, so the provider names them. Each is
+/// optional; without it, the feature that needs it falls back safely.
+///
+/// A mode is named by its id: an id of the session's modes, or a value of
+/// its `mode` config option (an agent may offer either, or both).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderRoles {
+    /// The read-only planning mode: a session under skeleton mode `always`
+    /// starts in it. Without it, the session keeps its mode, and edits are
+    /// still refused until a skeleton is approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_mode: Option<String>,
+    /// The mode that asks before every change: commit drafts run in it,
+    /// and every request is turned down. Without it, Coqo won't draft with
+    /// this provider, as its mode might act without asking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking_mode: Option<String>,
+    /// The cheap, quick model for small jobs such as commit drafts: a part
+    /// of a value or name of the session's `model` option, matched without
+    /// case (so a dated model id still matches). Without it, or when no
+    /// model matches, a draft runs at the lowest effort instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cheap_model: Option<String>,
+}
+
+impl ProviderRoles {
+    /// Whether it names nothing.
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// The id of the Claude Code provider (`coqo-agent-claude`, over the ACP
 /// adapter). Clients prefer it for a new session when it is available.
 pub const CLAUDE_PROVIDER_ID: &str = "claude-acp";
@@ -154,6 +189,10 @@ pub struct ProviderInfo {
     /// the provider has nothing to report (always ready).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<ProviderStatus>,
+    /// Which of its modes and models play a part Coqo needs; absent when it
+    /// names none.
+    #[serde(default, skip_serializing_if = "ProviderRoles::is_empty")]
+    pub roles: ProviderRoles,
 }
 
 /// Whether a provider can start sessions on this machine, such as Claude
@@ -735,6 +774,53 @@ impl SessionModes {
             self.current_mode_id.clone_from(current);
         }
     }
+}
+
+/// A session's current mode: its session modes' current one, else the
+/// value of its `mode` config option.
+pub fn current_mode<'a>(
+    modes: Option<&'a SessionModes>,
+    options: &'a [SessionConfigOption],
+) -> Option<&'a str> {
+    modes.map(|m| m.current_mode_id.as_str()).or_else(|| {
+        options.iter().find_map(|o| match &o.kind {
+            ConfigOptionKind::Select { current_value, .. } if o.is(config_category::MODE) => {
+                Some(current_value.as_str())
+            }
+            _ => None,
+        })
+    })
+}
+
+/// How to put a session in a mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModeChange {
+    /// `sessions/setMode` with this mode id.
+    Mode(String),
+    /// `sessions/setConfigOption`: the `mode` config option `config_id`
+    /// to `value`.
+    ConfigOption { config_id: String, value: String },
+}
+
+/// How to put a session with `modes` and `options` in mode `id`: through
+/// its session modes if they have it, else through a `mode` config option
+/// that takes it. `None` if it offers no such mode either way.
+pub fn mode_change(
+    modes: Option<&SessionModes>,
+    options: &[SessionConfigOption],
+    id: &str,
+) -> Option<ModeChange> {
+    if modes.is_some_and(|m| m.available_modes.iter().any(|m| m.id == id)) {
+        return Some(ModeChange::Mode(id.to_owned()));
+    }
+    let value = ConfigValue::Value(id.to_owned());
+    options
+        .iter()
+        .find(|o| o.is(config_category::MODE) && o.accepts(&value))
+        .map(|o| ModeChange::ConfigOption {
+            config_id: o.id.clone(),
+            value: id.to_owned(),
+        })
 }
 
 /// Sets the `mode` config options in `options` to `mode_id` (a
@@ -2934,6 +3020,67 @@ mod tests {
         assert_eq!(
             auto_compact_setting("claude-acp"),
             "agents.claude-acp.auto_compact_at"
+        );
+    }
+
+    /// A mode a provider names (#640) is reached through session modes or
+    /// a `mode` config option, whichever has it.
+    #[test]
+    fn a_named_mode_is_reached_through_modes_or_a_mode_option() {
+        let mode = |id: &str| SessionMode {
+            id: id.into(),
+            name: id.into(),
+            description: None,
+        };
+        let modes = SessionModes {
+            current_mode_id: "ask".into(),
+            available_modes: vec![mode("ask"), mode("auto")],
+        };
+        let option = |current: &str| SessionConfigOption {
+            id: "persona".into(),
+            name: "Mode".into(),
+            description: None,
+            category: Some(config_category::MODE.into()),
+            kind: ConfigOptionKind::Select {
+                current_value: current.into(),
+                options: ["ask", "architect"]
+                    .map(|v| ConfigOptionValue {
+                        value: v.into(),
+                        name: v.into(),
+                        description: None,
+                        group: None,
+                    })
+                    .to_vec(),
+            },
+        };
+        assert_eq!(current_mode(Some(&modes), &[]), Some("ask"));
+        assert_eq!(
+            current_mode(None, &[option("architect")]),
+            Some("architect")
+        );
+        assert_eq!(current_mode(None, &[]), None);
+        assert_eq!(
+            mode_change(Some(&modes), &[option("ask")], "auto"),
+            Some(ModeChange::Mode("auto".into()))
+        );
+        assert_eq!(
+            mode_change(Some(&modes), &[option("ask")], "architect"),
+            Some(ModeChange::ConfigOption {
+                config_id: "persona".into(),
+                value: "architect".into()
+            })
+        );
+        assert_eq!(mode_change(Some(&modes), &[], "plan"), None);
+        assert_eq!(mode_change(None, &[], "plan"), None);
+
+        assert!(ProviderRoles::default().is_empty());
+        let roles = ProviderRoles {
+            plan_mode: Some("architect".into()),
+            ..ProviderRoles::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&roles).unwrap(),
+            json!({"planMode": "architect"})
         );
     }
 }

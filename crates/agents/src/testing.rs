@@ -27,8 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentState, AgentTools, ConfigOptionKind, ConfigOptionValue, ConfigValue, ContentBlock,
-    PermissionOutcome, ProviderCapabilities, ProviderStatus, SessionConfigOption, SessionMode,
-    SessionModes, StopReason, config_category,
+    PermissionOutcome, ProviderCapabilities, ProviderRoles, ProviderStatus, SessionConfigOption,
+    SessionMode, SessionModes, StopReason, config_category,
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -104,6 +104,7 @@ pub enum Call {
 #[derive(Default)]
 struct Script {
     capabilities: ProviderCapabilities,
+    roles: ProviderRoles,
     on_start: Vec<AgentUpdate>,
     on_resume: Vec<AgentUpdate>,
     fail_start: Option<ProviderError>,
@@ -167,6 +168,17 @@ pub fn test_modes() -> SessionModes {
     }
 }
 
+/// The roles a [`ScriptedProvider`] names by default, for
+/// [`test_modes`] and a Haiku-like cheap model: plan mode `plan`, asking
+/// mode `default`, cheap model `haiku`.
+pub fn test_roles() -> ProviderRoles {
+    ProviderRoles {
+        plan_mode: Some("plan".into()),
+        asking_mode: Some("default".into()),
+        cheap_model: Some("haiku".into()),
+    }
+}
+
 /// Config options like Claude's: `model` (Opus or Sonnet, category
 /// `model`), `effort` (Low, Medium or High, `thought_level`) and `fast` (a
 /// toggle, `speed`).
@@ -227,8 +239,9 @@ fn config_options(updates: &[AgentUpdate]) -> Option<Vec<SessionConfigOption>> {
 }
 
 impl ScriptedProvider {
-    /// A provider that can resume and has modes (`default`, `plan`). A
-    /// prompt with no scripted turn left answers "ok".
+    /// A provider that can resume, has modes (`default`, `plan`) and names
+    /// their roles ([`test_roles`]). A prompt with no scripted turn left
+    /// answers "ok".
     pub fn new() -> Self {
         Self {
             script: Arc::new(Script {
@@ -238,6 +251,7 @@ impl ScriptedProvider {
                     images: false,
                     embedded_context: true,
                 },
+                roles: test_roles(),
                 on_start: vec![AgentUpdate::Modes(test_modes())],
                 ..Script::default()
             }),
@@ -252,6 +266,11 @@ impl ScriptedProvider {
     /// Sets the capabilities.
     pub fn capabilities(self, capabilities: ProviderCapabilities) -> Self {
         self.edit(|s| s.capabilities = capabilities)
+    }
+
+    /// Sets the roles it names (by default [`test_roles`]).
+    pub fn roles(self, roles: ProviderRoles) -> Self {
+        self.edit(|s| s.roles = roles)
     }
 
     /// Call `probe` with the mode of each `set_mode`, as the agent gets it
@@ -360,6 +379,10 @@ impl ScriptedProvider {
 impl AgentProvider for ScriptedProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         self.script.capabilities
+    }
+
+    fn roles(&self) -> ProviderRoles {
+        self.script.roles.clone()
     }
 
     fn status(&self) -> Option<ProviderStatus> {

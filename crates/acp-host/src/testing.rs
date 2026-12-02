@@ -87,7 +87,8 @@
 //!   or loaded, from these defaults.
 //! - `FAKE_ACP_PLAIN=1`: a plain ACP agent with none of the Claude
 //!   adapter's shapes (#604): its modes are `ask` ("Ask first", the
-//!   current one) and `auto`, with no `plan`, and `tool <name>`, `bash`,
+//!   current one), `auto` and `architect` (read-only planning under its
+//!   own id), with no `plan`, and `tool <name>`, `bash`,
 //!   `background` and `subagent` send their tool calls with no `_meta`
 //!   (`tool`'s title is the name), and `usage` its `usage_update` with
 //!   none.
@@ -660,7 +661,11 @@ fn modes() -> acp::SessionModeState {
     if flag("FAKE_ACP_PLAIN") {
         return acp::SessionModeState::new(
             acp::SessionModeId::new("ask"),
-            vec![mode("ask", "Ask first"), mode("auto", "Auto")],
+            vec![
+                mode("ask", "Ask first"),
+                mode("auto", "Auto"),
+                mode("architect", "Architect"),
+            ],
         );
     }
     acp::SessionModeState::new(

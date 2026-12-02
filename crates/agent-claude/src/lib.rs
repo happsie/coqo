@@ -39,6 +39,9 @@
 //!   (`_meta.claudeCode.options.plugins`). Nothing goes into the user's
 //!   Claude Code configuration. The setting `claude.plugin` (default on)
 //!   turns it off.
+//! - **Mode and model roles** ([`roles`]): Claude Code's plan mode, its
+//!   mode that asks before every change and its cheap model, by their ids,
+//!   for shared code that must not know them (#640).
 //! - **Billing badge, modes and commands** come from the adapter through the
 //!   ACP host: auth status reduced to kind, label and plan (no email or
 //!   organization), session modes, and the available slash commands and
@@ -113,6 +116,19 @@ pub fn guide() -> String {
         .join("\n")
         .trim()
         .to_owned()
+}
+
+/// Which of Claude Code's modes and models play a part Coqo needs (#640):
+/// `plan`, its read-only plan mode, for skeleton mode `always`; `default`
+/// ("Manual"), which asks before every change, for commit drafts (not
+/// `plan`: Claude Code runs plan mode on a model of its own, whatever the
+/// session's model says); and a Haiku model as the cheap one.
+pub fn roles() -> coqo_agents::model::ProviderRoles {
+    coqo_agents::model::ProviderRoles {
+        plan_mode: Some("plan".into()),
+        asking_mode: Some("default".into()),
+        cheap_model: Some("haiku".into()),
+    }
 }
 
 /// The provider's metadata in `agent_providers`.
