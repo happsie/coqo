@@ -8,8 +8,9 @@
 //! workspace's data folder (`symbols.idx`), so a restart is warm, then
 //! compares it with the files once the file index is ready: a file whose
 //! modification time and size are unchanged is not read again; others are
-//! read and parsed on a few background threads ([`BUILD_THREADS`]), in
-//! batches the searches see as they land. After that it follows the file
+//! read and parsed on a few background threads ([`BUILD_THREADS`]; on
+//! Linux at a lower priority, `BUILD_NICE`, #649), in batches the
+//! searches see as they land. After that it follows the file
 //! index's updates: each watcher batch re-reads the files it names (and
 //! drops the ones gone), a `.gitignore` change or a rescan compares
 //! everything again. Only code files are indexed
