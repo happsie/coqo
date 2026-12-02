@@ -71,19 +71,22 @@ use coqo_ui::{
         MarkerClicked, OverlayAnchor,
     },
     gpui::{
-        AnyElement, AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
-        Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-        Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-        Window, div, px,
+        AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, EventEmitter,
+        FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+        ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+        Subscription, Task, Window, div, px,
     },
     serde_json::{Value, json},
+    text::{MarkdownHost, markdown_document},
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised},
 };
 
 use super::navigation::{
-    Breadcrumbs, FoldAll, FoldImports, OutlinePanel, OutlineToggled, ToggleOutline, UnfoldAll,
+    Breadcrumbs, FoldAll, FoldImports, OutlinePanel, OutlineToggled, PreviewSelected,
+    ToggleOutline, UnfoldAll,
 };
 use super::ops::{self, FileEvent, FileEvents};
+use super::preview::{self, LinkTarget, PreviewMode};
 use crate::{
     daemon::{Daemon, DaemonError, DaemonEvent, EventStream, ServerNotification},
     questions::{
@@ -91,7 +94,7 @@ use crate::{
         ask::{AskEvent, AskPopover},
         popover::{PopoverEvent, QuestionPopover},
     },
-    workspace::{Workspaces, WorkspacesEvent},
+    workspace::{KnownWorkspaces, Workspaces, WorkspacesEvent},
 };
 use coqo_protocol::methods::questions::{Question, QuestionId, QuestionStatus};
 
@@ -366,6 +369,8 @@ pub struct FileEditor {
     blame_wanted: bool,
     /// The outline panel is shown.
     outline_open: bool,
+    /// A markdown file's mode: source, rendered or both (#596).
+    preview: PreviewMode,
     /// The diagnostic sets given to the editor: server and generation (#498).
     diagnostic_sets: Vec<(String, u64)>,
     /// The servers being asked about the hovered code (#498).
@@ -396,8 +401,17 @@ pub fn restore(state: &Value, window: &mut Window, cx: &mut App) -> Option<AnyTa
     let workspace = WorkspaceId(state.get("workspace")?.as_str()?.to_owned());
     let root = RootId(u32::try_from(state.get("root")?.as_u64()?).ok()?);
     let path = state.get("path")?.as_str()?.to_owned();
+    let mode = state
+        .get("preview")
+        .and_then(Value::as_str)
+        .map(PreviewMode::from_name)
+        .unwrap_or_default();
     Some(AnyTab::new(cx.new(|cx| {
-        FileEditor::new(workspace, root, path, window, cx)
+        let mut tab = FileEditor::new(workspace, root, path, window, cx);
+        if preview::is_markdown(tab.file_name()) {
+            tab.preview = mode;
+        }
+        tab
     })))
 }
 
@@ -531,6 +545,7 @@ impl FileEditor {
             blame: None,
             blame_wanted: false,
             outline_open: false,
+            preview: PreviewMode::default(),
             diagnostic_sets: Vec::new(),
             hover_request: Task::ready(()),
             _opening: None,
@@ -641,6 +656,113 @@ impl FileEditor {
         self.outline_open = !self.outline_open;
         self.sync_outline_toggle(cx);
         cx.notify();
+    }
+
+    /// The mode of this tab's preview.
+    #[cfg(test)]
+    pub fn preview_mode(&self) -> PreviewMode {
+        self.preview
+    }
+
+    /// Show the file as source, rendered or both. Only markdown has a
+    /// preview.
+    pub fn set_preview(&mut self, mode: PreviewMode, cx: &mut Context<Self>) {
+        let mode = if preview::is_markdown(self.file_name()) {
+            mode
+        } else {
+            PreviewMode::Source
+        };
+        if self.preview == mode {
+            return;
+        }
+        self.preview = mode;
+        self.sync_preview_toggle(cx);
+        // The layout saves the mode.
+        if let Some(events) = FileEvents::global(cx) {
+            let event = FileEvent::ViewChanged {
+                workspace: self.workspace.clone(),
+                root: self.root,
+                path: self.path.clone(),
+            };
+            events.update(cx, |_, cx| cx.emit(event));
+        }
+        cx.notify();
+    }
+
+    fn sync_preview_toggle(&mut self, cx: &mut Context<Self>) {
+        let mode = preview::is_markdown(self.file_name()).then_some(self.preview);
+        if let Some(session) = &self.session {
+            session
+                .crumbs
+                .update(cx, |crumbs, cx| crumbs.set_preview(mode, cx));
+        }
+    }
+
+    /// Wire the preview: the toggle on the bar, and re-rendering with each
+    /// edit of the buffer while it shows.
+    fn follow_preview(
+        &mut self,
+        crumbs: &Entity<Breadcrumbs>,
+        editor: &Entity<CodeEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_preview_toggle(cx);
+        let select = cx.subscribe_in(crumbs, window, |this, _, PreviewSelected(mode), _, cx| {
+            this.set_preview(*mode, cx)
+        });
+        let follow = CodeEditor::observe_state(editor, cx, |this, cx| {
+            if this.preview.shows_preview() {
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(select);
+        self._subscriptions.push(follow);
+    }
+
+    /// The text the preview renders: the buffer's, not the disk's.
+    pub fn preview_text(&self, cx: &App) -> Option<String> {
+        let session = self.session.as_ref()?;
+        Some(session.editor.read(cx).text(cx))
+    }
+
+    /// The preview pane: the buffer's text rendered.
+    fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (p, m) = {
+            let t = cx.tokens();
+            (t.palette.clone(), t.metrics.clone())
+        };
+        let text = self.preview_text(cx).unwrap_or_default();
+        let (workspace, root, path) = (self.workspace.clone(), self.root, self.path.clone());
+        let root_dir = KnownWorkspaces::global(cx)
+            .and_then(|known| known.read(cx).get(&workspace).cloned())
+            .and_then(|info| info.roots.into_iter().find(|r| r.id == root))
+            .map(|r| std::path::PathBuf::from(r.path));
+        let host = MarkdownHost::default()
+            .on_link({
+                let (workspace, path) = (workspace.clone(), path.clone());
+                move |href, window, cx| {
+                    open_preview_link(&workspace, root, &path, href, window, cx);
+                }
+            })
+            .image_path(move |src| preview::resolve_image(root_dir.as_deref()?, &path, src));
+        div()
+            .id("file-preview")
+            .test_support()
+            .size_full()
+            .overflow_y_scroll()
+            .px(px(28.))
+            .py(px(18.))
+            .text_size(m.text_md)
+            .text_color(p.text.hsla())
+            .child(markdown_document(
+                ElementId::Name(
+                    format!("file-preview-{}", key(&workspace, root, &self.path)).into(),
+                ),
+                text,
+                &host,
+            ))
+            .into_any_element()
     }
 
     fn sync_outline_toggle(&mut self, cx: &mut Context<Self>) {
@@ -1074,6 +1196,8 @@ impl FileEditor {
                 if self.focus.is_focused(window) {
                     editor.update(cx, |editor, cx| editor.focus(window, cx));
                 }
+                let crumbs_for_preview = crumbs.clone();
+                let editor_for_preview = editor.clone();
                 self.session = Some(Session {
                     replica: ClientReplica::new(&open),
                     editor,
@@ -1085,6 +1209,7 @@ impl FileEditor {
                     _outline_toggle: outline_toggle,
                 });
                 self.sync_outline_toggle(cx);
+                self.follow_preview(&crumbs_for_preview, &editor_for_preview, window, cx);
                 self.content = Content::Text;
             }
             Some(session) => match session.replica.resync(&open) {
@@ -2342,6 +2467,29 @@ impl FileEditor {
 
 /// Where a step overlay goes: at its marker if placed, else at its lines,
 /// else at the top.
+/// Follow a link of a markdown preview of `path`: a file of the workspace
+/// opens in Coqo, an address in the browser.
+pub(super) fn open_preview_link(
+    workspace: &WorkspaceId,
+    root: RootId,
+    path: &str,
+    href: &str,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match preview::resolve_link(path, href) {
+        LinkTarget::External(url) => cx.open_url(&url),
+        LinkTarget::File(target) => {
+            let dock = crate::codenav::Navigator::for_window(window, cx)
+                .and_then(|nav| nav.read(cx).dock());
+            if let Some(dock) = dock {
+                crate::questions::navigate::open_file(&dock, workspace, root, &target, window, cx);
+            }
+        }
+        LinkTarget::Nowhere => {}
+    }
+}
+
 fn overlay_anchor(marker: Option<u64>, lines: Option<Range<usize>>) -> OverlayAnchor {
     match (marker, lines) {
         (Some(marker), _) => OverlayAnchor::Marker(marker),
@@ -2463,7 +2611,12 @@ impl TabItem for FileEditor {
     }
 
     fn save(&self, _: &App) -> Value {
-        json!({ "workspace": self.workspace.0, "root": self.root.0, "path": self.path })
+        let mut state =
+            json!({ "workspace": self.workspace.0, "root": self.root.0, "path": self.path });
+        if self.preview != PreviewMode::Source {
+            state["preview"] = self.preview.name().into();
+        }
+        state
     }
 
     fn render_label(&self, _: bool, _: &mut Window, cx: &App) -> Option<AnyElement> {
@@ -2546,15 +2699,31 @@ impl Render for FileEditor {
                         .min_h_0()
                         .pt(px(6.))
                         .flex()
-                        .children(self.blame.clone())
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .child(session.editor.clone()),
-                        )
-                        .when(self.outline_open, |row| row.child(session.outline.clone())),
+                        .when(self.preview.shows_source(), |row| {
+                            row.children(self.blame.clone()).child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(session.editor.clone()),
+                            )
+                        })
+                        .when(self.preview.shows_preview(), |row| {
+                            row.child(
+                                div()
+                                    .id("file-preview-pane")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .when(self.preview == PreviewMode::Split, |d| {
+                                        d.border_l_1().border_color(p.border.hsla())
+                                    })
+                                    .child(self.render_preview(cx)),
+                            )
+                        })
+                        .when(self.outline_open && self.preview.shows_source(), |row| {
+                            row.child(session.outline.clone())
+                        }),
                 )
                 .into_any_element(),
             (Content::Text, None) | (Content::Loading, _) => {

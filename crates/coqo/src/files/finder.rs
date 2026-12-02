@@ -196,7 +196,7 @@ impl RecentFiles {
             }),
             // An undone delete: the files come back to the list as they're
             // opened again.
-            FileEvent::Restored { .. } => {}
+            FileEvent::Restored { .. } | FileEvent::ViewChanged { .. } => {}
         }
         self.save();
     }

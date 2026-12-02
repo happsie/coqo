@@ -32,6 +32,7 @@ pub mod glyph;
 pub mod history;
 pub mod navigation;
 pub mod ops;
+pub mod preview;
 pub mod symbols;
 pub mod tree;
 

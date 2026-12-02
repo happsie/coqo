@@ -77,6 +77,21 @@ The tab is an editor on the daemon's replicated buffer (`files/editor.rs`, ADR 0
 - **Questions and notes** an agent pinned to the file show as gutter markers with a tinted range, and open in a popover anchored to the code ([questions.md](questions.md)).
 - **Find** is gpui-component's search panel: `Ctrl F` / `Cmd F`, replace with `Ctrl H` / `Cmd Shift F`. Folding and multi-cursor (add a cursor above or below) are gpui-component's too.
 
+### Markdown preview (#596)
+
+A `.md`, `.markdown` or `.mdx` tab has a three-icon toggle at the right of its breadcrumb bar: source (`FileCode`), preview (`Eye`) and side by side (`Columns`), each with a tooltip and no key hint. The selected mode is lit like the outline toggle. Other files have no toggle.
+
+- The preview is the chat's markdown renderer (`coqo_ui::text::markdown_document`: headings, lists, highlighted code blocks, tables, images), fed the **buffer's** text, so side by side it follows each keystroke, saved or not.
+- A relative link opens the file in a Coqo tab (an open tab is shown instead of duplicated); the path is resolved against the file's folder, or the root with a leading `/`, and ignored if it leaves the root. `#anchor` links do nothing yet. Other links (`https:`, `mailto:`, ...) open in the browser.
+- A relative image is read from the root's folder; remote and `data:` images load as usual.
+- The mode is saved with the tab in the layout (`preview` in the tab's state, omitted for source), so a restored or split tab keeps it. In preview-only mode the outline panel and blame column are hidden with the source.
+
+![A markdown tab side by side](screenshots/markdown-preview-dark.png)
+
+![The same in the light appearance](screenshots/markdown-preview-light.png)
+
+Regenerate with `COQO_SHOT_DIR=<dir> cargo test -p coqo -- --ignored preview_screenshots`, downscaled to 1440×900.
+
 Remote changes wait while an IME composition is in progress and apply when it ends. After a reconnect the tab reopens its buffer with the same replica id and resyncs (buffer ids don't survive a daemon restart), resending any edits the daemon didn't get.
 
 ## Light appearance
