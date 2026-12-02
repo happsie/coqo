@@ -30,7 +30,7 @@ use crate::{
     commands::PaletteItem,
     daemon::{self, DaemonConfig},
     shell::{DEFAULT_WORKSPACE, Shell},
-    test_support::{Fixture, TIMEOUT, write},
+    test_support::{self, Fixture, TIMEOUT, write},
     workspace,
 };
 
@@ -104,6 +104,12 @@ impl Ui {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Retry `check` until it stops panicking (docs/testing.md); after
+    /// `TIMEOUT` its own assertion fails the test.
+    pub(super) fn wait_until<R>(&mut self, check: impl FnMut(&mut Self) -> R) -> R {
+        test_support::wait_until(self, Self::settle, check)
     }
 
     pub(super) fn press(&mut self, keys: &str) {
