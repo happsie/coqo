@@ -165,7 +165,7 @@ What the #604 review found in shared code, and where each finding goes:
 | `agents` `manager.rs` `PLAN_MODE` | the plan mode's id is `plan` | the plan mode its provider names (`ProviderRoles`), through session modes or a `mode` config option; none named: no plan mode, and the skeleton gate still refuses edits | fixed in #640 |
 | `git/draft.rs` `ASKING_MODE`, `cheap_settings` | the `default` mode asks; Haiku is cheap | the asking mode and cheap model its provider names; no asking mode named: no draft (the button says why); no cheap model: lowest effort | fixed in #640 |
 | `agent-claude` guide, `pr_view/walkthrough.rs` | the guide and the walkthrough skill reach Claude only; the prompt branches on the provider id | no guide; a skill it doesn't have | #641 |
-| chat `mod.rs` `PREFERRED_PROVIDER` | Claude first | the first available provider | #642 |
+| chat `mod.rs` `PREFERRED_PROVIDER` | Claude first | the user's `agents.default` (empty: Claude Code, the built-in default in `coqo::settings`), else the first available provider | fixed in #642 |
 | chat sign-in help | "run `claude` and use `/login`" | neutral text, provider's `description` | fixed in #604 |
 | chat rules note, context tooltip | "Claude's permission requests", "Claude Code compacts" | neutral text | fixed in #604 |
 | live tool calls, subagents (#603) | the adapter's `_meta.terminal_*` and `_meta.claudeCode.parentToolUseId` | running rows from `status`; a call still running after its turn is a background row; a flat list | `ClaudeExtensions` in `agent-claude` |

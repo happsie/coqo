@@ -87,6 +87,14 @@ pub const TERMINAL_FONT_FAMILY: &str = "terminal.font_family";
 /// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
 pub const SKELETON_MODE: &str = "skeleton.mode";
 
+/// `agents.default`: the provider id the sessions Coqo starts go to (a new
+/// chat, a question, a review sent to a new chat, a commit draft, a PR
+/// walkthrough); empty is [`BUILT_IN_DEFAULT_AGENT`] (#642).
+pub const AGENTS_DEFAULT: &str = "agents.default";
+/// The default agent while `agents.default` is empty: Claude Code, the
+/// user's own over ACP (PLAN §7.3).
+pub const BUILT_IN_DEFAULT_AGENT: &str = coqo_protocol::methods::agents::CLAUDE_PROVIDER_ID;
+
 /// `git.pull_mode`: `ff-only`, `rebase` or `merge` (ADR 0034).
 pub const PULL_MODE: &str = "git.pull_mode";
 /// `git.auto_fetch_minutes`: fetch every n minutes; 0 is off.
@@ -107,6 +115,7 @@ fn ui_default(key: &str) -> Option<Value> {
         TERMINAL_FONT_SIZE => Value::from(14),
         TERMINAL_FONT_FAMILY => Value::String(String::new()),
         SKELETON_MODE => Value::String("auto".into()),
+        AGENTS_DEFAULT => Value::String(String::new()),
         PULL_MODE => Value::String("ff-only".into()),
         AUTO_FETCH_MINUTES => Value::from(0),
         _ => return None,
@@ -175,6 +184,18 @@ impl Settings {
             .and_then(Value::as_str)
             .and_then(SkeletonMode::parse)
             .unwrap_or_default()
+    }
+
+    /// The provider id new sessions go to first: `agents.default`, else
+    /// [`BUILT_IN_DEFAULT_AGENT`].
+    pub fn default_agent(&self) -> String {
+        self.value(AGENTS_DEFAULT, None)
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(BUILT_IN_DEFAULT_AGENT)
+            .to_owned()
     }
 
     /// The theme the user chose.

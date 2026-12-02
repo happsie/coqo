@@ -43,9 +43,9 @@ pub mod transcript;
 
 use coqo_protocol::methods::{
     agents::{
-        AgentState, CLAUDE_PROVIDER_ID, Create, CreateSessionParams, Get, ProviderAction,
-        ProviderActionRun, ProviderInfo, Providers, Reopen, RunAction, RunActionParams, SessionId,
-        SessionInfo, SessionParams, StartFrom,
+        AgentState, Create, CreateSessionParams, Get, ProviderAction, ProviderActionRun,
+        ProviderInfo, Providers, Reopen, RunAction, RunActionParams, SessionId, SessionInfo,
+        SessionParams, StartFrom,
     },
     codes as app_codes,
     editor::{Position, Range},
@@ -397,18 +397,19 @@ fn list_problem(problem: Problem, cx: &mut App) {
     }
 }
 
-/// The provider that sessions Coqo starts prefer (a new chat, an anchored
-/// question, a review sent to a new chat, a commit-message draft): Claude
-/// Code, until a default-agent setting replaces it (#642).
-pub const PREFERRED_PROVIDER: &str = CLAUDE_PROVIDER_ID;
-
-/// The provider such a session goes to: [`PREFERRED_PROVIDER`] when it is
-/// available, otherwise the first available one.
-pub fn preferred_provider(providers: &[ProviderInfo]) -> Option<&ProviderInfo> {
+/// The provider a session Coqo starts goes to (a new chat, an anchored
+/// question, a review sent to a new chat, a commit draft, a PR
+/// walkthrough): `preferred` (the user's default agent,
+/// [`Settings::default_agent`](crate::settings::Settings::default_agent))
+/// when it is available, otherwise the first available one.
+pub fn preferred_provider<'a>(
+    providers: &'a [ProviderInfo],
+    preferred: &str,
+) -> Option<&'a ProviderInfo> {
     providers
         .iter()
         .filter(|p| p.available)
-        .find(|p| p.id == PREFERRED_PROVIDER)
+        .find(|p| p.id == preferred)
         .or_else(|| providers.iter().find(|p| p.available))
 }
 
@@ -553,7 +554,7 @@ pub fn open_terminal(
 }
 
 /// Start a chat in the open workspace with the [`preferred_provider`]
-/// (Claude Code when it is available), and open its tab. Failures show under CHATS in the sidebar.
+/// (the user's default agent when it is available), and open its tab. Failures show under CHATS in the sidebar.
 pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
     let workspace = Workspaces::for_window(window, cx)
         .or_else(|| Workspaces::global(cx))
@@ -573,11 +574,12 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
         list.update(cx, |l, cx| l.set_creating(true, cx));
     }
     let providers = daemon.read(cx).request::<Providers>(());
+    let preferred = crate::settings::get(cx).default_agent();
     window
         .spawn(cx, async move |cx| {
             let result = async {
                 let providers = providers.await.map_err(|e| Problem::from(e.to_string()))?;
-                let provider = preferred_provider(&providers)
+                let provider = preferred_provider(&providers, &preferred)
                     .cloned()
                     .ok_or_else(|| unavailable(&providers))?;
                 let create = cx

@@ -402,7 +402,8 @@ impl PrWalkthroughPanel {
                 let providers = call::<agm::Providers>((), cx)
                     .await
                     .map_err(|e| failure(&e))?;
-                let provider = chat::preferred_provider(&providers)
+                let preferred = cx.update(|cx| crate::settings::get(cx).default_agent());
+                let provider = chat::preferred_provider(&providers, &preferred)
                     .cloned()
                     .ok_or_else(|| "No agent is available to write it".to_owned())?;
                 let info = call::<agm::Create>(

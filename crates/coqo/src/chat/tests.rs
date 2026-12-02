@@ -3219,9 +3219,12 @@ fn features_prefer_the_claude_code_provider() {
         status: None,
         roles: Default::default(),
     };
-    assert_eq!(super::PREFERRED_PROVIDER, "claude-acp");
-    let pick =
-        |providers: &[ProviderInfo]| super::preferred_provider(providers).map(|p| p.id.clone());
+    // `agents.default` unset: the built-in default, Claude Code (#642).
+    let unset = crate::settings::Settings::default().default_agent();
+    assert_eq!(unset, "claude-acp");
+    let pick = |providers: &[ProviderInfo]| {
+        super::preferred_provider(providers, &unset).map(|p| p.id.clone())
+    };
 
     let both = [provider("codex", true), provider("claude-acp", true)];
     assert_eq!(pick(&both).as_deref(), Some("claude-acp"));
@@ -3229,6 +3232,32 @@ fn features_prefer_the_claude_code_provider() {
     let claude_down = [provider("codex", true), provider("claude-acp", false)];
     assert_eq!(pick(&claude_down).as_deref(), Some("codex"));
     assert_eq!(pick(&[provider("claude-acp", false)]), None);
+    // Set to the second provider: it goes first; unavailable, the first
+    // available one.
+    let both = [provider("claude-acp", true), provider("codex", true)];
+    let chosen = |providers: &[ProviderInfo]| {
+        super::preferred_provider(providers, "codex").map(|p| p.id.clone())
+    };
+    assert_eq!(chosen(&both).as_deref(), Some("codex"));
+    let codex_down = [provider("claude-acp", true), provider("codex", false)];
+    assert_eq!(chosen(&codex_down).as_deref(), Some("claude-acp"));
+}
+
+/// #642: `agents.default` picks the agent a new chat starts with; unset,
+/// the first available one here (no Claude Code).
+#[test]
+fn a_new_chat_starts_with_the_default_agent_setting() {
+    for (default, expected) in [(None, "fake"), (Some("other"), "other")] {
+        let other = ScriptedProvider::new();
+        let fixture = Fixture::with_other(ScriptedProvider::new(), Some(&other));
+        let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+        if let Some(id) = default {
+            ui.cx
+                .update(|cx| crate::settings::set_local(cx, crate::settings::AGENTS_DEFAULT, id));
+        }
+        ui.new_chat();
+        assert_eq!(ui.listed()[0].provider, expected, "{default:?}");
+    }
 }
 
 // ---- retry, fork, reopen, ended chats (#67) ---------------------------------------

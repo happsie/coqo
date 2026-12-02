@@ -16,7 +16,7 @@ PLAN §7.7 asks for commits "with an agent-drafted message". The Git pane's comm
 ## Decision
 
 **A short-lived session of its own.** Each draft starts a new session, and closes it when the reply is in or the user cancels:
-- **Provider:** the default one: the user's own Claude Code over ACP (`claude-acp`) when it is available, else the first available provider. Coqo only launches the user's unmodified Claude Code (PLAN §7.3).
+- **Provider:** the user's default agent (the setting `agents.default`, #642; empty is the user's own Claude Code over ACP, `claude-acp`) when it is available, else the first available provider. Coqo only launches the user's unmodified Claude Code (PLAN §7.3).
 - **Title:** "Commit message".
 - **Workspace:** none, with the root's folder as `cwd`. So the session:
   - isn't listed under CHATS and doesn't count in the workspace's activity badges;

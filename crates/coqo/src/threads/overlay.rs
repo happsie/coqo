@@ -75,7 +75,7 @@ use coqo_ui::{
 
 use super::{WorkspaceThreads, author_label, in_turn, threads_for};
 use crate::{
-    chat::{self, list::ChatList},
+    chat::list::ChatList,
     daemon::Daemon,
     diff::{DiffOverlay, DiffSource, DiffView, DiffViewEvent, source::SourceVersions},
     questions::ask::{self, AskTarget},
@@ -481,7 +481,7 @@ impl ReviewState {
         };
         match target {
             AskTarget::Session(id) => store.agent_name(&id, cx),
-            AskTarget::New => store.provider_label(Some(chat::PREFERRED_PROVIDER)),
+            AskTarget::New => store.provider_label(Some(&crate::settings::get(cx).default_agent())),
         }
     }
 
