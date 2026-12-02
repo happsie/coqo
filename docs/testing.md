@@ -324,6 +324,26 @@ COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
   (class files, `.classpath` entries, Kotlin declarations, compile
   arguments) and through the mock in `crates/lsp-client/tests/manager.rs`.
 
+### Rust's checklist through the daemon (#623)
+
+`checklist_rust_analyzer` walks the same checklist as `checklist_jdtls`
+through the daemon on a Cargo project: install or find the server, one
+instance at the workspace root, *Indexing* (build scripts and proc macros
+included) until *Ready*, then the same items, with definition into the
+project, `std` and a registry crate (checked only when `Cargo.lock` has
+one). `checklist_rust_analyzer_failures` checks that no Rust toolchain, a
+Rust without `rust-src` that rustup doesn't manage, and a broken
+`Cargo.toml` each end with a notice saying what to do. Clone a real
+workspace with build scripts and proc macros (ripgrep is a good size) into
+a scratch folder outside the repo to check it too.
+
+```sh
+COQO_REAL_SERVERS=1 \
+COQO_CHECKLIST_PROJECT=<a Cargo project; default fixtures/rust-workspace> \
+COQO_CHECKLIST_FILE=<a Rust file in it> \
+  nice -n 19 cargo test -p coqod --test real_servers checklist_rust_analyzer -- --ignored --nocapture --test-threads=1
+```
+
 ### Accuracy of navigation without a server (#574)
 
 `accuracy_jvm`, in the same file, measures how often the index's go to
