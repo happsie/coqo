@@ -77,6 +77,7 @@ fn config(defs: Vec<ServerDef>) -> ManagerConfig {
         home: None,
         idle_after: None,
         stall_after: None,
+        hooks: coqo_lsp_client::hook::builtin(),
     }
 }
 
@@ -1695,4 +1696,91 @@ async fn per_instance_arguments_come_from_the_project_root() {
     f.wait_state("mock-a", ServerState::Failed).await;
     let info = f.mgr.mgr_info().await;
     assert_eq!(info.instances[0].message.as_deref(), Some("needs Java 25"));
+}
+
+/// A mixed Java and Kotlin project of mock servers named as the real ones
+/// (#83): `jdtls` answers `Greeter`'s definition with a class file in
+/// Coqo's Kotlin class folder, as JDT LS does with the glue.
+fn mixed(hooks: bool) -> Fixture {
+    const CLASS: &str = "jdt://contents/coqo-kotlin-classes/com.acme/Greeter.class?=app";
+    let define = format!("Greeter={CLASS}");
+    let def = |id: &str, ext: &str, extra: &[&str]| {
+        mock_def(id, ext, extra).roots(RootMode::Outermost, &["pom.xml"])
+    };
+    let mut config = config(vec![
+        def("jdtls", "java", &["--define", &define]).virtual_docs(&["jdt"], None),
+        def("kotlin-lsp", "kt", &[]),
+    ]);
+    if !hooks {
+        config.hooks.clear();
+    }
+    let f = Fixture::with(config, &[("pom.xml", "<project/>")]);
+    let kt = f.path("src/main/kotlin/com/acme");
+    let java = f.path("src/main/java/com/acme");
+    let classes = f.path("target/coqo-kotlin-classes/com/acme");
+    for d in [&kt, &java, &classes] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(
+        kt.join("Greeter.kt"),
+        "package com.acme\n\nclass Greeter\nfn greet\n",
+    )
+    .unwrap();
+    std::fs::write(java.join("Main.java"), "class Main\n  Greeter g\n").unwrap();
+    std::fs::write(
+        classes.join("Greeter.class"),
+        coqo_lsp_client::lang::jvm::minimal_class_file("Greeter.kt", true),
+    )
+    .unwrap();
+    f
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kotlin_class_file_from_java_is_its_kotlin_source() {
+    const MAIN: &str = "src/main/java/com/acme/Main.java";
+    const GREETER: &str = "src/main/kotlin/com/acme/Greeter.kt";
+    for hooks in [false, true] {
+        let f = mixed(hooks);
+        f.start("jdtls").await;
+        f.start("kotlin-lsp").await;
+        let def = f
+            .mgr
+            .definition(None, &f.doc(MAIN), Pos::new(1, 3))
+            .await
+            .unwrap();
+        let targets: Vec<&Target> = def.locations.iter().map(|l| &l.target).collect();
+        if !hooks {
+            // Without the hook: the class file, as the server said.
+            assert!(
+                matches!(targets[..], [Target::Virtual { binary_name: Some(b), .. }] if b == "com.acme.Greeter"),
+                "{targets:?}"
+            );
+            continue;
+        }
+        // The hook: `class Greeter` in Greeter.kt, found by the class
+        // file's `SourceFile`.
+        assert_eq!(targets, [&ws_target(GREETER)], "{def:?}");
+        assert_eq!(def.locations[0].range, r(2, 6, 2, 13));
+        // References from Java add kotlin-lsp's, at the Kotlin declaration.
+        let refs = f
+            .mgr
+            .references(None, &f.doc(MAIN), Pos::new(1, 3), true)
+            .await
+            .unwrap();
+        assert!(
+            refs.locations
+                .iter()
+                .any(|l| l.target == ws_target(GREETER)),
+            "{refs:?}"
+        );
+        // Asked at the Kotlin declaration (the mock Java server reads
+        // every file on disk, so its own answer has Greeter.kt too).
+        f.wait_log("kotlin-lsp", "textDocument/references").await;
+        assert!(
+            refs.locations
+                .iter()
+                .any(|l| l.server == "jdtls" && l.target == ws_target(MAIN)),
+            "JDT LS's own stay: {refs:?}"
+        );
+    }
 }

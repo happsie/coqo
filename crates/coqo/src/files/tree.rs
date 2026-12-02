@@ -84,6 +84,18 @@ const INDENT: f32 = 13.;
 /// NUL.
 const NEW_ENTRY: &str = "\0new";
 
+/// Tests: while set, the tree holds its folder listings back until
+/// [`FileTree::release_listings`], as if the daemon were slow to answer.
+#[cfg(test)]
+pub struct HoldListings;
+
+#[cfg(test)]
+impl coqo_ui::gpui::Global for HoldListings {}
+
+/// A folder listing held back by [`HoldListings`].
+#[cfg(test)]
+type HeldListing = (WorkspaceId, DirKey, Result<fs::ListDirResult, DaemonError>);
+
 /// A directory in the tree: a root and a `/`-separated path (`""` is the root).
 type DirKey = (RootId, String);
 
@@ -174,6 +186,9 @@ struct Editing {
     input: Entity<PromptInput>,
     /// The request is in flight.
     busy: bool,
+    /// Renaming a copy just made, of this kind: its folder's listing may
+    /// not have it yet, so its row is shown before it does (#662).
+    copy: Option<EntryKind>,
     _events: Subscription,
 }
 
@@ -233,6 +248,9 @@ pub struct FileTree {
     workspace: Option<WorkspaceInfo>,
     /// Listings of the directories loaded so far.
     dirs: HashMap<DirKey, Vec<DirEntry>>,
+    /// Listings held back by [`HoldListings`].
+    #[cfg(test)]
+    held: Vec<HeldListing>,
     /// Listings in flight.
     loading: HashSet<DirKey>,
     /// Listings that changed while in flight: listed again when they land.
@@ -428,6 +446,8 @@ impl FileTree {
             rows: Vec::new(),
             selected: None,
             pending_select: None,
+            #[cfg(test)]
+            held: Vec::new(),
             menu: None,
             editing: None,
             pending_delete: None,
@@ -466,6 +486,14 @@ impl FileTree {
             d.tint = None;
         }
         d
+    }
+
+    /// Apply the listings [`HoldListings`] held back.
+    #[cfg(test)]
+    pub fn release_listings(&mut self, cx: &mut Context<Self>) {
+        for (workspace, key, result) in std::mem::take(&mut self.held) {
+            self.loaded(workspace, key, result, cx);
+        }
     }
 
     /// Scroll so that row `ix` is at the top (benchmarks).
@@ -691,6 +719,11 @@ impl FileTree {
         result: Result<fs::ListDirResult, DaemonError>,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(test)]
+        if cx.has_global::<HoldListings>() {
+            self.held.push((workspace, key, result));
+            return;
+        }
         if self.workspace.as_ref().map(|w| &w.id) != Some(&workspace) {
             return;
         }
@@ -868,7 +901,32 @@ impl FileTree {
                 editing: true,
             });
         }
-        let Some(entries) = self.dirs.get(&(root, dir.to_owned())) else {
+        let entries = self.dirs.get(&(root, dir.to_owned()));
+        // A copy being named before its folder's listing has it: its name
+        // field is in the window from the start, at the top of the folder
+        // like a new entry's, so the keys typed in it aren't lost (#662).
+        if let Some(Editing {
+            kind: EditKind::Rename { root: r, path },
+            copy: Some(kind),
+            ..
+        }) = &self.editing
+            && *r == root
+            && parent(path) == dir
+            && !entries.is_some_and(|e| e.iter().any(|e| e.name == base_name(path)))
+        {
+            rows.push(Row {
+                root,
+                path: path.clone(),
+                name: base_name(path).to_owned().into(),
+                kind: *kind,
+                depth,
+                ignored: false,
+                expanded: false,
+                loading: false,
+                editing: true,
+            });
+        }
+        let Some(entries) = entries else {
             return;
         };
         let renaming = match &self.editing {
@@ -1201,6 +1259,7 @@ impl FileTree {
             kind: EditKind::Create { root, dir, kind },
             input,
             busy: false,
+            copy: None,
             _events: events,
         });
         self.rebuild(cx);
@@ -1214,6 +1273,19 @@ impl FileTree {
         &mut self,
         root: RootId,
         path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rename_in_row(root, path, None, window, cx);
+    }
+
+    /// [`start_rename`](Self::start_rename); `copy` is the kind of a copy
+    /// just made, which gets its row before its folder lists it.
+    fn rename_in_row(
+        &mut self,
+        root: RootId,
+        path: &str,
+        copy: Option<EntryKind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1232,6 +1304,7 @@ impl FileTree {
             },
             input,
             busy: false,
+            copy,
             _events: events,
         });
         self.rebuild(cx);
@@ -1558,7 +1631,7 @@ impl FileTree {
         window.focus(&self.focus, cx);
         self.rebuild(cx);
         if rename {
-            self.start_rename(root, &entry.path, window, cx);
+            self.rename_in_row(root, &entry.path, Some(from.kind), window, cx);
         }
     }
 

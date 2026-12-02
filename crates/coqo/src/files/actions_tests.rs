@@ -268,8 +268,14 @@ fn copy_commands_act_on_the_selection_and_the_active_file() {
     // From a file tab: Copy, then Paste into the file's folder.
     ui.press(FIND_FILE_KEY);
     ui.type_text("nested.rs");
-    ui.wait_for("nested.rs", |ui| {
-        ui.items().first().is_some_and(|i| i.title == "nested.rs")
+    ui.wait_until(|ui| {
+        let open = ui.palette_open();
+        let titles = ui.titles();
+        assert_eq!(
+            titles.first().map(String::as_str),
+            Some("nested.rs"),
+            "the finder is open: {open}, lists {titles:?}"
+        );
     });
     ui.press("enter");
     ui.wait_for("the file tab", |ui| {
@@ -284,16 +290,48 @@ fn copy_commands_act_on_the_selection_and_the_active_file() {
     );
     ui.focus_file_tab();
     ui.run_command("paste", "Paste file or folder");
-    ui.wait_for("the pasted copy", |_| {
-        fixture.project.join("src/deep/nested copy.rs").exists()
+    // The paste ends in the tree: when the daemon answers, the tree selects
+    // the copy and takes the keyboard. The file is on disk before that, so
+    // wait for the tree, or its late focus takes Duplicate below from the
+    // tab to the tree's selection, the copy (#662).
+    ui.wait_until(|ui| {
+        let selected = ui.cx.read(|cx| {
+            let tree = tree.read(cx);
+            tree.selected().map(|(r, p)| (r, p.to_owned()))
+        });
+        assert_eq!(selected, Some((root, "src/deep/nested copy.rs".to_owned())));
+        assert!(ui.tree_focused(&tree), "the tree has the keyboard");
     });
+    assert!(fixture.project.join("src/deep/nested copy.rs").exists());
     // And Duplicate from the tab starts naming the next copy.
     ui.focus_file_tab();
     ui.run_command("duplicate", "Duplicate");
-    ui.wait_for("the duplicate", |_| {
-        fixture.project.join("src/deep/nested copy 2.rs").exists()
+    ui.wait_until(|ui| {
+        let editing = ui
+            .cx
+            .read(|cx| tree.read(cx).name_field().map(|(k, _)| k.clone()));
+        assert_eq!(
+            editing,
+            Some(EditKind::Rename {
+                root,
+                path: "src/deep/nested copy 2.rs".into()
+            }),
+            "src/deep has {:?}",
+            names(&fixture.project.join("src/deep"))
+        );
     });
-    ui.wait_for("its name field", |ui| {
-        ui.cx.read(|cx| tree.read(cx).name_field().is_some())
-    });
+    assert!(fixture.project.join("src/deep/nested copy 2.rs").exists());
+}
+
+/// The names in folder `dir`, sorted.
+fn names(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
 }
