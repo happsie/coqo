@@ -56,6 +56,7 @@
 pub mod go;
 pub mod intellij;
 pub mod java;
+pub mod jvm;
 pub mod kotlin;
 pub mod php;
 pub mod python;

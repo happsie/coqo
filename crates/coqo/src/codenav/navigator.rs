@@ -385,7 +385,13 @@ impl Navigator {
                         };
                         let failed =
                             locations.is_empty() && (!result.problems.is_empty() || said.is_some());
-                        let found = if failed {
+                        // Nothing from a server that answered (#83: a
+                        // place neither Java's nor Kotlin's server can
+                        // see): the index beneath too, saying so. A Ready
+                        // server's empty references stand.
+                        let found_nothing =
+                            locations.is_empty() && !failed && kind != NavKind::References;
+                        let found = if failed || found_nothing {
                             approximate(&this, kind, &origin, cx).await
                         } else {
                             None
@@ -398,12 +404,17 @@ impl Navigator {
                                     message: said,
                                 });
                             }
-                            let failed = problems.first().map(|p| p.server.clone());
+                            let why = if found_nothing {
+                                Why::ServerFoundNothing { server }
+                            } else {
+                                let failed = problems.first().map(|p| p.server.clone());
+                                Why::ServerFailed {
+                                    server: failed.or(server),
+                                }
+                            };
                             Answer::Index {
                                 found,
-                                why: Why::ServerFailed {
-                                    server: failed.or(server),
-                                },
+                                why,
                                 problems,
                             }
                         } else {

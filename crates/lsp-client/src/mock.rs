@@ -39,7 +39,9 @@
 //! client offers it), `--sync incremental|full`, `--on-initialized
 //! <{method, params}>` (repeatable: notifications it sends once
 //! initialized), `--on-ready-now <{method, params}>` (repeatable: sent when
-//! a change inserts `READY_NOW`, a server's ready signal on cue).
+//! a change inserts `READY_NOW`, a server's ready signal on cue),
+//! `--define <word>=<uri>` (repeatable: the word's definition is line 0 of
+//! that URI, a class file as JDT LS answers, #83).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -88,6 +90,9 @@ struct Mock {
     /// Notifications it sends when a change inserts `READY_NOW`
     /// (`--on-ready-now`).
     on_ready_now: Vec<Value>,
+    /// Definitions given by `--define <word>=<uri>`: the word's definition
+    /// is line 0 of that URI (a class file, as JDT LS answers).
+    defines: HashMap<String, String>,
     waiting: Mutex<HashMap<String, mpsc::Sender<Value>>>,
     next: AtomicU64,
 }
@@ -482,6 +487,13 @@ impl Mock {
                     let docs = self.docs();
                     self.range(&docs[&uri].text, l, a, b)
                 };
+                if let Some(target) = self.defines.get(&word) {
+                    let r = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}});
+                    return Some(json!([{
+                        "originSelectionRange": origin,
+                        "targetUri": target, "targetRange": r, "targetSelectionRange": r,
+                    }]));
+                }
                 match self.all(&word).into_iter().next() {
                     Some((target, r)) => json!([{
                         "originSelectionRange": origin,
@@ -1070,6 +1082,12 @@ pub fn run(args: &[String]) {
             .windows(2)
             .filter(|w| w[0] == "--on-ready-now")
             .filter_map(|w| serde_json::from_str(&w[1]).ok())
+            .collect(),
+        defines: args
+            .windows(2)
+            .filter(|w| w[0] == "--define")
+            .filter_map(|w| w[1].split_once('='))
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
             .collect(),
         waiting: Mutex::default(),
         next: AtomicU64::new(1),

@@ -1,0 +1,1993 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Mixed Java and Kotlin in one Maven project (#83, ADR 0041's option B\*):
+//! JDT LS serves `.java` and kotlin-lsp `.kt` (routed per file by their
+//! document filters), and Coqo glues the two together.
+//!
+//! - **JDT LS sees Kotlin as classes.** JDT LS never reads the Kotlin
+//!   compiler's output in `target/classes` (it is its own output folder).
+//!   So Coqo copies the classes that carry `kotlin.Metadata` into
+//!   `target/coqo-kotlin-classes/` (tests: `target/coqo-kotlin-test-classes/`)
+//!   and adds those folders to each Kotlin module's `.classpath` as an
+//!   exported library ([`with_kotlin_entries`]). m2e keeps the entries when
+//!   it updates the project from the pom (ADR 0041). JDT LS then resolves
+//!   every Kotlin type and member: no false "cannot be resolved" errors.
+//!   This runs when JDT LS says it is ready ([`Mixed::ready`]), after m2e's
+//!   import wrote `.classpath`; a module never compiled is compiled first.
+//! - **Compile on save.** Saving a `.kt` file while JDT LS runs compiles
+//!   its module and the modules it needs (`mvnw -q -o compile -pl <m> -am`,
+//!   `test-compile` for a test source), copies the Kotlin classes again and
+//!   tells JDT LS which class files changed. Saves during a compile are
+//!   folded into one more compile after it.
+//! - **Stitching** ([`Mixed::after`]), for definition, declaration, type
+//!   definition, implementation and references:
+//!   - *Class file to source.* A JDT LS result in a Kotlin class
+//!     (`jdt://…/coqo-kotlin-classes/…/DiscountService.class`) becomes the
+//!     Kotlin declaration: the class file's `SourceFile` attribute names the
+//!     `.kt` file (file facades and companions included), and the member
+//!     under the cursor is found in it by name, with Java's accessor names
+//!     mapped back (`getQuantity` → `quantity`).
+//!   - *Not compiled yet.* When JDT LS finds nothing for a Java position
+//!     (a Kotlin function added since the last compile), kotlin-lsp's
+//!     declarations of that name are asked for their references; the one
+//!     whose references include the position is the definition.
+//!   - *The other language's references.* From Java, the declaration's
+//!     Kotlin uses come from kotlin-lsp: at the Kotlin declaration itself,
+//!     or, for a Java declaration, at a Kotlin use of it that kotlin-lsp
+//!     resolves to that declaration. From Kotlin, a Java declaration's uses
+//!     come from JDT LS.
+//!   - *Kotlin implementations of Java types and methods,* which JDT LS
+//!     cannot see before a compile, come from kotlin-lsp in the same way,
+//!     and a Java method's Kotlin overrides from those implementations.
+//!   - Every addition is checked by the server of its own language, so
+//!     nothing is a guess by text; text only finds the candidates.
+//! - Coqo never patches either server: settings, two class folders, the
+//!   `.classpath` entries, and request routing.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use coqo_protocol::methods::lsp::{Location, NavResult, Pos, Target, TextRange};
+use coqo_protocol::methods::workspace::RootId;
+
+use super::{intellij, java, kotlin};
+use crate::convert::{file_uri, target};
+use crate::hook::{HookFuture, NavRoute, RequestHook};
+use crate::manager::{DocRef, FileChange, LspManager};
+
+/// The Kotlin classes of `target/classes`, as JDT LS's library.
+pub const KOTLIN_CLASSES: &str = "target/coqo-kotlin-classes";
+/// The Kotlin classes of `target/test-classes`, as JDT LS's test library.
+pub const KOTLIN_TEST_CLASSES: &str = "target/coqo-kotlin-test-classes";
+
+/// How long one Maven compile may take.
+const COMPILE_TIMEOUT: Duration = Duration::from_secs(300);
+/// Kotlin uses of a Java declaration checked with kotlin-lsp, at most.
+const SITES_CHECKED: usize = 24;
+/// kotlin-lsp declarations asked for their references, at most.
+const REVERSE_CANDIDATES: usize = 8;
+
+// ---- class files ------------------------------------------------------------------
+
+/// What Coqo needs to know about a class file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassInfo {
+    /// Its `SourceFile` attribute (`DiscountService.kt`).
+    pub source_file: Option<String>,
+    /// It carries `kotlin.Metadata`: the Kotlin compiler wrote it.
+    pub kotlin: bool,
+}
+
+fn u16_at(b: &[u8], at: usize) -> Option<usize> {
+    Some(usize::from(u16::from_be_bytes([
+        *b.get(at)?,
+        *b.get(at + 1)?,
+    ])))
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<usize> {
+    let v = u32::from_be_bytes([
+        *b.get(at)?,
+        *b.get(at + 1)?,
+        *b.get(at + 2)?,
+        *b.get(at + 3)?,
+    ]);
+    usize::try_from(v).ok()
+}
+
+/// Skip `n` members (fields or methods) or attributes from `at`.
+fn skip_attributes(b: &[u8], mut at: usize) -> Option<usize> {
+    let n = u16_at(b, at)?;
+    at += 2;
+    for _ in 0..n {
+        at += 6 + u32_at(b, at + 2)?;
+    }
+    Some(at)
+}
+
+/// Read a class file's `SourceFile` and whether it is Kotlin's. `None` for
+/// bytes that are not a class file.
+pub fn class_info(b: &[u8]) -> Option<ClassInfo> {
+    if b.get(..4)? != [0xCA, 0xFE, 0xBA, 0xBE] {
+        return None;
+    }
+    let count = u16_at(b, 8)?;
+    let mut utf8: HashMap<usize, &[u8]> = HashMap::new();
+    let mut at = 10;
+    let mut i = 1;
+    while i < count {
+        let tag = *b.get(at)?;
+        at += 1;
+        match tag {
+            1 => {
+                let len = u16_at(b, at)?;
+                utf8.insert(i, b.get(at + 2..at + 2 + len)?);
+                at += 2 + len;
+            }
+            3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => at += 4,
+            5 | 6 => {
+                at += 8;
+                i += 1;
+            }
+            7 | 8 | 16 | 19 | 20 => at += 2,
+            15 => at += 3,
+            _ => return None,
+        }
+        i += 1;
+    }
+    let kotlin = utf8.values().any(|s| *s == b"Lkotlin/Metadata;");
+    // access, this, super, interfaces
+    at += 6;
+    at += 2 + 2 * u16_at(b, at)?;
+    for _ in 0..2 {
+        // fields, then methods
+        let n = u16_at(b, at)?;
+        at += 2;
+        for _ in 0..n {
+            at = skip_attributes(b, at + 6)?;
+        }
+    }
+    let n = u16_at(b, at)?;
+    at += 2;
+    let mut source_file = None;
+    for _ in 0..n {
+        let name = utf8.get(&u16_at(b, at)?).copied();
+        let len = u32_at(b, at + 2)?;
+        if name == Some(b"SourceFile".as_slice()) && len == 2 {
+            source_file = utf8
+                .get(&u16_at(b, at + 6)?)
+                .and_then(|s| std::str::from_utf8(s).ok())
+                .map(str::to_owned);
+        }
+        at += 6 + len;
+    }
+    Some(ClassInfo {
+        source_file,
+        kotlin,
+    })
+}
+
+// ---- the classpath glue ---------------------------------------------------------------
+
+/// Folders a walk for modules and sources never enters.
+fn skipped(name: &str) -> bool {
+    matches!(
+        name,
+        "target" | "build" | "out" | "bin" | "node_modules" | ".git" | ".gradle" | ".idea"
+    ) || name.starts_with('.')
+}
+
+/// The Maven modules under `root` (folders with a `pom.xml`, `root`
+/// first) that have Kotlin sources. Blocking.
+pub fn kotlin_modules(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        if dir.join("pom.xml").is_file() && has_kotlin(dir) {
+            out.push(dir.to_path_buf());
+        }
+        if depth == 0 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut dirs: Vec<PathBuf> = entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| !skipped(n) && n != "src")
+            })
+            .map(|e| e.path())
+            .collect();
+        dirs.sort();
+        for d in dirs {
+            walk(&d, depth - 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 6, &mut out);
+    out
+}
+
+/// Whether Maven module `dir` has a Kotlin source under `src`.
+fn has_kotlin(dir: &Path) -> bool {
+    let src = dir.join("src");
+    ["main/kotlin", "test/kotlin"]
+        .iter()
+        .any(|k| src.join(k).is_dir())
+        || !files_with(&src, "kt", 1).is_empty()
+}
+
+/// Up to `limit` files with extension `ext` under `dir`, without build
+/// output. Blocking.
+fn files_with(dir: &Path, ext: &str, limit: usize) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() {
+                if e.file_name().to_str().is_some_and(|n| !skipped(n)) {
+                    stack.push(p);
+                }
+            } else if p.extension().is_some_and(|x| x == ext) {
+                out.push(p);
+                if out.len() >= limit {
+                    return out;
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The `.classpath` entry of each Kotlin class folder.
+fn entry(folder: &str, test: bool) -> String {
+    if test {
+        format!(
+            "<classpathentry kind=\"lib\" path=\"{folder}\">\n\t\t<attributes>\n\t\t\t\
+             <attribute name=\"test\" value=\"true\"/>\n\t\t</attributes>\n\t</classpathentry>"
+        )
+    } else {
+        format!("<classpathentry exported=\"true\" kind=\"lib\" path=\"{folder}\"/>")
+    }
+}
+
+/// `xml` (a module's `.classpath`) with the Kotlin class folders as
+/// libraries, before the output entry; `None` when they are there already.
+pub fn with_kotlin_entries(xml: &str) -> Option<String> {
+    let mut out = xml.to_owned();
+    let mut changed = false;
+    for (folder, test) in [(KOTLIN_CLASSES, false), (KOTLIN_TEST_CLASSES, true)] {
+        if out.contains(&format!("path=\"{folder}\"")) {
+            continue;
+        }
+        let at = out
+            .find("<classpathentry kind=\"output\"")
+            .or_else(|| out.rfind("</classpath>"))?;
+        out.insert_str(at, &format!("{}\n\t", entry(folder, test)));
+        changed = true;
+    }
+    changed.then_some(out)
+}
+
+/// Create `module`'s Kotlin class folders; the ones created.
+fn ensure_folders(module: &Path) -> Vec<(PathBuf, FileChange)> {
+    let mut out = Vec::new();
+    for f in [KOTLIN_CLASSES, KOTLIN_TEST_CLASSES] {
+        let dir = module.join(f);
+        if !dir.is_dir() && std::fs::create_dir_all(&dir).is_ok() {
+            out.push((dir, FileChange::Created));
+        }
+    }
+    out
+}
+
+/// Add the Kotlin class folders to `module`'s `.classpath`; the file, when
+/// it changed. Blocking. Only once JDT LS knows the folders: a `.classpath`
+/// naming a folder it has never seen is a build path error ("missing
+/// required library") until the project is imported again.
+fn ensure_entries(module: &Path) -> Option<PathBuf> {
+    let path = module.join(".classpath");
+    let xml = std::fs::read_to_string(&path).ok()?;
+    let new = with_kotlin_entries(&xml)?;
+    std::fs::write(&path, new).ok()?;
+    Some(path)
+}
+
+/// The Kotlin classes seen before, by class file: its modification time,
+/// length, and whether it is Kotlin's. Saves reading every Java class again
+/// on each compile.
+type Seen = HashMap<PathBuf, (SystemTime, u64, bool)>;
+
+/// Copy the Kotlin compiler's classes of `module` into the Kotlin class
+/// folders, and remove the ones that are gone. The class files that
+/// changed. Blocking.
+fn sync_classes(module: &Path, seen: &mut Seen) -> Vec<(PathBuf, FileChange)> {
+    let mut changes = Vec::new();
+    for (from, to) in [
+        ("target/classes", KOTLIN_CLASSES),
+        ("target/test-classes", KOTLIN_TEST_CLASSES),
+    ] {
+        let (from, to) = (module.join(from), module.join(to));
+        let mut kept = HashSet::new();
+        for class in files_with_all(&from, "class") {
+            let Ok(meta) = std::fs::metadata(&class) else {
+                continue;
+            };
+            let stamp = (
+                meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                meta.len(),
+            );
+            let known = seen
+                .get(&class)
+                .filter(|(m, l, _)| (*m, *l) == stamp)
+                .map(|(_, _, k)| *k);
+            let (kotlin, bytes) = match known {
+                Some(false) => continue,
+                Some(true) => (true, None),
+                None => {
+                    let Ok(bytes) = std::fs::read(&class) else {
+                        continue;
+                    };
+                    let kotlin = class_info(&bytes).is_some_and(|i| i.kotlin);
+                    seen.insert(class.clone(), (stamp.0, stamp.1, kotlin));
+                    (kotlin, Some(bytes))
+                }
+            };
+            if !kotlin {
+                continue;
+            }
+            let Ok(rel) = class.strip_prefix(&from) else {
+                continue;
+            };
+            let dest = to.join(rel);
+            kept.insert(dest.clone());
+            let bytes = match bytes {
+                Some(b) => b,
+                // Known and unchanged: copied before, unless the copy went.
+                None if dest.is_file() => continue,
+                None => match std::fs::read(&class) {
+                    Ok(b) => b,
+                    Err(_) => continue,
+                },
+            };
+            let old = std::fs::read(&dest).ok();
+            if old.as_deref() == Some(bytes.as_slice()) {
+                continue;
+            }
+            if let Some(parent) = dest.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(&dest, &bytes).is_ok() {
+                let change = if old.is_some() {
+                    FileChange::Changed
+                } else {
+                    FileChange::Created
+                };
+                changes.push((dest, change));
+            }
+        }
+        for old in files_with_all(&to, "class") {
+            if !kept.contains(&old) && std::fs::remove_file(&old).is_ok() {
+                changes.push((old, FileChange::Deleted));
+            }
+        }
+    }
+    changes
+}
+
+/// Every file with extension `ext` under `dir` (a build output folder).
+fn files_with_all(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(p);
+            } else if p.extension().is_some_and(|x| x == ext) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Whether `module` has Kotlin classes in `target/classes` (it was
+/// compiled).
+fn compiled(module: &Path) -> bool {
+    files_with_all(&module.join("target/classes"), "class")
+        .iter()
+        .any(|c| {
+            std::fs::read(c)
+                .ok()
+                .and_then(|b| class_info(&b))
+                .is_some_and(|i| i.kotlin)
+        })
+}
+
+// ---- compile on save ---------------------------------------------------------------------
+
+/// The Maven module of `file`: the nearest folder above it with a
+/// `pom.xml`, within `root`.
+pub fn maven_module(file: &Path, root: &Path) -> Option<PathBuf> {
+    file.ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(root))
+        .find(|d| d.join("pom.xml").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// Whether `file` is a test source (`src/test/…`).
+fn is_test(file: &Path, module: &Path) -> bool {
+    file.strip_prefix(module)
+        .is_ok_and(|rel| rel.starts_with("src/test"))
+}
+
+/// The Maven to run in `root`: the project's wrapper, else `mvn` on `PATH`.
+fn maven(root: &Path) -> Option<PathBuf> {
+    let wrapper = root.join(if cfg!(windows) { "mvnw.cmd" } else { "mvnw" });
+    if wrapper.is_file() {
+        return Some(wrapper);
+    }
+    which::which("mvn").ok()
+}
+
+/// Maven's arguments to compile `modules` (relative to `root`; none: every
+/// module) and what they need, offline unless `online`.
+///
+/// - Only Kotlin is compiled (`maven.main.skip`): JDT LS compiles the main
+///   Java sources into `target/classes` itself, which is what Kotlin in
+///   other modules reads. It also needs no JDK: the Kotlin compiler runs on
+///   any Java runtime, so a machine with only a JRE still gets Kotlin
+///   classes.
+/// - `-fn`: a module that fails (a test's `javac` without a JDK, a Kotlin
+///   error mid-edit) doesn't stop the modules after it.
+/// - The Kotlin compiler is incremental (`target/kotlin-ic`).
+pub fn compile_args(modules: &[String], test: bool, online: bool) -> Vec<String> {
+    let mut args: Vec<String> = vec!["-q".into(), "-B".into(), "-fn".into()];
+    if !online {
+        args.push("-o".into());
+    }
+    args.push("-Dmaven.main.skip=true".into());
+    args.push("-Dkotlin.compiler.incremental=true".into());
+    args.push(if test { "test-compile" } else { "compile" }.into());
+    let modules: Vec<&String> = modules.iter().filter(|m| !m.is_empty()).collect();
+    if !modules.is_empty() {
+        args.push("-pl".into());
+        args.push(
+            modules
+                .iter()
+                .map(|m| m.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        args.push("-am".into());
+    }
+    args
+}
+
+/// The JDK Maven builds with: `JAVA_HOME`, else the project JDK Coqo finds
+/// for kotlin-lsp's import.
+fn maven_java_home() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("JAVA_HOME").filter(|h| !h.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    intellij::project_jdk(None, &java::machine_jdks(&[])).map(|j| j.home)
+}
+
+/// Run Maven in `root` with `args`: whether it worked, and its last lines.
+async fn run_maven(program: &Path, root: &Path, args: &[String]) -> (bool, String) {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(home) = maven_java_home() {
+        cmd.env("JAVA_HOME", home);
+    }
+    match tokio::time::timeout(COMPILE_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) => {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let tail: Vec<&str> = text.lines().rev().take(12).collect();
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            (out.status.success(), tail.join("\n"))
+        }
+        Ok(Err(e)) => (false, format!("cannot run {}: {e}", program.display())),
+        Err(_) => (false, format!("no result within {COMPILE_TIMEOUT:?}")),
+    }
+}
+
+/// Compile `modules` of `root` (offline first, online if offline lacks
+/// something): whether it worked.
+async fn compile(root: &Path, modules: &[String], test: bool) -> bool {
+    let Some(mvn) = maven(root) else {
+        tracing::debug!(root = %root.display(), "no Maven to compile Kotlin with");
+        return false;
+    };
+    let t0 = Instant::now();
+    let (mut ok, mut said) = run_maven(&mvn, root, &compile_args(modules, test, false)).await;
+    if said.contains("offline") {
+        (ok, said) = run_maven(&mvn, root, &compile_args(modules, test, true)).await;
+    }
+    tracing::info!(
+        root = %root.display(),
+        ?modules,
+        test,
+        ok,
+        took_ms = t0.elapsed().as_millis() as u64,
+        "Kotlin compile for JDT LS"
+    );
+    if !ok {
+        tracing::debug!(root = %root.display(), output = %said, "the Kotlin compile failed");
+    }
+    ok
+}
+
+// ---- names ------------------------------------------------------------------------------
+
+/// Whether `c` can be in a Java or Kotlin identifier.
+fn ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The identifier at `col` (a UTF-8 offset) of `line`, if any.
+pub fn ident_at(line: &str, col: usize) -> Option<&str> {
+    let col = col.min(line.len());
+    let start = line[..col]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| ident_char(*c))
+        .last()
+        .map_or(col, |(i, _)| i);
+    let end = line[col..]
+        .char_indices()
+        .find(|(_, c)| !ident_char(*c))
+        .map_or(line.len(), |(i, _)| col + i);
+    (start < end).then(|| &line[start..end])
+}
+
+fn decapitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// The Kotlin names a Java name may stand for: itself, and for an accessor
+/// (`getQuantity`, `setQuantity`, `isApproved`) the property (`quantity`;
+/// an `is` property keeps its name). All-caps properties keep their case
+/// (`getURL` → `URL`).
+pub fn kotlin_names(java: &str) -> Vec<String> {
+    let mut out = vec![java.to_owned()];
+    for prefix in ["get", "set"] {
+        if let Some(rest) = java.strip_prefix(prefix)
+            && rest.chars().next().is_some_and(char::is_uppercase)
+        {
+            out.push(decapitalize(rest));
+            out.push(rest.to_owned());
+        }
+    }
+    out.dedup();
+    out
+}
+
+/// Java's names of a Kotlin property or function (`quantity` →
+/// `getQuantity`, `setQuantity`): what to look for in Java text.
+fn java_names(name: &str) -> Vec<String> {
+    let mut out = vec![name.to_owned()];
+    let mut c = name.chars();
+    if let Some(f) = c.next()
+        && f.is_lowercase()
+        && !name.starts_with("is")
+    {
+        let cap: String = f.to_uppercase().chain(c).collect();
+        out.push(format!("get{cap}"));
+        out.push(format!("set{cap}"));
+    }
+    out
+}
+
+/// Keywords that declare a name in Kotlin.
+const DECLARES: &[&str] = &[
+    "fun",
+    "val",
+    "var",
+    "class",
+    "interface",
+    "object",
+    "typealias",
+];
+
+/// The declarations in Kotlin `text`: (keyword, name, line, name's UTF-8
+/// column), in order. Text only: comments and strings are skipped roughly
+/// (a line comment, and a block comment's lines that start with `*`).
+pub fn kotlin_declarations(text: &str) -> Vec<(&'static str, String, u32, u32)> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        let trimmed = code.trim_start();
+        if trimmed.starts_with('*') || trimmed.starts_with("/*") {
+            continue;
+        }
+        let mut words = Vec::new();
+        let mut i = 0;
+        while i < code.len() {
+            let rest = &code[i..];
+            let c = rest.chars().next().unwrap_or(' ');
+            if ident_char(c) || c == '`' {
+                let len = rest
+                    .char_indices()
+                    .find(|(j, ch)| *j > 0 && !(ident_char(*ch) || (c == '`' && *ch != '`')))
+                    .map_or(rest.len(), |(j, ch)| if ch == '`' { j + 1 } else { j });
+                words.push((i, &code[i..i + len]));
+                i += len;
+            } else {
+                i += c.len_utf8();
+            }
+        }
+        for (k, (_, w)) in words.iter().enumerate() {
+            let Some(kw) = DECLARES.iter().find(|d| *d == w) else {
+                continue;
+            };
+            // After the keyword: type parameters, a receiver (`Foo.`,
+            // `List<T>.`), then the name.
+            let after = words[k].0 + w.len();
+            let Some((col, name)) = declared_name(code, after) else {
+                continue;
+            };
+            out.push((*kw, name, n as u32, col as u32));
+        }
+    }
+    out
+}
+
+/// The name declared after a keyword ending at `from` in `code`, and its
+/// column: skips `<…>` type parameters and a receiver type before a `.`.
+fn declared_name(code: &str, from: usize) -> Option<(usize, String)> {
+    let mut i = from;
+    let b = code.as_bytes();
+    let skip_ws = |i: &mut usize| {
+        while *i < b.len() && (b[*i] == b' ' || b[*i] == b'\t') {
+            *i += 1;
+        }
+    };
+    let skip_generics = |i: &mut usize| {
+        if *i < b.len() && b[*i] == b'<' {
+            let mut depth = 0;
+            while *i < b.len() {
+                match b[*i] {
+                    b'<' => depth += 1,
+                    b'>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            *i += 1;
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                *i += 1;
+            }
+        }
+    };
+    skip_ws(&mut i);
+    skip_generics(&mut i);
+    skip_ws(&mut i);
+    loop {
+        let start = i;
+        let name: String = if b.get(i) == Some(&b'`') {
+            let end = code[i + 1..].find('`')? + i + 1;
+            i = end + 1;
+            code[start + 1..end].to_owned()
+        } else {
+            let len = code[i..]
+                .char_indices()
+                .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+                .map_or(code.len() - i, |(j, _)| j);
+            if len == 0 {
+                return None;
+            }
+            i += len;
+            code[start..i].to_owned()
+        };
+        // A receiver type: `Foo.`, `Foo<T>.`, `Foo?.`.
+        let mut j = i;
+        skip_generics(&mut j);
+        if b.get(j) == Some(&b'?') {
+            j += 1;
+        }
+        if b.get(j) == Some(&b'.') {
+            i = j + 1;
+            continue;
+        }
+        let col = if b.get(start) == Some(&b'`') {
+            start + 1
+        } else {
+            start
+        };
+        return Some((col, name));
+    }
+}
+
+/// Where in Kotlin `text` `names` is declared: the first declaration of the
+/// first name that has one, preferring declarations after a `companion
+/// object` when `companion`. A type name matches only a class, interface,
+/// object or type alias declaration, a member any.
+pub fn find_declaration(
+    text: &str,
+    names: &[String],
+    companion: bool,
+) -> Option<(u32, u32, usize)> {
+    let decls = kotlin_declarations(text);
+    let companion_line = text
+        .lines()
+        .position(|l| l.contains("companion object"))
+        .map(|n| n as u32);
+    for name in names {
+        let mut hits = decls.iter().filter(|(_, n, ..)| n == name);
+        let pick = if companion && let Some(cl) = companion_line {
+            hits.clone()
+                .find(|(_, _, line, _)| *line >= cl)
+                .or_else(|| hits.next())
+        } else {
+            hits.next()
+        };
+        if let Some((_, n, line, col)) = pick {
+            return Some((*line, *col, n.len()));
+        }
+    }
+    None
+}
+
+// ---- stitching ------------------------------------------------------------------------------
+
+/// A file under a workspace root, absolute.
+fn abs_path(roots: &[(RootId, PathBuf)], l: &Location) -> Option<PathBuf> {
+    match &l.target {
+        Target::Workspace { root, path } => roots
+            .iter()
+            .find(|(id, _)| id == root)
+            .map(|(_, r)| r.join(path)),
+        Target::External { path } => Some(PathBuf::from(path)),
+        Target::Virtual { .. } => None,
+    }
+}
+
+fn is_ext(p: &Path, ext: &str) -> bool {
+    p.extension().is_some_and(|e| e == ext)
+}
+
+/// A location for `name` at `line`/`col` in `file`.
+fn location_at(
+    roots: &[(RootId, PathBuf)],
+    file: &Path,
+    line: u32,
+    col: u32,
+    len: usize,
+    server: &str,
+) -> Location {
+    let uri = file_uri(file);
+    let range = TextRange::new(Pos::new(line, col), Pos::new(line, col + len as u32));
+    Location {
+        target: target(&uri, roots, &[]),
+        uri,
+        range,
+        selection: Some(range),
+        origin: None,
+        server: server.to_owned(),
+    }
+}
+
+/// The text of `path`: the mirror's (unsaved edits included), else the
+/// file's.
+fn text_of(mgr: &LspManager, workspace: &str, path: &Path) -> Option<String> {
+    mgr.doc_text(workspace, path)
+        .or_else(|| std::fs::read_to_string(path).ok())
+}
+
+fn doc_ref(workspace: &str, path: &Path) -> DocRef {
+    DocRef {
+        workspace: workspace.to_owned(),
+        path: path.to_path_buf(),
+        rev: None,
+    }
+}
+
+/// Add `more` to `out`, without places it already has (the same file and
+/// start: two servers' ranges for one place can differ in length).
+fn merge(out: &mut Vec<Location>, more: impl IntoIterator<Item = Location>) {
+    for l in more {
+        if !out
+            .iter()
+            .any(|o| o.uri == l.uri && o.range.start == l.range.start)
+        {
+            out.push(l);
+        }
+    }
+}
+
+/// Whether `l` is in `file` and covers `line`.
+fn covers(roots: &[(RootId, PathBuf)], l: &Location, file: &Path, line: u32) -> bool {
+    abs_path(roots, l).is_some_and(|p| p == file)
+        && l.range.start.line <= line
+        && line <= l.range.end.line.max(l.range.start.line)
+}
+
+/// How long [`modules_of`] keeps a root's modules.
+const MODULES_FOR: Duration = Duration::from_secs(30);
+
+/// [`kotlin_modules`] of `root`, kept for [`MODULES_FOR`]: a request maps
+/// several results, and each needs them. Blocking.
+fn modules_of(root: &Path) -> Vec<PathBuf> {
+    type Kept = HashMap<PathBuf, (Instant, Vec<PathBuf>)>;
+    static KEPT: std::sync::OnceLock<Mutex<Kept>> = std::sync::OnceLock::new();
+    let kept = KEPT.get_or_init(Mutex::default);
+    if let Some((at, m)) = kept.lock().unwrap_or_else(|e| e.into_inner()).get(root)
+        && at.elapsed() < MODULES_FOR
+    {
+        return m.clone();
+    }
+    let m = kotlin_modules(root);
+    kept.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(root.to_path_buf(), (Instant::now(), m.clone()));
+    m
+}
+
+/// The class file of `binary` (`com.acme.Foo`, `com.acme.Foo$Companion`)
+/// in a Kotlin class folder of a module under `root`, and that module.
+fn class_file(root: &Path, binary: &str) -> Option<(PathBuf, PathBuf)> {
+    let rel = format!("{}.class", binary.replace('.', "/"));
+    for module in modules_of(root) {
+        for folder in [KOTLIN_CLASSES, KOTLIN_TEST_CLASSES] {
+            let p = module.join(folder).join(&rel);
+            if p.is_file() {
+                return Some((p, module));
+            }
+        }
+    }
+    None
+}
+
+/// The Kotlin source of class `binary` (its `SourceFile` in package
+/// `binary`'s package) in `module`.
+fn kotlin_source(module: &Path, binary: &str, source_file: &str) -> Option<PathBuf> {
+    let package = binary.rsplit_once('.').map_or("", |(p, _)| p);
+    let mut candidates: Vec<PathBuf> = files_with(&module.join("src"), "kt", usize::MAX)
+        .into_iter()
+        .filter(|p| p.file_name().is_some_and(|n| n == source_file))
+        .collect();
+    candidates.sort_by_key(|p| {
+        let declared = std::fs::read_to_string(p).ok().and_then(|t| {
+            t.lines().find_map(|l| {
+                l.trim()
+                    .strip_prefix("package ")
+                    .map(|p| p.trim().to_owned())
+            })
+        });
+        let same = declared.unwrap_or_default() == package;
+        let dirs = p.to_string_lossy().contains(&package.replace('.', "/"));
+        (!same, !dirs)
+    });
+    candidates.into_iter().next()
+}
+
+/// A JDT LS result in a Kotlin class file, as the Kotlin declaration of
+/// `token` (the name the request was about) in its source; `None` when it
+/// is not one.
+fn class_to_source(
+    roots: &[(RootId, PathBuf)],
+    root: &Path,
+    l: &Location,
+    token: &str,
+) -> Option<Location> {
+    let Target::Virtual {
+        scheme,
+        binary_name: Some(binary),
+        ..
+    } = &l.target
+    else {
+        return None;
+    };
+    if scheme != "jdt" {
+        return None;
+    }
+    let (class, module) = class_file(root, binary)?;
+    let info = class_info(&std::fs::read(&class).ok()?)?;
+    if !info.kotlin {
+        return None;
+    }
+    let source = kotlin_source(&module, binary, info.source_file.as_deref()?)?;
+    let text = std::fs::read_to_string(&source).ok()?;
+    let simple = binary.rsplit('.').next().unwrap_or(binary);
+    let mut parts = simple.split('$');
+    let outer = parts.next().unwrap_or(simple);
+    let inner: Vec<&str> = parts.collect();
+    let companion = inner.contains(&"Companion");
+    // The class itself, when the request is about it; else the member.
+    let class_names: Vec<String> = inner
+        .iter()
+        .rev()
+        .chain(std::iter::once(&outer))
+        .filter(|n| **n != "Companion" && !n.chars().all(|c| c.is_ascii_digit()))
+        .map(|n| (*n).to_owned())
+        .collect();
+    let found = if class_names.iter().any(|c| c == token) {
+        find_declaration(&text, &[token.to_owned()], false)
+    } else {
+        find_declaration(&text, &kotlin_names(token), companion)
+            .or_else(|| find_declaration(&text, &class_names, false))
+    };
+    let (line, col, len) = found.unwrap_or((0, 0, 0));
+    let mut out = location_at(roots, &source, line, col, len, &l.server);
+    out.origin = l.origin;
+    Some(out)
+}
+
+/// The jobs of one project root's glue.
+#[derive(Debug, Default)]
+struct RootJobs {
+    /// A compile (or the first glue) runs.
+    running: bool,
+    /// Modules (relative to the root) saved since, and whether a test
+    /// source was among them.
+    pending: BTreeSet<String>,
+    pending_test: bool,
+    /// The first glue ran for this root.
+    glued: bool,
+    seen: Seen,
+}
+
+/// The mixed Java and Kotlin hook (see the module docs).
+#[derive(Debug, Default)]
+pub struct Mixed {
+    jobs: Arc<Mutex<HashMap<(String, PathBuf), RootJobs>>>,
+}
+
+impl Mixed {
+    fn jobs(&self) -> std::sync::MutexGuard<'_, HashMap<(String, PathBuf), RootJobs>> {
+        self.jobs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Run the glue (and compiles) of `root` until nothing is pending.
+    fn drain(&self, mgr: &Arc<LspManager>, workspace: &str, root: &Path) {
+        let jobs = Arc::clone(&self.jobs);
+        let mgr = Arc::clone(mgr);
+        let (workspace, root) = (workspace.to_owned(), root.to_path_buf());
+        tokio::spawn(async move {
+            let key = (workspace.clone(), root.clone());
+            loop {
+                let (first, modules, test, mut seen) = {
+                    let mut all = jobs.lock().unwrap_or_else(|e| e.into_inner());
+                    let j = all.entry(key.clone()).or_default();
+                    let first = !j.glued;
+                    if !first && j.pending.is_empty() {
+                        j.running = false;
+                        return;
+                    }
+                    j.glued = true;
+                    let modules: Vec<String> = std::mem::take(&mut j.pending).into_iter().collect();
+                    let test = std::mem::take(&mut j.pending_test);
+                    (first, modules, test, std::mem::take(&mut j.seen))
+                };
+                let t0 = Instant::now();
+                let r = root.clone();
+                let modules_found = tokio::task::spawn_blocking(move || {
+                    let m = kotlin_modules(&r);
+                    let never = m.iter().any(|m| !compiled(m));
+                    (m, never)
+                })
+                .await
+                .unwrap_or_default();
+                let (kotlin, never_compiled) = modules_found;
+                if !kotlin.is_empty() {
+                    if first && never_compiled {
+                        // Never compiled (a fresh clone): every module,
+                        // tests included, so Java sees all of Kotlin.
+                        compile(&root, &[], true).await;
+                    } else if !modules.is_empty() {
+                        compile(&root, &modules, test).await;
+                    }
+                    // The folders and classes first, then the `.classpath`
+                    // that names the folders (see [`ensure_entries`]).
+                    let mods = kotlin.clone();
+                    let (mut changes, back) = tokio::task::spawn_blocking(move || {
+                        let mut changes = Vec::new();
+                        for m in &mods {
+                            changes.extend(ensure_folders(m));
+                            changes.extend(sync_classes(m, &mut seen));
+                        }
+                        (changes, seen)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    seen = back;
+                    mgr.notify_changed(&workspace, java::ID, &root, &changes);
+                    let classpaths = tokio::task::spawn_blocking(move || {
+                        kotlin
+                            .iter()
+                            .filter_map(|m| ensure_entries(m))
+                            .collect::<Vec<_>>()
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let classpaths: Vec<_> = classpaths
+                        .into_iter()
+                        .map(|p| (p, FileChange::Changed))
+                        .collect();
+                    mgr.notify_changed(&workspace, java::ID, &root, &classpaths);
+                    changes.extend(classpaths);
+                    tracing::info!(
+                        root = %root.display(),
+                        changed = changes.len(),
+                        took_ms = t0.elapsed().as_millis() as u64,
+                        "Kotlin classes for JDT LS"
+                    );
+                }
+                let mut all = jobs.lock().unwrap_or_else(|e| e.into_inner());
+                all.entry(key.clone()).or_default().seen = seen;
+            }
+        });
+    }
+
+    /// Start the glue of `root` unless it runs; `module` (relative) is
+    /// compiled once it is its turn.
+    fn schedule(
+        &self,
+        mgr: &Arc<LspManager>,
+        workspace: &str,
+        root: &Path,
+        module: Option<(String, bool)>,
+    ) {
+        let start = {
+            let mut all = self.jobs();
+            let j = all
+                .entry((workspace.to_owned(), root.to_path_buf()))
+                .or_default();
+            if let Some((m, test)) = module {
+                j.pending.insert(m);
+                j.pending_test |= test;
+            }
+            let start = !j.running;
+            j.running = true;
+            start
+        };
+        if start {
+            self.drain(mgr, workspace, root);
+        }
+    }
+
+    // ---- requests ----
+
+    /// The JDT LS project root of `path`, if JDT LS runs there.
+    fn jdt_root(mgr: &LspManager, workspace: &str, path: &Path) -> Option<PathBuf> {
+        let root = mgr.project_root_of(workspace, java::ID, path)?;
+        mgr.server_for(workspace, java::ID, &root).map(|_| root)
+    }
+
+    async fn stitch_java(
+        &self,
+        mgr: &Arc<LspManager>,
+        route: NavRoute,
+        doc: &DocRef,
+        at: Pos,
+        mut result: NavResult,
+    ) -> NavResult {
+        let ws = doc.workspace.as_str();
+        let Some(root) = Self::jdt_root(mgr, ws, &doc.path) else {
+            return result;
+        };
+        let roots = mgr.workspace_roots(ws);
+        let Some(text) = text_of(mgr, ws, &doc.path) else {
+            return result;
+        };
+        let line = text.lines().nth(at.line as usize).unwrap_or("");
+        let Some(token) = ident_at(line, at.col as usize).map(str::to_owned) else {
+            return result;
+        };
+        // Class files of Kotlin classes, as their Kotlin source.
+        let (r2, roots2, token2) = (root.clone(), roots.clone(), token.clone());
+        let locations = std::mem::take(&mut result.locations);
+        let mapped = tokio::task::spawn_blocking(move || {
+            locations
+                .into_iter()
+                .map(|l| class_to_source(&roots2, &r2, &l, &token2).unwrap_or(l))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        merge(&mut result.locations, mapped);
+        match route {
+            NavRoute::Definition | NavRoute::Declaration => {
+                if result.locations.is_empty() {
+                    let found = self.not_compiled_yet(mgr, doc, at, &token).await;
+                    merge(&mut result.locations, found);
+                }
+            }
+            NavRoute::References {
+                include_declaration,
+            } => {
+                let more = self
+                    .kotlin_uses(mgr, doc, at, &root, &roots, &token, include_declaration)
+                    .await;
+                merge(&mut result.locations, more);
+            }
+            NavRoute::Implementation => {
+                let more = self
+                    .kotlin_implementations(mgr, doc, at, &root, &roots, &token)
+                    .await;
+                merge(&mut result.locations, more);
+            }
+            NavRoute::TypeDefinition => {}
+        }
+        result
+    }
+
+    /// The Kotlin declarations named `token` whose kotlin-lsp references
+    /// include `at` in `doc`: a Kotlin declaration JDT LS doesn't know yet.
+    async fn not_compiled_yet(
+        &self,
+        mgr: &Arc<LspManager>,
+        doc: &DocRef,
+        at: Pos,
+        token: &str,
+    ) -> Vec<Location> {
+        let ws = doc.workspace.as_str();
+        let roots = mgr.workspace_roots(ws);
+        let mut out = Vec::new();
+        for name in kotlin_names(token) {
+            let Ok(found) = mgr.server_symbols(ws, kotlin::ID, &name, 50).await else {
+                return out;
+            };
+            let candidates: Vec<Location> = found
+                .symbols
+                .iter()
+                .filter(|s| s.name.split(['(', ':', ' ']).next() == Some(name.as_str()))
+                .filter_map(|s| {
+                    let l = Location {
+                        target: s.target.clone(),
+                        uri: s.uri.clone(),
+                        range: s.range.unwrap_or_default(),
+                        selection: None,
+                        origin: None,
+                        server: s.server.clone(),
+                    };
+                    let file = abs_path(&roots, &l).filter(|p| is_ext(p, "kt"))?;
+                    // A range the server left for later: the declaration
+                    // in the file's text.
+                    let (line, col, len) = match s.range {
+                        Some(r) => (r.start.line, r.start.col, 0),
+                        None => find_declaration(
+                            &text_of(mgr, ws, &file)?,
+                            std::slice::from_ref(&name),
+                            false,
+                        )?,
+                    };
+                    let mut l = location_at(&roots, &file, line, col, len, &s.server);
+                    if let Some(r) = s.range {
+                        l.range = r;
+                    }
+                    Some(l)
+                })
+                .take(REVERSE_CANDIDATES)
+                .collect();
+            for c in candidates {
+                let Some(file) = abs_path(&roots, &c) else {
+                    continue;
+                };
+                // Its name: the declaration in its line.
+                let at_name = text_of(mgr, ws, &file)
+                    .and_then(|t| {
+                        kotlin_declarations(&t)
+                            .into_iter()
+                            .find(|(_, n, l, _)| *n == name && *l >= c.range.start.line)
+                    })
+                    .map_or(c.range.start, |(_, _, l, col)| Pos::new(l, col));
+                let Ok(refs) = mgr
+                    .nav_raw(
+                        NavRoute::References {
+                            include_declaration: false,
+                        },
+                        &doc_ref(ws, &file),
+                        at_name,
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                if refs
+                    .locations
+                    .iter()
+                    .any(|r| covers(&roots, r, &doc.path, at.line))
+                {
+                    let len = name.len();
+                    out.push(location_at(
+                        &roots,
+                        &file,
+                        at_name.line,
+                        at_name.col,
+                        len,
+                        kotlin::ID,
+                    ));
+                }
+            }
+            if !out.is_empty() {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Where the request at `at` in Java `doc` is declared: JDT LS's
+    /// definition, mapped to Kotlin source.
+    async fn java_declaration(
+        &self,
+        mgr: &Arc<LspManager>,
+        doc: &DocRef,
+        at: Pos,
+        root: &Path,
+        roots: &[(RootId, PathBuf)],
+        token: &str,
+    ) -> Option<(PathBuf, Pos)> {
+        let def = mgr.nav_raw(NavRoute::Definition, doc, at).await.ok()?;
+        let l = def.locations.into_iter().next();
+        let l = match l {
+            Some(l) => {
+                let (r, rs, t) = (root.to_path_buf(), roots.to_vec(), token.to_owned());
+                tokio::task::spawn_blocking(move || class_to_source(&rs, &r, &l, &t).unwrap_or(l))
+                    .await
+                    .ok()?
+            }
+            None => self
+                .not_compiled_yet(mgr, doc, at, token)
+                .await
+                .into_iter()
+                .next()?,
+        };
+        let file = abs_path(roots, &l)?;
+        Some((file, l.selection.unwrap_or(l.range).start))
+    }
+
+    /// Kotlin uses of what the Java position `at` refers to.
+    #[allow(clippy::too_many_arguments)]
+    async fn kotlin_uses(
+        &self,
+        mgr: &Arc<LspManager>,
+        doc: &DocRef,
+        at: Pos,
+        root: &Path,
+        roots: &[(RootId, PathBuf)],
+        token: &str,
+        include_declaration: bool,
+    ) -> Vec<Location> {
+        let ws = doc.workspace.as_str();
+        let Some((decl, pos)) = self
+            .java_declaration(mgr, doc, at, root, roots, token)
+            .await
+        else {
+            return Vec::new();
+        };
+        let refs = NavRoute::References {
+            include_declaration,
+        };
+        if is_ext(&decl, "kt") {
+            // kotlin-lsp knows a Kotlin declaration's uses in both languages.
+            return mgr
+                .nav_raw(refs, &doc_ref(ws, &decl), pos)
+                .await
+                .map(|r| r.locations)
+                .unwrap_or_default();
+        }
+        if !is_ext(&decl, "java") {
+            return Vec::new();
+        }
+        match self
+            .kotlin_site(mgr, ws, root, roots, &decl, pos.line, token)
+            .await
+        {
+            Some((file, site)) => mgr
+                .nav_raw(refs, &doc_ref(ws, &file), site)
+                .await
+                .map(|r| {
+                    r.locations
+                        .into_iter()
+                        .filter(|l| abs_path(roots, l).is_some_and(|p| is_ext(&p, "kt")))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    /// A Kotlin use of the Java declaration at `line` of `decl`, named
+    /// `token`, that kotlin-lsp resolves to it.
+    #[allow(clippy::too_many_arguments)]
+    async fn kotlin_site(
+        &self,
+        mgr: &Arc<LspManager>,
+        ws: &str,
+        root: &Path,
+        roots: &[(RootId, PathBuf)],
+        decl: &Path,
+        line: u32,
+        token: &str,
+    ) -> Option<(PathBuf, Pos)> {
+        let names = kotlin_names(token);
+        let r = root.to_path_buf();
+        let sites = tokio::task::spawn_blocking(move || text_sites(&r, &names, SITES_CHECKED))
+            .await
+            .ok()?;
+        for (file, pos) in sites {
+            let Ok(def) = mgr
+                .nav_raw(NavRoute::Definition, &doc_ref(ws, &file), pos)
+                .await
+            else {
+                continue;
+            };
+            if def.locations.iter().any(|l| covers(roots, l, decl, line)) {
+                return Some((file, pos));
+            }
+        }
+        None
+    }
+
+    /// Kotlin implementations of the Java type or method at `at`: from
+    /// kotlin-lsp at a Kotlin use of the type, and a method's overrides in
+    /// those.
+    async fn kotlin_implementations(
+        &self,
+        mgr: &Arc<LspManager>,
+        doc: &DocRef,
+        at: Pos,
+        root: &Path,
+        roots: &[(RootId, PathBuf)],
+        token: &str,
+    ) -> Vec<Location> {
+        let ws = doc.workspace.as_str();
+        let Some((decl, pos)) = self
+            .java_declaration(mgr, doc, at, root, roots, token)
+            .await
+        else {
+            return Vec::new();
+        };
+        if !is_ext(&decl, "java") {
+            return Vec::new();
+        }
+        // The type, and the method if the request is about one.
+        let symbols = mgr
+            .document_symbols(&doc_ref(ws, &decl))
+            .await
+            .map(|s| s.symbols)
+            .unwrap_or_default();
+        let (type_name, type_pos, method) = match enclosing(&symbols, pos) {
+            Some(e) => e,
+            None => return Vec::new(),
+        };
+        let mut types = match self
+            .kotlin_site(mgr, ws, root, roots, &decl, type_pos.line, &type_name)
+            .await
+        {
+            Some((file, site)) => mgr
+                .nav_raw(NavRoute::Implementation, &doc_ref(ws, &file), site)
+                .await
+                .map(|r| r.locations)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        // JDT LS's implementations of the type in Kotlin class files.
+        if method.is_some()
+            && let Ok(jdt) = mgr
+                .nav_raw(NavRoute::Implementation, &doc_ref(ws, &decl), type_pos)
+                .await
+        {
+            let (r, rs, t) = (root.to_path_buf(), roots.to_vec(), type_name.clone());
+            let mapped = tokio::task::spawn_blocking(move || {
+                jdt.locations
+                    .iter()
+                    .filter_map(|l| class_to_source(&rs, &r, l, &t))
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default();
+            merge(&mut types, mapped);
+        }
+        let kotlin_types: Vec<Location> = types
+            .into_iter()
+            .filter(|l| abs_path(roots, l).is_some_and(|p| is_ext(&p, "kt")))
+            .collect();
+        let Some(method) = method else {
+            return kotlin_types;
+        };
+        // A method: its overrides in those Kotlin types.
+        let mut out = Vec::new();
+        for t in &kotlin_types {
+            let Some(file) = abs_path(roots, t) else {
+                continue;
+            };
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            for (n, l) in text.lines().enumerate() {
+                if !l.contains("override") {
+                    continue;
+                }
+                if let Some((_, name, line, col)) = kotlin_declarations(l)
+                    .into_iter()
+                    .find(|(_, name, ..)| kotlin_names(&method).contains(name))
+                {
+                    let _ = line;
+                    merge(
+                        &mut out,
+                        [location_at(
+                            roots,
+                            &file,
+                            n as u32,
+                            col,
+                            name.len(),
+                            kotlin::ID,
+                        )],
+                    );
+                }
+            }
+        }
+        out
+    }
+
+    async fn stitch_kotlin(
+        &self,
+        mgr: &Arc<LspManager>,
+        route: NavRoute,
+        doc: &DocRef,
+        at: Pos,
+        mut result: NavResult,
+    ) -> NavResult {
+        let NavRoute::References {
+            include_declaration,
+        } = route
+        else {
+            return result;
+        };
+        let ws = doc.workspace.as_str();
+        if Self::jdt_root(mgr, ws, &doc.path).is_none() {
+            return result;
+        }
+        let roots = mgr.workspace_roots(ws);
+        // A Java declaration's uses in Java come from JDT LS.
+        let Ok(def) = mgr.nav_raw(NavRoute::Definition, doc, at).await else {
+            return result;
+        };
+        let Some((file, pos)) = def.locations.iter().find_map(|l| {
+            let p = abs_path(&roots, l).filter(|p| is_ext(p, "java"))?;
+            Some((p, l.selection.unwrap_or(l.range).start))
+        }) else {
+            return result;
+        };
+        if let Ok(java) = mgr
+            .nav_raw(
+                NavRoute::References {
+                    include_declaration,
+                },
+                &doc_ref(ws, &file),
+                pos,
+            )
+            .await
+        {
+            merge(&mut result.locations, java.locations);
+        }
+        result
+    }
+}
+
+/// The type around `pos` in Java `symbols` (its name and the name's
+/// position), and the method at `pos` if it is one.
+fn enclosing(
+    symbols: &[coqo_protocol::methods::lsp::DocumentSymbol],
+    pos: Pos,
+) -> Option<(String, Pos, Option<String>)> {
+    use coqo_protocol::methods::lsp::SymbolKind as K;
+    let inside = |r: &TextRange| r.start <= pos && pos <= r.end;
+    let mut best: Option<(String, Pos, Option<String>)> = None;
+    let mut level = symbols;
+    loop {
+        let Some(s) = level.iter().find(|s| inside(&s.range)) else {
+            return best;
+        };
+        match s.kind {
+            K::Class | K::Interface | K::Enum | K::Struct => {
+                best = Some((s.name.clone(), s.selection.start, None));
+            }
+            K::Method | K::Function | K::Constructor | K::Property | K::Field => {
+                if let Some(b) = &mut best {
+                    b.2 = Some(s.name.split('(').next().unwrap_or(&s.name).to_owned());
+                }
+                return best;
+            }
+            _ => {}
+        }
+        level = &s.children;
+    }
+}
+
+/// Whole-word uses of `names` (and their Java accessor forms) in the Kotlin
+/// files under `root`: up to `limit` places, as candidates to check.
+fn text_sites(root: &Path, names: &[String], limit: usize) -> Vec<(PathBuf, Pos)> {
+    let mut want: Vec<String> = names.to_vec();
+    for n in names {
+        for j in java_names(n) {
+            if !want.contains(&j) {
+                want.push(j);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for file in files_with(root, "kt", usize::MAX) {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if !want.iter().any(|w| text.contains(w.as_str())) {
+            continue;
+        }
+        let decls: HashSet<(u32, u32)> = kotlin_declarations(&text)
+            .into_iter()
+            .map(|(_, _, l, c)| (l, c))
+            .collect();
+        for (n, line) in text.lines().enumerate() {
+            for w in &want {
+                let mut from = 0;
+                while let Some(i) = line[from..].find(w.as_str()) {
+                    let start = from + i;
+                    let end = start + w.len();
+                    from = end;
+                    let before = line[..start].chars().next_back();
+                    let after = line[end..].chars().next();
+                    if before.is_some_and(ident_char) || after.is_some_and(ident_char) {
+                        continue;
+                    }
+                    // A Kotlin declaration of the same name is not a use.
+                    if decls.contains(&(n as u32, start as u32)) {
+                        continue;
+                    }
+                    out.push((file.clone(), Pos::new(n as u32, start as u32)));
+                    if out.len() >= limit {
+                        return out;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+impl RequestHook for Mixed {
+    fn after<'a>(
+        &'a self,
+        mgr: &'a Arc<LspManager>,
+        route: NavRoute,
+        doc: &'a DocRef,
+        at: Pos,
+        result: NavResult,
+    ) -> HookFuture<'a, NavResult> {
+        Box::pin(async move {
+            if is_ext(&doc.path, "java") {
+                self.stitch_java(mgr, route, doc, at, result).await
+            } else if is_ext(&doc.path, "kt") {
+                self.stitch_kotlin(mgr, route, doc, at, result).await
+            } else {
+                result
+            }
+        })
+    }
+
+    fn ready(&self, mgr: &Arc<LspManager>, workspace: &str, server: &str, root: &Path) {
+        if server == java::ID {
+            // A new JDT LS process (a start, a restart): the glue again, now
+            // that its import wrote `.classpath`.
+            if let Some(j) = self
+                .jobs()
+                .get_mut(&(workspace.to_owned(), root.to_path_buf()))
+            {
+                j.glued = false;
+            }
+            self.schedule(mgr, workspace, root, None);
+        }
+    }
+
+    fn saved(&self, mgr: &Arc<LspManager>, workspace: &str, path: &Path) {
+        if !is_ext(path, "kt") {
+            return;
+        }
+        let Some(root) = Self::jdt_root(mgr, workspace, path) else {
+            return;
+        };
+        let Some(module) = maven_module(path, &root) else {
+            return;
+        };
+        let rel = module
+            .strip_prefix(&root)
+            .map(|p| p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
+            .unwrap_or_default();
+        let test = is_test(path, &module);
+        self.schedule(mgr, workspace, &root, Some((rel, test)));
+    }
+}
+
+#[doc(hidden)]
+/// A class file with `source` as its `SourceFile`, Kotlin's if
+/// `kotlin`: only what [`class_info`] reads. For tests.
+pub fn minimal_class_file(source: &str, kotlin: bool) -> Vec<u8> {
+    let mut pool: Vec<Vec<u8>> = Vec::new();
+    let utf8 = |s: &str| {
+        let mut v = vec![1];
+        v.extend((s.len() as u16).to_be_bytes());
+        v.extend(s.as_bytes());
+        v
+    };
+    pool.push(utf8("com/acme/Foo")); // 1
+    pool.push(vec![7, 0, 1]); // 2: class
+    pool.push(utf8("SourceFile")); // 3
+    pool.push(utf8(source)); // 4
+    pool.push(vec![5, 0, 0, 0, 0, 0, 0, 0, 1]); // 5 (and 6): a long
+    pool.push(utf8(if kotlin {
+        "Lkotlin/Metadata;"
+    } else {
+        "Ljava/lang/Deprecated;"
+    })); // 7
+    let mut b = vec![0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 65];
+    b.extend(8u16.to_be_bytes());
+    for p in pool {
+        b.extend(p);
+    }
+    b.extend([0, 0x21, 0, 2, 0, 0]); // access, this, super
+    b.extend([0, 0]); // interfaces
+    // one field with one attribute
+    b.extend([0, 1, 0, 1, 0, 3, 0, 3, 0, 1, 0, 3, 0, 0, 0, 2, 0, 4]);
+    b.extend([0, 0]); // methods
+    b.extend([0, 1, 0, 3, 0, 0, 0, 2, 0, 4]); // SourceFile
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn class_bytes(source: &str, kotlin: bool) -> Vec<u8> {
+        minimal_class_file(source, kotlin)
+    }
+
+    #[test]
+    fn class_files_name_their_source() {
+        assert_eq!(
+            class_info(&class_bytes("DiscountService.kt", true)),
+            Some(ClassInfo {
+                source_file: Some("DiscountService.kt".into()),
+                kotlin: true
+            })
+        );
+        let java = class_info(&class_bytes("Order.java", false)).unwrap();
+        assert!(!java.kotlin);
+        assert_eq!(java.source_file.as_deref(), Some("Order.java"));
+        assert_eq!(class_info(b"not a class"), None);
+        assert_eq!(class_info(&class_bytes("A.kt", true)[..30]), None);
+    }
+
+    #[test]
+    fn the_classpath_gets_the_kotlin_folders_once() {
+        let xml = "<?xml version=\"1.0\"?>\n<classpath>\n\t<classpathentry kind=\"src\" path=\"src/main/java\"/>\n\t<classpathentry kind=\"output\" path=\"target/classes\"/>\n</classpath>\n";
+        let new = with_kotlin_entries(xml).unwrap();
+        let lib = new.find("path=\"target/coqo-kotlin-classes\"").unwrap();
+        let test = new
+            .find("path=\"target/coqo-kotlin-test-classes\"")
+            .unwrap();
+        let output = new.find("kind=\"output\"").unwrap();
+        assert!(lib < output && test < output, "{new}");
+        assert!(new.contains("exported=\"true\" kind=\"lib\" path=\"target/coqo-kotlin-classes\""));
+        assert!(new.contains("<attribute name=\"test\" value=\"true\"/>"));
+        assert_eq!(with_kotlin_entries(&new), None, "added once");
+        // No output entry: before the end.
+        let bare = "<classpath>\n</classpath>\n";
+        assert!(
+            with_kotlin_entries(bare)
+                .unwrap()
+                .contains("coqo-kotlin-classes")
+        );
+        assert_eq!(with_kotlin_entries("not a classpath"), None);
+    }
+
+    #[test]
+    fn accessors_map_to_kotlin_properties() {
+        assert_eq!(
+            kotlin_names("getQuantity"),
+            ["getQuantity", "quantity", "Quantity"]
+        );
+        assert_eq!(kotlin_names("setTotal"), ["setTotal", "total", "Total"]);
+        assert_eq!(kotlin_names("isApproved"), ["isApproved"]);
+        assert_eq!(kotlin_names("get"), ["get"]);
+        assert_eq!(kotlin_names("getaway"), ["getaway"]);
+        assert_eq!(kotlin_names("getURL"), ["getURL", "uRL", "URL"]);
+        assert_eq!(
+            java_names("quantity"),
+            ["quantity", "getQuantity", "setQuantity"]
+        );
+        assert_eq!(java_names("isApproved"), ["isApproved"]);
+    }
+
+    #[test]
+    fn identifiers_under_the_cursor() {
+        let line = "        return discounts.volumeDiscount(order);";
+        let at = line.find("volume").unwrap();
+        assert_eq!(ident_at(line, at), Some("volumeDiscount"));
+        assert_eq!(ident_at(line, at + 5), Some("volumeDiscount"));
+        assert_eq!(ident_at(line, line.find('(').unwrap() + 1), Some("order"));
+        assert_eq!(ident_at(line, 0), None);
+        assert_eq!(ident_at("a . b", 2), None);
+        assert_eq!(ident_at("Foo$Bar", 4), Some("Foo$Bar"));
+    }
+
+    #[test]
+    fn kotlin_declarations_are_found_by_name() {
+        let text = "package com.acme.checkout.pricing\n\
+                    \n\
+                    @file:JvmName(\"Money\")\n\
+                    // fun commented(): Int = 1\n\
+                    fun roundToCents(value: BigDecimal): BigDecimal = value\n\
+                    fun BigDecimal.percent(p: Int): BigDecimal = this\n\
+                    fun <T> List<T>.second(): T = this[1]\n\
+                    data class OrderLine(val sku: String, val quantity: Int)\n\
+                    class PricingConfig {\n    \
+                        fun defaults() = 1\n    \
+                        companion object {\n        \
+                            const val MAX_ALLOWED_PERCENT = 50\n        \
+                            @JvmStatic fun defaults(): PricingConfig = PricingConfig()\n    \
+                        }\n\
+                    }\n\
+                    interface `Odd Name`\n";
+        let find = |n: &str| find_declaration(text, &[n.to_owned()], false);
+        assert_eq!(find("roundToCents"), Some((4, 4, 12)));
+        assert_eq!(find("percent"), Some((5, 15, 7)));
+        assert_eq!(find("second"), Some((6, 16, 6)));
+        assert_eq!(find("quantity"), Some((7, 42, 8)));
+        assert_eq!(find("OrderLine"), Some((7, 11, 9)));
+        assert_eq!(find("MAX_ALLOWED_PERCENT"), Some((11, 18, 19)));
+        assert_eq!(find("commented"), None, "comments are not code");
+        assert_eq!(find("Odd Name"), Some((15, 11, 8)));
+        // The companion's `defaults` when the class file is the companion.
+        assert_eq!(find("defaults"), Some((9, 8, 8)));
+        assert_eq!(
+            find_declaration(text, &["defaults".into()], true),
+            Some((12, 23, 8))
+        );
+        // The first name that is declared wins.
+        assert_eq!(
+            find_declaration(text, &["getQuantity".into(), "quantity".into()], false),
+            Some((7, 42, 8))
+        );
+    }
+
+    #[test]
+    fn maven_modules_and_compile_arguments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src/main/kotlin/com/acme")).unwrap();
+        std::fs::create_dir_all(app.join("src/test/kotlin/com/acme")).unwrap();
+        std::fs::write(app.join("pom.xml"), "<project/>").unwrap();
+        let java_only = root.join("lib");
+        std::fs::create_dir_all(java_only.join("src/main/java")).unwrap();
+        std::fs::write(java_only.join("pom.xml"), "<project/>").unwrap();
+        let file = app.join("src/main/kotlin/com/acme/A.kt");
+        std::fs::write(&file, "class A").unwrap();
+        let test = app.join("src/test/kotlin/com/acme/ATest.kt");
+        std::fs::write(&test, "class ATest").unwrap();
+
+        assert_eq!(kotlin_modules(root), vec![app.clone()]);
+        assert_eq!(maven_module(&file, root), Some(app.clone()));
+        assert!(!is_test(&file, &app));
+        assert!(is_test(&test, &app));
+        assert_eq!(
+            maven_module(&root.join("pom.xml"), root),
+            Some(root.to_path_buf())
+        );
+        assert_eq!(maven_module(Path::new("/elsewhere/A.kt"), root), None);
+        let kotlin_only = [
+            "-Dmaven.main.skip=true",
+            "-Dkotlin.compiler.incremental=true",
+        ];
+        let with = |head: &[&str], tail: &[&str]| -> Vec<String> {
+            head.iter()
+                .chain(kotlin_only.iter())
+                .chain(tail.iter())
+                .map(|s| (*s).to_owned())
+                .collect()
+        };
+        assert_eq!(
+            compile_args(&["app".into()], false, false),
+            with(
+                &["-q", "-B", "-fn", "-o"],
+                &["compile", "-pl", "app", "-am"]
+            )
+        );
+        assert_eq!(
+            compile_args(&["app".into(), "core".into()], true, true),
+            with(
+                &["-q", "-B", "-fn"],
+                &["test-compile", "-pl", "app,core", "-am"]
+            )
+        );
+        // The root module itself, or every module: no `-pl`.
+        assert_eq!(
+            compile_args(&[String::new()], false, false),
+            with(&["-q", "-B", "-fn", "-o"], &["compile"])
+        );
+        assert_eq!(
+            compile_args(&[], true, false),
+            with(&["-q", "-B", "-fn", "-o"], &["test-compile"])
+        );
+    }
+
+    #[test]
+    fn kotlin_classes_are_copied_and_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = tmp.path();
+        let out = m.join("target/classes/com/acme");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("K.class"), class_bytes("K.kt", true)).unwrap();
+        std::fs::write(out.join("J.class"), class_bytes("J.java", false)).unwrap();
+        let mut seen = Seen::new();
+        let lib = m.join(KOTLIN_CLASSES).join("com/acme");
+        assert_eq!(
+            sync_classes(m, &mut seen),
+            vec![(lib.join("K.class"), FileChange::Created)]
+        );
+        assert!(!lib.join("J.class").exists(), "Java's classes stay out");
+        assert_eq!(sync_classes(m, &mut seen), vec![], "nothing changed");
+        // A Kotlin class that is gone goes from the library too.
+        std::fs::remove_file(out.join("K.class")).unwrap();
+        assert_eq!(
+            sync_classes(m, &mut seen),
+            vec![(lib.join("K.class"), FileChange::Deleted)]
+        );
+        assert!(!compiled(m));
+        std::fs::write(out.join("K.class"), class_bytes("K.kt", true)).unwrap();
+        assert!(compiled(m));
+    }
+
+    #[test]
+    fn class_files_map_to_their_kotlin_declarations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let src = root.join("src/main/kotlin/com/acme/pricing");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("Money.kt"),
+            "@file:JvmName(\"Money\")\npackage com.acme.pricing\n\nfun roundToCents(v: Int) = v\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("PricingConfig.kt"),
+            "package com.acme.pricing\n\nclass PricingConfig {\n    companion object {\n        fun defaults() = PricingConfig()\n    }\n}\n",
+        )
+        .unwrap();
+        let lib = root.join(KOTLIN_CLASSES).join("com/acme/pricing");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("Money.class"), class_bytes("Money.kt", true)).unwrap();
+        std::fs::write(
+            lib.join("PricingConfig$Companion.class"),
+            class_bytes("PricingConfig.kt", true),
+        )
+        .unwrap();
+        std::fs::write(
+            lib.join("PricingConfig.class"),
+            class_bytes("PricingConfig.kt", true),
+        )
+        .unwrap();
+        let roots = vec![(RootId(1), root.clone())];
+        let jdt = |class: &str| Location {
+            target: Target::Virtual {
+                scheme: "jdt".into(),
+                name: format!("{class}.class"),
+                binary_name: Some(format!("com.acme.pricing.{class}")),
+                archive: Some("coqo-kotlin-classes".into()),
+                fetchable: true,
+            },
+            uri: format!("jdt://contents/coqo-kotlin-classes/com.acme.pricing/{class}.class"),
+            range: TextRange::default(),
+            selection: None,
+            origin: None,
+            server: "jdtls".into(),
+        };
+        let at = |l: Option<Location>| {
+            let l = l.expect("mapped");
+            match l.target {
+                Target::Workspace { path, .. } => (path, l.range.start.line, l.range.start.col),
+                t => panic!("{t:?}"),
+            }
+        };
+        let main = "src/main/kotlin/com/acme/pricing";
+        assert_eq!(
+            at(class_to_source(
+                &roots,
+                &root,
+                &jdt("Money"),
+                "roundToCents"
+            )),
+            (format!("{main}/Money.kt"), 3, 4)
+        );
+        assert_eq!(
+            at(class_to_source(
+                &roots,
+                &root,
+                &jdt("PricingConfig$Companion"),
+                "defaults"
+            )),
+            (format!("{main}/PricingConfig.kt"), 4, 12)
+        );
+        assert_eq!(
+            at(class_to_source(
+                &roots,
+                &root,
+                &jdt("PricingConfig"),
+                "PricingConfig"
+            )),
+            (format!("{main}/PricingConfig.kt"), 2, 6)
+        );
+        // A member it can't find: the class.
+        assert_eq!(
+            at(class_to_source(
+                &roots,
+                &root,
+                &jdt("PricingConfig"),
+                "gone"
+            )),
+            (format!("{main}/PricingConfig.kt"), 2, 6)
+        );
+        // A class that isn't in Coqo's Kotlin folders (a library): unchanged.
+        assert_eq!(class_to_source(&roots, &root, &jdt("Other"), "x"), None);
+    }
+
+    #[test]
+    fn kotlin_uses_are_candidates_by_text() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("src/main/kotlin");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("A.kt"),
+            "fun subtotal() = 1\nval x = order.subtotal() + orderSubtotal\nval y = order.customerId\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("target")).unwrap();
+        std::fs::write(root.join("target/B.kt"), "order.subtotal()").unwrap();
+        let file = dir.join("A.kt");
+        assert_eq!(
+            text_sites(root, &["subtotal".into()], 10),
+            vec![(file.clone(), Pos::new(1, 14))],
+            "not the Kotlin declaration of the same name, not build output"
+        );
+        assert_eq!(
+            text_sites(root, &kotlin_names("getCustomerId"), 10),
+            vec![(file, Pos::new(2, 14))]
+        );
+    }
+}
