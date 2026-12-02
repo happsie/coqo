@@ -46,6 +46,9 @@ use crate::{
     workspace::{self, Workspaces},
 };
 
+mod preview;
+mod preview_shot;
+
 struct Ui {
     cx: TestAppContext,
     window: AnyWindowHandle,

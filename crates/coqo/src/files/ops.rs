@@ -35,6 +35,13 @@ pub enum FileEvent {
         root: RootId,
         path: String,
     },
+    /// How a file's tab shows it changed (a markdown preview mode): the
+    /// layout saves it.
+    ViewChanged {
+        workspace: WorkspaceId,
+        root: RootId,
+        path: String,
+    },
 }
 
 /// The app's file-operation announcements. See the module docs.

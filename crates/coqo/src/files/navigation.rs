@@ -12,6 +12,7 @@
 //!   the cursor selected and scrolled into view, with a filter. Clicking a
 //!   row moves the cursor to the symbol.
 
+use super::preview::PreviewMode;
 use coqo_ui::popup::popup;
 use coqo_ui::{
     ActiveTokens as _,
@@ -123,6 +124,9 @@ fn kind_badge(kind: SymbolKind, cx: &App) -> AnyElement {
 /// The outline toggle was clicked.
 pub struct OutlineToggled;
 
+/// A preview mode was picked on a markdown file's bar (#596).
+pub struct PreviewSelected(pub PreviewMode);
+
 /// The breadcrumb bar of a file tab.
 pub struct Breadcrumbs {
     editor: Entity<CodeEditor>,
@@ -132,10 +136,13 @@ pub struct Breadcrumbs {
     /// The crumb whose siblings are open.
     open: Option<usize>,
     outline_open: bool,
+    /// The preview mode, for a markdown file (it shows the mode toggle).
+    preview: Option<PreviewMode>,
     _editor: Subscription,
 }
 
 impl EventEmitter<OutlineToggled> for Breadcrumbs {}
+impl EventEmitter<PreviewSelected> for Breadcrumbs {}
 
 impl Breadcrumbs {
     pub fn new(editor: Entity<CodeEditor>, path: String, cx: &mut Context<Self>) -> Self {
@@ -151,6 +158,7 @@ impl Breadcrumbs {
             crumbs: Vec::new(),
             open: None,
             outline_open: false,
+            preview: None,
             _editor: subscription,
         };
         bar.follow(cx);
@@ -182,6 +190,67 @@ impl Breadcrumbs {
             self.outline_open = open;
             cx.notify();
         }
+    }
+
+    /// The file's preview mode (`None`: it has no preview, no toggle).
+    pub fn set_preview(&mut self, mode: Option<PreviewMode>, cx: &mut Context<Self>) {
+        if self.preview != mode {
+            self.preview = mode;
+            cx.notify();
+        }
+    }
+
+    /// The icon toggle of the preview modes.
+    fn render_preview_toggle(&self, current: PreviewMode, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let button = |id: &'static str, mode: PreviewMode, glyph: Icon, tip: &'static str| {
+            let on = current == mode;
+            div()
+                .id(id)
+                .test_support()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(on, |d| d.bg(p.surface_selected.hsla()))
+                .hover(|s| s.bg(p.surface.hsla()))
+                .child(icon(
+                    glyph,
+                    px(14.),
+                    if on { p.text } else { p.text_muted }.hsla(),
+                ))
+                .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip, cx))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(PreviewSelected(mode))))
+        };
+        div()
+            .id("preview-toggle")
+            .test_support()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(button(
+                "preview-source",
+                PreviewMode::Source,
+                Icon::FileCode,
+                "Source",
+            ))
+            .child(button(
+                "preview-rendered",
+                PreviewMode::Preview,
+                Icon::Eye,
+                "Preview",
+            ))
+            .child(button(
+                "preview-split",
+                PreviewMode::Split,
+                Icon::Columns,
+                "Source and preview",
+            ))
+            .into_any_element()
     }
 
     /// The bar's crumbs as text: the path's folders and file, then the
@@ -355,33 +424,38 @@ impl Render for Breadcrumbs {
             );
         }
         let has_outline = self.editor.read(cx).has_outline(cx);
-        bar.child(div().flex_1()).when(has_outline, |bar| {
-            bar.child(
-                div()
-                    .id("outline-toggle")
-                    .test_support()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .when(self.outline_open, |d| d.bg(p.surface_selected.hsla()))
-                    .hover(|s| s.bg(p.surface.hsla()))
-                    .child(icon(
-                        Icon::ListTree,
-                        px(14.),
-                        if self.outline_open {
-                            p.text
-                        } else {
-                            p.text_muted
-                        }
-                        .hsla(),
-                    ))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OutlineToggled))),
-            )
-        })
+        let toggle = self
+            .preview
+            .map(|mode| self.render_preview_toggle(mode, cx));
+        bar.child(div().flex_1())
+            .children(toggle)
+            .when(has_outline, |bar| {
+                bar.child(
+                    div()
+                        .id("outline-toggle")
+                        .test_support()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(22.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(self.outline_open, |d| d.bg(p.surface_selected.hsla()))
+                        .hover(|s| s.bg(p.surface.hsla()))
+                        .child(icon(
+                            Icon::ListTree,
+                            px(14.),
+                            if self.outline_open {
+                                p.text
+                            } else {
+                                p.text_muted
+                            }
+                            .hsla(),
+                        ))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OutlineToggled))),
+                )
+            })
     }
 }
 
