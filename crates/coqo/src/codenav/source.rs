@@ -55,6 +55,10 @@ pub enum Why {
     /// The Ready server failed the request, or knew nothing because it
     /// could not load the project; `server` is its id, when known.
     ServerFailed { server: Option<String> },
+    /// The Ready server answered, but found nothing (#83: a Java place
+    /// neither Java's nor Kotlin's server can see); `server` is its id,
+    /// when known.
+    ServerFoundNothing { server: Option<String> },
 }
 
 impl Why {
@@ -71,6 +75,8 @@ impl Why {
             }
             Why::ServerFailed { server: Some(s) } => format!("{s} could not answer"),
             Why::ServerFailed { server: None } => "The language server could not answer".into(),
+            Why::ServerFoundNothing { server: Some(s) } => format!("{s} found nothing"),
+            Why::ServerFoundNothing { server: None } => "The language server found nothing".into(),
         }
     }
 

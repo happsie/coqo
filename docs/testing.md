@@ -298,6 +298,32 @@ COQO_CHECKLIST_FILE=<a .tsx or .ts file in it; default src/App.tsx> \
   `language-servers` and `lsp-logs`, so no unsaved buffer or bolt switch of
   an earlier run comes back.
 
+### Mixed Java and Kotlin through the daemon (#83)
+
+`checklist_jvm_mixed`, in the same file, turns Java and Kotlin on in one
+copy of `fixtures/checkout-service` and checks, through `coqod`'s routes:
+routing (`.java` to JDT LS, `.kt` to kotlin-lsp), the classpath glue (the
+Kotlin classes reach JDT LS, and Java that uses Kotlin has no errors), ADR
+0041's navigation cases in both directions (definition, references,
+implementation, workspace symbols), a new Kotlin function that Java
+navigates to before any compile, and compile on save (the time from the
+`.kt` save until Java's error clears, against S1's 3.1 s). It prints a
+`CHECK` line per item.
+
+```sh
+COQO_REAL_SERVERS=1 \
+COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+  nice -n 19 cargo test -p coqod --test real_servers checklist_jvm_mixed -- --ignored --nocapture --test-threads=1
+```
+
+- It needs Maven: the fixture's `mvnw` downloads it once.
+- Java test sources compile with `javac`, so `JAVA_HOME` should be a
+  JDK (with `lib/ct.sym`). On a machine with only a JRE, JDT LS can't build
+  the project either (#537), and the checks after the glue fail.
+- The stitching itself is unit-tested in `coqo_lsp_client::lang::jvm`
+  (class files, `.classpath` entries, Kotlin declarations, compile
+  arguments) and through the mock in `crates/lsp-client/tests/manager.rs`.
+
 ### Accuracy of navigation without a server (#574)
 
 `accuracy_jvm`, in the same file, measures how often the index's go to
