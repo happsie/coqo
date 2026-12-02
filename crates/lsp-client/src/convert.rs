@@ -335,9 +335,10 @@ impl Converter {
                 .into_iter()
                 .map(|s| {
                     let uri = s.location.uri.as_str().to_owned();
+                    let kind = symbol_kind(s.kind);
                     WorkspaceSymbol {
-                        name: s.name,
-                        kind: symbol_kind(s.kind),
+                        name: symbol_name(s.name, kind),
+                        kind,
                         container: s.container_name,
                         target: self.target(&uri),
                         range: Some(self.range(&uri, s.location.range)),
@@ -357,9 +358,10 @@ impl Converter {
                         }
                         lt::OneOf::Right(w) => (w.uri.as_str().to_owned(), None),
                     };
+                    let kind = symbol_kind(s.kind);
                     WorkspaceSymbol {
-                        name: s.name,
-                        kind: symbol_kind(s.kind),
+                        name: symbol_name(s.name, kind),
+                        kind,
                         container: s.container_name,
                         target: self.target(&uri),
                         range,
@@ -716,6 +718,26 @@ fn documentation(d: lt::Documentation) -> Markup {
 }
 
 /// LSP's symbol kind.
+/// A workspace symbol's name as the outline and the symbol index name
+/// it: without the `()` that VS Code's TypeScript support, and vtsls with
+/// it, adds to a function's or a method's name (`App()`). With it, the
+/// palette listed each TypeScript function twice, once from the index and
+/// once from the server (#625).
+fn symbol_name(name: String, kind: SymbolKind) -> String {
+    match name.strip_suffix("()") {
+        Some(bare)
+            if !bare.is_empty()
+                && matches!(
+                    kind,
+                    SymbolKind::Function | SymbolKind::Method | SymbolKind::Constructor
+                ) =>
+        {
+            bare.to_owned()
+        }
+        _ => name,
+    }
+}
+
 pub fn symbol_kind(k: lt::SymbolKind) -> SymbolKind {
     use SymbolKind as S;
     const KINDS: [SymbolKind; 26] = [
@@ -798,6 +820,33 @@ fn completion_kind(k: lt::CompletionItemKind) -> CompletionKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_symbols_are_named_as_declared() {
+        let roots = vec![(RootId(0), PathBuf::from("/w"))];
+        let mut conv = Converter::new("vtsls", Encoding::Utf8, roots, Vec::new(), HashMap::new());
+        let at = |name: &str, kind: u32| {
+            serde_json::json!({
+                "name": name,
+                "kind": kind,
+                "location": {
+                    "uri": "file:///w/src/App.tsx",
+                    "range": {"start": {"line": 1, "character": 0}, "end": {"line": 3, "character": 1}},
+                },
+            })
+        };
+        // vtsls: a function, a method, a class, and a function named so.
+        let syms = conv
+            .workspace_symbols(serde_json::json!([
+                at("App()", 12),
+                at("render()", 6),
+                at("Cart", 5),
+                at("()", 12),
+            ]))
+            .unwrap();
+        let names: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["App", "render", "Cart", "()"]);
+    }
 
     #[test]
     fn virtual_uris_carry_their_binary_names() {

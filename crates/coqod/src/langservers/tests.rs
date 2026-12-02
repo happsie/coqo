@@ -1058,11 +1058,28 @@ async fn a_missing_or_old_runtime_is_explained() {
         },
         Some(Runtime::new("node", Some(18))),
     );
-    let svc = fx.service(vec![npm]);
+    // Another server on the same runtime: its own name, not the first
+    // one's (#625).
+    let other = ServerDef::new("otherls", "ESLint", "otherls-not-on-path", doc()).install(
+        InstallRecipe::Npm {
+            package: "y".into(),
+            version: "1".into(),
+            bin: "y".into(),
+        },
+        Some(Runtime::new("node", Some(18))),
+    );
+    let svc = fx.service(vec![npm, other]);
     let e = svc.start_install("npmls").await.unwrap_err();
     assert!(
         e.message
             .starts_with("TypeScript needs Node.js 18 or newer; none was found."),
+        "{}",
+        e.message
+    );
+    let e = svc.start_install("otherls").await.unwrap_err();
+    assert!(
+        e.message
+            .starts_with("ESLint needs Node.js 18 or newer; none was found."),
         "{}",
         e.message
     );

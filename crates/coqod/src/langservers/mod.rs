@@ -459,7 +459,9 @@ impl LangServers {
     /// `None`. Blocking (it runs `java -version`); cached a little.
     fn runtime_problem(&self, def: &ServerDef) -> Option<String> {
         for (name, min) in Self::needs(def) {
-            let key = format!("{name}:{min:?}");
+            // Per server: the problem names the server it is for (#625:
+            // Emmet's row said "JSON … needs Node.js").
+            let key = format!("{}:{name}:{min:?}", def.id);
             let cached = self
                 .state()
                 .runtimes

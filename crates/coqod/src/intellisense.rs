@@ -34,8 +34,9 @@
 //!   servers of TypeScript) has no switch: it starts when one of them is on
 //!   (if it is installed) and stops when none is. Switching the language on
 //!   (or `intellisense/install`) installs its missing companions too, after
-//!   its own server, through the same installer; a failed one shows in the
-//!   row's message and does not fail the language. A conditional one
+//!   its own server, through the same installer, and each starts as soon
+//!   as it is installed; a failed one shows in the row's message and does
+//!   not fail the language. A conditional one
 //!   ([`ServerDef::only_with`]) runs only in projects with one of its
 //!   markers, and is installed only when the workspace has one
 //!   ([`LspManager::runs_in`](coqo_lsp_client::LspManager::runs_in)).
@@ -1256,9 +1257,15 @@ impl IntellisenseService {
                         .installer
                         .install(Arc::clone(&c), Arc::new(|_| {}))
                         .await;
-                    if let Err(e) = result {
-                        tracing::warn!(workspace = %workspace.0, server = %c.id, error = %e.message, "a companion server did not install");
-                        failed.push(format!("{}: {}", c.name, e.message));
+                    match result {
+                        // It starts now, not after the others' installs
+                        // (ESLint waited a minute for HTML, CSS, JSON and
+                        // Emmet, #625).
+                        Ok(()) => svc.apply(&workspace, &language).await,
+                        Err(e) => {
+                            tracing::warn!(workspace = %workspace.0, server = %c.id, error = %e.message, "a companion server did not install");
+                            failed.push(format!("{}: {}", c.name, e.message));
+                        }
                     }
                 }
             }

@@ -2889,3 +2889,8 @@ async fn checklist_jdtls_failures() {
         .collect();
     assert!(failed.is_empty(), "failed: {failed:?}");
 }
+
+// ---- TypeScript, JavaScript and React (#625) -------------------------------
+
+#[path = "real_servers/web.rs"]
+mod web;
