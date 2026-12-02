@@ -4770,7 +4770,7 @@ export type SearchResult = {
   /** How many files and definitions the index holds. */
   files: number;
   indexed: number;
-  /** The index is still being built (or brought up to date after a restart): ask again for complete results. */
+  /** The index is still being built (or brought up to date after a restart): ask again for complete results. The daemon waits up to 2 s for the index before it answers so, and answers as soon as the index has caught up, so asking again right away is paced. */
   indexing?: boolean;
   /** The best matches, best first. */
   symbols: Array<SymbolMatch>;

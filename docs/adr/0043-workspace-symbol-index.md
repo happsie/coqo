@@ -38,7 +38,7 @@ PLAN §7.1.1 puts "tree-sitter symbol search" in the always-on syntax layer: no 
 - A query with `.`, `::`, `->` or `#` matches the last part against the name and the rest against the container (`Checkout.place`).
 - Ties go to types, then functions, then the rest.
 - The best `limit` are kept with a partial sort, and above 150,000 symbols the scan runs on up to eight threads.
-- The result says `total`, `truncated`, and `indexing` while the first comparison runs. The palette asks again while `indexing` is set, like the file finder.
+- The result says `total`, `truncated`, and `indexing` while the first comparison runs. While it runs, a search first waits for it, at most 2 s (`SEARCH_WAIT`), like `fs/find` waits for the file index; it answers as soon as the index catches up. The palette asks again while `indexing` is set, like the file finder, with no pause of its own: the daemon paces the asks (#651). A timer in the UI runs on GPUI's clock, which a test's executor moves only while it blocks, so the tests' palette searches never ended.
 
 Results come back in one response, not as a stream as #301's scope suggested: a whole query takes a few milliseconds, so streaming would only add messages.
 
@@ -96,7 +96,7 @@ The worst case is under half the 20 ms budget.
 | `symbols/search` afterwards, through the socket | at most 10.2 ms |
 | A restart | ready in 0.4 s, and no file read again |
 
-The files are small, so real repositories take longer per file. The build stays on its own threads, and searches answer from what is indexed so far.
+The files are small, so real repositories take longer per file. The build stays on its own threads, and searches answer from what is indexed so far. (Measured before #651: since then a search during the first build waits for it, up to 2 s, so its time during the build is mostly that wait.)
 
 ## Accuracy of the fallback navigation
 

@@ -127,7 +127,9 @@ pub struct SearchResult {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
     /// The index is still being built (or brought up to date after a
-    /// restart): ask again for complete results.
+    /// restart): ask again for complete results. The daemon waits up to
+    /// 2 s for the index before it answers so, and answers as soon as the
+    /// index has caught up, so asking again right away is paced.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub indexing: bool,
     /// How many files and definitions the index holds.

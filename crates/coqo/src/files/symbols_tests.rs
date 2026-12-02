@@ -4,11 +4,22 @@
 //! (#301): `@` lists the workspace's definitions, fuzzy-ranked with their
 //! kind and container; Enter opens the file at the symbol.
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use coqo_protocol::methods::{
+    editor::{Position, Range},
+    symbols::{self as sm, SearchResult, SymbolMatch, SymbolSource},
+    syntax::SymbolKind,
+    workspace::RootId,
+};
 use coqo_ui::widgets::Icon;
 
 use super::finder::FIND_FILE_KEY;
-use super::finder_tests::open_ui;
-use crate::test_support::{Fixture, write};
+use super::finder_tests::{open_ui, open_ui_at};
+use crate::test_support::{Fixture, ScriptedDaemon, write};
 
 const CHECKOUT: &str = "package shop;\n\npublic class CheckoutService {\n    private int count;\n\n    public void placeOrder(int n) {\n        count += n;\n    }\n}\n";
 
@@ -75,4 +86,71 @@ fn at_finds_symbols_and_opens_them() {
             .iter()
             .any(|i| i.title == "CheckoutService" && i.icon == Some(Icon::Box))
     });
+}
+
+/// While the daemon answers `indexing`, the mode asks again at once, with no
+/// timer of its own, and the palette's search ends with the index's answer
+/// once it has caught up (#651). A timer on the UI's clock never fires in a
+/// test, so with one this search never ended.
+#[test]
+fn a_search_ends_while_the_index_is_still_built() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    write(
+        &project,
+        "src/Shop.java",
+        "class Shop { void placeOrder() {} }\n",
+    );
+    let project = project.canonicalize().unwrap();
+    // How often each query was asked. The first two asks of a query are
+    // answered `indexing`, with nothing found yet.
+    let asks: Arc<Mutex<HashMap<String, usize>>> = Arc::default();
+    let daemon = ScriptedDaemon::start_with(tmp.path(), &[], {
+        let asks = Arc::clone(&asks);
+        move |router| {
+            router.method::<sm::Search, _, _>(move |_, p| {
+                let ask = {
+                    let mut asks = asks.lock().unwrap();
+                    let n = asks.entry(p.query.clone()).or_default();
+                    *n += 1;
+                    *n
+                };
+                async move {
+                    if ask <= 2 {
+                        return Ok(SearchResult {
+                            indexing: true,
+                            ..SearchResult::default()
+                        });
+                    }
+                    Ok(SearchResult {
+                        symbols: vec![SymbolMatch {
+                            name: "placeOrder".into(),
+                            kind: SymbolKind::Method,
+                            container: vec!["Shop".into()],
+                            root: RootId(0),
+                            path: "src/Shop.java".into(),
+                            language: "java".into(),
+                            range: Range::new(Position::new(0, 18), Position::new(0, 28)),
+                            start_line: 0,
+                            end_line: 0,
+                            score: 100,
+                            positions: vec![0, 1, 5, 6, 7],
+                            source: SymbolSource::Index,
+                        }],
+                        total: 1,
+                        files: 1,
+                        indexed: 2,
+                        ..SearchResult::default()
+                    })
+                }
+            })
+        }
+    });
+    let mut ui = open_ui_at(daemon.paths.clone(), project);
+
+    ui.press(FIND_FILE_KEY);
+    // Waits until the palette's search for the text has ended.
+    ui.type_text("@plord");
+    assert_eq!(ui.titles(), ["placeOrder"]);
+    assert_eq!(asks.lock().unwrap().get("plord"), Some(&3));
 }

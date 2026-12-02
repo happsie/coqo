@@ -12,7 +12,7 @@
 //! file at the symbol's name. With a language server on (the ⚡ bolt), its
 //! `workspace/symbol` results come merged into the same list.
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc};
 
 use coqo_protocol::methods::{
     symbols::{self as sm, SearchParams, SymbolMatch},
@@ -35,10 +35,13 @@ use crate::{
 pub const PALETTE_PREFIX: &str = "@";
 /// How many symbols a query lists.
 const LIMIT: u32 = 60;
-/// While the daemon is still building the index: ask again this often…
-const INDEXING_RETRY: Duration = Duration::from_millis(250);
-/// …this many times. Searches see what is indexed so far meanwhile.
-const INDEXING_RETRIES: usize = 8;
+/// While the daemon is still building the index, ask again this many
+/// times, as the finder does. No pause between asks: the daemon holds each
+/// `symbols/search` for up to two seconds while the index is built, and
+/// answers as soon as it is. (A timer here runs on the UI's clock, which a
+/// test's executor moves only while it blocks, so in a test the search
+/// could wait forever: #651.)
+const INDEXING_RETRIES: usize = 40;
 
 /// Register the symbol mode. Called by [`super::init`].
 pub fn init(cx: &mut App) {
@@ -190,7 +193,6 @@ impl PaletteProvider for SymbolsProvider {
                         break;
                     }
                 }
-                cx.background_executor().timer(INDEXING_RETRY).await;
             }
             found.iter().map(|s| row(s, &roots)).collect()
         })

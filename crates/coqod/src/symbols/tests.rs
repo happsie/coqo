@@ -21,7 +21,7 @@ use coqo_storage::DataDirs;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-use super::{SymbolService, register};
+use super::{SEARCH_WAIT, SymbolService, register};
 use crate::buffers::{self, BufferConfig, BufferService};
 use crate::workspace::{self, WatchConfig, WorkspaceService};
 
@@ -63,6 +63,16 @@ impl Daemon {
 
     /// Open `folder` without waiting for its index.
     async fn start_building(data: &Path, folder: &Path) -> Self {
+        Self::open_folder(data, folder, false).await
+    }
+
+    /// Open `folder` with its index held before it compares with the
+    /// files, until `symbols.held` is set to `false`.
+    async fn start_held(data: &Path, folder: &Path) -> Self {
+        Self::open_folder(data, folder, true).await
+    }
+
+    async fn open_folder(data: &Path, folder: &Path, held: bool) -> Self {
         let dirs = DataDirs::at(data);
         let watch = WatchConfig {
             debounce: Duration::from_millis(30),
@@ -81,6 +91,7 @@ impl Daemon {
             Some(dirs),
             shutdown.clone(),
         );
+        symbols.held.send_replace(held);
         let router = workspace::register(Router::new(), workspaces);
         let router = buffers::register(router, Arc::clone(&buffers));
         let router = register(router, Arc::clone(&symbols));
@@ -285,6 +296,46 @@ async fn searches_definitions_across_languages_and_respects_ignores() {
     let mut p = d.params("x");
     p.path = Some("[".into());
     assert!(d.client.request::<sm::Search>(p).await.is_err());
+}
+
+/// While the index is built, a search waits for it: at most `SEARCH_WAIT`,
+/// then it answers with what there is and `indexing`; and as soon as the
+/// index catches up, with all of it. So a client asking again while
+/// `indexing` is set needs no timer of its own (#651).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_waits_for_the_index_being_built() {
+    let (data, folder) = (tempfile::tempdir().unwrap(), project());
+    let d = Daemon::start_held(data.path(), folder.path()).await;
+    let ws = d.symbols.index_of(&d.workspace).await.unwrap();
+
+    let asked = Instant::now();
+    let r = d.search("place").await;
+    assert!(r.indexing, "held, so not caught up");
+    assert!(asked.elapsed() >= SEARCH_WAIT, "{:?}", asked.elapsed());
+
+    let search = tokio::spawn({
+        let (client, p) = (d.client.clone(), d.params("place"));
+        async move { client.request::<sm::Search>(p).await.unwrap() }
+    });
+    // The index catches up while that search waits for it.
+    let deadline = Instant::now() + TIMEOUT;
+    while ws.ready.receiver_count() == 0 {
+        assert!(Instant::now() < deadline, "the search waits for the index");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    d.symbols.held.send_replace(false);
+    let r = tokio::time::timeout(TIMEOUT, search)
+        .await
+        .expect("the search answers once the index caught up")
+        .unwrap();
+    assert!(!r.indexing);
+    assert_eq!(
+        places(&r),
+        [
+            "src/main/java/shop/CheckoutService.java:6:CheckoutService.place",
+            "web/src/cart.ts:1:placeOrder",
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -563,8 +614,9 @@ async fn index_200k_files_in_the_background() {
 
     let started = Instant::now();
     let d = Daemon::start_building(data.path(), folder.path()).await;
-    // While it builds, the daemon answers at once: searches see what is
-    // indexed so far, and other requests are not held up.
+    // While it builds, other requests are not held up. A search waits for
+    // the build, at most `SEARCH_WAIT` (#651), so its time here is mostly
+    // that wait.
     let mut search_max = Duration::ZERO;
     let mut get_max = Duration::ZERO;
     let mut polls = 0;

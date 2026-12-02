@@ -276,6 +276,16 @@ pub struct ScriptedDaemon {
 impl ScriptedDaemon {
     /// Serve `providers`, as `(id, name, agent)`, with state under `dir`.
     pub fn start(dir: &Path, providers: &[(&str, &str, &ScriptedProvider)]) -> Self {
+        Self::start_with(dir, providers, |router| router)
+    }
+
+    /// [`Self::start`], with more methods: `extra` adds them to the router
+    /// (a scripted `symbols/search`, say).
+    pub fn start_with(
+        dir: &Path,
+        providers: &[(&str, &str, &ScriptedProvider)],
+        extra: impl FnOnce(Router) -> Router,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -300,7 +310,7 @@ impl ScriptedDaemon {
             SessionManager::open(store, Arc::new(registry), ManagerOptions::default()).unwrap();
         let workspaces = Arc::new(coqod::workspace::WorkspaceService::open(data).unwrap());
         let router = coqod::workspace::register(Router::new(), workspaces);
-        let router = coqo_agents::rpc::register(router, manager);
+        let router = extra(coqo_agents::rpc::register(router, manager));
         let server = Server::new(router, ServerConfig::new("coqod", "test"));
         RuntimeDir::create(paths.runtime_dir()).unwrap();
         let listener = tokio::net::UnixListener::bind(paths.socket()).unwrap();
