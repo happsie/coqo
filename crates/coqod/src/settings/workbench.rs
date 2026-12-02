@@ -32,6 +32,10 @@ pub const FINDINGS_IN_GUTTER: &str = "questions.findings_in_gutter";
 pub const ALERTS_SYSTEM_NOTIFICATIONS: &str = "alerts.system_notifications";
 /// `skeleton.mode`: `always`, `auto` or `never` (PLAN §7.11).
 pub const SKELETON_MODE: &str = "skeleton.mode";
+/// `agents.default`: the provider id new sessions Coqo starts go to (a
+/// chat, a question, a commit draft, a walkthrough); empty for the UI's
+/// built-in default (#642).
+pub const AGENTS_DEFAULT: &str = "agents.default";
 /// `inbox.poll_interval_s`: seconds between the PR Inbox's polls of each
 /// code-host account (#104).
 pub const INBOX_POLL_INTERVAL: &str = crate::inbox::POLL_INTERVAL;
@@ -171,14 +175,24 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
              agents are not offered skeletons. Each chat can choose its own.",
         )],
     )?;
-    // Its fields come with the providers: `coqo_agents::register_provider`
-    // adds each one's `agents.<id>.auto_compact_at` (#602). Ordered with
-    // the agents' own sections ("Claude Code").
+    // `agents.default` (#642); the rest come with the providers:
+    // `coqo_agents::register_provider` adds each one's
+    // `agents.<id>.auto_compact_at` (#602). Ordered with the agents' own
+    // sections ("Claude Code").
     cx.register_settings(
         SettingsSection::new("agents".parse()?, "Agents")
             .with_description("Settings every agent has, by agent. The chat reads them live.")
             .with_order(30),
-        std::iter::empty(),
+        [
+            Setting::string(AGENTS_DEFAULT.parse()?, "Default agent", "")
+                .with_description(
+                    "The agent new chats, questions, commit drafts and walkthroughs start \
+                 with, by its provider id (such as `claude-acp`). Empty: Claude Code when \
+                 it is available. When the chosen agent isn't available, the first one \
+                 that is.",
+                )
+                .user_only(),
+        ],
     )?;
     // Read by the inbox's poller before every poll (#104).
     cx.register_settings(

@@ -8,8 +8,9 @@
 //!
 //! Each draft runs in a short-lived session of its own, so the user's chats
 //! stay as they were:
-//! - the default provider (the user's own Claude Code over ACP when it is
-//!   available, PLAN §7.3), titled "Commit message", with no workspace (so
+//! - the user's default agent (`agents.default`; Claude Code, the user's
+//!   own over ACP, while it is empty, PLAN §7.3) when it is available,
+//!   else the first available one, titled "Commit message", with no workspace (so
 //!   it isn't listed under CHATS and no workspace permission rule applies);
 //! - the mode that asks before every change, as the provider names it
 //!   ([`ProviderRoles::asking_mode`]), so anything but an answer is a
@@ -159,9 +160,13 @@ impl CommitDrafter {
         self.state == DraftState::Drafting
     }
 
-    /// The provider a draft goes to: the preferred available one.
-    pub fn provider(&self) -> Option<&ProviderInfo> {
-        preferred_provider(self.providers.as_deref()?)
+    /// The provider a draft goes to: the user's default agent when it is
+    /// available, else the first available one.
+    pub fn provider(&self, cx: &App) -> Option<&ProviderInfo> {
+        preferred_provider(
+            self.providers.as_deref()?,
+            &crate::settings::get(cx).default_agent(),
+        )
     }
 
     /// Why the button can't draft now, for its tooltip; `None` when it
@@ -173,7 +178,8 @@ impl CommitDrafter {
         let Some(providers) = &self.providers else {
             return Some(LOOKING.into());
         };
-        if preferred_provider(providers).is_none() {
+        let preferred = crate::settings::get(cx).default_agent();
+        if preferred_provider(providers, &preferred).is_none() {
             let why = providers
                 .iter()
                 .find_map(|p| {
@@ -188,7 +194,7 @@ impl CommitDrafter {
                 .unwrap_or_else(|| "No agent provider is installed yet".into());
             return Some(format!("No agent to draft with: {why}"));
         }
-        if let Some(why) = preferred_provider(providers).and_then(cannot_draft) {
+        if let Some(why) = preferred_provider(providers, &preferred).and_then(cannot_draft) {
             return Some(why);
         }
         (staged == 0).then(|| "Stage changes to draft a message".into())
@@ -302,7 +308,8 @@ async fn draft(
     let providers = call::<agm::Providers>((), cx)
         .await
         .map_err(|e| format!("Couldn't find an agent: {e}"))?;
-    let provider = preferred_provider(&providers)
+    let preferred = cx.update(|cx| crate::settings::get(cx).default_agent());
+    let provider = preferred_provider(&providers, &preferred)
         .ok_or_else(|| "No agent is available to draft a message".to_owned())?;
     if let Some(why) = cannot_draft(provider) {
         return Err(why);
