@@ -75,6 +75,7 @@ pub const BUILD_THREADS: usize = 4;
 /// How much the build threads lower their priority, on Linux (where a
 /// thread has its own nice value): a large build gives way to what the user
 /// waits for, such as `git/status` and the tree's listings (#649).
+#[cfg(target_os = "linux")]
 const BUILD_NICE: i32 = 10;
 
 /// Lower the calling thread's priority by [`BUILD_NICE`]. Only for threads
