@@ -34,6 +34,10 @@ use futures_util::StreamExt as _;
 
 const COQOD: &str = env!("CARGO_BIN_EXE_coqod");
 
+/// Python's checklist (#628).
+#[path = "real_servers/python.rs"]
+mod python;
+
 /// One server's case: the fixture, the setting that picks it, and a symbol
 /// whose definition and references it must find.
 struct Case {

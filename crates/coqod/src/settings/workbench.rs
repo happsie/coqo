@@ -422,6 +422,7 @@ mod tests {
             ("java", ["automatic", "jdtls", "intellij-server"]),
             ("kotlin", ["automatic", "kotlin-lsp", "intellij-server"]),
             ("php", ["automatic", "phpactor", "intelephense"]),
+            ("python", ["automatic", "basedpyright", "pyright"]),
         ] {
             let field = schema
                 .field(&crate::intellisense::server_setting(language))

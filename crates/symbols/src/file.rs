@@ -25,6 +25,7 @@ pub const INDEXED_LANGUAGES: &[&str] = &[
     "kotlin",
     "go",
     "php",
+    "python",
 ];
 
 /// Whether the index holds `language`'s definitions.
