@@ -336,16 +336,24 @@ Paste the scoreboard into #460 (or the PR), and ADR 0047 records it.
 opens a project in a UI against a real `coqod` served in-process, and
 prints when the workspace became current, when the tree showed rows and
 when git status arrived, for: opening a new folder, relaunching the UI on a
-running daemon, relaunching both, and switching in the rail. It is
-`#[ignore]`d, and it only measures; the CI test beside it,
-`shows_the_tree_before_the_daemon_watches_it`, guards the fast path without
-a clock.
+running daemon, relaunching both, and switching in the rail. A switch back
+shows the kept tree and status at once (#649), so it also prints when they
+were listed and loaded again. `measure_round_trips_during_first_index_build`
+times `git/status` and `fs/list` while a daemon builds a project's first
+file and symbol index, and after. Both are `#[ignore]`d, and they only
+measure; the CI tests beside them, `shows_the_tree_before_the_daemon_watches_it`
+and `switching_back_shows_the_kept_tree_and_git_status`, guard the fast
+paths without a clock: the second holds every `fs/list` and `git/status` in
+the daemon while it switches back.
 
 ```sh
 COQO_PERF_PROJECT=<a large repository, e.g. a shallow clone of the Linux kernel> \
 COQO_TIMING=1 \
-  nice -n 19 cargo test --release -p coqo workspace_load_tests::measure -- --ignored --nocapture
+  nice -n 19 cargo test --release -p coqo workspace_load_tests::measure -- --ignored --nocapture --test-threads=1
 ```
+
+The machine's load moves these numbers a lot: run each a few times and
+compare medians, old and new builds taking turns.
 
 - `COQO_TIMING=1` makes the UI print every request's and subscription's
   round trip (`coqo timing: fs/changes 892.9 ms`), in the tests and in the

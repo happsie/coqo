@@ -1630,6 +1630,7 @@ dependencies = [
  "portable-pty",
  "proptest",
  "rusqlite",
+ "rustix",
  "semver",
  "serde",
  "serde_json",

@@ -19,7 +19,7 @@
 
 use coqo_ui::keys;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
 };
 
@@ -949,6 +949,47 @@ pub fn remove(id: WorkspaceId, cx: &mut App) {
         }
     })
     .detach();
+}
+
+// ---------------------------------------------------------------------------
+// What views showed of workspaces (#649)
+
+/// How many workspaces [`keep`] keeps a view's state of, per kind of view.
+pub const KEPT_WORKSPACES: usize = 8;
+
+/// What views of one kind (the file tree, the git model) last showed of the
+/// [`KEPT_WORKSPACES`] most recently shown workspaces, so switching back to
+/// one in the rail shows it at once while they load it again (#649). It is
+/// app-wide and by workspace, not by window: a window builds its panes
+/// again when it switches workspaces, and a workspace shows in one window
+/// at a time.
+struct Kept<T>(VecDeque<(WorkspaceId, T)>);
+
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<T: 'static> Global for Kept<T> {}
+
+/// Keep `state` as what a view of its kind showed of workspace `id`.
+pub fn keep<T: 'static>(id: WorkspaceId, state: T, cx: &mut App) {
+    let kept = &mut cx.default_global::<Kept<T>>().0;
+    kept.retain(|(k, _)| *k != id);
+    if kept.len() >= KEPT_WORKSPACES {
+        kept.pop_front();
+    }
+    kept.push_back((id, state));
+}
+
+/// What a view of its kind last showed of workspace `id`, if it is kept.
+pub fn kept<T: Clone + 'static>(id: &WorkspaceId, cx: &App) -> Option<T> {
+    cx.try_global::<Kept<T>>()?
+        .0
+        .iter()
+        .find(|(k, _)| k == id)
+        .map(|(_, state)| state.clone())
 }
 
 /// `path` made absolute against the working directory: the daemon runs

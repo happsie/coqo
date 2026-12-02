@@ -71,6 +71,24 @@ use crate::workspace::{FileIndex, IndexUpdate, WorkspaceService};
 /// At most this many threads read and parse files for one index. The
 /// build is background work: it leaves the rest of the machine to the user.
 pub const BUILD_THREADS: usize = 4;
+/// How much the build threads lower their priority, on Linux (where a
+/// thread has its own nice value): a large build gives way to what the user
+/// waits for, such as `git/status` and the tree's listings (#649).
+const BUILD_NICE: i32 = 10;
+
+/// Lower the calling thread's priority by [`BUILD_NICE`]. Only for threads
+/// that end with the build: the nice value stays with the thread.
+fn lower_build_priority() {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::process::{getpriority_process, setpriority_process};
+        let nice = getpriority_process(None).map_or(BUILD_NICE, |n| (n + BUILD_NICE).min(19));
+        if let Err(e) = setpriority_process(None, nice) {
+            tracing::debug!(error = %e, "cannot lower the symbol index build's priority");
+        }
+    }
+}
+
 /// Files parsed between two merges into the index, so searches see a
 /// large build's progress.
 const BATCH: usize = 512;
@@ -241,7 +259,10 @@ impl WorkspaceSymbols {
         } else {
             std::thread::scope(|s| {
                 for _ in 0..threads {
-                    s.spawn(work);
+                    s.spawn(|| {
+                        lower_build_priority();
+                        work();
+                    });
                 }
             });
         }

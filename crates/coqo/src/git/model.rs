@@ -15,6 +15,14 @@
 //! ([`GitModel::start_remote`]); what they did is the [`RemoteNotice`]
 //! until dismissed or replaced. `git.auto_fetch_minutes` fetches the shown
 //! root quietly on a timer.
+//!
+//! **Switching workspaces** (#649): a workspace's roots are kept when the
+//! model shows another one or is dropped ([`workspace::keep`]), so
+//! switching back in the rail shows their status, branches and stashes at
+//! once, and loads them again behind. They are kept in the UI, not in
+//! `coqod`: the UI already holds them, so showing them takes no round trip
+//! at all, and a status shown while it is loaded again can't be taken for
+//! a fresh one.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -35,7 +43,7 @@ use coqo_ui::gpui::{
 use crate::{
     daemon::{Daemon, DaemonError, DaemonEvent},
     files::history::{FileOp, History},
-    workspace::{Workspaces, WorkspacesEvent},
+    workspace::{self, Workspaces, WorkspacesEvent},
 };
 
 /// What a root's repository is, as far as the UI knows.
@@ -249,6 +257,13 @@ pub struct RemoteNotice {
     pub offers: Vec<Offer>,
 }
 
+/// A workspace's git state, kept for when a model shows it again (#649).
+#[derive(Clone)]
+struct KeptGit {
+    roots: Vec<RootGit>,
+    selected: Option<RootId>,
+}
+
 /// The status the pane shows: an untracked folder is one row (#457).
 fn status_params(p: gm::RepoParams) -> gm::StatusParams {
     gm::StatusParams {
@@ -401,6 +416,9 @@ impl GitModel {
                 }
             }));
         }
+        // Dropped with the views that held it (a window switching
+        // workspaces builds its panes again): keep what it showed.
+        subscriptions.push(cx.on_release(|this, cx| this.keep_shown(cx)));
         subscriptions.push(
             cx.observe_global::<crate::settings::Settings>(|this, cx| this.arm_auto_fetch(cx)),
         );
@@ -484,6 +502,13 @@ impl GitModel {
             .is_some_and(|r| r.status.is_none() && r.unavailable.is_none())
     }
 
+    /// Whether a `git/status` is in flight, also behind one already shown
+    /// (a workspace switched back to). For measurements.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn is_loading_status(&self) -> bool {
+        self.in_flight.iter().any(|(_, part)| *part == Part::Status)
+    }
+
     /// The status letter of `path` (root-relative, `/`-separated) for a
     /// file tree: `M`, `A`, `D`, `T`, `?` or `U` (see
     /// [`StatusEntry::letter`]). `None` when unchanged or unknown.
@@ -503,13 +528,26 @@ impl GitModel {
     }
 
     /// Show `info` (or nothing): subscribe to its `git/changes` and load
-    /// every root. The same workspace again (a reconnect) keeps what's
-    /// shown until the new state lands.
+    /// every root. The same workspace again (a reconnect), or one shown
+    /// before (a switch back, #649), shows what it showed until the new
+    /// state lands.
     fn set_workspace(&mut self, info: Option<WorkspaceInfo>, cx: &mut Context<Self>) {
         let same = self.workspace.as_ref().map(|w| &w.id) == info.as_ref().map(|w| &w.id);
         if !same {
-            self.roots.clear();
-            self.selected = None;
+            self.keep_shown(cx);
+            match info
+                .as_ref()
+                .and_then(|w| workspace::kept::<KeptGit>(&w.id, cx))
+            {
+                Some(kept) => {
+                    self.roots = kept.roots;
+                    self.selected = kept.selected;
+                }
+                None => {
+                    self.roots.clear();
+                    self.selected = None;
+                }
+            }
             self.error = None;
             self.notice = None;
             self.remote_notice = None;
@@ -540,6 +578,19 @@ impl GitModel {
         self.subscribe(info.id.clone(), cx);
         self.reload(cx);
         cx.notify();
+    }
+
+    /// Keep the roots of the workspace shown, to show when it is shown
+    /// again.
+    fn keep_shown(&mut self, cx: &mut App) {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
+            return;
+        };
+        let state = KeptGit {
+            roots: std::mem::take(&mut self.roots),
+            selected: self.selected.take(),
+        };
+        crate::workspace::keep(workspace, state, cx);
     }
 
     /// Load every part of every root.
