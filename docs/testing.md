@@ -209,6 +209,41 @@ COQO_SMOKE_BUDGET=<seconds to reach ready, install included; default 600> \
   log (stderr and LSP messages) is under `<data>/lsp-logs/<server>/`. Both
   stay after the run.
 
+### A language's real-server checklist (#621)
+
+The language issues of #617 share one checklist. For Java (JDT LS) it is
+scripted twice, both opt-in like the smoke suite:
+
+- **Through the daemon:** `checklist_jdtls`, in `real_servers.rs`, does
+  what the UI asks for, on a copy of a project: the bolt installs and starts
+  the server under *Automatic*, then outline, workspace symbols, definition
+  into the project, a library jar and the JDK, hover, references,
+  implementation, completion, signature help, diagnostics on unsaved text
+  and their clearing, format, and a crash (`SIGKILL`) with unsaved text. It
+  prints a `CHECK <item>: pass|FAIL — <what it saw>` line per item, for the
+  PR. `checklist_jdtls_failures` checks that a broken `pom.xml` and a Java
+  too old to run JDT LS end visibly, saying what to do.
+
+  ```sh
+  COQO_REAL_SERVERS=1 \
+  COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+  COQO_CHECKLIST_PROJECT=<a Maven or Gradle project; default fixtures/checkout-service> \
+  COQO_CHECKLIST_FILE=<a Java file in it> \
+  COQO_CHECKLIST_SETTINGS=<more settings.toml, such as [lsp.jdtls] options> \
+    nice -n 19 cargo test -p coqod --test real_servers checklist_jdtls -- --ignored --nocapture --test-threads=1
+  ```
+
+- **Through the UI:** `jdtls_in_the_ui` (`crates/coqo/src/real_jdtls_tests.rs`)
+  runs the shell with a real `coqod` and JDT LS on the checkout-service
+  fixture: the bolt's row until *Ready*, the outline, hover, definition into
+  the project, the JDK and a jar (read-only tabs), references,
+  implementation, diagnostics while typing, and format on save. It uses
+  Coqo's own install (`COQO_TEST_JDTLS` to name another).
+
+  ```sh
+  COQO_REAL_SERVERS=1 nice -n 19 cargo test -p coqo -- --ignored jdtls_in_the_ui --nocapture
+  ```
+
 ### Accuracy of navigation without a server (#574)
 
 `accuracy_jvm`, in the same file, measures how often the index's go to

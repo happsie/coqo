@@ -853,3 +853,1219 @@ async fn accuracy_jvm() {
     }
     drop(daemon);
 }
+
+// ---- The real-server checklist of a language issue (#621) ----------------
+
+/// A place in the checked file, found with tree-sitter.
+#[derive(Clone, Debug)]
+struct Spot {
+    /// What it is, for the printout (`call total`, `type List`).
+    what: String,
+    at: Pos,
+}
+
+/// The sites of one Java file the checklist asks about: method calls on a
+/// receiver (at the name, just after the dot), the inside of their
+/// argument lists, types in use, imported names, and where the first
+/// method's body starts.
+struct JavaSites {
+    calls: Vec<Spot>,
+    arguments: Vec<Spot>,
+    types: Vec<Spot>,
+    imports: Vec<Spot>,
+    /// Byte offset just after the first method body's `{`, and the
+    /// indentation of its first statement.
+    body: Option<(usize, String)>,
+}
+
+fn java_sites(text: &str) -> JavaSites {
+    let lang = coqo_syntax::Language::for_path("A.java").unwrap();
+    let doc = coqo_syntax::Document::new(lang, text.to_owned());
+    let pos = |p: coqo_syntax::tree_sitter::Point| Pos::new(p.row as u32, p.column as u32);
+    let mut out = JavaSites {
+        calls: Vec::new(),
+        arguments: Vec::new(),
+        types: Vec::new(),
+        imports: Vec::new(),
+        body: None,
+    };
+    let mut stack = vec![doc.tree().root_node()];
+    let mut nodes = Vec::new();
+    while let Some(n) = stack.pop() {
+        nodes.push(n);
+        let mut c = n.walk();
+        stack.extend(n.children(&mut c));
+    }
+    nodes.sort_by_key(|n| n.start_byte());
+    for n in nodes {
+        let name = &text[n.byte_range()];
+        match n.kind() {
+            "method_invocation" if n.child_by_field_name("object").is_some() => {
+                let Some(m) = n.child_by_field_name("name") else {
+                    continue;
+                };
+                out.calls.push(Spot {
+                    what: format!("call {}", &text[m.byte_range()]),
+                    at: pos(m.start_position()),
+                });
+                if let Some(args) = n.child_by_field_name("arguments")
+                    && args.named_child_count() > 0
+                {
+                    let mut p = args.start_position();
+                    p.column += 1;
+                    out.arguments.push(Spot {
+                        what: format!("arguments of {}", &text[m.byte_range()]),
+                        at: pos(p),
+                    });
+                }
+            }
+            "type_identifier" => {
+                let mut up = n.parent();
+                let mut in_import = false;
+                while let Some(u) = up {
+                    in_import |= u.kind() == "import_declaration";
+                    up = u.parent();
+                }
+                if !in_import {
+                    out.types.push(Spot {
+                        what: format!("type {name}"),
+                        at: pos(n.start_position()),
+                    });
+                }
+            }
+            "import_declaration" => {
+                // `import a.b.C;`: at `C`.
+                let mut c = n.walk();
+                let Some(path) = n
+                    .named_children(&mut c)
+                    .find(|c| c.kind() == "scoped_identifier")
+                else {
+                    continue;
+                };
+                if let Some(last) = path.child_by_field_name("name") {
+                    out.imports.push(Spot {
+                        what: format!("import {}", &text[path.byte_range()]),
+                        at: pos(last.start_position()),
+                    });
+                }
+            }
+            "method_declaration" if out.body.is_none() => {
+                let Some(body) = n.child_by_field_name("body") else {
+                    continue;
+                };
+                let mut c = body.walk();
+                let Some(first) = body.named_children(&mut c).next() else {
+                    continue;
+                };
+                let line_start = text[..first.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+                let indent = text[line_start..first.start_byte()].to_owned();
+                if indent.trim().is_empty() && line_start > body.start_byte() {
+                    out.body = Some((body.start_byte() + 1, indent));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The Java interfaces, then classes, declared under `root`: their file,
+/// name, and the name's position.
+fn java_interfaces(root: &Path) -> Vec<(String, String, Pos)> {
+    let mut files = Vec::new();
+    jvm_files(root, &mut files);
+    let lang = coqo_syntax::Language::for_path("A.java").unwrap();
+    let mut out = Vec::new();
+    for f in files
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "java"))
+    {
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        let doc = coqo_syntax::Document::new(lang, text.clone());
+        let mut stack = vec![doc.tree().root_node()];
+        while let Some(n) = stack.pop() {
+            let mut c = n.walk();
+            stack.extend(n.children(&mut c));
+            let kind = n.kind();
+            if matches!(kind, "interface_declaration" | "class_declaration")
+                && let Some(name) = n.child_by_field_name("name")
+            {
+                let p = name.start_position();
+                out.push((
+                    kind != "interface_declaration",
+                    f.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                    text[name.byte_range()].to_owned(),
+                    Pos::new(p.row as u32, p.column as u32),
+                ));
+            }
+        }
+    }
+    // Interfaces first, then classes (a class's implementations are its
+    // subclasses).
+    out.sort_by_key(|t| t.0);
+    out.into_iter().map(|(_, f, n, p)| (f, n, p)).collect()
+}
+
+/// Where a location points: the project, the JDK, a library, a file.
+fn target_kind(l: &lspm::Location) -> &'static str {
+    match &l.target {
+        lspm::Target::Workspace { .. } => "project",
+        lspm::Target::External { .. } => "external file",
+        lspm::Target::Virtual { binary_name, .. }
+            if binary_name
+                .as_deref()
+                .is_some_and(|b| b.starts_with("java.") || b.starts_with("javax.")) =>
+        {
+            "JDK"
+        }
+        lspm::Target::Virtual { .. } => "library",
+    }
+}
+
+fn describe(l: &lspm::Location) -> String {
+    match &l.target {
+        lspm::Target::Workspace { path, .. } => format!("{path}:{}", l.range.start.line + 1),
+        lspm::Target::External { path } => path.clone(),
+        lspm::Target::Virtual {
+            name,
+            binary_name,
+            archive,
+            ..
+        } => format!(
+            "{} ({name}) in {}",
+            binary_name.as_deref().unwrap_or("?"),
+            archive.as_deref().unwrap_or("?")
+        ),
+    }
+}
+
+/// The first places of a navigation answer, or its error.
+fn listed<E: std::fmt::Debug>(r: &Result<NavResult, E>) -> String {
+    match r {
+        Ok(r) if r.problems.is_empty() => format!(
+            "{:?}",
+            r.locations.iter().take(5).map(describe).collect::<Vec<_>>()
+        ),
+        Ok(r) => format!(
+            "{:?}, problems {:?}",
+            r.locations.iter().take(5).map(describe).collect::<Vec<_>>(),
+            r.problems
+                .iter()
+                .map(|p| p.message.as_str())
+                .collect::<Vec<_>>()
+        ),
+        Err(e) => format!("error {e:?}"),
+    }
+}
+
+/// The checklist's lines: item, passed, what was seen.
+#[derive(Default)]
+struct Checks(Vec<(String, bool, String)>);
+
+impl Checks {
+    fn add(&mut self, item: &str, pass: bool, detail: impl Into<String>) {
+        let detail = detail.into();
+        eprintln!(
+            "CHECK {item}: {} — {detail}",
+            if pass { "pass" } else { "FAIL" }
+        );
+        self.0.push((item.to_owned(), pass, detail));
+    }
+}
+
+/// Start `coqod` on `data`, with `settings` as the user's settings, and
+/// connect. Its log is `<data>/<log>.log`.
+async fn daemon_on(tmp: &Path, data: &Path, settings: &str, log: &str) -> (Daemon, Client) {
+    let (run, config) = (tmp.join("run"), tmp.join("config"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("settings.toml"), settings).unwrap();
+    std::fs::create_dir_all(data).unwrap();
+    let log = std::fs::File::create(data.join(format!("{log}.log"))).unwrap();
+    let daemon = Daemon(
+        Command::new(COQOD)
+            .args(["--foreground", "--always-on"])
+            .env(RUNTIME_DIR_ENV, &run)
+            .env(DATA_DIR_ENV, data)
+            .env(CONFIG_DIR_ENV, &config)
+            .env("COQO_LOG", "info")
+            .env(coqo_kernel::shell_env::SHELL_ENV_VAR, "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap(),
+    );
+    let paths = DaemonPaths::at(&run);
+    let started = Instant::now();
+    let client = loop {
+        match connect(&paths, ClientConfig::new("coqod-checklist", "test")).await {
+            Ok((c, _)) => break c,
+            Err(e) => {
+                assert!(started.elapsed() < Duration::from_secs(20), "coqod: {e}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+    (daemon, client)
+}
+
+/// Follow the row of `.ext` until it settles (`Ready`, `Failed`, or
+/// `Missing` saying why) or `budget` passes, printing every state it passes
+/// through. The last row, and how long it took.
+async fn settle(
+    client: &Client,
+    ws: &WorkspaceId,
+    ext: &str,
+    budget: Duration,
+) -> (LanguageInfo, Duration) {
+    let t0 = Instant::now();
+    let mut last = None;
+    loop {
+        let lang = row(client, ws, ext).await;
+        let word = (
+            lang.state,
+            lang.message.clone(),
+            lang.progress.as_ref().map(|p| p.title.clone()),
+        );
+        if last.as_ref() != Some(&word) {
+            eprintln!(
+                "[{:6.1}s] {} {:?} {:?} progress {:?}",
+                t0.elapsed().as_secs_f64(),
+                lang.server,
+                word.0,
+                word.1,
+                word.2
+            );
+            last = Some(word);
+        }
+        let settled = match lang.state {
+            LanguageState::Ready | LanguageState::Failed => true,
+            LanguageState::Missing => lang.install.is_none() || lang.message.is_some(),
+            _ => false,
+        };
+        if settled || t0.elapsed() >= budget {
+            return (lang, t0.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Ask until `ok` holds or `budget` passes: the last answer. A server
+/// answers some requests only once it has built what they need.
+async fn ask_until<T, E, F>(
+    budget: Duration,
+    mut ask: impl FnMut() -> F,
+    ok: impl Fn(&Result<T, E>) -> bool,
+) -> Result<T, E>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    let t0 = Instant::now();
+    loop {
+        let r = ask().await;
+        if ok(&r) || t0.elapsed() >= budget {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// The real-server checklist of #621 for JDT LS, through a real `coqod`,
+/// as the UI asks: the bolt installs and starts the server under
+/// *Automatic*, then outline, workspace symbols, definition (project,
+/// library, JDK), hover, references, implementation, completion, signature
+/// help, diagnostics on unsaved text, format, and a crash with unsaved
+/// text. It prints a `CHECK` line per item and fails naming the ones that
+/// failed.
+///
+/// - `COQO_CHECKLIST_PROJECT`: a Maven or Gradle project to copy and check
+///   (default: `fixtures/checkout-service`).
+/// - `COQO_CHECKLIST_FILE`: the Java file in it to check (default: the
+///   fixture's `CheckoutService.java`).
+/// - `COQO_CHECKLIST_SETTINGS`: more of the user's `settings.toml`, such as
+///   `[lsp.jdtls]` options.
+/// - `COQO_SMOKE_DATA_DIR`, `COQO_SMOKE_BUDGET`: as for the smoke tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
+async fn checklist_jdtls() {
+    use coqo_protocol::methods::buffer as bufm;
+    use futures_util::StreamExt as _;
+    if !enabled() {
+        return;
+    }
+    let budget = Duration::from_secs(
+        std::env::var("COQO_SMOKE_BUDGET")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(600),
+    );
+    let ask = Duration::from_secs(60);
+    let source = std::env::var_os("COQO_CHECKLIST_PROJECT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo().join("fixtures/checkout-service"));
+    let file = std::env::var("COQO_CHECKLIST_FILE").unwrap_or_else(|_| {
+        "checkout-app/src/main/java/com/acme/checkout/CheckoutService.java".into()
+    });
+    let data = std::env::var_os("COQO_SMOKE_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("smoke-data"));
+    let tmp = tempfile::tempdir().unwrap();
+    let project = tmp.path().join("project");
+    copy_tree(&source, &project);
+    let settings = format!(
+        "[intellisense]\njava.server = \"automatic\"\n{}\n",
+        std::env::var("COQO_CHECKLIST_SETTINGS").unwrap_or_default()
+    );
+    let (daemon, client) = daemon_on(tmp.path(), &data, &settings, "checklist-jdtls").await;
+    let mut checks = Checks::default();
+    let ws = client
+        .request::<wsm::Open>(OpenParams {
+            path: Some(project.display().to_string()),
+            ..OpenParams::default()
+        })
+        .await
+        .unwrap();
+    let root = ws.roots[0].id;
+    let wid = ws.id.clone();
+    let jdtls_info = async || {
+        client
+            .request::<lspm::Servers>(lspm::ServersParams {
+                workspace: wid.clone(),
+            })
+            .await
+            .unwrap()
+            .servers
+            .into_iter()
+            .find(|s| s.id == "jdtls")
+            .expect("JDT LS is registered")
+    };
+
+    // 1. The bolt installs the server (or finds it), and startup ends.
+    let before = row(&client, &wid, "java").await;
+    client
+        .request::<ism::Set>(ism::SetParams {
+            workspace: wid.clone(),
+            language: before.id.clone(),
+            on: true,
+        })
+        .await
+        .unwrap();
+    let (ready, took) = settle(&client, &wid, "java", budget).await;
+    let info = jdtls_info().await;
+    checks.add(
+        "install",
+        ready.server == "jdtls" && ready.state != LanguageState::Missing,
+        format!(
+            "Automatic runs {}; before: {:?}, install {:?}; command {:?}",
+            ready.server, before.state, before.install, info.command
+        ),
+    );
+    checks.add(
+        "startup ends",
+        ready.state == LanguageState::Ready && ready.message.is_none(),
+        format!(
+            "{:?} after {:.1}s, message {:?}",
+            ready.state,
+            took.as_secs_f64(),
+            ready.message
+        ),
+    );
+    assert_eq!(
+        ready.state,
+        LanguageState::Ready,
+        "JDT LS never got ready: {ready:?}"
+    );
+
+    // The file, open as the UI opens it.
+    let opened = client
+        .request::<bufm::Open>(bufm::OpenParams {
+            workspace: wid.clone(),
+            root,
+            path: file.clone(),
+            replica: None,
+        })
+        .await
+        .unwrap();
+    let mut watching = client
+        .subscribe::<bufm::Changes>(
+            bufm::ChangesParams {
+                buffer: opened.buffer,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let text = opened.text.clone();
+    let sites = java_sites(&text);
+    let at = |p: Pos, rev: Option<u64>| AtParams {
+        workspace: wid.clone(),
+        root,
+        path: file.clone(),
+        at: p,
+        rev,
+    };
+    let doc = |rev: Option<u64>| lspm::DocParams {
+        workspace: wid.clone(),
+        root,
+        path: file.clone(),
+        rev,
+    };
+
+    // 2. Outline and workspace symbols.
+    let outline = ask_until(
+        ask,
+        || client.request::<lspm::DocumentSymbols>(doc(None)),
+        |r| r.as_ref().is_ok_and(|r| !r.symbols.is_empty()),
+    )
+    .await;
+    let class = outline
+        .as_ref()
+        .ok()
+        .and_then(|o| {
+            o.symbols.iter().find(|s| {
+                matches!(
+                    s.kind,
+                    lspm::SymbolKind::Class | lspm::SymbolKind::Interface | lspm::SymbolKind::Enum
+                )
+            })
+        })
+        .map(|s| (s.name.clone(), s.children.len()));
+    checks.add(
+        "outline",
+        class.as_ref().is_some_and(|c| c.1 > 0),
+        format!(
+            "(type, members) {:?} from {:?}",
+            class,
+            outline.as_ref().map(|o| o.server.clone())
+        ),
+    );
+    if let Some((name, _)) = &class {
+        let found = ask_until(
+            ask,
+            || {
+                client.request::<lspm::WorkspaceSymbols>(lspm::WorkspaceSymbolsParams {
+                    workspace: wid.clone(),
+                    query: name.clone(),
+                    limit: Some(50),
+                })
+            },
+            |r| {
+                r.as_ref()
+                    .is_ok_and(|r| r.symbols.iter().any(|s| &s.name == name))
+            },
+        )
+        .await;
+        let hit = found
+            .as_ref()
+            .ok()
+            .and_then(|r| r.symbols.iter().find(|s| &s.name == name));
+        checks.add(
+            "workspace symbols",
+            hit.is_some_and(
+                |s| matches!(&s.target, lspm::Target::Workspace { path, .. } if *path == file),
+            ),
+            format!(
+                "{name}: {:?}",
+                found.as_ref().map(|r| r
+                    .symbols
+                    .iter()
+                    .take(3)
+                    .map(|s| (s.name.clone(), s.target.clone()))
+                    .collect::<Vec<_>>())
+            ),
+        );
+    }
+
+    // 3. Definition: into the project, a library jar, the JDK.
+    let mut project_site: Option<(Spot, lspm::Location)> = None;
+    let mut library: Option<(Spot, lspm::Location)> = None;
+    let mut jdk: Option<(Spot, lspm::Location)> = None;
+    let candidates: Vec<Spot> = sites
+        .calls
+        .iter()
+        .chain(&sites.imports)
+        .chain(&sites.types)
+        .cloned()
+        .collect();
+    for spot in candidates.iter().take(120) {
+        if project_site.is_some() && library.is_some() && jdk.is_some() {
+            break;
+        }
+        let Ok(r) = client.request::<lspm::Definition>(at(spot.at, None)).await else {
+            continue;
+        };
+        let Some(l) = r.locations.first() else {
+            continue;
+        };
+        let slot = match target_kind(l) {
+            "project" => &mut project_site,
+            "JDK" => &mut jdk,
+            "library" => &mut library,
+            _ => continue,
+        };
+        if slot.is_none() {
+            *slot = Some((spot.clone(), l.clone()));
+        }
+    }
+    let show = |s: &Option<(Spot, lspm::Location)>| {
+        s.as_ref().map_or_else(
+            || "no site found".to_owned(),
+            |(spot, l)| {
+                format!(
+                    "{} at {}:{} → {}",
+                    spot.what,
+                    spot.at.line + 1,
+                    spot.at.col + 1,
+                    describe(l)
+                )
+            },
+        )
+    };
+    checks.add(
+        "definition in the project",
+        project_site.is_some(),
+        show(&project_site),
+    );
+    for (item, s) in [
+        ("definition into a library", &library),
+        ("definition into the JDK", &jdk),
+    ] {
+        let Some((_, l)) = s else {
+            checks.add(item, false, "no site found");
+            continue;
+        };
+        let shown = client
+            .request::<lspm::VirtualDocument>(lspm::VirtualDocumentParams {
+                workspace: wid.clone(),
+                uri: l.uri.clone(),
+                server: l.server.clone(),
+            })
+            .await;
+        let detail = match &shown {
+            Ok(t) => format!(
+                "{}; {} lines: {:?}",
+                show(s),
+                t.text.lines().count(),
+                t.text.lines().take(3).collect::<Vec<_>>()
+            ),
+            Err(e) => format!("{}; virtualDocument failed: {e:?}", show(s)),
+        };
+        checks.add(
+            item,
+            shown.as_ref().is_ok_and(|t| !t.text.is_empty()),
+            detail,
+        );
+    }
+
+    // 4. Hover, references and implementation.
+    if let Some((spot, _)) = &project_site {
+        let hover = ask_until(
+            ask,
+            || client.request::<lspm::HoverInfo>(at(spot.at, None)),
+            |r| r.as_ref().is_ok_and(|r| !r.hovers.is_empty()),
+        )
+        .await;
+        let first = hover.as_ref().ok().and_then(|h| h.hovers.first()).map(|h| {
+            h.contents
+                .value
+                .chars()
+                .take(200)
+                .collect::<String>()
+                .replace('\n', "⏎")
+        });
+        checks.add(
+            "hover",
+            first.is_some(),
+            format!("{}: {first:?}", spot.what),
+        );
+        let references = || {
+            client.request::<lspm::References>(ReferencesParams {
+                workspace: wid.clone(),
+                root,
+                path: file.clone(),
+                at: spot.at,
+                rev: None,
+                include_declaration: true,
+            })
+        };
+        let enough = |r: &Result<NavResult, _>| r.as_ref().is_ok_and(|r| r.locations.len() >= 2);
+        // The first answer is what the user gets; a later one says whether
+        // the server was still indexing.
+        let first = references().await;
+        let t = Instant::now();
+        let later = if enough(&first) {
+            None
+        } else {
+            Some(ask_until(Duration::from_secs(60), references, enough).await)
+        };
+        // Without any: what the file's other names get, to tell one name
+        // from all of them.
+        let mut others = Vec::new();
+        if !enough(&first) {
+            for other in sites.calls.iter().chain(&sites.types).take(8) {
+                let r = client
+                    .request::<lspm::References>(ReferencesParams {
+                        workspace: wid.clone(),
+                        root,
+                        path: file.clone(),
+                        at: other.at,
+                        rev: None,
+                        include_declaration: true,
+                    })
+                    .await;
+                others.push(format!(
+                    "{} {}",
+                    other.what,
+                    r.map_or_else(
+                        |e| format!("{e:?}"),
+                        |r| format!(
+                            "{} {:?}",
+                            r.locations.len(),
+                            r.problems.iter().map(|p| &p.message).collect::<Vec<_>>()
+                        )
+                    )
+                ));
+            }
+        }
+        checks.add(
+            "references",
+            enough(&first),
+            format!(
+                "{}: {}{}{}",
+                spot.what,
+                listed(&first),
+                later.map_or(String::new(), |l| format!(
+                    "; asked again for {:.1}s: {}",
+                    t.elapsed().as_secs_f64(),
+                    listed(&l)
+                )),
+                if others.is_empty() {
+                    String::new()
+                } else {
+                    format!("; others: {}", others.join(", "))
+                }
+            ),
+        );
+    }
+    // Implementation: of the project's Java interfaces (then classes), the
+    // first one with an implementation (a subclass) in another file.
+    let mut implementation = None;
+    for (path, name, p) in java_interfaces(&project).into_iter().take(40) {
+        let Ok(r) = client
+            .request::<lspm::Implementation>(AtParams {
+                workspace: wid.clone(),
+                root,
+                path: path.clone(),
+                at: p,
+                rev: None,
+            })
+            .await
+        else {
+            continue;
+        };
+        let other = r.locations.iter().find(
+            |l| matches!(&l.target, lspm::Target::Workspace { path: there, .. } if *there != path),
+        );
+        if let Some(l) = other {
+            implementation = Some(format!(
+                "interface {name} ({path}) → {} ({} found)",
+                describe(l),
+                r.locations.len()
+            ));
+            break;
+        }
+    }
+    checks.add(
+        "implementation",
+        implementation.is_some(),
+        implementation.unwrap_or_else(|| "no site with an implementation elsewhere".into()),
+    );
+
+    // 5. Completion and signature help.
+    if let Some(spot) = sites.calls.first() {
+        let c = client
+            .request::<lspm::Completion>(lspm::CompletionParams {
+                workspace: wid.clone(),
+                root,
+                path: file.clone(),
+                at: spot.at,
+                rev: None,
+                trigger: Some(".".into()),
+            })
+            .await;
+        checks.add(
+            "completion",
+            c.as_ref().is_ok_and(|c| !c.items.is_empty()),
+            format!(
+                "after the dot of {}: {:?}",
+                spot.what,
+                c.as_ref().map(|c| (
+                    c.items.len(),
+                    c.items
+                        .iter()
+                        .take(4)
+                        .map(|i| i.label.clone())
+                        .collect::<Vec<_>>()
+                ))
+            ),
+        );
+    }
+    let mut help = None;
+    for spot in sites.arguments.iter().take(10) {
+        if let Ok(r) = client
+            .request::<lspm::SignatureHelpInfo>(at(spot.at, None))
+            .await
+            && let Some(h) = r.help
+        {
+            help = Some(format!(
+                "{}: {:?}",
+                spot.what,
+                h.signatures
+                    .iter()
+                    .map(|s| s.label.clone())
+                    .collect::<Vec<_>>()
+            ));
+            break;
+        }
+    }
+    checks.add(
+        "signature help",
+        help.is_some(),
+        help.unwrap_or_else(|| "none".into()),
+    );
+
+    // 6. Diagnostics, on unsaved text, and clearing after the fix.
+    let Some((body, indent)) = sites.body.clone() else {
+        panic!("{file} has no method body to break");
+    };
+    let broken = format!("\n{indent}int coqoBroken = \"no\";");
+    let mut rev = opened.rev;
+    let mut seq = 0;
+    let mut edit = async |edits: Vec<bufm::TextEdit>, rev: &mut u64| {
+        seq += 1;
+        client
+            .notify::<bufm::Edit>(bufm::EditParams {
+                buffer: opened.buffer,
+                replica: opened.replica.clone(),
+                base_rev: *rev,
+                client_seq: seq,
+                edits,
+            })
+            .await
+            .unwrap();
+        *rev += 1;
+        let ack = tokio::time::timeout(Duration::from_secs(10), watching.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(ack.event.rev, *rev);
+    };
+    let is_ours = |d: &lspm::Diagnostic| {
+        d.severity == Some(lspm::Severity::Error)
+            && d.message.contains("String")
+            && d.message.contains("int")
+    };
+    let errors = |r: &lspm::DiagnosticsResult| {
+        r.diagnostics
+            .iter()
+            .filter(|d| d.severity == Some(lspm::Severity::Error))
+            .map(|d| format!("{}: {}", d.range.start.line + 1, d.message))
+            .collect::<Vec<_>>()
+    };
+    let baseline = client.request::<lspm::Diagnostics>(doc(None)).await;
+    eprintln!(
+        "errors before the edit: {:?}",
+        baseline.as_ref().map(errors)
+    );
+    edit(vec![bufm::TextEdit::insert(body, broken.clone())], &mut rev).await;
+    let t = Instant::now();
+    let shown = ask_until(
+        ask,
+        || client.request::<lspm::Diagnostics>(doc(Some(rev))),
+        |r| r.as_ref().is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+    )
+    .await;
+    checks.add(
+        "diagnostics appear",
+        shown
+            .as_ref()
+            .is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+        format!(
+            "after {:.1}s: {:?}",
+            t.elapsed().as_secs_f64(),
+            shown.as_ref().map(errors)
+        ),
+    );
+    edit(
+        vec![bufm::TextEdit::new(body..body + broken.len(), "")],
+        &mut rev,
+    )
+    .await;
+    let t = Instant::now();
+    let cleared = ask_until(
+        ask,
+        || client.request::<lspm::Diagnostics>(doc(Some(rev))),
+        |r| r.as_ref().is_ok_and(|r| !r.diagnostics.iter().any(is_ours)),
+    )
+    .await;
+    checks.add(
+        "diagnostics clear",
+        cleared
+            .as_ref()
+            .is_ok_and(|r| !r.diagnostics.iter().any(is_ours)),
+        format!(
+            "after {:.1}s: {:?}",
+            t.elapsed().as_secs_f64(),
+            cleared.as_ref().map(errors)
+        ),
+    );
+
+    // 7. Format: an over-indented statement comes back.
+    let extra = "      ";
+    let first_stmt = body + 1 + indent.len();
+    edit(vec![bufm::TextEdit::insert(first_stmt, extra)], &mut rev).await;
+    let formatted = client
+        .request::<lspm::Format>(lspm::FormatParams {
+            workspace: wid.clone(),
+            root,
+            path: file.clone(),
+            range: None,
+            rev: Some(rev),
+            tab_size: 4,
+            insert_spaces: true,
+            file_indent: false,
+            apply: false,
+        })
+        .await;
+    checks.add(
+        "format",
+        formatted
+            .as_ref()
+            .is_ok_and(|f| !f.edits.is_empty() && f.server.as_deref() == Some("jdtls")),
+        format!(
+            "{:?}",
+            formatted.as_ref().map(|f| (
+                f.server.clone(),
+                f.edits.len(),
+                f.edits
+                    .iter()
+                    .take(3)
+                    .map(|e| (e.range.start, e.text.clone()))
+                    .collect::<Vec<_>>(),
+                f.problems.clone()
+            ))
+        ),
+    );
+    edit(
+        vec![bufm::TextEdit::new(
+            first_stmt..first_stmt + extra.len(),
+            "",
+        )],
+        &mut rev,
+    )
+    .await;
+
+    // 8. A crash, with unsaved text: it comes back, and has the text.
+    edit(vec![bufm::TextEdit::insert(body, broken.clone())], &mut rev).await;
+    let _ = ask_until(
+        ask,
+        || client.request::<lspm::Diagnostics>(doc(Some(rev))),
+        |r| r.as_ref().is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+    )
+    .await;
+    let before = jdtls_info().await.instances[0].clone();
+    let pid = before.pid.expect("JDT LS's pid");
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid as i32),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .unwrap();
+    // It leaves Ready, then settles again.
+    let t = Instant::now();
+    let mut left = None;
+    while t.elapsed() < Duration::from_secs(30) {
+        let r = row(&client, &wid, "java").await;
+        if r.state != LanguageState::Ready {
+            left = Some((r.state, r.message));
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (back, took) = settle(&client, &wid, "java", budget).await;
+    let after = jdtls_info().await.instances[0].clone();
+    // The unsaved line moved the code below it one line down: a definition
+    // one line lower answers only if the server has the unsaved text.
+    let body_line = text[..body].matches('\n').count() as u32;
+    let mut same = None;
+    let mut errors_back = None;
+    if back.state == LanguageState::Ready {
+        errors_back = Some(
+            ask_until(
+                ask,
+                || client.request::<lspm::Diagnostics>(doc(Some(rev))),
+                |r| r.as_ref().is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+            )
+            .await
+            .is_ok_and(|r| r.diagnostics.iter().any(is_ours)),
+        );
+        if let Some((spot, l)) = &project_site {
+            let mut p = spot.at;
+            if p.line > body_line {
+                p.line += 1;
+            }
+            let r = ask_until(
+                ask,
+                || client.request::<lspm::Definition>(at(p, Some(rev))),
+                |r| r.as_ref().is_ok_and(|r| !r.locations.is_empty()),
+            )
+            .await;
+            same = Some(r.as_ref().is_ok_and(|r| {
+                r.locations
+                    .iter()
+                    .any(|x| x.target == l.target && x.range == l.range)
+            }));
+        }
+    }
+    checks.add(
+        "crash recovery",
+        left.is_some()
+            && back.state == LanguageState::Ready
+            && after.pid != Some(pid)
+            && errors_back == Some(true)
+            && same != Some(false),
+        format!(
+            "left Ready as {left:?}; {:?} again after {:.1}s (message {:?}, pid {pid} → {:?}, restarts {}); \
+             the unsaved error shown again: {errors_back:?}; definition below the unsaved line: {same:?}",
+            back.state,
+            took.as_secs_f64(),
+            back.message,
+            after.pid,
+            after.restarts
+        ),
+    );
+    edit(
+        vec![bufm::TextEdit::new(body..body + broken.len(), "")],
+        &mut rev,
+    )
+    .await;
+
+    println!("CHECKLIST jdtls on {} ({file})", source.display());
+    for (item, pass, detail) in &checks.0 {
+        println!(
+            "CHECK {item}: {} — {detail}",
+            if *pass { "pass" } else { "FAIL" }
+        );
+    }
+    drop(daemon);
+    let failed: Vec<&str> = checks
+        .0
+        .iter()
+        .filter(|l| !l.1)
+        .map(|l| l.0.as_str())
+        .collect();
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// The checklist's ways for JDT LS to fail (#621), each of which must end
+/// visibly with what to do: a project whose `pom.xml` is broken, and a
+/// Java runtime too old to run JDT LS (a JDK 21 named in
+/// `lsp.jdtls.java_home`; a fake one, so the machine needs none).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
+async fn checklist_jdtls_failures() {
+    if !enabled() {
+        return;
+    }
+    let budget = Duration::from_secs(
+        std::env::var("COQO_SMOKE_BUDGET")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(600),
+    );
+    let data = std::env::var_os("COQO_SMOKE_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_TARGET_TMPDIR")).join("smoke-data"));
+    let mut checks = Checks::default();
+
+    // A broken pom.xml: not XML, or a dependency that doesn't exist.
+    let missing = "<dependencies>\n    <dependency>\n      <groupId>com.acme.nowhere</groupId>\n      \
+                   <artifactId>nothing</artifactId>\n      <version>0.0.1</version>\n    </dependency>";
+    for (what, from, to) in [
+        ("not XML", "</dependencies>", "</dependencie>"),
+        ("a missing dependency", "<dependencies>", missing),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        copy_tree(&repo().join("fixtures/checkout-service"), &project);
+        let pom = project.join("checkout-app/pom.xml");
+        let text = std::fs::read_to_string(&pom).unwrap();
+        assert!(text.contains(from));
+        std::fs::write(&pom, text.replacen(from, to, 1)).unwrap();
+        eprintln!("checkout-app/pom.xml: {what}");
+        let (daemon, client) = daemon_on(tmp.path(), &data, "", "checklist-jdtls-pom").await;
+        let ws = client
+            .request::<wsm::Open>(OpenParams {
+                path: Some(project.display().to_string()),
+                ..OpenParams::default()
+            })
+            .await
+            .unwrap();
+        let lang = row(&client, &ws.id, "java").await;
+        client
+            .request::<ism::Set>(ism::SetParams {
+                workspace: ws.id.clone(),
+                language: lang.id.clone(),
+                on: true,
+            })
+            .await
+            .unwrap();
+        let (settled, took) = settle(&client, &ws.id, "java", budget).await;
+        // A file of the broken module, open as the user would.
+        client
+            .request::<coqo_protocol::methods::buffer::Open>(
+                coqo_protocol::methods::buffer::OpenParams {
+                    workspace: ws.id.clone(),
+                    root: ws.roots[0].id,
+                    path: "checkout-app/src/main/java/com/acme/checkout/CheckoutService.java"
+                        .into(),
+                    replica: None,
+                },
+            )
+            .await
+            .unwrap();
+        // A notice may follow Ready: give the import a moment to report.
+        let said = std::cell::RefCell::new(Vec::new());
+        let later = ask_until(
+            Duration::from_secs(60),
+            || async {
+                let r = row(&client, &ws.id, "java").await;
+                if !said.borrow().contains(&r.message) {
+                    eprintln!("  the row says {:?}", r.message);
+                    said.borrow_mut().push(r.message.clone());
+                }
+                Ok::<_, ()>(r)
+            },
+            |r| {
+                r.as_ref().is_ok_and(|r| {
+                    r.message
+                        .as_deref()
+                        .is_some_and(|m| m.contains("checkout-app"))
+                })
+            },
+        )
+        .await
+        .unwrap();
+        let diagnostics = client
+            .request::<lspm::Diagnostics>(lspm::DocParams {
+                workspace: ws.id.clone(),
+                root: ws.roots[0].id,
+                path: "checkout-app/src/main/java/com/acme/checkout/CheckoutService.java".into(),
+                rev: None,
+            })
+            .await;
+        eprintln!(
+            "  the open file's diagnostics: {:?}",
+            diagnostics.map(|d| d
+                .diagnostics
+                .iter()
+                .map(|d| (d.severity, d.message.clone()))
+                .take(5)
+                .collect::<Vec<_>>())
+        );
+        drop(daemon);
+        // The row shows one notice, the latest: on a machine whose Java has
+        // no `javac`, every build says so after the import's own notice. The
+        // daemon logs each one.
+        let log = std::fs::read_to_string(data.join("checklist-jdtls-pom.log")).unwrap();
+        // Without the log's colours.
+        let mut plain = String::with_capacity(log.len());
+        let mut rest = log.as_str();
+        while let Some(i) = rest.find('\x1b') {
+            plain.push_str(&rest[..i]);
+            rest = rest[i..].find('m').map_or("", |j| &rest[i + j + 1..]);
+        }
+        plain.push_str(rest);
+        let notices: Vec<String> = plain
+            .lines()
+            .filter_map(|l| l.split_once("notice=").map(|(_, n)| n.to_owned()))
+            .collect();
+        let about = notices.iter().find(|n| n.contains("checkout-app"));
+        let item = format!("a broken pom.xml ({what}) is shown");
+        checks.add(
+            &item,
+            settled.state != LanguageState::Indexing && about.is_some(),
+            format!(
+                "{:?} after {:.1}s; the notice {about:?}; the row now {:?}",
+                settled.state,
+                took.as_secs_f64(),
+                later.message
+            ),
+        );
+    }
+
+    // A runtime too old for JDT LS.
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        copy_tree(&repo().join("fixtures/checkout-service"), &project);
+        let jdk = tmp.path().join("jdk-21");
+        std::fs::create_dir_all(jdk.join("bin")).unwrap();
+        std::fs::write(jdk.join("bin/java"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.5\"\n").unwrap();
+        let settings = format!("[lsp.jdtls]\njava_home = \"{}\"\n", jdk.display());
+        let (daemon, client) =
+            daemon_on(tmp.path(), &data, &settings, "checklist-jdtls-old-java").await;
+        let ws = client
+            .request::<wsm::Open>(OpenParams {
+                path: Some(project.display().to_string()),
+                ..OpenParams::default()
+            })
+            .await
+            .unwrap();
+        let lang = row(&client, &ws.id, "java").await;
+        client
+            .request::<ism::Set>(ism::SetParams {
+                workspace: ws.id.clone(),
+                language: lang.id.clone(),
+                on: true,
+            })
+            .await
+            .unwrap();
+        let (settled, took) = settle(&client, &ws.id, "java", budget).await;
+        checks.add(
+            "a runtime too old says what to install",
+            settled.state == LanguageState::Failed
+                && settled
+                    .message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("Java 25") && m.contains("Install")),
+            format!(
+                "{:?} after {:.1}s: {:?}",
+                settled.state,
+                took.as_secs_f64(),
+                settled.message
+            ),
+        );
+        drop(daemon);
+    }
+
+    for (item, pass, detail) in &checks.0 {
+        println!(
+            "CHECK {item}: {} — {detail}",
+            if *pass { "pass" } else { "FAIL" }
+        );
+    }
+    let failed: Vec<&str> = checks
+        .0
+        .iter()
+        .filter(|l| !l.1)
+        .map(|l| l.0.as_str())
+        .collect();
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
