@@ -155,13 +155,60 @@ pub struct PendingImage {
     pub block: ContentBlock,
     /// Its size, for the tooltip, if known.
     pub detail: Option<String>,
+    /// Its thumbnail, made once.
+    pub thumb: Option<Shown>,
 }
 
-/// The thumbnail of a stored image.
+/// An image ready to draw, and its width over its height.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    pub image: Arc<Image>,
+    pub ratio: f32,
+}
+
+impl Shown {
+    fn new(mime_type: &str, bytes: Vec<u8>) -> Self {
+        let ratio = image::ImageReader::new(Cursor::new(&bytes))
+            .with_guessed_format()
+            .ok()
+            .and_then(|r| r.into_dimensions().ok())
+            .map_or(1.0, |(w, h)| w as f32 / h.max(1) as f32);
+        Self {
+            image: Arc::new(Image::from_bytes(gpui_format(mime_type), bytes)),
+            ratio,
+        }
+    }
+
+    /// The image of a block that carries its data.
+    fn of(block: &ContentBlock) -> Option<Self> {
+        match block {
+            ContentBlock::Image {
+                mime_type, data, ..
+            } if !data.is_empty() => Some(Self::new(mime_type, STANDARD.decode(data).ok()?)),
+            _ => None,
+        }
+    }
+}
+
+/// The key of an image's thumbnail: its hash, or for one that carries its
+/// data, a hash of that.
+fn thumb_key(block: &ContentBlock) -> Option<String> {
+    use std::hash::{Hash as _, Hasher as _};
+    match block {
+        ContentBlock::Image { data, .. } if !data.is_empty() => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            data.hash(&mut h);
+            Some(format!("inline:{:x}", h.finish()))
+        }
+        _ => block.image_hash().map(str::to_owned),
+    }
+}
+
+/// The thumbnail of a sent image.
 #[derive(Clone, Debug)]
 pub enum Thumb {
     Loading,
-    Ready(Arc<Image>),
+    Ready(Shown),
     Failed,
 }
 
@@ -180,27 +227,21 @@ pub struct Images {
 impl Images {
     fn push(&mut self, name: SharedString, block: ContentBlock, detail: Option<String>) {
         self.next += 1;
+        let thumb = Shown::of(&block);
         self.pending.push(PendingImage {
             id: self.next,
             name,
             block,
             detail,
+            thumb,
         });
     }
 
     /// The thumbnail of the image `block` shows, if there is one yet.
-    fn thumb(&self, block: &ContentBlock) -> Option<Arc<Image>> {
-        match block {
-            ContentBlock::Image {
-                mime_type, data, ..
-            } if !data.is_empty() => {
-                let bytes = STANDARD.decode(data).ok()?;
-                Some(Arc::new(Image::from_bytes(gpui_format(mime_type), bytes)))
-            }
-            _ => match self.thumbs.get(block.image_hash()?) {
-                Some(Thumb::Ready(image)) => Some(Arc::clone(image)),
-                _ => None,
-            },
+    fn thumb(&self, block: &ContentBlock) -> Option<Shown> {
+        match self.thumbs.get(&thumb_key(block)?) {
+            Some(Thumb::Ready(shown)) => Some(shown.clone()),
+            _ => None,
         }
     }
 }
@@ -236,6 +277,14 @@ impl ChatTab {
     /// The error or notice the chat shows.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Images in the composer without reading them (screenshots).
+    pub fn set_preview_images(&mut self, images: Vec<(&str, ContentBlock, &str)>) {
+        for (name, block, detail) in images {
+            self.images
+                .push(name.to_owned().into(), block, Some(detail.to_owned()));
+        }
     }
 }
 
@@ -434,25 +483,36 @@ impl ChatTab {
     /// Fetch the thumbnails of stored images the transcript or the
     /// composer shows that aren't fetched yet.
     pub(super) fn fetch_thumbs(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Self::daemon(cx) else {
-            return;
-        };
         let transcript = self.transcript.entries.iter().filter_map(|e| match e {
             super::Entry::User { content } => Some(content.as_slice()),
             _ => None,
         });
+        // The composer's own images carry their thumbnail; a recalled one
+        // is fetched.
         let pending = self
             .images
             .pending
             .iter()
+            .filter(|i| i.thumb.is_none())
             .map(|i| std::slice::from_ref(&i.block));
-        let wanted: Vec<String> = transcript
-            .chain(pending)
-            .flatten()
-            .filter_map(ContentBlock::image_hash)
-            .filter(|h| !self.images.thumbs.contains_key(*h))
-            .map(str::to_owned)
-            .collect();
+        let mut wanted = Vec::new();
+        for block in transcript.chain(pending).flatten() {
+            let Some(key) = thumb_key(block) else {
+                continue;
+            };
+            if self.images.thumbs.contains_key(&key) {
+                continue;
+            }
+            match Shown::of(block) {
+                Some(shown) => {
+                    self.images.thumbs.insert(key, Thumb::Ready(shown));
+                }
+                None => wanted.push(key),
+            }
+        }
+        let Some(daemon) = Self::daemon(cx).filter(|_| !wanted.is_empty()) else {
+            return;
+        };
         for hash in wanted {
             self.images.thumbs.insert(hash.clone(), Thumb::Loading);
             let request = daemon
@@ -461,10 +521,7 @@ impl ChatTab {
             cx.spawn(async move |this, cx| {
                 let thumb = match request.await {
                     Ok(r) => STANDARD.decode(r.data).ok().map_or(Thumb::Failed, |bytes| {
-                        Thumb::Ready(Arc::new(Image::from_bytes(
-                            gpui_format(&r.mime_type),
-                            bytes,
-                        )))
+                        Thumb::Ready(Shown::new(&r.mime_type, bytes))
                     }),
                     Err(_) => Thumb::Failed,
                 };
@@ -491,7 +548,10 @@ impl ChatTab {
                 Some(detail) => format!("{} · {detail}", image.name),
                 None => image.name.to_string(),
             };
-            let thumb = self.images.thumb(&image.block);
+            let thumb = image
+                .thumb
+                .clone()
+                .or_else(|| self.images.thumb(&image.block));
             div()
                 .id(("chat-image", id))
                 .test_support()
@@ -515,7 +575,7 @@ impl ChatTab {
                         .overflow_hidden()
                         .bg(p.surface_strong.hsla())
                         .when_some(thumb, |d, thumb| {
-                            d.child(img(thumb).size_full().object_fit(ObjectFit::Cover))
+                            d.child(img(thumb.image).size_full().object_fit(ObjectFit::Cover))
                         }),
                 )
                 .child(div().max_w(px(140.)).truncate().child(image.name.clone()))
@@ -579,24 +639,26 @@ impl ChatTab {
         let p = t.palette.clone();
         let thumbs = images.into_iter().enumerate().map(|(n, block)| {
             let thumb = self.images.thumb(block);
-            div()
+            let frame = div()
                 .id(("chat-sent-image", ix * 1000 + n))
                 .test_support()
-                .flex()
-                .items_center()
-                .justify_center()
                 .h(px(96.))
-                .min_w(px(96.))
-                .max_w(px(240.))
                 .rounded(px(10.))
-                .overflow_hidden()
-                .bg(p.sage.alpha(0.22))
-                .text_size(px(11.5))
-                .text_color(p.text_muted.hsla())
-                .map(|d| match thumb {
-                    Some(thumb) => d.child(img(thumb).h_full().object_fit(ObjectFit::Contain)),
-                    None => d.child(icon(Icon::Image, px(18.), p.text_subtle.hsla())),
-                })
+                .overflow_hidden();
+            match thumb {
+                // As wide as its shape asks, up to 240 px.
+                Some(thumb) => frame
+                    .w(px((96. * thumb.ratio).clamp(48., 240.)))
+                    .child(img(thumb.image).size_full().object_fit(ObjectFit::Cover)),
+                // Loading, or gone: a placeholder of the same height.
+                None => frame
+                    .w(px(96.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(p.sage.alpha(0.22))
+                    .child(icon(Icon::Image, px(18.), p.text_subtle.hsla())),
+            }
         });
         Some(
             div()

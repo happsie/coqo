@@ -2754,6 +2754,112 @@ fn tool_rows_screenshots() {
     }
 }
 
+/// Renders images in a chat (#745): a sent screenshot as a thumbnail in the
+/// user's bubble, and two images waiting in the composer, as
+/// `coqo-images-<appearance>.png` in `$COQO_SHOT_DIR` (default: the system
+/// temp dir).
+#[test]
+#[ignore = "needs a GPU; run manually"]
+fn images_screenshots() {
+    use base64::Engine as _;
+    use coqo_agents::model::{SessionId, SessionUpdate};
+    use coqo_ui::test::render_offscreen;
+
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    // Something like a screenshot: a title bar, a panel and a warning.
+    let shot = |width: u32, height: u32, accent: [u8; 3]| {
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            let bar = y < height / 8;
+            let panel =
+                x > width / 10 && x < width * 9 / 10 && y > height / 4 && y < height * 3 / 4;
+            image::Rgb(if bar {
+                accent
+            } else if panel {
+                [236, 232, 225]
+            } else {
+                [38, 39, 44]
+            })
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(out.into_inner());
+        ContentBlock::Image {
+            mime_type: "image/png".into(),
+            data,
+            uri: None,
+        }
+    };
+    let updates = vec![
+        SessionUpdate::UserMessage {
+            from: None,
+            content: vec![
+                shot(320, 200, [217, 142, 142]),
+                ContentBlock::text("The checkout page shows this error after I apply a coupon."),
+            ],
+        },
+        SessionUpdate::TurnStarted { turn: 1 },
+        SessionUpdate::AgentMessageChunk {
+            content: ContentBlock::text(
+                "The banner says the coupon total went negative. `apply_coupon` subtracts \
+                 the discount before the cap in `src/cart.rs`, so a coupon larger than the \
+                 order wraps around.",
+            ),
+        },
+        SessionUpdate::TurnEnded {
+            turn: 1,
+            stop_reason: StopReason::EndTurn,
+            error: None,
+        },
+    ];
+    for (name, appearance) in [
+        ("images-dark", Appearance::Dark),
+        ("images-light", Appearance::Light),
+    ] {
+        let updates = updates.clone();
+        let pending = vec![
+            (
+                "cart-after.png",
+                shot(300, 180, [143, 179, 217]),
+                "1568×940 · 412 KB",
+            ),
+            (
+                "Pasted image",
+                shot(200, 200, [157, 191, 158]),
+                "800×800 · 96 KB",
+            ),
+        ];
+        let image = render_offscreen(appearance, size(1440., 900.), move |window, cx| {
+            crate::shell::init(cx);
+            let store = Rc::new(MemoryLayoutStore::default());
+            cx.new(|cx| {
+                let shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
+                let chat = cx.new(|cx| {
+                    let mut chat = ChatTab::new(SessionId("s1".into()), window, cx);
+                    chat.set_preview(fixture_info(), "Claude Code", cx);
+                    chat.apply((1..).zip(updates).collect(), cx);
+                    chat.set_preview_images(pending);
+                    chat.composer().clone().update(cx, |c, cx| {
+                        c.set_text("Here is the page after your fix", window, cx)
+                    });
+                    chat
+                });
+                shell.dock().update(cx, |dock, cx| {
+                    dock.open_tab(coqo_ui::dock::AnyTab::new(chat), window, cx);
+                });
+                shell
+            })
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("coqo-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
+}
+
 #[test]
 fn acceptance_criteria_show_in_the_panel_and_the_user_can_mark_them() {
     use coqo_agents::model::{
