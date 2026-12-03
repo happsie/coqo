@@ -12,8 +12,10 @@
 //!
 //! - a **click** switches the window to that worktree's workspace (opening
 //!   one on its folder the first time); the others' agents keep running;
-//! - **New worktree…** asks for a branch name and a base (the current
-//!   branch by default) and adds it (`git/addWorktree`), then switches;
+//! - **New worktree…** asks for a branch name and a base, picked from a
+//!   dropdown of the repository's branches (the current one by default; a
+//!   typed tag or commit works too, #743), and adds it (`git/addWorktree`),
+//!   then switches;
 //! - the **trash** removes one (`git/removeWorktree`), never the main
 //!   worktree and never forced: uncommitted changes stop it, and commits no
 //!   other branch has need a confirmation.
@@ -35,8 +37,8 @@
 use coqo_protocol::methods::{
     agents::{AgentState, SessionInfo},
     git::{
-        self as gm, AddWorktreeParams, GitChangeKind, RemoveWorktreeParams, RepoParams, Worktree,
-        WorktreesResult,
+        self as gm, AddWorktreeParams, Branch, GitChangeKind, RemoveWorktreeParams, RepoParams,
+        Worktree, WorktreesResult,
     },
     workspace::WorkspaceInfo,
 };
@@ -44,7 +46,7 @@ use coqo_ui::popup::popup;
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, FontWeight, Global,
+        AnyElement, App, AppContext as _, Context, ElementId, Entity, FontWeight, Global,
         InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
         prelude::FluentBuilder as _, px,
@@ -93,8 +95,32 @@ pub fn init(cx: &mut App) {
 /// The "New worktree" form.
 struct NewForm {
     branch: Entity<PromptInput>,
-    base: Entity<PromptInput>,
+    /// The base: a branch, or any ref typed in the picker; empty is `HEAD`.
+    base: String,
+    /// The base's dropdown, while it is open.
+    picker: Option<BasePicker>,
     _events: Vec<Subscription>,
+}
+
+/// The base dropdown of the "New worktree" form: a filter over the
+/// branches.
+struct BasePicker {
+    filter: Entity<PromptInput>,
+    _events: Subscription,
+}
+
+/// The bases the dropdown offers for `filter`: local branches, then remote
+/// ones (never a remote's `HEAD`), those whose name holds `filter` (case
+/// ignored).
+pub fn base_choices<'a>(branches: &'a [Branch], filter: &str) -> Vec<&'a str> {
+    let filter = filter.trim().to_lowercase();
+    let mut picked: Vec<&Branch> = branches
+        .iter()
+        .filter(|b| !(b.remote && b.name.ends_with("/HEAD")))
+        .filter(|b| filter.is_empty() || b.name.to_lowercase().contains(&filter))
+        .collect();
+    picked.sort_by_key(|b| b.remote);
+    picked.into_iter().map(|b| b.name.as_str()).collect()
 }
 
 /// Why a worktree is locked (`git worktree lock`).
@@ -357,12 +383,24 @@ impl WorktreeSwitcher {
         self.removal.as_ref()
     }
 
-    /// The form's branch and base fields, while it is open.
+    /// The form's branch field, while it is open.
     #[cfg_attr(not(test), allow(dead_code))] // Tests use it.
-    pub fn form_inputs(&self) -> Option<(Entity<PromptInput>, Entity<PromptInput>)> {
+    pub fn form_branch(&self) -> Option<Entity<PromptInput>> {
+        self.form.as_ref().map(|f| f.branch.clone())
+    }
+
+    /// The form's base, while it is open.
+    #[cfg_attr(not(test), allow(dead_code))] // Tests use it.
+    pub fn form_base(&self) -> Option<&str> {
+        self.form.as_ref().map(|f| f.base.as_str())
+    }
+
+    /// The base dropdown's filter, while it is open.
+    #[cfg_attr(not(test), allow(dead_code))] // Tests use it.
+    pub fn base_filter(&self) -> Option<Entity<PromptInput>> {
         self.form
             .as_ref()
-            .map(|f| (f.branch.clone(), f.base.clone()))
+            .and_then(|f| Some(f.picker.as_ref()?.filter.clone()))
     }
 
     /// Open the list (and fetch it), or close it.
@@ -447,33 +485,85 @@ impl WorktreeSwitcher {
             .and_then(|r| r.status.as_ref()?.head.branch.clone())
             .unwrap_or_default();
         let branch = cx.new(|cx| PromptInput::new("Branch name", 1, 1, window, cx));
-        let base_input = cx.new(|cx| {
-            let mut input = PromptInput::new("Base (default: HEAD)", 1, 1, window, cx);
-            input.set_text(base, window, cx);
-            input
-        });
-        let on_event =
-            |this: &mut Self, event: &PromptInputEvent, cx: &mut Context<Self>| match event {
-                PromptInputEvent::Submit => this.create(cx),
-                PromptInputEvent::Cancel => {
-                    this.form = None;
-                    cx.notify();
-                }
-                _ => {}
-            };
-        let events = vec![
-            cx.subscribe(&branch, move |this, _, event, cx| on_event(this, event, cx)),
-            cx.subscribe(&base_input, move |this, _, event, cx| {
-                on_event(this, event, cx)
-            }),
-        ];
+        let events = vec![cx.subscribe(&branch, |this, _, event, cx| match event {
+            PromptInputEvent::Submit => this.create(cx),
+            PromptInputEvent::Cancel => {
+                this.form = None;
+                cx.notify();
+            }
+            _ => {}
+        })];
         let focus = coqo_ui::gpui::Focusable::focus_handle(branch.read(cx), cx);
         window.focus(&focus, cx);
         self.form = Some(NewForm {
             branch,
-            base: base_input,
+            base,
+            picker: None,
             _events: events,
         });
+        cx.notify();
+    }
+
+    /// The branches of the window's repository, as the git model has them.
+    fn branches(&self, cx: &App) -> Vec<Branch> {
+        self.git
+            .read(cx)
+            .roots()
+            .first()
+            .map(|r| r.branches.clone())
+            .unwrap_or_default()
+    }
+
+    /// Open the form's base dropdown, or close it.
+    pub fn toggle_base_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        if form.picker.take().is_some() {
+            let focus = coqo_ui::gpui::Focusable::focus_handle(form.branch.read(cx), cx);
+            window.focus(&focus, cx);
+            cx.notify();
+            return;
+        }
+        let filter = cx.new(|cx| PromptInput::new("Filter, or type a ref", 1, 1, window, cx));
+        let events = cx.subscribe_in(
+            &filter,
+            window,
+            |this, input, event, window, cx| match event {
+                PromptInputEvent::Submit => {
+                    let typed = input.read(cx).text(cx).trim().to_owned();
+                    let branches = this.branches(cx);
+                    let base = base_choices(&branches, &typed)
+                        .first()
+                        .map(|b| (*b).to_owned())
+                        .unwrap_or(typed);
+                    if !base.is_empty() {
+                        this.pick_base(base, window, cx);
+                    }
+                }
+                PromptInputEvent::Cancel => this.toggle_base_picker(window, cx),
+                PromptInputEvent::Changed => cx.notify(),
+                PromptInputEvent::Key(_) => {}
+            },
+        );
+        let focus = coqo_ui::gpui::Focusable::focus_handle(filter.read(cx), cx);
+        window.focus(&focus, cx);
+        form.picker = Some(BasePicker {
+            filter,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// Make `base` the form's base and close its dropdown.
+    pub fn pick_base(&mut self, base: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.form else {
+            return;
+        };
+        form.base = base;
+        form.picker = None;
+        let focus = coqo_ui::gpui::Focusable::focus_handle(form.branch.read(cx), cx);
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -483,7 +573,7 @@ impl WorktreeSwitcher {
             return;
         };
         let branch = form.branch.read(cx).text(cx).trim().to_owned();
-        let base = form.base.read(cx).text(cx).trim().to_owned();
+        let base = form.base.trim().to_owned();
         if branch.is_empty() || self.busy {
             return;
         }
@@ -1226,6 +1316,136 @@ impl WorktreeSwitcher {
             .into_any_element()
     }
 
+    /// The form's Base field: a dropdown button, and under it, while open,
+    /// a filter and the branches it leaves.
+    fn render_base(&self, form: &NewForm, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let shown = if form.base.is_empty() {
+            "HEAD".to_owned()
+        } else {
+            form.base.clone()
+        };
+        let button = raised(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(m.radius_control),
+            cx,
+        )
+        .id("worktree-base")
+        .test_support()
+        .cursor_pointer()
+        .child(icon(Icon::GitBranch, px(13.), p.text_muted.hsla()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(p.text.hsla())
+                .child(shown),
+        )
+        .child(icon(Icon::ChevronDown, px(12.), p.text_subtle.hsla()))
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_base_picker(window, cx)));
+        let picker =
+            form.picker.as_ref().map(|picker| {
+                let typed = picker.filter.read(cx).text(cx).trim().to_owned();
+                let branches = self.branches(cx);
+                let choices = base_choices(&branches, &typed);
+                let exact = choices.iter().any(|c| *c == typed);
+                let row =
+                    |id: ElementId, label: String, chosen: bool, base: String| {
+                        div()
+                            .id(id)
+                            .test_support()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .when(chosen, |d| d.bg(p.surface_selected.hsla()))
+                            .hover(|s| s.bg(p.surface_selected.hsla()))
+                            .child(div().w(px(14.)).flex_none().children(
+                                chosen.then(|| icon(Icon::Check, px(13.), p.sage.hsla())),
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(if chosen { p.text } else { p.text_muted }.hsla())
+                                    .child(label),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_base(base.clone(), window, cx)
+                            }))
+                    };
+                let mut rows: Vec<AnyElement> = choices
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, name)| {
+                        row(
+                            ("worktree-base-item", ix).into(),
+                            (*name).to_owned(),
+                            *name == form.base,
+                            (*name).to_owned(),
+                        )
+                        .into_any_element()
+                    })
+                    .collect();
+                if !typed.is_empty() && !exact {
+                    rows.push(
+                        row(
+                            "worktree-base-typed".into(),
+                            format!("Use “{typed}”"),
+                            false,
+                            typed.clone(),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                div()
+                    .id("worktree-base-picker")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .p(px(4.))
+                    .rounded(m.radius_control)
+                    .bg(p.panel_raised.hsla())
+                    .border_1()
+                    .border_color(p.border_strong.hsla())
+                    .child(div().px(px(6.)).py(px(4.)).child(picker.filter.clone()))
+                    .child(
+                        div()
+                            .id("worktree-base-items")
+                            .flex()
+                            .flex_col()
+                            .max_h(px(180.))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    )
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(m.text_xs)
+                    .text_color(p.text_subtle.hsla())
+                    .child("Base"),
+            )
+            .child(button)
+            .children(picker)
+            .into_any_element()
+    }
+
     fn render_form(&self, form: &NewForm, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -1271,7 +1491,7 @@ impl WorktreeSwitcher {
                     .child("NEW WORKTREE"),
             )
             .child(field("Branch", form.branch.clone()))
-            .child(field("Base", form.base.clone()))
+            .child(self.render_base(form, cx))
             .children(dir.map(|dir| {
                 div()
                     .text_size(m.text_xs)
