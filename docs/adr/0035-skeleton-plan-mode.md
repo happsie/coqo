@@ -1,6 +1,6 @@
 # 35. The skeleton on Claude Code's plan mode: one approval, then `session/set_mode`
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR 0051](0051-text-only-skeletons.md): a skeleton is text only, and approval writes nothing (Decisions 3, 6, 9 and 10 (stubs, the stub diff, seen and the split size))
 - **Date:** 2026-11-29
 - **Spike:** S8, issue #272. Prototype in [`docs/spikes/s8-skeleton-plan-mode/`](../spikes/s8-skeleton-plan-mode/). Builds on [ADR 0005](0005-claude-integration.md) (the adapter), [ADR 0016](0016-anchored-questions.md) (blocking tools), [ADR 0029](0029-agent-question-tools.md) (plan approval as a permission card), [ADR 0030](0030-skill-questions-in-code.md) (the session-only plugin) and [ADR 0021](0021-diff-view.md) (diff sources). Signatures are #276's and not covered here.
 

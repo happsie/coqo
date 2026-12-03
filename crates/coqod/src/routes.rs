@@ -125,15 +125,9 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(sessions.clone()),
         Some(Arc::clone(&questions)),
     )?;
-    // Approving writes the stubs and switches the session's mode before
-    // the agent hears of it (#275).
-    skeletons.on_resolved(skeletons::Approver::new(
-        Arc::clone(&workspaces),
-        Arc::clone(&buffers),
-        Some(sessions.clone()),
-        Some(signals.clone()),
-        Some(Arc::clone(&moves)),
-    ));
+    // Approving switches the session's mode before the agent hears of it
+    // (#275); it writes nothing (#753).
+    skeletons.on_resolved(skeletons::Approver::new(Some(sessions.clone())));
     let router = skeletons::register(router, Arc::clone(&skeletons));
     let alert_service = alerts::open(ctx, sessions.clone(), questions, skeletons)?;
     let router = alerts::register(router, Arc::clone(&alert_service));

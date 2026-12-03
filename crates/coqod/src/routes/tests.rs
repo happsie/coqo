@@ -484,7 +484,7 @@ fn probe_skeleton() -> Value {
         "summary": "A probe.",
         "elements": [{
             "id": "e1", "role": "A probe", "kind": "shape",
-            "shape": { "path": "probe.txt", "change": "add", "stub": "probe\n" },
+            "shape": { "path": "probe.txt", "change": "add", "steps": [{ "id": "p1", "text": "A probe" }] },
         }],
     })
 }

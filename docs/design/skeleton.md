@@ -10,19 +10,19 @@ The skeleton ships in two parts. The board draws the v1 surfaces in full and the
 
 | Part | Surfaces |
 |---|---|
-| **v1** | `propose_skeleton`; the review (outline with seen marks, stubs in place, ghost flow steps, decisions as anchored questions, review comments, Approve gated on every decision answered and every element seen, Send back); editing stubs and steps in the review; the chat card; the `skeleton.mode` control |
+| **v1** | `propose_skeleton`; the review (outline with seen marks, steps in place as ghost lines with a detail under each, decisions as anchored questions, review comments, Approve gated on every decision answered and every element seen, Send back); editing steps in the review; the chat card; the `skeleton.mode` control. Text only since #753: see *As built (#753)* at the end, which supersedes what this page says about stubs |
 | **Later** | the drift banner; the session panel's stage line; the walkthrough grouped by skeleton element |
 
 ## Colours
 
-The skeleton adds no tokens. Its code uses the editor's syntax theme (the same `highlight_theme` the editor and the diff view read) and re-reads it when the appearance changes, so the stubs are as legible in light as the diff. It uses these, with the meanings they have elsewhere:
+The skeleton adds no tokens. Its code uses the editor's syntax theme (the same `highlight_theme` the editor and the diff view read) and re-reads it when the appearance changes, so a flow's code is as legible in light as the diff. It uses these, with the meanings they have elsewhere:
 
 | Token | In the skeleton |
 |---|---|
 | `blue` | The skeleton's own colour: flow steps (ghost lines), step badges, the review tab's icon, the `skeleton.mode` chip while it is not `never`, "changed in r2" marks |
 | `sand` | What still needs the user: unanswered decisions, the Approve reason, pending review comments, the proposed-skeleton chat card |
 | `sage` | Seen marks, answered decisions, Approve itself, the ready state |
-| `green` / `rose` | Added and removed stub lines, as in the diff; in a revision compare, a step that was added or removed |
+| `green` / `rose` | In a revision compare, a step that was added or removed (stub lines before #753) |
 | `lavender` | The `MOVED` tag |
 | `text_subtle` | An element that is not seen yet (hollow ring), file paths in the outline |
 
@@ -67,9 +67,9 @@ The outline is a 300 px `panel_raised` card, radius 14, with 12 px padding. It s
   - An answered card is `surface`.
   - The card whose popover is open is `surface_selected` with a `sand` hairline at 50 %.
 
-### Stub diff
+### Stub diff (before #753)
 
-The stub diff is the board-4 diff body, unified, one card per file in proposal order. Each card has radius 14 and a `#191A1D` body.
+The stub diff was the board-4 diff body, unified, one card per file in proposal order. Each card has radius 14 and a `#191A1D` body.
 
 - **File header:** on `panel_raised`. It holds the glyph, the path in semibold, the change tag, and `+a −d`, plus "· n flow steps" when the file has any. "stubs vs working tree" is on the right in `text_subtle`.
   - A file whose element is not seen yet shows "Not seen yet" with the hollow ring.
@@ -133,7 +133,7 @@ The seen mark is per element and revision. A later revision keeps the marks of u
 
 ## States (v1)
 
-- **Ready to approve:** both counters are `sage`, "7 of 7 seen" and "3 of 3 answered". Every outline row has the sage disc, and every decision card shows its answer. The footer reads "Approving writes the stubs, with your edits, to the working tree.", with the sage reason and Approve enabled.
+- **Ready to approve:** both counters are `sage`, "7 of 7 seen" and "3 of 3 answered". Every outline row has the sage disc, and every decision card shows its answer. The footer reads "Approving lets Claude build from these steps, with your edits." (it was "Approving writes the stubs, with your edits, to the working tree." before #753), with the sage reason and Approve enabled.
 - **A later revision (r2 vs r1):** the header says "r2 · Claude's answer to your review of r1 · 2 elements changed · 1 step added", and the compare toggle is on **r2 vs r1**.
   - **Outline:** changed elements carry an `R2` tag in `blue` 10 px bold and a `blue` 45 % hairline, and their seen ring is hollow again. Unchanged elements fold into one "5 unchanged" row with the sage disc. Under a changed function, its changed steps are listed ("Reworded: …", "Added: …", an added step's badge in `green`). A `surface` note under the outline reads "Seen marks stay on unchanged elements. Your 3 answers carry over."
   - **Diff:** the stubs r1 → r2. A reworded step shows twice: the old text struck through on a `rose` 12 % band, then the new text on a `green` 12 % band. An added step is on a `green` band. Unchanged runs fold to one `text_subtle` line ("steps 3–4 and lines 37–38 unchanged").
@@ -226,12 +226,12 @@ How it differs from board 9, and why:
 - **Unchanged elements are not folded** into one outline row in r2; they keep their rows with the sage disc. Unchanged code runs fold in the diff as in r1.
 - **Editing** is in the section below (#279).
 - **Send back** opens a note field in the footer (pre-filled by the size banner's **Suggest a split**), then sends the note, the comments and the answers.
-- **Approve refusals** show in a rose notice above the panes: 2304 (not reviewed) and 2305 (a file in the way, named, with the advice to send it back).
-- **Large skeletons** (over 300 changed stub lines or 8 files) get a sand banner with the size and **Suggest a split**. It never blocks Approve.
+- **Approve refusals** show in a rose notice above the panes: 2304 (not reviewed). 2305 (a file in the way) is retired with #753, since approving writes nothing.
+- **Large skeletons** (over 40 steps or 8 files since #753; 300 changed stub lines before) get a sand banner with the size and **Suggest a split**. It never blocks Approve.
 
 ## As built (#420)
 
-The chat card and the waiting state came ahead of the stage line and drift banner (#282). The card follows the workspace's skeletons (`skeleton_status`: `skeletons/list` and `skeletons/changes`), so the counts move while the review is open, and falls back to the transcript's record. `SkeletonSummary` gained `written` for "n files written". The card is blue under review, with a **Review** button, and plain once the revision ended (an "Open rN" link when approved or sent back). The agents overview and the welcome-back banner lead a session that waits for its skeleton to the review (`AgentTarget::Skeleton`), with "Waiting for your skeleton approval" as the link.
+The chat card and the waiting state came ahead of the stage line and drift banner (#282). The card follows the workspace's skeletons (`skeleton_status`: `skeletons/list` and `skeletons/changes`), so the counts move while the review is open, and falls back to the transcript's record. `SkeletonSummary` gained `written` for "n files written" (removed with #753: approving writes nothing). The card is blue under review, with a **Review** button, and plain once the revision ended (an "Open rN" link when approved or sent back). The agents overview and the welcome-back banner lead a session that waits for its skeleton to the review (`AgentTarget::Skeleton`), with "Waiting for your skeleton approval" as the link.
 
 ## As built (#279): editing in the review
 
@@ -282,3 +282,16 @@ How it looks and behaves:
 - **Adding a step on a line** is the editor's right-click item "Add a step after this line" (it was the hover "+ Step"). Outside a flow's code it says where a step can go.
 - **"Edited by you" and Revert to proposal** for a flow are on its file's bar now, beside the shape's, since there is no row after the last step.
 - **The card's height** follows the editor's placement (#579). A decision card fits under its marker in the usual window; a card taller than the room is #587's case, as for questions and walkthrough steps.
+
+## As built (#753): text only
+
+A skeleton is text only ([ADR 0051](../adr/0051-text-only-skeletons.md)). The maintainer found stubs beside text steps inconsistent, and asked for inline text with a dropdown for the longer explanation, and nothing else. Every element is steps; no element carries code. This supersedes what the sections above say about stubs, the stub diff, **Edit stub**, `written` and 2305.
+
+- **One form for both kinds.** A flow's file is the worktree file, read-only, with its steps as lines between the code (the editor of #610). A shape's file (added, removed or moved) has no code: its steps are its only lines, in the same editor, with the same badges, card, decisions and seen tracking. The file bar says "n steps", a moved file "old/path → new/path".
+- **The detail is the dropdown.** A step with a `detail` has `▾` after its number on its badge (`1▾`). The badge opens the step's card, which shows the detail under the step's words in the 13 px UI font, a paragraph per blank-line-separated block, in `text` (`text_muted` on a step struck in r2 vs r1). The step line itself stays one line.
+- **Editing.** The step card's **Edit** edits the words; the step keeps its detail. Editing the detail in the review is not built: `skeletons/edit` takes it, so it can follow. Move arrows, **Delete** and "+ Add a step after it" work for shape steps too; a shape's steps reorder by swapping neighbours, since they have no lines. There is no **Edit stub** and no stub editor.
+- **Seen** is every step on screen, for both kinds, or the user's tick in the outline (#752).
+- **Compare** reads "r2 vs r1" and "r2 alone". In r2 vs r1 a reworded step shows its old and new words, for shapes as for flows.
+- **Size.** "A large skeleton: 5 files · 6 elements · 46 steps", and **Suggest a split** above 40 steps or 8 files.
+- **Footer.** "Approving lets Claude build from these steps, with your edits."; once approved, "Approved. Claude is building from these steps." The chat card shows "rN · Approved", with no file count.
+- **Comments** go on a step (of either kind) or on a line of a flow's code; a shape has no lines to comment on.

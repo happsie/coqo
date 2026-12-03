@@ -4,31 +4,35 @@
 //! board 9).
 //!
 //! An agent proposes a skeleton before it writes a change
-//! (`propose_skeleton`, #274): shape elements (files with their stubs), flow
-//! elements (intent steps anchored in existing code) and the decisions that
-//! are the user's. The review is where approval comes to mean understanding
-//! (principle 9):
+//! (`propose_skeleton`, #274): shape elements (files the change adds,
+//! removes or moves), flow elements (anchored in the existing code the
+//! change goes into) and the decisions that are the user's. A skeleton is
+//! text only (ADR 0051, #753): every element is steps, a line of text each
+//! with an optional longer `detail`, and no code. Approving writes nothing;
+//! the agent builds from the approved steps. The review is where approval
+//! comes to mean understanding (principle 9):
 //!
 //! - **The `skeleton` tab** ([`review::SkeletonReview`]): the header (title,
 //!   revision, counts, "plan mode · read-only", "n of m decisions · n of k
-//!   seen", and from r2 the "r2 vs r1" / "r2 vs working tree" control), the
-//!   300 px outline (files, then elements with their change tag, role and
-//!   seen mark, flow steps under their function, decision marks, then the
-//!   decision cards), the stub diff, and the footer with **Send back** and
-//!   **Approve and build**.
-//! - **The stub diff** comes from a [`source::SkeletonDiffSource`] (ADR
-//!   0021): the old side is each file as it is in the worktree (or the
-//!   previous revision's stub, comparing r2 with r1), the new side the
-//!   proposal. It never goes through file buffers, so nothing can be saved
-//!   early. Flow steps are ghost rows at their `after` anchors, never
-//!   written into a file ([`model`]). Each file shows in a read-only code
-//!   editor, the rows as its text ([`doc`], #610), so steps, decisions and
-//!   comments are markers with the in-code card, as in file tabs.
-//! - **Seen** (ADR 0035): an element is seen once every changed line of it
-//!   (its ghost rows, for a flow) has been on screen with the tab focused,
-//!   for about a second each, in any order and across visits. Opening it
-//!   from the outline only navigates. Commenting on a line counts for that
-//!   line. The review reports it with `skeletons/markSeen`.
+//!   seen", and from r2 the "r2 vs r1" / "r2 alone" control), the 300 px
+//!   outline (files, then elements with their change tag, role and seen
+//!   mark, steps under their element, decision marks, then the decision
+//!   cards), the shown file, and the footer with **Next unseen**, **Send
+//!   back** and **Approve and build**.
+//! - **The files** come from [`source`]: a flow's file is the worktree file,
+//!   read with `fs/read`, and its steps are ghost rows at their `after`
+//!   anchors, between its lines; a shape's file has no lines, so its steps
+//!   are all of it ([`model`]). Each file shows in a read-only code editor,
+//!   the rows as its text ([`doc`], #610), so steps, decisions and comments
+//!   are markers with the in-code card, as in file tabs. A step's card
+//!   shows its detail: the step's line stays one line, and the longer
+//!   explanation opens under it.
+//! - **Seen** (ADR 0035): an element is seen once every one of its steps
+//!   has been on screen with the tab focused, for about a second each, in
+//!   any order and across visits, or when the user ticks it in the outline
+//!   (#752). Opening it from the outline only navigates. Commenting on a
+//!   step counts for that step. The review reports it with
+//!   `skeletons/markSeen`.
 //! - **Decisions** are the board-2 card at their element (the editor's
 //!   in-code card, #610), marked "Needed to approve"; an option or the
 //!   user's own words go to `skeletons/answer`. The first unanswered one is
@@ -40,22 +44,22 @@
 //!   line of their range when the file is in the review, with the file
 //!   tab's question card, a count in the header and a card each in the
 //!   outline.
-//! - **Review comments** on stub lines and steps stay pending in the tab
-//!   (a marker each, the card on a click) and go back with **Send back**.
+//! - **Review comments** on steps and on a flow's code lines stay pending
+//!   in the tab (a marker each, the card on a click) and go back with
+//!   **Send back**.
 //! - **Approve** is disabled with the reason beside it until every decision
 //!   is answered and every element seen. The daemon checks the same gate
 //!   (`SKELETON_NOT_REVIEWED`), and its refusal is shown if it ever comes.
-//! - **A large skeleton** (over [`SPLIT_LINES`] changed stub lines or
-//!   [`SPLIT_FILES`] files) gets a banner with its size and a suggestion to
-//!   send it back to be split. It never blocks Approve.
-//! - **Editing** (#279): **Edit stub** swaps a file's rows for a code
-//!   editor with the whole stub; a step is reworded, deleted, moved a line
-//!   up or down, or added after any line of its flow's code. Each change is
-//!   a `skeletons/edit`: the daemon keeps the draft (ADR 0035 Q6), marks the
+//! - **A large skeleton** (over [`SPLIT_STEPS`] steps or [`SPLIT_FILES`]
+//!   files) gets a banner with its size and a suggestion to send it back to
+//!   be split. It never blocks Approve.
+//! - **Editing** (#279): a step is reworded, deleted, moved up or down, or
+//!   added (after any line of a flow's code). Each change is a
+//!   `skeletons/edit`: the daemon keeps the draft (ADR 0035 Q6), marks the
 //!   element seen and lists it in `review.edited`, which the outline, the
-//!   diff and the footer show as "edited by you". **Revert to proposal**
-//!   drops an element's edit. Approve writes the draft; Send back carries it
-//!   as the outcome's `edits`. Answers stay.
+//!   file and the footer show as "edited by you". **Revert to proposal**
+//!   drops an element's edit. Approve and Send back carry the draft as the
+//!   outcome's `edits`. Answers stay.
 //!
 //! [`OpenSkeletonReview`] opens the review: the skeleton alert and the
 //! chat's skeleton card (#282) dispatch it.
@@ -65,9 +69,7 @@ pub mod model;
 pub mod review;
 pub mod source;
 
-use coqo_protocol::methods::skeletons::{
-    Element, ElementKind, Shape, ShapeChange, Skeleton, SkeletonId,
-};
+use coqo_protocol::methods::skeletons::{Element, ElementKind, ShapeChange, Skeleton, SkeletonId};
 use coqo_ui::{
     dock::{AnyTab, Dock, register_tab_kind},
     gpui::{Action, App, AppContext as _, Entity, Window},
@@ -97,8 +99,8 @@ pub struct OpenSkeletonChat {
 #[action(namespace = skeleton, no_json)]
 pub struct AddStepAfterLine;
 
-/// Changed stub lines above which the review suggests a split.
-pub const SPLIT_LINES: u32 = 300;
+/// Steps above which the review suggests a split.
+pub const SPLIT_STEPS: usize = 40;
 /// Files above which the review suggests a split.
 pub const SPLIT_FILES: usize = 8;
 
@@ -181,8 +183,10 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
 pub fn step_count(s: &Skeleton) -> usize {
     s.elements
         .iter()
-        .filter_map(|e| e.flow.as_ref())
-        .map(|f| f.steps.len())
+        .map(|e| {
+            e.flow.as_ref().map_or(0, |f| f.steps.len())
+                + e.shape.as_ref().map_or(0, |sh| sh.steps.len())
+        })
         .sum()
 }
 
@@ -213,8 +217,8 @@ pub fn folder(path: &str) -> &str {
 /// `C` class or type, `E` enum or constant, `T` tests).
 ///
 /// A flow is named by the symbol its anchor is in (or its anchored code's
-/// first line); a shape by the first declaration its stub adds, else its
-/// id.
+/// first line); a shape by its role, as its file's row above it names the
+/// file (`T` for a test file, `·` otherwise).
 pub fn element_label(e: &Element) -> (String, &'static str) {
     match e.kind {
         ElementKind::Flow => {
@@ -239,17 +243,14 @@ pub fn element_label(e: &Element) -> (String, &'static str) {
             (label, "ƒ")
         }
         ElementKind::Shape => {
-            let shape = e.shape.as_ref();
-            if shape.is_some_and(|s| is_test_path(&s.path)) {
-                let label = shape
-                    .and_then(first_declaration)
-                    .map_or_else(|| e.id.clone(), |(name, _)| name);
-                return (label, "T");
-            }
-            match shape.and_then(first_declaration) {
-                Some((name, glyph)) => (name, glyph),
-                None => (e.id.clone(), "·"),
-            }
+            let test = e.shape.as_ref().is_some_and(|sh| is_test_path(&sh.path));
+            let role = e.role.trim();
+            let label = if role.is_empty() {
+                e.id.clone()
+            } else {
+                role.to_owned()
+            };
+            (label, if test { "T" } else { "·" })
         }
     }
 }
@@ -259,56 +260,6 @@ fn is_test_path(path: &str) -> bool {
     path.split('/').any(|p| p == "tests" || p == "test")
         || name.contains("test")
         || name.contains("spec.")
-}
-
-/// The first declaration a shape's stub has, as (name, glyph).
-fn first_declaration(shape: &Shape) -> Option<(String, &'static str)> {
-    declaration_in(shape.stub.as_deref()?)
-}
-
-/// The first declaration in `code`, as (name, glyph): `fn`, `class`, … and
-/// the name after it.
-pub fn declaration_in(code: &str) -> Option<(String, &'static str)> {
-    let stub = code;
-    const KINDS: &[(&str, &str)] = &[
-        ("fn", "ƒ"),
-        ("fun", "ƒ"),
-        ("def", "ƒ"),
-        ("func", "ƒ"),
-        ("function", "ƒ"),
-        ("class", "C"),
-        ("struct", "C"),
-        ("trait", "C"),
-        ("interface", "C"),
-        ("type", "C"),
-        ("object", "C"),
-        ("record", "C"),
-        ("enum", "E"),
-        ("const", "E"),
-    ];
-    for line in stub.lines() {
-        let code = line.trim_start();
-        if ["//", "/*", "*", "#", "--", "\"\"\""]
-            .iter()
-            .any(|c| code.starts_with(c))
-        {
-            continue;
-        }
-        let words: Vec<&str> = line
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .filter(|w| !w.is_empty())
-            .collect();
-        for (ix, w) in words.iter().enumerate() {
-            if let Some((_, glyph)) = KINDS.iter().find(|(k, _)| k == w)
-                && let Some(name) = words.get(ix + 1)
-                && !KINDS.iter().any(|(k, _)| k == name)
-                && name.chars().next().is_some_and(|c| !c.is_ascii_digit())
-            {
-                return Some(((*name).to_owned(), glyph));
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

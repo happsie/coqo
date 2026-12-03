@@ -1287,8 +1287,8 @@ async fn publish_walkthrough_lists_uncovered_hunks() {
 
 /// `propose_skeleton` end to end: a refused draft with every problem, a
 /// proposal that returns at once (the turn is not held while the user
-/// reviews), an approval that writes the stubs, and a next revision that
-/// returns at once too, even when the agent still asks to wait. The
+/// reviews), an approval that writes nothing (#753), and a next revision
+/// that returns at once too, even when the agent still asks to wait. The
 /// user's side is the daemon token. How the outcome reaches the agent is
 /// `skeletons::tests`'.
 #[tokio::test]
@@ -1339,7 +1339,7 @@ async fn propose_a_skeleton_end_to_end() {
             },
         }, {
             "id": "square", "role": "The square", "kind": "shape",
-            "shape": { "path": "src/square.rs", "change": "add", "stub": "/// A square.\npub struct Square;\n" },
+            "shape": { "path": "src/square.rs", "change": "add", "steps": [{ "id": "q1", "text": "`Square`, with its side" }] },
         }],
         "decisions": [{ "id": "d1", "question": "f32 or f64?", "options": ["f32", "f64"], "element_refs": ["area"] }],
     });
@@ -1387,7 +1387,7 @@ async fn propose_a_skeleton_end_to_end() {
         .state;
     assert_eq!(state, AgentState::NeedsInput);
 
-    // The user reviews and approves; the stubs are written.
+    // The user reviews and approves; nothing is written.
     for element in ["area", "square"] {
         ui.request::<skm::MarkSeen>(MarkSeenParams {
             id: id.clone(),
@@ -1416,16 +1416,16 @@ async fn propose_a_skeleton_end_to_end() {
         .await
         .unwrap();
     assert_eq!(approved.state, SkeletonState::Approved);
-    assert_eq!(
-        std::fs::read_to_string(a_dir.path().join("src/square.rs")).unwrap(),
-        "/// A square.\npub struct Square;\n",
+    assert!(
+        !a_dir.path().join("src/square.rs").exists(),
+        "a skeleton is text only: approving writes nothing (#753)"
     );
 
     // The next revision returns at once too, though the agent asks to
-    // wait as the tool once let it. The square is there now, so it is
-    // changed.
+    // wait as the tool once let it. The square's step is reworded.
     let mut args = draft;
-    args["elements"][1]["shape"]["change"] = json!("modify");
+    args["elements"][1]["shape"]["steps"][0]["text"] =
+        json!("`Square`, with its side and `area()`");
     args["wait"] = json!(true);
     args["timeout_s"] = json!(600);
     let r = agent.ok("propose_skeleton", args).await;

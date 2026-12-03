@@ -99,7 +99,6 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
     g.subschema_for::<walkthroughs::WalkthroughProblems>();
     g.subschema_for::<skeletons::SkeletonProblems>();
     g.subschema_for::<skeletons::ReviewGaps>();
-    g.subschema_for::<skeletons::SkeletonConflicts>();
     vec![
         request::<builtin::Hello>(
             g,
@@ -1096,12 +1095,12 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         request::<skeletons::Edit>(
             g,
             "client→server",
-            "The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval.",
+            "The user edits an element's steps under review: kept as the revision's draft, never written to a file.",
         ),
         request::<skeletons::Approve>(
             g,
             "client→server",
-            "The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it.",
+            "The user approves a reviewed skeleton: the session leaves plan mode before the agent hears of it; nothing is written, the agent builds from the approved steps.",
         ),
         request::<skeletons::SendBack>(
             g,
@@ -1226,7 +1225,6 @@ fn error_codes() -> Value {
             "SKELETON_NOT_REVIEWED",
             methods::codes::SKELETON_NOT_REVIEWED,
         ),
-        ("SKELETON_CONFLICT", methods::codes::SKELETON_CONFLICT),
         ("SECRETS_UNAVAILABLE", methods::codes::SECRETS_UNAVAILABLE),
         ("SECRETS_LOCKED", methods::codes::SECRETS_LOCKED),
         ("INVALID_SECRET_KEY", methods::codes::INVALID_SECRET_KEY),

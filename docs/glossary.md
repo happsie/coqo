@@ -52,11 +52,11 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Decision (skeleton decision).** A question inside a skeleton, with options, attached to an element (`Decision { question, options, element_refs, answer }`). Every decision must be answered before Approve is enabled. It opens as an *in-code card*, like walkthrough steps and questions; clearing an answer is an open issue. UI: board 9. Code: `crates/coqo/src/skeleton/`, `crates/coqod/src/skeletons/`. [ADR 0036](adr/0036-skeletons.md). Not to be confused with the anchored-question kind `decision`, though a skeleton decision is shown as an anchored question on its element.
 
-**Diff view.** The shared side-by-side/unified diff, fed by any diff source (working tree, a commit, a PR, a skeleton's stubs). Other views add markers and overlays to it. UI: board 4. Code: `crates/ui/src/diff`, `crates/coqo/src/diff/`. [ADR 0021](adr/0021-diff-view.md), [design](design/diff.md).
+**Diff view.** The shared side-by-side/unified diff, fed by any diff source (working tree, a commit, a PR). Other views add markers and overlays to it. UI: board 4. Code: `crates/ui/src/diff`, `crates/coqo/src/diff/`. [ADR 0021](adr/0021-diff-view.md), [design](design/diff.md).
 
 **Dock.** The workbench's main area: an own split tree of *tab groups* holding tabs (files, chats, diffs, PRs, ...), saved and restored per workspace. UI: board 1. Code: `crates/ui/src/dock/`. [ADR 0004](adr/0004-workbench-layout.md), [design](design/workbench.md). Tabs can also be grouped by hand under a named, coloured chip (*groups*; clusters in code), see [design](design/workbench.md#groups-of-tabs).
 
-**Drift guard.** After a skeleton is approved, at `publish_walkthrough` and `request_review` Coqo compares the change with the contract and lists added, missing and renamed public symbols and files, changed signatures, flow steps with no hunk and hunks outside every element. Flagged, not blocked; shown as a banner and a drift count in the session panel. Status: specified in PLAN §7.11, but "Skeleton contract and drift guard" is an open issue, so the shipped skeleton has none yet. UI: board 9 (sketch). [PLAN §7.11](PLAN.md), [ADR 0036](adr/0036-skeletons.md).
+**Drift guard.** After a skeleton is approved, at `publish_walkthrough` and `request_review` Coqo compares the change with the contract and lists files added, missing or moved against the shapes, flow steps with no hunk and hunks outside every element; a step's backticked names are matched against the symbols the build added, as a hint ([ADR 0051](adr/0051-text-only-skeletons.md)). Flagged, not blocked; shown as a banner and a drift count in the session panel. Status: specified in PLAN §7.11, but "Skeleton contract and drift guard" is an open issue, so the shipped skeleton has none yet. UI: board 9 (sketch). [PLAN §7.11](PLAN.md), [ADR 0036](adr/0036-skeletons.md).
 
 **Editor.** The code editor tab, Coqo's own `CodeEditor` (GPUI, rope buffer, tree-sitter syntax). Not Zed's GPL `editor` crate. Code: `crates/ui/src/editor/`. [ADR 0002](adr/0002-ui-editor-component.md).
 
@@ -68,11 +68,11 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Findings.** A review skill's output as text lines like `src/cart.rs:42 - the sum can overflow`. Coqo turns them into gutter notes linked to the chat message ("3 notes in code"). In the PR view, the AI review's drafts are also its findings. Code: `crates/coqo/src/questions/findings*`. [design](design/questions.md).
 
-**Flow (skeleton element kind).** A skeleton element for logic added inside existing code: ordered one-line *intent steps* drawn as ghost lines between existing statements. The other kind is *Shape*. [PLAN §7.11](PLAN.md).
+**Flow (skeleton element kind).** A skeleton element for a change inside an existing file: ordered one-line *intent steps*, each with an optional detail, drawn as ghost lines between existing statements. A new public name or a changed signature in an existing file is a flow step too. The other kind is *Shape*. [PLAN §7.11](PLAN.md), [ADR 0051](adr/0051-text-only-skeletons.md).
 
 **Fork.** A new chat started from an existing session's history; native ACP `session/fork` is an open issue. [ADR 0026](adr/0026-session-resume-and-forks.md).
 
-**Ghost line.** A skeleton flow step drawn between code lines without being written into the file: in the review it is a line of its own in the read-only code editor, with its number badge in the gutter and no line number. See *Flow*.
+**Ghost line.** A skeleton step drawn as a line of its own in the review's read-only code editor, with its number badge in the gutter (`▾` after the number when it has a detail, which opens in the step's card) and no line number. A flow's steps sit between its code lines without being written into the file; a shape's steps are its file's only lines. See *Flow*, *Shape*.
 
 **Harness.** The agent's own host program, such as Claude Code. Skills, slash commands, plugins, and file reading and searching belong to the harness, not to Coqo; Coqo adds editor MCP tools only for what the harness cannot do. [PLAN §5, §7.4](PLAN.md).
 
@@ -118,9 +118,9 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Session panel.** The 300 px column at the right of a chat tab: status card, plan, acceptance criteria, walkthroughs, changes, rules, and the skeleton's stage line. UI: board 1. Code: `crates/coqo/src/chat/tab/`.
 
-**Shape (skeleton element kind).** A skeleton element for new or changed files, types and signatures, written as stub code with unimplemented bodies. The other kind is *Flow*.
+**Shape (skeleton element kind).** A skeleton element for a file the change adds, removes or moves: 1 to 20 one-line steps with no code (a new file's public surface, names and signatures in words), each with an optional detail. A change to an existing file is a *Flow*. [ADR 0051](adr/0051-text-only-skeletons.md).
 
-**Skeleton.** Coqo's plan mode: before writing a change the agent proposes its structure (stub files and ordered intent steps) with decisions; the user reads it in place, edits it and approves, and nothing is written before approval. Approval means understanding: every decision answered and every element seen. States: `proposed`, `changes_requested`, `approved`, `superseded`, `abandoned`. Setting `skeleton.mode`: `always`, `auto`, `never`. UI: board 9 (**Skeleton review**), plus the chat card and the session panel's stage line (Skeleton, Build, Walkthrough). Code: `crates/coqo/src/skeleton/`, `crates/coqod/src/skeletons/`, `crates/coqod/src/skeleton_mode.rs`. [PLAN §7.11](PLAN.md), [ADR 0035](adr/0035-skeleton-plan-mode.md), [0036](adr/0036-skeletons.md), [design](design/skeleton.md).
+**Skeleton.** Coqo's plan mode: before writing a change the agent proposes its structure, text only (one-line steps with an optional detail, no code), with decisions; the user reads it in place, edits it and approves, and approving writes nothing: the agent then writes the code. Approval means understanding: every decision answered and every element seen. States: `proposed`, `changes_requested`, `approved`, `superseded`, `abandoned`. Setting `skeleton.mode`: `always`, `auto`, `never`. UI: board 9 (**Skeleton review**), plus the chat card and the session panel's stage line (Skeleton, Build, Walkthrough). Code: `crates/coqo/src/skeleton/`, `crates/coqod/src/skeletons/`, `crates/coqod/src/skeleton_mode.rs`. [PLAN §7.11](PLAN.md), [ADR 0035](adr/0035-skeleton-plan-mode.md), [0036](adr/0036-skeletons.md), [design](design/skeleton.md).
 
 **Skill.** A Claude Code skill (`SKILL.md`). Skills and plugins belong to the harness; Coqo never installs or bundles the user's. See *Coqo plugin*.
 

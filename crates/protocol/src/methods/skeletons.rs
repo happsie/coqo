@@ -3,11 +3,13 @@
 //! `skeletons/*`: the skeleton an agent proposes before it writes a change,
 //! Coqo's plan mode (PLAN §7.11, issue #274, ADR 0036).
 //!
-//! A skeleton is the change's structure without its details: **shape**
-//! elements (new or changed files, types and signatures, as stub code) and
-//! **flow** elements (ordered intent steps, anchored between the existing
-//! statements where the logic will go), plus the **decisions** the user has
-//! to make. An agent writes a [`SkeletonDraft`] (the format
+//! A skeleton is the change's structure without its details, and it is
+//! text only (#753, ADR 0051): every element is a list of one-line intent
+//! **steps**, each with an optional longer `detail`. A **flow** element's
+//! steps sit between the existing statements where its code will go; a
+//! **shape** element is a file the change adds, removes or moves, with its
+//! steps under the file. There is no code in a skeleton. Plus the
+//! **decisions** the user has to make. An agent writes a [`SkeletonDraft`] (the format
 //! `skeleton.schema.json` describes, [`SCHEMA_JSON`]) and proposes it with
 //! the `propose_skeleton` MCP tool, which sends it as [`Create`] and waits
 //! on [`Watch`] until the user approves it or sends it back. The daemon
@@ -38,17 +40,17 @@
 //! revision, or abandoned. The [`SkeletonOutcome`] says which and carries
 //! what the user said; the agent hears it with the session's next prompt
 //! (`propose_skeleton` returns once the revision is stored, #560).
-//! The user ends it with [`Approve`] (which writes the approved stubs into
-//! the worktree, all of them or none, and switches the session out of the
-//! provider's read-only mode before the agent hears of it) or [`SendBack`]
-//! (nothing is written). A closed session abandons it. A stopped turn does
+//! The user ends it with [`Approve`] (which switches the session out of the
+//! provider's read-only mode before the agent hears of it; nothing is
+//! written: the agent builds from the approved steps, #753) or
+//! [`SendBack`]. A closed session abandons it. A stopped turn does
 //! not: the revision stays under review, and an outcome no tool call waited
 //! for reaches the agent with the session's next prompt.
 //!
 //! # The user's edits
 //!
-//! While a revision is under review the user may edit its stubs and flow
-//! steps ([`Edit`]). The edits are a **draft** the daemon keeps with the
+//! While a revision is under review the user may edit its steps
+//! ([`Edit`]). The edits are a **draft** the daemon keeps with the
 //! revision, never written to a file before approval: [`Get`] returns the
 //! proposal with the draft applied and lists the edited elements in
 //! [`SkeletonReview::edited`]; the outcome's `edits` are the draft as
@@ -59,7 +61,7 @@
 //! [`List`] a workspace's skeletons (the latest revision of each), [`Get`]
 //! one revision with its flow anchors resolved against the files as they
 //! are now, mark elements [`MarkSeen`] (or clear the mark, [`UnmarkSeen`]) and [`Answer`] decisions (the review
-//! state), [`Edit`] stubs and steps, then [`Approve`] or [`SendBack`]; and
+//! state), [`Edit`] steps, then [`Approve`] or [`SendBack`]; and
 //! follow [`Changes`]. Each proposal and each outcome is also a
 //! `SessionUpdate::Skeleton` in the session's transcript.
 //!
@@ -99,9 +101,10 @@ pub const MAX_TEXT: usize = 16 * 1024;
 /// Longest one-line text (an element's role, a step, an option), in
 /// characters.
 pub const MAX_LINE: usize = 300;
-/// Longest stub, in bytes. A `modify` stub is the whole new file (ADR
-/// 0035 saw a 467-line one, about 20 KiB).
-pub const MAX_STUB: usize = 128 * 1024;
+/// Most steps of one shape element.
+pub const MAX_SHAPE_STEPS: usize = 20;
+/// Longest step detail (markdown), in bytes: a few short paragraphs.
+pub const MAX_DETAIL: usize = 4 * 1024;
 /// Longest element, step or decision id, in characters.
 pub const MAX_ID: usize = 32;
 /// Longest answer or comment, in bytes.
@@ -126,11 +129,11 @@ impl std::fmt::Display for SkeletonId {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ElementKind {
-    /// A new or changed file, type or signature, as stub code. Only the
-    /// public surface is shape; private helpers are the agent's business.
+    /// A file the change adds, removes or moves, with steps saying what is
+    /// in it (or why it goes). No code.
     Shape,
-    /// Logic added inside existing code, as ordered intent steps anchored
-    /// between the statements where it will go.
+    /// Logic added or changed inside existing code, as ordered intent steps
+    /// anchored between the statements where it will go.
     Flow,
 }
 
@@ -149,17 +152,16 @@ impl ElementKind {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ShapeChange {
-    /// A new file (it must not exist yet); `stub` is the whole file as a
-    /// stub.
+    /// A new file (it must not exist yet).
     Add,
-    /// An existing file gets new or changed declarations; `stub` is the
-    /// whole new file: the code that stays, as it is, with the new
-    /// declarations stubbed in.
+    /// An existing file changes. Only revisions proposed before skeletons
+    /// were text only (#753) have it; a proposal now says what changes in
+    /// an existing file with a flow element anchored where it goes.
     Modify,
-    /// An existing file is deleted; no stub.
+    /// An existing file is deleted.
     Remove,
     /// An existing file (`moved_from`) moves to `path`, which must not
-    /// exist yet; `stub` only if its declarations change too.
+    /// exist yet.
     Move,
 }
 
@@ -221,15 +223,15 @@ impl SkeletonState {
 // ---- the draft: what agents propose (`skeleton.schema.json`) ----------------------
 
 /// A skeleton as an agent proposes it with `propose_skeleton`: the change's
-/// structure before it is written. Shape elements are the public surface as
-/// stubs (declarations, a one-line doc comment each, bodies left
-/// unimplemented: `todo!()`, `throw new UnsupportedOperationException()`,
-/// plus empty tests named after the acceptance criteria); flow elements are
-/// the logic added inside existing code as one-line intent steps, each a
-/// branch, an ordering constraint, a side effect, an error path or a
-/// boundary the user could disagree with. Nothing is written to the files
-/// before the user approves it. Coqo fills in the id, revision, author and
-/// time. Lines are 1-based.
+/// structure before it is written, as text only. Every element is one-line
+/// intent steps, each a branch, an ordering constraint, a side effect, an
+/// error path, a boundary or a public name and signature in words that the
+/// user could disagree with, with an optional `detail` for the longer
+/// explanation. Flow elements put their steps between the lines of existing
+/// code where they go; shape elements are files the change adds, removes
+/// or moves, with their steps. There is no code in it, and approving writes
+/// nothing: the agent builds from it. Coqo fills in the id, revision,
+/// author and time. Lines are 1-based.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[cfg_attr(test, schemars(title = "Coqo skeleton"))]
@@ -245,8 +247,7 @@ pub struct SkeletonDraft {
     /// skeleton is meant to meet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub criteria_refs: Vec<String>,
-    /// The pieces of the change: 1 to 60. Only the public surface is
-    /// shape.
+    /// The pieces of the change: 1 to 60.
     #[cfg_attr(test, schemars(length(min = 1, max = 60)))]
     pub elements: Vec<ElementDraft>,
     /// The choices that are the user's, each about one or more elements:
@@ -256,8 +257,9 @@ pub struct SkeletonDraft {
     pub decisions: Vec<DecisionDraft>,
 }
 
-/// One piece of a skeleton: `shape` (with `shape`) or `flow` (with
-/// `flow`).
+/// One piece of a skeleton: `flow` (with `flow`) for code that goes into
+/// an existing file, or `shape` (with `shape`) for a file added, removed or
+/// moved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -269,10 +271,10 @@ pub struct ElementDraft {
     /// One line: what this piece is for.
     #[cfg_attr(test, schemars(length(min = 1, max = 300)))]
     pub role: String,
-    /// `shape` for files, types and signatures; `flow` for logic inside
-    /// existing code.
+    /// `flow` for what goes into existing code; `shape` for a file added,
+    /// removed or moved.
     pub kind: ElementKind,
-    /// The file and its stub; required for (and only for) `shape`.
+    /// The file and its steps; required for (and only for) `shape`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<ShapeDraft>,
     /// Where the logic goes and its steps; required for (and only for)
@@ -281,7 +283,7 @@ pub struct ElementDraft {
     pub flow: Option<FlowDraft>,
 }
 
-/// A shape element's file and stub.
+/// A shape element's file and steps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -292,20 +294,35 @@ pub struct ShapeDraft {
     /// an absolute path is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<RootId>,
-    /// `add` (a new file), `modify`, `remove` or `move` (from
-    /// `moved_from`).
+    /// `add` (a new file), `remove` or `move` (from `moved_from`). What
+    /// changes in an existing file is a `flow` element.
     pub change: ShapeChange,
     /// The file it moves from (same root); only for `move`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<String>,
-    /// The stub code, always the whole file as it will be: for `add` the
-    /// new file, for `modify` the existing file with the new or changed
-    /// declarations stubbed in (the code that stays, as it is). New
-    /// declarations have a one-line doc comment each and bodies
-    /// unimplemented. Required for `add` and `modify`, optional for `move`
-    /// (if its declarations change too), none for `remove`.
+    /// What the file holds or why it goes, as intent steps: 1 to 20. For a
+    /// new file, its public names and signatures in words ("`RefundPolicy`:
+    /// what is left to refund on an order"), one per step.
+    #[cfg_attr(test, schemars(length(min = 1, max = 20)))]
+    pub steps: Vec<ShapeStepDraft>,
+}
+
+/// One step of a shape element.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ShapeStepDraft {
+    /// Unique within the skeleton: `p1`, `policy-type`.
+    #[cfg_attr(test, schemars(regex(pattern = r"^[A-Za-z0-9._-]{1,32}$")))]
+    pub id: String,
+    /// One line the user could disagree with.
+    #[cfg_attr(test, schemars(length(min = 1, max = 300)))]
+    pub text: String,
+    /// The longer explanation, when one line is not enough (markdown, at
+    /// most 4 KiB). The user opens it under the step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stub: Option<String>,
+    #[cfg_attr(test, schemars(length(max = 4096)))]
+    pub detail: Option<String>,
 }
 
 /// A flow element's place in the existing code and its steps. One anchor
@@ -360,6 +377,11 @@ pub struct FlowStepDraft {
     /// refundable", not "loop over the line items".
     #[cfg_attr(test, schemars(length(min = 1, max = 300)))]
     pub text: String,
+    /// The longer explanation, when one line is not enough (markdown, at
+    /// most 4 KiB). The user opens it under the step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(length(max = 4096)))]
+    pub detail: Option<String>,
     /// The 1-based line of the anchored code this step's code goes after
     /// (inside the anchor's lines). Default: where the step before goes;
     /// for the first step, after the anchor's first line (e.g. the
@@ -404,7 +426,7 @@ pub struct SkeletonAnchor {
     pub resolution: Option<AnchorResolution>,
 }
 
-/// A shape element's file and stub, as stored.
+/// A shape element's file and steps, as stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -418,14 +440,23 @@ pub struct Shape {
     /// The file it moves from (same root), for `move`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_from: Option<String>,
-    /// The stub code: the whole file as it will be.
+    /// What the file holds or why it goes. Empty only in revisions
+    /// proposed before skeletons were text only (#753).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<ShapeStep>,
+}
+
+/// One step of a shape element, as stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ShapeStep {
+    /// Unique within the skeleton.
+    pub id: String,
+    /// The intent, one line.
+    pub text: String,
+    /// The longer explanation (markdown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stub: Option<String>,
-    /// The `text_hash` (ADR 0013) of the existing file (`moved_from` for a
-    /// move) as Coqo saw it when proposed (the open buffer, else the disk),
-    /// so approving can tell that it changed since; absent for `add`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_hash: Option<String>,
+    pub detail: Option<String>,
 }
 
 /// One intent step, as stored.
@@ -436,6 +467,9 @@ pub struct FlowStep {
     pub id: String,
     /// The intent, one line.
     pub text: String,
+    /// The longer explanation (markdown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     /// The line its code goes after, pinned as a one-line anchor (shown as
     /// a ghost line under it).
     pub after: SkeletonAnchor,
@@ -472,7 +506,7 @@ pub struct Element {
 impl Element {
     /// Whether this element is `previous` (an element of the revision
     /// before) as the user reviewed it: the same id, role and kind; for a
-    /// shape the same file, change and stub; for a flow the same anchored
+    /// shape the same file, change and steps; for a flow the same anchored
     /// code and the same steps after the same lines. Line numbers that only
     /// moved do not count as a change.
     pub fn unchanged_from(&self, previous: &Element) -> bool {
@@ -487,7 +521,7 @@ impl Element {
                     && x.path == y.path
                     && x.change == y.change
                     && x.moved_from == y.moved_from
-                    && x.stub == y.stub
+                    && x.steps == y.steps
             }
             (None, None) => true,
             _ => false,
@@ -497,7 +531,10 @@ impl Element {
                 same_anchor(&x.anchor, &y.anchor)
                     && x.steps.len() == y.steps.len()
                     && x.steps.iter().zip(&y.steps).all(|(s, t)| {
-                        s.id == t.id && s.text == t.text && same_anchor(&s.after, &t.after)
+                        s.id == t.id
+                            && s.text == t.text
+                            && s.detail == t.detail
+                            && same_anchor(&s.after, &t.after)
                     })
             }
             (None, None) => true,
@@ -738,11 +775,10 @@ pub struct SkeletonComment {
     /// The element it is on (id); absent for the skeleton as a whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element: Option<String>,
-    /// The flow step it is on (id).
+    /// The step it is on (id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
-    /// The lines it is on, 0-based, `end` inclusive: of the element's stub
-    /// (shape) or of its file (flow).
+    /// The lines it is on, 0-based, `end` inclusive: of a flow's file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lines: Option<LineRange>,
     /// What the user wrote (markdown).
@@ -755,21 +791,9 @@ pub struct SkeletonComment {
 pub struct SkeletonEdit {
     /// The element (id).
     pub element: String,
-    /// The change as a unified diff against the proposal: of the stub
-    /// (shape), or of the steps one per line (flow).
+    /// The change as a unified diff against the proposal, of the steps one
+    /// per line.
     pub diff: String,
-}
-
-/// A file approving wrote into the worktree.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct WrittenFile {
-    /// The root.
-    pub root: RootId,
-    /// `/`-separated path relative to the root.
-    pub path: String,
-    /// What was done to it.
-    pub change: ShapeChange,
 }
 
 /// How a proposal ended, and what the user said: what the agent hears with
@@ -793,9 +817,6 @@ pub struct SkeletonOutcome {
     /// contract; sent back: what the next revision should take on).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<SkeletonEdit>,
-    /// Approved: the files written into the worktree.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub written: Vec<WrittenFile>,
     /// Approved: the mode the session goes on in (its ACP mode id), set
     /// with `session/set_mode` before the agent heard of the approval;
     /// absent when the mode was left as it was.
@@ -816,7 +837,6 @@ impl SkeletonOutcome {
             note: None,
             comments: Vec::new(),
             edits: Vec::new(),
-            written: Vec::new(),
             mode: None,
             superseded_by: None,
             at,
@@ -951,7 +971,6 @@ impl Skeleton {
                 .filter(|e| self.review.seen.contains(&e.id))
                 .count() as u32,
             verdict: self.outcome.as_ref().map(|o| o.verdict),
-            written: self.outcome.as_ref().map_or(0, |o| o.written.len() as u32),
             created_at: self.created_at,
             resolved_at: self.outcome.as_ref().map(|o| o.at),
         }
@@ -991,18 +1010,11 @@ pub struct SkeletonSummary {
     /// How it ended, once it has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict: Option<SkeletonVerdict>,
-    /// Approved: how many files its approval wrote into the worktree.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub written: u32,
     /// Proposed, Unix milliseconds.
     pub created_at: i64,
     /// When it ended, Unix milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<i64>,
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
 }
 
 impl SkeletonSummary {
@@ -1153,7 +1165,7 @@ pub struct SendBackSkeletonParams {
     pub comments: Vec<SkeletonComment>,
 }
 
-/// One flow step as the user edited it.
+/// One step as the user edited it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -1164,17 +1176,20 @@ pub struct StepEdit {
     pub id: Option<String>,
     /// Its text, one line.
     pub text: String,
-    /// The 1-based line of the file as it is now that the step's code goes
-    /// after, inside the flow's anchored code. Default: where the step
+    /// Its longer explanation (markdown); absent for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// For a flow: the 1-based line of the file as it is now that the
+    /// step's code goes after, inside the flow's anchored code. Default: where the step
     /// goes now (an existing step), else where the step before it goes
     /// (for the first, where the proposal's first step goes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_line: Option<u32>,
 }
 
-/// Params of [`Edit`]: the user's edit of one element, which replaces
-/// their earlier edit of it. `stub` for a shape, `steps` for a flow;
-/// neither drops the element's edit (back to the proposal).
+/// Params of [`Edit`]: the user's edit of one element's steps, which
+/// replaces their earlier edit of it; no `steps` drops the element's edit
+/// (back to the proposal).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct EditSkeletonParams {
@@ -1184,34 +1199,10 @@ pub struct EditSkeletonParams {
     pub revision: u32,
     /// The element (id).
     pub element: String,
-    /// A shape's new stub: the whole file as it will be.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stub: Option<String>,
-    /// A flow's steps, all of them, in the order the code runs: reworded,
-    /// reordered, added or deleted.
+    /// The element's steps, all of them, in order (for a flow, the order
+    /// the code runs): reworded, reordered, added or deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<Vec<StepEdit>>,
-}
-
-/// A file an approval could not write as approved.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct SkeletonConflict {
-    /// The root.
-    pub root: RootId,
-    /// `/`-separated path relative to the root.
-    pub path: String,
-    /// What is in the way: it changed since the proposal, it is there now
-    /// (or gone), or it has unsaved changes in an editor.
-    pub reason: String,
-}
-
-/// The `data` of [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-pub struct SkeletonConflicts {
-    /// Every file in the way.
-    pub files: Vec<SkeletonConflict>,
 }
 
 /// One thing wrong with a draft.
@@ -1334,10 +1325,8 @@ impl Method for Answer {
 /// with [`SKELETON_NOT_REVIEWED`](super::codes::SKELETON_NOT_REVIEWED)
 /// while a decision is unanswered or an element unseen. Then, before the
 /// agent hears of it, the session leaves the provider's read-only mode
-/// (`session/set_mode`) and the approved stubs, with the user's edits, are
-/// written into the worktree: all of them or none. A file in the way is
-/// [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT), and the revision
-/// stays under review. Result: the revision, approved.
+/// (`session/set_mode`). Nothing is written: the agent builds from the
+/// approved steps, with the user's edits. Result: the revision, approved.
 #[derive(Debug)]
 pub enum Approve {}
 impl Method for Approve {
@@ -1357,9 +1346,9 @@ impl Method for SendBack {
     type Result = Skeleton;
 }
 
-/// `skeletons/edit`: the user edits a stub or a flow's steps in the
-/// review. Kept as the revision's draft in the daemon, never written to a
-/// file before approval; it marks the element seen. Result: the revision
+/// `skeletons/edit`: the user edits an element's steps in the review.
+/// Kept as the revision's draft in the daemon, never written to a file;
+/// it marks the element seen. Result: the revision
 /// as [`Get`] returns it, the draft applied.
 #[derive(Debug)]
 pub enum Edit {}
@@ -1420,7 +1409,7 @@ mod tests {
                 "shape": {
                     "path": "src/refund.rs",
                     "change": "add",
-                    "stub": "/// Refunds part of an order.\npub fn refund(order: OrderId, amount: Money) -> Result<()> { todo!() }\n",
+                    "steps": [{ "id": "p1", "text": "`refund(order, amount)`: refunds part of an order", "detail": "Returns an error above what is left." }],
                 },
             }, {
                 "id": "checks",
@@ -1430,7 +1419,7 @@ mod tests {
                     "anchor": { "path": "src/orders.rs", "start_line": 10, "end_line": 20, "text": "fn process_refund" },
                     "steps": [
                         { "id": "s1", "text": "Reject if amount > remaining refundable", "after_line": 11 },
-                        { "id": "s2", "text": "Currency must match the order's" },
+                        { "id": "s2", "text": "Currency must match the order's", "detail": "Compare the ISO codes." },
                     ],
                 },
             }],
@@ -1506,10 +1495,13 @@ mod tests {
                     shape: Some(Shape {
                         root: RootId(0),
                         path: "src/refund.rs".into(),
-                        change: ShapeChange::Modify,
+                        change: ShapeChange::Add,
                         moved_from: None,
-                        stub: Some("pub fn refund() {}".into()),
-                        base_hash: Some("fnv1a64:1".into()),
+                        steps: vec![ShapeStep {
+                            id: "p1".into(),
+                            text: "`refund(order, amount)`".into(),
+                            detail: None,
+                        }],
                     }),
                     flow: None,
                 },
@@ -1523,6 +1515,7 @@ mod tests {
                         steps: vec![FlowStep {
                             id: "s1".into(),
                             text: "Reject".into(),
+                            detail: None,
                             after: anchor(10),
                         }],
                     }),
@@ -1596,10 +1589,11 @@ mod tests {
         assert!(next.decisions[0].answer.is_none());
         assert_eq!(next.decisions[1].answer.as_ref().unwrap().at, 8);
 
-        // A stub changes, a step only moves down a line with its code
-        // (same anchored text): only the shape counts as changed.
+        // A shape's step is reworded, a flow step only moves down a line
+        // with its code (same anchored text): only the shape counts as
+        // changed.
         let mut moved = same.clone();
-        moved.elements[0].shape.as_mut().unwrap().stub = Some("pub fn refund(x: u32) {}".into());
+        moved.elements[0].shape.as_mut().unwrap().steps[0].text = "`refund(x)`".into();
         let flow = moved.elements[1].flow.as_mut().unwrap();
         flow.steps[0].after = anchor(11);
         moved.carry_review(&prev);
@@ -1634,10 +1628,21 @@ mod tests {
         assert_eq!(
             v["elements"][0]["shape"],
             json!({
-                "root": 0, "path": "src/refund.rs", "change": "modify",
-                "stub": "pub fn refund() {}", "baseHash": "fnv1a64:1",
+                "root": 0, "path": "src/refund.rs", "change": "add",
+                "steps": [{ "id": "p1", "text": "`refund(order, amount)`" }],
             })
         );
+        // A revision stored before skeletons were text only (#753) still
+        // reads: its stub and base hash are dropped, a modify stays one.
+        let mut old = v.clone();
+        old["elements"][0]["shape"] = json!({
+            "root": 0, "path": "src/refund.rs", "change": "modify",
+            "stub": "pub fn refund() {}", "baseHash": "fnv1a64:1",
+        });
+        old["outcome"] = json!({ "verdict": "approved", "written": [], "at": 9 });
+        let old: Skeleton = serde_json::from_value(old).unwrap();
+        let shape = old.elements[0].shape.as_ref().unwrap();
+        assert_eq!((shape.change, shape.steps.len()), (ShapeChange::Modify, 0));
         assert_eq!(v["elements"][1]["flow"]["steps"][0]["id"], "s1");
         assert_eq!(v["decisions"][0]["elementRefs"], json!(["checks"]));
         assert_eq!(v["state"], "proposed");

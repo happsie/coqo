@@ -1,6 +1,6 @@
 {
   "name": "coqo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Coqo's skills for Claude Code: change skeletons the user approves before you build them (propose_skeleton), and code walkthroughs that Coqo replays step by step (publish_walkthrough).",
   "author": {
     "name": "Coqo"

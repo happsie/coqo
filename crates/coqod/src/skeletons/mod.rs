@@ -27,16 +27,16 @@
 //!   what the user has seen and decided. [`SkeletonService::resolve`] is how
 //!   a proposal ends: approving refuses while a decision is unanswered or
 //!   an element unseen, and awaits every [`ResolveHook`] (the mode switch
-//!   and the stub writes of the [`Approver`], #275) before the outcome is
-//!   stored and the agent's tool call returns.
+//!   of the [`Approver`], #275) before the outcome is stored and the
+//!   agent's tool call returns.
 //! - **The user's edits** (`skeletons/edit`, #275) are the revision's
-//!   draft, kept in `coqo.db` beside the proposal and never written to a
-//!   file before approval. `skeletons/get` applies it; approving writes the
-//!   proposal with it; the outcome's `edits` are its diffs.
-//! - **Ending it.** `skeletons/approve` (the gate, then the hooks: the
-//!   session's mode, then the stubs, then the result), `skeletons/sendBack`
-//!   (always allowed, nothing written), and abandoning: a revision still
-//!   proposed when its session closes is `abandoned`, with nothing written.
+//!   draft of its steps, kept in `coqo.db` beside the proposal.
+//!   `skeletons/get` applies it; the outcome's `edits` are its diffs.
+//! - **Ending it.** `skeletons/approve` (the gate, then the hook: the
+//!   session's mode, then the result), `skeletons/sendBack` (always
+//!   allowed), and abandoning: a revision still proposed when its session
+//!   closes is `abandoned`. None of them writes a file: a skeleton is text
+//!   only (#753), and the agent builds the code from the approved one.
 //! - **A stopped turn** (#560) stops the agent, not the review: the
 //!   revision stays under review and the session waits for it. An outcome
 //!   that no tool call of the running turn waits for is kept (`unheard`)
@@ -66,11 +66,12 @@ use coqo_protocol::methods::codes;
 use coqo_protocol::methods::skeletons::{
     self as skm, AnswerDecisionParams, ApproveSkeletonParams, CreateSkeletonParams, Decision,
     DecisionAnswer, EditSkeletonParams, Element, ElementKind, Flow, FlowStep, MAX_ANSWER,
-    MAX_FLOW_STEPS, MAX_LINE, MAX_STUB, MarkSeenParams, ReviewGaps, SendBackSkeletonParams, Shape,
-    ShapeChange, Skeleton, SkeletonAnchor, SkeletonAuthor, SkeletonChange, SkeletonChangeKind,
-    SkeletonChangesParams, SkeletonComment, SkeletonDraft, SkeletonEdit, SkeletonId, SkeletonList,
-    SkeletonListParams, SkeletonOutcome, SkeletonParams, SkeletonProblems, SkeletonReview,
-    SkeletonState, SkeletonSummary, SkeletonVerdict, StepEdit, WatchSkeletonParams,
+    MAX_DETAIL, MAX_FLOW_STEPS, MAX_LINE, MAX_SHAPE_STEPS, MarkSeenParams, ReviewGaps,
+    SendBackSkeletonParams, Shape, ShapeChange, ShapeStep, Skeleton, SkeletonAnchor,
+    SkeletonAuthor, SkeletonChange, SkeletonChangeKind, SkeletonChangesParams, SkeletonComment,
+    SkeletonDraft, SkeletonEdit, SkeletonId, SkeletonList, SkeletonListParams, SkeletonOutcome,
+    SkeletonParams, SkeletonProblems, SkeletonReview, SkeletonState, SkeletonSummary,
+    SkeletonVerdict, StepEdit, WatchSkeletonParams,
 };
 use coqo_protocol::methods::walkthroughs::AnchorDraft;
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceInfo, WorkspaceParams};
@@ -157,30 +158,31 @@ fn waiting_reason(s: &Skeleton) -> String {
     )
 }
 
-/// The user's edit of one element of a revision under review: its new stub
-/// (a shape) or its steps (a flow), as `skeletons/edit` made them. A
-/// revision's draft is the list of these, stored beside the proposal.
+/// The user's edit of one element of a revision under review: its steps,
+/// as `skeletons/edit` made them. A revision's draft is the list of these,
+/// stored beside the proposal. (A draft stored while skeletons had stubs,
+/// before #753, may name a `stub`; it is ignored.)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct DraftEdit {
     /// The element (id).
     pub element: String,
-    /// A shape's stub.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stub: Option<String>,
     /// A flow's steps, their `after` pinned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<Vec<FlowStep>>,
+    /// A shape's steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_steps: Option<Vec<ShapeStep>>,
 }
 
-/// `s` with `draft` applied: what the user is looking at, and what an
-/// approval writes.
+/// `s` with `draft` applied: what the user is looking at, and what is
+/// approved.
 fn apply_draft(s: &mut Skeleton, draft: &[DraftEdit]) {
     for d in draft {
         let Some(e) = s.elements.iter_mut().find(|e| e.id == d.element) else {
             continue;
         };
-        if let (Some(stub), Some(shape)) = (&d.stub, e.shape.as_mut()) {
-            shape.stub = Some(stub.clone());
+        if let (Some(steps), Some(shape)) = (&d.shape_steps, e.shape.as_mut()) {
+            shape.steps = steps.clone();
         }
         if let (Some(steps), Some(flow)) = (&d.steps, e.flow.as_mut()) {
             flow.steps = steps.clone();
@@ -188,16 +190,154 @@ fn apply_draft(s: &mut Skeleton, draft: &[DraftEdit]) {
     }
 }
 
+/// A step's text and its detail, indented under it, as edits are diffed.
+fn step_line(text: &str, at: Option<u32>, detail: Option<&str>) -> String {
+    let mut out = match at {
+        Some(line) => format!("{text} (after line {line})\n"),
+        None => format!("{text}\n"),
+    };
+    for l in detail.unwrap_or_default().lines() {
+        out.push_str("    ");
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
 /// A flow's steps one per line, as their edits are diffed.
 fn step_lines(steps: &[FlowStep]) -> String {
     steps
         .iter()
         .map(|st| {
-            format!(
-                "{} (after line {})\n",
-                st.text,
-                st.after.anchor.range.start.line + 1
+            step_line(
+                &st.text,
+                Some(st.after.anchor.range.start.line + 1),
+                st.detail.as_deref(),
             )
+        })
+        .collect()
+}
+
+/// A shape's steps one per line, as their edits are diffed.
+fn shape_step_lines(steps: &[ShapeStep]) -> String {
+    steps
+        .iter()
+        .map(|st| step_line(&st.text, None, st.detail.as_deref()))
+        .collect()
+}
+
+/// The step ids of every element of `s` but element `i`: step ids are
+/// unique across the skeleton.
+fn other_step_ids(s: &Skeleton, i: usize) -> HashSet<&str> {
+    s.elements
+        .iter()
+        .enumerate()
+        .filter(|(j, _)| *j != i)
+        .flat_map(|(_, e)| {
+            let flow = e
+                .flow
+                .iter()
+                .flat_map(|f| f.steps.iter().map(|st| st.id.as_str()));
+            let shape = e
+                .shape
+                .iter()
+                .flat_map(|sh| sh.steps.iter().map(|st| st.id.as_str()));
+            flow.chain(shape)
+        })
+        .collect()
+}
+
+/// The ids `edits` keep, checked: well formed, not another element's, each
+/// once.
+fn taken_step_ids(
+    others: &HashSet<&str>,
+    edits: &[StepEdit],
+) -> Result<HashSet<String>, ErrorObject> {
+    let mut taken = HashSet::new();
+    for e in edits {
+        if let Some(id) = &e.id {
+            if !validate::valid_id(id) {
+                return Err(invalid(format!(
+                    "`{id}` is not a valid step id: use 1 to 32 letters, digits, `.`, `_` or `-`"
+                )));
+            }
+            if others.contains(id.as_str()) || !taken.insert(id.clone()) {
+                return Err(invalid(format!(
+                    "step id `{id}` is taken; give each step its own"
+                )));
+            }
+        }
+    }
+    Ok(taken)
+}
+
+/// A new step's id: `u1`, `u2`, … the first free one.
+fn fresh_step_id(others: &HashSet<&str>, taken: &mut HashSet<String>, fresh: &mut u32) -> String {
+    loop {
+        *fresh += 1;
+        let id = format!("u{fresh}");
+        if !others.contains(id.as_str()) && !taken.contains(&id) {
+            taken.insert(id.clone());
+            return id;
+        }
+    }
+}
+
+/// An edited step's text and detail, checked: one line, a detail of at
+/// most [`MAX_DETAIL`] bytes (empty is none).
+fn step_words(e: &StepEdit) -> Result<(String, Option<String>), ErrorObject> {
+    let text = e.text.trim().to_owned();
+    if text.is_empty() || text.contains('\n') || text.chars().count() > MAX_LINE {
+        return Err(invalid(format!(
+            "a step is one line of 1 to {MAX_LINE} characters"
+        )));
+    }
+    let detail = e
+        .detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(str::to_owned);
+    if detail.as_ref().is_some_and(|d| d.len() > MAX_DETAIL) {
+        return Err(invalid(format!(
+            "a step's detail is at most {MAX_DETAIL} bytes"
+        )));
+    }
+    Ok((text, detail))
+}
+
+/// The steps of shape element `i` of `s` as the user edited them in
+/// `edits`, checked. A shape's steps have no lines.
+fn edited_shape_steps(
+    s: &Skeleton,
+    i: usize,
+    proposed: &Shape,
+    edits: Vec<StepEdit>,
+) -> Result<Vec<ShapeStep>, ErrorObject> {
+    if edits.is_empty() || edits.len() > MAX_SHAPE_STEPS {
+        return Err(invalid(format!(
+            "a file has 1 to {MAX_SHAPE_STEPS} steps; to drop the element, say so in a comment"
+        )));
+    }
+    if edits.iter().any(|e| e.after_line.is_some()) {
+        return Err(invalid(format!(
+            "{} is a file the change {}s: its steps have no lines",
+            proposed.path,
+            proposed.change.as_str()
+        )));
+    }
+    let others = other_step_ids(s, i);
+    let mut taken = taken_step_ids(&others, &edits)?;
+    let mut fresh = 0u32;
+    edits
+        .into_iter()
+        .map(|e| {
+            let (text, detail) = step_words(&e)?;
+            let id = match e.id {
+                Some(id) => id,
+                None => fresh_step_id(&others, &mut taken, &mut fresh),
+            };
+            Ok(ShapeStep { id, text, detail })
         })
         .collect()
 }
@@ -216,12 +356,12 @@ fn edits_of(s: &Skeleton, draft: &[DraftEdit]) -> Vec<SkeletonEdit> {
         .iter()
         .filter_map(|e| {
             let d = draft.iter().find(|d| d.element == e.id)?;
-            let text = match (&e.shape, &e.flow, &d.stub, &d.steps) {
-                (Some(shape), _, Some(stub), _) => diff(
-                    shape.stub.as_deref().unwrap_or(""),
-                    stub,
-                    &format!("a/{}", shape.path),
-                    &format!("b/{}", shape.path),
+            let text = match (&e.shape, &e.flow, &d.shape_steps, &d.steps) {
+                (Some(shape), _, Some(steps), _) => diff(
+                    &shape_step_lines(&shape.steps),
+                    &shape_step_lines(steps),
+                    &format!("a/{} steps", e.id),
+                    &format!("b/{} steps", e.id),
                 ),
                 (_, Some(flow), _, Some(steps)) => diff(
                     &step_lines(&flow.steps),
@@ -252,9 +392,9 @@ fn said(text: Option<String>, what: &str) -> Result<Option<String>, ErrorObject>
 
 /// A daemon-side step that runs when a proposal ends, before its outcome is
 /// stored and the agent's tool call returns: approving (#275) switches the
-/// session out of the provider's read-only mode and writes the approved
-/// stubs here. It may add to the outcome (`written`). An error leaves the
-/// revision proposed and is returned to whoever resolved it.
+/// session out of the provider's read-only mode here. It may add to the
+/// outcome (`mode`). An error leaves the revision proposed and is returned
+/// to whoever resolved it.
 pub trait ResolveHook: Send + Sync {
     /// Runs for `skeleton` (the revision, still proposed, with the user's
     /// draft edits applied: what is approved) ending with `outcome`.
@@ -297,8 +437,6 @@ pub struct SkeletonService {
     /// by watch.
     waiters: Arc<Mutex<HashMap<u64, Waiter>>>,
     next_waiter: AtomicU64,
-    /// Workspaces as last read, for the absolute paths of a prompt note.
-    roots: Mutex<HashMap<WorkspaceId, WorkspaceInfo>>,
     /// Held while an outcome is delivered, so two deliveries cannot both
     /// prompt.
     delivering: tokio::sync::Mutex<()>,
@@ -375,15 +513,12 @@ impl PromptNotes for SkeletonService {
             return None;
         }
         let mut parts = Vec::new();
-        {
-            let roots = lock(&self.roots);
-            for s in &unheard {
-                parts.push(format!(
-                    "[Coqo] The user ended the review of your skeleton while you were not \
-                     waiting for it:\n\n{}",
-                    coqo_mcp::tools::skeleton::outcome_text(s, roots.get(&s.workspace))
-                ));
-            }
+        for s in &unheard {
+            parts.push(format!(
+                "[Coqo] The user ended the review of your skeleton while you were not waiting \
+                 for it:\n\n{}",
+                coqo_mcp::tools::skeleton::outcome_text(s)
+            ));
         }
         if let Some(s) = &open {
             let gaps = s.review_gaps();
@@ -450,7 +585,6 @@ impl SkeletonService {
             followed: Mutex::default(),
             waiters: Arc::default(),
             next_waiter: AtomicU64::new(1),
-            roots: Mutex::default(),
             delivering: tokio::sync::Mutex::new(()),
             me: me.clone(),
         });
@@ -746,9 +880,6 @@ impl SkeletonService {
             Ok(snap) if !snap.running && !snap.info.closed => {}
             _ => return,
         }
-        for s in &unheard {
-            self.remember_workspace(&s.workspace).await;
-        }
         let said: Vec<String> = unheard.iter().map(user_said).collect();
         match sessions
             .prompt(session, vec![ContentBlock::text(said.join("\n"))])
@@ -760,22 +891,6 @@ impl SkeletonService {
             Err(e) => {
                 tracing::debug!(%session, error = %e, "cannot deliver a skeleton outcome")
             }
-        }
-    }
-
-    /// Keep `workspace`'s roots for the absolute paths of a prompt note.
-    async fn remember_workspace(&self, workspace: &WorkspaceId) {
-        if lock(&self.roots).contains_key(workspace) {
-            return;
-        }
-        let info = self
-            .workspaces
-            .get(WorkspaceParams {
-                id: workspace.clone(),
-            })
-            .await;
-        if let Ok(info) = info {
-            lock(&self.roots).insert(workspace.clone(), info);
         }
     }
 
@@ -859,39 +974,36 @@ impl SkeletonService {
             // The target exists, or must not.
             let exists = self.exists(ws, root, &path).await;
             let mut ok = true;
-            let mut base = None;
             match s.change {
                 ShapeChange::Add | ShapeChange::Move => match exists {
-                    Ok(Some(_)) => {
+                    Ok(true) => {
                         ok = false;
                         let hint = if s.change == ShapeChange::Add {
-                            "use `modify` to change it"
+                            "say what changes in it with a `flow` element"
                         } else {
-                            "move it somewhere free, or `modify` the file that is there"
+                            "move it somewhere free"
                         };
                         pr.add(
                             key(&at, "path"),
                             format!("{path} already exists in {}; {hint}", root_name(ws, root)),
                         );
                     }
-                    Ok(None) => {}
+                    Ok(false) => {}
                     Err(message) => {
                         ok = false;
                         pr.add(key(&at, "path"), message);
                     }
                 },
                 ShapeChange::Modify | ShapeChange::Remove => match exists {
-                    Ok(Some(text)) => base = text,
-                    Ok(None) => {
+                    Ok(true) => {}
+                    Ok(false) => {
                         ok = false;
-                        let hint = if s.change == ShapeChange::Modify {
-                            "use `add` for a new file"
-                        } else {
-                            "check the path"
-                        };
                         pr.add(
                             key(&at, "path"),
-                            format!("there is no file {path} in {}; {hint}", root_name(ws, root)),
+                            format!(
+                                "there is no file {path} in {}; check the path",
+                                root_name(ws, root)
+                            ),
                         );
                     }
                     Err(message) => {
@@ -900,17 +1012,10 @@ impl SkeletonService {
                     }
                 },
             }
-            if s.change == ShapeChange::Modify && ok && base.is_none() {
-                ok = false;
-                pr.add(
-                    key(&at, "path"),
-                    format!("{path} is not a text file; a stub cannot change it"),
-                );
-            }
             if let Some(from) = &from {
                 match self.exists(ws, root, from).await {
-                    Ok(Some(text)) => base = text,
-                    Ok(None) => {
+                    Ok(true) => {}
+                    Ok(false) => {
                         ok = false;
                         pr.add(
                             key(&at, "moved_from"),
@@ -932,8 +1037,15 @@ impl SkeletonService {
                     path,
                     change: s.change,
                     moved_from: from,
-                    stub: s.stub.clone(),
-                    base_hash: base,
+                    steps: s
+                        .steps
+                        .iter()
+                        .map(|st| ShapeStep {
+                            id: st.id.clone(),
+                            text: st.text.clone(),
+                            detail: st.detail.clone(),
+                        })
+                        .collect(),
                 });
             }
         }
@@ -1005,27 +1117,15 @@ impl SkeletonService {
         }
     }
 
-    /// Whether `path` is a file: `Some(its text_hash)` (`None` inside when
-    /// it is not text), `None` when nothing is there, or why it cannot be
-    /// used.
-    async fn exists(
-        &self,
-        ws: &WorkspaceInfo,
-        root: RootId,
-        path: &str,
-    ) -> Result<Option<Option<String>>, String> {
+    /// Whether `path` is a file, or why it cannot be used.
+    async fn exists(&self, ws: &WorkspaceInfo, root: RootId, path: &str) -> Result<bool, String> {
         match self
             .workspaces
             .resolve_file(ws.id.clone(), root, path.to_owned())
             .await
         {
-            Ok(_) => Ok(Some(
-                self.text_of(&ws.id, root, path)
-                    .await
-                    .ok()
-                    .map(|t| coqo_anchors::text_hash(&t.text)),
-            )),
-            Err(e) if e.code == codes::NOT_FOUND => Ok(None),
+            Ok(_) => Ok(true),
+            Err(e) if e.code == codes::NOT_FOUND => Ok(false),
             Err(e) => Err(file_problem(ws, root, path, &e)),
         }
     }
@@ -1156,6 +1256,7 @@ impl SkeletonService {
                     .map(|(s, after)| FlowStep {
                         id: s.id.clone(),
                         text: s.text.clone(),
+                        detail: s.detail.clone(),
                         after,
                     })
                     .collect();
@@ -1434,49 +1535,30 @@ impl SkeletonService {
             )));
         };
         let proposed = &s.elements[i];
-        let edit = match (p.stub, p.steps) {
-            (Some(_), Some(_)) => {
-                return Err(invalid(
-                    "edit a shape's `stub` or a flow's `steps`, not both",
-                ));
-            }
-            (Some(stub), None) => {
-                let Some(shape) = &proposed.shape else {
-                    return Err(invalid(format!(
-                        "element `{}` is a flow: edit its `steps`, not a stub",
-                        p.element
-                    )));
-                };
-                if shape.change == ShapeChange::Remove {
-                    return Err(invalid(format!(
-                        "element `{}` removes {}: it has no stub to edit",
-                        p.element, shape.path
-                    )));
-                }
-                if stub.len() > MAX_STUB {
-                    return Err(invalid(format!("the stub is longer than {MAX_STUB} bytes")));
-                }
-                (shape.stub.as_ref() != Some(&stub)).then(|| DraftEdit {
+        let edit = match (p.steps, &proposed.shape, &proposed.flow) {
+            (None, ..) => None,
+            (Some(steps), Some(shape), _) => {
+                let steps = edited_shape_steps(&current, i, shape, steps)?;
+                (steps != shape.steps).then(|| DraftEdit {
                     element: p.element.clone(),
-                    stub: Some(stub),
                     steps: None,
+                    shape_steps: Some(steps),
                 })
             }
-            (None, Some(steps)) => {
-                let (Some(flow), Some(now)) = (&proposed.flow, &current.elements[i].flow) else {
-                    return Err(invalid(format!(
-                        "element `{}` is a shape: edit its `stub`, not steps",
-                        p.element
-                    )));
+            (Some(steps), None, Some(flow)) => {
+                let Some(now) = &current.elements[i].flow else {
+                    return Err(invalid(format!("element `{}` has no flow", p.element)));
                 };
                 let steps = self.edited_steps(&current, i, flow, now, steps).await?;
                 (steps != flow.steps).then(|| DraftEdit {
                     element: p.element.clone(),
-                    stub: None,
                     steps: Some(steps),
+                    shape_steps: None,
                 })
             }
-            (None, None) => None,
+            (Some(_), None, None) => {
+                return Err(invalid(format!("element `{}` has no steps", p.element)));
+            }
         };
         let element = p.element.clone();
         self.review_draft(&p.id, p.revision, move |s, draft| {
@@ -1526,30 +1608,8 @@ impl SkeletonService {
                 "a flow has 1 to {MAX_FLOW_STEPS} steps; delete the element in a comment instead"
             )));
         }
-        // Step ids are unique across the skeleton.
-        let others: HashSet<&str> = s
-            .elements
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j != i)
-            .filter_map(|(_, e)| e.flow.as_ref())
-            .flat_map(|f| f.steps.iter().map(|st| st.id.as_str()))
-            .collect();
-        let mut taken: HashSet<String> = HashSet::new();
-        for e in &edits {
-            if let Some(id) = &e.id {
-                if !validate::valid_id(id) {
-                    return Err(invalid(format!(
-                        "`{id}` is not a valid step id: use 1 to 32 letters, digits, `.`, `_` or `-`"
-                    )));
-                }
-                if others.contains(id.as_str()) || !taken.insert(id.clone()) {
-                    return Err(invalid(format!(
-                        "step id `{id}` is taken; give each step its own"
-                    )));
-                }
-            }
-        }
+        let others = other_step_ids(s, i);
+        let mut taken = taken_step_ids(&others, &edits)?;
         let known = |id: &str| -> Option<&FlowStep> {
             now.steps
                 .iter()
@@ -1617,22 +1677,10 @@ impl SkeletonService {
         let mut out: Vec<FlowStep> = Vec::with_capacity(edits.len());
         let mut fresh = 0u32;
         for e in edits {
-            let text = e.text.trim().to_owned();
-            if text.is_empty() || text.contains('\n') || text.chars().count() > MAX_LINE {
-                return Err(invalid(format!(
-                    "a step is one line of 1 to {MAX_LINE} characters"
-                )));
-            }
+            let (text, detail) = step_words(&e)?;
             let id = match e.id {
                 Some(id) => id,
-                None => loop {
-                    fresh += 1;
-                    let id = format!("u{fresh}");
-                    if !others.contains(id.as_str()) && !taken.contains(&id) {
-                        taken.insert(id.clone());
-                        break id;
-                    }
-                },
+                None => fresh_step_id(&others, &mut taken, &mut fresh),
             };
             let after = match e.after_line {
                 Some(line) => pinned[&line].clone(),
@@ -1646,13 +1694,19 @@ impl SkeletonService {
             };
             let mut after = after;
             after.resolution = None;
-            out.push(FlowStep { id, text, after });
+            out.push(FlowStep {
+                id,
+                text,
+                detail,
+                after,
+            });
         }
         Ok(out)
     }
 
-    /// `skeletons/approve`: the gate, then the hooks (the session's mode,
-    /// then the stubs), then the outcome stored and returned to the agent.
+    /// `skeletons/approve`: the gate, then the hook (the session's mode),
+    /// then the outcome stored and returned to the agent. Nothing is
+    /// written.
     pub async fn approve(&self, p: ApproveSkeletonParams) -> Result<Skeleton, ErrorObject> {
         let mut o = SkeletonOutcome::new(SkeletonVerdict::Approved, Timestamp::now().0);
         o.note = said(p.note, "note")?;
@@ -1680,6 +1734,9 @@ impl SkeletonService {
                     e.flow
                         .as_ref()
                         .is_some_and(|f| f.steps.iter().any(|st| &st.id == step))
+                        || e.shape
+                            .as_ref()
+                            .is_some_and(|sh| sh.steps.iter().any(|st| &st.id == step))
                 };
                 let found = match element {
                     Some(e) => in_flow(e),
@@ -1692,10 +1749,19 @@ impl SkeletonService {
                     )));
                 }
             }
-            if let Some(l) = &c.lines
-                && l.start > l.end
-            {
-                return Err(invalid("a comment's lines start before they end"));
+            if let Some(l) = &c.lines {
+                if l.start > l.end {
+                    return Err(invalid("a comment's lines start before they end"));
+                }
+                // A file's steps are text, with no lines to point at (#753).
+                if let Some(e) = element
+                    && e.shape.is_some()
+                {
+                    return Err(invalid(format!(
+                        "`{}` is a file: its steps have no lines; comment on a step",
+                        e.id
+                    )));
+                }
             }
             comments.push(SkeletonComment { text, ..c });
         }
@@ -1809,8 +1875,8 @@ impl SkeletonService {
         if outcome.verdict == SkeletonVerdict::Approved {
             check_reviewed(&s)?;
         }
-        // What the user edited goes with the outcome, and is what an
-        // approval writes.
+        // What the user edited goes with the outcome: part of what is
+        // approved, or what the next revision takes on.
         let draft = self.draft_of(&s)?;
         if outcome.edits.is_empty() {
             outcome.edits = edits_of(&s, &draft);
