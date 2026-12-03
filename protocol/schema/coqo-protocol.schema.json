@@ -9477,7 +9477,7 @@
       "description": "Params of [`MarkSeen`].",
       "properties": {
         "elements": {
-          "description": "The elements (ids) the user has now seen (every changed line of\neach on screen, ADR 0035). Added to those seen before.",
+          "description": "The elements (ids) the user has now seen (every changed line of\neach on screen, ADR 0035, or marked by hand, #752). Added to those\nseen before; for [`UnmarkSeen`], taken out of them.",
           "items": {
             "type": "string"
           },
@@ -24507,6 +24507,17 @@
       },
       "result": {
         "$ref": "#/$defs/Skeleton"
+      }
+    },
+    "skeletons/unmarkSeen": {
+      "description": "The user marked elements of a skeleton under review as not seen yet.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/MarkSeenParams"
+      },
+      "result": {
+        "$ref": "#/$defs/SkeletonSummary"
       }
     },
     "skeletons/watch": {

@@ -22,7 +22,8 @@
 //!   proposed its session is `needs_input` and the alert engine raises an
 //!   `agents.skeleton` alert; each proposal and each outcome is recorded in
 //!   the session's transcript.
-//! - **Review state.** `skeletons/markSeen` and `skeletons/answer` record
+//! - **Review state.** `skeletons/markSeen` (`skeletons/unmarkSeen`
+//!   clears marks by hand) and `skeletons/answer` record
 //!   what the user has seen and decided. [`SkeletonService::resolve`] is how
 //!   a proposal ends: approving refuses while a decision is unanswered or
 //!   an element unseen, and awaits every [`ResolveHook`] (the mode switch
@@ -1728,6 +1729,22 @@ impl SkeletonService {
         })
     }
 
+    /// `skeletons/unmarkSeen` (#752): the user cleared seen marks by hand.
+    pub fn unmark_seen(&self, p: MarkSeenParams) -> Result<SkeletonSummary, ErrorObject> {
+        self.review(&p.id, p.revision, |s| {
+            let ids: Vec<&str> = s.elements.iter().map(|e| e.id.as_str()).collect();
+            if let Some(bad) = p.elements.iter().find(|e| !ids.contains(&e.as_str())) {
+                return Err(invalid(format!(
+                    "skeleton {} has no element `{bad}` (its elements: {})",
+                    s.id,
+                    ids.join(", ")
+                )));
+            }
+            s.review.seen.retain(|id| !p.elements.contains(id));
+            Ok(())
+        })
+    }
+
     /// `skeletons/answer`.
     pub fn answer(&self, p: AnswerDecisionParams) -> Result<SkeletonSummary, ErrorObject> {
         self.review(&p.id, p.revision, |s| {
@@ -1972,6 +1989,7 @@ pub fn register(router: Router, svc: Arc<SkeletonService>) -> Router {
     let answer = Arc::clone(&svc);
     let create = Arc::clone(&svc);
     let edit = Arc::clone(&svc);
+    let unseen = Arc::clone(&svc);
     let approve = Arc::clone(&svc);
     let send_back = Arc::clone(&svc);
     let watch = Arc::clone(&svc);
@@ -1986,6 +2004,9 @@ pub fn register(router: Router, svc: Arc<SkeletonService>) -> Router {
         })
         .method_with::<skm::MarkSeen, _, _>(Access::daemon(), move |_ctx, p| {
             std::future::ready(seen.mark_seen(p))
+        })
+        .method_with::<skm::UnmarkSeen, _, _>(Access::daemon(), move |_ctx, p| {
+            std::future::ready(unseen.unmark_seen(p))
         })
         .method_with::<skm::Answer, _, _>(Access::daemon(), move |_ctx, p| {
             std::future::ready(answer.answer(p))

@@ -14,7 +14,8 @@
 //!   it, rose for what it replaced); a decision's ◆ on the line it is
 //!   anchored to (sand while open, sage once answered); a comment's bubble;
 //!   a pinned question's ◆ over every line of its range. A click opens the
-//!   card; the ask button (a bubble on the hovered line) comments.
+//!   card; the ask button (a bubble on the hovered line, beside its
+//!   marker if it has one, also with a card open: #752) comments.
 //! - **The open decision** marks its whole range (every line of the
 //!   elements it is about) with the walkthrough's outline (#529).
 //! - **Seen** counts the lines on screen in the editor.
@@ -724,6 +725,9 @@ impl SkeletonReview {
                 let mut editor = CodeEditor::new(text, window, cx);
                 editor.set_read_only(true, cx);
                 editor.set_ask_tip(Some("Comment on this line".into()), cx);
+                // Every line takes a comment: a step (its badge is a
+                // marker) and a decision's line too, with a card open (#752).
+                editor.set_ask_beside_markers(true, cx);
                 editor
             });
             let events = vec![

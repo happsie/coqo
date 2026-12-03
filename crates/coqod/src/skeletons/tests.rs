@@ -408,6 +408,19 @@ async fn revisions_supersede_and_keep_the_review_of_what_did_not_change() {
     assert_eq!((summary.seen, summary.answered), (2, 0));
     let e = rpc(ui.request::<skm::MarkSeen>(seen(&["nope"], 1)).await);
     assert_eq!(e.code, coqo_protocol::codes::INVALID_PARAMS);
+    // The user clears a mark by hand, and sets it again (#752).
+    let summary = ui
+        .request::<skm::UnmarkSeen>(seen(&["checks"], 1))
+        .await
+        .unwrap();
+    assert_eq!(summary.seen, 1);
+    let e = rpc(ui.request::<skm::UnmarkSeen>(seen(&["nope"], 1)).await);
+    assert_eq!(e.code, coqo_protocol::codes::INVALID_PARAMS);
+    let summary = ui
+        .request::<skm::MarkSeen>(seen(&["checks"], 1))
+        .await
+        .unwrap();
+    assert_eq!(summary.seen, 2);
     let e = rpc(ui.request::<skm::Answer>(answer("Maybe", 1)).await);
     assert!(
         e.message

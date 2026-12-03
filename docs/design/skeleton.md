@@ -37,7 +37,6 @@ The review is a workbench tab, "Skeleton · <title>", with the `list-tree` icon 
 - **Left:** "Skeleton review · <title>" at 15 px semibold. Under it, at 12 px in `text_muted`: `r1 · proposed by Claude in "<chat>" · nothing is written until you approve`. The counts are in the overview, not here.
 - **Right:**
   - a `surface` chip, "Claude Code in plan mode · read-only", while the provider's read-only mode holds the session (spike S8);
-  - **Next unseen**, in `blue`, while an element is unseen. The progress counters are in the outline (the header used to repeat them).
   - From r2 on, a segmented control on `ground` (as board 4's layout toggle): **r2 vs r1** | **r2 vs working tree**.
 
 ### Overview
@@ -55,7 +54,7 @@ The outline is a 300 px `panel_raised` card, radius 14, with 12 px padding. It s
   - a kind glyph in mono 11 px `text_subtle` (`ƒ` function, `C` class, `E` enum or constant, `T` tests);
   - the symbol in mono 12.5 px, with an ellipsis when it is too long;
   - `edited` in `blue` 11 px when the user edited it, and the decision mark (`◆` or `✓`) when it has a decision;
-  - the **seen mark** on the right: a 16 px `sage` disc with a `panel` check once seen, or a hollow 1.5 px `text_subtle` ring before. The accessible name says "seen" or "not seen yet".
+  - the **seen mark** on the right: a 16 px `sage` disc with a `panel` check once seen, or a hollow 1.5 px `text_subtle` ring before. The accessible name says "seen" or "not seen yet". The mark is a toggle (#752): a click marks the element seen, or not seen yet, by hand, without navigating.
   - The current element is `surface_selected` with a `sage` hairline at 45 %. A changed element in a later revision has a `blue` 45 % hairline.
   - The role, the change tag and "changed in r2" are in the tooltip, not on the row.
 - **Flow step rows**, under their function and indented 44 px, one 26 px line:
@@ -119,15 +118,16 @@ Comments stay pending and go back with Send back. Claude replies to them in the 
 
 The footer is a `panel_raised` card, radius 14, at the bottom of the tab.
 
-- **Left:** "Your changes so far: 1 comment · 1 step reworded. Sending back gives them to Claude with your answers, and Claude proposes r2." The counts are in `text`, the rest in `text_muted`.
+- **Left:** "Your changes so far: 1 comment · 1 step reworded. Sending back gives them to Claude with your answers, and Claude proposes r2." The counts are in `text`, the rest in `text_muted`. It is one line, ellipsised, with the whole text in its tooltip, so the reason and the three actions stay on one row (#752).
 - **The reason:** with a lock icon, in `sand` 12.5 px, it says what is missing: "2 decisions to answer · 1 element not seen yet". Each part is left out when it is done.
   - When nothing is missing it reads "Every decision answered and every element seen", in `sage` with a check.
+- **Next unseen** is raised, as Send back, and sits just before it while an element is unseen (#752: it was a `blue` link in the header; the review's actions are in one place).
 - **Send back** is raised and always enabled.
 - **Approve and build →** is the primary sage button. It is disabled (45 % opacity, no pointer) until the reason is empty. A disabled Approve always has the reason beside it, and nothing else can approve.
 
 ### Seen
 
-Seen follows ADR 0035, as the maintainer corrected it. An element is seen once **every changed line of it** has been on screen in the diff, with the review tab focused, for about a second per screenful. Picking it in the outline only navigates; it does not count. For a flow element the changed lines are its ghost steps. Editing or commenting on a line or a step counts that line or step as seen. **Next unseen** in the header scrolls to the first row still to be seen.
+Seen follows ADR 0035, as the maintainer corrected it. An element is seen once **every changed line of it** has been on screen in the diff, with the review tab focused, for about a second per screenful. Picking it in the outline only navigates; it does not count. For a flow element the changed lines are its ghost steps. Editing or commenting on a line or a step counts that line or step as seen. **Next unseen** in the footer goes to the next unseen element after the current one, in the diff's order and around to the first, at its first row still to be seen; repeated presses walk through every unseen element (#752: it used to go to the first unseen row, so a row on screen but not yet timed kept it in place). The outline's seen mark toggles by hand (#752). A mark cleared by hand stays cleared, whatever is on screen, until it is set by hand again (`skeletons/unmarkSeen`).
 
 The seen mark is per element and revision. A later revision keeps the marks of unchanged elements and clears those of changed ones, and the answers of decisions about a changed element are cleared too (the daemon's `carry_review`).
 
@@ -278,7 +278,7 @@ How it looks and behaves:
   - **a pending comment**, with **Edit** and **Discard**, and the comment field;
   - **the step being added**, its field at the line it goes after;
   - **a pinned question**: the file tab's own question card (`QuestionPopover`), answered right there.
-- **Commenting** is the editor's ask button on the hovered line, "Comment on this line": on a code line it comments the line, on a step the step.
+- **Commenting** is the editor's ask button on the hovered line, "Comment on this line": on a code line it comments the line, on a step the step. Every line takes one (#752): on a line with a marker (a step's badge, a decision's ◆) the bubble sits just left of the marker, and it stays while an in-code card is open (`CodeEditor::set_ask_beside_markers`).
 - **Adding a step on a line** is the editor's right-click item "Add a step after this line" (it was the hover "+ Step"). Outside a flow's code it says where a step can go.
 - **"Edited by you" and Revert to proposal** for a flow are on its file's bar now, beside the shape's, since there is no row after the last step.
 - **The card's height** follows the editor's placement (#579). A decision card fits under its marker in the usual window; a card taller than the room is #587's case, as for questions and walkthrough steps.

@@ -3189,7 +3189,7 @@ export type MarkReadParams2 = {
 
 /** Params of [`MarkSeen`]. */
 export type MarkSeenParams = {
-  /** The elements (ids) the user has now seen (every changed line of each on screen, ADR 0035). Added to those seen before. */
+  /** The elements (ids) the user has now seen (every changed line of each on screen, ADR 0035, or marked by hand, #752). Added to those seen before; for [`UnmarkSeen`], taken out of them. */
   elements: Array<string>;
   /** The skeleton. */
   id: SkeletonId;
@@ -7670,6 +7670,8 @@ export interface Requests {
   "skeletons/sendBack": { params: SendBackSkeletonParams; result: Skeleton };
   /** The user opened elements of a skeleton under review. (client→server) */
   "skeletons/markSeen": { params: MarkSeenParams; result: SkeletonSummary };
+  /** The user marked elements of a skeleton under review as not seen yet. (client→server) */
+  "skeletons/unmarkSeen": { params: MarkSeenParams; result: SkeletonSummary };
   /** The user answered a decision of a skeleton under review. (client→server) */
   "skeletons/answer": { params: AnswerDecisionParams; result: SkeletonSummary };
   /** An agent proposes a skeleton (its next revision); every problem of a bad draft is reported at once. (client→server) */
