@@ -7282,7 +7282,7 @@ export type WorkspaceSymbolsResult = {
 export type Worktree = {
   /** The branch checked out (short name); absent when `HEAD` is detached. */
   branch?: string | null;
-  /** Changed files, staged or not, untracked included; absent when its status could not be read (its folder is gone). */
+  /** Changed files, staged or not, untracked included; absent when its status could not be read (its folder is gone) or was not asked for ([`WorktreesParams::changes`]). */
   changes?: number | null;
   /** The commit checked out; absent on a branch with no commits yet. */
   head?: string | null;
@@ -7306,6 +7306,16 @@ export type WorktreeActivity = {
   path: string;
   /** When the session started working there, Unix milliseconds. */
   since: number;
+};
+
+/** Params of [`Worktrees`]. */
+export type WorktreesParams = {
+  /** Count each worktree's changed files (default `true`). Counting reads the status of every worktree, which takes long on a large repository; without it the list is `git worktree list` alone and every [`Worktree::changes`] is absent. The switcher asks without, shows the list, then asks with. */
+  changes?: boolean;
+  /** The root; its repository is the one whose work tree contains it. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
 };
 
 /** Result of [`Worktrees`]. */
@@ -7609,7 +7619,7 @@ export interface Requests {
   /** Clone a repository into a new folder with the user's git; never prompts. (client→server) */
   "git/clone": { params: CloneParams; result: CloneResult };
   /** Every worktree of a root's repository, with its branch and change count. (client→server) */
-  "git/worktrees": { params: RepoParams; result: WorktreesResult };
+  "git/worktrees": { params: WorktreesParams; result: WorktreesResult };
   /** Check a branch out in a new worktree and open a workspace on it. (client→server) */
   "git/addWorktree": { params: AddWorktreeParams; result: AddWorktreeResult };
   /** Remove a worktree (never forced, never the main one) and forget its workspaces. (client→server) */

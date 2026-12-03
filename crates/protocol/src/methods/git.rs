@@ -1359,7 +1359,8 @@ pub struct Worktree {
     /// Its folder is gone; removing it only forgets it.
     pub prunable: bool,
     /// Changed files, staged or not, untracked included; absent when its
-    /// status could not be read (its folder is gone).
+    /// status could not be read (its folder is gone) or was not asked for
+    /// ([`WorktreesParams::changes`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<u32>,
 }
@@ -1446,13 +1447,49 @@ pub struct RemoveWorktreeResult {
     pub forgotten: Vec<WorkspaceId>,
 }
 
+/// Params of [`Worktrees`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct WorktreesParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root; its repository is the one whose work tree contains it.
+    pub root: RootId,
+    /// Count each worktree's changed files (default `true`). Counting reads
+    /// the status of every worktree, which takes long on a large
+    /// repository; without it the list is `git worktree list` alone and
+    /// every [`Worktree::changes`] is absent. The switcher asks without,
+    /// shows the list, then asks with.
+    #[serde(default = "counted", skip_serializing_if = "is_counted")]
+    pub changes: bool,
+}
+
+fn counted() -> bool {
+    true
+}
+
+fn is_counted(changes: &bool) -> bool {
+    *changes
+}
+
+impl From<RepoParams> for WorktreesParams {
+    /// The list with change counts.
+    fn from(p: RepoParams) -> Self {
+        Self {
+            workspace: p.workspace,
+            root: p.root,
+            changes: true,
+        }
+    }
+}
+
 /// `git/worktrees`: every worktree of a root's repository, with its branch
-/// and change count.
+/// and (unless asked without) its change count.
 #[derive(Debug)]
 pub enum Worktrees {}
 impl Method for Worktrees {
     const NAME: &'static str = "git/worktrees";
-    type Params = RepoParams;
+    type Params = WorktreesParams;
     type Result = WorktreesResult;
 }
 

@@ -51,17 +51,37 @@ fn worktree(w: Worktree, changes: Option<usize>) -> gm::Worktree {
 
 impl GitService {
     /// `git/worktrees`.
-    pub async fn worktrees(&self, p: gm::RepoParams) -> Result<gm::WorktreesResult, ErrorObject> {
-        self.with_repo(&p.workspace, p.root, |repo| {
+    pub async fn worktrees(
+        &self,
+        p: gm::WorktreesParams,
+    ) -> Result<gm::WorktreesResult, ErrorObject> {
+        let counted = p.changes;
+        self.with_repo(&p.workspace, p.root, move |repo| {
             let list = repo.worktrees()?;
+            // A prunable worktree's folder is gone: nothing to count.
+            let counts = if counted {
+                let present: Vec<&Path> = list
+                    .iter()
+                    .filter(|w| !w.prunable)
+                    .map(|w| w.path.as_path())
+                    .collect();
+                let mut counts = repo.worktrees_changes(&present).into_iter();
+                list.iter()
+                    .map(|w| {
+                        if w.prunable {
+                            None
+                        } else {
+                            counts.next().flatten()
+                        }
+                    })
+                    .collect()
+            } else {
+                vec![None; list.len()]
+            };
             let worktrees = list
                 .into_iter()
-                .map(|w| {
-                    let changes = (!w.prunable)
-                        .then(|| repo.worktree_changes(&w.path).ok())
-                        .flatten();
-                    worktree(w, changes)
-                })
+                .zip(counts)
+                .map(|(w, changes)| worktree(w, changes))
                 .collect();
             Ok(gm::WorktreesResult {
                 worktrees,

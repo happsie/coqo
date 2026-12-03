@@ -309,12 +309,35 @@ impl Repo {
             .map_err(GitError::other)
     }
 
-    /// The changed files of the worktree at `path`, staged or not.
-    pub fn worktree_changes(&self, path: &Path) -> Result<usize> {
-        Ok(Repo::open(path, self.options.clone())?
-            .status()?
-            .entries
-            .len())
+    /// The changed files (staged or not, untracked included) of the
+    /// worktree at each path in `paths`, in order: `None` where its status
+    /// could not be read. A few at a time: a status mostly waits on the file
+    /// system (stat calls, the walk for untracked files), and one worktree
+    /// after another took as long as all of them added up.
+    pub fn worktrees_changes(&self, paths: &[&Path]) -> Vec<Option<usize>> {
+        /// How many statuses run at once.
+        const AT_ONCE: usize = 4;
+        // The options alone cross threads: a `Repo` can't be shared.
+        let options = &self.options;
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let mut out: Vec<Option<usize>> = vec![None; paths.len()];
+        let counted = std::sync::Mutex::new(&mut out);
+        std::thread::scope(|s| {
+            for _ in 0..AT_ONCE.min(paths.len()) {
+                s.spawn(|| {
+                    loop {
+                        let ix = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(path) = paths.get(ix) else { break };
+                        let n = Repo::open(path, options.clone())
+                            .and_then(|r| r.status())
+                            .map(|s| s.entries.len())
+                            .ok();
+                        counted.lock().unwrap_or_else(|e| e.into_inner())[ix] = n;
+                    }
+                });
+            }
+        });
+        out
     }
 
     /// Remove the worktree at `path`: `git worktree remove`, never forced.

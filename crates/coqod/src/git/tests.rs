@@ -780,7 +780,7 @@ async fn worktrees_are_workspaces_of_one_project() {
         outside.to_str().unwrap(),
     ]);
     std::fs::write(outside.join("a.txt"), "edited by hand\n").unwrap();
-    let list = h.call::<gm::Worktrees>(repo(&added.workspace)).await;
+    let list = h.call::<gm::Worktrees>(repo(&added.workspace).into()).await;
     assert_eq!(list.worktrees_dir, dir.to_str().unwrap());
     let summary: Vec<_> = list
         .worktrees
@@ -794,6 +794,27 @@ async fn worktrees_are_workspaces_of_one_project() {
             (Some("main"), true, Some(0)),
             (Some("by-hand"), false, Some(1)),
             (Some("feature/x"), false, Some(0)),
+        ]
+    );
+    // Asked without counts (the switcher's first, fast request): the same
+    // list, no status read.
+    let bare = h
+        .call::<gm::Worktrees>(gm::WorktreesParams {
+            changes: false,
+            ..repo(&added.workspace).into()
+        })
+        .await;
+    let bare: Vec<_> = bare
+        .worktrees
+        .iter()
+        .map(|w| (w.branch.as_deref(), w.main, w.changes))
+        .collect();
+    assert_eq!(
+        bare,
+        [
+            (Some("main"), true, None),
+            (Some("by-hand"), false, None),
+            (Some("feature/x"), false, None),
         ]
     );
     let by_hand = h.open(&outside).await;
@@ -871,7 +892,7 @@ async fn a_locked_worktree_lists_its_reason_and_is_removed_only_with_unlock() {
     let dead_reason = "claude agent agent-dead (pid 999999999 start 1)";
     let dead_dir = lock("dead", dead_reason);
 
-    let list = h.call::<gm::Worktrees>(repo(&main)).await;
+    let list = h.call::<gm::Worktrees>(repo(&main).into()).await;
     let find = |dir: &Path| {
         list.worktrees
             .iter()
@@ -944,7 +965,12 @@ async fn changes_topic_reports_worktrees_made_outside_coqo() {
             .unwrap()
     };
     let mut sub = subscribe(&main).await;
-    let listed = async || h.call::<gm::Worktrees>(repo(&main)).await.worktrees.len();
+    let listed = async || {
+        h.call::<gm::Worktrees>(repo(&main).into())
+            .await
+            .worktrees
+            .len()
+    };
     assert!(!f.path().join(".git/worktrees").exists());
 
     // The first one: git makes the worktrees folder too.
