@@ -226,6 +226,21 @@ pub fn icon(icon: Icon, size: Pixels, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+/// A spinner: the loader glyph, turning once a second. `id` must be unique
+/// among the spinners on screen, since it keys the animation.
+pub fn spinner(
+    id: impl Into<ElementId>,
+    size: Pixels,
+    color: Hsla,
+) -> gpui_kit::AnimationElement<Svg> {
+    use gpui_kit::{Animation, AnimationExt as _, Transformation, percentage};
+    icon(Icon::LoaderCircle, size, color).with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(1000)).repeat(),
+        |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
+    )
+}
+
 /// Coqo's logo mark (`assets/brand/`) at `size`: the ring in `text` and the
 /// sign-off dot in `sage`, so it follows the appearance. It never animates.
 pub fn logo_mark(size: Pixels, cx: &App) -> Div {
@@ -370,6 +385,16 @@ pub fn raised(div: Div, cx: &App) -> Div {
     ])
 }
 
+/// The text colour on a [`primary`] button, for a glyph beside its label.
+pub fn primary_text(cx: &App) -> Hsla {
+    let p = &cx.tokens().palette;
+    if is_light(cx) {
+        p.panel_raised.hsla()
+    } else {
+        p.ground.hsla()
+    }
+}
+
 /// The primary ("go") control: a sage gradient with dark text in the dark
 /// appearance and light text in the light one, as on the Send button.
 pub fn primary(div: Div, cx: &App) -> Div {
@@ -380,10 +405,11 @@ pub fn primary(div: Div, cx: &App) -> Div {
         l: (sage.l + 0.06).min(1.),
         ..sage
     };
-    let (text, highlight, drop) = if is_light(cx) {
-        (p.panel_raised.hsla(), 0.2, 0.12)
+    let text = primary_text(cx);
+    let (highlight, drop) = if is_light(cx) {
+        (0.2, 0.12)
     } else {
-        (p.ground.hsla(), 0.35, 0.4)
+        (0.35, 0.4)
     };
     div.bg(linear_gradient(
         180.,

@@ -25,12 +25,12 @@ use coqo_protocol::methods::agents::{ToolCallContent, ToolCallStatus};
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        Animation, AnimationExt as _, AnyElement, Context, ElementId, FontWeight, HighlightStyle,
-        InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement as _,
-        Styled as _, StyledText, Transformation, div, percentage, prelude::FluentBuilder as _, px,
+        AnyElement, Context, ElementId, FontWeight, HighlightStyle, InteractiveElement as _,
+        IntoElement, ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledText,
+        div, prelude::FluentBuilder as _, px,
     },
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon},
+    widgets::{Icon, TestSupportExt as _, icon, spinner},
 };
 
 use super::{ChatTab, kind_icon, tool_title};
@@ -146,14 +146,7 @@ impl ChatTab {
 
     /// A spinner: the loader glyph, turning.
     fn spinner(id: impl Into<ElementId>, size: f32, cx: &Context<Self>) -> AnyElement {
-        let blue = cx.tokens().palette.blue.hsla();
-        icon(Icon::LoaderCircle, px(size), blue)
-            .with_animation(
-                id,
-                Animation::new(std::time::Duration::from_millis(1000)).repeat(),
-                |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
-            )
-            .into_any_element()
+        spinner(id, px(size), cx.tokens().palette.blue.hsla()).into_any_element()
     }
 
     /// The right side of a tool call's row: how it is going.
