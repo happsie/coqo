@@ -998,8 +998,11 @@ fn a_remembered_rule_answers_the_next_matching_request_without_a_card() {
     let fixture = Fixture::new(provider);
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for("the empty rules list", |ui| ui.shows("chat-rules"));
-    assert!(ui.shows("chat-rules-note"), "the list says what it is");
+    ui.wait_for("the panel", |ui| ui.shows("chat-session-cards"));
+    assert!(
+        !ui.shows("chat-rules"),
+        "no rules, no card: the panel doesn't list an empty set"
+    );
 
     // Asked: tick "remember for this workspace", then allow once.
     ui.send(&chat, "Run the tests");
@@ -1023,6 +1026,7 @@ fn a_remembered_rule_answers_the_next_matching_request_without_a_card() {
     ui.wait_for("the rule's row", |ui| {
         ui.frame(|window, _| window.try_find(("chat-rule", rule.id.0)).is_some())
     });
+    assert!(ui.shows("chat-rules-note"), "the list says what it is");
     assert!(matches!(
         &ui.entries(&chat)[ix],
         Entry::Permission { remembered: Some(r), .. } if r.id == rule.id
@@ -1061,6 +1065,7 @@ fn a_remembered_rule_answers_the_next_matching_request_without_a_card() {
         let chat = chat.clone();
         ui.cx.read(|cx| chat.read(cx).rules().is_empty())
     });
+    ui.wait_for("the card gone", |ui| !ui.shows("chat-rules"));
     turns_ended(&mut ui, &chat);
     ui.send(&chat, "Release");
     ui.wait_for("the fourth card", |ui| pending(ui, &chat).is_some());

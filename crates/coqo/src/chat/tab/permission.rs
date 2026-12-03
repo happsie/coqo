@@ -636,7 +636,8 @@ impl ChatTab {
         card.into_any_element()
     }
 
-    /// The session panel's list of the workspace's rules.
+    /// The session panel's list of the workspace's rules, shown only
+    /// while there is at least one.
     pub(super) fn render_rules(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -663,16 +664,6 @@ impl ChatTab {
                         "Your saved answers to agents' permission requests in this workspace.",
                     )),
             );
-        if rules.is_empty() {
-            card = card.child(
-                div()
-                    .px_2()
-                    .text_color(p.text_subtle.hsla())
-                    .child(SharedString::from(
-                        "Every request is asked. Tick “Remember for this workspace” on one to add a rule.",
-                    )),
-            );
-        }
         for rule in rules {
             let id = rule.id;
             let (verdict, color) = match rule.decision {
