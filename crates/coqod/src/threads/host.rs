@@ -109,6 +109,10 @@ pub(crate) struct HostSide {
     /// The user's pending review per change scope, once known. The host
     /// keeps it, so after a restart it is found again (`pending_review`).
     reviews: Mutex<HashMap<String, ReviewId>>,
+    /// Held while a pending review is looked up or started, so comments
+    /// sent together (the PR view does not wait for one before the next)
+    /// start one review, not one each.
+    finding: tokio::sync::Mutex<()>,
     /// When each scope was last brought in step with its host, by the
     /// daemon's clock (Unix ms).
     synced: Mutex<HashMap<String, i64>>,
@@ -299,6 +303,11 @@ impl ThreadService {
                 host.provider().host
             )));
         }
+        if let Some(id) = super::lock(&self.host.reviews).get(&scope.0) {
+            return Ok(id.clone());
+        }
+        let _finding = self.host.finding.lock().await;
+        // Another write may have found or started it while this one waited.
         if let Some(id) = super::lock(&self.host.reviews).get(&scope.0) {
             return Ok(id.clone());
         }

@@ -340,6 +340,9 @@ pub struct StaticBackend {
     pub ids: std::cell::Cell<u64>,
     /// While set, a submit does not finish until it fires (tests).
     pub hold_submit: std::cell::RefCell<Option<futures::channel::oneshot::Receiver<()>>>,
+    /// While set, the next new thread or reply does not finish until it
+    /// fires (tests).
+    pub hold_send: std::cell::RefCell<Option<futures::channel::oneshot::Receiver<()>>>,
 }
 
 #[cfg(test)]
@@ -368,6 +371,17 @@ impl StaticBackend {
         });
         self.ids.set(self.ids.get() + 1);
         Self::ready(act(threads, 1000 + self.ids.get()))
+    }
+
+    /// `r`, after `hold_send` fires, if it is set.
+    fn held<T: Send + 'static>(&self, r: PrResult<T>) -> PrResult<T> {
+        let Some(hold) = self.hold_send.borrow_mut().take() else {
+            return r;
+        };
+        Box::pin(async move {
+            hold.await.ok();
+            r.await
+        })
     }
 
     fn pending(id: u64, body: String) -> tm::Comment {
@@ -462,7 +476,7 @@ impl PrBackend for StaticBackend {
 
     fn create_thread(&self, params: CreateThreadParams, _: &mut App) -> PrResult<Thread> {
         let p = params.clone();
-        self.write(PrWrite::CreateThread(params), move |threads, n| {
+        let r = self.write(PrWrite::CreateThread(params), move |threads, n| {
             let body = match &p.suggestion {
                 Some(s) => format!("{}\n\n```suggestion\n{s}\n```", p.body),
                 None => p.body.clone(),
@@ -500,7 +514,8 @@ impl PrBackend for StaticBackend {
             };
             threads.push(t.clone());
             Ok(t)
-        })
+        });
+        self.held(r)
     }
 
     fn reply(
@@ -511,11 +526,12 @@ impl PrBackend for StaticBackend {
         _: &mut App,
     ) -> PrResult<Thread> {
         let text = body.clone();
-        self.write(PrWrite::Reply { thread, body }, move |threads, n| {
+        let r = self.write(PrWrite::Reply { thread, body }, move |threads, n| {
             let t = thread_mut(threads, thread)?;
             t.comments.push(Self::pending(n, text));
             Ok(t.clone())
-        })
+        });
+        self.held(r)
     }
 
     fn edit_comment(

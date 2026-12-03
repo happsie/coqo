@@ -1120,6 +1120,101 @@ fn nothing_but_the_pending_review_is_written_until_submit() {
 }
 
 #[test]
+fn a_comment_shows_at_once_while_the_host_saves_it() {
+    let b = board_backend();
+    let (release, hold) = futures::channel::oneshot::channel();
+    *b.hold_send.borrow_mut() = Some(hold);
+    let mut h = open_at(b, 2400.);
+    let state = h.threads_state();
+
+    h.open_composer(Side::New, 14, 15);
+    h.type_in("Log the bonus.", composer_field);
+    h.click(name("pr-composer-add"));
+    assert!(!h.shows(name("pr-composer")), "the composer closes at once");
+    let ids = h.cx.read(|cx| state.read(cx).placeholders());
+    let [saving] = ids[..] else {
+        panic!("one placeholder: {ids:?}")
+    };
+    assert!(
+        h.shows(name(&format!("pr-comment-{saving}"))),
+        "shows at once"
+    );
+    assert!(h.shows(name(&format!("pr-comment-state-{saving}"))));
+    assert!(
+        !h.shows(name(&format!("pr-comment-edit-{saving}"))),
+        "no Edit until it is saved"
+    );
+    assert_eq!(h.pending(), 1);
+    h.click(name("pr-verdict-approve"));
+    assert!(
+        !h.cx.read(|cx| state.read(cx).can_submit(cx)),
+        "Submit waits for it"
+    );
+    assert!(!h.shows(name("pr-discard-review")));
+
+    // A reply goes too, without waiting for the thread before it.
+    h.click(name("pr-thread-reply-1"));
+    h.type_in("Agreed.", reply_field);
+    h.click(name("pr-thread-send-1"));
+    assert_eq!(h.text_of(reply_field), "", "the reply field closed");
+    assert_eq!(h.writes().len(), 2, "both on their way");
+
+    release.send(()).unwrap();
+    h.wait_for("the host's answer", |h| {
+        let state = h.threads_state();
+        h.cx.read(|cx| !state.read(cx).saving())
+    });
+    assert!(!h.shows(name(&format!("pr-comment-{saving}"))));
+    assert!(h.shows(name("pr-comment-1001")), "the host's thread");
+    assert!(h.shows(name("pr-comment-1002")), "the host's reply");
+    assert_eq!(h.pending(), 2);
+    assert!(h.cx.read(|cx| state.read(cx).can_submit(cx)));
+}
+
+#[test]
+fn a_comment_the_host_refused_keeps_its_text_until_retried_or_discarded() {
+    let b = board_backend();
+    *b.write_error.borrow_mut() = Some(PrError::Other("host said no".into()));
+    let mut h = open_at(b, 2400.);
+    let state = h.threads_state();
+    h.click(name("pr-thread-reply-1"));
+    h.type_in("Agreed.", reply_field);
+    h.click(name("pr-thread-send-1"));
+    let [failed] = h.cx.read(|cx| state.read(cx).placeholders())[..] else {
+        panic!("one placeholder")
+    };
+    assert!(
+        h.shows(name(&format!("pr-comment-error-{failed}"))),
+        "says why"
+    );
+    assert!(
+        h.shows(name(&format!("pr-comment-{failed}"))),
+        "the text stays"
+    );
+    assert!(h.cx.read(|cx| state.read(cx).saving()), "Submit waits");
+
+    // Retry, and the host takes it.
+    *h.backend.write_error.borrow_mut() = None;
+    h.click(name(&format!("pr-comment-retry-{failed}")));
+    assert!(!h.cx.read(|cx| state.read(cx).saving()));
+    assert!(!h.shows(name(&format!("pr-comment-{failed}"))));
+    assert_eq!(h.pending(), 1);
+
+    // Discard throws a refused one away, and nothing else.
+    *h.backend.write_error.borrow_mut() = Some(PrError::Other("host said no".into()));
+    h.click(name("pr-thread-reply-1"));
+    h.type_in("Second thought.", reply_field);
+    h.click(name("pr-thread-send-1"));
+    let [failed] = h.cx.read(|cx| state.read(cx).placeholders())[..] else {
+        panic!("one placeholder")
+    };
+    h.click(name(&format!("pr-comment-discard-{failed}")));
+    assert!(!h.shows(name(&format!("pr-comment-{failed}"))));
+    assert!(!h.cx.read(|cx| state.read(cx).saving()));
+    assert_eq!(h.pending(), 1, "the saved reply stays");
+}
+
+#[test]
 fn submitting_needs_a_click_and_something_to_submit() {
     let mut h = open(board_backend());
     // Nothing pending, no summary, Comment: Submit does nothing.

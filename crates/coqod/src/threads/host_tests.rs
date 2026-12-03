@@ -613,6 +613,37 @@ fn new_thread(lines: Option<ThreadLines>, body: &str) -> CreateThreadParams {
     }
 }
 
+/// The PR view sends comments without waiting for the one before: the
+/// first ones, sent together, start one pending review between them.
+#[tokio::test]
+async fn comments_sent_together_start_one_pending_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = scripted();
+    gh.script().slow_lookup = true;
+    let h = harness(dir.path(), &gh).await;
+    h.threads().await;
+
+    let line = |n| Some(ThreadLines { start: n, end: n });
+    let (a, b, c) = tokio::join!(
+        h.call::<pm::CreateThread>(new_thread(line(3), "One.")),
+        h.call::<pm::CreateThread>(new_thread(line(5), "Two.")),
+        h.call::<pm::CreateThread>(new_thread(None, "Three.")),
+    );
+    assert!([&a, &b, &c].iter().all(|t| t.comments[0].pending));
+
+    let calls = gh.calls();
+    assert_eq!(
+        calls.iter().filter(|c| **c == Call::StartReview).count(),
+        1,
+        "one pending review: {calls:#?}"
+    );
+    assert_eq!(
+        calls.iter().filter(|c| **c == Call::PendingReview).count(),
+        1,
+        "looked up once, then remembered: {calls:#?}"
+    );
+}
+
 fn submit(verdict: PrVerdict, body: Option<&str>) -> SubmitReviewParams {
     SubmitReviewParams {
         id: pr(482),

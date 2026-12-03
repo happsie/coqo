@@ -22,6 +22,12 @@
 //!   pending comments can be edited and deleted. **Resolve** and
 //!   **Unresolve** are the exception: they take effect on the host at
 //!   once, and their tooltip says so.
+//! - **Saving.** A new thread or reply shows at once, marked "SAVING", and
+//!   its field closes: the host write (a round trip of a second or more)
+//!   runs behind it, several at a time, and the host's answer takes its
+//!   place. A failed one stays on its card, "NOT SAVED", with the error,
+//!   **Retry** and **Discard**, so nothing typed is lost. Submit and
+//!   Discard review wait until nothing is saving.
 //! - The gutter has a marker on each placed thread's first line; the file
 //!   list shows each file's open threads.
 //!
@@ -62,8 +68,6 @@ use crate::diff::{DiffOverlay, DiffView};
 pub enum Place {
     /// On a thread's card.
     Thread(ThreadId),
-    /// In the composer.
-    Composer,
     /// In the review footer.
     Review,
 }
@@ -95,6 +99,30 @@ struct Composer {
     _events: Vec<Subscription>,
 }
 
+/// A new thread or reply on its way to the host's pending review.
+enum OutgoingKind {
+    Thread(CreateThreadParams),
+    Reply { thread: ThreadId, body: String },
+}
+
+/// An [`OutgoingKind`] write and its placeholder: the thread (a new thread's
+/// own, or the one replied to) and the comment that show until the host
+/// answers.
+struct Outgoing {
+    kind: OutgoingKind,
+    thread: ThreadId,
+    comment: Comment,
+    /// The placeholder thread of a new thread.
+    placeholder: Option<Thread>,
+    /// The host refused it: why.
+    failed: Option<String>,
+    _task: Option<Task<()>>,
+}
+
+/// The ids placeholders take: from the top of the range, never the
+/// daemon's (counted up from 1).
+const PLACEHOLDER_IDS: u64 = u64::MAX - (1 << 32);
+
 /// The threads of one change request, the fields open on them, and the
 /// user's review.
 pub struct PrThreadsState {
@@ -125,6 +153,10 @@ pub struct PrThreadsState {
     /// The review is being posted to the host.
     submitting: bool,
     _write: Option<Task<()>>,
+    /// New threads and replies being saved (or that failed), oldest first.
+    sends: Vec<Outgoing>,
+    /// The last placeholder id given.
+    placeholder_ids: u64,
     _summary: Subscription,
 }
 
@@ -252,12 +284,15 @@ impl PrThreadsState {
             submitted: None,
             submitting: false,
             _write: None,
+            sends: Vec::new(),
+            placeholder_ids: PLACEHOLDER_IDS,
             _summary: events,
         }
     }
 
     pub fn set_threads(&mut self, threads: Vec<Thread>, cx: &mut Context<Self>) {
         self.threads = threads;
+        self.reattach();
         let ids: HashSet<ThreadId> = self.threads.iter().map(|t| t.id).collect();
         if self
             .reply
@@ -373,6 +408,27 @@ impl PrThreadsState {
             .map(|(_, e)| e.as_str())
     }
 
+    /// A new thread or reply is not saved on the host yet (on its way, or
+    /// failed): the review cannot be submitted or discarded until it is.
+    pub fn saving(&self) -> bool {
+        !self.sends.is_empty()
+    }
+
+    /// Comment `id` is a placeholder: `Some(error)` when its write failed,
+    /// `Some(None)` while it is on its way.
+    pub fn send_state(&self, id: CommentId) -> Option<Option<&str>> {
+        self.sends
+            .iter()
+            .find(|s| s.comment.id == id)
+            .map(|s| s.failed.as_deref())
+    }
+
+    fn is_placeholder(&self, id: ThreadId) -> bool {
+        self.sends
+            .iter()
+            .any(|s| s.placeholder.is_some() && s.thread == id)
+    }
+
     /// Something to submit: a pending comment, a summary, or an approval.
     /// The review is being posted: the button spins and does nothing.
     pub fn is_submitting(&self) -> bool {
@@ -382,9 +438,16 @@ impl PrThreadsState {
     pub fn can_submit(&self, cx: &App) -> bool {
         self.can_write()
             && !self.busy
+            && !self.saving()
             && (self.pending_count() > 0
                 || self.verdict == PrVerdict::Approve
                 || !self.summary.read(cx).text(cx).trim().is_empty())
+    }
+
+    /// The placeholders' comment ids, oldest first.
+    #[cfg(test)]
+    pub fn placeholders(&self) -> Vec<CommentId> {
+        self.sends.iter().map(|s| s.comment.id).collect()
     }
 
     #[cfg(test)]
@@ -440,6 +503,177 @@ impl PrThreadsState {
             Some(x) => *x = t,
             None => self.threads.push(t),
         }
+        self.reattach();
+    }
+
+    /// Put each send's placeholder back where the host's answers (a whole
+    /// thread, or the whole list) left it out.
+    fn reattach(&mut self) {
+        for s in &self.sends {
+            match &s.placeholder {
+                Some(p) => {
+                    if !self.threads.iter().any(|t| t.id == p.id) {
+                        self.threads.push(p.clone());
+                    }
+                }
+                None => {
+                    if let Some(t) = self.threads.iter_mut().find(|t| t.id == s.thread)
+                        && !t.comments.iter().any(|c| c.id == s.comment.id)
+                    {
+                        t.comments.push(s.comment.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    fn next_placeholder(&mut self) -> u64 {
+        self.placeholder_ids += 1;
+        self.placeholder_ids
+    }
+
+    /// Show `kind` at once, as a placeholder, and save it on the host.
+    fn send(&mut self, kind: OutgoingKind, cx: &mut Context<Self>) {
+        let n = self.next_placeholder();
+        let now = now_ms();
+        let body = match &kind {
+            OutgoingKind::Thread(p) => match &p.suggestion {
+                Some(s) => format!("{}\n\n```suggestion\n{s}\n```", p.body),
+                None => p.body.clone(),
+            },
+            OutgoingKind::Reply { body, .. } => body.clone(),
+        };
+        let comment = Comment {
+            id: CommentId(n),
+            author: Author::User,
+            body,
+            pending: true,
+            created_at: now,
+            edited_at: None,
+        };
+        let (thread, placeholder) = match &kind {
+            OutgoingKind::Thread(p) => {
+                let t = Thread {
+                    id: ThreadId(n),
+                    workspace: coqo_protocol::methods::threads::change_scope(&p.id),
+                    backend: coqo_protocol::methods::threads::Backend::Host,
+                    diff: None,
+                    anchor: coqo_protocol::methods::threads::ThreadAnchor {
+                        root: coqo_protocol::methods::workspace::RootId(0),
+                        path: p.path.clone(),
+                        side: p.side,
+                        version: coqo_protocol::methods::git::DiffSide::Rev("HEAD".into()),
+                        code: None,
+                        resolution: None,
+                        lines: p.lines,
+                    },
+                    status: ThreadStatus::Open,
+                    comments: vec![comment.clone()],
+                    created_at: now,
+                    updated_at: now,
+                    resolved_at: None,
+                    seq: 0,
+                    host: None,
+                };
+                (t.id, Some(t))
+            }
+            OutgoingKind::Reply { thread, .. } => (*thread, None),
+        };
+        self.sends.push(Outgoing {
+            kind,
+            thread,
+            comment,
+            placeholder,
+            failed: None,
+            _task: None,
+        });
+        self.reattach();
+        self.start_send(CommentId(n), cx);
+    }
+
+    /// Run send `id`'s write; its answer replaces the placeholder.
+    fn start_send(&mut self, id: CommentId, cx: &mut Context<Self>) {
+        let Some(ix) = self.sends.iter().position(|s| s.comment.id == id) else {
+            return;
+        };
+        let task = match &self.sends[ix].kind {
+            OutgoingKind::Thread(p) => self.backend.create_thread(p.clone(), cx),
+            OutgoingKind::Reply { thread, body } => {
+                self.backend.reply(&self.id, *thread, body.clone(), cx)
+            }
+        };
+        let s = &mut self.sends[ix];
+        s.failed = None;
+        s._task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.sent(id, result.map_err(|e| e.message()));
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Send `id`'s answer: the host's thread in place of the placeholder,
+    /// or the error on it.
+    fn sent(&mut self, id: CommentId, result: Result<Thread, String>) {
+        let Some(ix) = self.sends.iter().position(|s| s.comment.id == id) else {
+            return;
+        };
+        let t = match result {
+            Ok(t) => t,
+            Err(e) => {
+                let s = &mut self.sends[ix];
+                s.failed = Some(e);
+                s._task = None;
+                return;
+            }
+        };
+        let s = self.sends.remove(ix);
+        let placeholder = self.threads.iter().position(|x| x.id == s.thread);
+        match (s.placeholder.is_some(), placeholder) {
+            // In the placeholder's place, so the card does not move.
+            (true, Some(at)) if !self.threads.iter().any(|x| x.id == t.id) => {
+                self.threads[at] = t;
+                self.reattach();
+            }
+            (true, _) => {
+                self.threads.retain(|x| x.id != s.thread);
+                self.upsert(t);
+            }
+            (false, _) => self.upsert(t),
+        }
+    }
+
+    /// Take send `s`'s placeholder (its thread, or its comment) out.
+    fn drop_placeholder(&mut self, s: &Outgoing) {
+        if s.placeholder.is_some() {
+            self.threads.retain(|t| t.id != s.thread);
+        } else if let Some(t) = self.threads.iter_mut().find(|t| t.id == s.thread) {
+            t.comments.retain(|c| c.id != s.comment.id);
+        }
+    }
+
+    /// Send the failed comment `id` again.
+    pub fn retry_send(&mut self, id: CommentId, cx: &mut Context<Self>) {
+        if self.send_state(id).is_some_and(|f| f.is_some()) {
+            self.start_send(id, cx);
+        }
+    }
+
+    /// Throw the failed comment `id` away.
+    pub fn discard_send(&mut self, id: CommentId, cx: &mut Context<Self>) {
+        let Some(ix) = self
+            .sends
+            .iter()
+            .position(|s| s.comment.id == id && s.failed.is_some())
+        else {
+            return;
+        };
+        let s = self.sends.remove(ix);
+        self.drop_placeholder(&s);
+        cx.notify();
     }
 
     fn field(
@@ -474,7 +708,7 @@ impl PrThreadsState {
 
     /// Open the reply field of thread `id`.
     pub fn start_reply(&mut self, id: ThreadId, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_write() {
+        if !self.can_write() || self.is_placeholder(id) {
             return;
         }
         let (input, events) = self.field(
@@ -500,17 +734,14 @@ impl PrThreadsState {
     }
 
     /// Add the reply field's text to the thread, in the pending review.
-    pub fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn send_reply(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &self.reply else { return };
         let (thread, body) = (f.thread, f.input.read(cx).text(cx));
-        if body.trim().is_empty() || self.busy {
+        if body.trim().is_empty() || self.is_placeholder(thread) {
             return;
         }
-        let task = self.backend.reply(&self.id, thread, body, cx);
-        self.run(Place::Thread(thread), task, window, cx, |this, t, _, _| {
-            this.upsert(t);
-            this.reply = None;
-        });
+        self.reply = None;
+        self.send(OutgoingKind::Reply { thread, body }, cx);
     }
 
     /// Edit pending comment `comment` of thread `thread` in place.
@@ -521,6 +752,9 @@ impl PrThreadsState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.send_state(comment).is_some() {
+            return;
+        }
         let Some(body) = self
             .threads
             .iter()
@@ -575,7 +809,7 @@ impl PrThreadsState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.busy {
+        if self.busy || self.send_state(comment).is_some() {
             return;
         }
         let task = self.backend.delete_comment(&self.id, comment, cx);
@@ -659,15 +893,11 @@ impl PrThreadsState {
             suggestion: None,
             _events: vec![events],
         });
-        self.error = None;
         cx.notify();
     }
 
     pub fn close_composer(&mut self, cx: &mut Context<Self>) {
         self.composer = None;
-        if self.error.is_some_and_place(Place::Composer) {
-            self.error = None;
-        }
         cx.notify();
     }
 
@@ -713,11 +943,11 @@ impl PrThreadsState {
     }
 
     /// Add the composer's thread to the pending review.
-    pub fn submit_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn submit_composer(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = &self.composer else { return };
         let body = c.input.read(cx).text(cx);
         let suggestion = c.suggestion.as_ref().map(|s| s.read(cx).text(cx));
-        if self.busy || (suggestion.is_none() && body.trim().is_empty()) {
+        if suggestion.is_none() && body.trim().is_empty() {
             return;
         }
         let params = CreateThreadParams {
@@ -728,11 +958,8 @@ impl PrThreadsState {
             body,
             suggestion,
         };
-        let task = self.backend.create_thread(params, cx);
-        self.run(Place::Composer, task, window, cx, |this, t, _, _| {
-            this.upsert(t);
-            this.composer = None;
-        });
+        self.composer = None;
+        self.send(OutgoingKind::Thread(params), cx);
     }
 
     // ---- the review ------------------------------------------------------------
@@ -749,6 +976,9 @@ impl PrThreadsState {
 
     /// Ask, in the page, before discarding the pending review.
     pub fn ask_discard(&mut self, cx: &mut Context<Self>) {
+        if self.saving() {
+            return;
+        }
         self.confirm_discard = true;
         cx.notify();
     }
@@ -760,7 +990,7 @@ impl PrThreadsState {
 
     /// Throw the pending review away on the host (after the confirmation).
     pub fn discard_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.saving() {
             return;
         }
         self.confirm_discard = false;
@@ -1016,7 +1246,33 @@ fn render_comment(
         .filter(|f| f.comment == Some(c.id))
         .map(|f| f.input.clone());
     let (thread, comment) = (t.id, c.id);
-    let own_pending = mine && c.pending && state.can_write();
+    let sending = state.send_state(c.id);
+    let failed = sending.flatten().map(str::to_owned);
+    let own_pending = mine && c.pending && state.can_write() && sending.is_none();
+    let retry = failed.is_some().then(|| {
+        let (again, drop) = (weak.clone(), weak.clone());
+        div()
+            .flex()
+            .gap(px(6.))
+            .child(
+                flat(named(format!("pr-comment-retry-{comment}")), "Retry", cx)
+                    .test_support()
+                    .on_click(move |_, _, cx| {
+                        again.update(cx, |s, cx| s.retry_send(comment, cx)).ok();
+                    }),
+            )
+            .child(
+                flat(
+                    named(format!("pr-comment-discard-{comment}")),
+                    "Discard",
+                    cx,
+                )
+                .test_support()
+                .on_click(move |_, _, cx| {
+                    drop.update(cx, |s, cx| s.discard_send(comment, cx)).ok();
+                }),
+            )
+    });
     let controls = (own_pending && editing.is_none()).then(|| {
         let (edit, delete) = (weak.clone(), weak.clone());
         div()
@@ -1141,20 +1397,36 @@ fn render_comment(
                 })
                 .child(div().flex_1())
                 .when(c.pending, |d| {
+                    let (label, bg) = match sending {
+                        None => ("PENDING", p.sand.hsla()),
+                        Some(None) => ("SAVING", p.text_subtle.hsla()),
+                        Some(Some(_)) => ("NOT SAVED", p.rose.hsla()),
+                    };
                     d.child(
                         div()
+                            .id(named(format!("pr-comment-state-{comment}")))
+                            .test_support()
                             .px(px(8.))
                             .py(px(2.))
                             .rounded(px(7.))
-                            .bg(p.sand.hsla())
+                            .bg(bg)
                             .text_color(p.ground.hsla())
                             .text_size(m.text_label)
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("PENDING"),
+                            .child(label),
                     )
                 }),
         )
         .child(body)
+        .children(failed.map(|e| {
+            div()
+                .id(named(format!("pr-comment-error-{comment}")))
+                .test_support()
+                .text_size(px(12.))
+                .text_color(p.rose.hsla())
+                .child(e)
+        }))
+        .children(retry)
         .children(controls)
         .into_any_element()
 }
@@ -1278,7 +1550,7 @@ pub fn render_thread(
                             go_button(
                                 named(format!("pr-thread-send-{id}")),
                                 "Add to my review",
-                                !state.busy,
+                                true,
                                 cx,
                             )
                             .test_support()
@@ -1447,27 +1719,17 @@ fn render_composer(
                         .child(field_box(s, true, cx)),
                 )
         }))
-        .children(
-            state
-                .error_at(Place::Composer)
-                .map(|e| error_line("pr-composer-error".into(), e, cx)),
-        )
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .gap(px(8.))
                 .child(
-                    go_button(
-                        "pr-composer-add".into(),
-                        "Add to my review",
-                        !state.busy,
-                        cx,
-                    )
-                    .test_support()
-                    .on_click(move |_, window, cx| {
-                        add.update(cx, |s, cx| s.submit_composer(window, cx)).ok();
-                    }),
+                    go_button("pr-composer-add".into(), "Add to my review", true, cx)
+                        .test_support()
+                        .on_click(move |_, window, cx| {
+                            add.update(cx, |s, cx| s.submit_composer(window, cx)).ok();
+                        }),
                 )
                 .when(state.can_suggest(), |d| {
                     d.child(
