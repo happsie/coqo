@@ -54,7 +54,10 @@ use coqo_ui::{
         deferred, div, prelude::FluentBuilder as _, px, relative, white,
     },
     input::{Mention, MentionSpan, PromptKey},
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised, section_label, tooltip},
+    widgets::{
+        Icon, TestSupportExt as _, icon, primary, primary_text, raised, section_label, spinner,
+        tooltip,
+    },
 };
 use futures_util::future::join_all;
 
@@ -1486,6 +1489,7 @@ impl ChatTab {
         if (prompt.is_empty() && !has_images)
             || self.images.preparing > 0
             || self.transcript.running
+            || self.sending
             || self.is_closed()
             || self.switching
         {
@@ -1504,6 +1508,7 @@ impl ChatTab {
         }
         let images = self.take_images();
         let sent_images = images.clone();
+        self.sending = true;
         self.popover = None;
         self.history = None;
         self.error = None;
@@ -1563,7 +1568,13 @@ impl ChatTab {
             }) else {
                 return;
             };
-            if let Err(e) = request.await {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.sending = false;
+                cx.notify();
+            })
+            .ok();
+            if let Err(e) = result {
                 this.update_in(cx, |this, window, cx| {
                     if e.code() == Some(app_codes::AUTH_REQUIRED) {
                         this.transcript.sign_in = Some(e.to_string());
@@ -2683,6 +2694,16 @@ impl ChatTab {
                     .child(icon(Icon::Square, px(11.), p.text.hsla()))
                     .child("Stop")
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+            )
+        } else if self.sending {
+            row.child(
+                primary(button, cx)
+                    .id("chat-sending")
+                    .test_support()
+                    .cursor_default()
+                    .opacity(0.8)
+                    .child(spinner("chat-send-spinner", px(12.), primary_text(cx)))
+                    .child("Sending"),
             )
         } else {
             row.child(

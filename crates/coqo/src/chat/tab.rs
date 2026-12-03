@@ -115,6 +115,9 @@ pub struct ChatTab {
     history: Option<usize>,
     /// A provider switch is creating the new session.
     switching: bool,
+    /// A prompt is on its way: mentions are read and `sessions/prompt` waits
+    /// for the turn to start. The Send button spins meanwhile.
+    sending: bool,
     /// Permission focus, "remember" ticks and the workspace's rules.
     permissions: permission::Permissions,
     /// The agent's own questions: what is filled in, and their focus.
@@ -215,6 +218,7 @@ impl ChatTab {
             targets: HashMap::new(),
             history: None,
             switching: false,
+            sending: false,
             permissions: permission::Permissions::new(cx.focus_handle()),
             questions: question::QuestionCards::new(cx.focus_handle()),
             findings: findings::Findings::default(),
@@ -259,6 +263,18 @@ impl ChatTab {
     }
 
     /// The providers the daemon offers.
+    /// Whether a prompt is on its way (#760).
+    #[cfg(test)]
+    pub fn sending(&self) -> bool {
+        self.sending
+    }
+
+    #[cfg(test)]
+    pub fn set_sending(&mut self, sending: bool, cx: &mut Context<Self>) {
+        self.sending = sending;
+        cx.notify();
+    }
+
     #[cfg(test)]
     pub fn providers(&self) -> &[ProviderInfo] {
         &self.providers

@@ -384,6 +384,37 @@ fn streams_the_agent_reply_into_the_tab_and_the_sidebar() {
     });
 }
 
+/// #760: while a prompt is on its way, Send turns into a spinning "Sending"
+/// that takes no second prompt; it goes back once the turn has started.
+#[test]
+fn send_spins_while_the_prompt_is_on_its_way() {
+    let fixture = Fixture::new(ScriptedProvider::new().turn([Step::Stop(StopReason::EndTurn)]));
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.frame(|_, cx| chat.update(cx, |c, cx| c.set_sending(true, cx)));
+    ui.frame(|window, _| {
+        assert!(window.try_find("chat-sending").is_some());
+        assert!(window.try_find("chat-send").is_none());
+    });
+    // Enter while sending sends nothing: the text stays in the composer.
+    ui.send(&chat, "Twice");
+    assert_eq!(ui.composer_text(&chat), "Twice");
+    assert!(ui.entries(&chat).is_empty());
+
+    ui.frame(|_, cx| chat.update(cx, |c, cx| c.set_sending(false, cx)));
+    ui.press("enter");
+    ui.wait_for("the turn to end", |ui| {
+        !ui.entries(&chat).is_empty() && !running(ui, &chat)
+    });
+    ui.wait_for("sending to clear", |ui| {
+        ui.cx.read(|cx| !chat.read(cx).sending())
+    });
+    ui.frame(|window, _| {
+        assert!(window.try_find("chat-send").is_some());
+        assert!(window.try_find("chat-sending").is_none());
+    });
+}
+
 #[test]
 fn the_session_panel_says_whether_the_editor_tools_are_connected() {
     // The test daemon gives agents no coqo-editor server, as with

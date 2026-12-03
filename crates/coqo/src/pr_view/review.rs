@@ -23,7 +23,7 @@ use coqo_ui::{
         AnyElement, App, Entity, FontWeight, InteractiveElement as _, IntoElement,
         ParentElement as _, StatefulInteractiveElement as _, Styled as _, div, px,
     },
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised},
+    widgets::{FluentBuilder as _, TestSupportExt as _, raised, spinner},
 };
 
 use super::threads::{Place, PrThreadsState, flat, go_button};
@@ -251,8 +251,8 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                 .test_support()
                 .when(s.is_submitting(), |d| {
                     d.flex().items_center().gap(px(6.)).child(
-                        div().id("pr-submit-spinner").test_support().child(icon(
-                            Icon::LoaderCircle,
+                        div().id("pr-submit-spinner").test_support().child(spinner(
+                            "pr-submit-spinner-glyph",
                             px(13.),
                             p.text.hsla(),
                         )),
