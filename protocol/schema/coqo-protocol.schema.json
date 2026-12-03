@@ -17764,7 +17764,7 @@
         },
         {
           "const": "never",
-          "description": "No skeletons: `propose_skeleton` and `await_skeleton` are not offered.",
+          "description": "No skeletons: `propose_skeleton` is not offered.",
           "type": "string"
         }
       ]
@@ -17800,7 +17800,7 @@
       "type": "object"
     },
     "SkeletonOutcome": {
-      "description": "How a proposal ended, and what the user said: what `propose_skeleton`\n(and `await_skeleton`) returns to the agent. Approving and sending back\n(#275) produce it; the daemon also makes one when a revision is\nsuperseded. The decisions' answers are on the skeleton itself.",
+      "description": "How a proposal ended, and what the user said: what the agent hears with\nthe session's next prompt. Approving and sending back\n(#275) produce it; the daemon also makes one when a revision is\nsuperseded. The decisions' answers are on the skeleton itself.",
       "properties": {
         "at": {
           "description": "When, Unix milliseconds.",

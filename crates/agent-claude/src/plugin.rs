@@ -305,6 +305,9 @@ mod tests {
             "keeps their edits as they are, and applies every comment",
             "what changed since the last revision",
             "ask_question",
+            // The call returns at once, so the chat is free while the
+            // user reviews.
+            "the call returns at once: end your turn",
         ] {
             assert!(skill.contains(rule), "the skill does not say: {rule}");
         }

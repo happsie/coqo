@@ -5886,7 +5886,7 @@ export type SkeletonModeResult = {
   mode: SkeletonMode;
 };
 
-/** How a proposal ended, and what the user said: what `propose_skeleton` (and `await_skeleton`) returns to the agent. Approving and sending back (#275) produce it; the daemon also makes one when a revision is superseded. The decisions' answers are on the skeleton itself. */
+/** How a proposal ended, and what the user said: what the agent hears with the session's next prompt. Approving and sending back (#275) produce it; the daemon also makes one when a revision is superseded. The decisions' answers are on the skeleton itself. */
 export type SkeletonOutcome = {
   /** When, Unix milliseconds. */
   at: number;
