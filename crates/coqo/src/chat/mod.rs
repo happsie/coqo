@@ -39,6 +39,7 @@ pub mod diff;
 pub mod list;
 pub mod rename;
 pub mod tab;
+mod tool_text;
 pub mod transcript;
 
 use coqo_protocol::methods::{

@@ -21,7 +21,7 @@
 
 use std::ops::Range;
 
-use coqo_protocol::methods::agents::{ToolCallContent, ToolCallStatus};
+use coqo_protocol::methods::agents::{ToolCallContent, ToolCallStatus, ToolKind};
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
@@ -37,6 +37,7 @@ use super::{ChatTab, kind_icon, tool_title};
 use crate::chat::{
     OpenLocation, OpenTerminal,
     ansi::{self, Color, Styled},
+    tool_text,
     transcript::{Live, ToolEntry, block_text},
 };
 
@@ -402,12 +403,29 @@ impl ChatTab {
                 ToolCallContent::Content { content } => Some(block_text(content)),
                 ToolCallContent::Terminal { .. } | ToolCallContent::Diff { .. } => None,
             })
+            .filter(|t| !t.trim().is_empty())
             .collect();
         if !text.is_empty() {
-            let text = text.join("\n");
-            if tool.children.is_empty() {
-                body = body.child(output_block(&text, &p));
+            if tool.children.is_empty()
+                && matches!(call.kind, ToolKind::Think | ToolKind::SwitchMode)
+            {
+                // Reasoning or a plan: prose, written as markdown.
+                body = body.child(
+                    div()
+                        .id(("chat-tool-prose", ix))
+                        .test_support()
+                        .font_family(m.font_ui.clone())
+                        .text_size(m.text_sm)
+                        .child(markdown(("chat-tool-md", ix), text.join("\n\n"))),
+                );
+            } else if tool.children.is_empty() {
+                // Each block on its own, so one's fence or numbering doesn't
+                // run into the next.
+                for (n, text) in text.iter().enumerate() {
+                    body = body.child(self.output_block(ix, n, text, cx));
+                }
             } else if tool.live() == Live::Done {
+                let text = text.join("\n");
                 // A subagent's report.
                 body = body.child(
                     div()
@@ -494,6 +512,47 @@ impl ChatTab {
             .into_any_element()
     }
 
+    /// A tool's text content, laid out as output ([`tool_text::format`]):
+    /// its first [`MAX_OUTPUT_LINES`] lines, line numbers dim.
+    fn output_block(&self, ix: usize, n: usize, text: &str, cx: &Context<Self>) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let formatted = tool_text::format(text);
+        let lines = formatted.text.lines().count();
+        let end = formatted
+            .text
+            .match_indices('\n')
+            .nth(MAX_OUTPUT_LINES.saturating_sub(1))
+            .map_or(formatted.text.len(), |(i, _)| i);
+        let dim = HighlightStyle {
+            color: Some(p.text_subtle.hsla()),
+            ..HighlightStyle::default()
+        };
+        let gutter = formatted
+            .gutter
+            .iter()
+            .filter(|r| r.end <= end)
+            .map(|r| (r.clone(), dim))
+            .collect::<Vec<_>>();
+        let shown = StyledText::new(formatted.text[..end].to_owned()).with_highlights(gutter);
+        div()
+            .id(ElementId::Name(format!("chat-tool-text-{ix}-{n}").into()))
+            .test_support()
+            .p(px(10.))
+            .rounded(px(8.))
+            .bg(p.panel.hsla())
+            .text_color(p.text_muted.hsla())
+            .child(shown)
+            .when(lines > MAX_OUTPUT_LINES, |d| {
+                d.child(
+                    div()
+                        .pt_1()
+                        .text_color(p.text_subtle.hsla())
+                        .child(format!("… {} more lines", lines - MAX_OUTPUT_LINES)),
+                )
+            })
+            .into_any_element()
+    }
+
     /// One call that ran under another: a status glyph, its kind and title,
     /// and its elapsed time while it runs.
     fn render_child(
@@ -546,33 +605,6 @@ impl ChatTab {
             })
             .into_any_element()
     }
-}
-
-/// Plain tool output: its first [`MAX_OUTPUT_LINES`] lines.
-fn output_block(text: &str, p: &coqo_ui::Palette) -> AnyElement {
-    let lines: Vec<&str> = text.lines().collect();
-    let shown = lines
-        .iter()
-        .take(MAX_OUTPUT_LINES)
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n");
-    div()
-        .p(px(10.))
-        .rounded(px(8.))
-        .bg(p.panel.hsla())
-        .text_color(p.text_muted.hsla())
-        .whitespace_normal()
-        .child(shown)
-        .when(lines.len() > MAX_OUTPUT_LINES, |d| {
-            d.child(
-                div()
-                    .pt_1()
-                    .text_color(p.text_subtle.hsla())
-                    .child(format!("… {} more lines", lines.len() - MAX_OUTPUT_LINES)),
-            )
-        })
-        .into_any_element()
 }
 
 impl ChatTab {

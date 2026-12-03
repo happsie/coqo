@@ -2758,6 +2758,37 @@ fn tool_rows_screenshots() {
                 75_000,
             )
         }),
+        // A file read and a failure as the Claude adapter sends them: in a
+        // fence, the file's lines numbered with tabs (#771).
+        SessionUpdate::ToolCall(ToolCall {
+            content: vec![ToolCallContent::Content {
+                content: ContentBlock::text(
+                    "```\n8\tuse crate::money::Money;\n9\t\n10\tpub struct Cart {\n11\t\titems: \
+                     Vec<Item>,\n12\t}\n```",
+                ),
+            }],
+            ..call(
+                "read",
+                "Read src/cart.rs (8 - 12)",
+                ToolKind::Read,
+                ToolCallStatus::Completed,
+                20_000,
+            )
+        }),
+        SessionUpdate::ToolCall(ToolCall {
+            content: vec![ToolCallContent::Content {
+                content: ContentBlock::text(
+                    "```\n<tool_use_error>File does not exist.</tool_use_error>\n```",
+                ),
+            }],
+            ..call(
+                "missing",
+                "Read src/coupon.rs",
+                ToolKind::Read,
+                ToolCallStatus::Failed,
+                10_000,
+            )
+        }),
     ];
     for (name, appearance) in [
         ("tools-dark", Appearance::Dark),
@@ -2774,7 +2805,9 @@ fn tool_rows_screenshots() {
                     chat.set_preview(fixture_info(), "Claude Code", cx);
                     chat.set_clock(NOW);
                     chat.apply((1..).zip(updates).collect(), cx);
-                    chat.expand(3);
+                    for ix in [3, 7, 8] {
+                        chat.expand(ix);
+                    }
                     chat
                 });
                 shell.dock().update(cx, |dock, cx| {
