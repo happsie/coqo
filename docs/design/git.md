@@ -39,7 +39,7 @@ From top to bottom:
   - `Enter` commits and `Shift+Enter` adds a newline.
   - Below it are two buttons:
     - **Commit** fills the row. With something staged and a message typed, it is the sage primary button "Commit N files"; otherwise it is raised, in `text_subtle`.
-    - **Draft** sits to its right (#224, ADR 0024). It is raised, with the sparkles icon, and asks an agent (the user's own Claude Code) for a conventional-commit message for what is staged. The tooltip names the agent.
+    - **Draft** sits to its right (#224, ADR 0024). It is raised, with the sparkles icon, and asks an agent (the user's own Claude Code) for a commit message for what is staged, following the "Commit message instructions" setting (`git.commit_message_prompt`, Settings → Git; Conventional Commits by default). The tooltip names the agent.
       - While it works, it reads "Drafting…" in `sand` with a loader icon. A click cancels, and the commit box keeps what it had.
       - The reply replaces the commit box's text, to edit before committing.
       - With nothing staged, no agent available, or coqod down, it is in `text_subtle` and does nothing; the tooltip says why.

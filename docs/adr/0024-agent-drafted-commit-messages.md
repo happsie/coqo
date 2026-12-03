@@ -35,10 +35,8 @@ A user's chat was never used. A draft in the middle of a conversation would inte
 
 **The prompt.** One text block:
 - **The ask:**
-  - a Conventional Commits message only: `type(scope): summary` in the imperative, at most 72 characters, then an optional body wrapped at 72 columns;
-  - in the style of the repository's recent commits;
-  - no preamble and no code fences;
-  - "don't use any tools and don't change any files".
+  - fixed: "write a commit message for the staged changes below", "reply with the commit message only: no preamble, no explanation, no code fences", and "don't use any tools and don't change any files";
+  - the guidance on how to write the message comes from the **`git.commit_message_prompt`** setting (Settings → Git, "Commit message instructions", a multi-line text field; a workspace value overrides the user's). Its default, `DEFAULT_COMMIT_MESSAGE_PROMPT` in `coqo-protocol` (re-exported by `coqo-git`), is Conventional Commits: `type(scope): summary` in the imperative, at most 72 characters, then an optional body wrapped at 72 columns, in the style of the repository's recent commits. An empty value falls back to it.
 - **Recent commits:** the last 10 commit subjects (`git/log`), so the type and scope habits match.
 - **Staged files:** `git/diffFiles` `HEAD` → index, listed with their change kind and line counts (at most 200).
 - **The diff:** `git/diff` for each file, printed as `git diff` does.

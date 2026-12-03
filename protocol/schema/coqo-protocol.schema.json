@@ -5620,6 +5620,11 @@
           "type": "string"
         },
         {
+          "const": "text",
+          "description": "Multi-line free text: a text area under the field's title.",
+          "type": "string"
+        },
+        {
           "const": "integer",
           "description": "A whole number: a text field.",
           "type": "string"

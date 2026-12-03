@@ -45,6 +45,7 @@ fn field_info(s: &Setting) -> FieldInfo {
         kind: match s.ty {
             SettingType::Boolean => FieldKind::Boolean,
             SettingType::String => FieldKind::String,
+            SettingType::Text => FieldKind::Text,
             SettingType::Integer => FieldKind::Integer,
             SettingType::Number => FieldKind::Number,
             SettingType::Enum => FieldKind::Enum,

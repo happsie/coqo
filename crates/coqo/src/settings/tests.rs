@@ -261,6 +261,53 @@ fn workspace_scope_writes_the_workspaces_file() {
 }
 
 #[test]
+fn a_text_field_is_multi_line_and_saves_its_newlines() {
+    use coqo_ui::gpui::Focusable as _;
+    const KEY: &str = "git.commit_message_prompt";
+    let mut ui = open_ui("");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-git"));
+    ui.click("settings-nav-git");
+    ui.wait_for("the field", |ui| ui.shows(&format!("setting-{KEY}")));
+    let input = ui
+        .page()
+        .and_then(|page| ui.cx.read(|cx| page.read(cx).input_for(KEY)))
+        .expect("the field's input");
+    // Pre-filled with the default guidance, under the title: full width.
+    assert_eq!(
+        ui.cx.read(|cx| input.read(cx).text(cx)),
+        coqo_protocol::methods::settings::DEFAULT_COMMIT_MESSAGE_PROMPT
+    );
+    let bounds = ui.frame(|window, _| window.try_find(name(&format!("setting-{KEY}"))).unwrap());
+    assert!(
+        bounds.bounds().size.width > px(400.),
+        "full width, not the 260 px box: {bounds:?}"
+    );
+    // Typing a newline (Enter inserts one) is saved as part of the value.
+    ui.frame(|window, cx| {
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        input.update(cx, |input, cx| input.set_text("", window, cx));
+        window.input("Line one", cx);
+        window.press("enter", cx);
+        window.input("Line two", cx);
+    });
+    ui.cx.run_until_parked();
+    assert_eq!(
+        ui.cx.read(|cx| input.read(cx).text(cx)),
+        "Line one\nLine two"
+    );
+    ui.cx.executor().advance_clock(page::SAVE_PAUSE);
+    ui.wait_for("the saved value", |ui| {
+        ui.cx.read(|cx| {
+            super::get(cx)
+                .value(KEY, None)
+                .is_some_and(|v| v.as_str() == Some("Line one\nLine two"))
+        })
+    });
+}
+
+#[test]
 fn text_values_parse_by_kind() {
     use coqo_protocol::methods::settings::FieldKind;
     use serde_json::json;
@@ -270,6 +317,10 @@ fn text_values_parse_by_kind() {
     assert_eq!(
         page::parse_text(FieldKind::StringList, "a, b,,c"),
         Ok(json!(["a", "b", "c"]))
+    );
+    assert_eq!(
+        page::parse_text(FieldKind::Text, " a\nb \n"),
+        Ok(json!("a\nb"))
     );
     assert_eq!(page::value_text(&json!(["a", "b"])), "a, b");
     assert_eq!(page::choice_label("on-save"), "On save");

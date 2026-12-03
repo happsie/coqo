@@ -165,7 +165,12 @@ pub fn register_page(cx: &mut App, page: CustomPage) {
 }
 
 /// How long a text field waits after the last keystroke to save.
-const SAVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
+/// How tall a multi-line text field is: from this many rows ...
+const TEXT_MIN_ROWS: usize = 4;
+/// ... to this many, then it scrolls.
+const TEXT_MAX_ROWS: usize = 12;
+
+pub(super) const SAVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(700);
 
 /// The section order of a schema section without one.
 const DEFAULT_ORDER: i32 = 1000;
@@ -405,13 +410,21 @@ impl SettingsPage {
             _ => "",
         };
         let text = value_text(current);
+        let kind = field.kind;
         let input = cx.new(|cx| {
-            let mut input = PromptInput::new(placeholder, 1, 1, window, cx);
+            let mut input = if kind == FieldKind::Text {
+                // A text area: Enter is a newline, and it grows to a point.
+                let mut input =
+                    PromptInput::new(placeholder, TEXT_MIN_ROWS, TEXT_MAX_ROWS, window, cx);
+                input.set_submit_on_enter(false, cx);
+                input
+            } else {
+                PromptInput::new(placeholder, 1, 1, window, cx)
+            };
             input.set_text(text, window, cx);
             input
         });
         let key = field.key.clone();
-        let kind = field.kind;
         let sub = cx.subscribe(&input, move |this, input, event: &PromptInputEvent, cx| {
             match event {
                 PromptInputEvent::Submit => {
@@ -442,6 +455,12 @@ impl SettingsPage {
         self._subscriptions.push(sub);
         self.inputs.insert(slot, input.clone());
         input
+    }
+
+    /// The text input made for `key` in the user's scope.
+    #[cfg(test)]
+    pub(super) fn input_for(&self, key: &str) -> Option<Entity<PromptInput>> {
+        self.inputs.get(&(false, key.to_owned())).cloned()
     }
 
     fn custom_page(
@@ -506,6 +525,7 @@ pub fn value_text(value: &Value) -> String {
 
 /// A text field's text as a value of `kind`.
 pub fn parse_text(kind: FieldKind, text: &str) -> Result<Value, String> {
+    // Outer whitespace goes; a Text value keeps its inner newlines.
     let text = text.trim();
     match kind {
         FieldKind::Integer => text
@@ -530,7 +550,7 @@ pub fn parse_text(kind: FieldKind, text: &str) -> Result<Value, String> {
             "false" => Ok(Value::Bool(false)),
             _ => Err("Enter true or false.".to_owned()),
         },
-        FieldKind::String | FieldKind::Enum => Ok(Value::String(text.to_owned())),
+        FieldKind::String | FieldKind::Text | FieldKind::Enum => Ok(Value::String(text.to_owned())),
     }
 }
 
@@ -980,6 +1000,7 @@ impl SettingsPage {
             .map(|p| p.message.clone())
             .or_else(|| self.input_errors.get(&field.key).cloned());
         let key = field.key.clone();
+        let wide = field.kind == FieldKind::Text;
         let control: AnyElement = match field.kind {
             FieldKind::Boolean => {
                 let on = current.as_bool().unwrap_or(false);
@@ -1015,6 +1036,21 @@ impl SettingsPage {
             _ if fonts::is_family_key(&field.key) => {
                 self.render_font_control(&key, &current, window, cx)
             }
+            FieldKind::Text => {
+                let input = self.input(field, &current, window, cx);
+                let t = cx.tokens();
+                div()
+                    .id(SharedString::from(format!("setting-{key}")))
+                    .test_support()
+                    .w_full()
+                    .px(px(10.))
+                    .py(px(5.))
+                    .rounded(px(9.))
+                    .bg(t.palette.ground.hsla())
+                    .text_size(t.metrics.text_sm)
+                    .child(input)
+                    .into_any_element()
+            }
             _ => {
                 let input = self.input(field, &current, window, cx);
                 let t = cx.tokens();
@@ -1046,6 +1082,7 @@ impl SettingsPage {
                 .on_click(cx.listener(move |this, _, _, cx| this.write(&key, None, cx)))
         });
         let user_only = workspace.is_some() && field.scope == FieldScope::User;
+        let mut control = Some(control);
         div()
             .flex()
             .flex_col()
@@ -1091,8 +1128,9 @@ impl SettingsPage {
                             }),
                     )
                     .children(reset)
-                    .when(!user_only, |d| d.child(control)),
+                    .when(!user_only && !wide, |d| d.child(control.take().unwrap())),
             )
+            .when(!user_only && wide, |d| d.child(control.take().unwrap()))
             .when_some(problem, |d, problem| {
                 d.child(
                     div()
