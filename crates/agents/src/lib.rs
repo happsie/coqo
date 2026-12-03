@@ -53,6 +53,7 @@ mod criteria;
 mod error;
 mod feed;
 mod fold;
+mod images;
 mod manager;
 mod provider;
 mod registry;

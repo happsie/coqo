@@ -507,6 +507,22 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             DROP TABLE IF EXISTS ai_review_drafts;
         ",
     },
+    Migration {
+        version: 25,
+        name: "prompt images",
+        // Images the user attached to prompts (#745), by the sha256 of their
+        // bytes. A session's transcript records an image as a
+        // `coqo-blob:<hash>` reference, so the bytes are stored once and
+        // never replayed through the update log.
+        sql: "
+            CREATE TABLE prompt_images (
+                hash       TEXT    PRIMARY KEY,
+                mime_type  TEXT    NOT NULL,
+                data       BLOB    NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

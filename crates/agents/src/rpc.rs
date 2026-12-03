@@ -7,7 +7,8 @@
 
 use coqo_protocol::methods::agents::CriterionAuthor;
 use coqo_protocol::methods::agents::{
-    Cancel, Changes, ChatCommand, Close, Create, DeletePermissionRule, Get, List, PermissionRules,
+    Cancel, Changes, ChatCommand, Close, Create, DeletePermissionRule, Get, ImageData, List,
+    PermissionRules,
     Prompt, Providers, Rename, Reopen, RespondPermission, Retry, RunAction, SetConfigOption,
     SetCriteria, SetMode, SetSkeletonMode, SetStatus, Tools, Updates,
 };
@@ -32,6 +33,7 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
     let get = m.clone();
     let create = m.clone();
     let prompt = m.clone();
+    let image = m.clone();
     let cancel = m.clone();
     let respond = m.clone();
     let set_mode = m.clone();
@@ -79,6 +81,10 @@ pub fn register(router: Router, manager: SessionManager) -> Router {
         .method_with::<Prompt, _, _>(Access::daemon(), move |_, p| {
             let m = prompt.clone();
             async move { m.prompt(&p.session, p.content).await.map_err(Into::into) }
+        })
+        .method_with::<ImageData, _, _>(Access::daemon(), move |_, p| {
+            let r = image.image(&p.hash).map_err(Into::into);
+            async move { r }
         })
         .method_with::<Cancel, _, _>(Access::daemon(), move |_, p| {
             let m = cancel.clone();

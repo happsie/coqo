@@ -92,6 +92,8 @@
 //!   `background` and `subagent` send their tool calls with no `_meta`
 //!   (`tool`'s title is the name), and `usage` its `usage_update` with
 //!   none.
+//! - `FAKE_ACP_NO_IMAGES=1`: `initialize` doesn't advertise
+//!   `promptCapabilities.image` (#745).
 //! - `FAKE_ACP_LOG=<file>`: appends one JSON line per event: `start` (argv
 //!   pid, argv and the `CLAUDE*`/`FAKE_ACP*` variables), then
 //!   each request with its params.
@@ -1093,6 +1095,11 @@ pub async fn run_fake_agent() -> Result<(), agent_client_protocol::Error> {
                         .agent_capabilities(
                             acp::AgentCapabilities::new()
                                 .load_session(true)
+                                .prompt_capabilities(
+                                    acp::PromptCapabilities::new()
+                                        .image(!flag("FAKE_ACP_NO_IMAGES"))
+                                        .embedded_context(true),
+                                )
                                 .session_capabilities(sessions),
                         )
                         .agent_info(acp::Implementation::new("coqo-fake-acp-agent", "0.0.0")),

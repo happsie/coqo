@@ -2553,6 +2553,20 @@ export type IdleStatus = {
   stopServicesAfterSecs?: number | null;
 };
 
+/** Params of `agents/image`. */
+export type ImageParams = {
+  /** The image's hash, from its `coqo-blob:` URI. */
+  hash: string;
+};
+
+/** Result of `agents/image`. */
+export type ImageResult = {
+  /** Base64 data. */
+  data: string;
+  /** MIME type, such as `image/png`. */
+  mimeType: string;
+};
+
 /** Params of [`ImportWalkthrough`]. */
 export type ImportParams = {
   /** The change request. */
@@ -3964,7 +3978,7 @@ export type ProjectInfo = {
 
 /** Params of `sessions/prompt`. */
 export type PromptParams = {
-  /** The prompt: text, `@`-mentions as resource links, embedded selections. */
+  /** The prompt: text, `@`-mentions as resource links, embedded selections, images (with data, or a stored image by reference). */
   content: Array<ContentBlock>;
   /** The session. */
   session: SessionId;
@@ -7308,6 +7322,8 @@ export interface Requests {
   "sessions/create": { params: CreateSessionParams; result: SessionInfo };
   /** Start a turn; it runs in the daemon and streams on sessions/updates. (client→server) */
   "sessions/prompt": { params: PromptParams; result: PromptResult };
+  /** The bytes of an image a prompt carried, by its coqo-blob: hash. (client→server) */
+  "agents/image": { params: ImageParams; result: ImageResult };
   /** Cancel the running turn. Result is true if one was running. (client→server) */
   "sessions/cancel": { params: SessionParams; result: boolean };
   /** Answer a pending permission request. (client→server) */

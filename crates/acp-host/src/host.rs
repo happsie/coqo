@@ -610,6 +610,10 @@ pub(crate) struct AgentCaps {
     /// prompt (`append` mode at least) on `session/new`, `load` and
     /// `resume`.
     pub system_prompt: bool,
+    /// `promptCapabilities.image`: prompts may carry images.
+    pub image: bool,
+    /// `promptCapabilities.embeddedContext`: prompts may embed resources.
+    pub embedded_context: bool,
 }
 
 /// One live ACP connection.
@@ -1016,6 +1020,8 @@ async fn connect(
                     resume: caps.session_capabilities.resume.is_some(),
                     close: caps.session_capabilities.close.is_some(),
                     system_prompt: caps.session_capabilities.system_prompt.is_some(),
+                    image: caps.prompt_capabilities.image,
+                    embedded_context: caps.prompt_capabilities.embedded_context,
                 },
                 closed: AtomicBool::new(false),
             });

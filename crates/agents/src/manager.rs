@@ -42,7 +42,7 @@ use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestionKind, AgentState, AgentStatus, AgentTools, ChatCommandParams, ChatCommandResult,
     ConfigValue, ContentBlock, CreateSessionParams, CriterionAuthor, EDITOR_TOOLS_SERVER,
-    EditorTools, ListSessionsParams, ModeChange, PermissionOptionKind, PermissionOutcome,
+    EditorTools, ImageResult, ListSessionsParams, ModeChange, PermissionOptionKind, PermissionOutcome,
     PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId, PromptResult,
     PromptSource, ProviderInfo, QuestionAnswer, RunActionParams, SessionId, SessionInfo,
     SessionList, SessionOrigin, SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams,
@@ -59,6 +59,7 @@ use tokio::sync::{broadcast, oneshot};
 use crate::error::AgentError;
 use crate::feed::{Page, feed};
 use crate::fold::Fold;
+use crate::images;
 use crate::provider::{
     ActionRequest, AgentUpdate, EventSink, KeepAlive, McpServer, PermissionAsk, ProviderError,
     ProviderSession, ResumeRequest, SessionContext, SessionEvents, TURN_BUSY_PREFIX,
@@ -1291,6 +1292,12 @@ impl SessionManager {
         running.into_iter().map(|(_, id)| id).collect()
     }
 
+    /// A stored prompt image (`agents/image`, #745).
+    pub fn image(&self, hash: &str) -> Result<ImageResult> {
+        let (mime_type, data) = images::load(&self.inner.store, hash)?;
+        Ok(ImageResult { mime_type, data })
+    }
+
     /// Sessions, most recently updated first, and the `sessions/changes`
     /// seq they reflect.
     pub fn list(&self, params: &ListSessionsParams) -> Result<SessionList> {
@@ -1454,6 +1461,23 @@ impl SessionManager {
             }
         };
         check(&lock(&s.state))?;
+        // Images are stored once and the transcript records references
+        // (#745); the agent gets the bytes back below.
+        let content = if images::has_images(&content) {
+            let provider = lock(&s.state).info().provider.clone();
+            let takes_images = inner
+                .providers
+                .provider(&provider)
+                .is_some_and(|p| p.capabilities().images);
+            if !takes_images {
+                return Err(AgentError::InvalidParams(
+                    "this agent doesn't take images".into(),
+                ));
+            }
+            images::stash(&inner.store, content, now())?
+        } else {
+            content
+        };
         let live = inner.ensure_live(&s).await?;
         // A session started from another's transcript sends it with the
         // user's first prompt (commands from Settings don't count).
@@ -1480,7 +1504,7 @@ impl SessionManager {
         };
         let mut sent: Vec<ContentBlock> = context.into_iter().map(ContentBlock::text).collect();
         sent.extend(notes.iter().map(|n| ContentBlock::text(n.text.clone())));
-        sent.extend(content.iter().cloned());
+        sent.extend(images::fill(&inner.store, content.clone())?);
 
         let (turn, seq) = {
             let mut st = lock(&s.state);
