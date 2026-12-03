@@ -22338,7 +22338,7 @@
           ]
         },
         "changes": {
-          "description": "Changed files, staged or not, untracked included; absent when its\nstatus could not be read (its folder is gone).",
+          "description": "Changed files, staged or not, untracked included; absent when its\nstatus could not be read (its folder is gone) or was not asked for\n([`WorktreesParams::changes`]).",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -22405,6 +22405,28 @@
       "required": [
         "path",
         "since"
+      ],
+      "type": "object"
+    },
+    "WorktreesParams": {
+      "description": "Params of [`Worktrees`].",
+      "properties": {
+        "changes": {
+          "description": "Count each worktree's changed files (default `true`). Counting reads\nthe status of every worktree, which takes long on a large\nrepository; without it the list is `git worktree list` alone and\nevery [`Worktree::changes`] is absent. The switcher asks without,\nshows the list, then asks with.",
+          "type": "boolean"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root; its repository is the one whose work tree contains it."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
       ],
       "type": "object"
     },
@@ -23426,7 +23448,7 @@
       "direction": "client→server",
       "kind": "request",
       "params": {
-        "$ref": "#/$defs/RepoParams"
+        "$ref": "#/$defs/WorktreesParams"
       },
       "result": {
         "$ref": "#/$defs/WorktreesResult"

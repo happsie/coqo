@@ -373,6 +373,9 @@ fn two_agents_work_in_two_worktrees_without_interference() {
     let b = ui.current().unwrap();
     let b_dir = b_dir.canonicalize().unwrap();
     assert_eq!(b.project, main.project);
+    // Another worktree of the same repository: the list is kept, so the
+    // next open shows it at once.
+    assert_eq!(ui.listed().len(), 3);
     // Three workspaces, one project on the rail.
     ui.wait_for("the rail to group them", |ui| {
         ui.cx
@@ -854,6 +857,43 @@ fn names(list: &[coqo_protocol::methods::git::Worktree]) -> Vec<&str> {
     list.iter()
         .map(|w| w.path.rsplit('/').next().unwrap())
         .collect()
+}
+
+#[test]
+fn a_list_without_counts_keeps_the_counts_shown_until_new_ones_land() {
+    use coqo_protocol::methods::git::WorktreesResult;
+    let counted = |list: Vec<(&str, Option<u32>)>| WorktreesResult {
+        worktrees: list
+            .into_iter()
+            .map(|(path, changes)| coqo_protocol::methods::git::Worktree {
+                changes,
+                ..wt(path, path == "/r/main")
+            })
+            .collect(),
+        worktrees_dir: "/r-worktrees".into(),
+    };
+    let shown = counted(vec![
+        ("/r/main", Some(2)),
+        ("/r/a", Some(0)),
+        ("/r/gone", Some(1)),
+    ]);
+    // The fast list: no counts, a new worktree, one removed.
+    let fresh = counted(vec![("/r/main", None), ("/r/a", None), ("/r/new", None)]);
+    let merged = super::with_counts_of(fresh.clone(), Some(&shown));
+    let counts: Vec<_> = merged.worktrees.iter().map(|w| w.changes).collect();
+    assert_eq!(counts, [Some(2), Some(0), None]);
+    // Nothing shown before: nothing to keep.
+    assert_eq!(super::with_counts_of(fresh.clone(), None), fresh);
+    // The counted list wins over what was shown.
+    let recount = counted(vec![
+        ("/r/main", Some(5)),
+        ("/r/a", Some(1)),
+        ("/r/new", Some(0)),
+    ]);
+    assert_eq!(
+        super::with_counts_of(recount.clone(), Some(&shown)),
+        recount
+    );
 }
 
 #[test]

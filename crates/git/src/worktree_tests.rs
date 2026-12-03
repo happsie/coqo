@@ -74,6 +74,40 @@ fn worktrees_made_outside_coqo_are_listed_as_git_lists_them() {
 }
 
 #[test]
+fn counts_the_changes_of_many_worktrees_in_order() {
+    let (tmp, f) = fixture();
+    f.write("a.txt", "one\n");
+    f.commit_all("first");
+    // More worktrees than run at once, each with as many changes as its
+    // number, so a count landing in the wrong place shows.
+    let mut paths = vec![f.path().to_path_buf()];
+    for n in 1..=6 {
+        let dir = tmp.path().join(format!("wt-{n}"));
+        f.git(&["worktree", "add", "-q", "--detach", dir.to_str().unwrap()]);
+        for file in 0..n {
+            std::fs::write(dir.join(format!("new-{file}.txt")), "x\n").unwrap();
+        }
+        paths.push(dir);
+    }
+    paths.push(tmp.path().join("gone"));
+    let paths: Vec<&std::path::Path> = paths.iter().map(PathBuf::as_path).collect();
+    let counts = open(f.path()).worktrees_changes(&paths);
+    assert_eq!(
+        counts,
+        [
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(5),
+            Some(6),
+            None
+        ]
+    );
+}
+
+#[test]
 fn adds_worktrees_beside_the_repository() {
     let (tmp, f) = fixture();
     f.write("a.txt", "one\n");

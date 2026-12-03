@@ -32,13 +32,21 @@
 //! "Claude working · from <chat>". The work stays that chat's, so the
 //! project's rail button already counts it.
 //!
+//! **Fast** (#649 follow-up): counting the changes reads every worktree's
+//! status, which on a large repository with many worktrees takes long (the
+//! longest on macOS). The list asks for the worktrees alone first and
+//! shows them, then asks again with the counts ([`with_counts_of`] keeps
+//! the counts it showed until the new ones land). A switch to another
+//! worktree of the same repository keeps the list, so the next open shows
+//! it at once while it is fetched again.
+//!
 //! [`SessionInfo::worktrees`]: coqo_protocol::methods::agents::SessionInfo::worktrees
 
 use coqo_protocol::methods::{
     agents::{AgentState, SessionInfo},
     git::{
         self as gm, AddWorktreeParams, Branch, GitChangeKind, RemoveWorktreeParams, RepoParams,
-        Worktree, WorktreesResult,
+        Worktree, WorktreesParams, WorktreesResult,
     },
     workspace::WorkspaceInfo,
 };
@@ -300,9 +308,20 @@ impl WorktreeSwitcher {
                     this.refresh(cx);
                 }
             }),
-            cx.subscribe(&workspaces, |this, _, event, cx| {
+            cx.subscribe(&workspaces, |this, workspaces, event, cx| {
                 if *event == WorkspacesEvent::CurrentChanged {
-                    this.list = None;
+                    // Another worktree of the same repository lists the
+                    // same worktrees: keep them to show at once.
+                    let root = workspaces
+                        .read(cx)
+                        .current()
+                        .and_then(|w| w.roots.first().map(|r| r.path.clone()));
+                    let same_repo = this.list.as_ref().is_some_and(|l| {
+                        root.is_some_and(|root| l.worktrees.iter().any(|w| w.path == root))
+                    });
+                    if !same_repo {
+                        this.list = None;
+                    }
                     this.removal = None;
                     this.error = None;
                     if this.open {
@@ -439,20 +458,54 @@ impl WorktreeSwitcher {
         let (Some(repo), Some(daemon)) = (self.repo(cx), Self::daemon(cx)) else {
             return;
         };
-        let listed = daemon.read(cx).request::<gm::Worktrees>(repo);
+        // Both at once: the list alone comes back in a few ms, the counts
+        // after every worktree's status.
+        let (listed, counted) = {
+            let daemon = daemon.read(cx);
+            let listed = daemon.request::<gm::Worktrees>(WorktreesParams {
+                changes: false,
+                ..repo.clone().into()
+            });
+            (listed, daemon.request::<gm::Worktrees>(repo.into()))
+        };
         self.loading = true;
         self._request = Some(cx.spawn(async move |this, cx| {
-            let result = listed.await;
+            let listed = listed.await;
+            let shown = this.update(cx, |this, cx| {
+                cx.notify();
+                this.show_listed(listed, false)
+            });
+            if !matches!(shown, Ok(true)) {
+                return;
+            }
+            let counted = counted.await;
             this.update(cx, |this, cx| {
-                this.loading = false;
-                match result {
-                    Ok(list) => this.list = Some(list),
-                    Err(err) => this.error = Some(format!("Couldn't list the worktrees: {err}")),
-                }
+                this.show_listed(counted, true);
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// Show a `git/worktrees` answer, `done` when it is the last one of a
+    /// [`refresh`](Self::refresh). Whether it was shown (not an error).
+    fn show_listed(
+        &mut self,
+        result: Result<WorktreesResult, crate::daemon::DaemonError>,
+        done: bool,
+    ) -> bool {
+        match result {
+            Ok(list) => {
+                self.list = Some(with_counts_of(list, self.list.as_ref()));
+                self.loading &= !done;
+                true
+            }
+            Err(err) => {
+                self.loading = false;
+                self.error = Some(format!("Couldn't list the worktrees: {err}"));
+                false
+            }
+        }
     }
 
     /// Switch the window to the worktree at `path`: its workspace, or a new
@@ -740,6 +793,30 @@ impl WorktreeSwitcher {
 
 /// Whether a worktree's folder is just its branch's name (`feature/login`
 /// in `feature-login`, as new worktrees are named).
+/// `fresh`, each worktree it has no count for keeping the one `shown` had
+/// for the same folder: the list asked for without counts shows the old
+/// counts until the new ones land, not none.
+pub fn with_counts_of(
+    mut fresh: WorktreesResult,
+    shown: Option<&WorktreesResult>,
+) -> WorktreesResult {
+    let Some(shown) = shown else {
+        return fresh;
+    };
+    for wt in fresh
+        .worktrees
+        .iter_mut()
+        .filter(|w| w.changes.is_none() && !w.prunable)
+    {
+        wt.changes = shown
+            .worktrees
+            .iter()
+            .find(|old| old.path == wt.path)
+            .and_then(|old| old.changes);
+    }
+    fresh
+}
+
 fn same_name(branch: &str, folder: &str) -> bool {
     branch.replace('/', "-") == folder
 }

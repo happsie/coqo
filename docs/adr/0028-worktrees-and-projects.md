@@ -37,7 +37,7 @@ This ADR settles how worktrees are grouped, where the grouping is stored, where 
 
 **Writes go through the git CLI, in the git mod; the daemon owns them.** `mods/git` (`coqo.git@1`) gains `worktrees`, `add_worktree`, `worktree_work` and `remove_worktree`. Listing uses `git worktree list --porcelain -z`, and the writes are `git worktree add`, `remove` and `prune`, run like the mod's other writes (`LC_ALL=C`, repository environment variables cleared, arguments checked). As with every mod, it depends only on `coqo-mod-api` and third-party crates. The daemon exposes three daemon-only methods:
 
-- `git/worktrees`: the list, with each worktree's changed-file count, and the default folder for new worktrees;
+- `git/worktrees`: the list, with each worktree's changed-file count, and the default folder for new worktrees. Counting reads every worktree's status (a few at a time), which takes long on a large repository with many worktrees, so `changes: false` asks for the list alone (`git worktree list`); the switcher asks for both at once and shows the list as soon as it lands;
 - `git/addWorktree`: adds the worktree and opens a workspace on it, returning both;
 - `git/removeWorktree`: see below.
 
