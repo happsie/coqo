@@ -29,7 +29,7 @@ use coqo_ui::{
 use futures::StreamExt as _;
 
 use super::backend::{TerminalBackend, Update};
-use super::glyphs::{self, Piece, Powerline};
+use super::glyphs::{self, Coverage, Piece, Powerline};
 use super::{CopyText, KIND, PasteText, keys};
 use crate::settings::{self, Settings};
 
@@ -88,6 +88,8 @@ pub struct TerminalView {
     font_size: Pixels,
     /// `terminal.font_family`; empty is the editor font.
     font_family: SharedString,
+    /// Which characters the fonts have, by family (see [`FontCoverage`]).
+    coverage: RefCell<CoverageCache>,
     _updates: Task<()>,
     _settings: Subscription,
 }
@@ -145,6 +147,7 @@ impl TerminalView {
             scroll_px: 0.,
             font_size: px(DEFAULT_FONT_SIZE),
             font_family: SharedString::default(),
+            coverage: RefCell::default(),
             _updates: task,
             _settings: cx.observe_global::<Settings>(|this, cx| {
                 if this.refresh_font(cx) {
@@ -380,6 +383,52 @@ fn colors(style: &Style, t: &TerminalPalette) -> (Hsla, Option<Hsla>) {
     (fg, bg.map(Rgb::hsla))
 }
 
+/// What [`FontCoverage`] found so far: the terminal family it is for, and per
+/// character whether the terminal font and the symbols font have it.
+#[derive(Default)]
+struct CoverageCache {
+    family: SharedString,
+    chars: HashMap<char, (bool, bool)>,
+}
+
+/// The terminal's fonts as the text system has them.
+struct FontCoverage<'a> {
+    text_system: &'a coqo_ui::gpui::WindowTextSystem,
+    terminal: coqo_ui::gpui::FontId,
+    symbols: coqo_ui::gpui::FontId,
+    /// The terminal font's cell width at `size`.
+    cell: Pixels,
+    size: Pixels,
+    cache: &'a RefCell<CoverageCache>,
+}
+
+impl FontCoverage<'_> {
+    fn lookup(&self, c: char) -> (bool, bool) {
+        if let Some(&found) = self.cache.borrow().chars.get(&c) {
+            return found;
+        }
+        // A glyph wider or narrower than the cell (a CJK glyph in a font
+        // that has some) would shift the run, so it doesn't count.
+        let in_terminal = self
+            .text_system
+            .advance(self.terminal, self.size, c)
+            .is_ok_and(|a| (a.width - self.cell).abs() < px(0.5));
+        let in_symbols = self.text_system.advance(self.symbols, self.size, c).is_ok();
+        let found = (in_terminal, in_symbols);
+        self.cache.borrow_mut().chars.insert(c, found);
+        found
+    }
+}
+
+impl Coverage for FontCoverage<'_> {
+    fn in_terminal_font(&self, c: char) -> bool {
+        self.lookup(c).0
+    }
+    fn in_symbols_font(&self, c: char) -> bool {
+        self.lookup(c).1
+    }
+}
+
 /// A character the view paints as shapes, at a screen cell.
 struct DrawnCell {
     row: u16,
@@ -394,6 +443,7 @@ fn span_element(
     t: &TerminalPalette,
     cw: Pixels,
     lh: Pixels,
+    fonts: &dyn Coverage,
     drawn: &mut Vec<DrawnCell>,
 ) -> AnyElement {
     let (fg, bg) = colors(&span.style, t);
@@ -421,7 +471,7 @@ fn span_element(
     if s.has(flags::STRIKEOUT) {
         el = el.line_through();
     }
-    let pieces = glyphs::plan(span);
+    let pieces = glyphs::plan(span, fonts);
     if let [Piece::Text { col: 0, text }] = pieces.as_slice() {
         return el.child(text.clone()).into_any_element();
     }
@@ -436,11 +486,17 @@ fn span_element(
         };
         match piece {
             Piece::Text { col, text } => el = el.child(at(col).child(text)),
-            Piece::Symbol { col, text } => {
+            Piece::Symbol { col, text, cells } => {
+                // The symbols font's icons are one em wide, centred. One
+                // fills its cell; one with a blank cell after it is drawn
+                // about a cell and a half wide, keeping a gap before the
+                // next character, as a Nerd Font draws it in other terminals.
+                let size = if cells > 1 { cw * 1.5 } else { cw };
                 el = el.child(
                     at(col)
-                        .w(cw)
+                        .w(cw * f32::from(cells))
                         .font_family(coqo_ui::fonts::SYMBOLS_FAMILY)
+                        .text_size(size.min(lh * 0.85))
                         .child(text),
                 );
             }
@@ -529,6 +585,23 @@ impl Render for TerminalView {
             .map_or(px(7.8), |s| s.width);
         let lh = px((font_size.as_f32() * 1.4).round());
         self.cell.set((cw, lh));
+        {
+            let mut cache = self.coverage.borrow_mut();
+            if cache.family != family {
+                *cache = CoverageCache {
+                    family: family.clone(),
+                    chars: HashMap::new(),
+                };
+            }
+        }
+        let fonts = FontCoverage {
+            text_system,
+            terminal: font_id,
+            symbols: text_system.resolve_font(&font(coqo_ui::fonts::SYMBOLS_FAMILY)),
+            cell: cw,
+            size: font_size,
+            cache: &self.coverage,
+        };
         let focused = self.focus.is_focused(window);
 
         let mut grid = div()
@@ -579,7 +652,7 @@ impl Render for TerminalView {
                     .children(
                         row.spans
                             .iter()
-                            .map(|s| span_element(s, r16, &t, cw, lh, &mut drawn))
+                            .map(|s| span_element(s, r16, &t, cw, lh, &fonts, &mut drawn))
                             .collect::<Vec<_>>(),
                     ),
             );

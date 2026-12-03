@@ -5,14 +5,17 @@
 //! advance, and fonts draw box drawing and Powerline shapes with gaps at a
 //! tall line height. So the view splits every span into [`Piece`]s:
 //!
-//! - ordinary characters stay a text run in the terminal font;
+//! - characters the terminal font draws one cell wide stay a text run in it;
 //! - box drawing, block elements and Powerline separators are *drawn* as
 //!   cell-exact shapes ([`box_rects`], [`Powerline`]);
-//! - private-use icons (Nerd Font) are one glyph per cell in the bundled
-//!   symbols font;
-//! - anything else outside the terminal font's coverage (CJK, emoji) is one
-//!   glyph per cell (two for wide ones), so its fallback advance cannot shift
-//!   the characters after it.
+//! - icons the bundled symbols font has (Nerd Font private-use code points,
+//!   and the few symbols it carries elsewhere) are one glyph per cell in it;
+//! - anything else (CJK, emoji, arrows the terminal font lacks) is one glyph
+//!   per cell (two for wide ones) from whichever font has it, so its fallback
+//!   advance cannot shift the characters after it.
+//!
+//! Which font has what is asked of a [`Coverage`], so a `terminal.font_family`
+//! the user picked is routed by its real glyphs, not by a table.
 
 use coqo_protocol::methods::terminal::{Span, cell_groups};
 
@@ -21,8 +24,10 @@ use coqo_protocol::methods::terminal::{Span, cell_groups};
 pub enum Piece {
     /// Characters the terminal font draws itself, one cell each.
     Text { col: u16, text: String },
-    /// One cell group in the symbols font.
-    Symbol { col: u16, text: String },
+    /// One cell group in the symbols font, `cells` wide: an icon followed by
+    /// a blank cell takes that cell too, as a Nerd Font icon does in the
+    /// terminals prompts are made in.
+    Symbol { col: u16, text: String, cells: u16 },
     /// One cell group from whichever font has it, `cells` wide.
     Glyph { col: u16, text: String, cells: u16 },
     /// A character the view paints as shapes.
@@ -38,56 +43,58 @@ enum Kind {
     Other,
 }
 
+/// Which characters the terminal's fonts have.
+pub trait Coverage {
+    /// The terminal font has `c`, one cell wide.
+    fn in_terminal_font(&self, c: char) -> bool;
+    /// The bundled symbols font has `c`.
+    fn in_symbols_font(&self, c: char) -> bool;
+}
+
 /// Block elements, box drawing (except the diagonals) and the Powerline
 /// separators the view can paint.
 pub fn is_drawn(c: char) -> bool {
     matches!(c, '\u{2500}'..='\u{2570}' | '\u{2574}'..='\u{259F}') || Powerline::of(c).is_some()
 }
 
-fn kind(c: char) -> Kind {
+/// Unicode's private-use areas, where Nerd Font icons live.
+fn is_private_use(c: char) -> bool {
+    matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}')
+}
+
+fn kind(c: char, fonts: &dyn Coverage) -> Kind {
     if is_drawn(c) {
         Kind::Drawn
-    } else if matches!(
-        c,
-        '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{2700}'..='\u{27BF}'
-    ) || matches!(
-        c,
-        '\u{23FB}'..='\u{23FE}' | '\u{2B58}' | '\u{2665}' | '\u{26A1}'
-    ) {
-        Kind::Symbol
-    } else if c.is_ascii() || is_in_terminal_font(c) {
+    } else if c.is_ascii() {
         Kind::Text
+    } else if is_private_use(c) {
+        // Nerd Font icons come from the symbols font even when the terminal
+        // font is a patched Nerd Font: its icons are often wider than a cell.
+        if fonts.in_symbols_font(c) {
+            Kind::Symbol
+        } else {
+            Kind::Other
+        }
+    } else if fonts.in_terminal_font(c) {
+        Kind::Text
+    } else if fonts.in_symbols_font(c) {
+        Kind::Symbol
     } else {
         Kind::Other
     }
 }
 
-/// Scripts JetBrains Mono covers with its own monospaced advance.
-fn is_in_terminal_font(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00A0}'..='\u{024F}'
-            | '\u{0370}'..='\u{03FF}'
-            | '\u{0400}'..='\u{04FF}'
-            | '\u{1E00}'..='\u{1EFF}'
-            | '\u{2010}'..='\u{2027}'
-            | '\u{2030}'..='\u{205E}'
-            | '\u{2190}'..='\u{21FF}'
-            | '\u{2200}'..='\u{22FF}'
-            | '\u{25A0}'..='\u{25FF}'
-    )
-}
-
 /// Split a span into pieces. A narrow span of plain text is one `Text` piece.
-pub fn plan(span: &Span) -> Vec<Piece> {
+pub fn plan(span: &Span, fonts: &dyn Coverage) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let step: u16 = if span.wide { 2 } else { 1 };
     // The text run being built: its first column and text.
     let mut run: Option<(u16, String)> = None;
     let mut col = 0u16;
-    for group in cell_groups(&span.text) {
+    let mut groups = cell_groups(&span.text).peekable();
+    while let Some(group) = groups.next() {
         let c = group.chars().next().unwrap_or(' ');
-        let piece = match kind(c) {
+        let piece = match kind(c, fonts) {
             Kind::Text if !span.wide => {
                 run.get_or_insert_with(|| (col, String::new()))
                     .1
@@ -96,10 +103,24 @@ pub fn plan(span: &Span) -> Vec<Piece> {
                 continue;
             }
             Kind::Drawn => Piece::Drawn { col, ch: c },
-            Kind::Symbol => Piece::Symbol {
-                col,
-                text: group.to_owned(),
-            },
+            Kind::Symbol => {
+                let cells = if !span.wide && groups.next_if_eq(&" ").is_some() {
+                    2
+                } else {
+                    1
+                };
+                let piece = Piece::Symbol {
+                    col,
+                    text: group.to_owned(),
+                    cells,
+                };
+                if let Some((col, text)) = run.take() {
+                    pieces.push(Piece::Text { col, text });
+                }
+                pieces.push(piece);
+                col += cells;
+                continue;
+            }
             Kind::Text | Kind::Other => Piece::Glyph {
                 col,
                 text: group.to_owned(),
@@ -333,6 +354,23 @@ mod tests {
     use super::*;
     use coqo_protocol::methods::terminal::Style;
 
+    /// Fonts like the bundled ones: a terminal font with Latin and some
+    /// arrows, a symbols font with Nerd Font icons and the power symbol.
+    struct Fonts;
+
+    impl Coverage for Fonts {
+        fn in_terminal_font(&self, c: char) -> bool {
+            matches!(c, '\u{00A0}'..='\u{024F}' | '\u{2190}'..='\u{2193}')
+        }
+        fn in_symbols_font(&self, c: char) -> bool {
+            matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0001}'..='\u{F1AF0}' | '\u{23FB}')
+        }
+    }
+
+    fn plan(span: &Span) -> Vec<Piece> {
+        super::plan(span, &Fonts)
+    }
+
     fn span(col: u16, text: &str, wide: bool) -> Span {
         Span {
             col,
@@ -468,7 +506,8 @@ mod tests {
                 },
                 Piece::Symbol {
                     col: 1,
-                    text: "\u{F115}".into()
+                    text: "\u{F115}".into(),
+                    cells: 1
                 },
                 Piece::Text {
                     col: 2,
@@ -500,6 +539,107 @@ mod tests {
                 col: 0,
                 text: "e\u{0301}x".into()
             }]
+        );
+    }
+
+    /// starship's git status arrows and marks: not in the terminal font, so
+    /// each gets its own cell instead of shifting the text after it.
+    #[test]
+    fn characters_no_bundled_font_has_take_their_own_cell() {
+        let pieces = plan(&span(0, "\u{21E1}1\u{2718}", false));
+        assert_eq!(
+            pieces,
+            vec![
+                Piece::Glyph {
+                    col: 0,
+                    text: "\u{21E1}".into(),
+                    cells: 1
+                },
+                Piece::Text {
+                    col: 1,
+                    text: "1".into()
+                },
+                Piece::Glyph {
+                    col: 2,
+                    text: "\u{2718}".into(),
+                    cells: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn terminal_font_characters_stay_in_the_run() {
+        let pieces = plan(&span(0, "\u{2191}2 \u{00E9}", false));
+        assert_eq!(
+            pieces,
+            vec![Piece::Text {
+                col: 0,
+                text: "\u{2191}2 \u{00E9}".into()
+            }]
+        );
+    }
+
+    /// Material Design icons sit in the supplementary private-use plane;
+    /// symbols outside the private-use areas still come from the symbols font.
+    #[test]
+    fn symbols_font_icons_anywhere_use_it() {
+        let pieces = plan(&span(0, "\u{F08DB}\u{23FB}", false));
+        assert_eq!(
+            pieces,
+            vec![
+                Piece::Symbol {
+                    col: 0,
+                    text: "\u{F08DB}".into(),
+                    cells: 1
+                },
+                Piece::Symbol {
+                    col: 1,
+                    text: "\u{23FB}".into(),
+                    cells: 1
+                },
+            ]
+        );
+    }
+
+    /// A private-use character the symbols font lacks (a font's own icons)
+    /// falls back to whichever font has it, in its own cell.
+    #[test]
+    fn unknown_private_use_falls_back_per_cell() {
+        let pieces = plan(&span(0, "\u{F0000}", false));
+        assert_eq!(
+            pieces,
+            vec![Piece::Glyph {
+                col: 0,
+                text: "\u{F0000}".into(),
+                cells: 1
+            }]
+        );
+    }
+
+    /// A prompt puts a space after each icon; the icon takes that cell too,
+    /// so it can be drawn at the size it has in the user's own terminal.
+    #[test]
+    fn an_icon_before_a_space_takes_two_cells() {
+        let pieces = plan(&span(0, "\u{F418} main \u{E7A8}", false));
+        assert_eq!(
+            pieces,
+            vec![
+                Piece::Symbol {
+                    col: 0,
+                    text: "\u{F418}".into(),
+                    cells: 2
+                },
+                Piece::Text {
+                    col: 2,
+                    text: "main ".into()
+                },
+                Piece::Symbol {
+                    col: 7,
+                    text: "\u{E7A8}".into(),
+                    cells: 1
+                },
+            ]
         );
     }
 }

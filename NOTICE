@@ -16,6 +16,7 @@ Bundled third-party assets:
 - Symbols Nerd Font Mono (crates/ui/assets/fonts/SymbolsNerdFontMono-Regular.ttf), Copyright 2014
   Ryan L McIntyre and the Nerd Fonts contributors, MIT License
   (crates/ui/assets/fonts/SymbolsNerdFont-MIT.txt). It bundles glyphs from Powerline, Font
-  Awesome, Devicons, Octicons and others under their own open licences; see nerdfonts.com.
+  Awesome, Devicons, Octicons and others under their own open licences; see nerdfonts.com. Coqo
+  adds a blank `m` and space to it (scripts/fonts/add-primary-glyphs.py).
 - Lucide icons (crates/ui/assets/icons/*.svg), ISC License
   (crates/ui/assets/icons/LICENSE-LUCIDE.txt).
