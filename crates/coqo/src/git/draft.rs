@@ -615,6 +615,7 @@ async fn staged_prompt(request: &DraftRequest, cx: &mut AsyncApp) -> Result<Stri
             workspace: request.workspace.clone(),
             root: request.root,
             revs: Vec::new(),
+            hide: Vec::new(),
             skip: 0,
             limit: Some(RECENT_COMMITS),
             path: None,

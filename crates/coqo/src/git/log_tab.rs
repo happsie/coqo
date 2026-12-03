@@ -264,6 +264,7 @@ impl LogTab {
             workspace: self.workspace.clone(),
             root: self.root,
             revs: Vec::new(),
+            hide: Vec::new(),
             skip: self.commits.len() as u32,
             limit: Some(PAGE),
             path: None,

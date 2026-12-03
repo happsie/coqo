@@ -71,7 +71,7 @@ pub use history::{HistoryOptions, SearchField, SearchOptions};
 pub use log::{CommitDetails, EdgeKind, GraphEdge, GraphRow, LogCommit, LogOptions, LogPage};
 pub use patch::LineSelection;
 pub use refs::{Branch, Stash};
-pub use remote::{Cloned, Fetched, PullMode, Pulled, Pushed, is_ssh_url, redact};
+pub use remote::{Cloned, Fetched, PullMode, Pulled, PushTarget, Pushed, is_ssh_url, redact};
 pub use status::{Change, Conflict, Head, Status, StatusEntry};
 pub use worktree::{Removal, Worktree, WorktreeWork};
 

@@ -334,6 +334,7 @@ impl GitHost for GitHub {
             checks: true,
             drafts: true,
             batched_search: true,
+            create_changes: true,
         }
     }
 
@@ -972,6 +973,53 @@ impl GitHost for GitHub {
                 v.get("issueComment").cloned().unwrap_or_default(),
             )?;
             Ok(c.into_model())
+        })
+    }
+
+    fn create_change<'a>(
+        &'a self,
+        repo: &'a RepoRef,
+        change: &'a NewChange,
+    ) -> BoxFuture<'a, Result<ChangeRequest>> {
+        Box::pin(async move {
+            self.own_repo(repo)?;
+            let response = self
+                .graphql(
+                    "RepositoryId",
+                    &queries::repository_id(),
+                    json!({ "owner": repo.owner, "name": repo.name }),
+                )
+                .await?;
+            let id = response
+                .data
+                .pointer("/repository/id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| GitHostError::NotFound {
+                    what: repo.to_string(),
+                })?
+                .to_owned();
+            let v = self
+                .mutate(
+                    "CreateChange",
+                    &queries::create_change(),
+                    json!({
+                        "repo": id,
+                        "base": change.base,
+                        "head": change.head,
+                        "title": change.title,
+                        "body": change.body,
+                        "draft": change.draft,
+                    }),
+                    "createPullRequest",
+                )
+                .await?;
+            let summary: raw::RawSummary = self.decode(
+                "CreateChange",
+                v.get("pullRequest").cloned().unwrap_or_default(),
+            )?;
+            let created = summary.into_model(self.host());
+            self.remember(&created);
+            Ok(created)
         })
     }
 }

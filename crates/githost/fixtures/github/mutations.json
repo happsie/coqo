@@ -186,5 +186,44 @@
       "viewer": { "__typename": "User", "login": "octo-viewer" },
       "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4999, "resetAt": "2026-11-29T11:00:00Z" }
     }
+  },
+  "RepositoryId": {
+    "data": {
+      "repository": { "id": "R_kwFAKErepo0001" },
+      "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4998, "resetAt": "2026-11-29T11:00:00Z" }
+    }
+  },
+  "CreateChange": {
+    "data": {
+      "createPullRequest": {
+        "pullRequest": {
+          "__typename": "PullRequest",
+          "id": "PR_kwFAKE0000000501",
+          "number": 501,
+          "title": "Add a loyalty discount",
+          "url": "https://github.com/acme-example/checkout-service/pull/501",
+          "state": "OPEN",
+          "isDraft": true,
+          "createdAt": "2026-11-29T10:00:00Z",
+          "updatedAt": "2026-11-29T10:00:00Z",
+          "additions": 12,
+          "deletions": 1,
+          "changedFiles": 2,
+          "reviewDecision": null,
+          "headRefOid": "5555555555555555555555555555555555555555",
+          "repository": {
+            "name": "checkout-service",
+            "owner": { "login": "acme-example" },
+            "url": "https://github.com/acme-example/checkout-service",
+            "sshUrl": "git@github.com:acme-example/checkout-service.git"
+          },
+          "author": { "__typename": "User", "login": "octo-viewer" },
+          "commits": { "nodes": [{ "commit": { "statusCheckRollup": null } }] },
+          "comments": { "totalCount": 0, "nodes": [] },
+          "reviews": { "totalCount": 0, "nodes": [] },
+          "reviewRequests": { "nodes": [] }
+        }
+      }
+    }
   }
 }

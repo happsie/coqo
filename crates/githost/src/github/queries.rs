@@ -316,6 +316,23 @@ pub(crate) fn edit_comment() -> String {
     )
 }
 
+/// A repository's node id, for `createPullRequest`.
+pub(crate) fn repository_id() -> String {
+    format!(
+        "query RepositoryId($owner: String!, $name: String!) {{\n  \
+         repository(owner: $owner, name: $name) {{ id }}\n  {RATE_LIMIT}\n}}\n"
+    )
+}
+
+pub(crate) fn create_change() -> String {
+    format!(
+        "mutation CreateChange($repo: ID!, $base: String!, $head: String!, $title: String!, \
+         $body: String, $draft: Boolean) {{\n  \
+         createPullRequest(input: {{ repositoryId: $repo, baseRefName: $base, headRefName: $head, \
+         title: $title, body: $body, draft: $draft }}) {{ pullRequest {{ ...ChangeSummary }} }}\n}}\n{CHANGE_SUMMARY}"
+    )
+}
+
 /// Every document, for the schema check in the tests.
 #[cfg(test)]
 pub(crate) fn all() -> Vec<(&'static str, String)> {
@@ -340,6 +357,8 @@ pub(crate) fn all() -> Vec<(&'static str, String)> {
         ("DiscardReview", discard_review()),
         ("PostComment", post_comment()),
         ("EditComment", edit_comment()),
+        ("RepositoryId", repository_id()),
+        ("CreateChange", create_change()),
     ]
 }
 

@@ -1014,6 +1014,16 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "A change request's comments and timeline events, oldest first.",
         ),
+        request::<prs::Target>(
+            g,
+            "client→server",
+            "Where a change request from a root's current branch would go: host repository, head, base, merge base, pushed or not, and any open one already there.",
+        ),
+        request::<prs::Create>(
+            g,
+            "client→server",
+            "Open a change request from a root's current branch (pushed to the remote at HEAD) with a title and description.",
+        ),
         request::<pr_walkthrough::FindWalkthrough>(
             g,
             "client→server",
@@ -1746,6 +1756,8 @@ fn schema_covers_the_application_methods() {
         prs::SubmitReview::NAME,
         prs::DiscardReview::NAME,
         prs::Conversation::NAME,
+        prs::Target::NAME,
+        prs::Create::NAME,
         pr_walkthrough::FindWalkthrough::NAME,
         pr_walkthrough::ImportWalkthrough::NAME,
     ] {

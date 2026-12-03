@@ -181,6 +181,7 @@ impl HistoryTab {
             workspace: self.workspace.clone(),
             root: self.root,
             revs: self.rev.iter().cloned().collect(),
+            hide: Vec::new(),
             skip: self.commits.len() as u32,
             limit: Some(PAGE),
             path: Some(self.path.clone()),

@@ -742,6 +742,11 @@ pub struct LogParams {
     /// Start from these revisions (`git log a b`); empty for `HEAD`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub revs: Vec<String>,
+    /// Leave out these revisions and their history (`git log revs ^hide`):
+    /// a branch's own commits are `hide: ["<merge base>"]`. Not with `path`
+    /// or `search`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hide: Vec<String>,
     /// Commits to skip (paging).
     #[serde(default)]
     pub skip: u32,
