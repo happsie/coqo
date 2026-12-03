@@ -300,6 +300,18 @@ in the imperative and at most 72 characters, then, only if it helps, a blank lin
 and a short body wrapped at 72 columns. Match the style of the repository's recent \
 commits.";
 
+/// The built-in pull-request guidance (#756): the default of the
+/// `git.pr_description_prompt` setting, and the drafter's fallback for an
+/// empty value.
+pub const DEFAULT_PR_DESCRIPTION_PROMPT: &str = "\
+The title: at most 72 characters, in the imperative, saying what the change does, in the \
+style of the branch's commits.
+
+The description: what changed and why, in a few short paragraphs or bullets; how it was \
+tested, if the commits or the diff show it; and anything a reviewer should look at first. \
+Keep it short for a small change, use no headings unless the change is large, and don't \
+invent anything the commits and the diff don't show.";
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

@@ -293,6 +293,12 @@ pub const COMMIT_MESSAGE_PROMPT: &str = "git.commit_message_prompt";
 /// setting is empty. Defined in the protocol crate so the UI can use it
 /// without linking this crate.
 pub use coqo_protocol::methods::settings::DEFAULT_COMMIT_MESSAGE_PROMPT;
+/// `git.pr_description_prompt`: how the agent writes a pull request's title
+/// and description in the Git pane's "Create pull request" form (#756).
+pub const PR_DESCRIPTION_PROMPT: &str = "git.pr_description_prompt";
+/// The built-in pull-request guidance: the default of
+/// [`PR_DESCRIPTION_PROMPT`] and the drafter's fallback.
+pub use coqo_protocol::methods::settings::DEFAULT_PR_DESCRIPTION_PROMPT;
 
 /// Registers the `git` settings and provides [`Git`], running `git` as
 /// `options` say. Called once, at daemon startup.
@@ -324,6 +330,16 @@ pub fn register(registries: &Registries, options: GitOptions) -> Result<(), Kern
             .with_description(
                 "How the agent writes the commit message Draft suggests. Coqo adds the \
                  staged diff and the recent commits, and asks for the message only.",
+            ),
+            Setting::text(
+                PR_DESCRIPTION_PROMPT.parse()?,
+                "Pull request instructions",
+                DEFAULT_PR_DESCRIPTION_PROMPT,
+            )
+            .with_description(
+                "How the agent writes a pull request's title and description in Create pull \
+                 request. Coqo adds the branch's commits and diff, and asks for the title \
+                 and the description only.",
             ),
         ],
     )?;

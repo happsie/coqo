@@ -1226,6 +1226,9 @@ impl Render for Shell {
                     this.draft_commit_message(window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &git::CreatePullRequest, window, cx| {
+                this.create_pull_request(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &commands::OpenCommands, window, cx| {
                 this.toggle_palette(commands::COMMANDS_PREFIX, window, cx)
             }))
@@ -1508,6 +1511,17 @@ impl Shell {
             .and_then(|view| view.downcast::<git::pane::GitPane>().ok());
         if let Some(pane) = pane {
             pane.update(cx, |pane, cx| pane.draft(cx));
+        }
+    }
+
+    fn create_pull_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = SharedString::from(git::PANE);
+        self.select_pane(id.clone(), cx);
+        let pane = self
+            .pane_view(&id, window, cx)
+            .and_then(|view| view.downcast::<git::pane::GitPane>().ok());
+        if let Some(pane) = pane {
+            pane.update(cx, |pane, cx| pane.open_pr_form(window, cx));
         }
     }
 

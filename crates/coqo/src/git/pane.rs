@@ -49,6 +49,7 @@ use super::{
     draft::{CommitDrafter, DraftEvent, DraftRequest, DraftState},
     model::{GitModel, GitModelEvent, RootGit, StashAction},
     network,
+    pr_form::{PrForm, PrFormEvent},
 };
 
 const ROW_HEIGHT: f32 = 26.;
@@ -144,6 +145,8 @@ pub struct GitPane {
     message: Entity<PromptInput>,
     /// Drafts the commit message with an agent (#224).
     drafter: Entity<CommitDrafter>,
+    /// The "Create pull request" form (#756).
+    pr_form: Entity<PrForm>,
     /// The picker's "New branch" form, while it asks for a name.
     new_branch: Option<NewBranchForm>,
     picker_open: bool,
@@ -178,13 +181,23 @@ impl GitPane {
         let model = GitModel::for_window(window, cx);
         let message = cx.new(|cx| PromptInput::new("Commit message", 2, 8, window, cx));
         let drafter = cx.new(CommitDrafter::new);
+        let pr_form = cx.new(|cx| PrForm::new(model.clone(), window, cx));
         let mut subscriptions = vec![
+            cx.observe(&pr_form, |_, _, cx| cx.notify()),
+            // The pull request just opened, or the one already open.
+            cx.subscribe_in(&pr_form, window, |this, _, event, window, cx| {
+                let PrFormEvent::Show(id) = event;
+                if let Some(dock) = this.dock.upgrade() {
+                    crate::pr_view::open(&dock, id.clone(), window, cx);
+                }
+            }),
             cx.observe(&model, |_, _, cx| cx.notify()),
             cx.observe(&drafter, |_, _, cx| cx.notify()),
             // The draft fills the commit box, to edit before committing.
             cx.subscribe_in(&drafter, window, |this, _, event, window, cx| {
-                let DraftEvent::Drafted { root, message } = event;
-                if Some(*root) == this.root(cx) {
+                if let DraftEvent::Drafted { root, message } = event
+                    && Some(*root) == this.root(cx)
+                {
                     this.message
                         .update(cx, |m, cx| m.set_text(message, window, cx));
                 }
@@ -211,6 +224,7 @@ impl GitPane {
             model,
             message,
             drafter,
+            pr_form,
             new_branch: None,
             picker_open: false,
             picker_closed_at: None,
@@ -424,6 +438,68 @@ impl GitPane {
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
+    pub fn pr_form(&self) -> &Entity<PrForm> {
+        &self.pr_form
+    }
+
+    /// Open the "Create pull request" form for the shown root's branch.
+    pub fn open_pr_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(root) = self.root(cx) {
+            self.pr_form.update(cx, |f, cx| f.open(root, window, cx));
+        }
+    }
+
+    /// The pull-request button beside Push: opens (or closes) the form.
+    fn render_pr_button(&self, repo: &RootGit, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let on_branch = repo
+            .status
+            .as_ref()
+            .is_some_and(|s| s.head.branch.is_some());
+        let open = self.pr_form.read(cx).root() == Some(repo.root);
+        let tip: SharedString = if on_branch {
+            "Create a pull request".into()
+        } else {
+            "Switch to a branch first: HEAD is detached".into()
+        };
+        let root = repo.root;
+        raised(
+            div()
+                .size(px(28.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded(m.radius_control),
+            cx,
+        )
+        .id("git-pr-open")
+        .test_support()
+        .child(icon(
+            Icon::GitPullRequest,
+            px(13.),
+            if open {
+                p.sage.hsla()
+            } else if on_branch {
+                p.text_muted.hsla()
+            } else {
+                p.text_subtle.hsla()
+            },
+        ))
+        .when(!on_branch, |b| b.opacity(0.7))
+        .when(on_branch, |b| {
+            b.cursor_pointer()
+                .hover(|s| s.bg(p.surface_strong.hsla()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pr_form.update(cx, |f, cx| f.toggle(root, window, cx));
+                }))
+        })
+        .tooltip(move |_, cx| tooltip(tip.clone(), cx))
+        .into_any_element()
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn drafter(&self) -> &Entity<CommitDrafter> {
         &self.drafter
     }
@@ -583,6 +659,7 @@ impl GitPane {
             .gap(px(4.))
             .child(button)
             .child(network::buttons(&self.model, repo, cx))
+            .child(self.render_pr_button(repo, cx))
             .when(self.picker_open, |row| {
                 row.child(
                     deferred(
@@ -603,6 +680,7 @@ impl GitPane {
             .px_2()
             .child(row)
             .children(network::notice(&self.model, "git-remote", true, cx))
+            .child(self.pr_form.clone())
             .into_any_element()
     }
 

@@ -23,6 +23,8 @@ pub mod log_tab;
 pub mod model;
 pub mod network;
 pub mod pane;
+pub mod pr_draft;
+pub mod pr_form;
 
 use coqo_ui::{
     dock::register_tab_kind,
@@ -39,6 +41,9 @@ coqo_ui::gpui::actions!(
         /// Show the Git pane and ask an agent to draft the commit message
         /// for what is staged (#224).
         DraftCommitMessage,
+        /// Show the Git pane and open its "Create pull request" form for
+        /// the branch (#756).
+        CreatePullRequest,
     ]
 );
 
@@ -65,12 +70,20 @@ pub fn init(cx: &mut App) {
     Slots::register(cx, Slot::StatusBarStart, "branch", 0, chrome::status_branch);
     crate::commands::register(
         cx,
-        [crate::commands::Command::new(
-            "git.draft_message",
-            "Draft commit message",
-            "Git",
-            DraftCommitMessage,
-        )],
+        [
+            crate::commands::Command::new(
+                "git.draft_message",
+                "Draft commit message",
+                "Git",
+                DraftCommitMessage,
+            ),
+            crate::commands::Command::new(
+                "git.create_pr",
+                "Create pull request",
+                "Git",
+                CreatePullRequest,
+            ),
+        ],
     );
 }
 
@@ -78,5 +91,7 @@ pub fn init(cx: &mut App) {
 mod draft_tests;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod pr_form_tests;
 #[cfg(test)]
 mod tests;
