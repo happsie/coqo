@@ -237,6 +237,9 @@ pub struct SkeletonReview {
     seen_time: HashMap<String, Duration>,
     /// Elements reported seen (and maybe not yet in the daemon's copy).
     reported: HashSet<String>,
+    /// Elements the user marked not seen yet by hand (#752): they stay
+    /// unseen, whatever is on screen, until marked seen by hand again.
+    unmarked: HashSet<String>,
     last_tick: Option<Instant>,
     /// The element the outline shows as current.
     current: Option<String>,
@@ -308,6 +311,7 @@ impl SkeletonReview {
             outline_scroll: ScrollHandle::new(),
             seen_time: HashMap::new(),
             reported: HashSet::new(),
+            unmarked: HashSet::new(),
             last_tick: None,
             current: None,
             pending_unseen: false,
@@ -405,6 +409,11 @@ impl SkeletonReview {
         self.shown
     }
 
+    /// The element the review is on (the outline's selected row).
+    pub fn current(&self) -> Option<&str> {
+        self.current.as_deref()
+    }
+
     /// Each file's text, as the editor shows it.
     pub fn docs(&self) -> &[Option<Doc>] {
         &self.docs
@@ -422,11 +431,12 @@ impl SkeletonReview {
 
     /// Whether element `id` counts as seen here.
     pub fn is_seen(&self, id: &str) -> bool {
-        self.reported.contains(id)
-            || self
-                .skeleton
-                .as_ref()
-                .is_some_and(|s| super::is_seen(s, id))
+        !self.unmarked.contains(id)
+            && (self.reported.contains(id)
+                || self
+                    .skeleton
+                    .as_ref()
+                    .is_some_and(|s| super::is_seen(s, id)))
     }
 
     /// What is missing before Approve, as the daemon would count it with
@@ -436,7 +446,12 @@ impl SkeletonReview {
             return ReviewGaps::default();
         };
         let mut gaps = s.review_gaps();
-        gaps.unseen.retain(|e| !self.reported.contains(e));
+        gaps.unseen = s
+            .elements
+            .iter()
+            .map(|e| e.id.clone())
+            .filter(|id| !self.is_seen(id))
+            .collect();
         gaps
     }
 
@@ -880,6 +895,7 @@ impl SkeletonReview {
             self.touched.clear();
             self.seen_time.clear();
             self.reported.clear();
+            self.unmarked.clear();
             self.card = None;
             self.question = None;
         }
@@ -1021,7 +1037,7 @@ impl SkeletonReview {
             .elements
             .iter()
             .map(|e| e.id.clone())
-            .filter(|id| !self.is_seen(id))
+            .filter(|id| !self.is_seen(id) && !self.unmarked.contains(id))
             .filter(|id| {
                 self.rows.probes.get(id).is_some_and(|keys| {
                     !keys.is_empty()
@@ -1082,26 +1098,119 @@ impl SkeletonReview {
         self.check_seen(cx);
     }
 
-    /// Scroll to the first row not yet seen (in the other compare mode if
-    /// there is none in this one).
+    /// Mark element `id` seen, or not seen yet, by hand (#752): the outline's
+    /// seen mark is a toggle. A mark cleared by hand stays cleared, whatever
+    /// is on screen, until it is set by hand again.
+    pub fn toggle_seen(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.skeleton.clone() else {
+            return;
+        };
+        if !s.state.is_open() || !s.elements.iter().any(|e| e.id == id) {
+            return;
+        }
+        let id = id.to_owned();
+        let seen = !self.is_seen(&id);
+        if seen {
+            self.unmarked.remove(&id);
+            self.reported.insert(id.clone());
+        } else {
+            self.unmarked.insert(id.clone());
+            self.reported.remove(&id);
+            // Its lines count again from nothing, so Next unseen goes there.
+            if let Some(keys) = self.rows.probes.get(&id) {
+                for key in keys {
+                    self.seen_time.remove(key);
+                }
+            }
+        }
+        cx.notify();
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        let params = MarkSeenParams {
+            id: s.id.clone(),
+            revision: s.revision,
+            elements: vec![id.clone()],
+        };
+        let (mark, unmark) = if seen {
+            (Some(daemon.read(cx).request::<skm::MarkSeen>(params)), None)
+        } else {
+            (
+                None,
+                Some(daemon.read(cx).request::<skm::UnmarkSeen>(params)),
+            )
+        };
+        cx.spawn(async move |this, cx| {
+            let result = match (mark, unmark) {
+                (Some(r), _) => r.await,
+                (_, Some(r)) => r.await,
+                (None, None) => return,
+            };
+            if let Err(e) = result {
+                this.update(cx, |this, cx| {
+                    // Back as it was.
+                    if seen {
+                        this.reported.remove(&id);
+                    } else {
+                        this.unmarked.remove(&id);
+                    }
+                    this.notice = Some(message(e));
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Go to the next element not yet seen, after the current one in the
+    /// diff's order and around to the first (#752): its first row still to
+    /// be seen. Repeated, it walks through every unseen element. When this
+    /// compare mode has none, the other one is tried.
     pub fn next_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.skeleton.clone() else {
             return;
         };
-        let target = self.rows.rows.iter().position(|row| {
-            row.element
-                .is_some_and(|ix| !self.is_seen(&s.elements[ix].id))
-                && row
-                    .probe
-                    .as_ref()
-                    .is_some_and(|k| self.seen_time.get(k).is_none_or(|t| *t < SEEN_AFTER))
-                && row.element.is_some_and(|ix| {
-                    self.rows
-                        .probes
-                        .get(&s.elements[ix].id)
-                        .is_some_and(|keys| keys.contains(row.probe.as_ref().unwrap()))
-                })
-        });
+        // The first row still to be seen of each unseen element, in order.
+        let mut firsts: Vec<(usize, usize)> = Vec::new();
+        for (ix, row) in self.rows.rows.iter().enumerate() {
+            let (Some(e), Some(key)) = (row.element, row.probe.as_ref()) else {
+                continue;
+            };
+            if self.is_seen(&s.elements[e].id)
+                || firsts.iter().any(|(_, f)| *f == e)
+                || self.seen_time.get(key).is_some_and(|t| *t >= SEEN_AFTER)
+                || !self
+                    .rows
+                    .probes
+                    .get(&s.elements[e].id)
+                    .is_some_and(|keys| keys.contains(key))
+            {
+                continue;
+            }
+            firsts.push((ix, e));
+        }
+        let current = self
+            .current
+            .as_ref()
+            .and_then(|id| s.elements.iter().position(|e| &e.id == id));
+        // The one after the current element in that order, around to the
+        // first; for a current element that is seen, the first one below
+        // its first row.
+        let next = match current {
+            Some(cur) => match firsts.iter().position(|(_, e)| *e == cur) {
+                Some(at) => Some((at + 1) % firsts.len()),
+                None => {
+                    let from = self.rows.first.get(&s.elements[cur].id).copied();
+                    firsts
+                        .iter()
+                        .position(|(ix, _)| from.is_some_and(|from| *ix > from))
+                        .or((!firsts.is_empty()).then_some(0))
+                }
+            },
+            None => (!firsts.is_empty()).then_some(0),
+        };
+        let target = next.map(|at| firsts[at].0);
         match target {
             Some(ix) => {
                 self.current = self.rows.rows[ix].element.map(|e| s.elements[e].id.clone());
@@ -2370,7 +2479,6 @@ impl SkeletonReview {
     fn render_header(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
         let agent = super::agent_name(s);
         let facts = self.subtitle(cx);
-        let unseen = !self.gaps().unseen.is_empty() && s.state.is_open();
         let questions = self.render_questions_count(cx);
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -2465,18 +2573,6 @@ impl SkeletonReview {
             )
             .children(plan)
             .children(questions)
-            .when(unseen, |d| {
-                d.child(
-                    div()
-                        .id("skeleton-next-unseen")
-                        .test_support()
-                        .text_size(px(12.))
-                        .text_color(p.blue.hsla())
-                        .cursor_pointer()
-                        .child("Next unseen")
-                        .on_click(cx.listener(|this, _, window, cx| this.next_unseen(window, cx))),
-                )
-            })
             .children(compare)
             .text_size(m.text_md)
             .into_any_element()
@@ -2807,12 +2903,29 @@ impl SkeletonReview {
             .when(e.kind == skm::ElementKind::Shape && !open.is_empty(), |d| {
                 d.child(decision_mark(open.iter().all(|a| *a), cx))
             })
-            .child(
+            .child({
+                let toggle = id.clone();
+                let tip = if seen {
+                    "Seen · mark as not seen yet"
+                } else {
+                    "Not seen yet · mark as seen"
+                };
                 div()
                     .id(("skeleton-seen-mark", ix))
                     .test_support()
-                    .child(seen_mark(seen, 16., cx)),
-            )
+                    .p(px(2.))
+                    .rounded_full()
+                    .when(s.state.is_open(), |d| {
+                        d.cursor_pointer()
+                            .hover(|d| d.bg(p.surface_strong.hsla()))
+                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_seen(&toggle, cx)
+                            }))
+                    })
+                    .child(seen_mark(seen, 16., cx))
+            })
             .on_click(cx.listener(move |this, _, window, cx| this.go_to_element(&id, window, cx)))
             .into_any_element()
     }
@@ -3368,44 +3481,38 @@ impl SkeletonReview {
         let p = t.palette.clone();
         let blocked = self.approve_blocked();
         let open = s.state == SkeletonState::Proposed;
-        let summary: AnyElement = match s.state {
-            SkeletonState::Proposed if blocked.is_none() => div()
-                .child("Approving writes the stubs, with your edits, to the working tree.")
-                .into_any_element(),
+        let summary: SharedString = match s.state {
+            SkeletonState::Proposed if blocked.is_none() => {
+                "Approving writes the stubs, with your edits, to the working tree.".into()
+            }
             SkeletonState::Proposed => {
                 let changes = self.changes_text();
-                div()
-                    .child(format!(
-                        "Your changes so far: {changes}. Sending back gives them to {} with your answers, and {} proposes r{}.",
-                        super::agent_name(s),
-                        super::agent_name(s),
-                        s.revision + 1
-                    ))
-                    .into_any_element()
+                format!(
+                    "Your changes so far: {changes}. Sending back gives them to {} with your answers, and {} proposes r{}.",
+                    super::agent_name(s),
+                    super::agent_name(s),
+                    s.revision + 1
+                )
+                .into()
             }
-            SkeletonState::Approved => div()
-                .child(format!(
-                    "Approved. The stubs are written, and {} is building from them.",
-                    super::agent_name(s)
-                ))
-                .into_any_element(),
-            SkeletonState::ChangesRequested => div()
-                .child(format!(
-                    "Sent back. {} is revising it; the next revision opens here.",
-                    super::agent_name(s)
-                ))
-                .into_any_element(),
-            SkeletonState::Superseded => div()
-                .child("A newer revision replaced this one.")
-                .into_any_element(),
-            SkeletonState::Abandoned => div()
-                .child("This skeleton was abandoned.")
-                .into_any_element(),
+            SkeletonState::Approved => format!(
+                "Approved. The stubs are written, and {} is building from them.",
+                super::agent_name(s)
+            )
+            .into(),
+            SkeletonState::ChangesRequested => format!(
+                "Sent back. {} is revising it; the next revision opens here.",
+                super::agent_name(s)
+            )
+            .into(),
+            SkeletonState::Superseded => "A newer revision replaced this one.".into(),
+            SkeletonState::Abandoned => "This skeleton was abandoned.".into(),
         };
         let reason = open.then(|| match &blocked {
             Some(reason) => div()
                 .id("skeleton-reason")
                 .test_support()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -3416,6 +3523,7 @@ impl SkeletonReview {
             None => div()
                 .id("skeleton-reason")
                 .test_support()
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -3514,17 +3622,38 @@ impl SkeletonReview {
                     .flex_wrap()
                     .items_center()
                     .gap(px(12.))
-                    .child(
+                    .child({
+                        // One line, the whole of it in the tooltip, so the
+                        // actions stay on one row (#752).
+                        let tip = summary.clone();
                         div()
                             .id("skeleton-changes")
                             .test_support()
                             .flex_1()
-                            .min_w(px(260.))
+                            .min_w(px(120.))
+                            .truncate()
                             .text_size(px(12.5))
                             .text_color(p.text_muted.hsla())
-                            .child(summary),
-                    )
+                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+                            .child(summary)
+                    })
                     .children(reason)
+                    .when(open && !self.gaps().unseen.is_empty(), |d| {
+                        d.child(
+                            raised(div(), cx)
+                                .id("skeleton-next-unseen")
+                                .test_support()
+                                .px(px(16.))
+                                .py(px(8.))
+                                .rounded(px(10.))
+                                .text_size(px(12.5))
+                                .cursor_pointer()
+                                .child("Next unseen")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.next_unseen(window, cx)),
+                                ),
+                        )
+                    })
                     .when(open && self.note.is_none(), |d| {
                         d.child(
                             raised(div(), cx)

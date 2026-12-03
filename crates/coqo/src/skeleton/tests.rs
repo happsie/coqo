@@ -765,6 +765,155 @@ fn comment(ui: &mut Ui, review: &Entity<SkeletonReview>, at: CommentAt, text: &s
     });
 }
 
+/// The shown file's editor line of step `step`.
+fn step_line(ui: &mut Ui, review: &Entity<SkeletonReview>, step: &str) -> usize {
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        let doc = r.docs()[r.shown_file()].as_ref().unwrap();
+        doc.lines
+            .iter()
+            .position(|l| matches!(&l.kind, super::doc::DocKind::Step(g) if g.step == step))
+            .expect("the step's line")
+    })
+}
+
+fn current(ui: &mut Ui, review: &Entity<SkeletonReview>) -> Option<String> {
+    ui.cx
+        .read(|cx| review.read(cx).current().map(str::to_owned))
+}
+
+fn unseen(ui: &mut Ui, review: &Entity<SkeletonReview>, id: &str) -> bool {
+    ui.cx
+        .read(|cx| review.read(cx).gaps().unseen.iter().any(|e| e == id))
+}
+
+#[test]
+fn a_step_takes_a_comment_from_the_gutter_with_a_card_open() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review(&id);
+    // The review opens on its first decision: a card is open (#561).
+    ui.wait_for("the first decision", |ui| {
+        ui.cx.read(|cx| review.read(cx).shown_decision().is_some())
+    });
+    // Step s1's line, which has its number badge in the gutter (#752).
+    act(&mut ui, &review, |r, window, cx| {
+        r.go_to_element("checks", window, cx)
+    });
+    ui.frame(|_, _| ());
+    let line = step_line(&mut ui, &review, "s1");
+    let editor = ui.cx.read(|cx| review.read(cx).editor().cloned().unwrap());
+    ui.frame(|window, cx| {
+        editor.update(cx, |e, cx| {
+            let at = e.line_start(line, cx);
+            e.focus(window, cx);
+            e.set_selections(&std::iter::once(at..at).collect::<Vec<_>>(), cx);
+        })
+    });
+    ui.wait_for("the comment button", |ui| ui.exists("code-ask"));
+    assert!(ui.exists("code-overlay"), "with the card open");
+    ui.click("code-ask");
+    ui.wait_for("the field", |ui| ui.exists("skeleton-composer"));
+    let input = ui
+        .cx
+        .read(|cx| review.read(cx).composer_input().cloned().unwrap());
+    ui.frame(|window, cx| input.update(cx, |i, cx| i.set_text("Say how much", window, cx)));
+    ui.click("skeleton-composer-save");
+    ui.wait_for("the pending comment", |ui| {
+        ui.cx.read(|cx| review.read(cx).comments().len() == 1)
+    });
+    let comments = ui.cx.read(|cx| review.read(cx).outgoing_comments());
+    assert_eq!(
+        (comments[0].element.as_deref(), comments[0].step.as_deref()),
+        (Some("checks"), Some("s1"))
+    );
+}
+
+#[test]
+fn next_unseen_is_in_the_footer_and_walks_through_the_unseen_elements() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review_quiet(&id);
+    ui.dismiss_toast();
+
+    // Beside Send back and Approve, on their line (#752).
+    let (next, send, approve) = ui.frame(|window, _| {
+        (
+            window.find("skeleton-next-unseen").bounds(),
+            window.find("skeleton-send-back").bounds(),
+            window.find("skeleton-approve").bounds(),
+        )
+    });
+    assert_eq!(next.center().y, send.center().y);
+    assert_eq!(next.center().y, approve.center().y);
+    assert!(next.right() <= send.left(), "{next:?} before {send:?}");
+
+    // Each press moves to another element, even with nothing timed seen
+    // (the clock does not move), and around again.
+    let mut visited = Vec::new();
+    for _ in 0..4 {
+        ui.click("skeleton-next-unseen");
+        ui.frame(|_, _| ());
+        visited.push(current(&mut ui, &review).expect("on an element"));
+    }
+    let distinct: HashSet<&String> = visited.iter().collect();
+    assert_eq!(distinct.len(), 4, "every element once: {visited:?}");
+    ui.click("skeleton-next-unseen");
+    assert_eq!(
+        current(&mut ui, &review).as_ref(),
+        Some(&visited[0]),
+        "around to the first"
+    );
+}
+
+#[test]
+fn the_outline_seen_mark_toggles_by_hand() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let review = ui.open_review_quiet(&id);
+    let before = current(&mut ui, &review);
+    // `old` (the removed file) is element 2.
+    assert!(!ui.seen(&review, "old"));
+    ui.click(("skeleton-seen-mark", 2usize));
+    assert!(ui.seen(&review, "old"));
+    assert!(!unseen(&mut ui, &review, "old"));
+    assert_eq!(
+        current(&mut ui, &review),
+        before,
+        "it marks; it does not navigate"
+    );
+    ui.wait_for("the daemon's mark", |_| {
+        get(&daemon, &id, None)
+            .review
+            .seen
+            .iter()
+            .any(|e| e == "old")
+    });
+
+    // And off again: unseen, and it stays so with its lines on screen.
+    ui.click(("skeleton-seen-mark", 2usize));
+    assert!(!ui.seen(&review, "old"));
+    ui.wait_for("the daemon's mark cleared", |_| {
+        !get(&daemon, &id, None)
+            .review
+            .seen
+            .iter()
+            .any(|e| e == "old")
+    });
+    act(&mut ui, &review, |r, window, cx| {
+        r.go_to_element("old", window, cx)
+    });
+    ui.pass(SEEN_AFTER * 2);
+    assert!(
+        !ui.seen(&review, "old"),
+        "a mark cleared by hand stays cleared"
+    );
+    assert!(unseen(&mut ui, &review, "old"));
+}
+
 #[test]
 fn comments_stay_pending_and_mark_what_they_are_on_seen() {
     let (_tmp, project, daemon) = fixture();
@@ -1415,6 +1564,8 @@ fn revert_to_proposal_drops_the_edit() {
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
     let review = ui.open_review(&id);
+    // The toast sits over the stub editor's Save.
+    ui.dismiss_toast();
 
     // **Revert to proposal**.
     edit_stub(&mut ui, &review, "refund-api", &optional_amount());

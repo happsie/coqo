@@ -1103,6 +1103,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "The user opened elements of a skeleton under review.",
         ),
+        request::<skeletons::UnmarkSeen>(
+            g,
+            "client→server",
+            "The user marked elements of a skeleton under review as not seen yet.",
+        ),
         request::<skeletons::Answer>(
             g,
             "client→server",

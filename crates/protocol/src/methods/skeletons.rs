@@ -57,7 +57,7 @@
 //!
 //! [`List`] a workspace's skeletons (the latest revision of each), [`Get`]
 //! one revision with its flow anchors resolved against the files as they
-//! are now, mark elements [`MarkSeen`] and [`Answer`] decisions (the review
+//! are now, mark elements [`MarkSeen`] (or clear the mark, [`UnmarkSeen`]) and [`Answer`] decisions (the review
 //! state), [`Edit`] stubs and steps, then [`Approve`] or [`SendBack`]; and
 //! follow [`Changes`]. Each proposal and each outcome is also a
 //! `SessionUpdate::Skeleton` in the session's transcript.
@@ -1085,7 +1085,8 @@ pub struct MarkSeenParams {
     /// The revision under review.
     pub revision: u32,
     /// The elements (ids) the user has now seen (every changed line of
-    /// each on screen, ADR 0035). Added to those seen before.
+    /// each on screen, ADR 0035, or marked by hand, #752). Added to those
+    /// seen before; for [`UnmarkSeen`], taken out of them.
     pub elements: Vec<String>,
 }
 
@@ -1303,6 +1304,17 @@ impl Method for Get {
 pub enum MarkSeen {}
 impl Method for MarkSeen {
     const NAME: &'static str = "skeletons/markSeen";
+    type Params = MarkSeenParams;
+    type Result = SkeletonSummary;
+}
+
+/// `skeletons/unmarkSeen`: the user marked elements of a revision under
+/// review as not seen yet, by hand (#752). Takes [`MarkSeenParams`]; its
+/// `elements` are the ones to clear. Result: the revision's summary.
+#[derive(Debug)]
+pub enum UnmarkSeen {}
+impl Method for UnmarkSeen {
+    const NAME: &'static str = "skeletons/unmarkSeen";
     type Params = MarkSeenParams;
     type Result = SkeletonSummary;
 }

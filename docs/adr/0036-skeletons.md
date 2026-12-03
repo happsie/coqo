@@ -107,7 +107,7 @@ A refused draft gets `INVALID_SKELETON` (2302). The message lists up to 50 probl
 
 ### The review state, and the gate in the daemon
 
-- **The UI reports.** `skeletons/markSeen { id, revision, elements }` adds to `review.seen`. `skeletons/answer { id, revision, decision, option?, text? }` sets a decision's answer: an option it offers, the user's own words, or both. Both calls refuse a revision that is no longer `proposed` (`SKELETON_CLOSED`, 2303).
+- **The UI reports.** `skeletons/markSeen { id, revision, elements }` adds to `review.seen`, and `skeletons/unmarkSeen` with the same params takes them out (the user's manual toggle, #752). `skeletons/answer { id, revision, decision, option?, text? }` sets a decision's answer: an option it offers, the user's own words, or both. Both calls refuse a revision that is no longer `proposed` (`SKELETON_CLOSED`, 2303).
 - **The UI decides what counts as seen.** An element is seen once every changed line of it has been on screen in the stub diff; opening it from the outline only navigates (ADR 0035, Decision 9). The daemon records what the UI reports.
 - **The daemon enforces the gate.** `Skeleton::review_gaps()` lists the decisions not answered and the elements not seen. Approving with any gap left is refused with `SKELETON_NOT_REVIEWED` (2304), the gaps in `data` as `ReviewGaps { unanswered, unseen }`. The UI keeps Approve disabled from the same data.
 
@@ -176,7 +176,7 @@ So the tool result reaches the agent only after the mode switch and the writes. 
 | `skeletons/watch` (topic) | session token (own workspace and session) | The revision now, then each change to it (full `Skeleton`); how the agent waits |
 | `skeletons/list` | daemon | A workspace's skeletons (one session's), newest first: each one's latest revision, or every revision (`allRevisions`); `SkeletonSummary` |
 | `skeletons/get` | daemon | One revision (default the latest), flow anchors resolved against the files as they are now, the user's draft applied (`review.edited`) |
-| `skeletons/markSeen`, `skeletons/answer` | daemon | The review state; return the `SkeletonSummary` |
+| `skeletons/markSeen`, `skeletons/unmarkSeen`, `skeletons/answer` | daemon | The review state; return the `SkeletonSummary` |
 | `skeletons/edit` | daemon | A stub or a flow's steps edited in the review: the revision's draft, never on disk; marks the element seen; returns the revision as `get` does |
 | `skeletons/approve` | daemon | The gate, the mode switch, the stubs written (all or none), then the outcome; `SKELETON_NOT_REVIEWED` or `SKELETON_CONFLICT` |
 | `skeletons/sendBack` | daemon | `changes_requested` with the note, comments and edits; always allowed; nothing written |
