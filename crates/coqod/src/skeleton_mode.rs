@@ -10,8 +10,8 @@
 //! restart. The mode in effect is the session's own, else the setting's.
 //!
 //! - `never`: the `coqod mcp` bridge reads the mode (`skeletons/mode`),
-//!   follows `skeletons/modeChanged`, and leaves `propose_skeleton` and
-//!   `await_skeleton` out of its tool list, so they cost no context.
+//!   follows `skeletons/modeChanged`, and leaves `propose_skeleton` out of
+//!   its tool list, so it costs no context.
 //! - `always`: the session manager starts ACP sessions in the agent's plan
 //!   mode and refuses file edits with a plain deny until a skeleton is
 //!   approved (`coqo_agents`' `skeleton_default` and the session's fold).

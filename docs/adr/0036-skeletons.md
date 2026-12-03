@@ -165,8 +165,15 @@ So the tool result reaches the agent only after the mode switch and the writes. 
 - **The revision stays under review.** After any turn ends (stopped, or a turn about something else), the session waits for the review again (`needs_input`).
 - **Who heard the outcome.** A `skeletons/watch` counts as a tool call waiting for the outcome while the turn it began in still runs (the session's turn count and whether it runs). A watch from a turn that has ended since waits for nobody, even if the cancelled MCP call has not let go of it yet.
 - **An outcome nobody heard** (approved or sent back) is marked `unheard` on its row (global migration 23) and goes out with the session's next prompt, as a note before the user's words and out of the transcript (`SessionManager::add_prompt_notes`). The note is the text the tool result would have had. An idle session gets that prompt at once, its visible line in the user's words ("I approved the skeleton “…” (revision n) in Coqo."). A busy one gets it when its turn ends of itself, or with the user's next prompt. A stopped or failed turn starts nothing.
-- **Still under review.** A prompt sent while a revision is under review tells the agent so: write nothing of that change meanwhile; the outcome comes when the user ends the review, or `await_skeleton` waits for it.
+- **Still under review.** A prompt sent while a revision is under review tells the agent so: write nothing of that change meanwhile, answer, end the turn; the outcome comes when the user ends the review.
 - **Heard once.** A watch that starts on a revision already ended returns its outcome at once and clears `unheard`, as the prompt note does once sent.
+
+**The review does not hold the turn** (amending the first version of this ADR, in which `propose_skeleton` blocked until the review ended). A blocking call kept the agent's turn running for as long as the user took to review: the chat looked busy, the composer offered only Stop, and the only way to say something was to stop the turn. A review is not something the chat waits on. Now:
+
+- **`propose_skeleton` returns once the revision is stored**, and tells the agent to end its turn and write nothing of the change. It takes no `wait` or `timeout_s` (sent anyway, they are ignored). `await_skeleton` is gone: no tool call waits on a review, so the chat is never held by one.
+- **The outcome goes out as the next turn**, by the path above for an outcome nobody heard: an idle session gets a prompt at once; a busy one gets it when its turn ends, or with the user's next prompt.
+- **The session still waits** (`needs_input`, the alert) while the revision is under review, but the chat says it only with the skeleton's card: it adds no "Waiting for your review" notice, at a turn's end or any other time.
+- **The mode switch** on approval lands between turns (`session/set_mode` on an idle session), before the prompt that tells the agent.
 
 ### Protocol
 
@@ -192,21 +199,19 @@ A watch for a skeleton that isn't the caller's session's is answered as if it di
 
 ### The tools
 
-- **`propose_skeleton`** takes the draft plus `wait` (default true) and `timeout_s` (default 1800, at most 3600). It blocks, sending MCP progress every 10 s with what is left to review, until the revision ends. Its result gives:
+- **`propose_skeleton`** takes the draft and returns the id and revision at once, telling the agent to end its turn (see "The review does not hold the turn"). The outcome reaches the agent with its next prompt, as a note that gives:
   - the verdict, and what to do next;
   - the note and the decisions with their answers;
   - comments, edits and the files written, as absolute paths.
-
-  With `wait: false` it returns the id at once. When the wait runs out, the skeleton stays under review. The structured result carries the same `message`, plus `reviewGaps` while the review is open.
-- **`await_skeleton`** `{ id, revision?, timeout_s? }` waits again.
-- **Annotations.** Both are annotated `readOnlyHint: true` (the bridge's `ToolDefinition::read_only`), and `propose_skeleton` also `openWorldHint: false` (the new `closed_world`). That is what lets the tool run in Claude Code's `plan` mode with no prompt (ADR 0035). Its description and the server's instructions say: "In plan mode, call this instead of writing a plan or calling ExitPlanMode."
+- **`await_skeleton`** was removed with the blocking call.
+- **Annotations.** It is annotated `readOnlyHint: true` (the bridge's `ToolDefinition::read_only`), and `propose_skeleton` also `openWorldHint: false` (the new `closed_world`). That is what lets the tool run in Claude Code's `plan` mode with no prompt (ADR 0035). Its description and the server's instructions say: "In plan mode, call this instead of writing a plan or calling ExitPlanMode."
 - **The guide.** The guide rule and the skill are #281's. Until then the guide test exempts the two tools, and their descriptions and the instructions say when to call them.
 
 ## Consequences
 
 - **Gated in the daemon.** An approval can't skip the review through a different client: the gate is in the daemon, with the gaps in the error's data.
 - **The hook comes first.** Because the resolve hook runs before anything is stored or sent, a failed stub write never tells the agent "approved".
-- **One approval, as S8 found it works.** The mode switch lands while the tool call is pending, so the turn goes on to the build in `acceptEdits` with no further prompt.
+- **One approval, as S8 found it works.** The mode switch lands before the agent hears of the approval, so the turn that tells it goes straight on to the build in `acceptEdits` with no further prompt.
 - **Unsaved edits block an approval.** A user typing in a file the skeleton changes saves or reverts first. It is rarer than it sounds: the hash check already refuses a file edited since the proposal.
 - **Revisions stay small to review.** A revision that changes one element asks the user to look at that element only, and answers carry over where nothing they were about changed.
 - **One anchor per flow element.** It keeps the outline simple, and the model doesn't have to choose between granularities.

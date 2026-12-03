@@ -17,7 +17,7 @@ Propose before writing a change that touches more than one file, adds files or p
 
 ## 1. Explore first
 
-Read the code the change touches until you know where each piece goes. Write, create or edit no file before `propose_skeleton` returns approved.
+Read the code the change touches until you know where each piece goes. Write, create or edit no file before the user approves the skeleton.
 
 ## 2. Shape: the public surface, as stubs
 
@@ -44,9 +44,9 @@ Details are not steps: "loop over the items", "add a variable". Neither are wiri
 
 Approve waits until the user has answered every entry in `decisions[]`, so each one must be worth that. A decision is a `question` with 2 to 4 concrete `options` and the `element_refs` it affects. Ask only what changes the code and what you cannot settle from the code or the request: a product rule, data you can't know, a public name, a trade-off. Never filler: no "Is this OK?", nothing the request already says, nothing that is yours to decide. Zero decisions is fine.
 
-## 5. Propose and wait
+## 5. Propose and end your turn
 
-Call `propose_skeleton` once, with `title`, `summary` (two or three sentences: the approach), `elements` (each with an `id` and a one-line `role`), `decisions` and, if you set acceptance criteria, their ids in `criteria_refs`. Its schema is also the MCP resource `coqo://schemas/skeleton.json`. If it lists problems, nothing was proposed: fix them all and call it again. Otherwise it blocks until the user answers.
-- **Approved:** Coqo has written the approved stubs, with the user's edits, and the result has their answers. Fill the stubs in, keeping the approved names, signatures, placement and step order. If the shape turns out wrong, propose a revision instead of drifting.
-- **Sent back:** the result has the user's comments and edits, and nothing was written. Call `propose_skeleton` again with a revision that starts from the user's edited stubs and steps, keeps their edits as they are, and applies every comment. Start its `summary` with what changed since the last revision ("Changed: …"). Do not write code.
+Call `propose_skeleton` once, with `title`, `summary` (two or three sentences: the approach), `elements` (each with an `id` and a one-line `role`), `decisions` and, if you set acceptance criteria, their ids in `criteria_refs`. Its schema is also the MCP resource `coqo://schemas/skeleton.json`. If it lists problems, nothing was proposed: fix them all and call it again. Otherwise the skeleton is up for review and the call returns at once: end your turn with a line or two saying so, and write nothing. The user reviews it in Coqo; its outcome comes to you as their next message.
+- **Approved:** Coqo has written the approved stubs, with the user's edits, and the message has their answers. Fill the stubs in, keeping the approved names, signatures, placement and step order. If the shape turns out wrong, propose a revision instead of drifting.
+- **Sent back:** the message has the user's comments and edits, and nothing was written. Call `propose_skeleton` again with a revision that starts from the user's edited stubs and steps, keeps their edits as they are, and applies every comment. Start its `summary` with what changed since the last revision ("Changed: …"). Do not write code.
 - **A skeleton of one step** is a question: ask it with `ask_question` instead.

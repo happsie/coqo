@@ -18,7 +18,7 @@ use coqo_protocol::methods::agents::{
     ToolCallStatus, ToolCallUpdate, Usage, config_category, follow_mode,
 };
 use coqo_protocol::methods::questions::{Question, QuestionId};
-use coqo_protocol::methods::skeletons::{SkeletonId, SkeletonSummary};
+use coqo_protocol::methods::skeletons::{SkeletonId, SkeletonState, SkeletonSummary};
 use coqo_protocol::methods::walkthroughs::{WalkthroughId, WalkthroughSummary};
 
 use super::diff::DiffPreview;
@@ -578,11 +578,14 @@ impl Transcript {
                 self.state = state;
                 self.state_reason = reason.clone();
                 changes.meta = true;
-                // The question card says it already.
+                // The question card says it already, and so does the card
+                // of a skeleton under review: the review is not the chat's
+                // to wait on.
                 let asking = state == AgentState::NeedsInput
-                    && self
+                    && (self
                         .pending_permissions()
-                        .any(PermissionRequest::is_question);
+                        .any(PermissionRequest::is_question)
+                        || self.skeleton_under_review());
                 if let Some(reason) = reason.filter(|_| !asking) {
                     match state {
                         AgentState::NeedsInput | AgentState::Blocked => {
@@ -917,6 +920,13 @@ impl Transcript {
             .find(|m| m.id == modes.current_mode_id)
             .map(|m| m.name.as_str())
             .or(Some(modes.current_mode_id.as_str()))
+    }
+
+    /// Whether a skeleton revision's card says it is under review.
+    pub fn skeleton_under_review(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(e, Entry::Skeleton(s) if s.state == SkeletonState::Proposed))
     }
 
     /// Permission requests still waiting for an answer, oldest first.
@@ -1345,6 +1355,72 @@ mod tests {
                 Entry::Skeleton(Box::new(r2))
             ]
         );
+    }
+
+    /// The session waits on a skeleton's review, at each turn's end: the
+    /// card says so, and no notice repeats it.
+    #[test]
+    fn a_skeleton_under_review_adds_no_waiting_notice() {
+        use coqo_protocol::methods::{
+            agents::SessionId,
+            skeletons::{SkeletonState, SkeletonSummary},
+            workspace::WorkspaceId,
+        };
+        let proposed = SkeletonSummary {
+            id: SkeletonId("refunds".into()),
+            revision: 1,
+            workspace: WorkspaceId("w".into()),
+            session: SessionId("s".into()),
+            title: "Refunds".into(),
+            state: SkeletonState::Proposed,
+            shapes: 1,
+            flows: 0,
+            decisions: 0,
+            answered: 0,
+            seen: 0,
+            verdict: None,
+            written: 0,
+            created_at: 1,
+            resolved_at: None,
+        };
+        let waits = || SessionUpdate::State {
+            state: AgentState::NeedsInput,
+            reason: Some("Waiting for your review of the skeleton".into()),
+        };
+        let notices = |t: &Transcript| {
+            t.entries
+                .iter()
+                .filter(|e| matches!(e, Entry::Notice { .. }))
+                .count()
+        };
+        let mut t = Transcript::default();
+        t.apply_all([
+            (1, SessionUpdate::Skeleton(Box::new(proposed.clone()))),
+            (2, waits()),
+            (
+                3,
+                SessionUpdate::State {
+                    state: AgentState::Done,
+                    reason: None,
+                },
+            ),
+            (4, waits()),
+        ]);
+        assert!(t.skeleton_under_review());
+        assert_eq!(notices(&t), 0, "{:?}", t.entries);
+        assert_eq!(t.state, AgentState::NeedsInput);
+
+        // Once it is approved, a wait is someone else's and says so.
+        let approved = SkeletonSummary {
+            state: SkeletonState::Approved,
+            ..proposed
+        };
+        t.apply_all([
+            (5, SessionUpdate::Skeleton(Box::new(approved))),
+            (6, waits()),
+        ]);
+        assert!(!t.skeleton_under_review());
+        assert_eq!(notices(&t), 1);
     }
 
     use coqo_protocol::methods::agents::{ToolExit, ToolOutput, ToolOutputUpdate};
