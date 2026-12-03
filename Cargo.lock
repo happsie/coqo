@@ -1230,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "coqo"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "coqo-agents",
@@ -1267,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-acp-host"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "agent-client-protocol",
  "coqo-agents",
@@ -1285,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-agent-claude"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-acp-host",
  "coqo-agents",
@@ -1301,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-agents"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "coqo-kernel",
@@ -1322,7 +1322,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-anchors"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-syntax",
  "coqo-workspace-hack",
@@ -1334,7 +1334,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-buffers"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-protocol",
  "coqo-workspace-hack",
@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-client"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-protocol",
  "coqo-workspace-hack",
@@ -1359,14 +1359,14 @@ dependencies = [
 
 [[package]]
 name = "coqo-dap-client"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-workspace-hack",
 ]
 
 [[package]]
 name = "coqo-evals"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "coqo-client",
@@ -1379,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-git"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-kernel",
  "coqo-protocol",
@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-githost"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "coqo-host-auth",
@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-host-auth"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "coqo-protocol",
@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-kernel"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-workspace-hack",
  "nix 0.30.1",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-lsp-client"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-kernel",
  "coqo-protocol",
@@ -1474,7 +1474,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-mcp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-client",
  "coqo-protocol",
@@ -1491,7 +1491,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-protocol"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bytes",
  "coqo-workspace-hack",
@@ -1511,7 +1511,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-search"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-kernel",
  "coqo-workspace-hack",
@@ -1524,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-secrets"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "apple-native-keyring-store",
  "coqo-protocol",
@@ -1538,7 +1538,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-storage"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-workspace-hack",
  "dirs 6.0.0",
@@ -1549,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-symbols"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-syntax",
  "coqo-workspace-hack",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-syntax"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "coqo-workspace-hack",
  "tree-sitter",
@@ -1582,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-ui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "coqo-syntax",
@@ -1596,7 +1596,7 @@ dependencies = [
 
 [[package]]
 name = "coqo-updater"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -1730,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "coqod"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
