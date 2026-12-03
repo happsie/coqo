@@ -290,12 +290,9 @@ pub const AUTO_FETCH_MINUTES: &str = "git.auto_fetch_minutes";
 pub const COMMIT_MESSAGE_PROMPT: &str = "git.commit_message_prompt";
 /// The built-in commit-message guidance: the default of
 /// [`COMMIT_MESSAGE_PROMPT`], and what the drafter falls back to when the
-/// setting is empty.
-pub const DEFAULT_COMMIT_MESSAGE_PROMPT: &str = "\
-Use the Conventional Commits format: `type(scope): summary` on the first line, \
-in the imperative and at most 72 characters, then, only if it helps, a blank line \
-and a short body wrapped at 72 columns. Match the style of the repository's recent \
-commits.";
+/// setting is empty. Defined in the protocol crate so the UI can use it
+/// without linking this crate.
+pub use coqo_protocol::methods::settings::DEFAULT_COMMIT_MESSAGE_PROMPT;
 
 /// Registers the `git` settings and provides [`Git`], running `git` as
 /// `options` say. Called once, at daemon startup.

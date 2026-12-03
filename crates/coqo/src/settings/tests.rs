@@ -276,7 +276,7 @@ fn a_text_field_is_multi_line_and_saves_its_newlines() {
     // Pre-filled with the default guidance, under the title: full width.
     assert_eq!(
         ui.cx.read(|cx| input.read(cx).text(cx)),
-        coqo_git::DEFAULT_COMMIT_MESSAGE_PROMPT
+        coqo_protocol::methods::settings::DEFAULT_COMMIT_MESSAGE_PROMPT
     );
     let bounds = ui.frame(|window, _| window.try_find(name(&format!("setting-{KEY}"))).unwrap());
     assert!(

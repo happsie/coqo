@@ -1382,6 +1382,7 @@ name = "coqo-git"
 version = "0.4.0"
 dependencies = [
  "coqo-kernel",
+ "coqo-protocol",
  "coqo-workspace-hack",
  "gix",
  "tempfile",

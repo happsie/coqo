@@ -33,14 +33,13 @@ use coqo_protocol::{
             SessionSnapshot, SessionUpdate, StopReason, config_category, current_mode, mode_change,
         },
         git::{self as gm, ChangedFile, DiffSide, FileDiff, LineKind},
+        settings::DEFAULT_COMMIT_MESSAGE_PROMPT,
         workspace::{RootId, WorkspaceId},
     },
 };
 use coqo_ui::gpui::{
     App, AppContext as _, AsyncApp, Context, EventEmitter, Subscription, Task, WeakEntity,
 };
-
-use coqo_git::{COMMIT_MESSAGE_PROMPT, DEFAULT_COMMIT_MESSAGE_PROMPT};
 
 use crate::chat::preferred_provider;
 use crate::daemon::{Daemon, DaemonEvent};
@@ -631,7 +630,7 @@ async fn staged_prompt(request: &DraftRequest, cx: &mut AsyncApp) -> Result<Stri
     .unwrap_or_default();
     let instructions = cx.update(|cx| {
         crate::settings::get(cx)
-            .value(COMMIT_MESSAGE_PROMPT, Some(&request.workspace))
+            .value("git.commit_message_prompt", Some(&request.workspace))
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default()
     });

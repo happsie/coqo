@@ -10,6 +10,8 @@ publish = false
 
 [dependencies]
 coqo-kernel = { path = "../kernel" }
+# The default commit-message guidance lives there, shared with the UI.
+coqo-protocol = { path = "../protocol" }
 # Reads (status, diffs, blame, log, refs). MIT OR Apache-2.0. Not git2:
 # libgit2 is GPL with a linking exception.
 gix = { version = "0.91", default-features = false, features = ["status", "blame", "revision", "sha1", "parallel"] }
