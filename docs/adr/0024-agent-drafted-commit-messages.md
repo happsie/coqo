@@ -57,6 +57,15 @@ A user's chat was never used. A draft in the middle of a conversation would inte
 - **Failure:** shown in `rose` under the buttons. A click dismisses it.
 - **Command:** "Draft commit message" (`git.draft_message`, in the Git group of the command palette, ADR 0023) shows the Git pane and starts a draft.
 
+### Pull requests (#756)
+
+The Git pane's "Create pull request" form (ADR 0039 "Opening a change request") drafts the title and the description the same way: the same session kind (asking mode, no tools, every permission rejected, the cheapest model), titled "Pull request description".
+
+- **Context:** the branch's commits since its merge base with the base (`git/log` with `hide: [merge base]`, at most 50, oldest first), with the whole message of the first 20 (`git/commitDetails`, each capped at 2 000 characters); the files `merge base → HEAD` (`git/diffFiles`); and their diff, capped as above.
+- **Guidance:** the **`git.pr_description_prompt`** setting (Settings → Git, "Pull request instructions", multi-line; a workspace value overrides the user's). Its default, `DEFAULT_PR_DESCRIPTION_PROMPT` in `coqo-protocol` (re-exported by `coqo-git`), asks for an imperative title of at most 72 characters and a short description of what changed, why, and how it was tested, inventing nothing. An empty value falls back to it.
+- **Fixed rules,** whatever the setting says: the title on the first line, a blank line, then the description in Markdown, and nothing else; no tools.
+- **The reply** is split there: the first line (without a `#`, a "Title:" label or emphasis) fills Title, the rest (without a "Description:" label) fills Description. Nothing is posted until the user presses Create.
+
 ## Consequences
 
 - A draft costs one short agent turn on the user's own account. Against the real Claude Code a draft took about 4 seconds; most of its roughly 25 000 tokens are Claude Code's own system prompt.

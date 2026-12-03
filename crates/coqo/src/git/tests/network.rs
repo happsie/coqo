@@ -291,6 +291,31 @@ fn shot_root(ahead: u32, behind: u32) -> RootGit {
     root
 }
 
+/// A branch two commits past `main`, not pushed yet.
+fn shot_pr_target() -> coqo_protocol::methods::prs::PrTarget {
+    use coqo_protocol::methods::{inbox::RepoRef, prs::PrTarget};
+    PrTarget {
+        repo: RepoRef {
+            provider: "github".into(),
+            host: "github.com".into(),
+            owner: "acme".into(),
+            name: "checkout-service".into(),
+        },
+        remote: "origin".into(),
+        branch: "loyalty-discount".into(),
+        head: "loyalty-discount".into(),
+        base: "main".into(),
+        base_rev: Some("origin/main".into()),
+        merge_base: Some("0".repeat(40)),
+        ahead: 2,
+        head_sha: Some("1".repeat(40)),
+        remote_sha: None,
+        pushed: false,
+        drafts: true,
+        existing: None,
+    }
+}
+
 /// Renders fetch, pull and push (#398): the pane after a diverged pull,
 /// the branch picker's "New branch" form over the pane, and the status
 /// bar's menu while a push runs. Needs a GPU:
@@ -305,15 +330,20 @@ fn git_network_screenshots() {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-        for shot in ["remote", "picker"] {
+        for shot in ["remote", "picker", "pr"] {
             let image = render_offscreen(appearance, size(380., 640.), |window, cx| {
                 let model = GitModel::for_window(window, cx);
                 model.update(cx, |m, cx| {
-                    let root = if shot == "remote" {
+                    let mut root = if shot == "remote" {
                         shot_root(2, 3)
                     } else {
                         shot_root(0, 0)
                     };
+                    if shot == "pr" {
+                        let status = root.status.as_mut().unwrap();
+                        status.head.branch = Some("loyalty-discount".into());
+                        status.head.upstream = None;
+                    }
                     m.set_for_tests(shot_workspace(), vec![root], cx);
                     if shot == "remote" {
                         m.set_remote_notice_for_tests(
@@ -333,6 +363,25 @@ fn git_network_screenshots() {
                     pane.update(cx, |pane, cx| {
                         pane.toggle_picker(cx);
                         pane.start_new_branch(window, cx);
+                    });
+                }
+                if shot == "pr" {
+                    let form = pane.read(cx).pr_form().clone();
+                    form.update(cx, |f, cx| {
+                        f.set_for_tests(
+                            RootId(0),
+                            WorkspaceId("ws".into()),
+                            shot_pr_target(),
+                            (
+                                "Add the loyalty discount to checkout",
+                                "Members get 5% off every order; the discount shows as \
+                                 its own line on the receipt.\n\n\
+                                 - `price()` applies it after coupons\n\
+                                 - Tested with a new unit test per tier",
+                            ),
+                            window,
+                            cx,
+                        )
                     });
                 }
                 std::mem::forget(model);

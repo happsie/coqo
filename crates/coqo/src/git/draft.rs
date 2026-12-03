@@ -22,6 +22,10 @@
 //! - one prompt with the staged diff (`HEAD` → index, capped) and the last
 //!   commit subjects, asking for the message only and no tools;
 //! - closed when the reply is in, or when the user cancels.
+//!
+//! The same session drafts a pull request's title and description for the
+//! Git pane's "Create pull request" form (#756, [`super::pr_draft`]):
+//! [`CommitDrafter::start_pr`], answered with [`DraftEvent::PrDrafted`].
 
 use coqo_protocol::{
     Method,
@@ -41,6 +45,7 @@ use coqo_ui::gpui::{
     App, AppContext as _, AsyncApp, Context, EventEmitter, Subscription, Task, WeakEntity,
 };
 
+use super::pr_draft::{self, PrSpec};
 use crate::chat::preferred_provider;
 use crate::daemon::{Daemon, DaemonEvent};
 
@@ -51,16 +56,16 @@ const NOT_ASKING: &str =
     "Didn't draft: the agent couldn't be put in a mode that asks before every change";
 
 /// The button's tooltip while the provider list loads.
-const LOOKING: &str = "Looking for an agent…";
+pub(super) const LOOKING: &str = "Looking for an agent…";
 
 /// How much diff text a prompt carries at most.
-const MAX_DIFF_CHARS: usize = 40_000;
+pub(super) const MAX_DIFF_CHARS: usize = 40_000;
 /// How much of one file's diff a prompt carries at most.
-const MAX_FILE_CHARS: usize = 8_000;
+pub(super) const MAX_FILE_CHARS: usize = 8_000;
 /// How many files' diffs are fetched at most; the rest are only listed.
-const MAX_DIFF_FILES: usize = 60;
+pub(super) const MAX_DIFF_FILES: usize = 60;
 /// How many changed files are listed at most.
-const MAX_LISTED_FILES: usize = 200;
+pub(super) const MAX_LISTED_FILES: usize = 200;
 /// How many recent commit subjects show the repository's style.
 const RECENT_COMMITS: u32 = 10;
 
@@ -77,8 +82,23 @@ pub enum DraftState {
 /// Emitted by a [`CommitDrafter`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DraftEvent {
-    /// A draft for `root` came in.
+    /// A commit message for `root` came in.
     Drafted { root: RootId, message: String },
+    /// A pull request's title and description for `root` came in.
+    PrDrafted {
+        root: RootId,
+        title: String,
+        body: String,
+    },
+}
+
+/// What a draft is of.
+#[derive(Clone, Debug)]
+enum Job {
+    /// The commit message for what is staged.
+    Commit,
+    /// A pull request from the branch.
+    PullRequest(PrSpec),
 }
 
 /// What a draft is for.
@@ -168,6 +188,14 @@ impl CommitDrafter {
     /// Why the button can't draft now, for its tooltip; `None` when it
     /// can. `staged` is the number of staged files.
     pub fn unavailable(&self, staged: usize, cx: &App) -> Option<String> {
+        if let Some(why) = self.no_agent(cx) {
+            return Some(why);
+        }
+        (staged == 0).then(|| "Stage changes to draft a message".into())
+    }
+
+    /// Why no agent can draft now; `None` when one can.
+    pub fn no_agent(&self, cx: &App) -> Option<String> {
         if !Daemon::global(cx).is_some_and(|d| d.read(cx).is_connected()) {
             return Some("coqod isn't connected".into());
         }
@@ -189,10 +217,7 @@ impl CommitDrafter {
                 .unwrap_or_else(|| "No agent provider is installed yet".into());
             return Some(format!("No agent to draft with: {why}"));
         }
-        if let Some(why) = preferred_provider(providers).and_then(cannot_draft) {
-            return Some(why);
-        }
-        (staged == 0).then(|| "Stage changes to draft a message".into())
+        preferred_provider(providers).and_then(cannot_draft)
     }
 
     /// Whether a draft may start: the button is enabled, or only the
@@ -208,6 +233,17 @@ impl CommitDrafter {
     /// Start drafting a message for what `request.root` has staged. A draft
     /// already running is cancelled first.
     pub fn start(&mut self, request: DraftRequest, cx: &mut Context<Self>) {
+        self.start_job(request, Job::Commit, cx);
+    }
+
+    /// Start drafting a pull request's title and description for the
+    /// branch `request.root` is on, as `spec` says. A draft already
+    /// running is cancelled first.
+    pub fn start_pr(&mut self, request: DraftRequest, spec: PrSpec, cx: &mut Context<Self>) {
+        self.start_job(request, Job::PullRequest(spec), cx);
+    }
+
+    fn start_job(&mut self, request: DraftRequest, job: Job, cx: &mut Context<Self>) {
         self.cancel(cx);
         self.generation += 1;
         let generation = self.generation;
@@ -216,14 +252,20 @@ impl CommitDrafter {
         // Detached, not dropped on cancel: a request already sent (a
         // session being created) must still be seen through, so the task
         // can close what it started.
+        let pr = matches!(job, Job::PullRequest(_));
         cx.spawn(async move |this, cx| {
-            let result = draft(&this, generation, request, cx).await;
+            let result = draft(&this, generation, request, job, cx).await;
             this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
                 }
                 this.session = None;
                 match result {
+                    Ok(message) if pr => {
+                        this.state = DraftState::Idle;
+                        let (title, body) = pr_draft::split_reply(&message);
+                        cx.emit(DraftEvent::PrDrafted { root, title, body });
+                    }
                     Ok(message) => {
                         this.state = DraftState::Idle;
                         cx.emit(DraftEvent::Drafted { root, message });
@@ -270,7 +312,10 @@ fn close(session: SessionId, cx: &App) {
 }
 
 /// Call `M` on the daemon.
-async fn call<M: Method>(params: M::Params, cx: &mut AsyncApp) -> Result<M::Result, String> {
+pub(super) async fn call<M: Method>(
+    params: M::Params,
+    cx: &mut AsyncApp,
+) -> Result<M::Result, String> {
     let call = cx.update(|cx| {
         Daemon::global(cx)
             .filter(|d| d.read(cx).is_connected())
@@ -294,9 +339,16 @@ async fn draft(
     this: &WeakEntity<CommitDrafter>,
     generation: u64,
     request: DraftRequest,
+    job: Job,
     cx: &mut AsyncApp,
 ) -> Result<String, String> {
-    let prompt = staged_prompt(&request, cx).await?;
+    let (prompt, title) = match &job {
+        Job::Commit => (staged_prompt(&request, cx).await?, SESSION_TITLE),
+        Job::PullRequest(spec) => (
+            pr_draft::branch_prompt(&request, spec, cx).await?,
+            pr_draft::SESSION_TITLE,
+        ),
+    };
     if !current(this, generation, cx) {
         return Err(CANCELLED.into());
     }
@@ -314,7 +366,7 @@ async fn draft(
             provider: provider.id.clone(),
             cwd: request.cwd.clone(),
             workspace: None,
-            title: Some(SESSION_TITLE.into()),
+            title: Some(title.into()),
             mode: None,
             from: None,
         },
@@ -346,7 +398,10 @@ async fn draft(
     }
     let message = clean_reply(&reply?);
     if message.is_empty() {
-        return Err("The agent didn't suggest a message".into());
+        return Err(match job {
+            Job::Commit => "The agent didn't suggest a message".into(),
+            Job::PullRequest(_) => "The agent didn't suggest a description".into(),
+        });
     }
     Ok(message)
 }
@@ -707,7 +762,7 @@ pub fn prompt(
     out
 }
 
-fn change_word(change: gm::FileChange) -> &'static str {
+pub(super) fn change_word(change: gm::FileChange) -> &'static str {
     match change {
         gm::FileChange::Added => "added",
         gm::FileChange::Modified => "modified",
@@ -770,7 +825,7 @@ pub fn unified(diff: &FileDiff) -> String {
 }
 
 /// `text` cut to about `max` bytes at a line end, saying so.
-fn capped(text: &str, max: usize) -> String {
+pub(super) fn capped(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }

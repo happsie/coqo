@@ -4,13 +4,15 @@ This page covers the Git sidebar pane (board 1's "Git" tab) and the `git-diff` t
 
 - **Code:** `crates/coqo/src/git/`.
 - **Data:** the daemon's `git/*` methods and `git/changes` (ADR 0018).
-- **Screenshots:** offscreen renders from `git_screenshots`, `git_discard_screenshots` (#226) and `git_network_screenshots` (#398).
+- **Screenshots:** offscreen renders from `git_screenshots`, `git_discard_screenshots` (#226) and `git_network_screenshots` (#398, #756).
 
 ![The Git pane with a staged diff open](screenshots/git-dark.png)
 
 ![Discard all, asked, and the note of an earlier discard](screenshots/git-discard-dark.png)
 
 ![A fast-forward-only pull of a diverged branch, with its offers](screenshots/git-remote-dark.png)
+
+![The New pull request form, drafted, for a branch not pushed yet](screenshots/git-pr-dark.png)
 
 ![The branch picker over the pane, asking for a new branch's name](screenshots/git-picker-dark.png)
 
@@ -23,7 +25,7 @@ Light: [pane](screenshots/git-light.png), [discard](screenshots/git-discard-ligh
 From top to bottom:
 
 - **Root chips:** shown only when the workspace has more than one root that is a repository. The chip for the root being shown is raised.
-- **Branch row:** the branch button, then Fetch, Pull and Push (#398, ADR 0034).
+- **Branch row:** the branch button, then Fetch, Pull and Push (#398, ADR 0034), then Pull request (#756).
   - **Branch button:** a raised button with the `git-branch` icon, the branch name in semibold `text`, `↑n ↓m` against the upstream in `text_subtle` at `text_xs`, and a chevron. A detached `HEAD` shows `detached at <short oid>`.
   - **Branch picker:** clicking the button opens a popover over the pane (the worktree switcher's: `popover`, deferred, closed by a click outside). The pane below it doesn't move.
     - Under a `BRANCHES` label, the local branches. The current one has a sage check on `surface_selected`. Clicking another branch switches to it.
@@ -35,6 +37,16 @@ From top to bottom:
   - **Notice:** under the row, a `surface` band says "Fetching…", "Pulling…" or "Pushing…" with a `sand` loader, then what happened with a `green` check: "Fetched origin: origin/main has 3 new commits", "Pulled 21 commits", "Already up to date", "Pushed main to origin". An `x` closes it.
     - A failure is a `rose` 12% band with a `rose` alert and the reason, for example "main has diverged from origin/main (↑2 ↓3)" or "Git couldn't sign in to origin. Set up a credential helper or SSH key, then try again."
     - A diverged branch offers raised **Pull with rebase** and **Pull with merge** buttons, for that pull only. A rejected push ("origin has commits you don't have; pull first") offers **Pull**.
+  - **Pull request:** a 28 px raised `git-pull-request` button after Push (#756, ADR 0039 "Opening a change request"). It is off on a detached `HEAD`, and the tooltip says why. It is `sage` while its form is open, and a click closes the form again.
+  - **New pull request form:** a card under the notice (`surface`, `border_strong`, field radius). Top to bottom:
+    - A `NEW PULL REQUEST` label with a close `x`.
+    - The branch in semibold `text`, "into", and the base as a small raised chip with a chevron; under it, "2 commits · on origin" (or "· pushed to origin first") in `text_muted` at `text_xs`. While `prs/target` runs, a `sand` loader and "Looking up where the branch goes…". A reason it can't go anywhere (not on a code host, signed out: "sign in from Settings → Code hosts") is in `rose`.
+    - Clicking the base chip lists the remote's branches on `panel_raised`, in the worktree form's base dropdown rows (#743): the current one has a sage check on `surface_selected`. Picking one reloads the target.
+    - A one-line Title field and a Description field (4–14 rows; `Enter` adds a newline).
+    - **Draft** (raised, sparkles) asks the agent for both, as the commit box's Draft does. It starts by itself when the form opens with both fields empty. While it runs it is "Drafting…" in `sand`, and a click stops it. Beside it, **Open as a draft** (a check box) when the host has drafts.
+    - **Cancel** and a sage **Create pull request**. Create is off without a title, while the target loads, when the branch has no commits the base lacks, and while a fetch, pull or push runs; the tooltip says why. It pushes first when the remote doesn't have `HEAD` ("Pushing…", using the notice above), then opens the pull request ("Creating…").
+    - Errors are one `rose` line at the bottom, and what was typed stays.
+  - When the pull request is open, the form closes, its PR view tab opens, and a `surface` band with a `green` check says "Opened #12 on github.com". If one is already open for the branch, the button shows that one instead ("#9 is already open for loyalty").
 - **Commit box:** a `PromptInput` (2–8 rows) on `surface`, with the field radius and a `border` hairline.
   - `Enter` commits and `Shift+Enter` adds a newline.
   - Below it are two buttons:
@@ -86,7 +98,8 @@ These describe the root the pane shows (`GitModel::shown_root`: the picked root 
 ## Fetch, pull and push
 
 - **Palette:** "Git: Fetch", "Git: Pull" and "Git: Push" act on the root the pane shows.
-- **Settings** (the "Git" section): `git.pull_mode` (Fast-forward only, the default, Rebase or Merge) and `git.auto_fetch_minutes` (0 = off, the default). Auto-fetch is quiet: it shows nothing on success, and a failure only once until it changes.
+- **Palette:** "Git: Create pull request" (`git.create_pr`) shows the pane with the form open.
+- **Settings** (the "Git" section): `git.pull_mode` (Fast-forward only, the default, Rebase or Merge) and `git.auto_fetch_minutes` (0 = off, the default). "Pull request instructions" (`git.pr_description_prompt`, multi-line) says how Draft writes a pull request's title and description. Auto-fetch is quiet: it shows nothing on success, and a failure only once until it changes.
 - One operation runs at a time per window, and the daemon runs one at a time per repository. They run the user's own `git`, which never prompts (ADR 0034).
 
 ## Diff tab
