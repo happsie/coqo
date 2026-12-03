@@ -1390,6 +1390,55 @@ impl ChatTab {
         });
     }
 
+    /// Mention a row dragged from the file tree at the cursor: a file as the
+    /// `@` popover would (embedded when it can be), a folder as a link the
+    /// agent can list.
+    pub(super) fn mention_entry(
+        &mut self,
+        entry: &crate::files::tree::DraggedEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = self.workspace(cx) else {
+            return;
+        };
+        let Some(root) = workspace.roots.iter().find(|r| r.id == entry.root) else {
+            return;
+        };
+        let cursor = self.composer.read(cx).cursor(cx);
+        let indexed = self
+            .files
+            .files
+            .iter()
+            .find(|f| f.root == entry.root && f.path == entry.path)
+            .cloned();
+        if let Some(file) = indexed.filter(|_| !entry.is_dir()) {
+            self.insert_file_mention(cursor..cursor, &file, window, cx);
+        } else {
+            let root_path = root.path.trim_end_matches('/');
+            let (abs, shown) = if entry.path.is_empty() {
+                (root_path.to_owned(), root.name.clone())
+            } else if workspace.roots.len() > 1 {
+                (
+                    format!("{root_path}/{}", entry.path),
+                    format!("{}/{}", root.name, entry.path),
+                )
+            } else {
+                (format!("{root_path}/{}", entry.path), entry.path.clone())
+            };
+            let slash = if entry.is_dir() { "/" } else { "" };
+            let mention = Mention {
+                id: file_uri(&abs).into(),
+                text: format!("@{shown}").into(),
+                label: format!("@{}{slash}", entry.name).into(),
+            };
+            self.composer.update(cx, |c, cx| {
+                c.insert_mention(cursor..cursor, mention, window, cx)
+            });
+        }
+        window.focus(&self.composer.read(cx).focus_handle(cx), cx);
+    }
+
     /// Step through the prompts sent in this chat: `-1` older, `1` newer.
     fn recall(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let prompts: Vec<&Vec<ContentBlock>> = self
@@ -2662,6 +2711,10 @@ impl ChatTab {
                 p.blue.alpha(0.6)
             } else {
                 coqo_ui::gpui::transparent_black()
+            })
+            .drag_over::<crate::files::tree::DraggedEntry>({
+                let color = p.blue.alpha(0.6);
+                move |s, _, _, _| s.border_color(color)
             })
             .children(self.render_image_chips(cx))
             .child(self.composer.clone())
