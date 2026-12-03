@@ -619,7 +619,11 @@ impl PrThreadsState {
         self.open_composer_on(range.path.to_string(), side, Some(lines), window, cx);
     }
 
-    /// Open the composer on the whole of file `path`.
+    /// Open the composer on the whole of file `path`, and scroll the diff
+    /// up to it: it sits under the file's header, which the reader may have
+    /// scrolled past. Without the file's own header that row is empty until
+    /// the composer fills it, so a diff at its top may still be anchored on
+    /// the row below and leave the composer just out of view.
     pub fn open_file_composer(
         &mut self,
         path: String,
@@ -629,7 +633,13 @@ impl PrThreadsState {
         if !self.caps.file_threads {
             return;
         }
-        self.open_composer_on(path, ThreadSide::New, None, window, cx);
+        self.open_composer_on(path.clone(), ThreadSide::New, None, window, cx);
+        if self.composer.is_none() {
+            return;
+        }
+        if let Some(diff) = self.diff.as_ref().and_then(WeakEntity::upgrade) {
+            diff.update(cx, |d, cx| d.viewer().scroll_to_file(&path, cx));
+        }
     }
 
     fn open_composer_on(
@@ -1576,15 +1586,22 @@ impl DiffOverlay for PrThreadsOverlay {
             })
             .collect();
         if let Some(c) = state.composer.as_ref().filter(|c| c.path == path) {
-            slots.push(Slot {
-                id: COMPOSER_SLOT.into(),
-                at: match c.lines {
-                    Some(l) => {
-                        SlotTarget::Line(LineRef::new(path.to_owned(), diff_side(c.side), l.end))
-                    }
-                    None => SlotTarget::File(SharedString::from(path.to_owned())),
-                },
-            });
+            match c.lines {
+                // Under the line's threads, after the conversation.
+                Some(l) => slots.push(Slot {
+                    id: COMPOSER_SLOT.into(),
+                    at: SlotTarget::Line(LineRef::new(path.to_owned(), diff_side(c.side), l.end)),
+                }),
+                // First under the header, above the file's threads: "Comment
+                // on file" scrolls to the header, and the field is in view.
+                None => slots.insert(
+                    0,
+                    Slot {
+                        id: COMPOSER_SLOT.into(),
+                        at: SlotTarget::File(SharedString::from(path.to_owned())),
+                    },
+                ),
+            }
         }
         slots
     }

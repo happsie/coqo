@@ -1174,6 +1174,40 @@ fn a_suggested_change_starts_from_the_head_lines() {
     assert!(!h.shows(name("pr-composer-suggest")));
 }
 
+/// "Comment on file" shows its composer under the file's header even when
+/// the reader is further down: the diff scrolls up to it.
+#[test]
+fn comment_on_file_scrolls_to_its_composer() {
+    let mut h = open_at(board_backend(), 700.);
+    let diff =
+        h.cx.read(|cx| h.view.read(cx).diff().cloned())
+            .expect("the diff");
+    let end = coqo_ui::diff::LineRef::new(SERVICE.to_owned(), Side::New, 20);
+    diff.update(&mut h.cx, |d, cx| d.viewer().scroll_to(&end, cx));
+    h.settle();
+    assert!(
+        !h.shows(thread_element(T_OUTDATED)),
+        "the file's header is out of view"
+    );
+    h.click(name("pr-comment-file"));
+    assert!(h.shows(name("pr-composer")), "the composer is in view");
+
+    // A file with nothing under its header yet, its first line at the top:
+    // the diff looks scrolled to the top, but the header row is empty (0px)
+    // and just above the viewport, so the composer that fills it would stay
+    // out of view.
+    h.click(name("pr-composer-cancel"));
+    h.select_file(CONFIG);
+    let first = coqo_ui::diff::LineRef::new(CONFIG.to_owned(), Side::New, 1);
+    diff.update(&mut h.cx, |d, cx| d.viewer().scroll_to(&first, cx));
+    h.settle();
+    h.click(name("pr-comment-file"));
+    assert!(
+        h.shows(name("pr-composer")),
+        "the composer shows at the top"
+    );
+}
+
 #[test]
 fn approve_is_hidden_on_your_own_change_request() {
     let mut backend = board_backend();
