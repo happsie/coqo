@@ -18,9 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use coqo_githost::{
     Account, AccountKind, Capabilities, ChangeDetails, ChangeRef, ChangeRequest, ChangeSearch,
     ChangeState, ChangedFile, Checks, CloneUrls, Comment, CommentId, CommentState, Cursor, GitHost,
-    GitHostError, MergeState, Mergeable, NewThread, Page, Provider, ProviderKind, RateLimitState,
-    RepoRef, Review, ReviewId, ReviewState, ReviewThread, ThreadComment, ThreadId, TimelineEvent,
-    TimelineItem, Verdict,
+    GitHostError, MergeState, Mergeable, NewChange, NewThread, Page, Provider, ProviderKind,
+    RateLimitState, RepoRef, Review, ReviewId, ReviewState, ReviewThread, ThreadComment, ThreadId,
+    TimelineEvent, TimelineItem, Verdict,
 };
 use futures_util::future::BoxFuture;
 
@@ -78,6 +78,10 @@ pub enum Call {
     PostComment(String),
     /// `edit_comment(id, body)`.
     EditComment(String, String),
+    /// A search in one repository, with its extra terms.
+    Search(String),
+    /// `create_change`: opens a change request, visible to everyone.
+    CreateChange(NewChange),
     /// A conversation write: the PR view must make none.
     Other(&'static str),
 }
@@ -97,6 +101,7 @@ impl Call {
             | Call::Checks
             | Call::Conversation
             | Call::PendingReview
+            | Call::Search(_)
             | Call::StartReview
             | Call::AddThread { .. }
             | Call::DiscardReview { .. } => false,
@@ -108,6 +113,7 @@ impl Call {
             | Call::SubmitReview { .. }
             | Call::PostComment(_)
             | Call::EditComment(..)
+            | Call::CreateChange(_)
             | Call::Other(_) => true,
         }
     }
@@ -356,6 +362,7 @@ impl GitHost for MockHost {
             checks: true,
             drafts: true,
             batched_search: true,
+            create_changes: true,
         }
     }
 
@@ -377,15 +384,35 @@ impl GitHost for MockHost {
         &'a self,
         searches: &'a [ChangeSearch],
     ) -> BoxFuture<'a, coqo_githost::Result<Vec<Page<ChangeRequest>>>> {
-        // The inbox's poller may search; answer empty pages.
-        let pages = searches
-            .iter()
-            .map(|_| Page {
-                items: Vec::new(),
+        // The inbox's poller may search; answer empty pages. A search in
+        // one repository (looking for a branch's change request) answers
+        // the scripted open ones there, and is logged.
+        let mut pages = Vec::new();
+        for search in searches {
+            let Some(repo) = &search.query.repo else {
+                pages.push(Page {
+                    items: Vec::new(),
+                    next: None,
+                    total: Some(0),
+                });
+                continue;
+            };
+            if let Err(e) = self.log(Call::Search(search.query.terms.clone().unwrap_or_default())) {
+                return Self::ready(Err(e));
+            }
+            let items: Vec<ChangeRequest> = self
+                .script()
+                .details
+                .iter()
+                .filter(|d| d.summary.id.repo == *repo && d.summary.state == ChangeState::Open)
+                .map(|d| d.summary.clone())
+                .collect();
+            pages.push(Page {
+                total: Some(items.len() as u64),
+                items,
                 next: None,
-                total: Some(0),
-            })
-            .collect();
+            });
+        }
         Self::ready(Ok(pages))
     }
 
@@ -817,6 +844,34 @@ impl GitHost for MockHost {
                     })
                     .ok_or_else(|| GitHostError::NotFound { what: id.0.clone() })
             });
+        Self::ready(r)
+    }
+
+    /// Adds an open change request to the script, numbered after the
+    /// highest one, as the host would.
+    fn create_change<'a>(
+        &'a self,
+        repo: &'a RepoRef,
+        change: &'a NewChange,
+    ) -> BoxFuture<'a, coqo_githost::Result<ChangeRequest>> {
+        let r = self.log(Call::CreateChange(change.clone())).map(|()| {
+            let mut s = self.script();
+            let number = s
+                .details
+                .iter()
+                .map(|d| d.summary.id.number)
+                .max()
+                .unwrap_or(0)
+                + 1;
+            let mut d = details(repo, number, &change.title);
+            d.summary.draft = change.draft;
+            d.summary.author = Some(user(&s.viewer()));
+            d.body = change.body.clone();
+            d.base_ref = change.base.clone();
+            d.head_ref = change.head.clone();
+            s.details.push(d.clone());
+            d.summary
+        });
         Self::ready(r)
     }
 }

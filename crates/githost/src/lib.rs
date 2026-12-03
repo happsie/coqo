@@ -262,6 +262,25 @@ pub trait GitHost: Send + Sync + fmt::Debug {
         body: &'a str,
     ) -> BoxFuture<'a, Result<Comment>>;
 
+    /// Open a change request in `repo` from a branch already pushed there
+    /// ([`Capabilities::create_changes`]). Posted at once. A provider that
+    /// can't is [`GitHostError::Unsupported`]; one that refuses (an open
+    /// change request for that head already exists, say) is
+    /// [`GitHostError::Rejected`] with its reason.
+    fn create_change<'a>(
+        &'a self,
+        repo: &'a RepoRef,
+        change: &'a NewChange,
+    ) -> BoxFuture<'a, Result<ChangeRequest>> {
+        let _ = (repo, change);
+        Box::pin(async move {
+            Err(GitHostError::Unsupported {
+                provider: self.provider().kind.as_str().to_owned(),
+                what: "opening change requests".into(),
+            })
+        })
+    }
+
     // ---- conveniences ------------------------------------------------------
 
     /// One page of one query.

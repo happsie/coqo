@@ -9066,6 +9066,13 @@
     "LogParams": {
       "description": "Params of [`Log`].",
       "properties": {
+        "hide": {
+          "description": "Leave out these revisions and their history (`git log revs ^hide`):\na branch's own commits are `hide: [\"<merge base>\"]`. Not with `path`\nor `search`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "limit": {
           "description": "Commits to return (default 100, at most 1000).",
           "format": "uint32",
@@ -10885,6 +10892,62 @@
       ],
       "type": "object"
     },
+    "PrCreateParams": {
+      "description": "Params of [`Create`].",
+      "properties": {
+        "base": {
+          "description": "The branch to merge into, on the remote (`main`).",
+          "type": "string"
+        },
+        "body": {
+          "default": "",
+          "description": "The description, in markdown.",
+          "type": "string"
+        },
+        "draft": {
+          "default": false,
+          "description": "Open it as a draft (where [`PrTarget::drafts`]).",
+          "type": "boolean"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root whose current branch it is."
+        },
+        "title": {
+          "description": "Title; not blank.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "base",
+        "title"
+      ],
+      "type": "object"
+    },
+    "PrCreated": {
+      "description": "Result of [`Create`]: the new change request.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "Its id: open it with [`Get`]."
+        },
+        "url": {
+          "description": "The web page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url"
+      ],
+      "type": "object"
+    },
     "PrDetails": {
       "description": "A change request's header and description.",
       "properties": {
@@ -11252,6 +11315,34 @@
           "type": "object"
         }
       ]
+    },
+    "PrExisting": {
+      "description": "An open change request already there for a branch.",
+      "properties": {
+        "draft": {
+          "description": "A draft.",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ChangeRef",
+          "description": "Its id."
+        },
+        "title": {
+          "description": "Title.",
+          "type": "string"
+        },
+        "url": {
+          "description": "The web page.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "title",
+        "draft"
+      ],
+      "type": "object"
     },
     "PrFile": {
       "description": "A file the change request changes, without its contents.",
@@ -11633,6 +11724,120 @@
       "required": [
         "review",
         "threads"
+      ],
+      "type": "object"
+    },
+    "PrTarget": {
+      "description": "Where a change request from a root's current branch would go: the\nresult of [`Target`].",
+      "properties": {
+        "ahead": {
+          "description": "Commits of `HEAD` that [`base_rev`](Self::base_rev) lacks (0 without\nit).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "base": {
+          "description": "The branch it merges into (`main`).",
+          "type": "string"
+        },
+        "baseRev": {
+          "description": "The base as this clone last saw it on the remote (`origin/main`);\nabsent when the clone doesn't have it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "description": "The local branch.",
+          "type": "string"
+        },
+        "drafts": {
+          "description": "The host can open it as a draft.",
+          "type": "boolean"
+        },
+        "existing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrExisting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An open change request from this head into this base, if the host\nhas one: open it rather than a second."
+        },
+        "head": {
+          "description": "The branch's name on the remote: the change request's head.",
+          "type": "string"
+        },
+        "headSha": {
+          "description": "The commit `HEAD` is at.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mergeBase": {
+          "description": "The merge base of [`base_rev`](Self::base_rev) and `HEAD`: what the\nchange request's diff is against. `git/log` with\n`hide: [mergeBase]` lists its commits.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pushed": {
+          "description": "The remote has the branch at `HEAD`: [`Create`] can open it without\na push first.",
+          "type": "boolean"
+        },
+        "remote": {
+          "description": "The remote it is pushed to, by name (`origin`).",
+          "type": "string"
+        },
+        "remoteSha": {
+          "description": "The commit the remote has for the branch, as last fetched or pushed;\nabsent when it doesn't have the branch.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoRef",
+          "description": "The repository on the host the branch is pushed to."
+        }
+      },
+      "required": [
+        "repo",
+        "remote",
+        "branch",
+        "head",
+        "base",
+        "ahead",
+        "pushed",
+        "drafts"
+      ],
+      "type": "object"
+    },
+    "PrTargetParams": {
+      "description": "Params of [`Target`].",
+      "properties": {
+        "base": {
+          "description": "The branch to merge into, on the remote (`main`). Default: the\nremote's default branch.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root whose current branch it is."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root"
       ],
       "type": "object"
     },
@@ -23794,6 +23999,17 @@
         "$ref": "#/$defs/PrConversation"
       }
     },
+    "prs/create": {
+      "description": "Open a change request from a root's current branch (pushed to the remote at HEAD) with a title and description.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrCreateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PrCreated"
+      }
+    },
     "prs/createThread": {
       "description": "Start a thread on a change request's line, range or file, in the user's pending review on the host (nothing is posted).",
       "direction": "client→server",
@@ -23891,6 +24107,17 @@
       },
       "result": {
         "$ref": "#/$defs/PrSubmitted"
+      }
+    },
+    "prs/target": {
+      "description": "Where a change request from a root's current branch would go: host repository, head, base, merge base, pushed or not, and any open one already there.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/PrTargetParams"
+      },
+      "result": {
+        "$ref": "#/$defs/PrTarget"
       }
     },
     "prs/threads": {

@@ -72,6 +72,31 @@ pub struct Pushed {
     pub up_to_date: bool,
 }
 
+/// Where the current branch goes when it is pushed, for opening a change
+/// request from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushTarget {
+    /// The local branch.
+    pub branch: String,
+    /// The remote it is pushed to, as [`Repo::push`] picks it.
+    pub remote: String,
+    /// That remote's URL as configured. It may hold credentials: never
+    /// show or log it unless [redacted](redact).
+    pub url: String,
+    /// The branch's name on the remote (`@{push}`; the local name when git
+    /// can't say).
+    pub remote_branch: String,
+    /// The commit the remote has for it, as last fetched or pushed
+    /// (`refs/remotes/<remote>/<remote_branch>`); `None` when it doesn't
+    /// have the branch.
+    pub pushed: Option<String>,
+    /// The commit `HEAD` is at; `None` on a branch with no commits yet.
+    pub head: Option<String>,
+    /// The remote's default branch as last fetched
+    /// (`refs/remotes/<remote>/HEAD`), without the remote's name.
+    pub default_branch: Option<String>,
+}
+
 /// `text` without the userinfo of any URL in it: `https://me:secret@host/x`
 /// becomes `https://host/x`.
 pub fn redact(text: &str) -> String {
@@ -638,6 +663,123 @@ impl Repo {
         Ok(Pulled { upstream, commits })
     }
 
+    /// The remote [`push`](Self::push) sends `branch` to: with an upstream,
+    /// `branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote`
+    /// or the upstream's remote; without one, the default remote.
+    fn push_remote(&self, branch: &str, upstream: Option<&str>) -> Result<String> {
+        match upstream {
+            Some(up) => Ok(self
+                .config(&format!("branch.{branch}.pushRemote"))
+                .or_else(|| self.config("remote.pushDefault"))
+                .or_else(|| self.config(&format!("branch.{branch}.remote")))
+                .unwrap_or_else(|| up.split('/').next().unwrap_or("origin").to_owned())),
+            None => self.default_remote(),
+        }
+    }
+
+    /// The commit `rev` names, or `None` when it names none (or isn't a
+    /// valid revision).
+    pub fn commit_of(&self, rev: &str) -> Option<String> {
+        check_ref_arg(rev).ok()?;
+        self.commit_at(rev)
+    }
+
+    /// The commit `rev` names, or `None` when it names none.
+    fn commit_at(&self, rev: &str) -> Option<String> {
+        let commit = format!("{rev}^{{commit}}");
+        let out = self
+            .git(["rev-parse", "--verify", "-q", commit.as_str()], None)
+            .ok()?;
+        let oid = String::from_utf8_lossy(&out).trim().to_owned();
+        (!oid.is_empty()).then_some(oid)
+    }
+
+    /// Where the current branch goes when pushed ([`PushTarget`]), from
+    /// what the repository knows locally: nothing is fetched.
+    pub fn push_target(&self) -> Result<PushTarget> {
+        let branch = self.branch_for("open a pull request")?;
+        check_ref_arg(&branch)?;
+        let upstream = self.upstream();
+        let remote = self.push_remote(&branch, upstream.as_deref())?;
+        let url = self
+            .remotes_with_urls()?
+            .into_iter()
+            .find(|(name, _)| *name == remote)
+            .map(|(_, url)| url)
+            .ok_or_else(|| {
+                GitError::new(
+                    ErrorKind::Command,
+                    format!("The remote {remote} has no URL"),
+                )
+            })?;
+        let prefix = format!("{remote}/");
+        let remote_branch = self
+            .git(
+                [
+                    "rev-parse",
+                    "--abbrev-ref",
+                    "--symbolic-full-name",
+                    "@{push}",
+                ],
+                None,
+            )
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
+            .and_then(|p| p.strip_prefix(&prefix).map(str::to_owned))
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| branch.clone());
+        let pushed = self.commit_at(&format!("refs/remotes/{remote}/{remote_branch}"));
+        let default_branch = self
+            .git(
+                [
+                    "symbolic-ref",
+                    "-q",
+                    "--short",
+                    &format!("refs/remotes/{remote}/HEAD"),
+                ],
+                None,
+            )
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
+            .and_then(|d| d.strip_prefix(&prefix).map(str::to_owned))
+            .filter(|d| !d.is_empty());
+        Ok(PushTarget {
+            branch,
+            remote,
+            url,
+            remote_branch,
+            pushed,
+            head: self.commit_at("HEAD"),
+            default_branch,
+        })
+    }
+
+    /// The best common ancestor of `a` and `b` (`git merge-base`); `None`
+    /// when they have none or either names no commit.
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>> {
+        check_ref_arg(a)?;
+        check_ref_arg(b)?;
+        // Exit 1: no common ancestor.
+        let Ok(out) = self.git(["merge-base", a, b], None) else {
+            return Ok(None);
+        };
+        let oid = String::from_utf8_lossy(&out).trim().to_owned();
+        Ok((!oid.is_empty()).then_some(oid))
+    }
+
+    /// How many commits `head` has that `base` lacks (`git rev-list
+    /// --count base..head`).
+    pub fn count_commits(&self, base: &str, head: &str) -> Result<u32> {
+        check_ref_arg(base)?;
+        check_ref_arg(head)?;
+        let range = format!("{base}..{head}");
+        let out = self.git(["rev-list", "--count", range.as_str()], None)?;
+        String::from_utf8_lossy(&out)
+            .trim()
+            .parse()
+            .map_err(|_| GitError::new(ErrorKind::Command, "git rev-list gave no count"))
+    }
+
     /// `git push`, or `git push -u <default remote> <branch>` for a branch
     /// with no upstream. Never forced: a rejection is
     /// [`ErrorKind::Rejected`].
@@ -645,18 +787,13 @@ impl Repo {
         let branch = self.branch_for("push")?;
         check_ref_arg(&branch)?;
         let upstream = self.upstream();
-        let (remote, set_upstream, commits) = match &upstream {
-            Some(up) => {
-                let remote = self
-                    .config(&format!("branch.{branch}.pushRemote"))
-                    .or_else(|| self.config("remote.pushDefault"))
-                    .or_else(|| self.config(&format!("branch.{branch}.remote")))
-                    .unwrap_or_else(|| up.split('/').next().unwrap_or("origin").to_owned());
+        let remote = self.push_remote(&branch, upstream.as_deref())?;
+        let (set_upstream, commits) = match &upstream {
+            Some(_) => {
                 let ahead = self.ahead_behind().map(|(a, _)| a).unwrap_or(0);
-                (remote, false, ahead)
+                (false, ahead)
             }
             None => {
-                let remote = self.default_remote()?;
                 let commits = self
                     .git(
                         [
@@ -671,7 +808,7 @@ impl Repo {
                     .ok()
                     .and_then(|o| String::from_utf8_lossy(&o).trim().parse().ok())
                     .unwrap_or(0);
-                (remote, true, commits)
+                (true, commits)
             }
         };
         let out = if set_upstream {
@@ -877,5 +1014,116 @@ mod clone_tests {
             .unwrap_err();
         assert!(!err.message.contains("s3cret"), "{}", err.message);
         assert!(err.message.contains("acme/web"), "{}", err.message);
+    }
+}
+
+#[cfg(test)]
+mod push_target_tests {
+    use crate::testing::{Fixture, bare};
+    use crate::{ErrorKind, Git, LogOptions};
+
+    #[test]
+    fn a_branch_s_push_target_merge_base_and_commits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let remote = bare(&tmp.path().join("web.git"));
+        let them = Fixture::init(&tmp.path().join("them"));
+        them.write("README.md", "# web\n");
+        let initial = them.commit_all("initial");
+        them.git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        them.git(&["push", "-q", "-u", "origin", "main"]);
+
+        let f = Fixture::clone_of(&remote, &tmp.path().join("me"));
+        // What `git clone` sets: the remote's default branch.
+        f.git(&["remote", "set-head", "origin", "main"]);
+        f.git(&["checkout", "-q", "-b", "loyalty"]);
+        f.write("a.txt", "a\n");
+        f.commit_all("feat: a");
+        f.write("b.txt", "b\n");
+        let head = f.commit_all("feat: b");
+        let repo = Git::default().open(f.path()).unwrap();
+
+        // Not pushed yet: no upstream, so the default remote.
+        let target = repo.push_target().unwrap();
+        assert_eq!(
+            (
+                target.branch.as_str(),
+                target.remote.as_str(),
+                target.url.as_str(),
+                target.remote_branch.as_str()
+            ),
+            ("loyalty", "origin", remote.to_str().unwrap(), "loyalty")
+        );
+        assert_eq!(target.pushed, None);
+        assert_eq!(target.head.as_deref(), Some(head.as_str()));
+        assert_eq!(target.default_branch.as_deref(), Some("main"));
+
+        assert_eq!(
+            repo.merge_base("origin/main", "HEAD").unwrap().as_deref(),
+            Some(initial.as_str())
+        );
+        assert_eq!(repo.count_commits("origin/main", "HEAD").unwrap(), 2);
+
+        // `base..HEAD` through the log.
+        let page = repo
+            .log(&LogOptions {
+                hide: vec!["origin/main".into()],
+                ..LogOptions::default()
+            })
+            .unwrap();
+        let subjects: Vec<_> = page.commits.iter().map(|c| c.summary.as_str()).collect();
+        assert_eq!(subjects, ["feat: b", "feat: a"]);
+        assert_eq!(
+            repo.log(&LogOptions {
+                hide: vec!["no-such-rev".into()],
+                ..LogOptions::default()
+            })
+            .unwrap_err()
+            .kind,
+            ErrorKind::NotFound
+        );
+
+        // Pushed under another name: `@{push}` says where.
+        f.git(&["push", "-q", "-u", "origin", "loyalty:feature/loyalty"]);
+        f.git(&["config", "push.default", "upstream"]);
+        let target = repo.push_target().unwrap();
+        assert_eq!(target.remote_branch, "feature/loyalty");
+        assert_eq!(target.pushed.as_deref(), Some(head.as_str()));
+
+        // A commit since: the remote is behind.
+        f.write("c.txt", "c\n");
+        let newer = f.commit_all("feat: c");
+        let target = repo.push_target().unwrap();
+        assert_eq!(target.pushed.as_deref(), Some(head.as_str()));
+        assert_eq!(target.head.as_deref(), Some(newer.as_str()));
+
+        // Unrelated histories have no merge base.
+        f.git(&["checkout", "-q", "--orphan", "other"]);
+        f.write("z.txt", "z\n");
+        f.commit_all("other");
+        assert_eq!(repo.merge_base("origin/main", "HEAD").unwrap(), None);
+
+        // A detached HEAD has no branch to open a change request from.
+        f.git(&["checkout", "-q", "--detach", "main"]);
+        assert!(
+            repo.push_target()
+                .unwrap_err()
+                .message
+                .contains("HEAD is detached")
+        );
+    }
+
+    #[test]
+    fn no_remote_is_said() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = Fixture::init(tmp.path());
+        f.write("a.txt", "a\n");
+        f.commit_all("initial");
+        let repo = Git::default().open(f.path()).unwrap();
+        assert!(
+            repo.push_target()
+                .unwrap_err()
+                .message
+                .contains("no remote")
+        );
     }
 }

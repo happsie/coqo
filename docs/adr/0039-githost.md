@@ -256,6 +256,22 @@ Added with #257: a change request's review threads use the unified thread model 
 - The UI is in [the design note](../design/pr-inbox.md#your-review-107).
 - **AI review drafts (#110)** were accepted into the same pending review; deferred (#614), see the next section.
 
+## Opening a change request (#755)
+
+Coqo opens a change request from the branch a workspace root is on (a worktree branched from `main`, typically). The daemon does the host side; the Git pane's button and form, with an agent-drafted description, are #756.
+
+- **`GitHost::create_change(repo, NewChange { base, head, title, body, draft })`**, behind `Capabilities::create_changes`; `Unsupported` by default. GitHub: `repository(owner, name) { id }`, then the `createPullRequest` mutation. It returns the new change request's summary (its node id is remembered, so a review needs no lookup). An open change request for the same head is GitHub's refusal, `Rejected` with its message. A write, never retried.
+- **`prs/target { workspace, root, base? }`** says where a change request from the root's branch would go (`PrTarget`), from the clone's own state and one search on the host; it fetches and pushes nothing:
+  - **The remote** is the one `git/push` would push to (`branch.<name>.pushRemote`, `remote.pushDefault`, `branch.<name>.remote`, the upstream's remote; without an upstream, the default remote), and **the head** is the branch's name there (`@{push}`, else the local name). Both come from `coqo_git::Repo::push_target`, which shares the remote choice with `push`.
+  - **The account:** the remote's URL normalised (`RemoteKey`) names the host; the signed-in account for it answers. No account is `CODE_HOST_SIGNED_OUT`; a remote that is a local path, or a host Coqo can't create on, is `UNSUPPORTED`. The URL is never returned (it may hold credentials).
+  - **The base:** the one asked for, else the remote's default branch (`refs/remotes/<remote>/HEAD`, which `git clone` sets), else `main` or `master` if the remote has it. `baseRev` (`origin/main`), the merge base with `HEAD` and the commits ahead come from the remote-tracking ref, so a stale local `main` doesn't skew them. `git/log { hide: [mergeBase] }` lists the branch's own commits (the new `hide`, `git log revs ^hide`, through gix's `with_hidden`).
+  - **`pushed`** is the remote-tracking ref of the head at `HEAD`; `remoteSha` is where it is.
+  - **`existing`:** a search in the repository for `head:<head> base:<base>`, open, then each hit's details (at most five): only one whose head branch is in this repository (`head_repo` none, so not a fork's branch of the same name) and whose base matches counts. A rate limit or a network error leaves it out rather than failing the answer; a rejected sign-in fails it.
+- **`prs/create { workspace, root, base, title, body, draft }`** works the repository and head out again rather than trust the UI. It refuses (`INVALID_PARAMS`) a blank title, a branch the remote doesn't have or doesn't have at `HEAD` ("push it first"), and a base that is the head. `draft` is dropped where the host has no drafts. It returns the id (from the host's answer, so in the host's own case) and the URL.
+- **Pushing is the UI's:** `git/push` first when `pushed` is false, with the user's own git and credentials (ADR 0034).
+- **Not yet:** forks (a branch pushed to one repository, the change request in another), reviewers, labels and templates.
+- Tested in `coqo-githost` against the fake GitHub (the two requests and their variables, the refusal, another host's repository), in `coqo-git` (`push_target`, `merge_base`, `count_commits`, `log` with `hide`), and in coqod (`pr_create/tests.rs`: a clone whose GitHub `origin` is rewritten by `insteadOf` to a bare repository, so pushes work offline, against `MockHost`).
+
 ## AI review drafts (#110)
 
 > **Deferred (#614).** The AI review tab, `review.skill`, `prs/reviewSession`, `prs/proposeDrafts` and the other `prs/*Draft*` routes, the `propose_review_comments` tool and the drafts table (dropped by global migration 24) were removed: the review-skill setup was too loose and its empty state did not fit Coqo. Git history keeps the design below for a later redesign; nothing in it is current.

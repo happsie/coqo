@@ -110,7 +110,7 @@ pub(crate) fn githost_change(c: &im::ChangeRef) -> Result<ChangeRef, ErrorObject
     Ok(ChangeRef::new(githost_repo(&c.repo)?, c.number))
 }
 
-fn protocol_repo(r: &RepoRef) -> im::RepoRef {
+pub(crate) fn protocol_repo(r: &RepoRef) -> im::RepoRef {
     im::RepoRef {
         provider: r.provider.as_str().to_owned(),
         host: r.host.clone(),

@@ -1197,6 +1197,7 @@ fn log_matches_git_log() {
     let all = repo
         .log(&LogOptions {
             revs: vec!["main".into(), "side".into()],
+            hide: vec![],
             skip: 0,
             limit: 100,
         })
@@ -1209,6 +1210,7 @@ fn log_matches_git_log() {
     let page = repo
         .log(&LogOptions {
             revs: vec![],
+            hide: vec![],
             skip: 2,
             limit: 3,
         })

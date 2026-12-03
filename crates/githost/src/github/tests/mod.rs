@@ -1297,6 +1297,89 @@ async fn review_writes() {
 }
 
 #[tokio::test]
+async fn opening_a_change_request() {
+    let env = Env::new().await;
+    env.server.handle(graphql_fixtures);
+    let new = NewChange {
+        base: "main".into(),
+        head: "loyalty-discount".into(),
+        title: "Add a loyalty discount".into(),
+        body: "Gives returning customers 5% off.".into(),
+        draft: true,
+    };
+    let created = env.gh.create_change(&repo(), &new).await.unwrap();
+    assert_eq!(created.id, change(501));
+    assert_eq!(
+        created.url,
+        "https://github.com/acme-example/checkout-service/pull/501"
+    );
+    assert!(created.draft);
+
+    let log = env.server.log();
+    assert_eq!(
+        log.iter().map(Req::operation).collect::<Vec<_>>(),
+        ["RepositoryId", "CreateChange"]
+    );
+    assert_eq!(
+        (log[0].var("owner"), log[0].var("name")),
+        (json!("acme-example"), json!("checkout-service"))
+    );
+    let req = &log[1];
+    assert_eq!(
+        (
+            req.var("repo"),
+            req.var("base"),
+            req.var("head"),
+            req.var("title"),
+            req.var("body"),
+            req.var("draft")
+        ),
+        (
+            json!("R_kwFAKErepo0001"),
+            json!("main"),
+            json!("loyalty-discount"),
+            json!("Add a loyalty discount"),
+            json!("Gives returning customers 5% off."),
+            json!(true)
+        )
+    );
+
+    // The node id came with it: a review needs no lookup.
+    env.server.clear();
+    env.gh.start_review(&change(501), None).await.unwrap();
+    assert_eq!(
+        env.server
+            .log()
+            .iter()
+            .map(Req::operation)
+            .collect::<Vec<_>>(),
+        ["StartReview"]
+    );
+
+    // GitHub refuses a second one for the same head.
+    env.server.handle(|req| match req.operation().as_str() {
+        "CreateChange" => Resp::json(&json!({
+            "data": { "createPullRequest": null },
+            "errors": [{
+                "type": "UNPROCESSABLE",
+                "message": "A pull request already exists for acme-example:loyalty-discount."
+            }]
+        })),
+        _ => graphql_fixtures(req),
+    });
+    let err = env.gh.create_change(&repo(), &new).await.unwrap_err();
+    assert!(
+        matches!(&err, GitHostError::Rejected { message } if message.contains("already exists")),
+        "{err:?}"
+    );
+
+    // Another host's repository is not this account's.
+    let other = RepoRef::new(ProviderKind::Github, "ghe.example.com", "a", "b");
+    let err = env.gh.create_change(&other, &new).await.unwrap_err();
+    assert!(matches!(err, GitHostError::NotFound { .. }), "{err:?}");
+}
+
+#[tokio::test]
 async fn a_listed_change_needs_no_id_lookup() {
     let env = Env::new().await;
     env.server.handle(graphql_fixtures);

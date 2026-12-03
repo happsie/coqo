@@ -161,6 +161,9 @@ pub struct Capabilities {
     /// [`GitHost::search_changes`](crate::GitHost::search_changes) answers
     /// several searches in one round trip.
     pub batched_search: bool,
+    /// Change requests can be opened from a pushed branch
+    /// ([`GitHost::create_change`](crate::GitHost::create_change)).
+    pub create_changes: bool,
 }
 
 /// Provider-specific extras that are not part of the shared model, as JSON
@@ -778,6 +781,22 @@ pub struct ReviewThread {
     /// Provider-specific extras ([`ProviderData`]).
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub provider_data: ProviderData,
+}
+
+/// A change request to open ([`GitHost::create_change`](crate::GitHost::create_change)).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewChange {
+    /// The branch it merges into, in the target repository (`main`).
+    pub base: String,
+    /// The branch it merges from. It must already be pushed to the target
+    /// repository (forks are not supported yet).
+    pub head: String,
+    /// Title.
+    pub title: String,
+    /// The description, in markdown.
+    pub body: String,
+    /// Open it as a draft ([`Capabilities::drafts`]).
+    pub draft: bool,
 }
 
 /// Where a new thread goes.

@@ -28,6 +28,26 @@
 //! 5. [`Conversation`] (`prs/conversation`): comments and a few timeline
 //!    events.
 //!
+//! # Opening a change request (#755)
+//!
+//! From the branch a workspace root is on (a worktree branched from
+//! `main`, say):
+//!
+//! 1. [`Target`] (`prs/target`): where it would go ([`PrTarget`]): the host
+//!    repository the branch is pushed to, its name there, the base (the
+//!    remote's default branch unless asked for another), the merge base and
+//!    the commits ahead, whether the remote has `HEAD`, and an open change
+//!    request already there for this head and base. Only local git state
+//!    and one search on the host: nothing is fetched or pushed.
+//! 2. Push the branch with `git/push` when [`PrTarget::pushed`] is false
+//!    (the user's own git and credentials, ADR 0034).
+//! 3. [`Create`] (`prs/create`): open it, with a title and a description.
+//!    The daemon works out the repository and head itself and refuses a
+//!    branch the remote doesn't have at `HEAD`.
+//!
+//! Forks are not supported yet: the change request goes to the repository
+//! the branch is pushed to.
+//!
 //! **Which account.** The daemon answers with the signed-in account of the
 //! change request's `(provider, host)`. Without one the error is
 //! [`codes::CODE_HOST_SIGNED_OUT`](super::codes::CODE_HOST_SIGNED_OUT);
@@ -54,6 +74,7 @@ pub use super::inbox::{
     ReviewRequest,
 };
 pub use super::threads::{Thread, ThreadLines, ThreadSide};
+use super::workspace::{RootId, WorkspaceId};
 use crate::method::Method;
 
 /// A user, bot or other account on the host.
@@ -547,6 +568,112 @@ pub struct RateLimited {
     pub reset_at: i64,
 }
 
+// ---- opening a change request ------------------------------------------------------
+
+/// Params of [`Target`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PrTargetParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root whose current branch it is.
+    pub root: RootId,
+    /// The branch to merge into, on the remote (`main`). Default: the
+    /// remote's default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+/// An open change request already there for a branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PrExisting {
+    /// Its id.
+    pub id: ChangeRef,
+    /// The web page.
+    pub url: String,
+    /// Title.
+    pub title: String,
+    /// A draft.
+    pub draft: bool,
+}
+
+/// Where a change request from a root's current branch would go: the
+/// result of [`Target`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PrTarget {
+    /// The repository on the host the branch is pushed to.
+    pub repo: RepoRef,
+    /// The remote it is pushed to, by name (`origin`).
+    pub remote: String,
+    /// The local branch.
+    pub branch: String,
+    /// The branch's name on the remote: the change request's head.
+    pub head: String,
+    /// The branch it merges into (`main`).
+    pub base: String,
+    /// The base as this clone last saw it on the remote (`origin/main`);
+    /// absent when the clone doesn't have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_rev: Option<String>,
+    /// The merge base of [`base_rev`](Self::base_rev) and `HEAD`: what the
+    /// change request's diff is against. `git/log` with
+    /// `hide: [mergeBase]` lists its commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_base: Option<String>,
+    /// Commits of `HEAD` that [`base_rev`](Self::base_rev) lacks (0 without
+    /// it).
+    pub ahead: u32,
+    /// The commit `HEAD` is at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
+    /// The commit the remote has for the branch, as last fetched or pushed;
+    /// absent when it doesn't have the branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_sha: Option<String>,
+    /// The remote has the branch at `HEAD`: [`Create`] can open it without
+    /// a push first.
+    pub pushed: bool,
+    /// The host can open it as a draft.
+    pub drafts: bool,
+    /// An open change request from this head into this base, if the host
+    /// has one: open it rather than a second.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<PrExisting>,
+}
+
+/// Params of [`Create`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PrCreateParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root whose current branch it is.
+    pub root: RootId,
+    /// The branch to merge into, on the remote (`main`).
+    pub base: String,
+    /// Title; not blank.
+    pub title: String,
+    /// The description, in markdown.
+    #[serde(default)]
+    pub body: String,
+    /// Open it as a draft (where [`PrTarget::drafts`]).
+    #[serde(default)]
+    pub draft: bool,
+}
+
+/// Result of [`Create`]: the new change request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PrCreated {
+    /// Its id: open it with [`Get`].
+    pub id: ChangeRef,
+    /// The web page.
+    pub url: String,
+}
+
 // ---- methods ---------------------------------------------------------------------
 
 /// `prs/get`: a change request's header, description, checks, reviews,
@@ -632,6 +759,26 @@ impl Method for Conversation {
     const NAME: &'static str = "prs/conversation";
     type Params = PrParams;
     type Result = PrConversation;
+}
+
+/// `prs/target`: where a change request from a root's current branch
+/// would go, and whether one is open there already.
+#[derive(Debug)]
+pub enum Target {}
+impl Method for Target {
+    const NAME: &'static str = "prs/target";
+    type Params = PrTargetParams;
+    type Result = PrTarget;
+}
+
+/// `prs/create`: open a change request from a root's current branch, which
+/// the remote must have at `HEAD` (push it first). Posted at once.
+#[derive(Debug)]
+pub enum Create {}
+impl Method for Create {
+    const NAME: &'static str = "prs/create";
+    type Params = PrCreateParams;
+    type Result = PrCreated;
 }
 
 #[cfg(test)]

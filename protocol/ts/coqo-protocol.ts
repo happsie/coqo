@@ -3071,6 +3071,8 @@ export type LogCommit = {
 
 /** Params of [`Log`]. */
 export type LogParams = {
+  /** Leave out these revisions and their history (`git log revs ^hide`): a branch's own commits are `hide: ["<merge base>"]`. Not with `path` or `search`. */
+  hide?: Array<string>;
   /** Commits to return (default 100, at most 1000). */
   limit?: number | null;
   /** With `path`: only the commits that changed these lines of it (`git log -L`), as the file is at the starting revision. */
@@ -3635,6 +3637,30 @@ export type PrConversation = {
   truncated?: boolean;
 };
 
+/** Params of [`Create`]. */
+export type PrCreateParams = {
+  /** The branch to merge into, on the remote (`main`). */
+  base: string;
+  /** The description, in markdown. */
+  body?: string;
+  /** Open it as a draft (where [`PrTarget::drafts`]). */
+  draft?: boolean;
+  /** The root whose current branch it is. */
+  root: RootId;
+  /** Title; not blank. */
+  title: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`Create`]: the new change request. */
+export type PrCreated = {
+  /** Its id: open it with [`Get`]. */
+  id: ChangeRef;
+  /** The web page. */
+  url: string;
+};
+
 /** A change request's header and description. */
 export type PrDetails = {
   /** Lines added. */
@@ -3730,6 +3756,18 @@ export type PrEvent = {
   kind: "closed";
 } | {
   kind: "reopened";
+};
+
+/** An open change request already there for a branch. */
+export type PrExisting = {
+  /** A draft. */
+  draft: boolean;
+  /** Its id. */
+  id: ChangeRef;
+  /** Title. */
+  title: string;
+  /** The web page. */
+  url: string;
 };
 
 /** A file the change request changes, without its contents. */
@@ -3846,6 +3884,46 @@ export type PrSubmitted = {
   review: PrReview;
   /** The threads read again: the comments are posted now. */
   threads: PrThreads;
+};
+
+/** Where a change request from a root's current branch would go: the result of [`Target`]. */
+export type PrTarget = {
+  /** Commits of `HEAD` that [`base_rev`](Self::base_rev) lacks (0 without it). */
+  ahead: number;
+  /** The branch it merges into (`main`). */
+  base: string;
+  /** The base as this clone last saw it on the remote (`origin/main`); absent when the clone doesn't have it. */
+  baseRev?: string | null;
+  /** The local branch. */
+  branch: string;
+  /** The host can open it as a draft. */
+  drafts: boolean;
+  /** An open change request from this head into this base, if the host has one: open it rather than a second. */
+  existing?: PrExisting | null;
+  /** The branch's name on the remote: the change request's head. */
+  head: string;
+  /** The commit `HEAD` is at. */
+  headSha?: string | null;
+  /** The merge base of [`base_rev`](Self::base_rev) and `HEAD`: what the change request's diff is against. `git/log` with `hide: [mergeBase]` lists its commits. */
+  mergeBase?: string | null;
+  /** The remote has the branch at `HEAD`: [`Create`] can open it without a push first. */
+  pushed: boolean;
+  /** The remote it is pushed to, by name (`origin`). */
+  remote: string;
+  /** The commit the remote has for the branch, as last fetched or pushed; absent when it doesn't have the branch. */
+  remoteSha?: string | null;
+  /** The repository on the host the branch is pushed to. */
+  repo: RepoRef;
+};
+
+/** Params of [`Target`]. */
+export type PrTargetParams = {
+  /** The branch to merge into, on the remote (`main`). Default: the remote's default branch. */
+  base?: string | null;
+  /** The root whose current branch it is. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
 };
 
 /** Result of [`Threads`]: the change request's review threads, as the unified thread model has them (`threads/*`, ADR 0022): each a [`Thread`] with [`Backend::Host`](super::threads::Backend::Host) and its [`HostThread`](super::threads::HostThread), kept in the change request's scope ([`change_scope`](super::threads::change_scope)). */
@@ -7636,6 +7714,10 @@ export interface Requests {
   "prs/discardReview": { params: PrParams2; result: PrThreads };
   /** A change request's comments and timeline events, oldest first. (client→server) */
   "prs/conversation": { params: PrParams2; result: PrConversation };
+  /** Where a change request from a root's current branch would go: host repository, head, base, merge base, pushed or not, and any open one already there. (client→server) */
+  "prs/target": { params: PrTargetParams; result: PrTarget };
+  /** Open a change request from a root's current branch (pushed to the remote at HEAD) with a title and description. (client→server) */
+  "prs/create": { params: PrCreateParams; result: PrCreated };
   /** A change request's walkthrough: stored in Coqo for it (outdated when its head moved), committed in it at its head, or none. (client→server) */
   "prs/walkthrough": { params: PrParams2; result: FindResult2 };
   /** Store a walkthrough committed in a change request in its local worktree's workspace, linked to it (1610 before prs/checkout). (client→server) */

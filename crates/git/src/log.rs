@@ -16,6 +16,9 @@ pub const MAX_PAGE: usize = 1000;
 pub struct LogOptions {
     /// Start from these revisions (`git log a b`); empty means `HEAD`.
     pub revs: Vec<String>,
+    /// Leave out these revisions and their history (`git log revs ^hide`):
+    /// `base..HEAD` is `revs: [HEAD], hide: [base]`.
+    pub hide: Vec<String>,
     /// Commits to skip, for paging.
     pub skip: usize,
     /// Commits to return (at most [`MAX_PAGE`]).
@@ -26,6 +29,7 @@ impl Default for LogOptions {
     fn default() -> Self {
         Self {
             revs: Vec::new(),
+            hide: Vec::new(),
             skip: 0,
             limit: 100,
         }
@@ -210,6 +214,24 @@ impl Repo {
         } else {
             options.revs.iter().map(String::as_str).collect()
         };
+        let commit_of = |rev: &str| -> Result<gix::ObjectId> {
+            repo.rev_parse_single(rev)
+                .map_err(|e| {
+                    GitError::new(
+                        ErrorKind::NotFound,
+                        format!("unknown revision {rev:?}: {e}"),
+                    )
+                })?
+                .object()
+                .and_then(|o| o.peel_to_commit())
+                .map(|c| c.id)
+                .map_err(|e| GitError::new(ErrorKind::NotFound, format!("{rev:?}: {e}")))
+        };
+        let hidden = options
+            .hide
+            .iter()
+            .map(|rev| commit_of(rev))
+            .collect::<Result<Vec<_>>>()?;
         let mut tips = Vec::new();
         for rev in revs {
             match repo.rev_parse_single(rev) {
@@ -239,6 +261,7 @@ impl Repo {
         let decorations = self.decorations()?;
         let walk = repo
             .rev_walk(tips)
+            .with_hidden(hidden)
             .sorting(gix::revision::walk::Sorting::ByCommitTime(
                 gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
             ))

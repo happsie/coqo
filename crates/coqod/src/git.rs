@@ -431,6 +431,11 @@ impl GitService {
         if p.path.is_some() && p.search.is_some() {
             return Err(ErrorObject::invalid_params("a path's history or a search"));
         }
+        if !p.hide.is_empty() && (p.path.is_some() || p.search.is_some()) {
+            return Err(ErrorObject::invalid_params(
+                "hide is for the log, not a path's history or a search",
+            ));
+        }
         if let Some(path) = p.path {
             // A file's (or lines') history: the user's `git` (ADR 0040).
             let options = mg::HistoryOptions {
@@ -478,6 +483,7 @@ impl GitService {
         }
         let options = mg::LogOptions {
             revs: p.revs,
+            hide: p.hide,
             skip: p.skip as usize,
             limit: p.limit.unwrap_or(DEFAULT_LOG_PAGE) as usize,
         };

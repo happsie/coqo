@@ -123,6 +123,7 @@ impl GitHost for MockHost {
             checks: true,
             drafts: true,
             batched_search: true,
+            create_changes: true,
         }
     }
 

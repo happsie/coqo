@@ -86,6 +86,7 @@ pub mod mcp_tools;
 pub mod methods;
 pub mod path_moves;
 pub mod pr_attach;
+pub mod pr_create;
 pub mod pr_view;
 pub mod pr_walkthrough;
 pub mod pr_worktree;
