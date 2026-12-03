@@ -78,7 +78,7 @@ impl Env {
             );
         let clock = Arc::new(AtomicI64::new(NOW));
         let c = clock.clone();
-        let mut gh = GitHub::build(
+        let gh = GitHub::build(
             config,
             Arc::new(tokens.clone()),
             "coqo/test",
@@ -86,8 +86,6 @@ impl Env {
             Arc::new(move || c.load(Ordering::SeqCst)),
         )
         .unwrap();
-        // Reads are resent after a gateway error; don't wait a second.
-        gh.set_retry_backoff(std::time::Duration::from_millis(1));
         Self {
             server,
             gh,
@@ -1450,147 +1448,4 @@ fn dump_graphql() {
     for (name, doc) in queries::all() {
         std::fs::write(format!("{dir}/{name}.graphql"), doc).unwrap();
     }
-}
-
-// ---- gateway errors ----------------------------------------------------------------
-
-/// The requests for `operation` in the log, with their `first`.
-fn firsts(env: &Env, operation: &str, var: &str) -> Vec<Value> {
-    env.server
-        .log()
-        .iter()
-        .filter(|r| r.operation() == operation)
-        .map(|r| r.var(var))
-        .collect()
-}
-
-#[tokio::test]
-async fn a_read_is_sent_again_after_a_gateway_error() {
-    let env = Env::new().await;
-    let calls = Arc::new(AtomicI64::new(0));
-    let c = calls.clone();
-    env.server
-        .handle(move |req| match c.fetch_add(1, Ordering::SeqCst) {
-            0 => Resp::status(502, &json!({ "message": "Bad Gateway" })),
-            1 => Resp::status(503, &json!({ "message": "Service Unavailable" })),
-            _ => graphql_fixtures(req),
-        });
-    let page = env.gh.threads(&change(482), None).await.unwrap();
-    assert!(!page.items.is_empty());
-    assert_eq!(
-        firsts(&env, "Threads", "first"),
-        [json!(50), json!(50), json!(50)],
-        "the same read, twice more"
-    );
-}
-
-#[tokio::test]
-async fn a_mutation_is_never_sent_twice() {
-    let env = Env::new().await;
-    env.server.handle(|req| {
-        if req.operation() == "StartReview" {
-            Resp::status(502, &json!({ "message": "Bad Gateway" }))
-        } else {
-            graphql_fixtures(req)
-        }
-    });
-    let err = env.gh.start_review(&change(501), None).await.unwrap_err();
-    assert!(
-        matches!(err, GitHostError::Server { status: 502, .. }),
-        "{err:?}"
-    );
-    let sent = env
-        .server
-        .log()
-        .iter()
-        .filter(|r| r.operation() == "StartReview")
-        .count();
-    assert_eq!(sent, 1, "it may have gone through");
-}
-
-#[tokio::test]
-async fn a_page_github_cannot_finish_is_asked_for_again_smaller() {
-    let env = Env::new().await;
-    env.server.handle(|req| {
-        if req.var("first") == json!(50) {
-            Resp::status(502, &json!({ "message": "Bad Gateway" }))
-        } else {
-            graphql_fixtures(req)
-        }
-    });
-    let page = env.gh.threads(&change(482), None).await.unwrap();
-    assert!(!page.items.is_empty());
-    assert_eq!(
-        firsts(&env, "Threads", "first"),
-        [json!(50), json!(50), json!(50), json!(25)]
-    );
-
-    // Never below 10: a host that keeps failing is an error.
-    env.server.clear();
-    env.server
-        .handle(|_| Resp::status(502, &json!({ "message": "Bad Gateway" })));
-    let err = env.gh.conversation(&change(482), None).await.unwrap_err();
-    assert!(
-        matches!(err, GitHostError::Server { status: 502, .. }),
-        "{err:?}"
-    );
-    let mut asked = firsts(&env, "Conversation", "first");
-    asked.dedup();
-    assert_eq!(asked, [json!(50), json!(25), json!(12), json!(10)]);
-}
-
-#[tokio::test]
-async fn searches_github_cannot_finish_together_go_one_at_a_time() {
-    let env = Env::new().await;
-    env.server.handle(|req| {
-        assert_eq!(req.operation(), "SearchChanges");
-        let together = !req.var("q1").is_null();
-        let first = req.var("f0").as_u64().unwrap();
-        if together || first > 25 {
-            return Resp::status(502, &json!({ "message": "Bad Gateway" }));
-        }
-        Resp::json(&json!({
-            "data": {
-                "s0": generated_page(120, 0, first),
-                "rateLimit": { "cost": 1, "limit": 5000, "remaining": 4000, "resetAt": "2026-11-29T11:00:00Z" }
-            }
-        }))
-    });
-    let searches = [
-        ChangeSearch::first_page(ChangeQuery::open(ChangeFilter::ReviewRequested)),
-        ChangeSearch::first_page(ChangeQuery::open(ChangeFilter::Authored)),
-    ];
-    let pages = env.gh.search_changes(&searches).await.unwrap();
-    assert_eq!(pages.len(), 2);
-    for page in &pages {
-        assert_eq!(page.items.len(), 25);
-        assert_eq!(page.total, Some(120));
-        assert_eq!(
-            page.next,
-            Some(Cursor("cursor:25".into())),
-            "the rest is a page away"
-        );
-    }
-    let log = env.server.log();
-    let singles: Vec<(Value, Value)> = log
-        .iter()
-        .filter(|r| r.var("q1").is_null())
-        .map(|r| (r.var("q0"), r.var("f0")))
-        .collect();
-    let mut asked = singles.clone();
-    asked.dedup();
-    assert_eq!(
-        asked,
-        [
-            (searches_q(&searches[0]), json!(50)),
-            (searches_q(&searches[0]), json!(25)),
-            (searches_q(&searches[1]), json!(50)),
-            (searches_q(&searches[1]), json!(25)),
-        ],
-        "each search alone, then a smaller page"
-    );
-}
-
-fn searches_q(s: &ChangeSearch) -> Value {
-    json!(queries::search_string(&s.query))
 }

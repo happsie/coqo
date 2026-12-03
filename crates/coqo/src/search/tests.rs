@@ -418,6 +418,7 @@ fn search_screenshots() {
             layout.sidebar = SidebarLayout {
                 width: 320.,
                 pane: Some(PANE.into()),
+                collapsed: None,
             };
             let store = Rc::new(MemoryLayoutStore::default());
             store.save(DEFAULT_WORKSPACE, &layout).unwrap();

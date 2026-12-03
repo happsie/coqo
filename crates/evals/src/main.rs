@@ -522,11 +522,37 @@ async fn run(
     let mut outcome = Outcome::default();
     let mut asked = std::collections::HashSet::new();
     let mut calls = std::collections::HashSet::new();
+    let mut stopped = false;
     let turn = async {
         loop {
-            let Some(item) = updates.next().await else {
-                break;
+            // While a proposal may be under review, look for it every
+            // couple of seconds: the call blocks once the skeleton is
+            // stored, and the eval cannot answer it until #275.
+            let next = match tokio::time::timeout(Duration::from_secs(2), updates.next()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    if outcome.proposed() && !stopped {
+                        let list = client
+                            .request::<skm::List>(skm::SkeletonListParams {
+                                workspace: ws.id.clone(),
+                                session: Some(session.clone()),
+                                all_revisions: false,
+                            })
+                            .await?;
+                        if let Some(s) = list
+                            .skeletons
+                            .iter()
+                            .find(|s| s.state == skm::SkeletonState::Proposed)
+                        {
+                            outcome.stored = Some((s.shapes, s.flows, s.decisions));
+                            stopped = true;
+                            cancel(client, &session).await;
+                        }
+                    }
+                    continue;
+                }
             };
+            let Some(item) = next else { break };
             match item?.event {
                 // The agent's own question tool (`AskUserQuestion`, #339):
                 // pick the first option of each question, once.
@@ -638,23 +664,6 @@ async fn run(
                 })
                 .await;
         }
-    }
-    // `propose_skeleton` returns once the skeleton is stored and the agent
-    // ends its turn; the eval does not review it, so what was stored is
-    // all it checks.
-    if outcome.proposed() {
-        let list = client
-            .request::<skm::List>(skm::SkeletonListParams {
-                workspace: ws.id.clone(),
-                session: Some(session.clone()),
-                all_revisions: false,
-            })
-            .await?;
-        outcome.stored = list
-            .skeletons
-            .iter()
-            .find(|s| s.state == skm::SkeletonState::Proposed)
-            .map(|s| (s.shapes, s.flows, s.decisions));
     }
     let snapshot = client
         .request::<agm::Get>(SessionParams {

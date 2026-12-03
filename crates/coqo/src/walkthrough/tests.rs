@@ -585,6 +585,48 @@ fn the_session_panel_row_opens_the_player_at_the_first_unread_step() {
 }
 
 #[test]
+fn the_header_and_the_step_list_fold() {
+    let provider = ScriptedProvider::new();
+    let (_tmp, project, daemon) = agent_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_, id) = published(&mut ui, &daemon, &project);
+    ui.wait_for("the row", |ui| ui.exists(("chat-walkthrough-row", 0usize)));
+    ui.click(("chat-walkthrough-row", 0usize));
+    ui.wait_for("the player", |ui| ui.exists("walkthrough-steps"));
+    assert!(ui.player(&id).is_some());
+
+    // The header folds to its title and progress.
+    assert!(ui.exists("walkthrough-storage"));
+    ui.click("walkthrough-header-fold");
+    ui.frame(|_, _| ());
+    assert!(ui.exists("walkthrough-title"));
+    assert!(ui.exists("walkthrough-progress"));
+    assert!(!ui.exists("walkthrough-storage"));
+    ui.click("walkthrough-header-fold");
+    ui.frame(|_, _| ());
+    assert!(ui.exists("walkthrough-storage"));
+
+    // The step list folds to a slim strip, and back.
+    ui.click("walkthrough-nav-fold");
+    ui.frame(|_, _| ());
+    assert!(!ui.exists("walkthrough-steps"));
+    assert!(ui.exists("walkthrough-nav-folded"));
+    ui.click("walkthrough-nav-unfold");
+    ui.frame(|_, _| ());
+    assert!(ui.exists("walkthrough-steps"));
+
+    // In a narrow window it folds on its own.
+    ui.cx
+        .simulate_window_resize(ui.window, size(px(800.), px(900.)));
+    ui.wait_for("the list to fold", |ui| ui.exists("walkthrough-nav-folded"));
+    ui.cx
+        .simulate_window_resize(ui.window, size(px(1440.), px(900.)));
+    ui.wait_for("the list to unfold", |ui| ui.exists("walkthrough-steps"));
+    drop(ui);
+    drop(daemon);
+}
+
+#[test]
 fn publishing_again_refreshes_the_open_player_and_updates_the_card() {
     let provider = ScriptedProvider::new();
     let (_tmp, project, daemon) = agent_fixture(&provider);

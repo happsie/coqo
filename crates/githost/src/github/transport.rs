@@ -15,19 +15,13 @@
 //!   limit: `Retry-After`, else a minute doubling up to 15), requests to
 //!   that bucket fail fast with [`GitHostError::RateLimited`] until the
 //!   reset, without touching the network.
-//! - Reads (REST `GET`s and GraphQL queries, never mutations) that fail
-//!   fast with a 502, 503 or 504 are sent again, twice, after a short
-//!   wait: GitHub's gateway drops a request now and then. A 5xx that took
-//!   long is the server giving up on the query; sending it again would only
-//!   wait again, so it is returned for the caller to ask for less (see
-//!   `GitHub::shrinking`).
 //! - Redirects are followed only within the same origin, so the token
 //!   never goes to another host.
 
 use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, StatusCode, Uri, header};
@@ -54,13 +48,6 @@ const CACHE_ENTRY_BYTES: usize = 4 << 20;
 /// repeat, up to the cap.
 const SECONDARY_BASE_MS: i64 = 60_000;
 const SECONDARY_CAP_MS: i64 = 15 * 60_000;
-/// Reads that fail with a gateway error are sent again this many times.
-const READ_RETRIES: u32 = 2;
-/// The wait before the first resend; it doubles for the next.
-const READ_RETRY_BACKOFF: Duration = Duration::from_secs(1);
-/// A 5xx slower than this is a server-side timeout, not a dropped
-/// request: not sent again.
-const SLOW_FAILURE: Duration = Duration::from_secs(5);
 /// Warn in the log when a bucket has less than this fraction left.
 const LOW_QUOTA_FRACTION: u64 = 10;
 
@@ -218,9 +205,6 @@ pub(crate) struct Transport {
     limits: Mutex<Limits>,
     clock: Clock,
     allow_http: bool,
-    /// The wait before resending a read ([`READ_RETRY_BACKOFF`]; tests
-    /// shorten it).
-    retry_backoff: Duration,
 }
 
 impl std::fmt::Debug for Transport {
@@ -269,14 +253,7 @@ impl Transport {
             limits: Mutex::default(),
             clock,
             allow_http,
-            retry_backoff: READ_RETRY_BACKOFF,
         })
-    }
-
-    /// Shorten the wait before resending a read.
-    #[cfg(test)]
-    pub(crate) fn set_retry_backoff(&mut self, wait: Duration) {
-        self.retry_backoff = wait;
     }
 
     pub(crate) fn now(&self) -> i64 {
@@ -536,51 +513,6 @@ impl Transport {
         Err(self.network("too many redirects"))
     }
 
-    /// [`send`](Self::send) within [`TIMEOUT`]. A read (`read` names it;
-    /// `None` is a write) that fails fast with a gateway error (502, 503,
-    /// 504) is sent again, up to [`READ_RETRIES`] times, waiting
-    /// `retry_backoff` and then twice that.
-    async fn send_retrying(
-        &self,
-        read: Option<&str>,
-        method: Method,
-        url: &str,
-        headers: &[(header::HeaderName, String)],
-        body: Bytes,
-        token: &Secret,
-    ) -> Result<(StatusCode, HeaderMap, Bytes)> {
-        let mut attempt = 0;
-        loop {
-            let started = Instant::now();
-            let send = self.send(method.clone(), url, headers, body.clone(), token);
-            let result = tokio::time::timeout(TIMEOUT, send)
-                .await
-                .map_err(|_| self.network("timed out"))?;
-            let status = match &result {
-                Ok((status, ..)) => *status,
-                Err(_) => return result,
-            };
-            let gateway = matches!(status.as_u16(), 502..=504);
-            let Some(what) = read else {
-                return result;
-            };
-            if !gateway || attempt >= READ_RETRIES || started.elapsed() > SLOW_FAILURE {
-                return result;
-            }
-            let wait = self.retry_backoff * (1 << attempt);
-            attempt += 1;
-            tracing::info!(
-                host = %self.host,
-                what,
-                status = status.as_u16(),
-                attempt,
-                wait_ms = wait.as_millis(),
-                "GitHub gateway error; sending the read again"
-            );
-            tokio::time::sleep(wait).await;
-        }
-    }
-
     /// Map a non-success status to an error.
     fn status_error(
         &self,
@@ -648,9 +580,10 @@ impl Transport {
         if let Some(c) = &cached {
             headers.push((header::IF_NONE_MATCH, c.etag.clone()));
         }
-        let (status, response_headers, body) = self
-            .send_retrying(Some(what), Method::GET, url, &headers, Bytes::new(), &token)
-            .await?;
+        let send = self.send(Method::GET, url, &headers, Bytes::new(), &token);
+        let (status, response_headers, body) = tokio::time::timeout(TIMEOUT, send)
+            .await
+            .map_err(|_| self.network("timed out"))??;
         self.record_headers(Bucket::Rest, &response_headers);
         if status == StatusCode::NOT_MODIFIED {
             if let Some(c) = cached {
@@ -701,11 +634,10 @@ impl Transport {
         }))
         .map_err(|e| self.protocol(e))?;
         let headers = [(header::ACCEPT, "application/json".to_owned())];
-        // A mutation is never sent twice: the first may have gone through.
-        let read = (!query.trim_start().starts_with("mutation")).then_some(operation);
-        let (status, response_headers, body) = self
-            .send_retrying(read, Method::POST, url, &headers, Bytes::from(body), &token)
-            .await?;
+        let send = self.send(Method::POST, url, &headers, Bytes::from(body), &token);
+        let (status, response_headers, body) = tokio::time::timeout(TIMEOUT, send)
+            .await
+            .map_err(|_| self.network("timed out"))??;
         self.record_headers(Bucket::Graphql, &response_headers);
         if !status.is_success() {
             if status == StatusCode::UNAUTHORIZED {

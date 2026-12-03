@@ -16,11 +16,12 @@ use coqo_protocol::methods::{
 };
 use coqo_ui::{
     ActiveTokens as _, Rgb,
+    collapse::{self, Fold, SharedCollapse},
     dock::{AnyTab, TabItem},
     gpui::{
         AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
-        InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+        Size, Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
         base::ObservedElement, div, px,
     },
     serde_json::{self, Value, json},
@@ -201,6 +202,18 @@ pub enum Checkout {
     Failed(String),
 }
 
+/// The header folds to one line on its own in a tab lower or narrower
+/// than this (#769).
+const HEADER_FOLD_BELOW: Size<Pixels> = Size {
+    width: px(640.),
+    height: px(620.),
+};
+
+/// Whether a tab of `size` is short of room for the whole header.
+fn header_short(size: Size<Pixels>) -> bool {
+    size.width < HEADER_FOLD_BELOW.width || size.height < HEADER_FOLD_BELOW.height
+}
+
 /// The PR view tab. See the module docs.
 pub struct PrView {
     id: ChangeRef,
@@ -225,6 +238,8 @@ pub struct PrView {
     local_override: Option<LocalChip>,
     /// The Walkthrough tab (#109).
     walkthrough: Entity<PrWalkthroughPanel>,
+    /// Whether the header is folded to one line.
+    header: SharedCollapse,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -291,6 +306,7 @@ impl PrView {
             _progress: None,
             local_override: None,
             walkthrough,
+            header: SharedCollapse::default(),
             _subscriptions: subscriptions,
         };
         this.load(cx);
@@ -693,6 +709,49 @@ impl PrView {
                     .child(label),
             )
         });
+        let tabs = PrTab::ALL.map(|tab| self.render_tab(tab, cx));
+        let folded = self.header.get().collapsed();
+        let fold = collapse::toggle(
+            "pr-header-fold",
+            Fold::Header,
+            folded,
+            cx.listener(|this, _, _, cx| {
+                let mut header = this.header.get();
+                header.toggle();
+                this.header.set(header);
+                cx.notify();
+            }),
+            cx,
+        );
+        if folded {
+            return div()
+                .id("pr-header")
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.))
+                .px(px(12.))
+                .py(px(6.))
+                .rounded(px(16.))
+                .bg(p.panel_raised.hsla())
+                .child(
+                    div()
+                        .id("pr-title")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text.hsla())
+                        .child(title),
+                )
+                .children(state_chip)
+                .child(div().flex().flex_none().gap(px(4.)).children(tabs))
+                .child(fold)
+                .into_any_element();
+        }
         let merge_line = overview.map(|o| {
             let d = &o.details;
             let author = d.author.as_ref().map_or("someone", |a| a.login.as_str());
@@ -803,7 +862,6 @@ impl PrView {
                     .into_any_element(),
             ),
         };
-        let tabs = PrTab::ALL.map(|tab| self.render_tab(tab, cx));
         let web_url = self.overview.ready().map(|o| o.details.url.clone());
         div()
             .id("pr-header")
@@ -866,7 +924,8 @@ impl PrView {
                     .child(
                         raised_button("pr-open-walkthrough", "Open walkthrough", cx)
                             .on_click(cx.listener(|this, _, _, cx| this.open_walkthrough(cx))),
-                    ),
+                    )
+                    .child(fold),
             )
             .child(div().flex().flex_wrap().gap(px(4.)).children(tabs))
             .into_any_element()
@@ -1318,10 +1377,13 @@ impl Render for PrView {
             (_, PrTab::Conversation) => self.render_conversation(cx),
             (_, PrTab::Walkthrough) => self.walkthrough.clone().into_any_element(),
         };
+        let probe = collapse::probe(self.header.clone(), cx.entity_id(), header_short);
         div()
             .id("pr-view")
             .test_support()
             .track_focus(&self.focus)
+            .relative()
+            .child(probe)
             .size_full()
             .flex()
             .flex_col()

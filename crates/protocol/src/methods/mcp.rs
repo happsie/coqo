@@ -33,6 +33,7 @@ pub const CORE_TOOLS: &[&str] = &[
     "annotate",
     "set_acceptance_criteria",
     "propose_skeleton",
+    "await_skeleton",
     "publish_walkthrough",
     "reply_to_review",
     "find_symbol",

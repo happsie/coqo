@@ -873,6 +873,7 @@ fn git_screenshots() {
             layout.sidebar = SidebarLayout {
                 width: 300.,
                 pane: Some("git".into()),
+                collapsed: None,
             };
             let store = Rc::new(MemoryLayoutStore::default());
             store.save(DEFAULT_WORKSPACE, &layout).unwrap();

@@ -22,7 +22,6 @@ mod findings;
 mod images;
 mod permission;
 mod question;
-mod queue;
 mod skeletons;
 mod tools;
 mod walkthroughs;
@@ -127,8 +126,6 @@ pub struct ChatTab {
     findings: findings::Findings,
     /// Images waiting in the composer, and thumbnails of sent ones (#745).
     images: images::Images,
-    /// Messages sent while a turn runs, to send when it ends (#764).
-    queue: Vec<queue::Queued>,
     /// The workspace's skeletons, for the skeleton cards (#420).
     skeletons: Option<Entity<crate::skeleton_status::WorkspaceSkeletons>>,
     /// The wall clock in milliseconds since the Unix epoch, for the elapsed
@@ -226,7 +223,6 @@ impl ChatTab {
             questions: question::QuestionCards::new(cx.focus_handle()),
             findings: findings::Findings::default(),
             images: images::Images::default(),
-            queue: Vec::new(),
             skeletons: None,
             clock: std::rc::Rc::new(crate::alerts::now_ms),
             ticker: None,
@@ -394,13 +390,9 @@ impl ChatTab {
     pub fn apply(&mut self, updates: Vec<(u64, SessionUpdate)>, cx: &mut Context<Self>) {
         self.note_permission_updates(&updates, cx);
         let before = self.transcript.entries.len();
-        let was_running = self.transcript.running;
         let changes = self.transcript.apply_all(updates);
         if changes.is_empty() {
             return;
-        }
-        if was_running && !self.transcript.running {
-            self.send_queued(cx);
         }
         self.jump_to_pending();
         self.jump_to_question();
@@ -2081,7 +2073,6 @@ impl Render for ChatTab {
         self.apply_question_focus(window, cx);
         self.fetch_thumbs(cx);
         let banners = self.render_banners(cx);
-        let queue = self.render_queue(cx);
         let composer = self.render_composer(cx);
         let panel = self.render_panel(cx);
         let drop_listener = self.render_drop_listener(cx);
@@ -2170,7 +2161,6 @@ impl Render for ChatTab {
                                 .flex_col()
                                 .gap(px(10.))
                                 .children(banners)
-                                .children(queue)
                                 .child(composer),
                         )
                         .pt(px(12.))

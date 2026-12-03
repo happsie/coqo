@@ -489,6 +489,7 @@ fn unknown_tab_kinds_survive_a_round_trip() {
         sidebar: SidebarLayout {
             width: 250.,
             pane: None,
+            collapsed: None,
         },
         dock,
     };
@@ -667,4 +668,74 @@ fn the_sidebar_opens_wide_enough_for_all_its_tabs() {
     let from = h.bounds("sidebar-handle").center();
     h.drag(from, point(px(20.), from.y));
     assert_eq!(h.bounds("sidebar").size.width, px(180.));
+}
+
+#[test]
+fn the_sidebar_folds_by_hand_and_the_choice_is_saved() {
+    let store = MemoryLayoutStore::default();
+    let mut h = open_with(store.clone(), Appearance::Dark);
+    let open = h.bounds("main").left();
+    h.frame(|window, cx| window.click("sidebar-fold", cx));
+    h.frame(|window, _| {
+        assert!(window.try_find("sidebar").is_none());
+        assert!(window.find("sidebar-folded").visible());
+        assert!(window.try_find("sidebar-handle").is_none());
+    });
+    assert!(h.bounds("main").left() < open, "the dock takes the room");
+    h.save_now();
+    assert_eq!(h.layout().sidebar.collapsed, Some(true));
+
+    // It comes back folded after a restart, and unfolds by hand.
+    let mut second = open_with(store, Appearance::Dark);
+    second.frame(|window, _| assert!(window.try_find("sidebar").is_none()));
+    second.frame(|window, cx| window.click("sidebar-unfold", cx));
+    second.frame(|window, _| assert!(window.find("sidebar").visible()));
+    assert_eq!(second.layout().sidebar.collapsed, Some(false));
+}
+
+#[test]
+fn the_sidebar_folds_on_a_narrow_window_until_the_user_says_otherwise() {
+    let mut h = open(Appearance::Dark);
+    h.frame(|window, _| assert!(window.find("sidebar").visible()));
+    let resize = |h: &mut Harness, width: f32| {
+        h.cx.simulate_window_resize(h.window, size(px(width), px(800.)));
+        h.frame(|_, _| ());
+    };
+
+    resize(&mut h, 900.);
+    h.frame(|window, _| assert!(window.find("sidebar-folded").visible()));
+    // Not a choice: nothing to save.
+    assert_eq!(h.layout().sidebar.collapsed, None);
+
+    // Unfolded by hand on the narrow window, it stays while the window does.
+    h.frame(|window, cx| window.click("sidebar-unfold", cx));
+    resize(&mut h, 950.);
+    h.frame(|window, _| assert!(window.find("sidebar").visible()));
+
+    // Wide again, the choice gives way; narrow again, it folds.
+    resize(&mut h, 1400.);
+    h.frame(|window, _| assert!(window.find("sidebar").visible()));
+    resize(&mut h, 900.);
+    h.frame(|window, _| assert!(window.find("sidebar-folded").visible()));
+
+    // Showing a pane unfolds it.
+    h.cx.update(|cx| {
+        h.shell.update(cx, |s, cx| {
+            s.select_pane("git".into(), cx);
+            assert!(!s.sidebar_collapsed());
+        })
+    });
+}
+
+#[test]
+fn the_palette_command_toggles_the_sidebar() {
+    let mut h = open(Appearance::Dark);
+    h.frame(|window, cx| window.dispatch_action(Box::new(super::ToggleSidebar), cx));
+    h.frame(|window, _| assert!(window.find("sidebar-folded").visible()));
+    h.frame(|window, cx| window.dispatch_action(Box::new(super::ToggleSidebar), cx));
+    h.frame(|window, _| assert!(window.find("sidebar").visible()));
+    h.cx.read(|cx| {
+        let registry = crate::commands::registry::CommandRegistry::try_get(cx).unwrap();
+        assert!(registry.get("workbench.toggle_sidebar").is_some());
+    });
 }

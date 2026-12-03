@@ -32,8 +32,8 @@ pub(crate) const INSTRUCTIONS: &str = "Coqo is the desktop editor the user works
      how to ask (AskUserQuestion, or a question in the chat), ask that way; Coqo pins it to \
      code itself. Before you write a change that touches more than one file, adds files or \
      public symbols, changes a signature or adds logic with more than one decision point, \
-     propose its skeleton with propose_skeleton and end your turn: the user's review comes back \
-     as their next message (not for a fix inside one function, a rename or formatting; their tests are not a second file); in plan \
+     propose its skeleton with propose_skeleton and wait for the user's review (not for a fix \
+     inside one function, a rename or formatting; their tests are not a second file); in plan \
      mode, call this instead of writing a plan or calling ExitPlanMode. Also: \
      editor_context first when the user says \"this\", \"here\", \"the selection\" or \"the \
      open file\"; editor_reveal to show the user code you are talking about or just changed; \

@@ -207,10 +207,11 @@ fn propose_annotations(tools: &[Value]) -> &Value {
 }
 
 /// The core tools, in the order `tools/list` gives them.
-const CORE_TOOLS: [&str; 12] = [
+const CORE_TOOLS: [&str; 13] = [
     "annotate",
     "ask_question",
     "await_answer",
+    "await_skeleton",
     "editor_context",
     "editor_reveal",
     "find_references_approx",
@@ -307,11 +308,10 @@ async fn initialize_list_and_call() {
     assert_eq!(context["annotations"]["readOnlyHint"], true);
     // Proposing a skeleton writes nothing, so a harness's read-only plan
     // mode lets it run: the review is the plan's approval (spike S8).
-    let tool = tools
-        .iter()
-        .find(|t| t["name"] == "propose_skeleton")
-        .unwrap();
-    assert_eq!(tool["annotations"]["readOnlyHint"], true, "{tool}");
+    for name in ["propose_skeleton", "await_skeleton"] {
+        let tool = tools.iter().find(|t| t["name"] == name).unwrap();
+        assert_eq!(tool["annotations"]["readOnlyHint"], true, "{name}: {tool}");
+    }
     assert_eq!(propose_annotations(tools)["openWorldHint"], false);
     let propose = tools
         .iter()

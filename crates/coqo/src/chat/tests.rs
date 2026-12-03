@@ -396,15 +396,12 @@ fn send_spins_while_the_prompt_is_on_its_way() {
         assert!(window.try_find("chat-sending").is_some());
         assert!(window.try_find("chat-send").is_none());
     });
-    // Enter while sending doesn't send twice: the message is queued (#764).
+    // Enter while sending sends nothing: the text stays in the composer.
     ui.send(&chat, "Twice");
-    assert_eq!(ui.composer_text(&chat), "");
-    assert_eq!(ui.cx.read(|cx| chat.read(cx).queued()), ["Twice"]);
+    assert_eq!(ui.composer_text(&chat), "Twice");
     assert!(ui.entries(&chat).is_empty());
 
     ui.frame(|_, cx| chat.update(cx, |c, cx| c.set_sending(false, cx)));
-    ui.press("up");
-    assert_eq!(ui.composer_text(&chat), "Twice");
     ui.press("enter");
     ui.wait_for("the turn to end", |ui| {
         !ui.entries(&chat).is_empty() && !running(ui, &chat)
@@ -1967,59 +1964,6 @@ fn up_in_an_empty_composer_recalls_earlier_prompts() {
     assert_eq!(ui.composer_text(&chat), "Second");
     ui.press("down");
     assert_eq!(ui.composer_text(&chat), "");
-}
-
-#[test]
-fn messages_sent_during_a_turn_queue_and_go_one_per_turn() {
-    let gate = Arc::new(Notify::new());
-    let provider = ScriptedProvider::new()
-        .turn([chunk("One"), Step::Wait(gate.clone())])
-        .turn([chunk("Two"), Step::Wait(gate.clone())])
-        .turn([chunk("Three")]);
-    let fixture = Fixture::new(provider);
-    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
-    let chat = ui.new_chat();
-    let queued = |ui: &mut Ui| ui.cx.read(|cx| chat.read(cx).queued());
-
-    ui.send(&chat, "Start");
-    ui.wait_for("the turn", |ui| ui.agent_text(&chat) == "One");
-    ui.send(&chat, "Second");
-    ui.send(&chat, "Third");
-    assert_eq!(queued(&mut ui), ["Second", "Third"]);
-    assert_eq!(ui.composer_text(&chat), "");
-    assert!(ui.shows("chat-queue"));
-
-    // Up takes the last one back to edit; sending queues it in its place.
-    ui.press("up");
-    assert_eq!(ui.composer_text(&chat), "Third");
-    assert_eq!(queued(&mut ui), ["Second"]);
-    ui.send(&chat, "Third, edited");
-    assert_eq!(queued(&mut ui), ["Second", "Third, edited"]);
-
-    // The delete icon shows on hover and drops one.
-    ui.send(&chat, "Never mind");
-    ui.frame(|window, cx| window.hover(("chat-queued", 2usize), cx));
-    ui.frame(|window, cx| window.click(("chat-queued-delete", 2usize), cx));
-    assert_eq!(queued(&mut ui), ["Second", "Third, edited"]);
-
-    // Each turn's end sends the next one.
-    gate.notify_one();
-    ui.wait_for("the second turn", |ui| ui.agent_text(&chat) == "One|Two");
-    assert_eq!(queued(&mut ui), ["Third, edited"]);
-    gate.notify_one();
-    ui.wait_for("the third turn", |ui| {
-        ui.agent_text(&chat) == "One|Two|Three" && !running(ui, &chat)
-    });
-    assert!(queued(&mut ui).is_empty());
-    assert!(!ui.shows("chat-queue"));
-    let sent: Vec<String> = prompts(&fixture.provider)
-        .iter()
-        .map(|content| match &content[0] {
-            ContentBlock::Text { text } => text.clone(),
-            other => panic!("not text: {other:?}"),
-        })
-        .collect();
-    assert_eq!(sent, ["Start", "Second", "Third, edited"]);
 }
 
 /// Config options shaped like Claude's adapter, for screenshots.

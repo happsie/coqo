@@ -143,8 +143,8 @@ pub(crate) fn change_id() -> String {
 pub(crate) fn threads() -> String {
     on_change(
         "Threads",
-        ", $after: String, $first: Int!",
-        "reviewThreads(first: $first, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { ...Thread } }",
+        ", $after: String",
+        "reviewThreads(first: 50, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { ...Thread } }",
         &[THREAD, THREAD_COMMENT],
     )
 }
@@ -153,8 +153,8 @@ pub(crate) fn threads() -> String {
 pub(crate) fn reviews() -> String {
     on_change(
         "Reviews",
-        ", $after: String, $first: Int!",
-        "reviews(first: $first, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { ...Review } }",
+        ", $after: String",
+        "reviews(first: 50, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { ...Review } }",
         &[REVIEW],
     )
 }
@@ -173,10 +173,10 @@ pub(crate) fn pending_review() -> String {
 pub(crate) fn checks() -> String {
     on_change(
         "Checks",
-        ", $after: String, $first: Int!",
+        ", $after: String",
         r#"headRefOid
     commits(last: 1) { nodes { commit { oid statusCheckRollup { state
-      contexts(first: $first, after: $after) {
+      contexts(first: 50, after: $after) {
         totalCount pageInfo { hasNextPage endCursor }
         nodes {
           __typename
@@ -200,8 +200,8 @@ pub(crate) fn checks() -> String {
 pub(crate) fn conversation() -> String {
     on_change(
         "Conversation",
-        ", $after: String, $first: Int!",
-        r#"timelineItems(first: $first, after: $after, itemTypes: [
+        ", $after: String",
+        r#"timelineItems(first: 50, after: $after, itemTypes: [
       ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT,
       REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT,
       MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT

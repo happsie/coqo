@@ -394,8 +394,9 @@ impl PromptNotes for SkeletonService {
             };
             parts.push(format!(
                 "[Coqo] Your skeleton `{id}` revision {rev} \u{201c}{title}\u{201d} is still under \
-                 review in Coqo{left}. Do not write that change meanwhile. Answer this message \
-                 and end your turn; the review's outcome comes to you once the user ends it.",
+                 review in Coqo{left}. Do not write that change meanwhile. Answer this message; \
+                 the review's outcome comes to you once the user ends it (or call \
+                 await_skeleton with id {id} when you have nothing else to do).",
                 id = s.id,
                 rev = s.revision,
                 title = s.title,

@@ -90,11 +90,17 @@ pub enum Icon {
     Type,
     /// Three sliders: a menu of session settings.
     SlidersHorizontal,
+    /// A chevron pointing up: collapse a header.
+    ChevronUp,
+    /// A panel with an arrow in: collapse a side panel.
+    PanelLeftClose,
+    /// A panel with an arrow out: expand a collapsed side panel.
+    PanelLeftOpen,
 }
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 57] = [
+    pub const ALL: [Icon; 60] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -152,6 +158,9 @@ impl Icon {
         Icon::Variable,
         Icon::Type,
         Icon::SlidersHorizontal,
+        Icon::ChevronUp,
+        Icon::PanelLeftClose,
+        Icon::PanelLeftOpen,
     ];
 
     pub(crate) fn path(self) -> &'static str {
@@ -213,6 +222,9 @@ impl Icon {
             Icon::Variable => "icons/variable.svg",
             Icon::Type => "icons/type.svg",
             Icon::SlidersHorizontal => "icons/sliders-horizontal.svg",
+            Icon::ChevronUp => "icons/chevron-up.svg",
+            Icon::PanelLeftClose => "icons/panel-left-close.svg",
+            Icon::PanelLeftOpen => "icons/panel-left-open.svg",
         }
     }
 }
