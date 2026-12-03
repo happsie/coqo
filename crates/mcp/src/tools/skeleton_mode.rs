@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `skeleton.mode = never` (issue #280): the session's bridge leaves
-//! `propose_skeleton` and `await_skeleton` out of its tool list, so they
-//! cost the agent no context. [`sync`] reads the session's mode
+//! `propose_skeleton` out of its tool list, so it costs the agent no
+//! context. [`sync`] reads the session's mode
 //! (`skeletons/mode`) before the agent's first `tools/list` and follows
 //! `skeletons/modeChanged`; each change of the list reaches the agent as
 //! `notifications/tools/list_changed`, as for any registry change.
@@ -14,11 +14,11 @@ use coqo_protocol::methods::skeletons::{GetMode, ModeChanged, SkeletonMode, Skel
 use coqo_protocol::{Client, ProtocolError, codes};
 use futures_util::StreamExt as _;
 
-use super::{AwaitSkeletonTool, ProposeSkeletonTool};
+use super::ProposeSkeletonTool;
 use crate::registry::{BoxFuture, Tool, ToolRegistry};
 
 /// The tools `never` takes away.
-const SKELETON_TOOLS: [&str; 2] = ["propose_skeleton", "await_skeleton"];
+const SKELETON_TOOLS: [&str; 1] = ["propose_skeleton"];
 
 /// Offer the skeleton tools in `registry` under `mode`, or not.
 pub fn apply(registry: &ToolRegistry, mode: SkeletonMode) {
@@ -27,7 +27,7 @@ pub fn apply(registry: &ToolRegistry, mode: SkeletonMode) {
         registry.update(&remove, Vec::new());
         return;
     }
-    let tools: [Arc<dyn Tool>; 2] = [Arc::new(ProposeSkeletonTool), Arc::new(AwaitSkeletonTool)];
+    let tools: [Arc<dyn Tool>; 1] = [Arc::new(ProposeSkeletonTool)];
     let missing: Vec<Arc<dyn Tool>> = tools
         .into_iter()
         .filter(|t| registry.get(&t.definition().name).is_none())
