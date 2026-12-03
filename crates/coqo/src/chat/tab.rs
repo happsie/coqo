@@ -1827,7 +1827,10 @@ impl ChatTab {
                     .child(self.render_criteria(cx))
                     .child(self.render_walkthroughs(cx))
                     .child(changes)
-                    .child(self.render_rules(cx)),
+                    // Only once there is a rule to show or forget.
+                    .when(!self.permissions.rules.is_empty(), |d| {
+                        d.child(self.render_rules(cx))
+                    }),
             )
             .into_any_element()
     }

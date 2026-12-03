@@ -1732,8 +1732,7 @@ fn small_windows_stack_the_panel_cards_and_the_player_nav_instead_of_overlapping
         ui.frame(|window, _| window.resize(size(px(w), px(h))));
         ui.wait_for("the panel cards", |ui| ui.exists("chat-walkthroughs"));
         ui.frame(|window, _| {
-            let cards = ["chat-criteria", "chat-walkthroughs", "chat-rules"]
-                .map(|id| ElementId::Name(id.into()));
+            let cards = ["chat-criteria", "chat-walkthroughs"].map(|id| ElementId::Name(id.into()));
             assert_stacked(window, &cards, &format!("{w}x{h} session panel"));
             // The cards sit inside the panel, which scrolls.
             let panel = window.find("chat-session-panel").bounds();
