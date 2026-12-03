@@ -291,6 +291,15 @@ impl Topic for Changes {
     type Event = SettingsChanged;
 }
 
+/// The built-in commit-message guidance: the default of the
+/// `git.commit_message_prompt` setting, and the drafter's fallback for an
+/// empty value (one place, so the two can't drift).
+pub const DEFAULT_COMMIT_MESSAGE_PROMPT: &str = "\
+Use the Conventional Commits format: `type(scope): summary` on the first line, \
+in the imperative and at most 72 characters, then, only if it helps, a blank line \
+and a short body wrapped at 72 columns. Match the style of the repository's recent \
+commits.";
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -388,12 +397,3 @@ mod tests {
         );
     }
 }
-
-/// The built-in commit-message guidance: the default of the
-/// `git.commit_message_prompt` setting, and the drafter's fallback for an
-/// empty value (one place, so the two can't drift).
-pub const DEFAULT_COMMIT_MESSAGE_PROMPT: &str = "\
-Use the Conventional Commits format: `type(scope): summary` on the first line, \
-in the imperative and at most 72 characters, then, only if it helps, a blank line \
-and a short body wrapped at 72 columns. Match the style of the repository's recent \
-commits.";
