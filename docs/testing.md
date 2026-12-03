@@ -117,14 +117,25 @@ tests) unless the test is about half-written files.
 Build and run only what you changed, then let CI run the rest:
 
 ```sh
-nice -n 19 cargo test -p coqo skeleton::            # one crate, one module
-nice -n 19 cargo test -p coqod --test lifecycle     # one integration-test file
-nice -n 19 cargo test -p coqo-ui --lib fold_tests   # a library's unit tests
+nice -n 19 cargo test -p coqo --bin coqo skeleton::   # the UI tests, one module
+nice -n 19 cargo test -p coqod --test it lifecycle::  # coqod's integration tests, one module
+nice -n 19 cargo test -p coqo-ui --lib fold_tests     # a library's unit tests
+nice -n 19 cargo clippy -p coqo --all-targets         # lint only the crate you changed
 ```
 
-`-p` builds that crate's tests and nothing else. The UI tests are in the
-`coqo` binary crate, and its module names (`skeleton::`, `files::`,
-`diff::tests::view::`) are good filters.
+`-p` builds that crate's tests and nothing else. Don't build or test
+`--workspace` locally while you iterate; CI does that on every PR.
+
+- **The UI tests** are in the `coqo` binary crate, and its module names
+  (`skeleton::`, `files::`, `diff::tests::view::`) are good filters. Pass
+  `--bin coqo`: without it, cargo also builds the app itself for
+  `tests/version.rs`, which compiles the 130k-line crate a second time.
+- **coqod's integration tests** are one test binary, `it`
+  (`crates/coqod/tests/it/`), with a module per area: `lifecycle`, `lsp`,
+  `security`, `mcp` and so on. Each file used to be a binary of its own, and
+  each linked the whole daemon. `code_hosts_logs` and `secrets_logs` stay
+  separate because they install the process-wide log subscriber, and so does
+  the opt-in `real_servers`.
 
 To run everything the way CI does, use nextest:
 
@@ -148,6 +159,13 @@ test binary after another. On a busy 12-core machine the whole suite took
 
 Builds:
 
+- Dev and test builds keep line tables only, and dependencies no debug info
+  (`Cargo.toml`). Panics and backtraces still show file and line. Full debug
+  info was about 80% of every binary and most of a target folder's size. To
+  inspect variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=full`.
+- Cargo never deletes old builds: every change and rebase leaves another copy
+  of each binary in `target/`. When a target folder grows, `cargo clean` it,
+  or remove a worktree with its `target/` once its PR has merged.
 - Dependencies are built with `opt-level = 1` in dev and test builds
   (`Cargo.toml`). The UI tests spend most of their time in GPUI, tree-sitter
   and SQLite, and at `-O0` the suite needed 3.9 times the CPU. The first build

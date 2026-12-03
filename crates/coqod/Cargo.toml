@@ -25,7 +25,7 @@ path = "src/bin/fake_acp_agent.rs"
 test = false
 doc = false
 
-# The scripted language server `tests/lsp.rs` runs (`coqo_lsp_client::mock`).
+# The scripted language server `tests/it/lsp.rs` runs (`coqo_lsp_client::mock`).
 [[bin]]
 name = "coqod-fake-lsp-server"
 path = "src/bin/fake_lsp_server.rs"
