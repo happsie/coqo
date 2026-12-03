@@ -50,6 +50,8 @@ mod no_key_hints_tests;
 #[cfg(test)]
 mod real_jdtls_tests;
 #[cfg(test)]
+mod real_jvm_click_tests;
+#[cfg(test)]
 mod skeleton_card_tests;
 #[cfg(test)]
 mod test_support;

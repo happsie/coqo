@@ -5610,7 +5610,24 @@ impl<M: InputModeKind> InputBaseState<M> {
             .on_mouse_move(window.listener_for(&entity, InputBaseState::on_mouse_move))
             .on_scroll(window.listener_for(&entity, InputBaseState::on_scroll_wheel))
             .when(self.is_multi_line() && !self.disabled, |this| {
-                this.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
+                // Coqo patch (#785): the modifier going down with the pointer
+                // still over the text arms the definition link there (its
+                // underline shows, and a click follows it); going up clears it.
+                this.on_modifiers_changed(cx.listener(
+                    |this, event: &gpui::ModifiersChangedEvent, window, cx| {
+                        let position = window.mouse_position();
+                        if event.modifiers.secondary(cx)
+                            && !event.modifiers.alt
+                            && this.input_bounds.contains(&position)
+                        {
+                            let (offset, _) = this.index_for_mouse_position(position);
+                            M::on_hover_definition(this, offset, window, cx);
+                        } else {
+                            M::clear_hover_definition(this, cx);
+                        }
+                        cx.notify()
+                    },
+                ))
             })
             .when(!self.disabled, |this| {
                 if self.is_multi_line() && window.modifiers().alt {

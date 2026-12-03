@@ -853,3 +853,66 @@ fn a_secondary_click_on_a_word_requests_navigation_there() {
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert!(beta.contains(&asked[0]), "{asked:?} in {beta:?}");
 }
+
+/// A hand rests the pointer on the word, then holds the modifier and clicks
+/// without moving (#785): that navigates too, and the modifier alone shows
+/// the link. A modifier click no hover armed at all navigates as well; one
+/// off any word doesn't.
+#[test]
+fn a_secondary_click_without_moving_requests_navigation() {
+    use gpui_kit::{Modifiers, VisualTestContext};
+    let mut h = open(TEXT);
+    let asked: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let sink = asked.clone();
+    let editor = h.editor.clone();
+    let _sub = h.cx.update(|cx| {
+        cx.subscribe(&editor, move |_, e: &NavigateRequested, _| {
+            sink.borrow_mut().push(e.offset)
+        })
+    });
+    h.with(|editor, _, cx| editor.set_navigation(true, cx));
+    let secondary = h.cx.update(|cx| Modifiers::secondary_key(cx));
+    let point_of = |h: &mut Harness, word: &str| {
+        let range = span(TEXT, word);
+        let point =
+            h.cx.read(|cx| h.editor.read(cx).bounds_of(range.clone(), cx))
+                .expect("on screen")
+                .center();
+        (range, point)
+    };
+    let mut vcx = VisualTestContext::from_window(h.window, &h.cx);
+
+    // Rest on `beta`, then the modifier goes down: the link is armed, and
+    // the click follows it.
+    let (beta, point) = point_of(&mut h, "beta");
+    vcx.simulate_mouse_move(point, None, Modifiers::none());
+    h.frame();
+    vcx.simulate_modifiers_change(secondary);
+    h.frame();
+    vcx.simulate_click(point, secondary);
+    h.frame();
+    assert_eq!(asked.borrow().len(), 1, "{:?}", asked.borrow());
+    assert!(beta.contains(&asked.borrow()[0]));
+    vcx.simulate_modifiers_change(Modifiers::none());
+    h.frame();
+
+    // No hover and no modifier event before the click (the window got the
+    // modifier while unfocused): the click itself asks.
+    let (gamma, point) = point_of(&mut h, "gamma");
+    vcx.simulate_click(point, secondary);
+    h.frame();
+    assert_eq!(asked.borrow().len(), 2, "{:?}", asked.borrow());
+    assert!(gamma.contains(&asked.borrow()[1]));
+
+    // Off any word (on `=`): nothing to follow, and the click places the
+    // cursor as a plain one does.
+    let (eq, point) = point_of(&mut h, "=");
+    vcx.simulate_click(point, secondary);
+    h.frame();
+    assert_eq!(asked.borrow().len(), 2, "{:?}", asked.borrow());
+    let cursor = h.cx.read(|cx| h.editor.read(cx).selections(cx)[0].start);
+    assert!(
+        (eq.start..=eq.end).contains(&cursor),
+        "{cursor} near {eq:?}"
+    );
+}

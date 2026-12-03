@@ -147,11 +147,12 @@ impl InputBaseState<EditorMode> {
             return false;
         }
 
-        if self.extras.hover_definition.is_empty() {
-            return false;
-        };
-        if !self.extras.hover_definition.is_same(offset) {
-            return false;
+        // Coqo patch (#785): a click the hover hasn't armed — the pointer
+        // rested on the word, then the modifier went down — asks the
+        // provider at the click instead of falling through to a plain click.
+        if self.extras.hover_definition.is_empty() || !self.extras.hover_definition.is_same(offset)
+        {
+            return self.click_definition_unarmed(offset, window, cx);
         }
 
         let Some(location) = self.extras.hover_definition.locations.first().cloned() else {
@@ -160,6 +161,38 @@ impl InputBaseState<EditorMode> {
 
         self.go_to_definition(&location, window, cx);
 
+        true
+    }
+
+    /// Coqo patch (#785): follow the provider's first answer for a modifier
+    /// click at `offset` that no hover armed. Handled (the cursor stays)
+    /// only when the click is on a word.
+    fn click_definition_unarmed(
+        &mut self,
+        offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(provider) = self.extras.lsp.definition_provider.clone() else {
+            return false;
+        };
+        let on_word = self
+            .text
+            .char_at(offset)
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+        if !on_word {
+            return false;
+        }
+        let task = provider.definitions(&self.text, offset, window, cx);
+        self.extras.lsp._definition_task = cx.spawn_in(window, async move |editor, cx| {
+            let locations = task.await?;
+            editor.update_in(cx, |editor, window, cx| {
+                if let Some(location) = locations.first() {
+                    editor.go_to_definition(location, window, cx);
+                }
+            })?;
+            Ok(())
+        });
         true
     }
 

@@ -276,6 +276,29 @@ scripted twice, both opt-in like the smoke suite:
   COQO_REAL_SERVERS=1 nice -n 19 cargo test -p coqo -- --ignored jdtls_in_the_ui --nocapture
   ```
 
+### Ctrl/Cmd+click the way a hand does it (#785)
+
+`jvm_click_in_the_ui` (`crates/coqo/src/real_jvm_click_tests.rs`) runs the
+shell with a real `coqod` on any Java or Kotlin project. It turns the
+language on through the bolt's own switch, waits for *Ready*, and then, for
+each word given, rests the pointer on it, presses the modifier and clicks
+without moving. Each click prints a `CLICK` line with where it landed, and
+the test fails when a click shows nothing at all. The other UI tests call
+`navigate` directly or move the pointer with the modifier held, and #785
+hid between the two.
+
+```sh
+COQO_REAL_SERVERS=1 \
+COQO_CLICK_DATA=<a folder that keeps installed servers and JDKs between runs> \
+COQO_CLICK_PROJECT=<a Java or Kotlin project> \
+COQO_CLICK_LANG=java|kotlin \
+COQO_CLICK_FILE=<a file in it, relative> \
+COQO_CLICK_AT='<text to click>@<chars into it>;…' \
+  nice -n 19 cargo test -p coqo --bin coqo -- --ignored jvm_click_in_the_ui --nocapture
+```
+
+`COQO_CLICK_MOVING=1` moves the pointer with the modifier held instead.
+
 ### Kotlin's checklist through the daemon (#82)
 
 `kotlin_checklist_maven` and `kotlin_checklist_gradle`, in the same file,

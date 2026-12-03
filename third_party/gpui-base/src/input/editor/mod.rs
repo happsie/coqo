@@ -245,6 +245,17 @@ impl InputModeKind for EditorMode {
         state.handle_hover_definition(offset, window, cx);
     }
 
+    // Coqo patch (#785).
+    fn clear_hover_definition(
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        if !state.extras.hover_definition.is_empty() {
+            state.extras.hover_definition.clear();
+            cx.notify();
+        }
+    }
+
     fn on_mouse_move(
         state: &mut InputBaseState<Self>,
         offset: usize,
