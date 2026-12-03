@@ -29,12 +29,13 @@ use coqo_protocol::methods::{
 };
 use coqo_ui::{
     ActiveTokens as _,
+    collapse::{self, Fold, SharedCollapse},
     diff::{LineRef, Side},
     dock::{AnyTab, TabItem},
     gpui::{
         AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-        InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+        InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+        Size, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
         prelude::FluentBuilder as _, px,
     },
     serde_json::{Value, json},
@@ -62,6 +63,15 @@ pub const KIND: &str = "walkthrough";
 /// The least height the steps list keeps beside the criteria: below it the
 /// nav scrolls instead.
 const STEPS_MIN_HEIGHT: f32 = 120.;
+/// The header folds to one line on its own in a tab lower or narrower than
+/// this (#769). Lower than the PR view's, since the player often sits
+/// under the PR's header.
+const HEADER_FOLD_BELOW: Size<Pixels> = Size {
+    width: px(640.),
+    height: px(480.),
+};
+/// The step list folds on its own in a tab narrower than this (#769).
+const NAV_FOLD_BELOW: Pixels = px(760.);
 
 /// The tallest the opened criteria list gets before it scrolls itself.
 const CRITERIA_MAX_HEIGHT: f32 = 168.;
@@ -146,6 +156,10 @@ pub struct WalkthroughPlayer {
     criteria_open: bool,
     /// The comment is being posted.
     attaching: bool,
+    /// Whether the header is folded to one line (#769).
+    header_fold: SharedCollapse,
+    /// Whether the step list is folded away (#769).
+    nav_fold: SharedCollapse,
     _attaching: Option<Task<()>>,
     _asking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -217,6 +231,8 @@ impl WalkthroughPlayer {
             _changes: None,
             _saving: None,
             attach_dismissed: false,
+            header_fold: SharedCollapse::default(),
+            nav_fold: SharedCollapse::default(),
             criteria_open: false,
             attaching: false,
             _attaching: None,
@@ -953,11 +969,59 @@ impl WalkthroughPlayer {
 
     // ---- rendering ------------------------------------------------------------
 
-    fn render_header(&self, w: &Walkthrough, cx: &App) -> AnyElement {
+    fn render_header(&self, w: &Walkthrough, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
-        let (p, m) = (&t.palette, &t.metrics);
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
         let total = w.steps.len();
         let done = super::understood_count(w);
+        let folded = self.header_fold.get().collapsed();
+        let fold = collapse::toggle(
+            "walkthrough-header-fold",
+            Fold::Header,
+            folded,
+            cx.listener(|this, _, _, cx| {
+                let mut c = this.header_fold.get();
+                c.toggle();
+                this.header_fold.set(c);
+                cx.notify();
+            }),
+            cx,
+        );
+        let progress = div()
+            .id("walkthrough-progress")
+            .test_support()
+            .text_size(m.text_sm)
+            .text_color(p.text_muted.hsla())
+            .whitespace_nowrap()
+            .child(format!("{done} of {total} understood"));
+        if folded {
+            return div()
+                .id("walkthrough-header")
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(10.))
+                .px(px(12.))
+                .py(px(6.))
+                .rounded(px(16.))
+                .bg(p.panel_raised.hsla())
+                .child(icon(Icon::FileCode, px(16.), p.sage.hsla()))
+                .child(
+                    div()
+                        .id("walkthrough-title")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(SharedString::from(format!("Walkthrough · {}", w.title))),
+                )
+                .child(progress)
+                .child(fold)
+                .into_any_element();
+        }
         let pct = if total == 0 {
             0.
         } else {
@@ -1100,16 +1164,9 @@ impl WalkthroughPlayer {
                                             .bg(p.sage.hsla()),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .id("walkthrough-progress")
-                                    .test_support()
-                                    .text_size(m.text_sm)
-                                    .text_color(p.text_muted.hsla())
-                                    .whitespace_nowrap()
-                                    .child(format!("{done} of {total} understood")),
-                            ),
-                    ),
+                            .child(progress),
+                    )
+                    .child(fold),
             )
             .when(!w.summary.trim().is_empty(), |d| {
                 d.child(
@@ -1355,6 +1412,39 @@ impl WalkthroughPlayer {
     fn render_steps(&self, w: &Walkthrough, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let fold = |this: &mut Self, collapsed: bool, cx: &mut Context<Self>| {
+            let mut c = this.nav_fold.get();
+            c.set(collapsed);
+            this.nav_fold.set(c);
+            cx.notify();
+        };
+        if self.nav_fold.get().collapsed() {
+            return div()
+                .id("walkthrough-nav-folded")
+                .test_support()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .p(px(6.))
+                .rounded(px(16.))
+                .bg(p.panel_raised.hsla())
+                .child(collapse::toggle(
+                    "walkthrough-nav-unfold",
+                    Fold::Side,
+                    true,
+                    cx.listener(move |this, _, _, cx| fold(this, false, cx)),
+                    cx,
+                ))
+                .child(
+                    div()
+                        .text_size(m.text_xs)
+                        .text_color(p.text_muted.hsla())
+                        .child(format!("{}/{}", self.current + 1, w.steps.len())),
+                )
+                .into_any_element();
+        }
         let mut list = div()
             .id("walkthrough-steps")
             .test_support()
@@ -1605,7 +1695,20 @@ impl WalkthroughPlayer {
             .rounded(px(16.))
             .bg(p.panel_raised.hsla())
             .text_size(m.text_md)
-            .child(section_label("Steps · reading order", cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(section_label("Steps · reading order", cx))
+                    .child(collapse::toggle(
+                        "walkthrough-nav-fold",
+                        Fold::Side,
+                        false,
+                        cx.listener(move |this, _, _, cx| fold(this, true, cx)),
+                        cx,
+                    )),
+            )
             .child(list)
             .children(criteria)
             .into_any_element()
@@ -1819,6 +1922,19 @@ impl Render for WalkthroughPlayer {
             .on_action(cx.listener(|this, _: &PreviousStep, window, cx| this.previous(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleUnderstood, _, cx| this.toggle_understood(cx)))
             .on_action(cx.listener(|this, _: &ToggleDiff, window, cx| this.toggle_mode(window, cx)))
+            .relative()
+            .child(collapse::probe(
+                self.header_fold.clone(),
+                cx.entity_id(),
+                |size| {
+                    size.width < HEADER_FOLD_BELOW.width || size.height < HEADER_FOLD_BELOW.height
+                },
+            ))
+            .child(collapse::probe(
+                self.nav_fold.clone(),
+                cx.entity_id(),
+                |size| size.width < NAV_FOLD_BELOW,
+            ))
             .size_full()
             .flex()
             .flex_col()

@@ -35,7 +35,7 @@ pub struct WorkbenchLayout {
     pub dock: PaneNode,
 }
 
-/// The sidebar panel's width and shown pane.
+/// The sidebar panel's width, shown pane and fold.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SidebarLayout {
     /// Width in logical pixels.
@@ -43,6 +43,10 @@ pub struct SidebarLayout {
     /// Id of the shown sidebar pane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    /// Whether the user folded (`true`) or unfolded the sidebar; `None`
+    /// leaves it to the window's width (#769).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collapsed: Option<bool>,
 }
 
 /// Waits for saves still in flight; see [`LayoutStore::flush`].
@@ -195,6 +199,7 @@ mod tests {
             sidebar: SidebarLayout {
                 width: 300.,
                 pane: Some("files".into()),
+                collapsed: None,
             },
             dock: tree.root().clone(),
         }
@@ -233,6 +238,31 @@ mod tests {
         store.save("b", &future).unwrap();
         assert_eq!(store.load("b").unwrap(), None);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_sidebar_fold_is_optional_and_round_trips() {
+        // A layout saved before #769 has no `collapsed`: it is left to the
+        // window's width.
+        let old = serde_json::json!({ "width": 250.0, "pane": "files" });
+        let sidebar: SidebarLayout = serde_json::from_value(old).unwrap();
+        assert_eq!(sidebar.collapsed, None);
+        let folded = SidebarLayout {
+            collapsed: Some(true),
+            ..sidebar.clone()
+        };
+        let json = serde_json::to_value(&folded).unwrap();
+        assert_eq!(json["collapsed"], true);
+        assert_eq!(
+            serde_json::from_value::<SidebarLayout>(json).unwrap(),
+            folded
+        );
+        assert!(
+            serde_json::to_value(&sidebar)
+                .unwrap()
+                .get("collapsed")
+                .is_none()
+        );
     }
 
     #[test]

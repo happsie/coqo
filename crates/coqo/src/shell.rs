@@ -31,6 +31,7 @@ use coqo_protocol::methods::{
 
 use coqo_ui::{
     ActiveTokens as _,
+    collapse::{self, Collapse, Fold},
     dock::{
         AnyTab, Dock, DockEvent,
         store::{LAYOUT_VERSION, LayoutStore, SidebarLayout, WorkbenchLayout},
@@ -94,11 +95,35 @@ const SIDEBAR_MAX: Pixels = px(520.);
 const SIDEBAR_AUTO_MAX: Pixels = px(300.);
 /// The sidebar tabs' side padding.
 const SIDEBAR_TAB_PAD: f32 = 8.;
+/// Below this window width the sidebar folds on its own (#769).
+pub const SIDEBAR_FOLD_BELOW: Pixels = px(1100.);
+/// The fold button's width and the gap before it, in the tab strip.
+const SIDEBAR_FOLD_BUTTON: f32 = 30.;
+
+#[allow(unused_imports)]
+use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
+
+coqo_ui::gpui::actions!(
+    workbench,
+    [
+        /// Fold or unfold the sidebar.
+        ToggleSidebar,
+    ]
+);
 
 /// Register the built-in tab kinds, chrome items and sidebar panes. Call once
 /// after `coqo_ui::init`.
 pub fn init(cx: &mut App) {
     crate::commands::init(cx);
+    crate::commands::register(
+        cx,
+        [crate::commands::Command::new(
+            "workbench.toggle_sidebar",
+            "Toggle sidebar",
+            "Workbench",
+            ToggleSidebar,
+        )],
+    );
     welcome::register(cx);
     register_builtin_slots(cx);
     daemon::register_status_slot(cx);
@@ -144,6 +169,8 @@ pub struct Shell {
     local_key: SharedString,
     sidebar_width: Pixels,
     sidebar_pane: Option<SharedString>,
+    /// Whether the sidebar is folded, by choice or by the window's width.
+    sidebar_fold: Collapse,
     /// Built pane views, with the builder that made them: a pane registered
     /// again gets a fresh view.
     pane_views: HashMap<SharedString, (PaneBuilder, AnyView)>,
@@ -327,6 +354,7 @@ impl Shell {
                 || cx.tokens().metrics.sidebar_width,
                 |s| px(s.width).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
             ),
+            sidebar_fold: Collapse::with_choice(sidebar.as_ref().and_then(|s| s.collapsed)),
             sidebar_pane: sidebar.and_then(|s| s.pane).map(Into::into),
             pane_views: HashMap::new(),
             pending_save: None,
@@ -994,6 +1022,7 @@ impl Shell {
             || cx.tokens().metrics.sidebar_width,
             |s| px(s.width).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
         );
+        self.sidebar_fold = Collapse::with_choice(sidebar.as_ref().and_then(|s| s.collapsed));
         self.sidebar_pane = sidebar.and_then(|s| s.pane).map(Into::into);
         let focus = self.dock.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -1018,6 +1047,7 @@ impl Shell {
             sidebar: SidebarLayout {
                 width: self.sidebar_width.as_f32(),
                 pane: self.sidebar_pane.as_ref().map(ToString::to_string),
+                collapsed: self.sidebar_fold.choice(),
             },
             dock: self.dock.read(cx).snapshot(cx),
         }
@@ -1109,7 +1139,26 @@ impl Shell {
         }
     }
 
+    /// Whether the sidebar is folded away.
+    #[cfg(test)]
+    pub fn sidebar_collapsed(&self) -> bool {
+        self.sidebar_fold.collapsed()
+    }
+
+    /// Fold or unfold the sidebar, as the user asked.
+    pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.sidebar_fold.choice() != Some(collapsed) {
+            self.sidebar_fold.set(collapsed);
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
     fn select_pane(&mut self, id: SharedString, cx: &mut Context<Self>) {
+        // Showing a pane (Search, a commit draft …) unfolds the sidebar.
+        if self.sidebar_fold.collapsed() {
+            self.set_sidebar_collapsed(false, cx);
+        }
         if self.sidebar_pane.as_ref() != Some(&id) {
             self.sidebar_pane = Some(id);
             self.schedule_save(cx);
@@ -1160,7 +1209,14 @@ impl Render for Shell {
             .map(|c| c.name.clone().into());
         let palette = self.palette.as_ref().map(|(palette, _)| palette.clone());
         let top = top_bar(workspace_name, palette, window, cx);
-        let sidebar = self.render_sidebar(window, cx);
+        self.sidebar_fold
+            .fit(window.viewport_size().width < SIDEBAR_FOLD_BELOW);
+        let folded = self.sidebar_fold.collapsed();
+        let sidebar = if folded {
+            self.render_folded_sidebar(cx)
+        } else {
+            self.render_sidebar(window, cx)
+        };
         let status = status_bar(window, cx);
         let rail = self.rail.clone();
         let workspaces = self.workspaces.downgrade();
@@ -1328,6 +1384,10 @@ impl Render for Shell {
                     crate::threads::open_review_diff(&this.dock, action, window, cx)
                 },
             ))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                let folded = this.sidebar_fold.collapsed();
+                this.set_sidebar_collapsed(!folded, cx)
+            }))
             .on_action(cx.listener(|this, action: &OpenQuestionChat, window, cx| {
                 let id = coqo_protocol::methods::questions::QuestionId(action.id);
                 navigate::open_chat(&this.dock, &this.workspaces, id, window, cx)
@@ -1361,16 +1421,21 @@ impl Render for Shell {
                     .child(rail)
                     .child(div().w(m.gap).flex_none())
                     .child(sidebar)
-                    .child(
-                        div()
-                            .id("sidebar-handle")
-                            .test_support()
-                            .w(m.gap)
-                            .h_full()
-                            .flex_none()
-                            .cursor_col_resize()
-                            .on_drag(DraggedSidebarEdge, |_, _, _, cx| cx.new(|_| EmptyDrag)),
-                    )
+                    .map(|body| {
+                        if folded {
+                            return body.child(div().w(m.gap).flex_none());
+                        }
+                        body.child(
+                            div()
+                                .id("sidebar-handle")
+                                .test_support()
+                                .w(m.gap)
+                                .h_full()
+                                .flex_none()
+                                .cursor_col_resize()
+                                .on_drag(DraggedSidebarEdge, |_, _, _, cx| cx.new(|_| EmptyDrag)),
+                        )
+                    })
                     .child(
                         div()
                             .id("main")
@@ -1554,6 +1619,13 @@ impl Shell {
             );
         }
 
+        let strip = strip.child(div().flex_1()).child(collapse::toggle(
+            "sidebar-fold",
+            Fold::Side,
+            false,
+            cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(true, cx)),
+            cx,
+        ));
         let content = active.and_then(|id| self.pane_view(&id, window, cx));
 
         panel(p.panel_raised, cx)
@@ -1588,6 +1660,30 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// The folded sidebar: a slim strip beside the rail with the button
+    /// that unfolds it.
+    fn render_folded_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        panel(p.panel_raised, cx)
+            .id("sidebar-folded")
+            .test_support()
+            .flex_none()
+            .items_center()
+            .py(m.gap)
+            .px(px(4.))
+            .child(collapse::toggle(
+                "sidebar-unfold",
+                Fold::Side,
+                true,
+                cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(false, cx)),
+                cx,
+            ))
+            .into_any_element()
+    }
+}
+
 /// The width the sidebar's tab strip needs to show every title whole
 /// (titles are measured in the semibold the selected tab uses; a pane with
 /// a badge gets room for one), at most [`SIDEBAR_MAX`].
@@ -1610,8 +1706,12 @@ fn sidebar_fit(window: &Window, cx: &App) -> Pixels {
             need += px(26.);
         }
     }
-    // The strip's own gaps (4 px) and its padding, and the panel's border.
-    need += px(4.) * panes.len().saturating_sub(1) as f32 + m.gap * 2. + px(2.);
+    // The strip's own gaps (4 px) and its padding, the fold button and the
+    // panel's border.
+    need += px(4.) * panes.len().saturating_sub(1) as f32
+        + m.gap * 2.
+        + px(SIDEBAR_FOLD_BUTTON)
+        + px(2.);
     need.min(SIDEBAR_MAX)
 }
 

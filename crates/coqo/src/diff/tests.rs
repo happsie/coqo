@@ -429,6 +429,36 @@ pub(crate) mod view {
     }
 
     #[test]
+    fn the_files_list_folds_by_hand_and_in_a_narrow_view() {
+        let mut h = open(
+            vec![file_diff("a.rs", 30, &[(4, &["four"])], 10_000)],
+            (1400., 800.),
+        );
+        let shows = |h: &mut Harness, id: &'static str| {
+            h.frame(|w, _| w.try_find(id).is_some_and(|e| e.visible()))
+        };
+        let body = |h: &mut Harness| h.frame(|w, _| w.find("diff-body").bounds().size.width);
+        let wide = body(&mut h);
+        h.frame(|w, cx| w.click("diff-files-fold", cx));
+        h.settle();
+        assert!(!shows(&mut h, "diff-files"));
+        assert!(!shows(&mut h, "diff-files-handle"));
+        assert!(shows(&mut h, "diff-files-folded"));
+        assert!(body(&mut h) > wide, "the diff takes the room");
+        h.frame(|w, cx| w.click("diff-files-unfold", cx));
+        h.settle();
+        assert!(shows(&mut h, "diff-files"));
+
+        // A narrow view folds it; a wide one brings it back.
+        h.cx.simulate_window_resize(h.window, size(px(700.), px(800.)));
+        h.settle();
+        assert!(shows(&mut h, "diff-files-folded"));
+        h.cx.simulate_window_resize(h.window, size(px(1400.), px(800.)));
+        h.settle();
+        assert!(shows(&mut h, "diff-files"));
+    }
+
+    #[test]
     fn keys_move_between_files_and_mark_them_viewed() {
         let mut h = open(
             vec![

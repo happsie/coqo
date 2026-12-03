@@ -45,6 +45,7 @@ use std::{
 use coqo_protocol::methods::git::{FileChange, FileDiff, LineSelection};
 use coqo_ui::{
     ActiveTokens as _,
+    collapse::{self, Fold, SharedCollapse},
     diff::{
         DiffBody, DiffMode, DiffViewer, DiffViewerEvent, GutterMarker, LineRange, LineRef,
         LineTint, Patch, Slot,
@@ -282,6 +283,8 @@ pub struct DiffView {
     /// The files list's width, dragged by the handle beside it.
     files_width: Pixels,
     _save_files_width: Option<Task<()>>,
+    /// Whether the files list is folded away (#769).
+    files_fold: SharedCollapse,
     selected: Option<String>,
     /// The path and hash installed in the viewer.
     shown: Option<(String, String)>,
@@ -372,6 +375,7 @@ impl DiffView {
             file_scroll: UniformListScrollHandle::new(),
             files_width: px(files_width),
             _save_files_width: None,
+            files_fold: SharedCollapse::default(),
             selected: select,
             shown: None,
             shown_lines: anchor::SideLines::default(),
@@ -1443,6 +1447,46 @@ impl DiffView {
             .into_any_element()
     }
 
+    /// Fold or unfold the files list, as the user asked.
+    fn set_files_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
+        let mut c = self.files_fold.get();
+        c.set(folded);
+        self.files_fold.set(c);
+        cx.notify();
+    }
+
+    /// The folded files list: a slim strip with the button that unfolds it.
+    fn render_folded_files(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let (viewed, total) = self.viewed_count();
+        div()
+            .id("diff-files-folded")
+            .test_support()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .p(px(6.))
+            .rounded(m.radius_panel)
+            .bg(p.panel_raised.hsla())
+            .child(collapse::toggle(
+                "diff-files-unfold",
+                Fold::Side,
+                true,
+                cx.listener(|this, _, _, cx| this.set_files_folded(false, cx)),
+                cx,
+            ))
+            .child(
+                div()
+                    .text_size(m.text_xs)
+                    .text_color(p.text_muted.hsla())
+                    .child(format!("{viewed}/{total}")),
+            )
+            .into_any_element()
+    }
+
     fn render_files(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -1473,12 +1517,25 @@ impl DiffView {
                     .child(section_label("Files", cx))
                     .child(
                         div()
-                            .id("diff-viewed-count")
-                            .test_support()
-                            .text_size(m.text_label)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text_subtle.hsla())
-                            .child(format!("{viewed} of {total} viewed")),
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .id("diff-viewed-count")
+                                    .test_support()
+                                    .text_size(m.text_label)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text_subtle.hsla())
+                                    .child(format!("{viewed} of {total} viewed")),
+                            )
+                            .child(collapse::toggle(
+                                "diff-files-fold",
+                                Fold::Side,
+                                false,
+                                cx.listener(|this, _, _, cx| this.set_files_folded(true, cx)),
+                                cx,
+                            )),
                     ),
             )
             .child(
@@ -1915,6 +1972,12 @@ impl Render for DiffView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleMode, _, cx| this.toggle_mode(cx)))
+            .relative()
+            .child(collapse::probe(
+                self.files_fold.clone(),
+                cx.entity_id(),
+                |size| size.width < FILES_FOLD_BELOW,
+            ))
             .size_full()
             .flex()
             .flex_col()
@@ -1929,21 +1992,30 @@ impl Render for DiffView {
                     .on_drag_move(cx.listener(
                         |this, e: &DragMoveEvent<DraggedFilesEdge>, _, cx| this.resize_files(e, cx),
                     ))
-                    .child(self.render_files(cx))
-                    .child(
-                        div()
-                            .id("diff-files-handle")
-                            .test_support()
-                            .w(px(10.))
-                            .h_full()
-                            .flex_none()
-                            .cursor_col_resize()
-                            .on_drag(DraggedFilesEdge, |_, _, _, cx| cx.new(|_| EmptyDrag)),
-                    )
+                    .map(|row| {
+                        if self.files_fold.get().collapsed() {
+                            return row
+                                .child(self.render_folded_files(cx))
+                                .child(div().w(px(10.)).flex_none());
+                        }
+                        row.child(self.render_files(cx)).child(
+                            div()
+                                .id("diff-files-handle")
+                                .test_support()
+                                .w(px(10.))
+                                .h_full()
+                                .flex_none()
+                                .cursor_col_resize()
+                                .on_drag(DraggedFilesEdge, |_, _, _, cx| cx.new(|_| EmptyDrag)),
+                        )
+                    })
                     .child(self.render_main(window, cx)),
             )
     }
 }
+
+/// The files list folds on its own in a view narrower than this (#769).
+const FILES_FOLD_BELOW: Pixels = px(760.);
 
 /// The drag payload of the files list's resize handle.
 #[derive(Clone, Copy, Debug)]

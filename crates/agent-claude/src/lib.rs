@@ -274,9 +274,7 @@ mod tests {
             "adds files or public symbols",
             "changes a signature",
             "more than one decision point",
-            // v10: the call returns at once, so the chat is free while
-            // the user reviews.
-            "end your turn, and write nothing until the user approves it",
+            "write nothing until it returns approved",
             // Plan mode: the tool is the plan approval (S8 P1 against P2).
             "In plan mode it is the plan approval",
             "ExitPlanMode",

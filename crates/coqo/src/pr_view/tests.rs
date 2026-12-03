@@ -554,6 +554,39 @@ fn the_header_renders_and_the_tabs_switch() {
 }
 
 #[test]
+fn the_header_folds_to_one_line() {
+    let mut h = open(board_backend());
+    assert!(h.shows(name("pr-merge-line")));
+    let tall = h.frame(|w, _| w.find(name("pr-header")).bounds().size.height);
+    h.click(name("pr-header-fold"));
+    for id in ["pr-title", "pr-tab-files", "pr-tab-conversation"] {
+        assert!(h.shows(name(id)), "{id} stays on the folded header");
+    }
+    for id in ["pr-repo", "pr-merge-line", "pr-open-walkthrough"] {
+        assert!(!h.shows(name(id)), "{id} hides on the folded header");
+    }
+    let short = h.frame(|w, _| w.find(name("pr-header")).bounds().size.height);
+    assert!(short < tall, "{short:?} < {tall:?}");
+    // The tabs still switch, and it unfolds.
+    h.click(name("pr-tab-conversation"));
+    assert_eq!(h.tab(), PrTab::Conversation);
+    h.click(name("pr-header-fold"));
+    assert!(h.shows(name("pr-merge-line")));
+}
+
+#[test]
+fn the_header_folds_on_its_own_in_a_short_tab() {
+    let mut h = open_at(board_backend(), 560.);
+    assert!(h.shows(name("pr-title")));
+    assert!(!h.shows(name("pr-merge-line")), "folded in a short tab");
+    // Unfolded by hand, it stays unfolded.
+    h.click(name("pr-header-fold"));
+    assert!(h.shows(name("pr-merge-line")));
+    h.settle();
+    assert!(h.shows(name("pr-merge-line")));
+}
+
+#[test]
 fn threads_sit_on_their_lines_in_the_shared_diff() {
     // Tall enough for the whole file and its cards.
     let mut h = open_at(board_backend(), 1600.);
@@ -919,8 +952,15 @@ fn pr_view_screenshots() {
     let dir = std::env::var_os("COQO_SHOT_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-        let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
+    // `-small`: a tab short and narrow enough that the header and the file
+    // list fold on their own (#769).
+    let shots = [
+        ("dark", Appearance::Dark, size(1440., 900.)),
+        ("light", Appearance::Light, size(1440., 900.)),
+        ("small-dark", Appearance::Dark, size(740., 560.)),
+    ];
+    for (name, appearance, at) in shots {
+        let image = render_offscreen(appearance, at, |window, cx| {
             crate::diff::init(cx);
             let backend = board_backend();
             let view = cx.new(|cx| {

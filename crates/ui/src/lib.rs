@@ -12,6 +12,7 @@
 // The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
 use coqo_workspace_hack as _;
 
+pub mod collapse;
 pub mod diff;
 pub mod dismiss;
 pub mod dock;

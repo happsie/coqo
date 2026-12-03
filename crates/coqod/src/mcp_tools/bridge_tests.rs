@@ -232,6 +232,29 @@ impl Agent {
         text(&r).to_owned()
     }
 
+    /// Start calling `name` without waiting: the request id.
+    async fn start_call(&mut self, name: &str, arguments: Value) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        }))
+        .await;
+        id
+    }
+
+    /// The result of the call started as `id`.
+    async fn result_of(&mut self, id: u64) -> Value {
+        loop {
+            let message = self.next().await;
+            if message.get("id") == Some(&json!(id)) {
+                return message["result"].clone();
+            }
+            self.notifications.push(message);
+        }
+    }
+
     async fn call(&mut self, name: &str, arguments: Value) -> Value {
         let r = self
             .request(
@@ -269,6 +292,7 @@ async fn core_tools_end_to_end() {
             "annotate",
             "ask_question",
             "await_answer",
+            "await_skeleton",
             "editor_context",
             "editor_reveal",
             "find_references_approx",
@@ -1285,17 +1309,15 @@ async fn publish_walkthrough_lists_uncovered_hunks() {
     drop(dir);
 }
 
-/// `propose_skeleton` end to end: a refused draft with every problem, a
-/// proposal that returns at once (the turn is not held while the user
-/// reviews), an approval that writes the stubs, and a next revision that
-/// returns at once too, even when the agent still asks to wait. The
-/// user's side is the daemon token. How the outcome reaches the agent is
-/// `skeletons::tests`'.
+/// `propose_skeleton` and `await_skeleton` end to end: a refused draft
+/// with every problem, `wait: false` then `await_skeleton` for an
+/// approval that writes the stubs, a blocking proposal sent back, and a
+/// wait that runs out. The user's side is the daemon token.
 #[tokio::test]
-async fn propose_a_skeleton_end_to_end() {
+async fn propose_and_await_a_skeleton_end_to_end() {
     use coqo_protocol::methods::skeletons::{
-        self as skm, AnswerDecisionParams, MarkSeenParams, SkeletonId, SkeletonListParams,
-        SkeletonState, SkeletonVerdict,
+        self as skm, AnswerDecisionParams, MarkSeenParams, SkeletonComment, SkeletonId,
+        SkeletonListParams, SkeletonState, SkeletonVerdict,
     };
 
     let h = Harness::start();
@@ -1368,14 +1390,12 @@ async fn propose_a_skeleton_end_to_end() {
             .is_empty()
     );
 
-    // The id at once, and the agent is told to end its turn; the session
-    // waits on the user.
-    let r = agent.ok("propose_skeleton", draft.clone()).await;
-    let t = text(&r);
-    assert!(t.starts_with("Proposed skeleton `squares-"), "{r}");
-    assert!(t.contains("End your turn now"), "{t}");
+    // `wait: false`: the id at once, the session waiting on the user.
+    let mut args = draft.clone();
+    args["wait"] = json!(false);
+    let r = agent.ok("propose_skeleton", args).await;
+    assert!(text(&r).starts_with("Proposed skeleton `squares-"), "{r}");
     assert_eq!(r["structuredContent"]["revision"], 1);
-    assert_eq!(r["structuredContent"]["state"], "proposed");
     let id = SkeletonId(r["structuredContent"]["id"].as_str().unwrap().to_owned());
     let state = ui
         .request::<agm::Get>(SessionParams {
@@ -1387,7 +1407,10 @@ async fn propose_a_skeleton_end_to_end() {
         .state;
     assert_eq!(state, AgentState::NeedsInput);
 
-    // The user reviews and approves; the stubs are written.
+    // The user reviews and approves while await_skeleton waits.
+    let call = agent
+        .start_call("await_skeleton", json!({ "id": id.0 }))
+        .await;
     for element in ["area", "square"] {
         ui.request::<skm::MarkSeen>(MarkSeenParams {
             id: id.clone(),
@@ -1406,33 +1429,84 @@ async fn propose_a_skeleton_end_to_end() {
     })
     .await
     .unwrap();
-    let approved = ui
-        .request::<skm::Approve>(skm::ApproveSkeletonParams {
-            id: id.clone(),
-            revision: 1,
-            mode: None,
-            note: Some("Derive Debug".into()),
-        })
-        .await
-        .unwrap();
-    assert_eq!(approved.state, SkeletonState::Approved);
+    ui.request::<skm::Approve>(skm::ApproveSkeletonParams {
+        id: id.clone(),
+        revision: 1,
+        mode: None,
+        note: Some("Derive Debug".into()),
+    })
+    .await
+    .unwrap();
     assert_eq!(
         std::fs::read_to_string(a_dir.path().join("src/square.rs")).unwrap(),
         "/// A square.\npub struct Square;\n",
+        "the stub is written before the agent hears of the approval"
     );
-
-    // The next revision returns at once too, though the agent asks to
-    // wait as the tool once let it. The square is there now, so it is
-    // changed.
-    let mut args = draft;
-    args["elements"][1]["shape"]["change"] = json!("modify");
-    args["wait"] = json!(true);
-    args["timeout_s"] = json!(600);
-    let r = agent.ok("propose_skeleton", args).await;
+    let r = agent.result_of(call).await;
     assert_eq!(r["isError"], false, "{r}");
-    assert_eq!(r["structuredContent"]["revision"], 2, "{r}");
+    let t = text(&r);
+    assert!(
+        t.starts_with(&format!("The user approved skeleton `{id}` revision 1.")),
+        "{t}"
+    );
+    let written = format!(
+        "- {} (add)",
+        std::path::Path::new(root(&a))
+            .join("src/square.rs")
+            .display()
+    );
+    for part in [
+        "Decisions:\n- d1 (f32 or f64?): f64 (as today)",
+        "The user's note:\nDerive Debug",
+        written.as_str(),
+    ] {
+        assert!(t.contains(part), "{part:?} in {t}");
+    }
+    assert_eq!(r["structuredContent"]["state"], "approved");
+    assert_eq!(r["structuredContent"]["outcome"]["verdict"], "approved");
+
+    // Blocking: proposing again waits until the user sends it back. The
+    // square is there now, so the next revisions change it.
+    let mut draft = draft;
+    draft["elements"][1]["shape"]["change"] = json!("modify");
+    let call = agent.start_call("propose_skeleton", draft.clone()).await;
     let summary = until_revision(&ui, list(false), 2).await;
     assert_eq!(summary.state, SkeletonState::Proposed);
+    ui.request::<skm::MarkSeen>(MarkSeenParams {
+        id: id.clone(),
+        revision: 2,
+        elements: vec!["square".into()],
+    })
+    .await
+    .unwrap();
+    ui.request::<skm::SendBack>(skm::SendBackSkeletonParams {
+        id: id.clone(),
+        revision: 2,
+        note: Some("Use a trait for shapes".into()),
+        comments: vec![SkeletonComment {
+            element: Some("square".into()),
+            step: None,
+            lines: Some(LineRange { start: 1, end: 1 }),
+            text: "Derive Debug".into(),
+        }],
+    })
+    .await
+    .unwrap();
+    let r = agent.result_of(call).await;
+    let t = text(&r);
+    assert!(
+        t.starts_with(&format!("The user sent skeleton `{id}` revision 2 back")),
+        "{t}"
+    );
+    assert!(t.contains("(it becomes revision 3)"), "{t}");
+    assert!(
+        t.contains("The user's note:\nUse a trait for shapes"),
+        "{t}"
+    );
+    assert!(
+        t.contains("Comments:\n- on element square, lines 2-2: Derive Debug"),
+        "{t}"
+    );
     // The approved revision 1 was superseded by revision 2, its approval
     // kept on record.
     let one = ui
@@ -1444,6 +1518,25 @@ async fn propose_a_skeleton_end_to_end() {
         .unwrap();
     assert_eq!(one.state, SkeletonState::Superseded);
     assert_eq!(one.outcome.unwrap().verdict, SkeletonVerdict::Approved);
+
+    // A wait that runs out: still under review, and what is left. The
+    // shape is as the user saw it in revision 2, so it stays seen; the
+    // flow changed, so it and the decision on it are reviewed again.
+    let mut args = draft;
+    args["elements"][0]["flow"]["steps"][0]["text"] = json!("Use std::f64::consts::PI");
+    args["timeout_s"] = json!(1);
+    let r = agent.ok("propose_skeleton", args).await;
+    let t = text(&r);
+    assert!(
+        t.starts_with(&format!(
+            "No review yet after 1 s: skeleton `{id}` revision 3 is still under review in Coqo (1 decision not answered (d1); 1 element not seen (area))."
+        )),
+        "{t}"
+    );
+    assert_eq!(
+        r["structuredContent"]["reviewGaps"]["unseen"],
+        json!(["area"])
+    );
     drop(a_dir);
 }
 
@@ -1470,9 +1563,9 @@ async fn until_revision(
     }
 }
 
-/// `skeleton.mode = never` for a session takes `propose_skeleton` out of
-/// its `tools/list` (#280), and choosing another mode brings it back with
-/// `tools/list_changed`.
+/// `skeleton.mode = never` for a session takes `propose_skeleton` and
+/// `await_skeleton` out of its `tools/list` (#280), and choosing another
+/// mode brings them back with `tools/list_changed`.
 #[tokio::test]
 async fn never_leaves_the_skeleton_tools_out_of_the_list() {
     use coqo_protocol::methods::skeletons::SkeletonMode;
@@ -1494,8 +1587,12 @@ async fn never_leaves_the_skeleton_tools_out_of_the_list() {
             mode,
         })
     };
-    let skeleton_tools =
-        |names: &[String]| names.iter().filter(|n| *n == "propose_skeleton").count();
+    let skeleton_tools = |names: &[String]| {
+        names
+            .iter()
+            .filter(|n| *n == "propose_skeleton" || *n == "await_skeleton")
+            .count()
+    };
 
     // The bridge starts after the choice: the tools are never listed.
     set(Some(SkeletonMode::Never)).await.unwrap();
@@ -1513,7 +1610,7 @@ async fn never_leaves_the_skeleton_tools_out_of_the_list() {
     set(None).await.unwrap();
     agent.notification("notifications/tools/list_changed").await;
     let names = agent.names().await;
-    assert_eq!(skeleton_tools(&names), 1, "{names:?}");
+    assert_eq!(skeleton_tools(&names), 2, "{names:?}");
 
     // And away again.
     set(Some(SkeletonMode::Never)).await.unwrap();

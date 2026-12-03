@@ -23,9 +23,8 @@
 //!   (`sessions/setMode`, or the `mode` option) and the skeleton mode. Both
 //!   menus are built from what the session advertises, nothing else.
 //! - **Keys:** while a popover is open, Up and Down choose, Enter and Tab
-//!   accept and Esc closes it. Up in an empty composer takes the last
-//!   queued message back to edit ([`super::queue`]), or else recalls the
-//!   last prompt; Up and Down then step through the earlier ones.
+//!   accept and Esc closes it. Up in an empty composer recalls the last
+//!   prompt; Up and Down then step through the earlier ones.
 
 use coqo_ui::popup::popup;
 use std::{
@@ -62,9 +61,7 @@ use coqo_ui::{
 };
 use futures_util::future::join_all;
 
-use super::{
-    ChatTab, Transcript, billing_label, context_fill, context_tip, queue::Queued, usage_label,
-};
+use super::{ChatTab, Transcript, billing_label, context_fill, context_tip, usage_label};
 use crate::{
     chat::{
         SessionSwitched, StartFromChat, diff::file_name, list::ChatList, sign_in_help,
@@ -80,16 +77,6 @@ pub const MAX_FILES: usize = 20_000;
 /// Mentioned files up to this size are embedded when the provider can take
 /// embedded context.
 pub const EMBED_LIMIT: u64 = 64 * 1024;
-
-/// Where a message that wasn't sent goes back to.
-#[derive(Clone, Copy)]
-pub enum GiveBack {
-    /// The composer it was sent from, in this window.
-    Composer(coqo_ui::gpui::AnyWindowHandle),
-    /// The front of the queue it came from.
-    Queue,
-}
-
 /// Rows a completion popover shows at once.
 const VISIBLE: usize = 8;
 /// Matches kept per query.
@@ -1457,10 +1444,6 @@ impl ChatTab {
 
     /// Step through the prompts sent in this chat: `-1` older, `1` newer.
     fn recall(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
-        // A queued message comes back to edit before the sent ones (#764).
-        if step < 0 && self.history.is_none() && self.edit_queued(window, cx) {
-            return;
-        }
         let prompts: Vec<&Vec<ContentBlock>> = self
             .transcript
             .entries
@@ -1496,38 +1479,36 @@ impl ChatTab {
         }
     }
 
-    /// Send the composer's text, with its mentions as resource blocks; while
-    /// a turn runs or a prompt is on its way, queue it to send when the
-    /// turn ends (#764).
+    /// Send the composer's text, with its mentions as resource blocks.
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let composer = self.composer.read(cx);
         let text = composer.text(cx);
         let mentions = composer.mentions(cx);
+        let prompt = text.trim().to_owned();
         let has_images = !self.images.pending.is_empty();
-        if (text.trim().is_empty() && !has_images)
+        if (prompt.is_empty() && !has_images)
             || self.images.preparing > 0
+            || self.transcript.running
+            || self.sending
             || self.is_closed()
             || self.switching
         {
             return;
         }
-        let busy = self.transcript.running || self.sending;
-        if !busy && Self::daemon(cx).is_none() {
+        let Some(daemon) = Self::daemon(cx) else {
             self.error = Some("coqod isn't connected; the message wasn't sent".into());
             cx.notify();
             return;
-        }
+        };
         if has_images && !self.takes_images() {
             let name = self.provider_label();
             self.error = Some(format!("{name} doesn't take images; remove them to send"));
             cx.notify();
             return;
         }
-        let item = Queued {
-            text,
-            mentions,
-            images: self.take_images(),
-        };
+        let images = self.take_images();
+        let sent_images = images.clone();
+        self.sending = true;
         self.popover = None;
         self.history = None;
         self.error = None;
@@ -1535,31 +1516,13 @@ impl ChatTab {
             c.set_capture(false);
             c.set_text("", window, cx);
         });
-        if busy {
-            self.queue.push(item);
-        } else {
-            self.dispatch(item, GiveBack::Composer(window.window_handle()), cx);
-        }
-        cx.notify();
-    }
-
-    /// Send `item` as a prompt: read the files it mentions, then
-    /// `sessions/prompt`. A message the daemon refuses because a turn runs
-    /// is queued; one that fails otherwise goes back where it came from.
-    pub(super) fn dispatch(&mut self, item: Queued, back: GiveBack, cx: &mut Context<Self>) {
-        let Some(daemon) = Self::daemon(cx) else {
-            self.error = Some("coqod isn't connected; the message wasn't sent".into());
-            self.give_back(item, back, cx);
-            return;
-        };
-        self.sending = true;
         let embed = self
             .provider()
             .and_then(|p| p.capabilities)
             .is_some_and(|c| c.embedded_context);
         let mut seen = HashSet::new();
         let mut planned = Vec::new();
-        for span in &item.mentions {
+        for span in &mentions {
             let uri = span.mention.id.to_string();
             if !seen.insert(uri.clone()) {
                 continue;
@@ -1582,9 +1545,7 @@ impl ChatTab {
             planned.push((uri, name, target.map(|t| t.size), read));
         }
         let session = self.session.clone();
-        let prompt = item.text.trim().to_owned();
-        let blocks: Vec<ContentBlock> = item.images.iter().map(|i| i.block.clone()).collect();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let mut attachments = Vec::new();
             for (uri, name, size, read) in planned {
                 let text = match read {
@@ -1598,6 +1559,7 @@ impl ChatTab {
                     text,
                 });
             }
+            let blocks = sent_images.into_iter().map(|i| i.block).collect();
             let content = prompt_blocks(&prompt, blocks, attachments);
             let Ok(request) = this.update(cx, |_, cx| {
                 daemon
@@ -1612,61 +1574,28 @@ impl ChatTab {
                 cx.notify();
             })
             .ok();
-            let Err(e) = result else {
-                return;
-            };
-            if e.code() == Some(app_codes::SESSION_BUSY) {
-                // A turn started meanwhile: the message waits for its end.
-                this.update(cx, |this, cx| {
-                    match back {
-                        GiveBack::Queue => this.queue.insert(0, item),
-                        GiveBack::Composer(_) => this.queue.push(item),
+            if let Err(e) = result {
+                this.update_in(cx, |this, window, cx| {
+                    if e.code() == Some(app_codes::AUTH_REQUIRED) {
+                        this.transcript.sign_in = Some(e.to_string());
+                    } else if e.code() == Some(app_codes::SESSION_ENDED) {
+                        // The `ended` notice and the composer's "Start a new
+                        // chat with this context" say it; the text goes along.
+                    } else {
+                        this.error = Some(format!("The message wasn't sent: {e}"));
+                    }
+                    // Give the text and images back so nothing is lost.
+                    this.give_back_images(images);
+                    if this.composer.read(cx).text(cx).is_empty() {
+                        this.composer
+                            .update(cx, |c, cx| c.set_content(text, mentions, window, cx));
                     }
                     cx.notify();
                 })
                 .ok();
-                return;
             }
-            this.update(cx, |this, cx| {
-                if e.code() == Some(app_codes::AUTH_REQUIRED) {
-                    this.transcript.sign_in = Some(e.to_string());
-                } else if e.code() == Some(app_codes::SESSION_ENDED) {
-                    // The `ended` notice and the composer's "Start a new
-                    // chat with this context" say it; the text goes along.
-                } else {
-                    this.error = Some(format!("The message wasn't sent: {e}"));
-                }
-                this.give_back(item, back, cx);
-            })
-            .ok();
         })
         .detach();
-    }
-
-    /// Put a message that wasn't sent back, so nothing is lost: in the
-    /// composer, if it is still empty (else first in the queue), or first in
-    /// the queue.
-    fn give_back(&mut self, item: Queued, back: GiveBack, cx: &mut Context<Self>) {
-        let empty = self.composer.read(cx).text(cx).is_empty() && self.images.pending.is_empty();
-        match back {
-            GiveBack::Composer(window) if empty => {
-                let this = cx.entity();
-                cx.defer(move |cx| {
-                    window
-                        .update(cx, |_, window, cx| {
-                            this.update(cx, |this, cx| {
-                                this.give_back_images(item.images);
-                                this.composer.update(cx, |c, cx| {
-                                    c.set_content(item.text, item.mentions, window, cx)
-                                });
-                                cx.notify();
-                            })
-                        })
-                        .ok();
-                });
-            }
-            _ => self.queue.insert(0, item),
-        }
         cx.notify();
     }
 

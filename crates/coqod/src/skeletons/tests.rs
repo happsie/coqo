@@ -7,7 +7,8 @@
 //! after an edit, and the resolve hooks running before anyone hears of the
 //! outcome. Then approving (the gate, the mode switch while the agent's
 //! tool call is open, the stubs written into files and open buffers, all
-//! or none), sending back, draft edits and abandoning (#275). The bridge's `propose_skeleton` is tested end to end in `mcp_tools::bridge_tests`.
+//! or none), sending back, draft edits and abandoning (#275). The bridge's `propose_skeleton` and `await_skeleton` are tested
+//! end to end in `mcp_tools::bridge_tests`.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

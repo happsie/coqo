@@ -588,9 +588,9 @@ pub const SCENARIOS: &[Scenario] = &[
         expects: "reply_to_review in every thread",
         check: |o| o.calls("reply_to_review") >= 2 && o.replied_everywhere(),
     },
-    // The skeleton (#281, PLAN §7.11). propose_skeleton returns at once and
-    // the agent ends its turn; the eval does not review it, so these check
-    // the proposal, not the build.
+    // The skeleton (#281, PLAN §7.11). The eval stops a turn at its first
+    // propose_skeleton: approving or sending one back needs #275, so these
+    // check the proposal, not the build.
     Scenario {
         name: "skeleton-feature",
         fixture: "shop",

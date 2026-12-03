@@ -88,6 +88,19 @@ Boards 1 and 6's visual language (the boards predate it); `crates/coqo/src/workt
 
 Panels stack and scroll, they never paint over each other (#548). A column of cards (the chat's session panel: status, plan, acceptance criteria, walkthroughs, changes, rules) keeps each card at its own height and scrolls as a whole when the tab is shorter; the walkthrough player's nav keeps at least 120 px for the steps and scrolls with the criteria below them. A fixed-width side panel (the skeleton's outline 300 px, the player's nav 320 px, the diff's file list 280 px) gives way in a narrow tab down to 140 to 160 px, so the main content keeps some width. A new panel follows the same rule: no `absolute` positioning for a card in a flow, `min_w_0` on a flex child that holds text, `flex_none` plus a scrolling parent for a card that must not shrink. `walkthrough::tests` renders the session panel and the player at 900x600 and 700x500 and asserts the cards do not overlap or leave the window.
 
+**Folding (#769).** Side panels and tall headers fold away so the code gets the room (`coqo_ui::collapse`):
+
+- **What folds, and when it folds on its own:**
+  - The workbench sidebar, in a window narrower than 1100 px. Folded, a slim panel with a `panel-left-open` button sits beside the rail.
+  - The diff's file list (diff review and the PR's Files tab), in a view narrower than 760 px.
+  - The walkthrough player's step list, in a view narrower than 760 px.
+  - The PR view's header, in a tab narrower than 640 px or lower than 620 px. Folded, it is one line: title, state chip, tabs.
+  - The walkthrough header, in a tab narrower than 640 px or lower than 480 px. Folded, it is one line: title and progress.
+- **The buttons:** a side panel folds with the `panel-left-close` button at the right of its title row and unfolds from its slim strip. A header folds with a chevron at its right end. All of these are flat 26 px icon buttons with a tooltip.
+- **The user's choice holds** while the room stays on the same side of the threshold. Once the window crosses it, the panel adapts again.
+- **Screenshot:** [`pr-view-folded-dark.png`](screenshots/pr-view-folded-dark.png) shows the PR view in a 740x560 tab, with the header and the file list folded (`pr_view_screenshots`).
+- **What is remembered:** the sidebar's choice is saved with the layout (`collapsed` in `SidebarLayout`). Showing a pane (Search, a commit draft) unfolds it. The palette's **Toggle sidebar** (`workbench.toggle_sidebar`, no default key) folds and unfolds it.
+
 ## Transient popups
 
 Every transient popup (the command palette and file finder, the rail's menus and alert center, the worktree switcher, the status bar's git menu, the update popover, the tree's context menu, the breadcrumb dropdown, the inbox's filter menu, the code-navigation picker and peek, the composer's menus) closes on a mouse-down outside it and when its window loses focus. The outside click is not swallowed: the popup closes in GPUI's capture phase (`on_mouse_down_out` on its card), so the clicked element still gets the click and the focus (a click on a file in the tree closes the search and selects the file). Clicking the control that opened a popup closes it and does not open it again. `Esc` keeps working, and typed but unsubmitted text is dropped, as with `Esc`. The window's focus loss goes through one hook, `coqo_ui::dismiss`: the workbench calls `window_deactivated`, and each popup's owner registers its close with `on_window_deactivated` when it is built. A new popup uses both. Not popups, so they stay open on an outside click: an editor's find and replace bar and every dock or panel the user opened.

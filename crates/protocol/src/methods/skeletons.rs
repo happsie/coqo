@@ -36,8 +36,7 @@
 //!
 //! Approved, sent back (`changes_requested`), superseded by the next
 //! revision, or abandoned. The [`SkeletonOutcome`] says which and carries
-//! what the user said; the agent hears it with the session's next prompt
-//! (`propose_skeleton` returns once the revision is stored, #560).
+//! what the user said; it is what `propose_skeleton` returns to the agent.
 //! The user ends it with [`Approve`] (which writes the approved stubs into
 //! the worktree, all of them or none, and switches the session out of the
 //! provider's read-only mode before the agent hears of it) or [`SendBack`]
@@ -634,7 +633,7 @@ pub enum SkeletonMode {
     /// The agent decides, by the size of the change.
     #[default]
     Auto,
-    /// No skeletons: `propose_skeleton` is not offered.
+    /// No skeletons: `propose_skeleton` and `await_skeleton` are not offered.
     Never,
 }
 
@@ -772,8 +771,8 @@ pub struct WrittenFile {
     pub change: ShapeChange,
 }
 
-/// How a proposal ended, and what the user said: what the agent hears with
-/// the session's next prompt. Approving and sending back
+/// How a proposal ended, and what the user said: what `propose_skeleton`
+/// (and `await_skeleton`) returns to the agent. Approving and sending back
 /// (#275) produce it; the daemon also makes one when a revision is
 /// superseded. The decisions' answers are on the skeleton itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

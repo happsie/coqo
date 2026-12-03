@@ -41,11 +41,6 @@ use transport::{Clock, GraphqlResponse, Transport};
 const DETAILS_BATCH: usize = 20;
 /// Searches per GraphQL document.
 const SEARCH_BATCH: usize = 10;
-/// Items per page of the PR view's lists (threads, reviews, checks, the
-/// conversation), unless the host fails on that many.
-const LIST_PAGE: u32 = 50;
-/// The smallest page [`GitHub::shrinking`] asks for.
-const MIN_PAGE: u32 = 10;
 
 /// Where a GitHub host's APIs are.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,110 +174,6 @@ impl GitHub {
             merge_bases: Mutex::default(),
             viewer: Mutex::default(),
         })
-    }
-
-    /// Shorten the wait before a read is sent again.
-    #[cfg(test)]
-    fn set_retry_backoff(&mut self, wait: std::time::Duration) {
-        self.http.set_retry_backoff(wait);
-    }
-
-    /// Ask for a page of `first` items, and for half as many (down to
-    /// [`MIN_PAGE`]) while the host fails with a 5xx. GitHub answers a
-    /// query it cannot finish in time with a 502, and a smaller page is a
-    /// cheaper query; the caller follows the page's `next` for the rest.
-    async fn shrinking<T, F, Fut>(&self, what: &str, first: u32, mut ask: F) -> Result<T>
-    where
-        F: FnMut(u32) -> Fut,
-        Fut: Future<Output = Result<T>>,
-    {
-        let mut first = first;
-        loop {
-            match ask(first).await {
-                Err(GitHostError::Server { status, .. }) if first > MIN_PAGE => {
-                    let smaller = (first / 2).max(MIN_PAGE);
-                    tracing::info!(
-                        host = %self.host(),
-                        what,
-                        status,
-                        first,
-                        smaller,
-                        "GitHub failed on a page; asking for a smaller one"
-                    );
-                    first = smaller;
-                }
-                result => return result,
-            }
-        }
-    }
-
-    /// One search, its page halved while GitHub fails on it.
-    async fn search_one(&self, search: &ChangeSearch) -> Result<Vec<Page<ChangeRequest>>> {
-        let first = search.first.clamp(1, ChangeSearch::MAX_PAGE);
-        self.shrinking("SearchChanges", first, |first| {
-            let one = ChangeSearch {
-                first,
-                ..search.clone()
-            };
-            async move { self.search_batch(std::slice::from_ref(&one)).await }
-        })
-        .await
-    }
-
-    /// Up to [`SEARCH_BATCH`] searches in one GraphQL document.
-    async fn search_batch(&self, chunk: &[ChangeSearch]) -> Result<Vec<Page<ChangeRequest>>> {
-        let mut pages = Vec::with_capacity(chunk.len());
-        let mut vars = serde_json::Map::new();
-        for (i, s) in chunk.iter().enumerate() {
-            vars.insert(format!("q{i}"), json!(queries::search_string(&s.query)));
-            vars.insert(
-                format!("f{i}"),
-                json!(s.first.clamp(1, ChangeSearch::MAX_PAGE)),
-            );
-            vars.insert(format!("a{i}"), json!(s.after.as_ref().map(|c| &c.0)));
-        }
-        let response = self
-            .graphql(
-                "SearchChanges",
-                &queries::search(chunk.len()),
-                Value::Object(vars),
-            )
-            .await?;
-        for i in 0..chunk.len() {
-            let alias = format!("s{i}");
-            let Some(result) = response.data.get(&alias).filter(|v| !v.is_null()) else {
-                let message = response
-                    .error_at(&alias)
-                    .map_or_else(|| "no result".to_owned(), |e| e.message.clone());
-                return Err(GitHostError::Rejected { message });
-            };
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Search {
-                issue_count: u64,
-                page_info: raw::PageInfo,
-                #[serde(default)]
-                nodes: Vec<Option<Value>>,
-            }
-            let search: Search = self.decode("SearchChanges", result.clone())?;
-            let mut items = Vec::new();
-            for node in search.nodes.into_iter().flatten() {
-                // Issues are filtered out by `is:pr`; skip anything else.
-                if node.get("__typename").and_then(Value::as_str) != Some("PullRequest") {
-                    continue;
-                }
-                let summary: raw::RawSummary = self.decode("SearchChanges", node)?;
-                let change = summary.into_model(self.host());
-                self.remember(&change);
-                items.push(change);
-            }
-            pages.push(Page {
-                items,
-                next: search.page_info.next(),
-                total: Some(search.issue_count),
-            });
-        }
-        Ok(pages)
     }
 
     /// The endpoints in use.
@@ -487,24 +378,55 @@ impl GitHost for GitHub {
             }
             let mut pages = Vec::with_capacity(searches.len());
             for chunk in searches.chunks(SEARCH_BATCH) {
-                if let [one] = chunk {
-                    pages.extend(self.search_one(one).await?);
-                    continue;
+                let mut vars = serde_json::Map::new();
+                for (i, s) in chunk.iter().enumerate() {
+                    vars.insert(format!("q{i}"), json!(queries::search_string(&s.query)));
+                    vars.insert(
+                        format!("f{i}"),
+                        json!(s.first.clamp(1, ChangeSearch::MAX_PAGE)),
+                    );
+                    vars.insert(format!("a{i}"), json!(s.after.as_ref().map(|c| &c.0)));
                 }
-                match self.search_batch(chunk).await {
-                    Err(GitHostError::Server { status, .. }) => {
-                        // Too much for one query: one search a request.
-                        tracing::info!(
-                            host = %self.host(),
-                            status,
-                            searches = chunk.len(),
-                            "GitHub failed on the searches together; asking one at a time"
-                        );
-                        for s in chunk {
-                            pages.extend(self.search_one(s).await?);
-                        }
+                let response = self
+                    .graphql(
+                        "SearchChanges",
+                        &queries::search(chunk.len()),
+                        Value::Object(vars),
+                    )
+                    .await?;
+                for i in 0..chunk.len() {
+                    let alias = format!("s{i}");
+                    let Some(result) = response.data.get(&alias).filter(|v| !v.is_null()) else {
+                        let message = response
+                            .error_at(&alias)
+                            .map_or_else(|| "no result".to_owned(), |e| e.message.clone());
+                        return Err(GitHostError::Rejected { message });
+                    };
+                    #[derive(serde::Deserialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct Search {
+                        issue_count: u64,
+                        page_info: raw::PageInfo,
+                        #[serde(default)]
+                        nodes: Vec<Option<Value>>,
                     }
-                    result => pages.extend(result?),
+                    let search: Search = self.decode("SearchChanges", result.clone())?;
+                    let mut items = Vec::new();
+                    for node in search.nodes.into_iter().flatten() {
+                        // Issues are filtered out by `is:pr`; skip anything else.
+                        if node.get("__typename").and_then(Value::as_str) != Some("PullRequest") {
+                            continue;
+                        }
+                        let summary: raw::RawSummary = self.decode("SearchChanges", node)?;
+                        let change = summary.into_model(self.host());
+                        self.remember(&change);
+                        items.push(change);
+                    }
+                    pages.push(Page {
+                        items,
+                        next: search.page_info.next(),
+                        total: Some(search.issue_count),
+                    });
                 }
             }
             Ok(pages)
@@ -681,17 +603,13 @@ impl GitHost for GitHub {
         after: Option<&'a Cursor>,
     ) -> BoxFuture<'a, Result<Page<ReviewThread>>> {
         Box::pin(async move {
-            let query = queries::threads();
-            let (query, after) = (&query, after.map(|c| &c.0));
             let pr = self
-                .shrinking("Threads", LIST_PAGE, move |first| {
-                    self.on_change(
-                        change,
-                        "Threads",
-                        query,
-                        json!({ "after": after, "first": first }),
-                    )
-                })
+                .on_change(
+                    change,
+                    "Threads",
+                    &queries::threads(),
+                    json!({ "after": after.map(|c| &c.0) }),
+                )
                 .await?;
             let threads: raw::Connection<raw::RawThread> = self.decode(
                 "Threads",
@@ -707,17 +625,13 @@ impl GitHost for GitHub {
         after: Option<&'a Cursor>,
     ) -> BoxFuture<'a, Result<Page<Review>>> {
         Box::pin(async move {
-            let query = queries::reviews();
-            let (query, after) = (&query, after.map(|c| &c.0));
             let pr = self
-                .shrinking("Reviews", LIST_PAGE, move |first| {
-                    self.on_change(
-                        change,
-                        "Reviews",
-                        query,
-                        json!({ "after": after, "first": first }),
-                    )
-                })
+                .on_change(
+                    change,
+                    "Reviews",
+                    &queries::reviews(),
+                    json!({ "after": after.map(|c| &c.0) }),
+                )
                 .await?;
             let reviews: raw::Connection<raw::RawReview> =
                 self.decode("Reviews", pr.get("reviews").cloned().unwrap_or_default())?;
@@ -731,17 +645,13 @@ impl GitHost for GitHub {
         after: Option<&'a Cursor>,
     ) -> BoxFuture<'a, Result<Checks>> {
         Box::pin(async move {
-            let query = queries::checks();
-            let (query, after) = (&query, after.map(|c| &c.0));
             let pr = self
-                .shrinking("Checks", LIST_PAGE, move |first| {
-                    self.on_change(
-                        change,
-                        "Checks",
-                        query,
-                        json!({ "after": after, "first": first }),
-                    )
-                })
+                .on_change(
+                    change,
+                    "Checks",
+                    &queries::checks(),
+                    json!({ "after": after.map(|c| &c.0) }),
+                )
                 .await?;
             let head_sha = pr
                 .get("headRefOid")
@@ -789,17 +699,13 @@ impl GitHost for GitHub {
         after: Option<&'a Cursor>,
     ) -> BoxFuture<'a, Result<Page<TimelineItem>>> {
         Box::pin(async move {
-            let query = queries::conversation();
-            let (query, after) = (&query, after.map(|c| &c.0));
             let pr = self
-                .shrinking("Conversation", LIST_PAGE, move |first| {
-                    self.on_change(
-                        change,
-                        "Conversation",
-                        query,
-                        json!({ "after": after, "first": first }),
-                    )
-                })
+                .on_change(
+                    change,
+                    "Conversation",
+                    &queries::conversation(),
+                    json!({ "after": after.map(|c| &c.0) }),
+                )
                 .await?;
             let items: raw::Connection<raw::RawTimelineItem> = self.decode(
                 "Conversation",
