@@ -226,7 +226,7 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                         .children(verdicts.iter().map(|v| segment(*v))),
                 )
             })
-            .when(pending > 0 && !s.confirming_discard(), |d| {
+            .when(pending > 0 && !s.saving() && !s.confirming_discard(), |d| {
                 d.child(
                     flat("pr-discard-review".into(), "Discard review", cx)
                         .test_support()

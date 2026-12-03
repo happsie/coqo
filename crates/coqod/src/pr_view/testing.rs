@@ -146,6 +146,9 @@ pub struct Script {
     pub pending: HashMap<u64, Review>,
     /// The signed-in login (default `me`).
     pub login: Option<String>,
+    /// `pending_review` yields before it answers, as a host's round trip
+    /// would: concurrent writes interleave there.
+    pub slow_lookup: bool,
     /// Ids handed out so far.
     pub ids: u64,
 }
@@ -556,10 +559,14 @@ impl GitHost for MockHost {
         &'a self,
         change: &'a ChangeRef,
     ) -> BoxFuture<'a, coqo_githost::Result<Option<Review>>> {
-        let r = self
-            .log(Call::PendingReview)
-            .map(|()| self.script().pending.get(&change.number).cloned());
-        Self::ready(r)
+        let logged = self.log(Call::PendingReview);
+        let slow = self.script().slow_lookup;
+        Box::pin(async move {
+            if slow {
+                tokio::task::yield_now().await;
+            }
+            logged.map(|()| self.script().pending.get(&change.number).cloned())
+        })
     }
 
     fn start_review<'a>(
