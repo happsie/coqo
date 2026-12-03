@@ -334,6 +334,14 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     ) {
     }
 
+    /// Coqo patch (#785): drops the go-to-definition link (its underline),
+    /// leaving any hover popover, when the modifier goes up.
+    fn clear_hover_definition(
+        _state: &mut InputBaseState<Self>,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+    }
+
     /// Reacts to the pointer moving, for the hover popover.
     fn on_mouse_move(
         _state: &mut InputBaseState<Self>,

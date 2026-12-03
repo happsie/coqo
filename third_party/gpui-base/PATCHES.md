@@ -20,8 +20,8 @@ The vendored crate is not a workspace member (`exclude = ["third_party"]`), so C
 
 ## The patch
 
-Seven changes. The first five are additive; 6 and 7 edit a few upstream lines, marked "Coqo patch".
-A new release takes the three new files and their `mod` lines, then the edits of 6 and 7.
+Eight changes. The first five are additive; 6, 7 and 8 edit a few upstream lines, marked "Coqo patch".
+A new release takes the three new files and their `mod` lines, then the edits of 6, 7 and 8.
 
 1. **New file `src/input/base/remote_edits.rs`.** An extra `impl<M: InputModeKind>
    InputBaseState<M>` block with three public methods:
@@ -79,6 +79,19 @@ A new release takes the three new files and their `mod` lines, then the edits of
 7. **`src/input/editor/display_map/fold_map.rs`** (#195): `set_candidates` gives a fold that stays
    (same start line) its candidate's new end line and marks the projection for a rebuild, instead
    of keeping the old end.
+
+8. **Cmd/Ctrl+click without moving** (#785). Upstream follows a modifier click only when a
+   modifier-held mouse move armed the link (`hover_definition`), so resting the pointer on a word,
+   pressing the modifier and clicking was a plain click: the cursor moved and nothing else happened.
+   - `src/input/editor/lsp/definitions.rs`: `handle_click_hover_definition` asks the definition
+     provider at the click when the hover hasn't armed that word (`click_definition_unarmed`), and
+     follows its first answer. It handles the click (the cursor stays) only on a word character;
+     elsewhere it falls through to a plain click, as before.
+   - `src/input/base/state.rs`: the `on_modifiers_changed` listener arms the link at the pointer
+     when the secondary modifier goes down over the text (the underline shows without moving), and
+     drops it when the modifier goes up.
+   - `src/input/base/kind.rs` and `src/input/editor/mod.rs`: a new mode hook,
+     `clear_hover_definition`, that drops only the link and keeps a hover popover open.
 
 Coqo code reaches these only through `coqo_ui::editor::CodeEditor`.
 
