@@ -498,7 +498,7 @@ impl OutlinePanel {
                     }
                 }
                 PromptInputEvent::Cancel => this.clear_filter(window, cx),
-                PromptInputEvent::Key(_) => {}
+                PromptInputEvent::Key(_) | PromptInputEvent::PasteImage => {}
             }),
         ];
         let mut panel = Self {

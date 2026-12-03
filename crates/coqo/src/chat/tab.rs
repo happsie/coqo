@@ -19,6 +19,7 @@
 pub(crate) mod composer;
 mod criteria;
 mod findings;
+mod images;
 mod permission;
 mod question;
 mod skeletons;
@@ -47,10 +48,11 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::TabItem,
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-        Hsla, InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _,
-        Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-        Window, div, list, prelude::FluentBuilder as _, px, relative,
+        AnyElement, App, AppContext as _, Context, DragMoveEvent, Entity, ExternalPaths,
+        FocusHandle, Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement,
+        ListAlignment, ListState, ParentElement as _, Render, SharedString,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, list,
+        prelude::FluentBuilder as _, px, relative,
     },
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
@@ -119,6 +121,8 @@ pub struct ChatTab {
     questions: question::QuestionCards,
     /// Findings in the agent's messages, pinned as notes (#345).
     findings: findings::Findings,
+    /// Images waiting in the composer, and thumbnails of sent ones (#745).
+    images: images::Images,
     /// The workspace's skeletons, for the skeleton cards (#420).
     skeletons: Option<Entity<crate::skeleton_status::WorkspaceSkeletons>>,
     /// The wall clock in milliseconds since the Unix epoch, for the elapsed
@@ -154,13 +158,15 @@ impl ChatTab {
             }
         });
         let composer = cx.new(|cx| {
-            PromptInput::new(
+            let mut input = PromptInput::new(
                 "Message the agent. @ to mention, / for commands and skills",
                 2,
                 8,
                 window,
                 cx,
-            )
+            );
+            input.set_paste_images(true);
+            input
         });
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         list.set_follow_mode(coqo_ui::gpui::FollowMode::Tail);
@@ -172,6 +178,7 @@ impl ChatTab {
                 PromptInputEvent::Cancel => this.on_composer_cancel(cx),
                 PromptInputEvent::Changed => this.refresh_completion(cx),
                 PromptInputEvent::Key(key) => this.on_composer_key(*key, window, cx),
+                PromptInputEvent::PasteImage => this.paste_image(cx),
             },
         )];
         let mut connected = false;
@@ -211,6 +218,7 @@ impl ChatTab {
             permissions: permission::Permissions::new(cx.focus_handle()),
             questions: question::QuestionCards::new(cx.focus_handle()),
             findings: findings::Findings::default(),
+            images: images::Images::default(),
             skeletons: None,
             clock: std::rc::Rc::new(crate::alerts::now_ms),
             ticker: None,
@@ -924,6 +932,7 @@ impl ChatTab {
         content: &[ContentBlock],
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let images = self.render_sent_images(ix, content, cx);
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let mut text = String::new();
@@ -938,7 +947,7 @@ impl ChatTab {
                 }
                 ContentBlock::ResourceLink { name, .. } => chips.push(format!("@{name}")),
                 ContentBlock::Resource { uri, .. } => chips.push(format!("@{}", file_name(uri))),
-                ContentBlock::Image { .. } => chips.push("image".into()),
+                ContentBlock::Image { .. } => {}
             }
         }
         // "Fork from here": a new chat with the transcript before this
@@ -974,6 +983,8 @@ impl ChatTab {
                 })
         });
         let asked = ThreadPrompt::parse(&text);
+        // A prompt of images alone has no bubble, only its thumbnails.
+        let bubbled = !text.is_empty() || asked.is_some() || !chips.is_empty();
         let bubble =
             match &asked {
                 Some(asked) => self.render_asked(ix, asked, &text, chips, cx),
@@ -1017,7 +1028,8 @@ impl ChatTab {
             .flex_col()
             .items_end()
             .gap(px(4.))
-            .child(bubble)
+            .children(images)
+            .when(bubbled, |d| d.child(bubble))
             .children(fork)
             .into_any_element()
     }
@@ -2040,9 +2052,11 @@ impl Render for ChatTab {
         self.ensure_question_forms(window, cx);
         self.apply_focus(window, cx);
         self.apply_question_focus(window, cx);
+        self.fetch_thumbs(cx);
         let banners = self.render_banners(cx);
         let composer = self.render_composer(cx);
         let panel = self.render_panel(cx);
+        let drop_listener = self.render_drop_listener(cx);
         let state = self.state(cx);
         let t = cx.tokens();
         let p = &t.palette;
@@ -2057,6 +2071,12 @@ impl Render for ChatTab {
             .test_support()
             .key_context("ChatTab")
             .track_focus(&self.focus)
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    this.drag_files(event, cx)
+                }),
+            )
+            .on_file_drop_exit(cx.listener(|this, _, _, cx| this.drag_files_gone(cx)))
             .on_action(cx.listener(|this, _: &CancelTurn, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &RetryPrompt, window, cx| this.retry(window, cx)))
             .on_action(cx.listener(|this, _: &ForkChat, window, cx| {
@@ -2074,9 +2094,11 @@ impl Render for ChatTab {
                 let restore = Some(this.composer.read(cx).focus_handle(cx));
                 rename::start(this.session.clone(), title, Place::Tab, restore, window, cx);
             }))
+            .relative()
             .size_full()
             .flex()
             .bg(p.panel.hsla())
+            .child(drop_listener)
             .child(
                 div()
                     .flex()

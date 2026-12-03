@@ -136,7 +136,7 @@ impl AskPopover {
                         this.error = None;
                         cx.notify();
                     }
-                    PromptInputEvent::Key(_) => {}
+                    PromptInputEvent::Key(_) | PromptInputEvent::PasteImage => {}
                 },
             ),
             cx.observe(&store, |_, _, cx| cx.notify()),

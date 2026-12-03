@@ -286,7 +286,7 @@ impl StepPopover {
                         this.error = None;
                         cx.notify();
                     }
-                    PromptInputEvent::Key(_) => {}
+                    PromptInputEvent::Key(_) | PromptInputEvent::PasteImage => {}
                 },
             ));
             self.question = Some(field);

@@ -4048,3 +4048,180 @@ fn long_unbroken_text_stays_inside_the_chat_width() {
         }
     }
 }
+
+// ---- images (#745) ------------------------------------------------------------
+
+fn takes_images() -> ProviderCapabilities {
+    ProviderCapabilities {
+        resume: true,
+        modes: true,
+        images: true,
+        embedded_context: true,
+    }
+}
+
+/// A `width`×`height` PNG.
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+impl Ui {
+    /// Drop `paths` on the element `target` as the OS does: enter, move,
+    /// submit.
+    fn drop_files(&mut self, target: &str, paths: Vec<PathBuf>) {
+        use coqo_ui::gpui::{ExternalPaths, FileDropEvent, PlatformInput};
+        let target = name(target);
+        let position = self.frame(|window, _| window.find(target).bounds().center());
+        let events = [
+            FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths(paths.into_iter().collect()),
+            },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+        ];
+        for event in events {
+            self.frame(|window, cx| {
+                window.dispatch_event(PlatformInput::FileDrop(event), cx);
+            });
+        }
+        self.cx.run_until_parked();
+    }
+}
+
+fn decoded(block: &ContentBlock) -> (String, image::DynamicImage) {
+    use base64::Engine as _;
+    let ContentBlock::Image {
+        mime_type, data, ..
+    } = block
+    else {
+        panic!("not an image: {block:?}");
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .unwrap();
+    (mime_type.clone(), image::load_from_memory(&bytes).unwrap())
+}
+
+#[test]
+fn a_dropped_image_is_downscaled_sent_first_and_shown_as_a_thumbnail() {
+    let fixture = Fixture::new(ScriptedProvider::new().capabilities(takes_images()));
+    let shot = fixture.project.join("shot.png");
+    std::fs::write(&shot, png(3136, 1000)).unwrap();
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.wait_for("the provider", |ui| {
+        ui.cx.read(|cx| chat.read(cx).providers().len() == 1)
+    });
+
+    // An image and a source file, dropped together.
+    let main = PathBuf::from(fixture.path("src/main.rs"));
+    ui.drop_files("chat-tab", vec![shot, main]);
+    ui.wait_for("the image chip", |ui| {
+        ui.frame(|window, _| window.try_find(("chat-image", 1u64)).is_some())
+    });
+    assert!(
+        ui.composer_text(&chat).trim_end().ends_with("main.rs"),
+        "the other file is mentioned: {:?}",
+        ui.composer_text(&chat)
+    );
+
+    ui.type_text(&chat, "what's wrong here?");
+    ui.press("enter");
+    ui.wait_for("the prompt", |_| !prompts(&fixture.provider).is_empty());
+    let sent = &prompts(&fixture.provider)[0];
+    let (mime, image) = decoded(&sent[0]);
+    assert_eq!(mime, "image/png");
+    assert_eq!((image.width(), image.height()), (1568, 500), "downscaled");
+    assert!(
+        matches!(&sent[1], ContentBlock::Text { text } if text.ends_with("what's wrong here?"))
+    );
+    assert!(ui.cx.read(|cx| chat.read(cx).pending_images().is_empty()));
+
+    // The transcript keeps a reference, and its thumbnail comes from the
+    // daemon.
+    ui.wait_for("the prompt in the transcript", |ui| {
+        ui.entries(&chat)
+            .iter()
+            .any(|e| matches!(e, Entry::User { content } if content[0].image_hash().is_some()))
+    });
+    ui.wait_for("the thumbnail", |ui| {
+        ui.cx.read(|cx| chat.read(cx).ready_thumbs() == 1)
+    });
+    let user = ui.entry_index(&chat, |e| matches!(e, Entry::User { .. }));
+    ui.frame(|window, _| assert!(window.try_find(("chat-sent-image", user * 1000)).is_some()));
+
+    // Up recalls the prompt with its image; sent again, the agent gets the
+    // bytes once more.
+    ui.wait_for("the turn's end", |ui| !running(ui, &chat));
+    ui.press("up");
+    let recalled = ui.cx.read(|cx| chat.read(cx).pending_images());
+    assert_eq!(recalled.len(), 1);
+    assert!(recalled[0].image_hash().is_some());
+    ui.press("enter");
+    ui.wait_for("the second prompt", |_| {
+        prompts(&fixture.provider).len() == 2
+    });
+    let (_, again) = decoded(&prompts(&fixture.provider)[1][0]);
+    assert_eq!((again.width(), again.height()), (1568, 500));
+}
+
+#[test]
+fn an_agent_without_image_support_gets_no_image() {
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let shot = fixture.project.join("shot.png");
+    std::fs::write(&shot, png(10, 10)).unwrap();
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.wait_for("the provider", |ui| {
+        ui.cx.read(|cx| chat.read(cx).providers().len() == 1)
+    });
+    ui.drop_files("chat-tab", vec![shot]);
+    let error = ui.cx.read(|cx| chat.read(cx).error().map(str::to_owned));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|e| e.ends_with("doesn't take images")),
+        "{error:?}"
+    );
+    assert!(ui.cx.read(|cx| chat.read(cx).pending_images().is_empty()));
+}
+
+#[test]
+fn a_pasted_image_is_attached() {
+    use coqo_ui::gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
+    let fixture = Fixture::new(ScriptedProvider::new().capabilities(takes_images()));
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.wait_for("the provider", |ui| {
+        ui.cx.read(|cx| chat.read(cx).providers().len() == 1)
+    });
+    let item = ClipboardItem {
+        entries: vec![ClipboardEntry::Image(Image::from_bytes(
+            ImageFormat::Png,
+            png(20, 10),
+        ))],
+    };
+    ui.cx.update(|cx| cx.write_to_clipboard(item));
+    ui.type_text(&chat, "");
+    ui.frame(|window, cx| {
+        window.dispatch_action(Box::new(coqo_ui::gpui::component::input::Paste), cx)
+    });
+    ui.wait_for("the pasted image", |ui| {
+        ui.cx.read(|cx| chat.read(cx).pending_images().len() == 1)
+    });
+    assert_eq!(ui.composer_text(&chat), "", "nothing was pasted as text");
+    ui.press("enter");
+    ui.wait_for("the prompt", |_| !prompts(&fixture.provider).is_empty());
+    let sent = &prompts(&fixture.provider)[0];
+    assert_eq!(sent.len(), 1, "an image alone is a prompt");
+    let (_, image) = decoded(&sent[0]);
+    assert_eq!((image.width(), image.height()), (20, 10));
+}

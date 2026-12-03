@@ -42,12 +42,12 @@ use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestionKind, AgentState, AgentStatus, AgentTools, ChatCommandParams, ChatCommandResult,
     ConfigValue, ContentBlock, CreateSessionParams, CriterionAuthor, EDITOR_TOOLS_SERVER,
-    EditorTools, ImageResult, ListSessionsParams, ModeChange, PermissionOptionKind, PermissionOutcome,
-    PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId, PromptResult,
-    PromptSource, ProviderInfo, QuestionAnswer, RunActionParams, SessionId, SessionInfo,
-    SessionList, SessionOrigin, SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams,
-    SkippedSession, StartFrom, StatusProgress, StopReason, ToolCallUpdate, ToolKind,
-    WorktreeActivity, current_mode, mode_change,
+    EditorTools, ImageResult, ListSessionsParams, ModeChange, PermissionOptionKind,
+    PermissionOutcome, PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId,
+    PromptResult, PromptSource, ProviderInfo, QuestionAnswer, RunActionParams, SessionId,
+    SessionInfo, SessionList, SessionOrigin, SessionSnapshot, SessionUpdate, SetCriteriaParams,
+    SetStatusParams, SkippedSession, StartFrom, StatusProgress, StopReason, ToolCallUpdate,
+    ToolKind, WorktreeActivity, current_mode, mode_change,
 };
 use coqo_protocol::methods::questions::Question;
 use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};

@@ -16,6 +16,8 @@
 //! - **History keys:** `Up` in an empty field, and `Up`/`Down` while the field
 //!   still holds a [`recalled`](PromptInput::recall) prompt, are reported as
 //!   keys too, so the owner can step through earlier prompts.
+//! - **Pasted images:** with [`PromptInput::set_paste_images`], pasting an image (with no text alongside) is
+//!   reported as [`PromptInputEvent::PasteImage`]; the field pastes nothing.
 //! - **Edge keys:** with [`PromptInput::set_edge_keys`], `Up` on the text's
 //!   first line and `Down` on its last are reported, so arrows can leave a
 //!   short field (a question card's answer box).
@@ -24,7 +26,7 @@ use std::ops::Range;
 
 use gpui_kit::component::input::{
     Enter, Escape, IndentInline, InlineToken, Input, InputContent, InputEvent, InputState,
-    MoveDown, MoveLeft, MoveRight, MoveUp, Textarea, TextareaState,
+    MoveDown, MoveLeft, MoveRight, MoveUp, Paste, Textarea, TextareaState,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -50,6 +52,9 @@ pub enum PromptInputEvent {
     /// A key the owner asked for (see the module docs). The field did nothing
     /// with it.
     Key(PromptKey),
+    /// Paste was pressed while the clipboard holds an image and no text.
+    /// The field pasted nothing; the owner reads the clipboard.
+    PasteImage,
 }
 
 /// A key reported by [`PromptInputEvent::Key`].
@@ -103,6 +108,8 @@ pub struct PromptInput {
     recalled: Option<SharedString>,
     /// `Up` / `Down` at the first / last line are reported.
     edge_keys: bool,
+    /// Pasting an image is reported.
+    paste_images: bool,
     _events: Subscription,
 }
 
@@ -157,6 +164,7 @@ impl PromptInput {
             capture_sideways: false,
             recalled: None,
             edge_keys: false,
+            paste_images: false,
             _events: events,
         }
     }
@@ -308,6 +316,12 @@ impl PromptInput {
         self.edge_keys = on;
     }
 
+    /// While on, pasting an image (with no text alongside) is reported as
+    /// [`PromptInputEvent::PasteImage`].
+    pub fn set_paste_images(&mut self, on: bool) {
+        self.paste_images = on;
+    }
+
     fn key(&self, key: PromptKey, cx: &App) -> bool {
         if matches!(key, PromptKey::Left | PromptKey::Right) {
             return self.capture && self.capture_sideways;
@@ -367,6 +381,20 @@ impl Render for PromptInput {
             .capture_action(
                 cx.listener(|this, _: &Escape, _, cx| this.capture_key(PromptKey::Dismiss, cx)),
             )
+            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+                let image_only = this.paste_images
+                    && cx.read_from_clipboard().is_some_and(|item| {
+                        item.text().is_none()
+                            && item
+                                .entries()
+                                .iter()
+                                .any(|e| matches!(e, gpui_kit::ClipboardEntry::Image(_)))
+                    });
+                if image_only {
+                    cx.emit(PromptInputEvent::PasteImage);
+                    cx.stop_propagation();
+                }
+            }))
             // The field propagates `Escape` when it has nothing to dismiss.
             .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(PromptInputEvent::Cancel)))
             // It propagates a submitting `Enter` too: handle it here, or the

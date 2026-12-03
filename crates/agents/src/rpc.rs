@@ -8,9 +8,8 @@
 use coqo_protocol::methods::agents::CriterionAuthor;
 use coqo_protocol::methods::agents::{
     Cancel, Changes, ChatCommand, Close, Create, DeletePermissionRule, Get, ImageData, List,
-    PermissionRules,
-    Prompt, Providers, Rename, Reopen, RespondPermission, Retry, RunAction, SetConfigOption,
-    SetCriteria, SetMode, SetSkeletonMode, SetStatus, Tools, Updates,
+    PermissionRules, Prompt, Providers, Rename, Reopen, RespondPermission, Retry, RunAction,
+    SetConfigOption, SetCriteria, SetMode, SetSkeletonMode, SetStatus, Tools, Updates,
 };
 use coqo_protocol::{Access, Router, Scope};
 

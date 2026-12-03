@@ -31,7 +31,11 @@ pub fn has_images(content: &[ContentBlock]) -> bool {
 
 /// `content` with each image that carries data stored and replaced by a
 /// reference. A reference stays as it is if the store has it.
-pub fn stash(store: &SessionStore, content: Vec<ContentBlock>, ts: i64) -> Result<Vec<ContentBlock>> {
+pub fn stash(
+    store: &SessionStore,
+    content: Vec<ContentBlock>,
+    ts: i64,
+) -> Result<Vec<ContentBlock>> {
     content
         .into_iter()
         .map(|block| match block {
@@ -59,7 +63,9 @@ pub fn stash(store: &SessionStore, content: Vec<ContentBlock>, ts: i64) -> Resul
             }
             block @ ContentBlock::Image { .. } => match block.image_hash() {
                 Some(hash) if store.image(hash)?.is_some() => Ok(block),
-                _ => Err(invalid("an image has neither data nor a stored reference".into())),
+                _ => Err(invalid(
+                    "an image has neither data nor a stored reference".into(),
+                )),
             },
             block => Ok(block),
         })

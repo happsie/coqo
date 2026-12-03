@@ -1232,7 +1232,7 @@ impl FileTree {
                     cx.notify();
                 }
             }
-            PromptInputEvent::Key(_) => {}
+            PromptInputEvent::Key(_) | PromptInputEvent::PasteImage => {}
         });
         let focus = Focusable::focus_handle(input.read(cx), cx);
         window.focus(&focus, cx);

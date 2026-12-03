@@ -489,7 +489,11 @@ impl AgentProvider for AcpProvider {
         // What the options claim, narrowed by what a running agent said in
         // `initialize` (#745).
         let mut caps = self.inner.options.capabilities;
-        let hosts = self.inner.hosts.lock().unwrap_or_else(PoisonError::into_inner);
+        let hosts = self
+            .inner
+            .hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(conn) = hosts.values().find_map(|h| h.live()) {
             caps.images &= conn.caps.image;
             caps.embedded_context &= conn.caps.embedded_context;
