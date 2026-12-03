@@ -30,8 +30,12 @@
 //! - **The overlay** ([`CodeEditor::set_overlay`]): one view (the question
 //!   popover) drawn over the code, below the lines of a marker with a caret
 //!   pointing at them, or above them when it only fits there; or at the
-//!   top of the editor. The side is chosen when it opens, moves to other
-//!   lines or changes size, never while scrolling (#579). It moves with
+//!   top of the editor. A card too tall for the editor beside its lines (a
+//!   laptop screen) goes below them and takes the rest of the editor, which
+//!   scrolls the lines to the top; its content scrolls inside it, and
+//!   [`CodeEditor::overlay_room`] tells the view its height. The side is
+//!   chosen when it opens, moves to other lines or changes size, never
+//!   while scrolling (#579). It moves with
 //!   scrolling and edits, and blocks the mouse from the code under it. At
 //!   [`OverlayAnchor::Tracked`] lines it follows edits like a marker (the
 //!   ask popover, #248).
@@ -71,11 +75,19 @@ const ICON: f32 = 13.;
 /// The dot on a stack's face that says more markers are under it.
 const STACK_DOT: f32 = 7.;
 /// Space between the marked lines and the overlay, where its caret sits.
-const OVERLAY_GAP: f32 = 8.;
+pub(super) const OVERLAY_GAP: f32 = 8.;
 /// The overlay keeps this far from the editor's edges.
-const OVERLAY_MARGIN: f32 = 12.;
+pub(super) const OVERLAY_MARGIN: f32 = 12.;
 /// The least height of an overlay squeezed by the lines it is about.
 const OVERLAY_MIN_HEIGHT: f32 = 120.;
+/// The least share of the editor's height a card taller than the editor
+/// gets under its lines: under more lines than leave it that, the first of
+/// them scroll out of view.
+const OVERLAY_MIN_SHARE: f32 = 0.6;
+/// The least a squeezed card gets, its lines scrolling out of view in an
+/// editor shorter than that and them: less is too little to use (a header,
+/// a title, a few lines and the buttons).
+const OVERLAY_USABLE: f32 = 260.;
 /// A card this much over the editor's height still counts as fitting it: a
 /// view that caps its body to the room it was told (`overlay_room`) can come
 /// out a little over, and must not flip between the two placements.
@@ -177,6 +189,9 @@ struct Overlay {
     /// For [`OverlayAnchor::Tracked`]: the lines' text, following edits (an
     /// invisible decoration, as a marker's range is a gutter decoration).
     tracked: Option<RangeDecorationCollection>,
+    /// The view fits its content to [`CodeEditor::overlay_room`], its
+    /// buttons in sight ([`CodeEditor::set_shrinking_overlay`]).
+    shrinks: bool,
 }
 
 /// The markers and the overlay of one editor.
@@ -221,7 +236,7 @@ struct Placement {
     /// Above its lines; else below them, the editor scrolling to show it.
     above: bool,
     /// The height it was squeezed into, its content scrolling: a card
-    /// taller than the viewport.
+    /// taller than the viewport, below its lines.
     room: Option<Pixels>,
 }
 
@@ -401,11 +416,30 @@ impl CodeEditor {
             view,
             size,
             tracked,
+            shrinks: false,
         });
         if !same {
             self.overlays.placement = None;
         }
         cx.notify();
+    }
+
+    /// [`Self::set_overlay`] for a view that fits its content to
+    /// [`Self::overlay_room`], scrolling only its body so its buttons stay in
+    /// sight (the walkthrough's step card). Too tall to show whole with its
+    /// lines in view, it is squeezed under them; any other view is shown
+    /// whole, the editor scrolling the lines out of view, unless it is
+    /// taller than the editor, as a scrolling card it could not use.
+    pub fn set_shrinking_overlay(
+        &mut self,
+        anchor: OverlayAnchor,
+        view: AnyView,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_overlay(anchor, view, cx);
+        if let Some(overlay) = self.overlays.overlay.as_mut() {
+            overlay.shrinks = true;
+        }
     }
 
     /// Remove the overlay.
@@ -443,9 +477,11 @@ impl CodeEditor {
         }
     }
 
-    /// The height the overlay may take where it was placed in the current
-    /// frame (its content scrolls past it), so a view can keep its buttons
-    /// in sight. `None` before it was placed.
+    /// The height the overlay was given in the current frame, when its
+    /// content is taller (it scrolls past it), so a view can scroll only its
+    /// body and keep its buttons in sight. `None` while the content fits, or
+    /// before it was placed: the view then shows all of it, which is how the
+    /// editor learns its height.
     pub fn overlay_room(&self) -> Option<Pixels> {
         self.overlays.overlay.as_ref()?;
         self.overlays.room.get()
@@ -895,46 +931,61 @@ impl CodeEditor {
                     let settled = !measuring && self.overlays.scroll_to.is_none();
                     // Below the lines if it fits there, else above if it
                     // fits there, else below with the editor scrolling to
-                    // show it (the room it needs is added to the range); a
-                    // card taller than the viewport goes on the roomier
-                    // side with its content scrolling. Never over the lines
-                    // it is about. Decided when it opens or moves to other
-                    // lines; when its content changes size it keeps its
-                    // side unless it outgrew the room above. Scrolling
-                    // never decides again.
+                    // show it and the lines (the room it needs is added to
+                    // the range). A card taller than the viewport leaves
+                    // beside its lines goes below too, and takes all of it
+                    // but the lines, which the editor scrolls to the top:
+                    // its content scrolls. (On the roomier side it got half
+                    // a laptop's editor at best, too little to read; shown
+                    // whole, it pushed its lines out of view.) Never over
+                    // the lines it is about. Decided when it opens or moves
+                    // to other lines; when its content changes size it
+                    // keeps its side unless it outgrew the room there.
+                    // Scrolling never decides again.
+                    // The most it may take below its lines with them still
+                    // in view: all the viewport but them (whole pixels:
+                    // their height is measured from scrolled positions).
+                    let with_lines = (full - px(OVERLAY_GAP) - (bottom - top))
+                        .max(full * OVERLAY_MIN_SHARE)
+                        .max(px(OVERLAY_USABLE).min(full))
+                        .max(px(OVERLAY_MIN_HEIGHT))
+                        .min(full)
+                        .round();
+                    let below_or_above = |above: bool| Placement {
+                        anchor: overlay.anchor,
+                        height: measured,
+                        above,
+                        room: None,
+                    };
+                    let squeezed = Placement {
+                        anchor: overlay.anchor,
+                        height: measured,
+                        above: false,
+                        room: Some(with_lines),
+                    };
                     let place = match kept {
                         Some(p) if !settled || (measured - p.height).abs() <= px(OVERLAY_SNAP) => p,
                         Some(p) if p.room.is_some() => Placement {
                             height: measured,
                             ..p
                         },
-                        Some(p) => Placement {
-                            height: measured,
-                            above: p.above && measured <= room_above,
-                            ..p
-                        },
-                        None if fits(measured) => Placement {
-                            anchor: overlay.anchor,
-                            height: measured,
-                            above: measured > room_below && measured <= room_above,
-                            room: None,
-                        },
-                        None => {
-                            let above = room_above > room_below;
-                            let room = if above { room_above } else { room_below };
-                            Placement {
-                                anchor: overlay.anchor,
-                                height: measured,
-                                above,
-                                room: Some(room.max(px(OVERLAY_MIN_HEIGHT)).min(full)),
-                            }
-                        }
+                        Some(p) if p.above && measured <= room_above => below_or_above(true),
+                        None if measured <= room_below => below_or_above(false),
+                        None if measured <= room_above => below_or_above(true),
+                        // Below, the editor scrolling to show it and its
+                        // lines; a view that can't shrink, whole if it fits
+                        // the editor.
+                        _ if measured <= with_lines => below_or_above(false),
+                        _ if !overlay.shrinks && fits(measured) => below_or_above(false),
+                        _ => squeezed,
                     };
-                    let shown = match place.room {
+                    // A window made smaller since it was placed.
+                    let room = place.room.map(|room| room.min(full));
+                    let shown = match room {
                         Some(room) => place.height.min(room),
                         None => shown_of(place.height),
                     };
-                    max_height = place.room;
+                    max_height = room;
                     // The room below the text that the card needs, from the
                     // lines' distance to the end of the text (whole pixels:
                     // both move with the scroll), so scrolling never moves
@@ -972,7 +1023,7 @@ impl CodeEditor {
             // What the card's content may take: the viewport, or the room
             // it was squeezed into. Never changes as the editor scrolls.
             let max_height = max_height.or((!fits(measured)).then_some(full));
-            self.overlays.room.set(Some(max_height.unwrap_or(full)));
+            self.overlays.room.set(max_height);
             let size = overlay.size.clone();
             let editor = cx.entity();
             elements.push(

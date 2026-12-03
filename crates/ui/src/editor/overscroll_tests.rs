@@ -5,6 +5,7 @@
 
 use gpui_kit::{Bounds, Pixels, px};
 
+use super::markers::{OVERLAY_GAP, OVERLAY_MARGIN};
 use super::tests::{Card, Harness, open};
 use super::*;
 
@@ -283,4 +284,138 @@ fn scrolling_past_a_card_on_the_last_line_never_flips_it() {
 fn scrolling_past_a_card_on_lines_25_to_28_never_flips_it() {
     scroll_through_the_end(24..28, CARD);
     scroll_through_the_end(24..28, 300.);
+}
+
+/// A laptop's editor, a step card taller than it on lines in its middle:
+/// where the card is, its lines and the editor, in the editor.
+fn tall_card_in_a_short_editor(height: f32) -> (Harness, Bounds<Pixels>, Pixels, Pixels) {
+    let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let mut h = super::tests::open_sized(&text, 800., 500.);
+    h.frame();
+    h.with(|editor, _, cx| editor.scroll_by(px(-(20. * CODE_LINE_HEIGHT - 200.)), cx));
+    h.frame();
+    let shown = card(&mut h, OverlayAnchor::Lines { start: 20, end: 22 }, height);
+    let (top, bottom) = h.cx.read(|cx| {
+        let editor = h.editor.read(cx);
+        let frame = editor.overlays.frame().expect("laid out");
+        let line = |l| frame.origin.y + editor.line_top(l, cx).expect("laid out");
+        (line(20), line(22))
+    });
+    (h, shown, top, bottom)
+}
+
+#[test]
+fn a_card_taller_than_the_editor_takes_all_of_it_under_its_lines() {
+    let (h, shown, top, bottom) = tall_card_in_a_short_editor(900.);
+    let frame = h.cx.read(|cx| h.editor.read(cx).overlays.frame()).unwrap();
+    assert!(
+        top >= frame.top(),
+        "its lines stay in view: {top:?} {frame:?}"
+    );
+    assert!(
+        shown.top() >= bottom,
+        "under its lines: {shown:?} {bottom:?}"
+    );
+    assert!(
+        shown.bottom() <= frame.bottom(),
+        "all of it in view: {shown:?}"
+    );
+    // The editor, but for its two lines, the gap and the margins: not the
+    // half beside the lines that was left where they were.
+    let rest = frame.size.height - px(2. * OVERLAY_MARGIN + OVERLAY_GAP + 2. * CODE_LINE_HEIGHT);
+    assert!(
+        shown.size.height >= rest - px(1.),
+        "{shown:?}: {rest:?} of room"
+    );
+    let room = h.cx.read(|cx| h.editor.read(cx).overlay_room());
+    assert_eq!(room, Some(shown.size.height), "the view is told its height");
+}
+
+#[test]
+fn a_card_that_fits_is_not_told_a_height() {
+    let (h, shown, ..) = tall_card_in_a_short_editor(300.);
+    assert_eq!(shown.size.height, px(300.));
+    let room = h.cx.read(|cx| h.editor.read(cx).overlay_room());
+    assert_eq!(room, None, "it shows all its content");
+}
+
+#[test]
+fn a_card_growing_taller_than_the_editor_moves_under_its_lines() {
+    let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+    let mut h = super::tests::open_sized(&text, 800., 500.);
+    h.frame();
+    // Its lines near the bottom: the card fits above them.
+    h.with(|editor, _, cx| editor.scroll_by(px(-(20. * CODE_LINE_HEIGHT - 400.)), cx));
+    h.frame();
+    let view = h.cx.update(|cx| cx.new(|_| Card(300.)));
+    let anchor = OverlayAnchor::Lines { start: 20, end: 22 };
+    let card = view.clone();
+    h.with(move |editor, _, cx| editor.set_overlay(anchor, card.into(), cx));
+    for _ in 0..4 {
+        h.frame();
+    }
+    let line = |h: &mut Harness, l| {
+        h.cx.read(|cx| {
+            let editor = h.editor.read(cx);
+            editor.overlays.frame().unwrap().origin.y + editor.line_top(l, cx).unwrap()
+        })
+    };
+    let shown = h.find("code-overlay").unwrap();
+    assert!(shown.bottom() <= line(&mut h, 20), "above: {shown:?}");
+    // The question field opens, or a reply streams in.
+    h.cx.update(|cx| {
+        view.update(cx, |card, cx| {
+            card.0 = 900.;
+            cx.notify();
+        })
+    });
+    for _ in 0..4 {
+        h.frame();
+    }
+    let shown = h.find("code-overlay").unwrap();
+    let frame = h.cx.read(|cx| h.editor.read(cx).overlays.frame()).unwrap();
+    let (top, bottom) = (line(&mut h, 20), line(&mut h, 22));
+    assert!(top >= frame.top(), "its lines in view: {top:?}");
+    assert!(shown.top() >= bottom, "under them: {shown:?}");
+    assert!(shown.bottom() <= frame.bottom(), "in view: {shown:?}");
+    assert!(shown.size.height >= px(380.), "{shown:?}");
+}
+
+/// Too tall to show whole with its two lines, but not taller than the
+/// editor: a view that shrinks is squeezed under its lines, any other is
+/// shown whole.
+#[test]
+fn only_a_shrinking_card_is_squeezed_to_keep_its_lines_in_view() {
+    for shrinks in [true, false] {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let mut h = super::tests::open_sized(&text, 800., 500.);
+        h.frame();
+        h.with(|editor, _, cx| editor.scroll_by(px(-(20. * CODE_LINE_HEIGHT - 200.)), cx));
+        h.frame();
+        let view = h.cx.update(|cx| cx.new(|_| Card(450.)));
+        let anchor = OverlayAnchor::Lines { start: 20, end: 22 };
+        h.with(move |editor, _, cx| {
+            if shrinks {
+                editor.set_shrinking_overlay(anchor, view.into(), cx)
+            } else {
+                editor.set_overlay(anchor, view.into(), cx)
+            }
+        });
+        for _ in 0..4 {
+            h.frame();
+        }
+        let shown = h.find("code-overlay").unwrap();
+        let (frame, top) = h.cx.read(|cx| {
+            let editor = h.editor.read(cx);
+            let frame = editor.overlays.frame().unwrap();
+            (frame, editor.line_top(20, cx).map(|t| frame.origin.y + t))
+        });
+        assert!(shown.bottom() <= frame.bottom(), "{shrinks}: {shown:?}");
+        if shrinks {
+            assert!(top.is_some_and(|t| t >= frame.top()), "{shrinks}: {top:?}");
+            assert!(shown.size.height < px(450.), "{shown:?}");
+        } else {
+            assert_eq!(shown.size.height, px(450.));
+        }
+    }
 }

@@ -31,7 +31,7 @@ use coqo_ui::{
     editor::OverlayAnchor,
     gpui::{
         AnyWindowHandle, App, Bounds, ElementId, Entity, Focusable as _, Keystroke, Point, Window,
-        WindowBounds, WindowOptions, point, px, size,
+        WindowBounds, WindowOptions, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
 };
@@ -380,15 +380,6 @@ fn the_chat_card_opens_the_player_with_the_step_popover_at_the_code() {
     let provider = ScriptedProvider::new().turn(say("Because AC1 counts units."));
     let (_tmp, project, daemon) = agent_fixture(&provider);
     let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
-    // The sidebar the user would have dragged to 260 px: the editor beside
-    // it is wide enough that the step card, with its question field open,
-    // keeps its place (in a narrower editor the card's placement does not
-    // settle, #587).
-    ui.frame(|window, cx| {
-        let width = window.find("sidebar").bounds().size.width;
-        let from = window.find("sidebar-handle").bounds().center();
-        window.drag(from, point(from.x - (width - px(260.)), from.y), cx);
-    });
     let (session, id) = published(&mut ui, &daemon, &project);
 
     // The card is in the transcript; a click opens the player.
@@ -1473,7 +1464,7 @@ fn walkthrough_screenshots() {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Point::default(),
-                            size: size(px(1440.), px(900.)),
+                            size: shot_size(),
                         })),
                         focus: false,
                         show: false,
@@ -1570,6 +1561,16 @@ fn walkthrough_screenshots() {
     }
 }
 
+/// The screenshots' window size: `$COQO_SHOT_SIZE` as `WxH` (a 13" laptop:
+/// `1470x880`), else 1440x900.
+fn shot_size() -> coqo_ui::gpui::Size<coqo_ui::gpui::Pixels> {
+    let parsed = std::env::var("COQO_SHOT_SIZE").ok().and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some(size(px(w.parse().ok()?), px(h.parse().ok()?)))
+    });
+    parsed.unwrap_or(size(px(1440.), px(900.)))
+}
+
 /// Offscreen screenshots of a walkthrough's steps in an ordinary file tab
 /// (#260): `src/discount.rs` with step 2's popover open and an agent's
 /// question stacked over step 1, as `coqo-file-steps-{dark,light}.png` in
@@ -1618,7 +1619,7 @@ fn file_steps_screenshots() {
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(Bounds {
                             origin: Point::default(),
-                            size: size(px(1440.), px(900.)),
+                            size: shot_size(),
                         })),
                         focus: false,
                         show: false,
@@ -1800,6 +1801,70 @@ fn small_windows_stack_the_panel_cards_and_the_player_nav_instead_of_overlapping
             let nav = window.find("walkthrough-nav").bounds();
             assert!(nav.bottom() <= window.viewport_size().height);
         });
+    }
+}
+
+/// On a laptop's screen the step card, with its question field open, is
+/// taller than the editor: it goes under its lines, which stay in view,
+/// keeps its place frame after frame (#587), and only its content scrolls,
+/// so its buttons stay in sight.
+#[test]
+fn on_a_laptop_screen_the_step_card_fits_under_its_lines_and_keeps_still() {
+    let provider = ScriptedProvider::new().turn(say("ok"));
+    let (_tmp, project, daemon) = agent_fixture(&provider);
+    let mut ui = open_ui(&project, &daemon.paths, Appearance::Dark);
+    let (_session, id) = published(&mut ui, &daemon, &project);
+    let dock = ui.dock();
+    let open_id = id.clone();
+    let (workspace, _) = ui.place().unwrap();
+    ui.frame(|window, cx| super::open(&dock, workspace, open_id, None, window, cx));
+    ui.wait_for("the player", |ui| ui.player(&id).is_some());
+    let player = ui.player(&id).unwrap();
+    for (w, h) in [(1470., 880.), (1280., 720.), (900., 600.), (700., 500.)] {
+        let what = format!("{w}x{h}");
+        ui.frame(|window, _| window.resize(size(px(w), px(h))));
+        ui.wait_for("the step card", |ui| ui.exists("step-popover"));
+        ui.click("step-ask");
+        ui.wait_for("the question field", |ui| ui.exists("step-question"));
+        for _ in 0..6 {
+            ui.cx.run_until_parked();
+            ui.frame(|_, _| ());
+        }
+        let card = ui.frame(|window, _| window.find("code-overlay").bounds());
+        for i in 0..10 {
+            let now = ui.frame(|window, _| window.find("code-overlay").bounds());
+            assert_eq!(now, card, "{what}: frame {i}: the card keeps its place");
+        }
+        let step = ui.cx.read(|cx| player.read(cx).current());
+        ui.frame(|window, _| {
+            let lines = window
+                .try_find(ElementId::NamedInteger(
+                    "code-marker".into(),
+                    marker(step, 0),
+                ))
+                .unwrap_or_else(|| panic!("{what}: step {step}'s lines are drawn: {card:?}"))
+                .bounds();
+            assert!(
+                card.top() >= lines.bottom() && lines.top() >= px(0.),
+                "{what}: under its lines, in view: {card:?} {lines:?}"
+            );
+            assert!(
+                card.bottom() <= window.viewport_size().height,
+                "{what}: {card:?}"
+            );
+            let next = window.find("step-next").bounds();
+            assert!(
+                next.bottom() <= card.bottom() + px(0.5),
+                "{what}: the buttons in sight: {next:?} {card:?}"
+            );
+            let body = window.find("step-body").bounds();
+            assert!(
+                body.size.height >= px(80.),
+                "{what}: room to read: {body:?}"
+            );
+        });
+        ui.press("escape");
+        ui.wait_for("the field closed", |ui| !ui.exists("step-question"));
     }
 }
 

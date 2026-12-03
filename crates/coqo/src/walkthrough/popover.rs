@@ -9,11 +9,12 @@
 //! and **Why it's done this way** side by side (markdown), the risks with
 //! their severity badges, the acceptance criteria the step meets and the
 //! steps to read first, the quoted code when the anchor moved or is gone,
-//! and the buttons: ← Previous, Ask about this step, Mark understood /
+//! and the buttons: ← Previous, Ask (about this step, in its tooltip), Mark understood /
 //! ✓ Understood, Next step →. Asking opens a field under the title;
-//! `Enter` sends the question, `Esc` closes the field. In an editor short of
-//! room the content between the title and the buttons scrolls, so the
-//! buttons stay in sight.
+//! `Enter` sends the question, `Esc` closes the field. In an editor shorter
+//! than the card (a laptop screen) the editor gives it a height
+//! ([`CodeEditor::overlay_room`]) and only the content between the title and
+//! the buttons scrolls, so the buttons stay in sight.
 //!
 //! It holds a copy of what it shows ([`StepData`]) and reports what the
 //! user does ([`StepEvent`]); the player does it.
@@ -25,6 +26,7 @@
 //! Previous / Next and no asking: those are the player's.
 //!
 //! [`FileEditor::show_step`]: crate::files::editor::FileEditor::show_step
+//! [`CodeEditor::overlay_room`]: coqo_ui::editor::CodeEditor::overlay_room
 
 use coqo_protocol::methods::{
     agents::CriterionStatus,
@@ -41,7 +43,7 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent},
     text::markdown,
-    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised},
+    widgets::{Icon, TestSupportExt as _, icon, popover, primary, raised, tooltip},
 };
 
 use super::{anchor_location, anchor_status, kind_label, severity_color, severity_label};
@@ -74,14 +76,10 @@ pub(super) fn init(cx: &mut App) {
 }
 
 /// Lines of quoted code shown at most.
-const SNIPPET_LINES: usize = 8;
-/// The popover's height around its scrolling content: padding, header,
-/// title, buttons and the gaps between them.
-const CHROME: f32 = 172.;
-/// …and the question field's.
-const QUESTION: f32 = 120.;
-/// The least height of the scrolling content.
-const MIN_BODY: f32 = 90.;
+const SNIPPET_LINES: usize = 6;
+/// The least height of the scrolling content: in less room than the rest
+/// of the card needs, the whole card scrolls.
+const MIN_BODY: f32 = 60.;
 
 /// A criterion a step meets, as the popover shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -381,8 +379,11 @@ impl StepPopover {
                     }),
             )
             .child(div().flex_1());
-        if let Some(a) = d.step.anchors.get(d.anchor) {
-            row = row.child(
+        // Where it is, and the anchors, as one group that wraps whole. The
+        // player's bar names the place already.
+        let mut place = div().flex().flex_none().items_center().gap(px(6.));
+        if let Some(a) = d.step.anchors.get(d.anchor).filter(|_| self.in_file_tab) {
+            place = place.child(
                 div()
                     .px(px(8.))
                     .py(px(2.))
@@ -406,7 +407,7 @@ impl StepPopover {
                     .hover(|d| d.bg(p.surface_strong.hsla()))
                     .child(glyph)
             };
-            row = row
+            place = place
                 .child(
                     arrow("step-anchor-previous", "‹")
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(StepEvent::Anchor(false)))),
@@ -424,6 +425,7 @@ impl StepPopover {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(StepEvent::Anchor(true)))),
                 );
         }
+        row = row.child(place);
         row.into_any_element()
     }
 
@@ -444,7 +446,7 @@ impl StepPopover {
             .max_w_full()
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(4.))
             .child(
                 div()
                     .text_size(m.text_label)
@@ -454,7 +456,7 @@ impl StepPopover {
             )
             .child(
                 div()
-                    .line_height(px(21.))
+                    .line_height(px(19.))
                     .child(markdown((id, ix), text.trim().to_owned())),
             )
     }
@@ -470,7 +472,7 @@ impl StepPopover {
             .test_support()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(6.))
             .child(
                 div()
                     .text_size(m.text_label)
@@ -487,9 +489,9 @@ impl StepPopover {
                     .flex()
                     .items_start()
                     .gap(px(10.))
-                    .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(12.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(10.))
                     .bg(p.panel_raised.hsla())
                     .child(
                         div()
@@ -507,7 +509,7 @@ impl StepPopover {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .line_height(px(20.))
+                            .line_height(px(18.))
                             .child(SharedString::from(risk.text.clone())),
                     ),
             );
@@ -655,7 +657,7 @@ impl StepPopover {
                     .flex()
                     .font_family(m.font_mono.clone())
                     .text_size(px(13.))
-                    .line_height(px(23.))
+                    .line_height(px(20.))
                     .whitespace_nowrap()
                     .child(
                         div()
@@ -793,9 +795,9 @@ impl StepPopover {
             raised(div(), cx)
                 .id(id)
                 .test_support()
-                .px(px(14.))
-                .py(px(8.))
-                .rounded(px(10.))
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(9.))
                 .text_size(m.text_sm)
                 .cursor_pointer()
         };
@@ -803,7 +805,7 @@ impl StepPopover {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 button("step-open-player", cx)
                     .child("Open in player")
@@ -814,8 +816,8 @@ impl StepPopover {
                     .id("step-close")
                     .test_support()
                     .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(10.))
+                    .py(px(5.))
+                    .rounded(px(9.))
                     .text_size(m.text_sm)
                     .text_color(p.text_muted.hsla())
                     .cursor_pointer()
@@ -828,9 +830,9 @@ impl StepPopover {
                 primary(div(), cx)
                     .id("step-understood")
                     .test_support()
-                    .px(px(18.))
-                    .py(px(8.))
-                    .rounded(px(10.))
+                    .px(px(16.))
+                    .py(px(5.))
+                    .rounded(px(9.))
                     .text_size(m.text_sm)
                     .cursor_pointer()
                     .child(if understood {
@@ -853,13 +855,14 @@ impl StepPopover {
         let at_start = d.ix == 0;
         let at_end = d.ix + 1 >= d.total;
         let understood = d.state == StepState::Understood;
+        let agent = d.agent.clone();
         let button = |id: &'static str, cx: &App| {
             raised(div(), cx)
                 .id(id)
                 .test_support()
-                .px(px(14.))
-                .py(px(8.))
-                .rounded(px(10.))
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(9.))
                 .text_size(m.text_sm)
                 .cursor_pointer()
         };
@@ -867,7 +870,7 @@ impl StepPopover {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 button("step-previous", cx)
                     .when(at_start, |d| d.opacity(0.45))
@@ -878,7 +881,8 @@ impl StepPopover {
                 button("step-ask", cx)
                     .border_color(p.sand.hsla().opacity(0.45))
                     .text_color(p.sand.hsla())
-                    .child("Ask about this step")
+                    .child("Ask")
+                    .tooltip(move |_, cx| tooltip(format!("Ask {agent} about this step"), cx))
                     .on_click(cx.listener(|this, _, window, cx| this.ask(window, cx))),
             )
             .child(div().flex_1())
@@ -896,9 +900,9 @@ impl StepPopover {
                 primary(div(), cx)
                     .id("step-next")
                     .test_support()
-                    .px(px(18.))
-                    .py(px(8.))
-                    .rounded(px(10.))
+                    .px(px(16.))
+                    .py(px(5.))
+                    .rounded(px(9.))
                     .text_size(m.text_sm)
                     .cursor_pointer()
                     .when(at_end, |d| d.opacity(0.45))
@@ -930,11 +934,11 @@ impl Render for StepPopover {
                         cx.emit(StepEvent::ToggleUnderstood)
                     }))
             })
-            .rounded(px(18.))
+            .rounded(px(14.))
             .w_full()
-            .px(px(20.))
-            .py(px(18.))
-            .gap(px(14.))
+            .px(px(16.))
+            .py(px(12.))
+            .gap(px(10.))
             .font_family(m.font_ui.clone())
             .text_size(m.text_md)
             .text_color(p.text.hsla());
@@ -954,7 +958,7 @@ impl Render for StepPopover {
         let columns = div()
             .flex()
             .flex_wrap()
-            .gap(px(18.))
+            .gap(px(14.))
             .child(Self::column(
                 "step-what",
                 "WHAT IT DOES",
@@ -974,35 +978,36 @@ impl Render for StepPopover {
         let links = self.render_links(&d, cx);
         let question = self.render_question(&d, cx);
         let footer = self.render_footer(&d, cx);
-        // In an editor short of room, the content scrolls and the buttons
-        // stay in sight.
-        let chrome = if self.question.is_some() {
-            CHROME + QUESTION
-        } else {
-            CHROME
-        };
+        // In an editor shorter than the card, the card takes the height the
+        // editor gave it: the body shrinks to what the rest leaves and
+        // scrolls, so the buttons stay in sight. Laid out, not estimated: a
+        // header or buttons wrapping in a narrow editor take more.
         let room = self
             .host
             .as_ref()
             .and_then(|h| h.upgrade())
             .and_then(|f| f.read(cx).editor().cloned())
-            .and_then(|code| code.read(cx).overlay_room())
-            .map(|room| (room - px(chrome)).max(px(MIN_BODY)));
+            .and_then(|code| code.read(cx).overlay_room());
         let body = div()
             .id("step-body")
+            .test_support()
             .flex()
             .flex_col()
-            .gap(px(14.))
-            .when_some(room, |d, room| d.max_h(room).overflow_y_scroll())
+            .gap(px(10.))
+            .when(room.is_some(), |d| {
+                d.flex_shrink(1.).min_h(px(MIN_BODY)).overflow_y_scroll()
+            })
             .children(snippet)
             .child(columns)
             .children(risks)
             .children(links);
+        let fixed = |e: AnyElement| div().flex_none().child(e);
         // The question field goes first: it is what the user is doing.
-        root.child(header)
-            .child(title)
-            .children(question)
+        root.when_some(room, |d, room| d.max_h(room).overflow_y_scroll())
+            .child(fixed(header))
+            .child(fixed(title.into_any_element()))
+            .children(question.map(fixed))
             .child(body)
-            .child(footer)
+            .child(fixed(footer))
     }
 }

@@ -545,15 +545,17 @@ fn the_overlay_sits_below_its_marker_or_at_the_top() {
     let top = h.find("code-overlay").unwrap();
     assert!(top.origin.y < marker.origin.y, "{top:?}");
 
-    // Taller than the room on either side: it scrolls, and leaves the
-    // marked lines visible.
+    // Taller than the editor: below the marked lines, which the editor
+    // scrolls to the top and leaves visible, its content scrolling.
     let tall = h.cx.update(|cx| cx.new(|_| Card(5000.)));
     h.with(move |editor, _, cx| editor.set_overlay(OverlayAnchor::Marker(7), tall.into(), cx));
-    h.frame();
-    h.frame();
+    for _ in 0..4 {
+        h.frame();
+    }
+    let marker = h.marker(7).expect("the marked lines stay in view");
     let overlay = h.find("code-overlay").unwrap();
     assert!(
-        overlay.bottom() <= marker.origin.y || overlay.origin.y >= marker.bottom(),
+        overlay.origin.y >= marker.bottom() && overlay.size.height < px(5000.),
         "marker {marker:?}, overlay {overlay:?}"
     );
 

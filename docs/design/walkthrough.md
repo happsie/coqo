@@ -14,6 +14,12 @@ This page covers the player of board 3 ("Code walkthrough"): an agent's walkthro
 
 Light: [diff](screenshots/walkthrough-diff-light.png).
 
+On a laptop (#789): at 1470×880 the card sits under the step's lines and only its body scrolls; in the 720 px window's short editor it takes the editor and the lines scroll out of view.
+
+![Step 2 on a 1470×880 window](screenshots/walkthrough-laptop-dark.png)
+
+![Step 2 on a 1280×720 window](screenshots/walkthrough-1280x720-dark.png)
+
 ## Opening it
 
 - The chat's card "Walkthrough published: <title> · n steps" and the rows of the session panel's "Walkthroughs" card dispatch `OpenWalkthrough`. The workbench opens the walkthrough's tab (or shows it if it is open) at the **first unread step**, with its popover at the code and the keyboard in the popover.
@@ -84,19 +90,19 @@ What blocks the agent or needs the user comes first, then what others wrote for 
 
 A `popover` card (radius 18, 20 × 18 px padding, 14 px gaps), under the step's lines with the caret pointing at them, like a question's (see [questions.md](questions.md)). Top to bottom:
 
-- **Header:** the kind badge (upper case, `panel` text on `sage`), "Step n of m", the anchor as `path:lines` on `panel`, and with several anchors "‹ anchor 1 of 3 ›" to cycle through them.
+- **Header:** the kind badge (upper case, `panel` text on `sage`), "Step n of m", in a file tab the anchor as `path:lines` on `panel` (the player's bar shows it there), and with several anchors "‹ anchor 1 of 3 ›" to cycle through them, kept together when the row wraps. The card is compact so it fits a laptop's editor: 16 × 12 px padding, 10 px gaps, 19 px lines in the columns, and buttons 5 px tall padding.
 - **Title:** 16 px semibold.
 - **Question field** while asking (see below).
-- **Content**, which scrolls when the editor is short of room, so the buttons stay in sight (the editor reports the height it gives the overlay):
+- **Content**, which scrolls when the card is taller than the editor, so the buttons stay in sight: the editor gives the card the room under the step's lines (`overlay_room`), and the content takes what the header, title, question field and buttons leave of it, as laid out:
   - **Code moved:** when the anchor is fuzzy or orphaned, a `panel` box with a `sand` alert, "Code moved: …", **View as diff**, and the code as published in mono. An orphaned anchor has no marker; its popover sits at the top of the editor.
   - **WHAT IT DOES** and **WHY IT'S DONE THIS WAY** side by side (each at least 240 px, wrapping), markdown.
   - **RISKS:** a row per risk on `panel_raised`, radius 12, with its badge: `HIGH` `rose`, `MEDIUM` `sand`, `LOW` `sage`, as text in the colour on a 22% tint of it. The board uses dark tinted badges with pastel text; this keeps them legible in the light appearance.
   - **MEETS:** the criteria the step refers to, with status glyph, id in `blue` and text. **READ FIRST:** the steps it depends on, as links.
-- **Buttons:** **← Previous**, **Ask about this step** (raised, `sand` text and hairline, as the board's amber button), then on the right **Mark understood** / **✓ Understood** and the primary **Next step →**. Previous and Next dim at the ends.
+- **Buttons:** **← Previous**, **Ask** ("Ask <provider> about this step" in its tooltip; raised, `sand` text and hairline, as the board's amber button), then on the right **Mark understood** / **✓ Understood** and the primary **Next step →**. Previous and Next dim at the ends.
 
 ### Asking about a step
 
-**Ask about this step** opens a field under the title ("Ask <provider> about this step"). `Enter` or **Ask** sends it, `Esc` or **Cancel** closes it. The question goes to the agent session that published the walkthrough as a thread pinned to the anchor's lines (`questions/ask`, #229), so the agent gets the code with it and its answer shows in the thread's popover and in the chat. The step is marked `question` (`?` in the list), and the popover shows "You asked <provider> about this step. Open the thread". If the session is busy or gone, the field shows why in `rose`.
+**Ask** opens a field under the title ("Ask <provider> about this step"). `Enter` or **Ask** sends it, `Esc` or **Cancel** closes it. The question goes to the agent session that published the walkthrough as a thread pinned to the anchor's lines (`questions/ask`, #229), so the agent gets the code with it and its answer shows in the thread's popover and in the chat. The step is marked `question` (`?` in the list), and the popover shows "You asked <provider> about this step. Open the thread". If the session is busy or gone, the field shows why in `rose`.
 
 ## Keyboard
 
