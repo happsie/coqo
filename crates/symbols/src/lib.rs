@@ -21,6 +21,9 @@
 //! Positions are 0-based lines and characters (Unicode scalar values), as
 //! in the editor protocol.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 mod file;
 mod fuzzy;
 mod index;

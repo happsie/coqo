@@ -55,6 +55,9 @@
 //!
 //! [`testing`] has a scripted fake ACP agent (binary `coqo-fake-acp-agent`).
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 mod convert;
 mod elicit;
 mod extensions;

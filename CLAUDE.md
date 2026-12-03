@@ -54,6 +54,13 @@ Coqo is an agent-first desktop editor written in Rust: a GPUI UI plus a backgrou
 
   If you have no Artifact tool, ask the maintainer for screenshots. Never copy the canvas into the public repo; take only the tokens and layout you need, and record the visual language in `docs/design/` as PLAN §14 describes.
 - If the implementation has to differ from PLAN.md, write or update an ADR in `docs/adr/` and update PLAN.md in the same PR.
+- **Build and test only the crate you changed** (docs/testing.md, "Running tests quickly"). Never run `--workspace` locally; CI runs the full suite on every PR.
+  ```sh
+  nice -n 19 cargo test -p coqo --bin coqo skeleton::   # UI tests; --bin coqo avoids a second build
+  nice -n 19 cargo test -p coqod --test it lifecycle::  # coqod's integration tests
+  nice -n 19 cargo clippy -p <crate> --all-targets
+  ```
+- **After adding or changing a dependency**, run `cargo hakari generate && cargo hakari manage-deps` and commit the result (docs/testing.md, "Builds"); CI checks it.
 - Spikes: answer the questions in the issue, write `docs/adr/NNNN-<topic>.md` with findings, measurements and a clear **go / fallback** decision, and keep prototype code in `docs/spikes/<id>/`.
 
 ## Choosing a model for subagents

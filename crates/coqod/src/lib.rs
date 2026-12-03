@@ -61,6 +61,9 @@
 //!
 //! Clients reach the daemon through `coqo-client`, never this crate.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 pub mod agents;
 pub mod alerts;
 pub mod auth;

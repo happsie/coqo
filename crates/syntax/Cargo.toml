@@ -27,6 +27,7 @@ tree-sitter-toml-ng = "0.7.0"
 tree-sitter-typescript = "0.23.2"
 tree-sitter-xml = "0.7"
 tree-sitter-yaml = "0.7.1"
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [lints]
 workspace = true

@@ -9,6 +9,9 @@
 //! and never used directly elsewhere**, so they can be swapped without touching
 //! views or mods.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 pub mod diff;
 pub mod dismiss;
 pub mod dock;

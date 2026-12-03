@@ -7,6 +7,9 @@
 //! `coqod`, starting it if needed (PLAN §4.3). More windows share the
 //! connection (`windows`). CLI subcommands arrive in later issues (PLAN §12).
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 mod activity;
 mod agents;
 mod alerts;

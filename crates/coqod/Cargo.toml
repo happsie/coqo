@@ -25,7 +25,7 @@ path = "src/bin/fake_acp_agent.rs"
 test = false
 doc = false
 
-# The scripted language server `tests/lsp.rs` runs (`coqo_lsp_client::mock`).
+# The scripted language server `tests/it/lsp.rs` runs (`coqo_lsp_client::mock`).
 [[bin]]
 name = "coqod-fake-lsp-server"
 path = "src/bin/fake_lsp_server.rs"
@@ -104,6 +104,7 @@ which = "8"
 # `fs/delete` moves entries to the OS trash (MIT; the freedesktop.org trash
 # on Linux, the Finder's on macOS).
 trash = "5"
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Lowering the priority of the symbol index's build threads (#649):
@@ -115,7 +116,7 @@ rustix = { version = "1", default-features = false, features = ["std", "process"
 # Installer tests download from a local HTTP server (#452).
 coqo-updater = { path = "../updater", features = ["loopback-http"] }
 nix = { version = "0.30", default-features = false, features = ["fs", "process", "signal"] }
-proptest = "1"
+proptest.workspace = true
 tempfile = "3"
 url = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "test-util", "time"] }

@@ -16,6 +16,9 @@
 //! Code keeps its own transcripts of these runs, as of any session; this
 //! tool never reads or touches them.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 mod scenarios;
 
 use std::collections::BTreeMap;

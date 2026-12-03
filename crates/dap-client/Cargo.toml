@@ -10,3 +10,6 @@ publish = false
 
 [lints]
 workspace = true
+
+[dependencies]
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }

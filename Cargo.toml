@@ -11,6 +11,12 @@ rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/happsie/coqo"
 
+[workspace.dependencies]
+# With `attr-macro`, as GPUI's test-support asks for it: one feature set means
+# `cargo test -p coqod` and `--workspace` share one proptest build, and so one
+# build of every test binary above it (#739).
+proptest = { version = "1", features = ["attr-macro"] }
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
@@ -26,22 +32,36 @@ gpui-base = { path = "third_party/gpui-base" }
 # See third_party/gpui-component/PATCHES.md. It is the exact 0.11.0 that gpui-kit pins.
 gpui-component = { path = "third_party/gpui-component" }
 
+# Dev and test builds keep line tables only (#739): panics and backtraces
+# still show file and line, but no variables for a debugger. Full debug info
+# was about 80% of every binary (the UI test binary was 1.9 GB) and most of
+# the disk the target folders use. For a debugger session, build with
+# CARGO_PROFILE_DEV_DEBUG=full. CI builds with no debug info at all.
+[profile.dev]
+debug = "line-tables-only"
+
 # Dependencies are optimised a little in dev and test builds. The UI tests
 # spend most of their time in GPUI, tree-sitter and SQLite, and at -O0 the
 # whole test suite took 3.9 times the CPU (#584). Dependencies are compiled
 # once and cached, so this costs nothing per change. Debug assertions and
 # overflow checks stay on.
+#
+# They carry no debug info: a panic in a dependency still names its
+# functions, and the binaries are smaller and link faster.
 [profile.dev.package."*"]
 opt-level = 1
+debug = false
 
 # Except the two vendored GPUI crates: as path dependencies, CI compiles them
 # on every run (its cache keeps only registry crates). At -O1 they take 115 s
 # of CPU to compile instead of 25 s, and bring only 5% of the gain.
 [profile.dev.package.gpui-base]
 opt-level = 0
+debug = false
 
 [profile.dev.package.gpui-component]
 opt-level = 0
+debug = false
 
 [profile.release]
 lto = "thin"

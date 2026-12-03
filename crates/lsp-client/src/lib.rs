@@ -23,6 +23,9 @@
 //! serves `lsp/*`; nothing here knows about them, so a spike or another
 //! host can use the manager directly with a [`DiskHost`].
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 pub mod capabilities;
 pub mod convert;
 pub mod hook;

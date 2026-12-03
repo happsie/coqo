@@ -39,6 +39,7 @@ regex = "1"
 notify-rust = "4"
 # The daemon connection runs on its own tokio runtime; GPUI is not tokio.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The X11 window icon (#484): GPUI's WindowOptions takes an image::RgbaImage
@@ -49,6 +50,12 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 coqo-ui = { path = "../ui", features = ["test-support"] }
 # UI tests run a real daemon in-process on a temporary socket.
 coqod = { path = "../coqod" }
+# Not used here: coqod's tests turn this feature on, and so does every
+# `--workspace` build. Turning it on here too makes `cargo test -p coqo` build
+# coqod the same way, so it shares one build instead of compiling coqod and
+# this crate a second time (#739; the workspace-hack does this for third-party
+# crates only).
+coqo-updater = { path = "../updater", features = ["loopback-http"] }
 # Navigation tests run its scripted language server (re-executing the test
 # binary, codenav::tests).
 coqo-lsp-client = { path = "../lsp-client" }

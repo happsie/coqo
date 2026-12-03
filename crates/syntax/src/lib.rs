@@ -21,6 +21,9 @@
 //! Offsets are UTF-8 byte offsets and lines are 0-based, as in the buffer
 //! protocol.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 mod document;
 mod folding;
 mod language;

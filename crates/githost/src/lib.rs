@@ -38,6 +38,9 @@
 //! - [`registry`]: the signed-in accounts' hosts.
 //! - [`github`]: the GitHub implementation.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 use std::fmt;
 
 use futures_util::future::BoxFuture;

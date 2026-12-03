@@ -27,6 +27,9 @@
 //! matches (`^`, `x*`) are not reported. Everything here is blocking; the
 //! daemon calls it on blocking threads.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 mod matcher;
 mod walk;
 

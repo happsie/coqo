@@ -40,7 +40,7 @@ EXCERPT_LINES = 40
 
 
 def binary_name(source, path):
-    """`coqo (src/main.rs)` or `lifecycle (tests/lifecycle.rs)`."""
+    """`coqo (src/main.rs)` or `it (tests/it/main.rs)`."""
     crate = os.path.basename(path).rsplit("-", 1)[0]
     return f"{crate} ({source})"
 

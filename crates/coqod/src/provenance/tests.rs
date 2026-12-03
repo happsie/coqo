@@ -3,7 +3,7 @@
 //! Who changed which file: a scripted agent's tool calls, its writes, a
 //! change made during its turn, a rename, and a restart. The ACP host's
 //! side (a real `fs/write_text_file` and a tool-call diff from the fake ACP
-//! agent) is in `tests/provenance.rs`.
+//! agent) is in `tests/it/provenance.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
