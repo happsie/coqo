@@ -224,12 +224,12 @@ impl Ui {
         self.open_list(count_before);
         self.click("worktree-new");
         assert!(self.shows("worktree-new-form"));
-        let (input, base) = self
+        let input = self
             .cx
-            .read(|cx| self.switcher().read(cx).form_inputs())
+            .read(|cx| self.switcher().read(cx).form_branch())
             .unwrap();
         // The base starts as the current branch.
-        assert_eq!(self.cx.read(|cx| base.read(cx).text(cx)), "main");
+        assert_eq!(self.form_base().as_deref(), Some("main"));
         self.cx
             .update_window(self.window, |_, window, cx| {
                 input.update(cx, |i, cx| i.set_text(branch.to_owned(), window, cx));
@@ -242,6 +242,25 @@ impl Ui {
                 .is_some_and(|f| f.file_name().unwrap().to_string_lossy() == folder)
         });
         assert!(!self.shows("worktree-popover"));
+    }
+
+    /// The "New worktree" form's base.
+    fn form_base(&self) -> Option<String> {
+        self.cx
+            .read(|cx| self.switcher().read(cx).form_base().map(str::to_owned))
+    }
+
+    /// Type `text` in the base dropdown's filter.
+    fn filter_bases(&mut self, text: &str) {
+        let filter = self
+            .cx
+            .read(|cx| self.switcher().read(cx).base_filter())
+            .expect("the base dropdown is open");
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                filter.update(cx, |i, cx| i.set_text(text.to_owned(), window, cx));
+            })
+            .unwrap();
     }
 
     /// Start a session in `workspace` (folder `cwd`) and prompt it.
@@ -417,15 +436,103 @@ fn two_agents_work_in_two_worktrees_without_interference() {
     assert_eq!(ui.project_badge(), (None, Some(Dot::Done)));
 }
 
+/// #743: the base is picked from a dropdown of the branches; a filter
+/// narrows it, and a ref no branch has can still be typed.
+#[test]
+fn the_base_is_picked_from_a_dropdown_of_branches() {
+    let mut ui = open(&ScriptedProvider::new());
+    ui.repo.git(&["switch", "-c", "release"]);
+    ui.repo.write("CHANGELOG.md", "# 1.0\n");
+    ui.repo.commit_all("chore: release 1.0");
+    ui.repo.git(&["switch", "main"]);
+    ui.repo.git(&["branch", "docs"]);
+
+    ui.open_list(1);
+    ui.click("worktree-new");
+    assert_eq!(ui.form_base().as_deref(), Some("main"));
+    assert!(!ui.shows("worktree-base-picker"));
+    ui.click("worktree-base");
+    // Every local branch, `release` among them once the model has it.
+    ui.wait_for("the branches", |ui| {
+        ui.shows(("worktree-base-item", 2usize))
+    });
+
+    // A filter leaves only what matches (case ignored); text that is no
+    // branch's name can be used as it is (a tag, a commit).
+    ui.filter_bases("REL");
+    ui.wait_for("the filtered list", |ui| {
+        ui.shows(("worktree-base-item", 0usize)) && !ui.shows(("worktree-base-item", 1usize))
+    });
+    assert!(ui.shows("worktree-base-typed"));
+    ui.filter_bases("v0.9");
+    ui.wait_for("only the typed ref", |ui| {
+        ui.shows("worktree-base-typed") && !ui.shows(("worktree-base-item", 0usize))
+    });
+    ui.filter_bases("release");
+    ui.wait_for("the one branch", |ui| {
+        ui.shows(("worktree-base-item", 0usize)) && !ui.shows("worktree-base-typed")
+    });
+    ui.click(("worktree-base-item", 0usize));
+    assert_eq!(ui.form_base().as_deref(), Some("release"));
+    assert!(!ui.shows("worktree-base-picker"), "a pick closes it");
+
+    // Enter in the branch field (focused again) creates it on that base.
+    let input = ui
+        .cx
+        .read(|cx| ui.switcher().read(cx).form_branch())
+        .unwrap();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            input.update(cx, |i, cx| i.set_text("hotfix", window, cx));
+        })
+        .unwrap();
+    ui.press("enter");
+    ui.wait_for("the new worktree's workspace", |ui| {
+        ui.current_folder()
+            .is_some_and(|f| f.file_name().unwrap().to_string_lossy() == "hotfix")
+    });
+    let folder = ui.current_folder().unwrap();
+    assert!(folder.join("CHANGELOG.md").exists(), "based on release");
+}
+
+#[test]
+fn base_choices_list_local_branches_then_remote_ones() {
+    let branch = |name: &str, remote| coqo_protocol::methods::git::Branch {
+        name: name.into(),
+        remote,
+        current: false,
+        oid: "0".repeat(40),
+        upstream: None,
+        summary: String::new(),
+        time: 0,
+    };
+    let branches = [
+        branch("origin/HEAD", true),
+        branch("origin/main", true),
+        branch("main", false),
+        branch("origin/Release-2", true),
+        branch("release", false),
+    ];
+    assert_eq!(
+        super::base_choices(&branches, ""),
+        ["main", "release", "origin/main", "origin/Release-2"]
+    );
+    assert_eq!(
+        super::base_choices(&branches, " RELEASE "),
+        ["release", "origin/Release-2"]
+    );
+    assert!(super::base_choices(&branches, "v0.9").is_empty());
+}
+
 #[test]
 fn removal_warns_never_forces_and_keeps_the_main_worktree() {
     let mut ui = open(&ScriptedProvider::new());
     // git's refusal shows in the list: `main` is checked out already.
     ui.open_list(1);
     ui.click("worktree-new");
-    let (input, _) = ui
+    let input = ui
         .cx
-        .read(|cx| ui.switcher().read(cx).form_inputs())
+        .read(|cx| ui.switcher().read(cx).form_branch())
         .unwrap();
     ui.cx
         .update_window(ui.window, |_, window, cx| {
