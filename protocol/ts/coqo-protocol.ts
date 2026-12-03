@@ -1930,7 +1930,7 @@ export type FieldInfo = {
 };
 
 /** What kind of value a field holds, and so how the settings page edits it. */
-export type FieldKind = "boolean" | "string" | "integer" | "number" | "enum" | "string_list";
+export type FieldKind = "boolean" | "string" | "text" | "integer" | "number" | "enum" | "string_list";
 
 /** Who may set a field. */
 export type FieldScope = "workspace" | "user";

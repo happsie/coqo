@@ -285,6 +285,18 @@ pub const PULL_MODE: &str = "git.pull_mode";
 /// `git.auto_fetch_minutes`: fetch every n minutes; `0` (default) is off.
 pub const AUTO_FETCH_MINUTES: &str = "git.auto_fetch_minutes";
 
+/// `git.commit_message_prompt`: how the agent writes the commit message
+/// Draft suggests.
+pub const COMMIT_MESSAGE_PROMPT: &str = "git.commit_message_prompt";
+/// The built-in commit-message guidance: the default of
+/// [`COMMIT_MESSAGE_PROMPT`], and what the drafter falls back to when the
+/// setting is empty.
+pub const DEFAULT_COMMIT_MESSAGE_PROMPT: &str = "\
+Use the Conventional Commits format: `type(scope): summary` on the first line, \
+in the imperative and at most 72 characters, then, only if it helps, a blank line \
+and a short body wrapped at 72 columns. Match the style of the repository's recent \
+commits.";
+
 /// Registers the `git` settings and provides [`Git`], running `git` as
 /// `options` say. Called once, at daemon startup.
 pub fn register(registries: &Registries, options: GitOptions) -> Result<(), KernelError> {
@@ -307,6 +319,15 @@ pub fn register(registries: &Registries, options: GitOptions) -> Result<(), Kern
             Setting::integer(AUTO_FETCH_MINUTES.parse()?, "Fetch every n minutes", 0)
                 .with_description("0 is off. Fetching uses the network and your git credentials.")
                 .with_bounds(Some(0.), Some(1440.)),
+            Setting::text(
+                COMMIT_MESSAGE_PROMPT.parse()?,
+                "Commit message instructions",
+                DEFAULT_COMMIT_MESSAGE_PROMPT,
+            )
+            .with_description(
+                "How the agent writes the commit message Draft suggests. Coqo adds the \
+                 staged diff and the recent commits, and asks for the message only.",
+            ),
         ],
     )?;
     cx.provide::<Git>(Arc::new(Git::new(options)));

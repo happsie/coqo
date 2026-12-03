@@ -43,6 +43,8 @@ pub enum SettingType {
     Boolean,
     /// Free text.
     String,
+    /// Multi-line free text: validated like `String`, edited in a text area.
+    Text,
     /// Whole number, optionally bounded by `minimum` / `maximum`.
     Integer,
     /// Any number, optionally bounded by `minimum` / `maximum`.
@@ -157,6 +159,11 @@ impl Setting {
         s
     }
 
+    /// Multi-line free text (a text area).
+    pub fn text(key: ContributionId, title: impl Into<String>, default: impl Into<String>) -> Self {
+        Self::of(key, title, SettingType::Text, Value::String(default.into()))
+    }
+
     /// Free text.
     pub fn string(
         key: ContributionId,
@@ -219,7 +226,7 @@ impl Setting {
         }
         match self.ty {
             SettingType::Boolean => Value::Bool(false),
-            SettingType::String => Value::String(String::new()),
+            SettingType::String | SettingType::Text => Value::String(String::new()),
             SettingType::Integer | SettingType::Number => Value::from(0),
             SettingType::Enum => self
                 .values
@@ -235,7 +242,7 @@ impl Setting {
     pub fn check_value(&self, value: &Value) -> Result<(), String> {
         let ok = match self.ty {
             SettingType::Boolean => value.is_boolean(),
-            SettingType::String | SettingType::Enum => value.is_string(),
+            SettingType::String | SettingType::Text | SettingType::Enum => value.is_string(),
             SettingType::Integer => value.is_i64() || value.is_u64(),
             SettingType::Number => value.is_number(),
             SettingType::StringList => value
@@ -245,7 +252,7 @@ impl Setting {
         if !ok {
             return Err(match self.ty {
                 SettingType::Boolean => "expected true or false".to_owned(),
-                SettingType::String => "expected text in quotes".to_owned(),
+                SettingType::String | SettingType::Text => "expected text in quotes".to_owned(),
                 SettingType::Enum => format!("expected one of {}", self.values.join(", ")),
                 SettingType::Integer => "expected a whole number".to_owned(),
                 SettingType::Number => "expected a number".to_owned(),

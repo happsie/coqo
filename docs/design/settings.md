@@ -44,6 +44,7 @@ The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two 
 |---|---|
 | boolean | Switch, 42 × 24, radius 12. On: `sage` track, `ground` knob on the right. Off: `border_strong` track, `text_muted` knob on the left. |
 | enum | Segmented choice on a `ground` track (board 8's "Mode"). Each value is a segment, labelled with the value capitalised (`on-save` → "On save"). |
+| text | A multi-line field (4 to 12 rows, then it scrolls) under the row's title and description, full width, `ground` fill, radius 9. Enter inserts a newline. It saves like the single-line fields, and keeps inner newlines. |
 | string, integer, number, string list | A single-line field, 260 px, `ground` fill, radius 9. It saves 0.7 s after the typing pauses, or on submit. A value that doesn't parse ("Enter a whole number.") shows under the row and isn't saved. Lists are comma-separated. |
 
 Every change applies at once (the theme switches live) and is written to the file through the daemon. The file keeps its comments and order.

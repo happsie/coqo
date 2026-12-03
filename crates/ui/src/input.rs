@@ -110,6 +110,8 @@ pub struct PromptInput {
     edge_keys: bool,
     /// Pasting an image is reported.
     paste_images: bool,
+    /// `Enter` submits; off, it inserts a newline.
+    submit_on_enter: bool,
     _events: Subscription,
 }
 
@@ -145,7 +147,9 @@ impl PromptInput {
                 .submit_on_enter(true)
         });
         let events = cx.subscribe(&state, |this, state, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter { shift: false, .. } => cx.emit(PromptInputEvent::Submit),
+            InputEvent::PressEnter { shift: false, .. } if this.submit_on_enter => {
+                cx.emit(PromptInputEvent::Submit)
+            }
             InputEvent::Change => {
                 if this
                     .recalled
@@ -165,6 +169,7 @@ impl PromptInput {
             recalled: None,
             edge_keys: false,
             paste_images: false,
+            submit_on_enter: true,
             _events: events,
         }
     }
@@ -320,6 +325,14 @@ impl PromptInput {
     /// [`PromptInputEvent::PasteImage`].
     pub fn set_paste_images(&mut self, on: bool) {
         self.paste_images = on;
+    }
+
+    /// Whether `Enter` submits (the default) or inserts a newline, as in a
+    /// text area of a form.
+    pub fn set_submit_on_enter(&mut self, submit: bool, cx: &mut Context<Self>) {
+        self.submit_on_enter = submit;
+        self.state
+            .update(cx, |state, cx| state.set_submit_on_enter(submit, cx));
     }
 
     fn key(&self, key: PromptKey, cx: &App) -> bool {

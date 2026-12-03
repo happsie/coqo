@@ -40,6 +40,8 @@ use coqo_ui::gpui::{
     App, AppContext as _, AsyncApp, Context, EventEmitter, Subscription, Task, WeakEntity,
 };
 
+use coqo_git::{COMMIT_MESSAGE_PROMPT, DEFAULT_COMMIT_MESSAGE_PROMPT};
+
 use crate::chat::preferred_provider;
 use crate::daemon::{Daemon, DaemonEvent};
 
@@ -627,18 +629,33 @@ async fn staged_prompt(request: &DraftRequest, cx: &mut AsyncApp) -> Result<Stri
     // A first commit has no history to match.
     .map(|log| log.commits.into_iter().map(|c| c.summary).collect())
     .unwrap_or_default();
-    Ok(prompt(&files, &diffs, &commits))
+    let instructions = cx.update(|cx| {
+        crate::settings::get(cx)
+            .value(COMMIT_MESSAGE_PROMPT, Some(&request.workspace))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    });
+    Ok(prompt(&instructions, &files, &diffs, &commits))
 }
 
 /// The words sent to the agent.
-pub fn prompt(files: &[ChangedFile], diffs: &[String], commits: &[String]) -> String {
-    let mut out = String::from(
+///
+/// `instructions` is how the message should be written (the
+/// `git.commit_message_prompt` setting); blank means the built-in guidance.
+pub fn prompt(
+    instructions: &str,
+    files: &[ChangedFile],
+    diffs: &[String],
+    commits: &[String],
+) -> String {
+    let instructions = match instructions.trim() {
+        "" => DEFAULT_COMMIT_MESSAGE_PROMPT,
+        custom => custom,
+    };
+    let mut out = format!(
         "Write a commit message for the staged changes below.\n\n\
-         Reply with the commit message only: no preamble, no explanation, no code fences. \
-         Use the Conventional Commits format: `type(scope): summary` on the first line, \
-         in the imperative and at most 72 characters, then, only if it helps, a blank line \
-         and a short body wrapped at 72 columns. Match the style of the repository's recent \
-         commits.\n\n\
+         Reply with the commit message only: no preamble, no explanation, no code fences.\n\n\
+         {instructions}\n\n\
          Don't use any tools and don't change any files: everything you need is here.\n",
     );
     if !commits.is_empty() {
@@ -906,7 +923,14 @@ mod tests {
             deletions: 0,
             binary: false,
         }];
-        let text = prompt(&files, &["+more".into()], &["feat(ui): a thing".into()]);
+        // A blank instruction is the built-in guidance.
+        let text = prompt(
+            "  \n",
+            &files,
+            &["+more".into()],
+            &["feat(ui): a thing".into()],
+        );
+        assert!(text.contains(DEFAULT_COMMIT_MESSAGE_PROMPT));
         assert!(text.contains("Conventional Commits"));
         assert!(text.contains("Don't use any tools"));
         assert!(text.contains("- feat(ui): a thing\n"));
@@ -919,6 +943,17 @@ mod tests {
             cut.len() < 140 && cut.ends_with("(cut for length)\n"),
             "{cut}"
         );
+    }
+
+    #[test]
+    fn custom_instructions_replace_the_default_and_the_fixed_rules_stay() {
+        let text = prompt("Write in Swedish.\nPrefix a ticket.", &[], &[], &[]);
+        assert!(text.contains("Write in Swedish.\nPrefix a ticket."));
+        assert!(!text.contains("Conventional Commits"));
+        assert!(text.contains("Write a commit message for the staged changes below."));
+        assert!(text.contains("Reply with the commit message only"));
+        assert!(text.contains("Don't use any tools and don't change any files"));
+        assert!(text.contains("Staged files (0"));
     }
 
     #[test]

@@ -44,7 +44,14 @@ fn register_provides_the_git_service_and_its_settings() {
         .iter()
         .map(|c| c.value.key.to_string())
         .collect();
-    assert_eq!(keys, [crate::PULL_MODE, crate::AUTO_FETCH_MINUTES]);
+    assert_eq!(
+        keys,
+        [
+            crate::PULL_MODE,
+            crate::AUTO_FETCH_MINUTES,
+            crate::COMMIT_MESSAGE_PROMPT
+        ]
+    );
 }
 
 // ---- status -----------------------------------------------------------------

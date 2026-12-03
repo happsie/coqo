@@ -35,6 +35,8 @@ pub enum FieldKind {
     Boolean,
     /// Free text: a text field.
     String,
+    /// Multi-line free text: a text area under the field's title.
+    Text,
     /// A whole number: a text field.
     Integer,
     /// Any number: a text field.
