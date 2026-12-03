@@ -47,6 +47,9 @@
 //!   organization), session modes, and the available slash commands and
 //!   skills.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 pub mod detect;
 mod extensions;
 pub mod launch;

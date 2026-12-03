@@ -11,6 +11,12 @@ rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/happsie/coqo"
 
+[workspace.dependencies]
+# With `attr-macro`, as GPUI's test-support asks for it: one feature set means
+# `cargo test -p coqod` and `--workspace` share one proptest build, and so one
+# build of every test binary above it (#739).
+proptest = { version = "1", features = ["attr-macro"] }
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"

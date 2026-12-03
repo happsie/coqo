@@ -21,9 +21,10 @@ tokio-util = { version = "0.7", features = ["codec"] }
 tracing = "0.1"
 # Zeroes a `Secret` when it is dropped (Apache-2.0/MIT).
 zeroize = "1"
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-proptest = "1"
+proptest.workspace = true
 schemars = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 

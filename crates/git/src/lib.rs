@@ -36,6 +36,9 @@
 //! make a file binary, but `textconv` is not run; blame covers committed
 //! history only.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 mod blame;
 mod cli;
 mod diff;

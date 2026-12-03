@@ -14,6 +14,7 @@ coqo-syntax = { path = "../syntax" }
 # Fast substring search for the references' text prefilter (MIT OR
 # Unlicense; already in the tree through ripgrep's crates).
 memchr = "2"
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 tempfile = "3"

@@ -38,6 +38,7 @@ lsp-types = { version = "0.97", features = ["proposed"] }
 anyhow = "1"
 # Offscreen screenshots in test support; same major version GPUI uses.
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 gpui-kit = { version = "=0.11.0", features = ["test-support"] }

@@ -15,6 +15,7 @@ nix = { version = "0.30", default-features = false, features = ["fs", "user"] }
 thiserror = "2"
 tokio = { version = "1", features = ["net", "process", "rt", "time"] }
 tracing = "0.1"
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 tempfile = "3"

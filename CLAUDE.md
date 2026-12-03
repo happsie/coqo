@@ -60,6 +60,7 @@ Coqo is an agent-first desktop editor written in Rust: a GPUI UI plus a backgrou
   nice -n 19 cargo test -p coqod --test it lifecycle::  # coqod's integration tests
   nice -n 19 cargo clippy -p <crate> --all-targets
   ```
+- **After adding or changing a dependency**, run `cargo hakari generate && cargo hakari manage-deps` and commit the result (docs/testing.md, "Builds"); CI checks it.
 - Spikes: answer the questions in the issue, write `docs/adr/NNNN-<topic>.md` with findings, measurements and a clear **go / fallback** decision, and keep prototype code in `docs/spikes/<id>/`.
 
 ## Choosing a model for subagents

@@ -53,6 +53,9 @@
 //! # Ok::<(), coqo_anchors::AnchorError>(())
 //! ```
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 mod map;
 mod model;
 mod resolve;

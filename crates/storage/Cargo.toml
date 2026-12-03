@@ -16,6 +16,7 @@ dirs = "6"
 # `bundled` compiles SQLite from source, so no system SQLite is needed (CI included).
 rusqlite = { version = "0.43", features = ["bundled"] }
 thiserror = "2"
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 tempfile = "3"

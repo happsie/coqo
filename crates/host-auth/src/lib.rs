@@ -19,6 +19,9 @@
 //!
 //! Tokens are [`Secret`]s: never logged, never returned to the UI.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;

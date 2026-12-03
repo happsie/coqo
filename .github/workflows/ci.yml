@@ -205,12 +205,20 @@ jobs:
 
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
-          tool: cargo-deny@0.22.1
+          tool: cargo-deny@0.22.1,cargo-hakari@0.9.39
 
       # Licences (GPL/AGPL/LGPL are rejected), advisories, bans and sources.
       # Config: deny.toml.
       - name: cargo deny
         run: cargo deny check
+
+      # The workspace-hack crate must match the dependency graph (#739,
+      # .config/hakari.toml). After changing a dependency, run
+      # `cargo hakari generate && cargo hakari manage-deps` and commit both.
+      - name: cargo hakari
+        run: |
+          cargo hakari generate --diff
+          cargo hakari manage-deps --dry-run
 
       # The app icon: the .icns holds every size, and install.sh puts the
       # Linux icons and desktop entry in the user's data dir (#484).

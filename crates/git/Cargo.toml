@@ -13,6 +13,7 @@ coqo-kernel = { path = "../kernel" }
 # Reads (status, diffs, blame, log, refs). MIT OR Apache-2.0. Not git2:
 # libgit2 is GPL with a linking exception.
 gix = { version = "0.91", default-features = false, features = ["status", "blame", "revision", "sha1", "parallel"] }
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 tempfile = "3"

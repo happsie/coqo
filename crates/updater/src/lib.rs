@@ -27,6 +27,9 @@
 //!   and the daemon share.
 //! - [`settings`]: `[updates]` in `settings.toml`.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 pub mod check;
 pub mod http;
 pub mod install;

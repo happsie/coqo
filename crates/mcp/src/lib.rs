@@ -27,6 +27,9 @@
 //! The MCP side is the official Rust SDK (`rmcp`); its types stay inside
 //! this crate, so tools never depend on it.
 
+// The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
+use coqo_workspace_hack as _;
+
 pub mod bridge;
 pub mod registry;
 pub mod resources;

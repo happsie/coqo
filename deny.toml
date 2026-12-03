@@ -7,6 +7,11 @@
 
 [graph]
 all-features = true
+# The generated workspace-hack (#739, .config/hakari.toml) depends directly on
+# many transitive crates, which would make them look like the workspace's own
+# choices to `unmaintained = "workspace"` below. Every crate it names is also
+# reached through a real dependency, so the checks still see all of them.
+exclude = ["coqo-workspace-hack"]
 
 [advisories]
 # RustSec advisory database. Vulnerabilities and yanked crates always fail.

@@ -1,0 +1,87 @@
+# This file contains settings for `cargo hakari`.
+#
+# Why (#739): cargo picks dependency features from the packages it builds, so
+# `cargo test -p coqod` and `cargo test --workspace` built tokio and others
+# with different features, and so rebuilt every crate above them into a
+# second copy: a minute of compiling and ~25 GB per switch. The generated
+# `coqo-workspace-hack` crate turns on the union of features for everyone,
+# so every invocation shares one build. After changing a dependency, run
+# `cargo hakari generate && cargo hakari manage-deps`; CI checks it.
+# See https://docs.rs/cargo-hakari/latest/cargo_hakari/config for a full list of options.
+
+hakari-package = "coqo-workspace-hack"
+
+# Format version for hakari's output. Version 4 requires cargo-hakari 0.9.22 or above.
+dep-format-version = "4"
+
+# Setting workspace.resolver = "2" or higher in the root Cargo.toml is HIGHLY recommended.
+# Hakari works much better with the v2 resolver. (The v2 and v3 resolvers are identical from
+# hakari's perspective, so you're welcome to set either.)
+#
+# For more about the new feature resolver, see:
+# https://blog.rust-lang.org/2021/03/25/Rust-1.51.0.html#cargos-new-feature-resolver
+resolver = "2"
+
+# Add triples corresponding to platforms commonly used by developers here.
+# https://doc.rust-lang.org/rustc/platform-support.html
+# Coqo's release targets (release.yml).
+platforms = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+]
+
+# Write out exact versions rather than a semver range. (Defaults to false.)
+# exact-versions = true
+
+# Crates whose features turn on test-only code. hakari takes features from
+# dev-dependencies too, so without this the release `coqo` would build GPUI
+# with `test-support`. Every crate that builds GPUI for tests turns
+# `test-support` on itself, so leaving these out doesn't split builds.
+# (tokio stays in, with `test-util`: it only adds the paused clock, which
+# does nothing unless a test calls `tokio::time::pause`.)
+[final-excludes]
+third-party = [
+    { name = "proptest" },
+    # Only GPUI-based code uses image, and GPUI's test-support adds features
+    # under it (bytemuck, rgb) that the workspace-hack can't see once GPUI is
+    # excluded. Left in, `-p coqod` and `--workspace` built the workspace-hack
+    # two ways, and so every Coqo crate twice.
+    { name = "image" },
+    { name = "gpui-base", path = "third_party/gpui-base" },
+    { name = "gpui-component", path = "third_party/gpui-component" },
+    { name = "gpui-component-macros" },
+    { name = "gpui-fast" },
+    { name = "gpui-fast-apple" },
+    { name = "gpui-fast-linux" },
+    { name = "gpui-fast-macos" },
+    { name = "gpui-fast-macros" },
+    { name = "gpui-fast-platform" },
+    { name = "gpui-fast-scheduler" },
+    { name = "gpui-fast-web" },
+    { name = "gpui-fast-wgpu" },
+    { name = "gpui-fast-windows" },
+    { name = "gpui-kit" },
+    { name = "gpui-kit-assets" },
+    { name = "gpui-pre" },
+    { name = "gpui-pre-apple" },
+    { name = "gpui-pre-bench-metrics" },
+    { name = "gpui-pre-collections" },
+    { name = "gpui-pre-derive-refineable" },
+    { name = "gpui-pre-http-client" },
+    { name = "gpui-pre-ios" },
+    { name = "gpui-pre-linux" },
+    { name = "gpui-pre-macos" },
+    { name = "gpui-pre-macros" },
+    { name = "gpui-pre-platform" },
+    { name = "gpui-pre-refineable" },
+    { name = "gpui-pre-reqwest" },
+    { name = "gpui-pre-scheduler" },
+    { name = "gpui-pre-shared-string" },
+    { name = "gpui-pre-sum-tree" },
+    { name = "gpui-pre-util" },
+    { name = "gpui-pre-web" },
+    { name = "gpui-pre-wgpu" },
+    { name = "gpui-pre-windows" },
+    { name = "gpui-pre-ztracing" },
+    { name = "gpui-pre-ztracing-macro" },
+]
