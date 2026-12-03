@@ -26,10 +26,8 @@ use coqo_protocol::methods::skeletons::{
     self as skm, CreateSkeletonParams, SCHEMA_JSON, SCHEMA_URI, Skeleton, SkeletonState,
     SkeletonVerdict,
 };
-use coqo_protocol::methods::workspace::WorkspaceInfo;
 use serde_json::{Map, Value, json};
 
-use super::absolute;
 use crate::registry::{BoxFuture, Tool, ToolContext, ToolDefinition, ToolError, ToolOutput};
 
 /// The sentence that makes the tool the plan's approval in plan mode
@@ -59,7 +57,7 @@ fn schema() -> Value {
 /// What the agent reads about a revision that ended: the daemon sends it
 /// with the session's next prompt, since no tool call waits for a review
 /// (#560).
-pub fn outcome_text(s: &Skeleton, ws: Option<&WorkspaceInfo>) -> String {
+pub fn outcome_text(s: &Skeleton) -> String {
     let name = format!("skeleton `{}` revision {}", s.id, s.revision);
     let mut lines = Vec::new();
     let o = s.outcome.as_ref();
@@ -77,9 +75,10 @@ pub fn outcome_text(s: &Skeleton, ws: Option<&WorkspaceInfo>) -> String {
             ));
         }
         (_, Some(SkeletonVerdict::Approved)) => lines.push(format!(
-            "The user approved {name}. It is the contract for the change: implement it as \
-             approved, with the decisions as answered below; if it has to differ, propose a new \
-             revision first."
+            "The user approved {name}. It is the contract for the change: Coqo wrote nothing, \
+             so write the code now, as the approved steps say (with the user's edits below) and \
+             with the decisions as answered below; if it has to differ, propose a new revision \
+             first."
         )),
         (_, Some(SkeletonVerdict::ChangesRequested)) => lines.push(format!(
             "The user sent {name} back with changes requested. Write nothing yet: revise the \
@@ -150,21 +149,6 @@ pub fn outcome_text(s: &Skeleton, ws: Option<&WorkspaceInfo>) -> String {
                 e.diff.trim_end()
             ));
         }
-        if !o.written.is_empty() {
-            let files: Vec<String> = o
-                .written
-                .iter()
-                .map(|w| {
-                    let path =
-                        ws.map_or_else(|| w.path.clone(), |ws| absolute(ws, w.root, &w.path));
-                    format!("- {path} ({})", w.change.as_str())
-                })
-                .collect();
-            lines.push(format!(
-                "Coqo wrote the approved stubs into the worktree; build on them:\n{}",
-                files.join("\n")
-            ));
-        }
         if let Some(mode) = &o.mode {
             lines.push(format!(
                 "Coqo switched the session to `{mode}` mode for the build; do not call \
@@ -192,14 +176,16 @@ impl Tool for ProposeSkeletonTool {
                  {PLAN_MODE} The review is the approval. The call returns once the skeleton \
                  is up for review, without waiting for it: then end your turn. When the user \
                  approves it, sends it back or abandons it, the outcome, with their answers \
-                 and comments, comes to you as their next message. A skeleton has `shape` \
-                 elements (each file to add, modify, remove or move, with a `stub`: the whole \
-                 file as it will be, new declarations with a one-line doc comment each and bodies unimplemented) and \
-                 `flow` elements (one anchor on the existing code the logic goes into, and its \
-                 intent steps in the order the code runs, each `after_line` of it; logic in a \
-                 second place is a second element), plus `decisions` that are the user's, each on the \
+                 and comments, comes to you as their next message. A skeleton is text only, \
+                 no code: every element is one-line intent steps, each with an optional \
+                 `detail` for the longer explanation. `flow` elements say what goes into \
+                 existing code (one anchor on the code it goes into, and its steps in the order \
+                 the code runs, each `after_line` of it; code in a second place is a second \
+                 element, and a new public name or signature is a step that says it in words); \
+                 `shape` elements are files to add, remove or move, with steps saying what each \
+                 holds or why it goes. Plus `decisions` that are the user's, each on the \
                  elements it is about. Refer to criteria from set_acceptance_criteria by id in \
-                 `criteria_refs`. It writes nothing. The whole skeleton is checked: if \
+                 `criteria_refs`. Neither proposing nor approving writes anything. The whole skeleton is checked: if \
                  anything is wrong, nothing is proposed and every problem is listed with its \
                  JSON path, so fix them all and call it again. Proposing again (after changes \
                  were requested, or while one is under review) makes the next revision. The \

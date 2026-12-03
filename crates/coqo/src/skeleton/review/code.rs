@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The stub diff as code (#610): the shown file in a read-only
+//! The review's files as code (#610, text only since #753): the shown file in a read-only
 //! [`CodeEditor`], with the markers and the in-code card of file tabs.
 //!
 //! - **One file at a time**, as the walkthrough player shows its step's
 //!   file: the file bar above the code names it and moves between files;
 //!   the outline, **Next unseen** and the cards go to the file they need.
-//! - **The text** is the file's [`Doc`]: the unified diff with the steps as
-//!   lines of their own. Labels stand in for line numbers (the old and new
-//!   numbers and the sign), added and removed lines are tinted as in the
-//!   diff, and the code is highlighted per side, as the rows were.
+//! - **The text** is the file's [`Doc`]: a flow's file as it is, or a
+//!   shape's steps alone, with the steps as lines of their own. Labels
+//!   stand in for line numbers, and the code is highlighted.
 //! - **Markers**: a step's number badge on its line (green when r2 added
 //!   it, rose for what it replaced); a decision's ◆ on the line it is
 //!   anchored to (sand while open, sage once answered); a comment's bubble;
@@ -71,7 +70,7 @@ impl SkeletonReview {
             .iter()
             .rev()
             .find_map(|r| match r.kind {
-                RowKind::Header(fi) | RowKind::Moved(fi) | RowKind::StubEditor(fi) => Some(fi),
+                RowKind::Header(fi) => Some(fi),
                 _ => None,
             })
     }
@@ -424,13 +423,19 @@ impl SkeletonReview {
                 StepChange::Removed | StepChange::Old => p.rose.hsla(),
                 StepChange::Same => vivid,
             };
+            // A step with a longer explanation: its card opens it (#753).
+            let label = if g.detail.is_some() {
+                format!("{}\u{25be}", g.number)
+            } else {
+                g.number.to_string()
+            };
             wanted.push((
                 format!("s:{element}:{}:{:?}", g.step, g.change),
                 target,
                 CodeMarker {
                     range: span(li, li),
                     color,
-                    label: Some(g.number.to_string().into()),
+                    label: Some(label.into()),
                     priority: layer::STEP,
                     band: Some(if open { STEP_BAND_OPEN } else { STEP_BAND }),
                     outline: open.then_some(color),
@@ -530,7 +535,7 @@ impl SkeletonReview {
         }
         // The session's pinned questions: every line of their range.
         let f = &self.files[fi];
-        if f.change != Some(skm::ShapeChange::Add) {
+        if f.shape.is_none() {
             let worktree_path = f.orig_path.as_deref().unwrap_or(&f.path);
             let lines = f.lines();
             for q in self.pinned(cx) {
@@ -671,12 +676,9 @@ impl SkeletonReview {
             .rows
             .rows
             .iter()
-            .filter(|r| matches!(r.kind, RowKind::Header(f) | RowKind::Moved(f) if f == fi))
+            .filter(|r| matches!(r.kind, RowKind::Header(f) if f == fi))
             .filter_map(|r| r.probe.clone())
             .collect();
-        if self.stub_edit.as_ref().is_some_and(|e| e.file == fi) {
-            return out;
-        }
         let (Some(doc), Some(editor)) = (self.docs.get(fi).and_then(Option::as_ref), self.editor())
         else {
             return out;
@@ -707,9 +709,8 @@ impl SkeletonReview {
         if self.card.is_some() && self.card_file() != Some(fi) {
             self.leave_card(window, cx);
         }
-        let editing = self.stub_edit.as_ref().is_some_and(|e| e.file == fi);
         let has_doc = self.docs.get(fi).is_some_and(Option::is_some);
-        if editing || !has_doc {
+        if !has_doc {
             self.drop_overlay(cx);
             return;
         }
@@ -893,8 +894,7 @@ impl SkeletonReview {
             .into_any_element()
     }
 
-    /// The stub diff's pane: the shown file's bar, then its code (or the
-    /// stub editor, or a moved file's note).
+    /// The shown file's pane: its bar, then its code and steps.
     pub(super) fn render_pane(
         &mut self,
         s: &Skeleton,
@@ -921,22 +921,13 @@ impl SkeletonReview {
                     if self.error.is_some() {
                         ""
                     } else {
-                        "Loading the stubs…"
+                        "Loading the files…"
                     },
                 ))
                 .into_any_element();
         }
         let fi = self.shown.min(self.files.len() - 1);
-        let moved = self
-            .rows
-            .rows
-            .iter()
-            .find(|r| matches!(r.kind, RowKind::Moved(f) if f == fi))
-            .map(|r| r.decisions.clone());
-        let header = match &moved {
-            Some(decisions) => self.render_moved(s, fi, decisions.clone(), cx),
-            None => self.render_file_header(s, fi, cx),
-        };
+        let header = self.render_file_header(s, fi, cx);
         let nav = (self.files.len() > 1).then(|| self.render_file_nav(cx));
         let bar = div()
             .flex()
@@ -944,44 +935,16 @@ impl SkeletonReview {
             .bg(p.panel_raised.hsla())
             .children(nav)
             .child(div().flex_1().min_w_0().child(header));
-        let body: AnyElement = if self.stub_edit.as_ref().is_some_and(|e| e.file == fi) {
-            self.render_stub_editor(body_bg, cx)
-        } else if let Some(Some(code)) = self.editors.get(fi)
-            && self.docs.get(fi).is_some_and(Option::is_some)
-        {
-            div()
+        let body: AnyElement = match self.editors.get(fi) {
+            Some(Some(code)) if self.docs.get(fi).is_some_and(Option::is_some) => div()
                 .id("skeleton-code")
                 .test_support()
                 .flex_1()
                 .min_h_0()
                 .pt(px(6.))
                 .child(code.editor.clone())
-                .into_any_element()
-        } else {
-            // A file that only moves: its bar says all; its decision's card
-            // shows under it.
-            let card = (matches!(&self.card, Some(Card::Decision(_)))
-                && self.card_file() == Some(fi))
-            .then(|| {
-                let review = cx.entity();
-                self.card_view
-                    .get_or_insert_with(|| cx.new(|cx| ReviewCard::new(&review, cx)))
-                    .clone()
-            });
-            div()
-                .id("skeleton-moved-body")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .p(px(16.))
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .text_size(px(12.5))
-                .text_color(p.text_muted.hsla())
-                .child("Nothing in the file changes; it only moves.")
-                .children(card.map(|c| div().max_w(px(620.)).child(c)))
-                .into_any_element()
+                .into_any_element(),
+            _ => div().flex_1().into_any_element(),
         };
         pane.child(bar).child(body).into_any_element()
     }

@@ -1,6 +1,6 @@
 # 36. Skeletons: the schema, revisions, the review state and `propose_skeleton`
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR 0051](0051-text-only-skeletons.md): a skeleton is text only, and approval writes nothing (the stub, its checks and writing the stubs on approval)
 - **Date:** 2026-11-29
 - **Issue:** #274; approving, sending back, the draft edits and abandoning are #275's (the section *Ending a proposal*). Builds on [ADR 0013](0013-anchors.md) (anchors), [ADR 0014](0014-editor-tools-and-mod-tools.md) (core tools), [ADR 0016](0016-anchored-questions.md) (blocking tools and `needs_input`), [ADR 0019](0019-alert-engine.md) (alerts), [ADR 0020](0020-walkthroughs.md) (a draft checked in full) and [ADR 0035](0035-skeleton-plan-mode.md) (spike S8: plan mode). The review UI is #278's, and the chat card is #282's.
 

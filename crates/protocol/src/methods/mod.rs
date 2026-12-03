@@ -267,12 +267,8 @@ pub mod codes {
     /// answered or an element not seen. `data` is
     /// [`ReviewGaps`](super::skeletons::ReviewGaps).
     pub const SKELETON_NOT_REVIEWED: i64 = 2304;
-    /// The skeleton cannot be written as approved: a file it changes
-    /// changed since the proposal (or one it adds is there now), or has
-    /// unsaved changes in an editor. Nothing was written and the revision
-    /// is still under review; `data` is
-    /// [`SkeletonConflicts`](super::skeletons::SkeletonConflicts).
-    pub const SKELETON_CONFLICT: i64 = 2305;
+    // 2305 was SKELETON_CONFLICT, while approving wrote stubs (until
+    // #753); not to be reused.
 
     /// There is no keychain to keep secrets in: no Secret Service on Linux
     /// (GNOME Keyring, KWallet, KeePassXC), or an unsupported platform.

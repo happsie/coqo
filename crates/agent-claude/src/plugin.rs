@@ -265,6 +265,7 @@ mod tests {
         for def in [
             "ElementDraft",
             "ShapeDraft",
+            "ShapeStepDraft",
             "FlowDraft",
             "FlowAnchorDraft",
             "FlowStepDraft",
@@ -297,7 +298,12 @@ mod tests {
             // Flow steps are decisions, not wiring or details.
             "Every step is something the user could disagree with",
             "wiring, registration, docs edits or test lists",
-            "belong in the shape stubs or are left out",
+            "they are left out, or a new file's step",
+            // Text only (#753): no code, a detail for the longer reason.
+            "there is no code in it",
+            "Never put code in either",
+            "There is no `modify`",
+            "Coqo wrote nothing",
             // Decisions gate Approve.
             "Approve waits until the user has answered every entry",
             "Never filler",

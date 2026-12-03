@@ -12,9 +12,10 @@
 //!    as such.
 //! 2. [`check`]: what the schema cannot say: unique and well-formed ids, a
 //!    `shape` element with a shape and a `flow` element with a flow, what
-//!    each change needs (`stub`, `moved_from`), flow steps inside their
-//!    anchor and in the order the code runs, decisions' options and
-//!    `element_refs`, and `criteria_refs` naming the session's criteria.
+//!    each change needs (`moved_from`; no `modify`: that is a flow), flow
+//!    steps inside their anchor and in the order the code runs, decisions'
+//!    options and `element_refs`, and `criteria_refs` naming the session's
+//!    criteria. A skeleton is text only (#753): a `stub` is refused.
 //!
 //! The service adds what needs the workspace: paths inside it, targets
 //! that exist (or do not, for `add` and a move's destination), and flow
@@ -26,8 +27,9 @@ use coqo_protocol::methods::agents::AcceptanceCriterion;
 use coqo_protocol::methods::questions::MAX_ANCHOR_LINES;
 use coqo_protocol::methods::skeletons::{
     DecisionDraft, ElementDraft, ElementKind, FlowAnchorDraft, FlowDraft, FlowStepDraft,
-    MAX_DECISIONS, MAX_ELEMENTS, MAX_FLOW_STEPS, MAX_ID, MAX_LINE, MAX_OPTIONS, MAX_STUB, MAX_TEXT,
-    MAX_TITLE, ShapeChange, ShapeDraft, SkeletonDraft, SkeletonProblem,
+    MAX_DECISIONS, MAX_DETAIL, MAX_ELEMENTS, MAX_FLOW_STEPS, MAX_ID, MAX_LINE, MAX_OPTIONS,
+    MAX_SHAPE_STEPS, MAX_TEXT, MAX_TITLE, ShapeChange, ShapeDraft, ShapeStepDraft, SkeletonDraft,
+    SkeletonProblem,
 };
 use serde_json::Value;
 
@@ -72,9 +74,18 @@ pub(crate) fn problems(pr: Problems) -> Vec<SkeletonProblem> {
         .collect()
 }
 
+/// The changes a proposal may make to a file: `modify` is only in
+/// revisions from before skeletons were text only (#753).
 fn changes() -> Vec<(&'static str, ShapeChange)> {
-    ShapeChange::ALL.iter().map(|c| (c.as_str(), *c)).collect()
+    ShapeChange::ALL
+        .iter()
+        .filter(|c| **c != ShapeChange::Modify)
+        .map(|c| (c.as_str(), *c))
+        .collect()
 }
+
+/// What `modify` is now.
+const MODIFY: &str = "`modify` is not a shape change: say what changes in an existing file with a `flow` element anchored on the code it goes into (a new public name or signature is a step there)";
 
 /// Pass 1: the draft's shape. Fields that are wrong get placeholders so
 /// the other passes can go on; [`Broken`] says which.
@@ -108,7 +119,7 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> (SkeletonDraft, Broken) {
         if items.is_empty() {
             pr.add(
                 "elements",
-                "is empty; a skeleton needs at least one element (a shape stub or a flow of steps)",
+                "is empty; a skeleton needs at least one element (a flow of steps, or a file with its steps)",
             );
         }
         if items.len() > MAX_ELEMENTS {
@@ -147,9 +158,70 @@ pub(crate) fn parse(v: &Value, pr: &mut Problems) -> (SkeletonDraft, Broken) {
 fn line(o: &Obj<'_>, name: &str, pr: &mut Problems) -> String {
     let text = o.text(name, MAX_LINE, true, pr);
     if text.contains('\n') {
-        pr.add(o.at(name), "must be one line");
+        pr.add(
+            o.at(name),
+            "must be one line; put the longer explanation in `detail`",
+        );
     }
     text
+}
+
+/// A step's optional `detail`: trimmed, at most [`MAX_DETAIL`] bytes;
+/// empty is none.
+fn detail(o: &Obj<'_>, pr: &mut Problems) -> Option<String> {
+    let text = o.string("detail", false, pr)?.trim().to_owned();
+    if text.len() > MAX_DETAIL {
+        pr.add(
+            o.at("detail"),
+            format!(
+                "is {} bytes; keep it to {MAX_DETAIL} or fewer: a few short paragraphs",
+                text.len()
+            ),
+        );
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+/// The steps array of a shape or a flow at `at`, each with the fields in
+/// `fields`, parsed by `step`.
+fn steps<T>(
+    o: &Obj<'_>,
+    max: usize,
+    what: &str,
+    fields: &[&str],
+    pr: &mut Problems,
+    mut step: impl FnMut(&Obj<'_>, &mut Problems) -> T,
+) -> Vec<T> {
+    let mut out = Vec::new();
+    let Some(items) = o.array("steps", true, pr) else {
+        return out;
+    };
+    let at = o.at("steps");
+    if items.is_empty() {
+        pr.add(&at, format!("is empty; {what} has at least one step"));
+    }
+    if items.len() > max {
+        pr.add(
+            &at,
+            format!(
+                "has {} steps; at most {max} (steps are what the user could disagree with, not details)",
+                items.len()
+            ),
+        );
+    }
+    for (k, v) in items.iter().enumerate() {
+        let path = index(&at, k);
+        if let Some(s) = Obj::new(v, &path, "a step", fields, &[], pr) {
+            out.push(step(&s, pr));
+        }
+    }
+    out
+}
+
+fn step_id(s: &Obj<'_>, pr: &mut Problems) -> String {
+    s.string("id", true, pr)
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
 }
 
 fn parse_element(
@@ -216,7 +288,7 @@ fn parse_shape(v: &Value, path: &str, pr: &mut Problems) -> Option<ShapeDraft> {
         v,
         path,
         "a shape",
-        &["path", "root", "change", "moved_from", "stub"],
+        &["path", "root", "change", "moved_from", "stub", "steps"],
         &[],
         pr,
     )?;
@@ -228,37 +300,42 @@ fn parse_shape(v: &Value, path: &str, pr: &mut Problems) -> Option<ShapeDraft> {
         pr.add(o.at("path"), "is empty");
     }
     let root = o.root(pr);
-    let change = choice(o.get("change"), &o.at("change"), "a change", &changes(), pr);
+    let change = if o.get("change").and_then(Value::as_str) == Some("modify") {
+        pr.add(o.at("change"), MODIFY);
+        None
+    } else {
+        choice(o.get("change"), &o.at("change"), "a change", &changes(), pr)
+    };
     let moved_from = o
         .string("moved_from", false, pr)
         .map(|s| s.trim().to_owned());
     if moved_from.as_deref() == Some("") {
         pr.add(o.at("moved_from"), "is empty");
     }
-    let stub = o.string("stub", false, pr).map(str::to_owned);
-    if let Some(stub) = &stub {
-        if stub.trim().is_empty() {
-            pr.add(
-                o.at("stub"),
-                "is empty; give the declarations, or leave it out",
-            );
-        }
-        if stub.len() > MAX_STUB {
-            pr.add(
-                o.at("stub"),
-                format!(
-                    "is {} bytes; at most {MAX_STUB}: a file this large is a reason to split the change",
-                    stub.len()
-                ),
-            );
-        }
+    if o.get("stub").is_some() {
+        pr.add(
+            o.at("stub"),
+            "a skeleton is text only, with no code: leave the stub out and say what the file holds in `steps`, each public name and signature in words",
+        );
     }
+    let steps = steps(
+        &o,
+        MAX_SHAPE_STEPS,
+        "a shape element",
+        &["id", "text", "detail"],
+        pr,
+        |s, pr| ShapeStepDraft {
+            id: step_id(s, pr),
+            text: line(s, "text", pr),
+            detail: detail(s, pr),
+        },
+    );
     Some(ShapeDraft {
         path: file.to_owned(),
         root,
-        change: change.unwrap_or(ShapeChange::Modify),
+        change: change.unwrap_or(ShapeChange::Add),
         moved_from: moved_from.filter(|m| !m.is_empty()),
-        stub: stub.filter(|s| !s.trim().is_empty()),
+        steps,
     })
 }
 
@@ -274,37 +351,19 @@ fn parse_flow(v: &Value, path: &str, pr: &mut Problems) -> Option<FlowDraft> {
         }
         Some(v) => parse_anchor(v, &o.at("anchor"), pr),
     };
-    let mut steps = Vec::new();
-    if let Some(items) = o.array("steps", true, pr) {
-        let at = o.at("steps");
-        if items.is_empty() {
-            pr.add(&at, "is empty; a flow element has at least one intent step");
-        }
-        if items.len() > MAX_FLOW_STEPS {
-            pr.add(
-                &at,
-                format!(
-                    "has {} steps; at most {MAX_FLOW_STEPS} (steps are decisions the user could disagree with, not details)",
-                    items.len()
-                ),
-            );
-        }
-        for (k, v) in items.iter().enumerate() {
-            let path = index(&at, k);
-            let Some(s) = Obj::new(v, &path, "a step", &["id", "text", "after_line"], &[], pr)
-            else {
-                continue;
-            };
-            steps.push(FlowStepDraft {
-                id: s
-                    .string("id", true, pr)
-                    .map(|s| s.trim().to_owned())
-                    .unwrap_or_default(),
-                text: line(&s, "text", pr),
-                after_line: s.integer("after_line", 1, pr),
-            });
-        }
-    }
+    let steps = steps(
+        &o,
+        MAX_FLOW_STEPS,
+        "a flow element",
+        &["id", "text", "detail", "after_line"],
+        pr,
+        |s, pr| FlowStepDraft {
+            id: step_id(s, pr),
+            text: line(s, "text", pr),
+            detail: detail(s, pr),
+            after_line: s.integer("after_line", 1, pr),
+        },
+    );
     Some(FlowDraft {
         anchor: anchor?,
         steps,
@@ -460,6 +519,12 @@ pub(crate) fn check(
                 unique(&mut steps, &s.id, path, "step", &format!("s{}", k + 1), pr);
             }
         }
+        if let Some(shape) = &e.shape {
+            for (k, s) in shape.steps.iter().enumerate() {
+                let path = key(&index(&key(&key(&at, "shape"), "steps"), k), "id");
+                unique(&mut steps, &s.id, path, "step", &format!("p{}", k + 1), pr);
+            }
+        }
     }
     let mut decisions = HashMap::new();
     for (i, d) in draft.decisions.iter().enumerate() {
@@ -572,7 +637,7 @@ fn check_kind(e: &ElementDraft, at: &str, broken: &Broken, i: usize, pr: &mut Pr
             if !has_shape {
                 pr.add(
                     key(at, "shape"),
-                    "is required for a `shape` element: {\"path\", \"change\", \"stub\"}",
+                    "is required for a `shape` element: {\"path\", \"change\", \"steps\"}",
                 );
             }
             if has_flow {
@@ -609,16 +674,7 @@ fn check_shape(s: &ShapeDraft, at: &str, pr: &mut Problems) {
         );
     }
     match s.change {
-        ShapeChange::Add | ShapeChange::Modify if s.stub.is_none() => pr.add(
-            key(at, "stub"),
-            format!(
-                "is required for `{change}`: the whole file as it will be, new declarations with a one-line doc comment each and bodies unimplemented"
-            ),
-        ),
-        ShapeChange::Remove if s.stub.is_some() => pr.add(
-            key(at, "stub"),
-            "a removed file has no stub; leave it out",
-        ),
+        ShapeChange::Modify => pr.add(key(at, "change"), MODIFY),
         ShapeChange::Move => match &s.moved_from {
             None => pr.add(
                 key(at, "moved_from"),
@@ -627,7 +683,7 @@ fn check_shape(s: &ShapeDraft, at: &str, pr: &mut Problems) {
             Some(from) if from.trim_start_matches("./") == s.path.trim_start_matches("./") => {
                 pr.add(
                     key(at, "moved_from"),
-                    "is the same as path; a file that stays where it is is `modify`",
+                    "is the same as path; what changes in a file that stays where it is is a `flow` element",
                 );
             }
             Some(_) => {}
@@ -698,7 +754,9 @@ mod tests {
             "criteria_refs": ["AC1"],
             "elements": [{
                 "id": "api", "role": "The entry point", "kind": "shape",
-                "shape": { "path": "src/refund.rs", "change": "add", "stub": "pub fn refund() { todo!() }" },
+                "shape": { "path": "src/refund.rs", "change": "add", "steps": [
+                    { "id": "p1", "text": "`refund(order, amount)`", "detail": "Partial or whole." },
+                ] },
             }, {
                 "id": "checks", "role": "Guard the amount", "kind": "flow",
                 "flow": {
@@ -751,12 +809,14 @@ mod tests {
         v["id"] = json!("x");
         v["title"] = json!(" ");
         v["criteria_refs"] = json!(["AC1", "AC9"]);
-        v["elements"][0]["shape"]["change"] = json!("remove");
+        v["elements"][0]["shape"]["stub"] = json!("pub fn refund() {}");
+        v["elements"][0]["shape"]["steps"][0]["detail"] = json!("x".repeat(5000));
         v["criteriaRefs"] = json!(["AC1"]);
         v["elements"][1]["id"] = json!("api");
         v["elements"][1]["flow"]["steps"][1]["after_line"] = json!(12);
         v["elements"][1]["flow"]["steps"][2]["id"] = json!("s1");
-        v["elements"][1]["shape"] = json!({ "path": "x.rs", "change": "add", "stub": "x" });
+        v["elements"][1]["shape"] =
+            json!({ "path": "x.rs", "change": "add", "steps": [{ "id": "x1", "text": "x" }] });
         v["elements"].as_array_mut().unwrap().push(json!({
             "id": "bad id!", "role": "two\nlines", "kind": "shape",
         }));
@@ -771,7 +831,8 @@ mod tests {
             "elements[1].id: `api` is also the id of elements[0]; element ids must be unique",
             "elements[1].flow.steps[2].id: `s1` is also the id of elements[1].flow.steps[0]; step ids must be unique",
             "elements[2].id: `bad id!` is not a valid element id",
-            "elements[0].shape.stub: a removed file has no stub; leave it out",
+            "elements[0].shape.stub: a skeleton is text only, with no code",
+            "elements[0].shape.steps[0].detail: is 5000 bytes; keep it to 4096 or fewer",
             "elements[1].shape: only a `shape` element has a shape",
             "elements[1].flow.steps[1].after_line: 12 is outside the anchor (lines 3-9)",
             "elements[2].shape: is required for a `shape` element",
@@ -790,16 +851,21 @@ mod tests {
 
     #[test]
     fn each_change_needs_its_fields() {
-        let shape = |s: Value| {
+        let shape = |mut s: Value| {
+            if s.get("steps").is_none() {
+                s["steps"] = json!([{ "id": "p1", "text": "Why" }]);
+            }
             let mut v = draft();
             v["elements"][0]["shape"] = s;
             run(&v).1
         };
         assert_eq!(
             shape(json!({ "path": "a.rs", "change": "modify" })),
-            [
-                "elements[0].shape.stub: is required for `modify`: the whole file as it will be, new declarations with a one-line doc comment each and bodies unimplemented"
-            ]
+            [format!("elements[0].shape.change: {MODIFY}")]
+        );
+        assert_eq!(
+            shape(json!({ "path": "a.rs", "change": "add", "steps": [] })),
+            ["elements[0].shape.steps: is empty; a shape element has at least one step"]
         );
         assert_eq!(
             shape(json!({ "path": "a.rs", "change": "move" })),
@@ -808,23 +874,21 @@ mod tests {
         assert_eq!(
             shape(json!({ "path": "a.rs", "change": "move", "moved_from": "./a.rs" })),
             [
-                "elements[0].shape.moved_from: is the same as path; a file that stays where it is is `modify`"
+                "elements[0].shape.moved_from: is the same as path; what changes in a file that stays where it is is a `flow` element"
             ]
         );
         assert_eq!(
-            shape(json!({ "path": "a.rs", "change": "add", "stub": "x", "moved_from": "b.rs" })),
+            shape(json!({ "path": "a.rs", "change": "add", "moved_from": "b.rs" })),
             ["elements[0].shape.moved_from: only a `move` has moved_from; this change is `add`"]
         );
         assert!(
             shape(json!({ "path": "a.rs", "change": "move", "moved_from": "b.rs" })).is_empty()
         );
         assert!(shape(json!({ "path": "a.rs", "change": "remove" })).is_empty());
-        // A bad change is said once, not again as a missing stub.
+        // A bad change is said once.
         assert_eq!(
             shape(json!({ "path": "a.rs", "change": "edit" })),
-            [
-                "elements[0].shape.change: `edit` is not a change; use one of add, modify, remove, move"
-            ]
+            ["elements[0].shape.change: `edit` is not a change; use one of add, remove, move"]
         );
     }
 
@@ -849,7 +913,7 @@ mod tests {
             run(&v).1,
             [
                 "elements[1].flow.anchor.end_line: 2 is before start_line 5",
-                "elements[1].flow.steps: is empty; a flow element has at least one intent step",
+                "elements[1].flow.steps: is empty; a flow element has at least one step",
             ]
         );
     }
