@@ -57,7 +57,7 @@ The popover is a floating card over the code, 620 px wide at most. It is placed 
 
 - It goes below the anchored lines with an 8 px gap, and a `surface` caret at 40 px from its left edge points up at the lines.
 - If it doesn't fit below but fits above, it goes above with the caret pointing down.
-- If it fits on neither side, it goes on the roomier side and its content scrolls. It never covers the lines it asks about.
+- If it is taller than the editor (a laptop screen, or a card that grew), it goes below and takes all of the editor but the anchored lines: the editor scrolls them to the top and the card's content scrolls. It never covers the lines it asks about, except that under many lines it still gets 60 % of the editor and the first of them scroll out of view. (It used to go on the roomier side, which left it half a laptop's editor at best.)
 
 The board draws the popover inline, with the code pushed apart around it (a view zone). gpui-component's editor has no view zones, so Coqo floats it and scrolls the anchor near the top when it is opened instead. Follow-up: #228.
 

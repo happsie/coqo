@@ -2356,7 +2356,7 @@ impl FileEditor {
         let focus = step.focus.take();
         step.placed = true;
         editor.update(cx, |editor, cx| {
-            editor.set_overlay(anchor, view, cx);
+            editor.set_shrinking_overlay(anchor, view, cx);
             if reveal
                 && let Some(marker) = marker
                 && let Some(range) = editor.marker_range(marker, cx)
@@ -2381,7 +2381,9 @@ impl FileEditor {
             .filter(|id| editor.read(cx).markers().iter().any(|m| m.id == *id));
         let anchor = overlay_anchor(marker, step.lines.clone());
         let view = step.view.clone();
-        editor.update(cx, |editor, cx| editor.set_overlay(anchor, view, cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_shrinking_overlay(anchor, view, cx)
+        });
     }
 
     /// The 0-based line of the primary cursor, once open.
