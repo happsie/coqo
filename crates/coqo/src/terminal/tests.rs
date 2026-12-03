@@ -714,6 +714,23 @@ fn sample_screen() -> Screen {
         plain(7, ": 1 flaky test retried"),
     ]);
     rows.push(vec![styled(0, "error", 1, flags::BOLD), plain(5, ": none")]);
+    // A starship prompt: OS, git and language icons (Nerd Font, some in the
+    // supplementary private-use plane), git status arrows and marks.
+    let starship = [
+        (0, "\u{F08DB} happsie ", 7),
+        (17, "\u{F0219} ~/code/coqo ", 3),
+        (32, "\u{F418} main \u{21E1}1\u{21E3}2\u{2718}\u{2714} ", 2),
+        (50, "\u{E7A8} v1.91 \u{E627} \u{E718} \u{E61E} \u{E70E} ", 6),
+        (66, "\u{F43A} 18:42 ", 5),
+        (74, "\u{23FB} \u{F033D} \u{F08C7} \u{F111B}", 4),
+    ];
+    rows.push(
+        starship
+            .into_iter()
+            .map(|(col, text, fg)| styled(col, text, fg, 0))
+            .collect(),
+    );
+    rows.push(vec![styled(0, "\u{F105} ", 2, flags::BOLD)]);
     let mut p = prompt(0);
     p.push(plain(19, ""));
     rows.push(p);

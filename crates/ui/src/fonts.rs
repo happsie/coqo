@@ -35,3 +35,48 @@ pub fn register(cx: &mut App) {
         eprintln!("coqo-ui: failed to load bundled fonts: {err:#}");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{TextSystem, font};
+
+    use super::*;
+
+    /// The platform's real text system (cosmic-text on Linux, Core Text on
+    /// macOS), with the bundled fonts added.
+    fn text_system() -> TextSystem {
+        let platform = gpui_kit::platform::current_platform(true);
+        let system = TextSystem::new(platform.text_system());
+        let fonts = FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();
+        system.add_fonts(fonts).expect("bundled fonts load");
+        system
+    }
+
+    /// Each bundled family resolves to itself, not to a fallback. On Linux
+    /// GPUI refuses a face without an `m` glyph as a primary font, which is
+    /// why the icon-only symbols font carries a blank one
+    /// (`scripts/fonts/add-primary-glyphs.py`); without it every Nerd Font
+    /// icon in the terminal was a missing glyph.
+    #[test]
+    fn bundled_families_resolve_to_themselves() {
+        let system = text_system();
+        for family in [UI_FAMILY, MONO_FAMILY, SYMBOLS_FAMILY] {
+            let id = system.resolve_font(&font(family));
+            let resolved = system.get_font_for_id(id).expect("resolved font");
+            assert_eq!(resolved.family.as_ref(), family);
+        }
+    }
+
+    /// The symbols font draws the icons starship and friends print: Nerd
+    /// Font private-use code points, including the supplementary plane.
+    #[test]
+    fn symbols_font_has_the_prompt_icons() {
+        let system = text_system();
+        let id = system.resolve_font(&font(SYMBOLS_FAMILY));
+        // Powerline arrow, Rust, git branch, Fedora (Material Design).
+        for ch in ['\u{E0B0}', '\u{E7A8}', '\u{F418}', '\u{F08DB}'] {
+            let advance = system.advance(id, gpui_kit::px(10.), ch);
+            assert!(advance.is_ok(), "no glyph for U+{:04X}", u32::from(ch));
+        }
+    }
+}
