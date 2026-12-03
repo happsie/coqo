@@ -4331,3 +4331,70 @@ fn a_pasted_image_is_attached() {
     let (_, image) = decoded(&sent[0]);
     assert_eq!((image.width(), image.height()), (20, 10));
 }
+
+// ---- mentions from the file tree (#748) -----------------------------------------
+
+impl Ui {
+    /// The index of the file tree row named `name`, waiting for it.
+    fn tree_row(&mut self, name: &str) -> usize {
+        let find = |ui: &mut Self| {
+            ui.frame(|_, _| ());
+            ui.cx.read(|cx| {
+                let tree = ui
+                    .shell
+                    .read(cx)
+                    .sidebar_pane("files")?
+                    .downcast::<crate::files::tree::FileTree>()
+                    .ok()?;
+                tree.read(cx)
+                    .rows()
+                    .iter()
+                    .position(|r| r.name.as_ref() == name)
+            })
+        };
+        self.wait_for(&format!("the tree row {name}"), |ui| find(ui).is_some());
+        find(self).unwrap()
+    }
+}
+
+#[test]
+fn a_file_or_folder_dragged_from_the_tree_is_mentioned() {
+    let fixture = Fixture::new(ScriptedProvider::new().capabilities(no_embedding()));
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+
+    // A folder, then (expanded) a file in it.
+    let src = ui.tree_row("src");
+    ui.frame(|window, cx| window.drag_to(("file-row", src), "chat-composer", cx));
+    ui.cx.run_until_parked();
+    assert_eq!(ui.composer_text(&chat), "@src ");
+    ui.frame(|window, cx| window.click(("file-row", src), cx));
+    let main = ui.tree_row("main.rs");
+    ui.frame(|window, cx| window.drag_to(("file-row", main), "chat-transcript", cx));
+    ui.cx.run_until_parked();
+    assert_eq!(ui.composer_text(&chat), "@src @src/main.rs ");
+    let composer = ui.cx.read(|cx| chat.read(cx).composer().clone());
+    assert_eq!(ui.cx.read(|cx| composer.read(cx).mentions(cx)).len(), 2);
+
+    ui.type_text(&chat, "compare");
+    ui.press("enter");
+    ui.wait_for("the prompt", |_| !prompts(&fixture.provider).is_empty());
+    let sent = &prompts(&fixture.provider)[0];
+    let links: Vec<_> = sent
+        .iter()
+        .filter_map(|b| match b {
+            ContentBlock::ResourceLink { uri, name, .. } => Some((uri.clone(), name.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [
+            (format!("file://{}", fixture.path("src")), "src".to_owned()),
+            (
+                format!("file://{}", fixture.path("src/main.rs")),
+                "main.rs".to_owned()
+            ),
+        ]
+    );
+}

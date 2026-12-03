@@ -215,6 +215,13 @@ pub struct DraggedEntry {
     kind: EntryKind,
 }
 
+impl DraggedEntry {
+    /// Whether it is a folder.
+    pub fn is_dir(&self) -> bool {
+        self.kind == EntryKind::Dir
+    }
+}
+
 impl Render for DraggedEntry {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();

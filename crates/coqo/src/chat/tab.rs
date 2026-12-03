@@ -2077,6 +2077,12 @@ impl Render for ChatTab {
                 }),
             )
             .on_file_drop_exit(cx.listener(|this, _, _, cx| this.drag_files_gone(cx)))
+            // A row from the file tree is mentioned (#748).
+            .on_drop(cx.listener(
+                |this, entry: &crate::files::tree::DraggedEntry, window, cx| {
+                    this.mention_entry(entry, window, cx)
+                },
+            ))
             .on_action(cx.listener(|this, _: &CancelTurn, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &RetryPrompt, window, cx| this.retry(window, cx)))
             .on_action(cx.listener(|this, _: &ForkChat, window, cx| {
