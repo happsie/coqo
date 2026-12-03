@@ -1466,3 +1466,73 @@ async fn the_context_limit_is_the_reported_window_unless_auto_compact_is_set() {
         manager.shutdown().await;
     }
 }
+
+/// An image in a prompt reaches the agent as an ACP image block with its
+/// bytes, while the transcript records only a reference that
+/// `agents/image` resolves (#745).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_image_reaches_the_agent_and_the_transcript_keeps_a_reference() {
+    let env = Env::new();
+    let manager = env.manager(env.provider(&[]));
+    let id = manager.create(env.params("ws-1")).await.unwrap().id;
+    let since = head(&manager, &id);
+    let image = ContentBlock::Image {
+        mime_type: "image/png".into(),
+        data: "cGl4ZWxz".into(),
+        uri: None,
+    };
+    manager
+        .prompt(&id, vec![image, ContentBlock::text("say seen")])
+        .await
+        .unwrap();
+    let updates = until(&manager, &id, since, turn_ended).await;
+    assert_eq!(said(&updates), "seen");
+
+    let sent = env.logged("session/prompt");
+    let blocks = sent.last().unwrap()["prompt"].as_array().unwrap().clone();
+    let img = blocks.iter().find(|b| b["type"] == "image").unwrap();
+    assert_eq!(img["data"], "cGl4ZWxz");
+    assert_eq!(img["mimeType"], "image/png");
+
+    let recorded = updates
+        .iter()
+        .find_map(|u| match u {
+            SessionUpdate::UserMessage { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let hash = recorded[0].image_hash().expect("a stored reference");
+    assert!(matches!(&recorded[0], ContentBlock::Image { data, .. } if data.is_empty()));
+    assert_eq!(manager.image(hash).unwrap().data, "cGl4ZWxz");
+    assert!(images(&manager));
+}
+
+/// An agent that doesn't advertise `promptCapabilities.image` gets no
+/// image, and the provider says so once the agent has started (#745).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_without_image_support_is_sent_no_image() {
+    let env = Env::new();
+    let manager = env.manager(env.provider(&[("FAKE_ACP_NO_IMAGES", "1")]));
+    let id = manager.create(env.params("ws-1")).await.unwrap().id;
+    assert!(!images(&manager));
+    let image = ContentBlock::Image {
+        mime_type: "image/png".into(),
+        data: "cGl4ZWxz".into(),
+        uri: None,
+    };
+    let err = manager
+        .prompt(&id, vec![image, ContentBlock::text("say seen")])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("doesn't take images"), "{err}");
+    assert!(env.logged("session/prompt").is_empty());
+}
+
+fn images(manager: &SessionManager) -> bool {
+    manager
+        .providers()
+        .into_iter()
+        .find(|p| p.id == "fake")
+        .and_then(|p| p.capabilities)
+        .is_some_and(|c| c.images)
+}

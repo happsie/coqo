@@ -543,7 +543,7 @@ impl WorktreeSwitcher {
                 }
                 PromptInputEvent::Cancel => this.toggle_base_picker(window, cx),
                 PromptInputEvent::Changed => cx.notify(),
-                PromptInputEvent::Key(_) => {}
+                PromptInputEvent::Key(_) | PromptInputEvent::PasteImage => {}
             },
         );
         let focus = coqo_ui::gpui::Focusable::focus_handle(filter.read(cx), cx);

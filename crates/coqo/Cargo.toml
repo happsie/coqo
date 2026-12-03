@@ -37,14 +37,15 @@ regex = "1"
 # OS notifications for alerts (#554). MIT OR Apache-2.0; gpui already
 # depends on it.
 notify-rust = "4"
+# Prompt images (#745) are checked and downscaled before they are sent; and
+# the X11 window icon (#484): GPUI's WindowOptions takes an image::RgbaImage.
+# The same 0.25 GPUI uses, which already has these formats on.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+# Image data in prompts is base64, as ACP carries it.
+base64 = "0.22"
 # The daemon connection runs on its own tokio runtime; GPUI is not tokio.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# The X11 window icon (#484): GPUI's WindowOptions takes an image::RgbaImage
-# (the same 0.25 GPUI uses). Wayland uses the app id and the desktop entry.
-image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 coqo-ui = { path = "../ui", features = ["test-support"] }

@@ -339,7 +339,7 @@ impl ChatTab {
                         PromptInputEvent::Key(PromptKey::Down) => {
                             this.move_out_of_input(id, &qid, true, cx);
                         }
-                        PromptInputEvent::Key(_) => {}
+                        PromptInputEvent::Key(_) | PromptInputEvent::PasteImage => {}
                     },
                 ));
                 form.inputs.insert(q.id.clone(), input);

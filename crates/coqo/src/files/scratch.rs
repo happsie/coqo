@@ -689,7 +689,7 @@ impl ScratchEditor {
                     cx.notify();
                 }
             }
-            PromptInputEvent::Key(_) => {}
+            PromptInputEvent::Key(_) | PromptInputEvent::PasteImage => {}
         });
         let focus = input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);

@@ -486,7 +486,19 @@ impl AcpProvider {
 
 impl AgentProvider for AcpProvider {
     fn capabilities(&self) -> ProviderCapabilities {
-        self.inner.options.capabilities
+        // What the options claim, narrowed by what a running agent said in
+        // `initialize` (#745).
+        let mut caps = self.inner.options.capabilities;
+        let hosts = self
+            .inner
+            .hosts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(conn) = hosts.values().find_map(|h| h.live()) {
+            caps.images &= conn.caps.image;
+            caps.embedded_context &= conn.caps.embedded_context;
+        }
+        caps
     }
 
     fn roles(&self) -> ProviderRoles {
@@ -713,6 +725,15 @@ impl ProviderSession for AcpSession {
         Box::pin(async move {
             self.cancelled.store(false, Ordering::SeqCst);
             let conn = self.conn().await?;
+            if !conn.caps.image
+                && content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::Image { .. }))
+            {
+                return Err(ProviderError::Unsupported(
+                    "this agent doesn't take images".into(),
+                ));
+            }
             self.host.shared.sync_auth(&self.id);
             let prompt = acp::PromptRequest::new(
                 self.session_id(),

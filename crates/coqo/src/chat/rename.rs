@@ -71,7 +71,8 @@ impl ChatList {
         let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
             PromptInputEvent::Submit => this.finish_rename(true, window, cx),
             PromptInputEvent::Cancel => this.finish_rename(false, window, cx),
-            PromptInputEvent::Changed | PromptInputEvent::Key(_) => {}
+            PromptInputEvent::Changed | PromptInputEvent::Key(_) | PromptInputEvent::PasteImage => {
+            }
         });
         let focus = input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);

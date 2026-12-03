@@ -434,10 +434,33 @@ pub enum ContentBlock {
     },
 }
 
+/// The URI scheme of an image stored by the daemon (#745): a transcript
+/// records `coqo-blob:<sha256>` and empty `data`, and
+/// [`ImageData`](crate::methods::agents::ImageData) fetches the bytes.
+pub const IMAGE_BLOB_SCHEME: &str = "coqo-blob:";
+
 impl ContentBlock {
     /// A text block.
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text { text: text.into() }
+    }
+
+    /// An image block for one the daemon stores, by the hex sha256 of its
+    /// bytes.
+    pub fn image_ref(mime_type: impl Into<String>, hash: &str) -> Self {
+        Self::Image {
+            mime_type: mime_type.into(),
+            data: String::new(),
+            uri: Some(format!("{IMAGE_BLOB_SCHEME}{hash}")),
+        }
+    }
+
+    /// The hash of a stored image this block refers to, if it is one.
+    pub fn image_hash(&self) -> Option<&str> {
+        match self {
+            Self::Image { uri: Some(uri), .. } => uri.strip_prefix(IMAGE_BLOB_SCHEME),
+            _ => None,
+        }
     }
 }
 
@@ -2167,13 +2190,45 @@ impl Method for Create {
     type Result = SessionInfo;
 }
 
+/// Params of `agents/image`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ImageParams {
+    /// The image's hash, from its `coqo-blob:` URI.
+    pub hash: String,
+}
+
+/// Result of `agents/image`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ImageResult {
+    /// MIME type, such as `image/png`.
+    pub mime_type: String,
+    /// Base64 data.
+    pub data: String,
+}
+
+/// `agents/image`: the bytes of an image a prompt carried (#745). A
+/// transcript records it as a [`ContentBlock::Image`] with a
+/// [`IMAGE_BLOB_SCHEME`] URI and no data. Fails with `invalid_params` for
+/// an unknown hash.
+#[derive(Debug)]
+pub enum ImageData {}
+impl Method for ImageData {
+    const NAME: &'static str = "agents/image";
+    type Params = ImageParams;
+    type Result = ImageResult;
+}
+
 /// Params of `sessions/prompt`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PromptParams {
     /// The session.
     pub session: SessionId,
-    /// The prompt: text, `@`-mentions as resource links, embedded selections.
+    /// The prompt: text, `@`-mentions as resource links, embedded
+    /// selections, images (with data, or a stored image by reference).
     pub content: Vec<ContentBlock>,
 }
 

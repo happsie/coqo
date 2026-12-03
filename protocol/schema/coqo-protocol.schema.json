@@ -7511,6 +7511,37 @@
       ],
       "type": "object"
     },
+    "ImageParams": {
+      "description": "Params of `agents/image`.",
+      "properties": {
+        "hash": {
+          "description": "The image's hash, from its `coqo-blob:` URI.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hash"
+      ],
+      "type": "object"
+    },
+    "ImageResult": {
+      "description": "Result of `agents/image`.",
+      "properties": {
+        "data": {
+          "description": "Base64 data.",
+          "type": "string"
+        },
+        "mimeType": {
+          "description": "MIME type, such as `image/png`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mimeType",
+        "data"
+      ],
+      "type": "object"
+    },
     "ImportParams": {
       "description": "Params of [`ImportWalkthrough`].",
       "properties": {
@@ -11999,7 +12030,7 @@
       "description": "Params of `sessions/prompt`.",
       "properties": {
         "content": {
-          "description": "The prompt: text, `@`-mentions as resource links, embedded selections.",
+          "description": "The prompt: text, `@`-mentions as resource links, embedded\nselections, images (with data, or a stored image by reference).",
           "items": {
             "$ref": "#/$defs/ContentBlock"
           },
@@ -22340,6 +22371,17 @@
       },
       "result": {
         "type": "boolean"
+      }
+    },
+    "agents/image": {
+      "description": "The bytes of an image a prompt carried, by its coqo-blob: hash.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ImageParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ImageResult"
       }
     },
     "agents/permissionRules": {

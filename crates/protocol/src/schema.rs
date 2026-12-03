@@ -271,6 +271,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Start a turn; it runs in the daemon and streams on sessions/updates.",
         ),
+        request::<agents::ImageData>(
+            g,
+            "client→server",
+            "The bytes of an image a prompt carried, by its coqo-blob: hash.",
+        ),
         request::<agents::Cancel>(
             g,
             "client→server",

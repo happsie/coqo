@@ -376,6 +376,32 @@ impl SessionStore {
             .collect()
     }
 
+    // ---- prompt images (`prompt_images`, global migration 25) -----------------
+
+    /// Stores an image under `hash` (the hex sha256 of `data`). Storing one
+    /// that is already there changes nothing.
+    pub fn put_image(&self, hash: &str, mime_type: &str, data: &[u8], ts: i64) -> Result<()> {
+        let db = self.db();
+        db.connection()
+            .prepare_cached(
+                "INSERT OR IGNORE INTO prompt_images (hash, mime_type, data, created_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![hash, mime_type, data, ts])?;
+        Ok(())
+    }
+
+    /// The image stored under `hash`: its MIME type and bytes.
+    pub fn image(&self, hash: &str) -> Result<Option<(String, Vec<u8>)>> {
+        let db = self.db();
+        let row = db
+            .connection()
+            .prepare_cached("SELECT mime_type, data FROM prompt_images WHERE hash = ?1")?
+            .query_row([hash], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(row)
+    }
+
     // ---- permission rules (`agent_permission_rules`, global migration 4) -----
 
     /// The folder roots of workspace `workspace` (from `workspace_roots`,

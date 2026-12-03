@@ -491,9 +491,18 @@ pub fn uri_path(uri: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The prompt's content blocks: the text, then one block per attachment.
-pub fn prompt_blocks(text: &str, attachments: Vec<Attachment>) -> Vec<ContentBlock> {
-    let mut blocks = vec![ContentBlock::text(text)];
+/// The prompt's content blocks: its images first (Claude reads a prompt
+/// best that way), the text (unless there is none), then one block per
+/// attachment.
+pub fn prompt_blocks(
+    text: &str,
+    images: Vec<ContentBlock>,
+    attachments: Vec<Attachment>,
+) -> Vec<ContentBlock> {
+    let mut blocks = images;
+    if !text.is_empty() {
+        blocks.push(ContentBlock::text(text));
+    }
     for a in attachments {
         blocks.push(match a.text {
             Some(text) => ContentBlock::Resource {
@@ -1357,6 +1366,30 @@ impl ChatTab {
             .update(cx, |c, cx| c.insert_mention(range, mention, window, cx));
     }
 
+    /// Mention a file dropped on the tab at the cursor: as a workspace file
+    /// if it is one (so it can be embedded), else by its absolute path.
+    pub(super) fn mention_path(
+        &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let abs = path.to_string_lossy().into_owned();
+        let cursor = self.composer.read(cx).cursor(cx);
+        if let Some(file) = self.files.files.iter().find(|f| f.abs() == abs).cloned() {
+            self.insert_file_mention(cursor..cursor, &file, window, cx);
+            return;
+        }
+        let mention = Mention {
+            id: file_uri(&abs).into(),
+            text: format!("@{abs}").into(),
+            label: format!("@{}", file_name(&abs)).into(),
+        };
+        self.composer.update(cx, |c, cx| {
+            c.insert_mention(cursor..cursor, mention, window, cx)
+        });
+    }
+
     /// Step through the prompts sent in this chat: `-1` older, `1` newer.
     fn recall(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let prompts: Vec<&Vec<ContentBlock>> = self
@@ -1370,6 +1403,8 @@ impl ChatTab {
             .collect();
         let next = match (self.history, step < 0) {
             (_, _) if prompts.is_empty() => return,
+            // Images waiting to be sent aren't replaced by a recalled prompt.
+            (None, _) if !self.images.pending.is_empty() => return,
             (None, true) => Some(prompts.len() - 1),
             (None, false) => return,
             (Some(ix), true) => Some(ix.saturating_sub(1)),
@@ -1378,12 +1413,15 @@ impl ChatTab {
         match next {
             Some(ix) => {
                 let (text, mentions) = recall_content(prompts[ix]);
+                let content = prompts[ix].clone();
                 self.history = Some(ix);
+                self.recall_images(&content);
                 self.composer
                     .update(cx, |c, cx| c.recall(text, mentions, window, cx));
             }
             None => {
                 self.history = None;
+                self.images.pending.clear();
                 self.composer.update(cx, |c, cx| c.set_text("", window, cx));
             }
         }
@@ -1395,7 +1433,13 @@ impl ChatTab {
         let text = composer.text(cx);
         let mentions = composer.mentions(cx);
         let prompt = text.trim().to_owned();
-        if prompt.is_empty() || self.transcript.running || self.is_closed() || self.switching {
+        let has_images = !self.images.pending.is_empty();
+        if (prompt.is_empty() && !has_images)
+            || self.images.preparing > 0
+            || self.transcript.running
+            || self.is_closed()
+            || self.switching
+        {
             return;
         }
         let Some(daemon) = Self::daemon(cx) else {
@@ -1403,6 +1447,14 @@ impl ChatTab {
             cx.notify();
             return;
         };
+        if has_images && !self.takes_images() {
+            let name = self.provider_label();
+            self.error = Some(format!("{name} doesn't take images; remove them to send"));
+            cx.notify();
+            return;
+        }
+        let images = self.take_images();
+        let sent_images = images.clone();
         self.popover = None;
         self.history = None;
         self.error = None;
@@ -1453,7 +1505,8 @@ impl ChatTab {
                     text,
                 });
             }
-            let content = prompt_blocks(&prompt, attachments);
+            let blocks = sent_images.into_iter().map(|i| i.block).collect();
+            let content = prompt_blocks(&prompt, blocks, attachments);
             let Ok(request) = this.update(cx, |_, cx| {
                 daemon
                     .read(cx)
@@ -1471,7 +1524,8 @@ impl ChatTab {
                     } else {
                         this.error = Some(format!("The message wasn't sent: {e}"));
                     }
-                    // Give the text back so nothing is lost.
+                    // Give the text and images back so nothing is lost.
+                    this.give_back_images(images);
                     if this.composer.read(cx).text(cx).is_empty() {
                         this.composer
                             .update(cx, |c, cx| c.set_content(text, mentions, window, cx));
@@ -2603,6 +2657,13 @@ impl ChatTab {
             .rounded(px(18.))
             .bg(p.surface.hsla())
             .text_size(px(13.5))
+            .border_1()
+            .border_color(if self.dropping_files() {
+                p.blue.alpha(0.6)
+            } else {
+                coqo_ui::gpui::transparent_black()
+            })
+            .children(self.render_image_chips(cx))
             .child(self.composer.clone())
             .child(row)
             .children(completion)
@@ -2816,6 +2877,7 @@ mod tests {
     fn prompt_blocks_link_or_embed() {
         let blocks = prompt_blocks(
             "look",
+            Vec::new(),
             vec![
                 Attachment {
                     uri: "file:///p/a.rs".into(),
@@ -2834,5 +2896,13 @@ mod tests {
         assert_eq!(blocks.len(), 3);
         assert!(matches!(&blocks[1], ContentBlock::ResourceLink { name, .. } if name == "a.rs"));
         assert!(matches!(&blocks[2], ContentBlock::Resource { text, .. } if text == "b()"));
+    }
+
+    #[test]
+    fn images_go_first_and_an_image_needs_no_text() {
+        let image = ContentBlock::image_ref("image/png", "ab");
+        let blocks = prompt_blocks("look", vec![image.clone()], Vec::new());
+        assert_eq!(blocks, [image.clone(), ContentBlock::text("look")]);
+        assert_eq!(prompt_blocks("", vec![image.clone()], Vec::new()), [image]);
     }
 }
