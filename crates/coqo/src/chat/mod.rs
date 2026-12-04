@@ -38,6 +38,7 @@ mod ansi;
 pub mod diff;
 pub mod list;
 pub mod rename;
+pub mod starting;
 pub mod tab;
 mod tool_text;
 pub mod transcript;
@@ -55,7 +56,7 @@ use coqo_protocol::methods::{
 use coqo_ui::keys;
 use coqo_ui::{
     ActiveTokens as _, Rgb,
-    dock::{AnyTab, Dock, register_tab_kind},
+    dock::{AnyTab, Dock, TabId, register_tab_kind},
     gpui::{
         Action, Animation, AnimationExt as _, AnyElement, App, AppContext as _, ElementId, Entity,
         IntoElement as _, Styled as _, WeakEntity, Window, pulsating_between,
@@ -244,6 +245,7 @@ pub fn init(cx: &mut App) {
     register_tab_kind(cx, KIND, |state, window, cx| {
         tab::restore(state, window, cx).map(AnyTab::new)
     });
+    starting::init(cx);
     if list::ChatList::global(cx).is_none() {
         list::init(cx);
     }
@@ -554,7 +556,9 @@ pub fn open_terminal(
 }
 
 /// Start a chat in the open workspace with the [`preferred_provider`]
-/// (Claude Code when it is available), and open its tab. Failures show under CHATS in the sidebar.
+/// (Claude Code when it is available), and open its tab. The tab opens at
+/// once, as a [`starting::StartingChat`] while the agent starts, and becomes
+/// the chat. Failures close it and show under CHATS in the sidebar.
 pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
     let workspace = Workspaces::for_window(window, cx)
         .or_else(|| Workspaces::global(cx))
@@ -574,6 +578,7 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
         list.update(cx, |l, cx| l.set_creating(true, cx));
     }
     let providers = daemon.read(cx).request::<Providers>(());
+    let starting = open_starting(&dock, window, cx);
     window
         .spawn(cx, async move |cx| {
             let result = async {
@@ -620,14 +625,81 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
                         if let Some(list) = list::ChatList::global(cx) {
                             list.update(cx, |l, cx| l.upsert(info, cx));
                         }
-                        open_session(dock, id, window, cx);
+                        show_started(&dock, starting, id, window, cx);
                     }
-                    Err(problem) => list_problem(problem, cx),
+                    Err(problem) => {
+                        close_starting(&dock, starting, cx);
+                        list_problem(problem, cx);
+                    }
                 }
             })
             .ok();
         })
         .detach();
+}
+
+/// The placeholder tab [`new_chat`] shows while the agent starts.
+type Starting = Option<(TabId, Entity<starting::StartingChat>)>;
+
+fn open_starting(dock: &WeakEntity<Dock>, window: &mut Window, cx: &mut App) -> Starting {
+    let dock = dock.upgrade()?;
+    let tab = cx.new(starting::StartingChat::new);
+    let id = dock.update(cx, |dock, cx| {
+        dock.open_tab(AnyTab::new(tab.clone()), window, cx)
+    });
+    Some((id, tab))
+}
+
+/// Whether the dock still has the placeholder as `id` (the user may have
+/// closed it).
+fn still_starting(dock: &Dock, (id, tab): &(TabId, Entity<starting::StartingChat>)) -> bool {
+    dock.tab(*id)
+        .and_then(AnyTab::downcast::<starting::StartingChat>)
+        .is_some_and(|t| t == *tab)
+}
+
+/// Put the started chat in the placeholder's place, shown and focused if the
+/// placeholder was. A placeholder the user closed stays closed: the chat is
+/// under CHATS.
+fn show_started(
+    dock: &WeakEntity<Dock>,
+    starting: Starting,
+    session: SessionId,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(dock) = dock.upgrade() else { return };
+    let Some(starting) = starting else {
+        open_session(dock.downgrade(), session, window, cx);
+        return;
+    };
+    if !still_starting(dock.read(cx), &starting) {
+        return;
+    }
+    let id = starting.0;
+    if dock.read(cx).find_tab(KIND, &session.0, cx).is_some() {
+        // Already open (another window's chat list, say): show that one.
+        dock.update(cx, |dock, cx| dock.close_tab(id, cx));
+        open_session(dock.downgrade(), session, window, cx);
+        return;
+    }
+    let shown = dock.read(cx).active_tab() == Some(id);
+    let tab = cx.new(|cx| tab::ChatTab::new(session, window, cx));
+    dock.update(cx, |dock, cx| {
+        dock.replace_tab(id, AnyTab::new(tab), cx);
+        if shown {
+            dock.activate_tab(id, window, cx);
+        }
+    });
+}
+
+fn close_starting(dock: &WeakEntity<Dock>, starting: Starting, cx: &mut App) {
+    let (Some(dock), Some(starting)) = (dock.upgrade(), starting) else {
+        return;
+    };
+    if still_starting(dock.read(cx), &starting) {
+        dock.update(cx, |dock, cx| dock.close_tab(starting.0, cx));
+    }
 }
 
 /// [`StartFromChat`]: create the chat (with the same provider, in the same

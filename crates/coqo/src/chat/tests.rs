@@ -317,6 +317,116 @@ fn running(ui: &mut Ui, chat: &Entity<ChatTab>) -> bool {
     ui.cx.read(|cx| chat.read(cx).transcript().running)
 }
 
+impl Ui {
+    fn click(&mut self, id: &str) {
+        let id = name(id);
+        self.frame(|window, cx| window.click(id, cx));
+    }
+
+    /// The session the dock shows, when it shows a chat.
+    fn shown_chat(&mut self) -> Option<String> {
+        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
+        self.cx.read(|cx| {
+            let dock = dock.read(cx);
+            let tab = dock.tab(dock.active_tab()?)?;
+            (tab.kind(cx) == KIND)
+                .then(|| tab.key(cx))
+                .flatten()
+                .map(Into::into)
+        })
+    }
+}
+
+/// With a folder open and nothing in the tab area, the empty state starts a
+/// chat, and the new chat is the tab shown.
+#[test]
+fn the_empty_tab_area_starts_a_chat_and_shows_it() {
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    ui.wait_for("the empty state's new-chat button", |ui| {
+        ui.shows("empty-state-new-chat")
+    });
+
+    ui.click("empty-state-new-chat");
+    ui.wait_for("the new chat, shown", |ui| {
+        let listed = ui.listed();
+        listed.len() == 1 && ui.shown_chat().as_deref() == Some(listed[0].id.0.as_str())
+    });
+    assert!(!ui.shows("empty-state"));
+}
+
+/// The kinds of the dock's tabs, in order.
+fn tab_kinds(ui: &mut Ui) -> Vec<String> {
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    ui.cx.read(|cx| {
+        dock.read(cx)
+            .tree()
+            .tabs()
+            .into_iter()
+            .map(|t| t.kind.clone())
+            .collect()
+    })
+}
+
+/// While the agent starts (which can take seconds), the new chat's tab is
+/// already open and shown; then the chat takes its place.
+#[test]
+fn a_new_chat_shows_its_tab_while_the_agent_starts() {
+    let gate = Arc::new(Notify::new());
+    let fixture = Fixture::new(ScriptedProvider::new().hold_start(gate.clone()));
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+
+    ui.click("chat-new");
+    ui.wait_for("the starting tab", |ui| ui.shows("chat-starting"));
+    assert_eq!(tab_kinds(&mut ui), [super::starting::KIND]);
+    assert!(ui.chats().is_empty());
+
+    gate.notify_one();
+    ui.wait_for("the chat in its place", |ui| {
+        let listed = ui.listed();
+        listed.len() == 1 && ui.shown_chat().as_deref() == Some(listed[0].id.0.as_str())
+    });
+    assert_eq!(tab_kinds(&mut ui), [KIND]);
+    assert!(!ui.shows("chat-starting"));
+}
+
+/// A chat that can't start closes its starting tab and says why under CHATS.
+#[test]
+fn a_chat_that_cant_start_closes_its_starting_tab() {
+    let fixture = Fixture::new(
+        ScriptedProvider::new().fail_start(ProviderError::Failed("no agent here".into())),
+    );
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+
+    ui.click("chat-new");
+    ui.wait_for("the error under CHATS", |ui| {
+        ui.cx
+            .read(|cx| ChatList::global(cx).unwrap().read(cx).error().is_some())
+    });
+    ui.wait_for("no tabs", |ui| tab_kinds(ui).is_empty());
+    assert!(ui.shows("empty-state"));
+}
+
+/// The + next to CHATS opens each chat it starts, even with another shown.
+#[test]
+fn the_plus_beside_chats_opens_the_chat_it_starts() {
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+
+    ui.click("chat-new");
+    ui.wait_for("the first chat, shown", |ui| {
+        let listed = ui.listed();
+        listed.len() == 1 && ui.shown_chat().as_deref() == Some(listed[0].id.0.as_str())
+    });
+    let first = ui.listed()[0].id.0.clone();
+
+    ui.click("chat-new");
+    ui.wait_for("the second chat, shown", |ui| {
+        ui.listed().len() == 2 && ui.shown_chat().is_some_and(|s| s != first)
+    });
+    assert_eq!(ui.chats().len(), 2);
+}
+
 #[test]
 fn streams_the_agent_reply_into_the_tab_and_the_sidebar() {
     let next = Arc::new(Notify::new());

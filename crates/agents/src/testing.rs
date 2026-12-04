@@ -109,6 +109,8 @@ struct Script {
     on_resume: Vec<AgentUpdate>,
     fail_start: Option<ProviderError>,
     fail_resume: Option<ProviderError>,
+    /// `start_session` answers once this fires (a slow agent start).
+    start_gate: Option<Arc<Notify>>,
     /// The status reported, and what each action changes it to.
     status: Mutex<Option<ProviderStatus>>,
     actions: Vec<(String, Option<ProviderStatus>)>,
@@ -294,6 +296,12 @@ impl ScriptedProvider {
         self.edit(|s| s.fail_start = Some(error))
     }
 
+    /// Answer each `start_session` only once `gate` fires, as an agent that
+    /// is slow to start.
+    pub fn hold_start(self, gate: Arc<Notify>) -> Self {
+        self.edit(|s| s.start_gate = Some(gate))
+    }
+
     /// Fail every `resume_session` with `error`.
     pub fn fail_resume(self, error: ProviderError) -> Self {
         self.edit(|s| s.fail_resume = Some(error))
@@ -428,7 +436,13 @@ impl AgentProvider for ScriptedProvider {
                 Ok(self.session(format!("fake-{n}"), events, options))
             }
         };
-        Box::pin(std::future::ready(result))
+        let gate = self.script.start_gate.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            result
+        })
     }
 
     fn resume_session(
