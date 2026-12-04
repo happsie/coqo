@@ -523,6 +523,16 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             );
         ",
     },
+    Migration {
+        version: 26,
+        name: "workspace rail position",
+        // Where the user dragged a workspace's project on the rail (#193):
+        // lower is higher up. NULL until then; those go below, by
+        // `created_at`.
+        sql: "
+            ALTER TABLE workspaces ADD COLUMN rail_position INTEGER;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

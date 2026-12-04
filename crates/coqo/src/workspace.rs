@@ -26,8 +26,8 @@ use std::{
 use coqo_protocol::methods::{
     fs::{self, ChangesParams, FsChanges},
     workspace::{
-        self, EventsParams, ListResult, OpenParams, ProjectInfo, RenameParams, RootId,
-        SetStateParams, WorkspaceEvent, WorkspaceId, WorkspaceInfo, WorkspaceParams,
+        self, EventsParams, ListResult, OpenParams, ProjectInfo, RenameParams, ReorderParams,
+        RootId, SetStateParams, WorkspaceEvent, WorkspaceId, WorkspaceInfo, WorkspaceParams,
     },
 };
 use coqo_ui::{
@@ -158,13 +158,40 @@ impl RailProject {
                 (None, None) => group.workspaces[0].name.clone(),
             };
         }
-        groups.sort_by_cached_key(|g| {
-            g.workspaces
-                .iter()
-                .map(|w| (w.created_at, w.id.0.clone()))
-                .min()
-        });
+        groups.sort_by_cached_key(RailProject::sort_key);
         groups
+    }
+
+    /// Where it goes on the rail: where the user dragged it
+    /// ([`WorkspaceInfo::rail_position`], #193), then below those, the
+    /// order it was added in. A new worktree of a dragged project goes with
+    /// its project.
+    fn sort_key(&self) -> (bool, Option<i64>, Option<(i64, String)>) {
+        let position = self.workspaces.iter().filter_map(|w| w.rail_position).min();
+        let added = self
+            .workspaces
+            .iter()
+            .map(|w| (w.created_at, w.id.0.clone()))
+            .min();
+        (position.is_none(), position, added)
+    }
+
+    /// Move the project at `from` to `to` (indices into `rail`, the rail's
+    /// projects top to bottom) and return every workspace in the new order,
+    /// for [`reorder`]. `None` when nothing moves.
+    pub fn moved(rail: &[RailProject], from: usize, to: usize) -> Option<Vec<WorkspaceId>> {
+        if from == to || from >= rail.len() || to >= rail.len() {
+            return None;
+        }
+        let mut order: Vec<&RailProject> = rail.iter().collect();
+        let project = order.remove(from);
+        order.insert(to, project);
+        Some(
+            order
+                .into_iter()
+                .flat_map(|p| p.workspaces.iter().map(|w| w.id.clone()))
+                .collect(),
+        )
     }
 
     /// The workspace the button switches to: the most recently opened.
@@ -372,6 +399,17 @@ impl KnownWorkspaces {
             WorkspaceEvent::Removed { id } => self.list.retain(|w| &w.id != id),
             WorkspaceEvent::StateChanged { .. } => {}
         }
+    }
+
+    /// Put the rail in this order at once (`ids` top to bottom, as
+    /// [`reorder`] sends them), before the daemon's events confirm it.
+    pub fn set_rail_order(&mut self, ids: &[WorkspaceId], cx: &mut Context<Self>) {
+        for (position, id) in (0i64..).zip(ids) {
+            if let Some(known) = self.list.iter_mut().find(|w| &w.id == id) {
+                known.rail_position = Some(position);
+            }
+        }
+        cx.notify();
     }
 
     fn take_first_window(&mut self) -> Option<FirstWindow> {
@@ -660,8 +698,15 @@ impl Workspaces {
                 }
             }
             WorkspaceEvent::Changed { workspace } if workspace.id == current.id => {
+                // A move on the rail (#193) changes nothing the views show.
+                let moved_only = WorkspaceInfo {
+                    rail_position: current.rail_position,
+                    ..workspace.clone()
+                } == *current;
                 self.current = Some(workspace.clone());
-                cx.emit(WorkspacesEvent::CurrentChanged);
+                if !moved_only {
+                    cx.emit(WorkspacesEvent::CurrentChanged);
+                }
             }
             WorkspaceEvent::Opened { workspace } | WorkspaceEvent::Closed { workspace }
                 if workspace.id == current.id =>
@@ -934,6 +979,24 @@ pub fn rename(id: WorkspaceId, name: &str, cx: &mut App) {
     .detach();
 }
 
+/// Put the rail in this order (`workspace/reorder`, #193): `ids` are every
+/// workspace, top to bottom ([`RailProject::moved`]). Every rail follows
+/// through `workspace/events`.
+pub fn reorder(ids: Vec<WorkspaceId>, cx: &mut App) {
+    let Some(daemon) = Workspaces::daemon(cx) else {
+        return;
+    };
+    let reordered = daemon
+        .read(cx)
+        .request::<workspace::Reorder>(ReorderParams { ids });
+    cx.background_spawn(async move {
+        if let Err(err) = reordered.await {
+            eprintln!("coqo: couldn't reorder the rail: {err}");
+        }
+    })
+    .detach();
+}
+
 /// Forget workspace `id` (`workspace/remove`): it leaves every rail, and a
 /// window showing it shows no workspace. Its folders are never touched.
 pub fn remove(id: WorkspaceId, cx: &mut App) {
@@ -1038,7 +1101,33 @@ mod tests {
             last_opened_at: opened,
             open: true,
             project: git.map(ProjectInfo::from_common_dir),
+            rail_position: None,
         }
+    }
+
+    /// Dragged projects come first, in the order they were dragged to; the
+    /// rest follow in the order they were added (#193).
+    #[test]
+    fn the_rail_follows_the_dragged_order() {
+        let names =
+            |rail: &[RailProject]| -> Vec<String> { rail.iter().map(|p| p.name.clone()).collect() };
+        let mut list = vec![
+            ws("a", "/c/a", 1, 1, None),
+            ws("b", "/c/b", 2, 2, None),
+            ws("c", "/c/c", 3, 3, None),
+        ];
+        let rail = RailProject::group(&list);
+        assert_eq!(names(&rail), ["a", "b", "c"]);
+
+        let ids = RailProject::moved(&rail, 2, 0).unwrap();
+        assert_eq!(ids, ["c", "a", "b"].map(|id| WorkspaceId(id.into())));
+        assert_eq!(RailProject::moved(&rail, 1, 1), None);
+        assert_eq!(RailProject::moved(&rail, 0, 3), None);
+        for (position, id) in (0i64..).zip(&ids) {
+            list.iter_mut().find(|w| &w.id == id).unwrap().rail_position = Some(position);
+        }
+        list.push(ws("d", "/c/d", 0, 4, None));
+        assert_eq!(names(&RailProject::group(&list)), ["c", "a", "b", "d"]);
     }
 
     #[test]

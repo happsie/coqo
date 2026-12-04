@@ -4,7 +4,7 @@
 //!
 //! One 42 px button per **project** (ADR 0028): a repository with the
 //! workspaces of all its worktrees, or a workspace in no repository
-//! ([`RailProject`]), in the order they were added, with the project's
+//! ([`RailProject`]), in the order the user dragged them to, with the project's
 //! initials. The window's current project is lit in sage. A badge in the
 //! top-right corner counts the project's agent sessions, across all its
 //! worktrees, that wait for the user (`sand`), or shows `!` when one
@@ -17,6 +17,11 @@
 //! - **Click** (or `Ctrl/Cmd+1..9`): switch the window to the project's
 //!   most recently opened worktree, saving this one's layout and restoring
 //!   that one's, or focus the window that already shows it.
+//! - **Drag** a button up or down to move its project (#193). The rail
+//!   shows where it lands while dragging; dropping stores the order in the
+//!   daemon (`workspace/reorder`), so every window's rail and
+//!   `Ctrl/Cmd+1..9` follow it, across restarts. New projects go at the
+//!   bottom.
 //! - **Right-click:** open in a new window, rename (the main worktree's
 //!   workspace), reveal the folder, or remove the project's workspaces from
 //!   the list (`workspace/remove`, which never touches their folders).
@@ -39,9 +44,9 @@ use coqo_protocol::methods::{
 use coqo_ui::{
     ActiveTokens as _, Appearance, Rgb,
     gpui::{
-        Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context, Entity,
-        EventEmitter, FontWeight, InteractiveElement as _, IntoElement, MouseButton,
-        MouseDownEvent, ParentElement as _, Render, SharedString, Stateful,
+        Animation, AnimationExt as _, AnyElement, App, AppContext as _, BoxShadow, Context,
+        DragMoveEvent, Entity, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
+        MouseButton, MouseDownEvent, ParentElement as _, Render, SharedString, Stateful,
         StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div, hsla,
         linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _, pulsating_between,
         px,
@@ -125,6 +130,51 @@ pub enum RailEvent {
 /// outside it is that same click: it should not open the center again.
 const REOPEN_GUARD: Duration = Duration::from_millis(250);
 
+/// The space between rail buttons, and above the first.
+const RAIL_GAP: coqo_ui::gpui::Pixels = px(12.);
+const RAIL_PAD: coqo_ui::gpui::Pixels = px(6.);
+
+/// A rail button being dragged (#193): the project's place on the rail
+/// when the drag started. It renders as the button under the pointer.
+#[derive(Debug, Clone)]
+pub struct DraggedProject {
+    /// Its index on the rail, from 0.
+    pub from: usize,
+    name: String,
+    selected: bool,
+}
+
+impl Render for DraggedProject {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        let light = t.appearance == Appearance::Light;
+        let button = div()
+            .id("dragged-project")
+            .size(m.rail_button)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(m.radius_rail)
+            .text_size(px(13.))
+            .font_weight(FontWeight::BOLD)
+            .cursor_grabbing()
+            .child(initials(&self.name));
+        workspace_surface(button, self.selected, p, light)
+    }
+}
+
+/// The rail's order of `len` projects while the one at `from` is held over
+/// place `to`: indices into the rail, top to bottom.
+pub fn drag_order(len: usize, from: usize, to: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..len).collect();
+    if from < len && to < len {
+        let held = order.remove(from);
+        order.insert(to, held);
+    }
+    order
+}
+
 /// A rename in progress.
 struct Renaming {
     id: WorkspaceId,
@@ -141,6 +191,9 @@ pub struct Rail {
     /// Whether the alert center is open.
     alerts_open: bool,
     alerts_closed_at: Option<Instant>,
+    /// While a button is dragged (#193): where it started, and where it
+    /// would land (none while the pointer is off the rail).
+    drag: Option<(usize, Option<usize>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -196,6 +249,7 @@ impl Rail {
             renaming: None,
             alerts_open: false,
             alerts_closed_at: None,
+            drag: None,
             _subscriptions: subscriptions,
         }
     }
@@ -212,6 +266,46 @@ impl Rail {
             list.push(current.clone());
         }
         RailProject::group(&list)
+    }
+
+    /// Where the dragged button would land, while one is dragged.
+    #[allow(dead_code)] // Tests use it.
+    pub fn drop_at(&self) -> Option<usize> {
+        self.drag.and_then(|(_, to)| to)
+    }
+
+    /// Follow a dragged button: the place under the pointer, or none while
+    /// the pointer is off the rail.
+    fn drag_move(&mut self, e: &DragMoveEvent<DraggedProject>, cx: &mut Context<Self>) {
+        let len = self.list(cx).len();
+        let pitch = cx.tokens().metrics.rail_button + RAIL_GAP;
+        let pos = e.event.position;
+        let to = e.bounds.contains(&pos).then(|| {
+            let y = pos.y - e.bounds.top() - RAIL_PAD + RAIL_GAP / 2.;
+            ((y / pitch).floor().max(0.) as usize).min(len.saturating_sub(1))
+        });
+        let drag = Some((e.drag(cx).from, to));
+        if drag != self.drag {
+            self.drag = drag;
+            cx.notify();
+        }
+    }
+
+    /// Move the dragged project to where it was dropped, for every window.
+    pub fn drop_project(&mut self, dragged: &DraggedProject, cx: &mut Context<Self>) {
+        let Some((_, Some(to))) = self.drag.take() else {
+            return;
+        };
+        cx.notify();
+        let list = self.list(cx);
+        let Some(ids) = RailProject::moved(&list, dragged.from, to) else {
+            return;
+        };
+        // Show it at once; the daemon's events confirm it.
+        if let Some(known) = KnownWorkspaces::global(cx) {
+            known.update(cx, |known, cx| known.set_rail_order(&ids, cx));
+        }
+        workspace::reorder(ids, cx);
     }
 
     /// The workspace whose context menu is open.
@@ -374,10 +468,20 @@ impl Render for Rail {
         let list = self.list(cx);
         let current = self.workspaces.read(cx).current().map(|w| w.id.clone());
         let activity = AgentActivity::global(cx);
-        let buttons: Vec<AnyElement> = list
-            .iter()
+        // A drag that ended off the rail leaves nothing behind.
+        if !cx.has_active_drag() {
+            self.drag = None;
+        }
+        let dragged = self.drag.map(|(from, _)| from);
+        let order = match self.drag {
+            Some((from, Some(to))) => drag_order(list.len(), from, to),
+            _ => (0..list.len()).collect(),
+        };
+        let buttons: Vec<AnyElement> = order
+            .into_iter()
             .enumerate()
-            .map(|(ix, project)| {
+            .map(|(ix, from)| {
+                let project = &list[from];
                 // Summed over every worktree of the project.
                 let activity = activity
                     .as_ref()
@@ -391,7 +495,8 @@ impl Render for Rail {
                     })
                     .unwrap_or_default();
                 let selected = current.as_ref().is_some_and(|id| project.contains(id));
-                self.render_workspace(ix, project, selected, activity, cx)
+                let held = dragged == Some(from);
+                self.render_workspace(ix, from, project, selected, held, activity, cx)
             })
             .collect();
         let open_folder = self.workspaces.downgrade();
@@ -407,8 +512,14 @@ impl Render for Rail {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(12.))
-            .py(px(6.))
+            .gap(RAIL_GAP)
+            .py(RAIL_PAD)
+            .on_drag_move(
+                cx.listener(|this, e: &DragMoveEvent<DraggedProject>, _, cx| this.drag_move(e, cx)),
+            )
+            .on_drop(
+                cx.listener(|this, dragged: &DraggedProject, _, cx| this.drop_project(dragged, cx)),
+            )
             .children(buttons)
             .child(
                 rail_button("add-workspace", cx)
@@ -635,11 +746,17 @@ impl Rail {
         slot.into_any_element()
     }
 
+    /// The button at place `ix` for the project at `from` in the rail's
+    /// order (they differ while a button is dragged); `held` dims the
+    /// dragged one where it would land.
+    #[allow(clippy::too_many_arguments)]
     fn render_workspace(
         &self,
         ix: usize,
+        from: usize,
         project: &RailProject,
         selected: bool,
+        held: bool,
         activity: WorkspaceActivity,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -651,6 +768,11 @@ impl Rail {
         let tooltip_ids: Vec<WorkspaceId> =
             project.workspaces.iter().map(|w| w.id.clone()).collect();
         let name: SharedString = project.name.clone().into();
+        let dragged = DraggedProject {
+            from,
+            name: project.name.clone(),
+            selected,
+        };
         let key = (ix < 9).then(|| shortcut(&format!("Ctrl {}", ix + 1)));
         let button = div()
             .id(("workspace", ix))
@@ -666,6 +788,7 @@ impl Rail {
             .cursor_pointer()
             .child(initials(&project.name))
             .on_click(cx.listener(move |this, _, _, cx| this.switch_to_project(&target, cx)))
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -698,6 +821,7 @@ impl Rail {
             .relative()
             .size(m.rail_button)
             .flex_none()
+            .when(held, |s| s.opacity(0.35))
             .child(button)
             .children(Badge::of(activity).map(|badge| render_badge(ix, badge, &p, light)))
             .children(Dot::of(activity).map(|dot| render_dot(ix, dot, &p)));
@@ -1175,6 +1299,7 @@ mod screenshots {
             project: Some(ProjectInfo::from_common_dir(&format!(
                 "/home/you/code/{name}/.git"
             ))),
+            rail_position: None,
         }
     }
 

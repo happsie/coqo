@@ -174,6 +174,7 @@ fn workspace_info() -> WorkspaceInfo {
         last_opened_at: 0,
         open: true,
         project: None,
+        rail_position: None,
     }
 }
 

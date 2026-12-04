@@ -59,8 +59,9 @@ use futures_util::StreamExt as _;
 
 use coqo_protocol::methods::fs as fsm;
 use coqo_protocol::methods::workspace::{
-    self as wsm, AddRootParams, ListResult, OpenParams, RemoveRootParams, RenameParams, RootId,
-    SetStateParams, WorkspaceEvent, WorkspaceId, WorkspaceInfo, WorkspaceParams, WorkspaceState,
+    self as wsm, AddRootParams, ListResult, OpenParams, RemoveRootParams, RenameParams,
+    ReorderParams, RootId, SetStateParams, WorkspaceEvent, WorkspaceId, WorkspaceInfo,
+    WorkspaceParams, WorkspaceState,
 };
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, Scope};
 use coqo_storage::{DataDirs, GlobalDb, StorageError};
@@ -696,6 +697,26 @@ impl WorkspaceService {
         .await
     }
 
+    /// `workspace/reorder`: a `Changed` event for each workspace that moved.
+    pub async fn reorder(self: &Arc<Self>, p: ReorderParams) -> Result<(), ErrorObject> {
+        self.blocking(move |s| {
+            s.change(|conn| {
+                let mut events = Vec::new();
+                for (position, id) in (0i64..).zip(p.ids) {
+                    let info = Self::load(conn, &id)?;
+                    if info.rail_position == Some(position) {
+                        continue;
+                    }
+                    store::set_rail_position(conn, &id.0, position).map_err(error::storage)?;
+                    let info = Self::load(conn, &id)?;
+                    events.push((id, WorkspaceEvent::Changed { workspace: info }));
+                }
+                Ok(((), events))
+            })
+        })
+        .await
+    }
+
     /// `workspace/getState`.
     pub async fn get_state(
         self: &Arc<Self>,
@@ -1166,6 +1187,8 @@ pub fn register(router: Router, svc: Arc<WorkspaceService>) -> Router {
         .remove_root(p));
     let router = route!(router, svc, wsm::Rename, Access::daemon(), |s, p| s
         .rename(p));
+    let router = route!(router, svc, wsm::Reorder, Access::daemon(), |s, p| s
+        .reorder(p));
     let router = route!(router, svc, wsm::SetState, Access::daemon(), |s, p| s
         .set_state(p));
     let router = route!(

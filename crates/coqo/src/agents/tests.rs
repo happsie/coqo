@@ -875,6 +875,7 @@ fn agents_screenshots() {
         last_opened_at: ix,
         open: true,
         project: None,
+        rail_position: None,
     };
     let now = now_ms();
     let session = |id: &str, ws: i64, provider: &str, title: &str, state, mins: i64| SessionInfo {
