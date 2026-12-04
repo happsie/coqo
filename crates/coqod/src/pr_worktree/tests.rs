@@ -568,3 +568,53 @@ fn branches_and_folders_are_named_safely() {
     assert_ne!(folder_name(&a, &ka), folder_name(&b, &kb));
     assert!(folder_name(&a, &ka).starts_with("acme-app-1-"));
 }
+
+/// The author rewrites the head (a rebase): `feat` is reset to a commit that
+/// is not a descendant of the old head, and force-pushed.
+fn force_push_new_head(env: &Env) -> String {
+    git(&env.seed, &["switch", "-q", "feat"]);
+    git(&env.seed, &["reset", "-q", "--hard", "main"]);
+    let new_head = commit(&env.seed, "d.txt", "rewritten");
+    git(
+        &env.seed,
+        &["push", "-q", "-f", "origin", "feat:refs/pull/7/head"],
+    );
+    new_head
+}
+
+#[tokio::test]
+async fn updating_after_a_force_push_follows_the_new_head() {
+    let env = Env::new().await;
+    let made = env.checkout().await.unwrap().worktree;
+    let path = PathBuf::from(&made.path);
+    let new_head = force_push_new_head(&env);
+    env.fx.gh().update(7, |c| c.head_sha.clone_from(&new_head));
+    env.fx.advance(MINUTE);
+    env.fx.svc.refresh(&RefreshParams::default()).await;
+
+    let updated = env.svc.update(params("app", 7)).await.unwrap();
+    assert_eq!(updated.head_sha, new_head);
+    assert_eq!(out(&path, &["rev-parse", "HEAD"]), new_head);
+    // Not dirty: nothing is "unpushed" any more.
+    let ready = LocalState::Ready { path: made.path };
+    assert_eq!(env.svc.local_state(params("app", 7)).await.unwrap(), ready);
+}
+
+#[tokio::test]
+async fn checking_out_again_after_a_force_push_works() {
+    let env = Env::new().await;
+    let made = env.checkout().await.unwrap().worktree;
+    git(&env.app, &["worktree", "remove", &made.path]);
+    env.svc.maintain().await;
+    let new_head = force_push_new_head(&env);
+    env.fx.gh().update(7, |c| c.head_sha.clone_from(&new_head));
+    env.fx.advance(MINUTE);
+    env.fx.svc.refresh(&RefreshParams::default()).await;
+
+    let again = env.checkout().await.unwrap();
+    assert!(again.created);
+    assert_eq!(
+        out(Path::new(&again.worktree.path), &["rev-parse", "HEAD"]),
+        new_head
+    );
+}

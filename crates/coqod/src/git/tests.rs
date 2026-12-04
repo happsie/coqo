@@ -1196,3 +1196,32 @@ fn watches_are_added_without_holding_the_git_dirs_lock() {
     // .git, refs, logs and worktrees for each of the two repositories.
     assert_eq!(w.watched.len(), 8, "{:?}", w.watched);
 }
+
+/// A folder's count and listing follow the ignore rules and skip nested
+/// repositories and worktrees at any depth (seen live with `.claude/`).
+#[tokio::test]
+async fn untracked_folder_counts_skip_ignored_files_and_nested_repos() {
+    let (_tmp, f) = repo_fixture();
+    let h = harness(true).await;
+    let ws = h.open(f.path()).await;
+    f.write(".gitignore", "*.o\nbuild/\n");
+    f.write("dir/keep.txt", "k\n");
+    f.write("dir/sub/also.txt", "k\n");
+    f.write("dir/skip.o", "x\n");
+    f.write("dir/build/out.txt", "x\n");
+    f.write("dir/worktrees/w/file.txt", "x\n");
+    f.write("dir/worktrees/w/.git", "gitdir: elsewhere\n");
+    f.write("dir/clone/file.txt", "x\n");
+    f.write("dir/clone/.git/HEAD", "ref: refs/heads/main\n");
+
+    let status = h
+        .call::<gm::Status>(gm::StatusParams {
+            collapse_untracked: true,
+            ..status_of(&ws)
+        })
+        .await;
+    let dir = status.entries.iter().find(|e| e.path == "dir/").unwrap();
+    assert_eq!(dir.files, Some(2));
+    let listed = h.call::<gm::Untracked>(folder(&ws, "dir/")).await;
+    assert_eq!(listed.files, ["dir/keep.txt", "dir/sub/also.txt"]);
+}

@@ -464,8 +464,62 @@ async fn a_change_during_the_only_running_turn_is_weak_evidence() {
 
     // Long after the turn, a change is nobody's.
     tokio::time::sleep(super::LINGER + Duration::from_millis(500)).await;
+    // Wait for the watcher to deliver the change (on our own `fs/changes`
+    // feed, next to the one provenance follows) before looking, so the
+    // check below can't pass because the event hadn't arrived.
+    use futures_util::StreamExt as _;
+    let mut feed = h
+        .workspaces
+        .fs_changes(
+            coqo_protocol::methods::fs::ChangesParams {
+                workspace: h.workspace.clone(),
+            },
+            None,
+        )
+        .await
+        .unwrap()
+        .events;
     std::fs::write(h.root.join("later.rs"), "fn later() {}\n").unwrap();
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::timeout(TIMEOUT, async {
+        while let Some(batch) = feed.next().await {
+            let batch = batch.unwrap().event;
+            if batch.rescan || batch.paths.iter().any(|p| p == "later.rs") {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the watcher reported later.rs");
     h.svc.settled().await;
     assert!(h.changed_by(&["later.rs"]).await.is_empty());
+}
+
+#[tokio::test]
+async fn removing_a_workspace_deletes_its_records() {
+    let provider = ScriptedProvider::new();
+    let h = harness(&provider).await;
+    let lib = h.path("src/lib.rs");
+    provider.push_turn([
+        Step::Update(edit_call("t1", &lib, ToolKind::Edit, true)),
+        Step::Update(status("t1", ToolCallStatus::Completed)),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let s = h.session("Volume discount").await;
+    h.turn(&s).await;
+    assert_eq!(h.changed_by(&["src/lib.rs"]).await.len(), 1);
+    let rows = |h: &Harness| {
+        super::lock(&h.svc.store)
+            .counts_since(0, None)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(rows(&h), 1);
+
+    h.workspaces
+        .remove(coqo_protocol::methods::workspace::WorkspaceParams {
+            id: h.workspace.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows(&h), 0);
 }
