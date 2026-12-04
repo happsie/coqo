@@ -63,6 +63,9 @@ pub(super) struct Permissions {
     pub focus_next: Option<FocusTarget>,
     /// Requests whose "remember for this workspace" is ticked.
     pub remember: HashSet<PermissionRequestId>,
+    /// Requests answered here whose resolution hasn't come back yet: a
+    /// second click or Enter must not answer them again.
+    pub answered: HashSet<PermissionRequestId>,
     /// The workspace's rules, and which workspace they are of.
     pub rules: Vec<PermissionRule>,
     rules_of: Option<String>,
@@ -75,6 +78,7 @@ impl Permissions {
             jumped_to: None,
             focus_next: None,
             remember: HashSet::new(),
+            answered: HashSet::new(),
             rules: Vec::new(),
             rules_of: None,
         }
@@ -146,7 +150,7 @@ impl ChatTab {
     fn pending_asks(&self) -> impl Iterator<Item = &PermissionRequest> {
         self.transcript
             .pending_permissions()
-            .filter(|r| !r.is_question())
+            .filter(|r| !r.is_question() && !self.permissions.answered.contains(&r.id))
     }
 
     /// Call with each batch before it is applied: answers carrying a rule

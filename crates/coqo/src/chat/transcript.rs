@@ -113,6 +113,7 @@ impl ToolEntry {
     /// what ran under it, and the output it showed when the new report
     /// brings none.
     fn replace(&mut self, call: ToolCall) {
+        let was = self.own_live();
         let old = std::mem::replace(&mut self.call, call);
         if self.call.output.as_ref().is_none_or(|o| o.text.is_empty())
             && let Some(old) = old.output.filter(|o| !o.text.is_empty())
@@ -125,6 +126,9 @@ impl ToolEntry {
         }
         self.refresh_diffs();
         self.cap_output();
+        if was != Live::Done && self.own_live() == Live::Done && self.ended_at.is_none() {
+            self.ended_at = self.call.at;
+        }
     }
 
     /// Where the call itself is, its children aside.
@@ -1618,6 +1622,25 @@ mod tests {
         assert_eq!(tool_at(&t, 0).live(), Live::Background);
         t.apply_all([(2, SessionUpdate::Closed)]);
         assert_eq!(tool_at(&t, 0).live(), Live::Done);
+    }
+
+    #[test]
+    fn a_call_reported_finished_again_gets_its_end_time() {
+        let mut t = Transcript::default();
+        t.apply_all([
+            (1, SessionUpdate::TurnStarted { turn: 1 }),
+            (
+                2,
+                SessionUpdate::ToolCall(command("c1", ToolCallStatus::Pending, 1_000)),
+            ),
+            (
+                3,
+                SessionUpdate::ToolCall(command("c1", ToolCallStatus::Completed, 4_000)),
+            ),
+        ]);
+        let tool = tool_at(&t, 1);
+        assert_eq!(tool.live(), Live::Done);
+        assert_eq!((tool.started_at, tool.ended_at), (Some(1_000), Some(4_000)));
     }
 
     #[test]

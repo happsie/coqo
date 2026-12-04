@@ -6,8 +6,9 @@
 //! gets a `skeleton` update and the chat shows a card, "Skeleton proposed:
 //! <title> · n elements", with the revision and where it stands. While it
 //! is under review the card counts "n of m decisions · n of k seen" and has
-//! a **Review** button that opens the review tab; when approved it says "n
-//! files written". Each revision is a card of its own, so r2 sits under
+//! a **Review** button that opens the review tab; an approved revision reads
+//! "rN · Approved" with an "Open rN" link (approval writes no files, ADR
+//! 0051). Each revision is a card of its own, so r2 sits under
 //! r1's card, which then reads Superseded.
 //!
 //! The counts move while the user reviews, without a transcript update, so

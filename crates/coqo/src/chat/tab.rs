@@ -119,6 +119,11 @@ pub struct ChatTab {
     /// A prompt is on its way: mentions are read and `sessions/prompt` waits
     /// for the turn to start. The Send button spins meanwhile.
     sending: bool,
+    /// How many prompts were dispatched: a reply only ends `sending` if
+    /// no later prompt is on its way.
+    dispatches: u64,
+    /// A turn ended while a prompt was on its way, with messages queued.
+    drain_when_sent: bool,
     /// Permission focus, "remember" ticks and the workspace's rules.
     permissions: permission::Permissions,
     /// The agent's own questions: what is filled in, and their focus.
@@ -223,6 +228,8 @@ impl ChatTab {
             history: None,
             switching: false,
             sending: false,
+            dispatches: 0,
+            drain_when_sent: false,
             permissions: permission::Permissions::new(cx.focus_handle()),
             questions: question::QuestionCards::new(cx.focus_handle()),
             findings: findings::Findings::default(),
@@ -435,6 +442,9 @@ impl ChatTab {
         option: String,
         cx: &mut Context<Self>,
     ) {
+        if self.permissions.answered.contains(&request) {
+            return;
+        }
         if let Some(daemon) = Self::daemon(cx) {
             let remember = self.permissions.remember.contains(&request);
             let call = daemon
@@ -445,7 +455,15 @@ impl ChatTab {
                     outcome: PermissionOutcome::Selected { option_id: option },
                     remember,
                 });
-            self.spawn_request(call, "Couldn't answer the permission request", cx);
+            self.permissions.answered.insert(request);
+            self.spawn_request_or(
+                call,
+                "Couldn't answer the permission request",
+                move |this, _| {
+                    this.permissions.answered.remove(&request);
+                },
+                cx,
+            );
             self.after_answer(request);
             cx.notify();
         }
@@ -457,10 +475,22 @@ impl ChatTab {
         what: &'static str,
         cx: &mut Context<Self>,
     ) {
+        self.spawn_request_or(request, what, |_, _| {}, cx);
+    }
+
+    /// [`Self::spawn_request`], running `on_error` when the request fails.
+    fn spawn_request_or<T: 'static>(
+        &mut self,
+        request: impl Future<Output = Result<T, DaemonError>> + 'static,
+        what: &'static str,
+        on_error: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
             if let Err(e) = request.await {
                 this.update(cx, |this, cx| {
                     this.error = Some(format!("{what}: {e}"));
+                    on_error(this, cx);
                     cx.notify();
                 })
                 .ok();

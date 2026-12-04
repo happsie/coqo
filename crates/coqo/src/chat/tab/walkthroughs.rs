@@ -33,7 +33,7 @@ use coqo_ui::{
     widgets::{Icon, TestSupportExt as _, icon, section_label},
 };
 
-use super::ChatTab;
+use super::{ChatTab, composer::GiveBack, queue::Queued};
 use crate::walkthrough::OpenWalkthrough;
 pub(crate) use crate::walkthrough::coverage::coverage_label;
 use crate::walkthrough::coverage::{
@@ -124,6 +124,27 @@ impl ChatTab {
     /// user to send). The player's "Ask <agent> to explain it" (#264) comes
     /// here too.
     pub fn ask_agent(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
+        let drafting =
+            !self.composer.read(cx).text(cx).is_empty() || !self.images.pending.is_empty();
+        if drafting {
+            // The user's draft and attached images stay theirs: the prompt
+            // goes on its own, or waits in the queue.
+            if self.is_closed() || self.switching || self.transcript.head == 0 {
+                return;
+            }
+            let item = Queued {
+                text: prompt,
+                mentions: Vec::new(),
+                images: Vec::new(),
+            };
+            if self.transcript.running || self.sending {
+                self.queue.push(item);
+            } else {
+                self.dispatch(item, GiveBack::Queue, cx);
+            }
+            cx.notify();
+            return;
+        }
         self.composer
             .update(cx, |c, cx| c.set_text(prompt, window, cx));
         if self.transcript.running || self.transcript.head == 0 {

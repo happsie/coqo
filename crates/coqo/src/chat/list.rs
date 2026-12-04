@@ -49,7 +49,6 @@ pub struct ChatList {
     /// What the user can do about it: a provider's setup or sign-in
     /// buttons, as `(provider id, action)`.
     actions: Vec<(String, ProviderAction)>,
-    creating: bool,
     /// A chat being renamed in place.
     pub(super) renaming: Option<Renaming>,
     _loading: Option<Task<()>>,
@@ -69,6 +68,9 @@ impl std::fmt::Debug for ChatList {
 struct GlobalChatList(Entity<ChatList>);
 
 impl Global for GlobalChatList {}
+
+/// Prefix of the error shown when `sessions/list` fails.
+const LIST_FAILED: &str = "Couldn't list chats";
 
 /// Create the app's [`ChatList`]. Call after the daemon and workspaces.
 pub fn init(cx: &mut App) -> Entity<ChatList> {
@@ -101,7 +103,6 @@ impl ChatList {
             history_open: false,
             error: None,
             actions: Vec::new(),
-            creating: false,
             renaming: None,
             _loading: None,
             _subscriptions: subscriptions,
@@ -170,11 +171,6 @@ impl ChatList {
         &self.actions
     }
 
-    pub fn set_creating(&mut self, creating: bool, cx: &mut Context<Self>) {
-        self.creating = creating;
-        cx.notify();
-    }
-
     /// Add or update a session (closed ones move to HISTORY).
     pub fn upsert(&mut self, info: SessionInfo, cx: &mut Context<Self>) {
         if info.workspace != self.workspace {
@@ -211,8 +207,23 @@ impl ChatList {
 
     /// List the current workspace's sessions and follow their changes.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.workspace =
+        let workspace =
             Workspaces::global(cx).and_then(|w| w.read(cx).current().map(|c| c.id.0.clone()));
+        self.reload_for(workspace, cx);
+    }
+
+    /// `window` came to the front: list its workspace's chats if the list
+    /// shows another's (the list is app-wide, the windows' workspaces differ).
+    pub fn window_activated(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let workspace = Workspaces::for_window(window, cx)
+            .and_then(|w| w.read(cx).current().map(|c| c.id.0.clone()));
+        if workspace.is_some() && workspace != self.workspace {
+            self.reload_for(workspace, cx);
+        }
+    }
+
+    fn reload_for(&mut self, workspace: Option<String>, cx: &mut Context<Self>) {
+        self.workspace = workspace;
         self.sessions.clear();
         self.closed.clear();
         cx.notify();
@@ -234,6 +245,10 @@ impl ChatList {
                 Ok(listed) => listed,
                 Err(e) => {
                     eprintln!("coqo: couldn't list chats: {e}");
+                    this.update(cx, |this, cx| {
+                        this.set_error(Some(format!("{LIST_FAILED}: {e}")), cx)
+                    })
+                    .ok();
                     return;
                 }
             };
@@ -241,6 +256,13 @@ impl ChatList {
             let changes = this.update(cx, |this, cx| {
                 let (closed, open): (Vec<_>, _) =
                     listed.sessions.into_iter().partition(|s| s.closed);
+                if this
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with(LIST_FAILED))
+                {
+                    this.error = None;
+                }
                 this.sessions = open;
                 this.closed = closed.into_iter().filter(|s| s.title.is_some()).collect();
                 cx.notify();

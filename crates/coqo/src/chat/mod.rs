@@ -481,31 +481,23 @@ fn run_daemon_action(
         .read(cx)
         .request::<RunAction>(RunActionParams::setup(provider.clone(), action.id.clone()));
     list_error(Some(format!("{}…", action.label)), cx);
-    if let Some(list) = list::ChatList::global(cx) {
-        list.update(cx, |l, cx| l.set_creating(true, cx));
-    }
     window
         .spawn(cx, async move |cx| {
             let result = run.await;
-            cx.update(|window, cx| {
-                if let Some(list) = list::ChatList::global(cx) {
-                    list.update(cx, |l, cx| l.set_creating(false, cx));
+            cx.update(|window, cx| match result {
+                Ok(info) if info.available => {
+                    list_error(None, cx);
+                    new_chat(dock, window, cx);
                 }
-                match result {
-                    Ok(info) if info.available => {
-                        list_error(None, cx);
-                        new_chat(dock, window, cx);
-                    }
-                    Ok(info) => list_problem(unavailable(&[info]), cx),
-                    Err(e) => list_problem(
-                        Problem {
-                            message: format!("{} failed: {e}", action.label),
-                            provider,
-                            actions: vec![action],
-                        },
-                        cx,
-                    ),
-                }
+                Ok(info) => list_problem(unavailable(&[info]), cx),
+                Err(e) => list_problem(
+                    Problem {
+                        message: format!("{} failed: {e}", action.label),
+                        provider,
+                        actions: vec![action],
+                    },
+                    cx,
+                ),
             })
             .ok();
         })
@@ -574,9 +566,6 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
         return;
     };
     list_error(None, cx);
-    if let Some(list) = list::ChatList::global(cx) {
-        list.update(cx, |l, cx| l.set_creating(true, cx));
-    }
     let providers = daemon.read(cx).request::<Providers>(());
     let starting = open_starting(&dock, window, cx);
     window
@@ -615,22 +604,17 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
                 })
             }
             .await;
-            cx.update(|window, cx| {
-                if let Some(list) = list::ChatList::global(cx) {
-                    list.update(cx, |l, cx| l.set_creating(false, cx));
+            cx.update(|window, cx| match result {
+                Ok(info) => {
+                    let id = info.id.clone();
+                    if let Some(list) = list::ChatList::global(cx) {
+                        list.update(cx, |l, cx| l.upsert(info, cx));
+                    }
+                    show_started(&dock, starting, id, window, cx);
                 }
-                match result {
-                    Ok(info) => {
-                        let id = info.id.clone();
-                        if let Some(list) = list::ChatList::global(cx) {
-                            list.update(cx, |l, cx| l.upsert(info, cx));
-                        }
-                        show_started(&dock, starting, id, window, cx);
-                    }
-                    Err(problem) => {
-                        close_starting(&dock, starting, cx);
-                        list_problem(problem, cx);
-                    }
+                Err(problem) => {
+                    close_starting(&dock, starting, cx);
+                    list_problem(problem, cx);
                 }
             })
             .ok();
