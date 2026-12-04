@@ -30,8 +30,8 @@
 //! - **Seen** (ADR 0035): an element is seen once every one of its steps
 //!   has been on screen with the tab focused, for about a second each, in
 //!   any order and across visits, or when the user ticks it in the outline
-//!   (#752). Opening it from the outline only navigates. Commenting on a
-//!   step counts for that step. The review reports it with
+//!   (#752), or presses **Next unseen** on it. Opening it from the outline
+//!   only navigates. Commenting on a step counts for that step. The review reports it with
 //!   `skeletons/markSeen`.
 //! - **Decisions** are the board-2 card at their element (the editor's
 //!   in-code card, #610), marked "Needed to approve"; an option or the

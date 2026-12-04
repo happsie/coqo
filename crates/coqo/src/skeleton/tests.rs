@@ -883,22 +883,29 @@ fn next_unseen_is_in_the_footer_and_walks_through_the_unseen_elements() {
     assert_eq!(next.center().y, approve.center().y);
     assert!(next.right() <= send.left(), "{next:?} before {send:?}");
 
-    // Each press moves to another element, even with nothing timed seen
-    // (the clock does not move), and around again.
+    // Each press marks the element it leaves seen, even with nothing timed
+    // seen (the clock does not move), and moves to another one.
     let mut visited = Vec::new();
-    for _ in 0..4 {
+    let mut left = current(&mut ui, &review);
+    while ui.exists("skeleton-next-unseen") {
+        assert!(visited.len() < 5, "it ends: {visited:?}");
         ui.click("skeleton-next-unseen");
         ui.frame(|_, _| ());
-        visited.push(current(&mut ui, &review).expect("on an element"));
+        if let Some(left) = &left {
+            assert!(ui.seen(&review, left), "{left} is seen once left");
+        }
+        left = current(&mut ui, &review);
+        visited.push(left.clone().expect("on an element"));
     }
     let distinct: HashSet<&String> = visited.iter().collect();
-    assert_eq!(distinct.len(), 4, "every element once: {visited:?}");
-    ui.click("skeleton-next-unseen");
-    assert_eq!(
-        current(&mut ui, &review).as_ref(),
-        Some(&visited[0]),
-        "around to the first"
+    assert!(distinct.len() >= 3, "it walks the elements: {visited:?}");
+    assert!(
+        ui.cx.read(|cx| review.read(cx).gaps().unseen.is_empty()),
+        "every element seen, so Next unseen is gone"
     );
+    ui.wait_for("the daemon's marks", |_| {
+        get(&daemon, &id, None).review.seen.len() == 4
+    });
 }
 
 #[test]
@@ -2742,5 +2749,49 @@ fn the_intent_renders_as_markdown() {
     ui.frame(|window, _| {
         let b = window.find("skeleton-overview-summary").bounds();
         assert!(b.size.height > px(90.), "the intent is not rendered: {b:?}");
+    });
+}
+
+#[test]
+fn the_outline_rows_keep_their_height_and_the_panel_scrolls() {
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui(&project, &daemon);
+    let (_, id) = proposed(&mut ui, &daemon, &project);
+    let _review = ui.open_review_quiet(&id);
+    // The outline's rows and decision cards are taller than the panel: they
+    // keep their height and the panel scrolls. They used to be squeezed
+    // (28 px rows to 20) and painted over each other.
+    ui.frame(|window, _| {
+        let rows: Vec<(ElementId, Bounds<coqo_ui::gpui::Pixels>)> = (0..4usize)
+            .map(|ix| ElementId::from(("skeleton-outline-element", ix)))
+            .chain(
+                [
+                    "refund-api-0",
+                    "policy-0",
+                    "policy-1",
+                    "old-0",
+                    "checks-0",
+                    "checks-1",
+                ]
+                .map(|s| ElementId::Name(format!("skeleton-outline-step-{s}").into())),
+            )
+            .filter_map(|id| Some((id.clone(), window.try_find(id)?.bounds())))
+            .collect();
+        assert!(rows.len() >= 8, "drawn: {rows:?}");
+        let mut sorted = rows.clone();
+        sorted.sort_by(|a, b| a.1.top().partial_cmp(&b.1.top()).unwrap());
+        for (id, b) in &sorted {
+            assert!(b.size.height >= px(25.5), "{id:?} squeezed to {b:?}");
+        }
+        for pair in sorted.windows(2) {
+            assert!(
+                pair[0].1.bottom() <= pair[1].1.top() + px(0.5),
+                "{:?} {:?} paints over {:?} {:?}",
+                pair[0].0,
+                pair[0].1,
+                pair[1].0,
+                pair[1].1
+            );
+        }
     });
 }
