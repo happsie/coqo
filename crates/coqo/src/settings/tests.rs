@@ -321,6 +321,95 @@ fn a_text_field_is_multi_line_and_saves_its_newlines() {
     });
 }
 
+const GIT_TEXT: &str = "git.commit_message_prompt";
+
+/// Open Settings > Git and type `text` into the commit prompt's field of
+/// the user's or the workspace's file, without waiting for the save.
+fn type_into_git_text(ui: &mut Ui, workspace: bool, text: &str) {
+    use coqo_ui::gpui::Focusable as _;
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-git"));
+    ui.click("settings-nav-git");
+    if workspace {
+        ui.click("settings-scope-workspace");
+        ui.wait_for("the workspace scope", |ui| {
+            let page = ui.page().unwrap();
+            ui.cx.read(|cx| page.read(cx).scope()) == page::Scope::Workspace
+        });
+    }
+    ui.wait_for("the field", |ui| ui.shows(&format!("setting-{GIT_TEXT}")));
+    let page = ui.page().unwrap();
+    let input = ui
+        .cx
+        .read(|cx| {
+            let page = page.read(cx);
+            if workspace {
+                page.workspace_input_for(GIT_TEXT)
+            } else {
+                page.input_for(GIT_TEXT)
+            }
+        })
+        .expect("the field's input");
+    ui.frame(|window, cx| {
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        input.update(cx, |input, cx| input.set_text("", window, cx));
+        window.input(text, cx);
+    });
+    ui.cx.run_until_parked();
+}
+
+#[test]
+fn a_pending_save_goes_to_the_file_it_was_typed_for() {
+    let mut ui = open_ui("");
+    type_into_git_text(&mut ui, true, "for the workspace");
+    // Back to the user's file before the pause is over.
+    ui.click("settings-scope-user");
+    ui.cx.executor().advance_clock(page::SAVE_PAUSE);
+    let project = std::fs::canonicalize(&ui._fixture.project).unwrap();
+    let ws_file = project.join(".coqo/settings.toml");
+    ui.wait_for("the workspace file", |_| {
+        std::fs::read_to_string(&ws_file).is_ok_and(|t| t.contains("for the workspace"))
+    });
+    assert!(!ui.file().contains("for the workspace"), "{}", ui.file());
+}
+
+#[test]
+fn closing_the_tab_saves_an_edit_still_waiting_for_its_pause() {
+    let mut ui = open_ui("");
+    type_into_git_text(&mut ui, false, "typed just before closing");
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    let id = ui
+        .cx
+        .read(|cx| dock.read(cx).find_tab(page::KIND, page::KIND, cx))
+        .expect("the settings tab");
+    ui.cx
+        .update(|cx| dock.update(cx, |dock, cx| dock.close_tab(id, cx)));
+    ui.wait_for("the saved value", |ui| {
+        ui.file().contains("typed just before closing")
+    });
+}
+
+#[test]
+fn a_field_follows_its_file_when_it_changes_elsewhere() {
+    let mut ui = open_ui("[git]\ncommit_message_prompt = \"from the file\"\n");
+    ui.frame(|window, cx| window.dispatch_action(Box::new(OpenSettings), cx));
+    ui.wait_for("the settings tab", |ui| ui.shows("settings-nav-git"));
+    ui.click("settings-nav-git");
+    ui.wait_for("the field", |ui| ui.shows(&format!("setting-{GIT_TEXT}")));
+    let page = ui.page().unwrap();
+    let input = ui
+        .cx
+        .read(|cx| page.read(cx).input_for(GIT_TEXT))
+        .expect("the field's input");
+    assert_eq!(ui.cx.read(|cx| input.read(cx).text(cx)), "from the file");
+    ui.cx
+        .update(|cx| super::set_local(cx, GIT_TEXT, "changed elsewhere"));
+    ui.wait_for("the new text", |ui| {
+        ui.cx.read(|cx| input.read(cx).text(cx)) == "changed elsewhere"
+    });
+}
+
 #[test]
 fn text_values_parse_by_kind() {
     use coqo_protocol::methods::settings::FieldKind;

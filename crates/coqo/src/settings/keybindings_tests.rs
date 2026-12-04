@@ -207,6 +207,20 @@ fn recording_fires_no_shortcut_and_escape_cancels() {
 }
 
 #[test]
+fn leaving_the_page_ends_recording_and_frees_the_keys() {
+    let mut ui = open_ui("");
+    ui.click("kb-change-test.gamma");
+    // Focus moves elsewhere (another section or tab).
+    ui.frame(|window, cx| {
+        let elsewhere = cx.focus_handle();
+        window.focus(&elsewhere, cx);
+    });
+    ui.keys("ctrl-alt-a");
+    assert_eq!(ui.strokes(), None, "recording ended");
+    assert_eq!(ui.alpha.get(), 1, "the key was not swallowed");
+}
+
+#[test]
 fn keys_another_command_has_ask_before_replacing() {
     let mut ui = open_ui("");
     ui.record("test.gamma", "ctrl-alt-a");

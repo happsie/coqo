@@ -60,7 +60,7 @@ pub struct CodeHostsPage {
     /// Per host: why the last action failed.
     host_errors: HashMap<String, String>,
     /// The host whose action is running.
-    busy: Option<String>,
+    busy: std::collections::HashSet<String>,
     /// The host whose token is being pasted.
     pasting: Option<String>,
     token: Entity<SecretInput>,
@@ -70,7 +70,9 @@ pub struct CodeHostsPage {
     client_id: Entity<PromptInput>,
     _fetch: Option<Task<()>>,
     _follow: Option<Task<()>>,
-    _action: Option<Task<()>>,
+    /// The running actions, by host (`None`: the page's), so one starting
+    /// doesn't drop another.
+    _actions: std::collections::HashMap<Option<String>, Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -100,7 +102,7 @@ impl CodeHostsPage {
             list: None,
             error: None,
             host_errors: HashMap::new(),
-            busy: None,
+            busy: Default::default(),
             pasting: None,
             token,
             adding: false,
@@ -109,7 +111,7 @@ impl CodeHostsPage {
             client_id,
             _fetch: None,
             _follow: None,
-            _action: None,
+            _actions: Default::default(),
             _subscriptions: subscriptions,
         };
         page.follow(cx);
@@ -132,7 +134,10 @@ impl CodeHostsPage {
             let result = list.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(list) => this.list = Some(list),
+                    Ok(list) => {
+                        this.list = Some(list);
+                        this.error = None;
+                    }
                     Err(e) => this.error = Some(format!("Couldn't list the code hosts: {e}")),
                 }
                 cx.notify();
@@ -167,17 +172,23 @@ impl CodeHostsPage {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.busy = host.clone();
+        if let Some(h) = &host {
+            self.busy.insert(h.clone());
+        }
+        let action_key = host.clone();
         if let Some(h) = &host {
             self.host_errors.remove(h);
         } else {
             self.error = None;
         }
         cx.notify();
-        self._action = Some(cx.spawn(async move |this, cx| {
+        let action = cx.spawn(async move |this, cx| {
             let result = request.await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = None;
+                if let Some(h) = &host {
+                    this.busy.remove(h);
+                }
+                this._actions.remove(&host);
                 match result {
                     Ok(value) => done(this, value, cx),
                     Err(e) => match host {
@@ -190,7 +201,8 @@ impl CodeHostsPage {
                 this.fetch(cx);
                 cx.notify();
             });
-        }));
+        });
+        self._actions.insert(action_key, action);
     }
 
     fn host_params(host: &HostStatus) -> HostParams {
@@ -389,7 +401,7 @@ impl CodeHostsPage {
         let p = &t.palette;
         let k = key(&host.provider, &host.host);
         let id = |what: &str| SharedString::from(format!("ch-{what}-{}", host.host));
-        let busy = self.busy.as_deref() == Some(k.as_str());
+        let busy = self.busy.contains(k.as_str());
         let signed_in = host.origin.is_some() && host.user.is_some();
         let warn_box = |id: SharedString, text: String| {
             div()

@@ -411,6 +411,70 @@ fn the_header_search_opens_the_default_mode_and_arrows_move() {
     assert!(!ui.palette_open());
 }
 
+/// A mode whose search answers when the test says so.
+struct SlowMode {
+    answer: Rc<RefCell<Option<futures::channel::oneshot::Sender<Vec<super::PaletteItem>>>>>,
+    ran: Rc<RefCell<Vec<String>>>,
+}
+
+impl super::PaletteProvider for SlowMode {
+    fn prefix(&self) -> &'static str {
+        "#"
+    }
+    fn placeholder(&self) -> SharedString {
+        "Slow".into()
+    }
+    fn search(
+        &self,
+        _: &str,
+        _: &super::PaletteScope,
+        cx: &mut App,
+    ) -> gpui::Task<Vec<super::PaletteItem>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        *self.answer.borrow_mut() = Some(tx);
+        cx.spawn(async move |_| rx.await.unwrap_or_default())
+    }
+    fn confirm(
+        &self,
+        item: &super::PaletteItem,
+        _: &super::PaletteScope,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+        self.ran.borrow_mut().push(item.title.to_string());
+    }
+}
+
+#[test]
+fn enter_during_a_search_runs_the_new_top_row_not_the_old_one() {
+    let mut ui = open_ui();
+    let answer = Rc::new(RefCell::new(None));
+    let ran = Rc::new(RefCell::new(Vec::new()));
+    let (a, r) = (answer.clone(), ran.clone());
+    ui.cx.update(|cx| {
+        super::palette::register_provider(cx, Rc::new(SlowMode { answer: a, ran: r }));
+    });
+    ui.press(OPEN_SEARCH_KEY);
+    ui.type_text("#a");
+    // The answer for "#a" arrives.
+    let tx = answer.borrow_mut().take().expect("a search ran");
+    tx.send(vec![super::PaletteItem::new("old", "Old top row")])
+        .unwrap();
+    ui.settle();
+    // More typing: the list still shows the old rows while the search runs.
+    ui.type_text("b");
+    assert!(ran.borrow().is_empty());
+    ui.press("enter");
+    assert!(ran.borrow().is_empty(), "waits for the right rows");
+    assert!(ui.palette_open());
+    let tx = answer.borrow_mut().take().expect("a search ran");
+    tx.send(vec![super::PaletteItem::new("new", "New top row")])
+        .unwrap();
+    ui.settle();
+    assert_eq!(*ran.borrow(), vec!["New top row".to_owned()]);
+    assert!(!ui.palette_open());
+}
+
 #[test]
 fn typing_in_the_palette_fires_no_shortcut() {
     let mut ui = open_ui();
