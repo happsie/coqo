@@ -79,7 +79,7 @@ fn output(program: &Path, args: &[&str], env: &Env) -> Option<String> {
     Some(text)
 }
 
-/// The first number in `text` after `after` (`v20.11.0` → 20).
+/// The first run of ASCII digits in `text`, parsed (`v20.11.0` → 20).
 fn first_number(text: &str) -> Option<u32> {
     let start = text.find(|c: char| c.is_ascii_digit())?;
     let digits: String = text[start..]
