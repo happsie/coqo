@@ -271,3 +271,113 @@ pub fn slug(name: &str) -> String {
         out
     }
 }
+
+/// The highlight classes the theme editor lists (#812); a file may set any
+/// of `syntax_classes()`.
+pub const EDITOR_SYNTAX: &[&str] = &[
+    "keyword",
+    "type",
+    "function",
+    "string",
+    "number",
+    "constant",
+    "comment",
+    "operator",
+    "punctuation",
+    "property",
+    "variable",
+    "tag",
+    "attribute",
+];
+
+/// What a token or highlight class colours, for the editor's rows.
+pub fn purpose(key: &str) -> &'static str {
+    match key {
+        "ground" => "Window background",
+        "panel" => "Main tab area, editor",
+        "panel_raised" => "Sidebar, fields",
+        "surface" => "Cards, popovers",
+        "surface_strong" => "Chips, key caps",
+        "surface_selected" => "Selected rows",
+        "border" => "Hairlines",
+        "border_strong" => "Raised controls",
+        "raised_top" => "Button gradient, top",
+        "raised_bottom" => "Button gradient, bottom",
+        "text" => "Primary text",
+        "text_muted" => "Secondary text, icons",
+        "text_subtle" => "Labels, hints",
+        "sage" => "Primary, OK",
+        "sand" => "Needs you",
+        "bolt" => "Language intelligence on",
+        "blue" => "Info, links, focus",
+        "rose" => "Risk, removed lines",
+        "lavender" => "Accent",
+        "peach" => "Accent",
+        "green" => "Added lines, passing tests",
+        "keyword" => "if, fn, class",
+        "type" => "Types",
+        "function" => "Function names",
+        "string" => "Strings",
+        "number" => "Numbers",
+        "constant" => "Constants",
+        "comment" => "Comments",
+        "operator" => "Operators",
+        "punctuation" => "Brackets, commas",
+        "property" => "Fields",
+        "variable" => "Variables",
+        "tag" => "Markup tags",
+        "attribute" => "Attributes",
+        _ => "",
+    }
+}
+
+/// Set `key` in table `table` (`None`: the top level) of the theme file at
+/// `path` to `value`, or remove it, keeping the rest of the file and its
+/// comments.
+pub fn write_key(
+    path: &Path,
+    table: Option<&str>,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read it: {e}"))?;
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| format!("not a theme file: {}", e.message()))?;
+    let target = match table {
+        None => doc.as_table_mut(),
+        Some(name) => {
+            let item = doc
+                .entry(name)
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+            item.as_table_mut()
+                .ok_or_else(|| format!("`{name}` should be a table of colours"))?
+        }
+    };
+    match value {
+        None => {
+            target.remove(key);
+        }
+        Some(value) => {
+            let mut new = toml_edit::value(value);
+            // The old value's spacing and trailing comment stay.
+            if let (Some(old), Some(v)) = (
+                target.get(key).and_then(|i| i.as_value()),
+                new.as_value_mut(),
+            ) {
+                *v.decor_mut() = old.decor().clone();
+            }
+            // Indexing keeps the key's own comments; `insert` would not.
+            target[key] = new;
+        }
+    }
+    super::write_file(path, &doc.to_string())
+}
+
+/// `#RRGGBB` (the `#` optional) and nothing shorter: what the editor's
+/// fields apply as you type.
+pub fn parse_full(text: &str) -> Option<Rgb> {
+    let hex = text.trim();
+    let hex = hex.strip_prefix('#').unwrap_or(hex);
+    (hex.len() == 6).then(|| Rgb::parse(hex)).flatten()
+}

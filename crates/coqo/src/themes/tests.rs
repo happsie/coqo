@@ -137,3 +137,63 @@ fn the_folder_lists_themes_and_reports_broken_files() {
     assert_ne!(Themes::scan(dir.path()), themes);
     assert_eq!(Themes::scan(&path("missing")).all().len(), 2);
 }
+
+#[test]
+fn a_key_is_written_keeping_the_file_s_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.toml");
+    write_file(
+        &path,
+        "# mine\nname = \"T\"\n\n[colors]\n# warm\npanel = \"#111111\" # night\n",
+    )
+    .unwrap();
+    file::write_key(&path, Some("colors"), "panel", Some("#222222")).unwrap();
+    file::write_key(&path, Some("syntax"), "comment.doc", Some("#333333")).unwrap();
+    file::write_key(&path, None, "name", Some("Two")).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("# mine\nname = \"Two\"\n"), "{text}");
+    assert!(
+        text.contains("# warm\npanel = \"#222222\" # night\n"),
+        "{text}"
+    );
+    let parsed = file::parse(&text).unwrap();
+    assert_eq!(parsed.problems, Vec::<String>::new());
+    assert_eq!(parsed.file.syntax.get("comment.doc"), Some(&Rgb(0x333333)));
+    file::write_key(&path, Some("colors"), "panel", None).unwrap();
+    let parsed = file::read(&path).unwrap();
+    assert!(parsed.file.colors.is_empty());
+    assert!(file::write_key(&dir.path().join("missing.toml"), None, "name", Some("x")).is_err());
+}
+
+#[test]
+fn the_editor_lists_every_token_and_warns_on_weak_text() {
+    use super::editor::{groups, weak_contrast};
+    let listed: Vec<String> = groups()
+        .into_iter()
+        .flat_map(|(_, f)| f)
+        .filter(|f| f.table == "colors")
+        .map(|f| f.key.to_owned())
+        .collect();
+    assert_eq!(listed.len(), Palette::TOKENS.len());
+    let classes = coqo_ui::theme::syntax_classes();
+    assert!(file::EDITOR_SYNTAX.iter().all(|c| classes.contains(c)));
+    assert!(
+        Palette::TOKENS
+            .iter()
+            .chain(file::EDITOR_SYNTAX)
+            .all(|k| !file::purpose(k).is_empty())
+    );
+
+    let mut theme = Theme::zen(Appearance::Dark);
+    assert_eq!(weak_contrast(&theme, "text_subtle"), None);
+    theme.palette.text_subtle = Rgb(0x3A3B42);
+    let (ratio, bg) = weak_contrast(&theme, "text_subtle").unwrap();
+    assert!(ratio < 4.5);
+    assert_eq!(bg, "surface_selected");
+    // Backgrounds aren't text.
+    assert_eq!(weak_contrast(&theme, "panel"), None);
+
+    assert_eq!(file::parse_full("#2e3440"), Some(Rgb(0x2E3440)));
+    assert_eq!(file::parse_full("2E3440"), Some(Rgb(0x2E3440)));
+    assert_eq!(file::parse_full("#2E3"), None);
+}

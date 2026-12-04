@@ -16,6 +16,7 @@
 //!
 //! The Themes page of the Settings tab is [`page`].
 
+pub mod editor;
 pub mod file;
 pub mod page;
 
@@ -57,6 +58,8 @@ pub struct Entry {
     pub source: Option<String>,
     /// What is wrong in its file.
     pub problems: Vec<String>,
+    /// What its file says; `None` for a shipped theme.
+    pub file: Option<ThemeFile>,
 }
 
 impl Entry {
@@ -67,6 +70,7 @@ impl Entry {
             author: None,
             source: None,
             problems: Vec::new(),
+            file: None,
         }
     }
 
@@ -144,9 +148,10 @@ impl Themes {
                 Ok(parsed) => custom.push(Entry {
                     theme: parsed.file.theme(id),
                     path: Some(path.clone()),
-                    author: parsed.file.author,
-                    source: parsed.file.source,
+                    author: parsed.file.author.clone(),
+                    source: parsed.file.source.clone(),
                     problems: parsed.problems,
+                    file: Some(parsed.file),
                 }),
                 Err(why) => broken.push(Broken { file: name, why }),
             }
@@ -299,7 +304,20 @@ pub fn active(cx: &App) -> Theme {
 /// A new theme file, a copy of the theme in use, made the theme in use.
 /// Returns its id.
 pub fn create_from_active(cx: &mut App) -> Result<String, String> {
-    let base = active(cx);
+    create_copy(&active(cx), cx)
+}
+
+/// A new theme file, a copy of theme `id` (shipped, or one installed from a
+/// URL, which isn't edited in place), made the theme in use. Returns its
+/// id.
+pub fn duplicate(id: &str, cx: &mut App) -> Result<String, String> {
+    let theme = lookup(id, cx).ok_or_else(|| format!("no theme `{id}`"))?;
+    create_copy(&theme, cx)
+}
+
+/// A new theme file "<name> copy" with `base`'s colours, made the theme
+/// in use.
+fn create_copy(base: &Theme, cx: &mut App) -> Result<String, String> {
     let themes = get(cx);
     let stem = format!("{} copy", base.name);
     let (name, id) = (1..)
@@ -313,7 +331,7 @@ pub fn create_from_active(cx: &mut App) -> Result<String, String> {
         })
         .find(|(_, id)| themes.free_id(id) == *id)
         .expect("a free name");
-    let text = ThemeFile::from_theme(&base, &name).to_toml();
+    let text = ThemeFile::from_theme(base, &name).to_toml();
     write_file(&themes.path_of(&id), &text)?;
     refresh(cx);
     choose(&id, cx);
