@@ -97,8 +97,15 @@ impl Notifier for Desktop {
                     // The installed .app is this bundle; from a bare binary
                     // this makes the notification Coqo's.
                     static ONCE: std::sync::Once = std::sync::Once::new();
+                    // It fails when no app with this bundle id is
+                    // installed; then macOS shows nothing, so say so.
                     ONCE.call_once(|| {
-                        notify_rust::set_application(crate::windows::APP_ID).ok();
+                        if let Err(err) = notify_rust::set_application(crate::windows::APP_ID) {
+                            eprintln!(
+                                "coqo: notifications need Coqo.app ({}) installed: {err}",
+                                crate::windows::APP_ID
+                            );
+                        }
                     });
                 }
                 let mut n = notify_rust::Notification::new();
