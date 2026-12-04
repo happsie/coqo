@@ -699,7 +699,7 @@ async fn the_session_shows_whether_its_bridge_is_attached() {
     assert_eq!(bridge.exit().await, Exit::DaemonGone);
     let info = tools_become(h.manager(), id, EditorTools::Disconnected).await;
     assert!(info.closed);
-    // A daemon-token or reusable-token connection is not a bridge.
+    // A daemon-token connection is not a bridge.
     assert!(h.ctx.auth.attachments().borrow().is_empty());
     let _admin2 = h.connect(h.ctx.auth.daemon_token()).await.unwrap();
     assert!(h.ctx.auth.attachments().borrow().is_empty());

@@ -152,7 +152,12 @@ async fn the_lsp_tools_are_offered_to_agents_and_checked() {
     let h = Harness::start();
     let ws = WorkspaceId("ws-a".into());
     let agent = h
-        .connect(h.ctx.auth.mint_session(ws.0.clone(), "s-1").unwrap())
+        .connect(
+            h.ctx
+                .auth
+                .issue_ticket(ws.0.clone(), "s-1", crate::auth::TICKET_TTL)
+                .unwrap(),
+        )
         .await;
     let list = agent
         .request::<mcpm::Tools>(ToolsParams {

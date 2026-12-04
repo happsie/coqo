@@ -128,7 +128,11 @@ async fn context_round_trip_and_scope() {
     let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let a = workspace(&ui, &a_dir).await;
     let b = workspace(&ui, &b_dir).await;
-    let token = h.ctx.auth.mint_session(a.id.0.clone(), "s-1").unwrap();
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(a.id.0.clone(), "s-1", crate::auth::TICKET_TTL)
+        .unwrap();
     let agent = h.connect(token).await;
 
     // Nothing published yet.
@@ -198,7 +202,11 @@ async fn reveals_reach_the_ui() {
     let (a_dir, b_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let a = workspace(&ui, &a_dir).await;
     let b = workspace(&ui, &b_dir).await;
-    let token = h.ctx.auth.mint_session(a.id.0.clone(), "s-1").unwrap();
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(a.id.0.clone(), "s-1", crate::auth::TICKET_TTL)
+        .unwrap();
     let agent = h.connect(token).await;
     let mut reveals = ui
         .subscribe::<edm::Reveals>(

@@ -203,7 +203,7 @@ impl Env {
         let token = self
             .ctx
             .auth
-            .mint_session(ws.id.0.clone(), session)
+            .issue_ticket(ws.id.0.clone(), session, crate::auth::TICKET_TTL)
             .unwrap();
         self.connect(token).await
     }

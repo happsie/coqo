@@ -782,7 +782,7 @@ async fn an_agents_permission_request_question_finish_and_failure_raise_alerts()
     let agent_token = daemon
         .ctx
         .auth
-        .mint_session(ws.id.0.clone(), &id.0)
+        .issue_ticket(ws.id.0.clone(), &id.0, crate::auth::TICKET_TTL)
         .unwrap();
     let bridge = daemon.connect(agent_token).await;
     let q = bridge

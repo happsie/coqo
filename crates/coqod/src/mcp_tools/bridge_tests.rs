@@ -256,7 +256,11 @@ async fn core_tools_end_to_end() {
     let h = Harness::start();
     let ui = h.ui().await;
     let (a_dir, a) = project(&ui).await;
-    let token = h.ctx.auth.mint_session(a.id.0.clone(), "s-1").unwrap();
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(a.id.0.clone(), "s-1", crate::auth::TICKET_TTL)
+        .unwrap();
     let mut agent = Agent::start(h.connect(token).await, &a).await;
 
     // Exactly the editor-only tools (ADR 0014), plus the daemon's
@@ -439,7 +443,11 @@ async fn other_workspaces_are_forbidden() {
     let (_a_dir, a) = project(&ui).await;
     let (_b_dir, b) = project(&ui).await;
     // A token for A, in a bridge told to work on B.
-    let token = h.ctx.auth.mint_session(a.id.0.clone(), "s-1").unwrap();
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(a.id.0.clone(), "s-1", crate::auth::TICKET_TTL)
+        .unwrap();
     let mut agent = Agent::start(h.connect(token).await, &b).await;
     for (name, args) in [
         ("editor_context", json!({})),
@@ -472,6 +480,15 @@ async fn next_change(
     })
     .await
     .expect("a change in time")
+}
+
+/// Waits for the change that shows `session`'s bridge attached: a
+/// connection let in by its one-time token is one (#201).
+async fn bridge_attached(
+    changes: &mut coqo_protocol::Subscription<agm::Changes>,
+    session: &SessionId,
+) {
+    while next_change(changes, session).await.editor_tools != Some(agm::EditorTools::Connected) {}
 }
 
 /// The review round trip (#95): the user's pending comments go to the
@@ -644,7 +661,7 @@ async fn a_review_goes_to_the_agent_and_its_replies_land_in_the_threads() {
     let token = h
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), session.0.clone())
+        .issue_ticket(a.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
     let mut agent = Agent::start_as(h.connect(token).await, &a, &session.0).await;
     let r = agent
@@ -773,9 +790,10 @@ async fn set_status_reaches_the_session_and_the_ui() {
     let token = h
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), session.0.clone())
+        .issue_ticket(a.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
-    let mut agent = Agent::start_as(h.connect(token.clone()).await, &a, &session.0).await;
+    let mut agent = Agent::start_as(h.connect(token).await, &a, &session.0).await;
+    bridge_attached(&mut changes, &session).await;
     assert!(agent.names().await.iter().any(|n| n == "set_status"));
     let tool = agent.request("tools/list", json!({})).await["result"]["tools"]
         .as_array()
@@ -830,7 +848,7 @@ async fn set_status_reaches_the_session_and_the_ui() {
     let ticket = h
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), session.0.clone())
+        .issue_ticket(a.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
     let mut lying = Agent::start_as(h.connect(ticket).await, &a, &other.0).await;
     let e = lying
@@ -896,9 +914,10 @@ async fn acceptance_criteria_reach_the_session_and_the_ui() {
     let token = h
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), session.0.clone())
+        .issue_ticket(a.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
-    let mut agent = Agent::start_as(h.connect(token.clone()).await, &a, &session.0).await;
+    let mut agent = Agent::start_as(h.connect(token).await, &a, &session.0).await;
+    bridge_attached(&mut changes, &session).await;
     assert!(
         agent
             .names()
@@ -990,7 +1009,7 @@ async fn acceptance_criteria_reach_the_session_and_the_ui() {
     let ticket = h
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), session.0.clone())
+        .issue_ticket(a.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
     let mut lying = Agent::start_as(h.connect(ticket).await, &a, &other.0).await;
     let e = lying
@@ -1030,7 +1049,7 @@ async fn publish_walkthrough_end_to_end() {
     let token = h
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), session.0.clone())
+        .issue_ticket(a.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
     let mut agent = Agent::start_as(h.connect(token).await, &a, &session.0).await;
 
@@ -1123,7 +1142,7 @@ async fn publish_walkthrough_end_to_end() {
     let ticket = h
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), session.0.clone())
+        .issue_ticket(a.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
     let mut lying = Agent::start_as(h.connect(ticket).await, &a, &other.0).await;
     let e = lying.error("publish_walkthrough", walkthrough).await;
@@ -1186,7 +1205,7 @@ async fn publish_walkthrough_lists_uncovered_hunks() {
     let token = h
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), session.0.clone())
+        .issue_ticket(a.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
     let mut agent = Agent::start_as(h.connect(token).await, &a, &session.0).await;
     let walkthrough = |strict: bool| {
@@ -1316,7 +1335,7 @@ async fn propose_a_skeleton_end_to_end() {
     let token = h
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), session.0.clone())
+        .issue_ticket(a.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
     let mut agent = Agent::start_as(h.connect(token).await, &a, &session.0).await;
 
@@ -1502,9 +1521,9 @@ async fn never_leaves_the_skeleton_tools_out_of_the_list() {
     let token = h
         .ctx
         .auth
-        .mint_session(ws.id.0.clone(), session.0.clone())
+        .issue_ticket(ws.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
-    let mut agent = Agent::start_as(h.connect(token.clone()).await, &ws, &session.0).await;
+    let mut agent = Agent::start_as(h.connect(token).await, &ws, &session.0).await;
     let names = agent.names().await;
     assert_eq!(skeleton_tools(&names), 0, "{names:?}");
     assert!(names.iter().any(|n| n == "ask_question"), "{names:?}");
@@ -1523,6 +1542,11 @@ async fn never_leaves_the_skeleton_tools_out_of_the_list() {
 
     // A session token reads only its own session's mode.
     let other = ui.request::<agm::Create>(create()).await.unwrap().id;
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(ws.id.0.clone(), session.0.clone(), crate::auth::TICKET_TTL)
+        .unwrap();
     let bridge = h.connect(token).await;
     let err = bridge
         .request::<coqo_protocol::methods::skeletons::GetMode>(
@@ -1574,7 +1598,11 @@ async fn find_symbol_and_references_end_to_end() {
     let h = Harness::start();
     let ui = h.ui().await;
     let (dir, ws) = jvm_project(&ui).await;
-    let token = h.ctx.auth.mint_session(ws.id.0.clone(), "s-1").unwrap();
+    let token = h
+        .ctx
+        .auth
+        .issue_ticket(ws.id.0.clone(), "s-1", crate::auth::TICKET_TTL)
+        .unwrap();
     let mut agent = Agent::start(h.connect(token).await, &ws).await;
     let root = std::path::Path::new(root(&ws));
     let java = root.join("src/main/java/shop/CheckoutService.java");
