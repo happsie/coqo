@@ -36,7 +36,12 @@ pub fn register(cx: &mut App) {
     }
 }
 
-#[cfg(test)]
+// Not on macOS: these tests build GPUI's real platform, and
+// `MacPlatform::new` panics unless it runs on the process's main thread,
+// which libtest never gives a test. What they guard is the same everywhere
+// (the font files' glyph coverage) or Linux-only (GPUI's `m`-glyph rule for
+// a primary font), so the Linux run covers it (#774).
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use gpui_kit::{TextSystem, font};
 
