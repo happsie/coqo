@@ -1029,6 +1029,52 @@ async fn an_idle_server_shuts_down_and_starts_again_for_a_file() {
     assert_eq!(f.mock_text("mock-a", "a.ma").await["text"], "y\n");
 }
 
+/// A root added to the workspace later (coqod sets the roots again): a
+/// document already open in it, outside every root until then, is served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_added_later_serves_the_documents_open_in_it() {
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &[])],
+        &[("a.ma", "x\n"), ("mock.root", "")],
+    );
+    f.open("a.ma", "x\n");
+    f.start("mock-a").await;
+    let other = tempfile::tempdir().unwrap();
+    let other_root = std::fs::canonicalize(other.path()).unwrap();
+    std::fs::write(other_root.join("mock.root"), "").unwrap();
+    f.mgr.open_doc(WS, &other_root.join("b.ma"), "fn b\n", 0);
+    assert!(f.mgr.pid_of(WS, "mock-a", &other_root).is_none());
+
+    f.mgr.set_workspace(
+        WS,
+        vec![(RootId(0), f.root.clone()), (RootId(1), other_root.clone())],
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.mgr.pid_of(WS, "mock-a", &other_root).is_none() {
+        assert!(Instant::now() < deadline, "b.ma's root got no server");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Closing a workspace forgets it at once and stops its servers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_workspace_stops_its_servers() {
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &[])],
+        &[("a.ma", "x\n"), ("mock.root", "")],
+    );
+    f.open("a.ma", "x\n");
+    f.start("mock-a").await;
+    let closing = f.mgr.close_workspace(WS);
+    // Forgotten before the future runs.
+    assert!(!f.mgr.is_enabled(WS, "mock-a"));
+    assert_eq!(f.mgr.doc_rev(WS, &f.path("a.ma")), None);
+    assert!(f.mgr.pid_of(WS, "mock-a", &f.root).is_none());
+    closing.await;
+    let info = f.mgr.mgr_info().await;
+    assert!(!info.enabled && info.instances.is_empty(), "{info:?}");
+}
+
 /// #477: a handle made by one process is stale after any restart. The
 /// instance is dropped on stop and idle shutdown, so its own count of
 /// processes would start over and match the old handle again.

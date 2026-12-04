@@ -609,9 +609,28 @@ impl LspManager {
 
     // ---- workspaces ------------------------------------------------------------
 
-    /// Tell the manager a workspace's roots (canonical folders).
+    /// Tell the manager a workspace's roots (canonical folders), again
+    /// when they change: a document already open in a root just added is
+    /// opened in its servers now.
     pub fn set_workspace(&self, workspace: &str, roots: Vec<(RootId, PathBuf)>) {
-        self.state().workspaces.insert(workspace.to_owned(), roots);
+        let inside = |roots: &[(RootId, PathBuf)], path: &Path| {
+            roots.iter().any(|(_, r)| path.starts_with(r))
+        };
+        let newly_inside: Vec<DocKey> = {
+            let mut st = self.state();
+            let before = st
+                .workspaces
+                .insert(workspace.to_owned(), roots.clone())
+                .unwrap_or_default();
+            st.docs
+                .keys()
+                .filter(|(w, p)| w == workspace && !inside(&before, p) && inside(&roots, p))
+                .cloned()
+                .collect()
+        };
+        for key in &newly_inside {
+            self.attach(key);
+        }
     }
 
     fn roots(&self, workspace: &str) -> Vec<(RootId, PathBuf)> {
@@ -631,22 +650,36 @@ impl LspManager {
             .max_by_key(|r| r.components().count())
     }
 
-    /// Stop every server of `workspace` and forget it (the workspace closed).
-    pub async fn close_workspace(&self, workspace: &str) {
-        let servers: Vec<String> = {
+    /// Stop every server of `workspace` and forget it (the workspace
+    /// closed). It is forgotten at once, when this is called: a
+    /// [`set_workspace`](Self::set_workspace) after it (the workspace
+    /// opened again) starts afresh, and nothing the returned future still
+    /// stops is the new one's. The future resolves once the servers are
+    /// down.
+    pub fn close_workspace(&self, workspace: &str) -> impl Future<Output = ()> + Send + 'static {
+        let instances: Vec<Arc<Instance>> = {
             let mut st = self.state();
             st.workspaces.remove(workspace);
-            let ids = st
-                .enabled
-                .iter()
-                .filter(|(w, _)| w == workspace)
-                .map(|(_, s)| s.clone())
-                .collect();
+            st.enabled.retain(|(w, _)| w != workspace);
             st.docs.retain(|(w, _), _| w != workspace);
-            ids
+            let keys: Vec<InstanceKey> = st
+                .instances
+                .keys()
+                .filter(|(w, _, _)| w == workspace)
+                .cloned()
+                .collect();
+            keys.iter().filter_map(|k| st.instances.remove(k)).collect()
         };
-        for s in servers {
-            let _ = self.stop(workspace, &s).await;
+        for inst in &instances {
+            inst.stop.cancel();
+        }
+        let wait = self.config.shutdown_timeout * 3;
+        async move {
+            for inst in instances {
+                let mut phase = inst.phase.subscribe();
+                let _ = tokio::time::timeout(wait, phase.wait_for(|p| matches!(p, Phase::Down(_))))
+                    .await;
+            }
         }
     }
 
