@@ -45,7 +45,8 @@ use coqo_ui::{
     },
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
     widgets::{
-        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, logo_mark, panel, tab_frame,
+        FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, logo_mark, panel, primary,
+        primary_text, tab_frame,
     },
 };
 
@@ -1911,10 +1912,20 @@ fn register_builtin_slots(cx: &mut App) {
     Slots::register(cx, Slot::StatusBarEnd, "agents", 0, status_agents::render);
 }
 
-/// What an empty tab area shows.
-fn empty_state(_: &mut Window, cx: &mut App) -> AnyElement {
+/// What an empty tab area shows: with a folder open, a button that starts
+/// a chat there.
+fn empty_state(window: &mut Window, cx: &mut App) -> AnyElement {
+    let has_folder = Workspaces::for_window(window, cx)
+        .or_else(|| Workspaces::global(cx))
+        .and_then(|w| w.read(cx).current().map(|w| !w.roots.is_empty()))
+        .unwrap_or(false);
     let t = cx.tokens();
     let p = &t.palette;
+    let hint = if has_folder {
+        "Chat with an agent or open a file."
+    } else {
+        "Open a folder to start a workspace, then chat with an agent or open a file."
+    };
     div()
         .id("empty-state")
         .test_support()
@@ -1931,11 +1942,28 @@ fn empty_state(_: &mut Window, cx: &mut App) -> AnyElement {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Nothing open yet"),
         )
-        .child(
-            div().text_color(p.text_muted.hsla()).child(
-                "Open a folder to start a workspace, then chat with an agent or open a file.",
-            ),
-        )
+        .child(div().text_color(p.text_muted.hsla()).child(hint))
+        .when(has_folder, |el| {
+            el.child(
+                primary(div(), cx)
+                    .id("empty-state-new-chat")
+                    .test_support()
+                    .mt(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(14.))
+                    .py(px(7.))
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .text_size(px(12.5))
+                    .child(icon(Icon::Plus, px(13.), primary_text(cx)))
+                    .child("New chat")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(chat::NewChat), cx);
+                    }),
+            )
+        })
         .into_any_element()
 }
 
