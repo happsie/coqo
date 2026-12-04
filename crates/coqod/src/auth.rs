@@ -17,7 +17,9 @@
 //!    `coqod mcp` (ADR 0012, ADR 0048).
 //!
 //! Closing an agent session ([`Auth::revoke_session`]) also closes the
-//! connections attached with its scope ([`Authenticator::revoked`]).
+//! connections attached with its scope ([`Authenticator::revoked`]). A
+//! revocation ends what came before it: a token issued for the session
+//! after it, when the session was reopened, works (#832).
 //!
 //! Connections let in by a one-time token are `coqod mcp` bridges; while
 //! they last they count as the session's attached editor tools
@@ -25,7 +27,7 @@
 //!
 //! [`daemon::acquire`]: crate::daemon::acquire
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -39,6 +41,7 @@ use nix::fcntl::{OFlag, renameat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 /// Random bytes per token (256 bits).
 const TOKEN_BYTES: usize = 32;
@@ -78,8 +81,6 @@ pub type Attachments = HashMap<SessionKey, usize>;
 #[derive(Clone)]
 pub struct Auth {
     inner: Arc<Mutex<Tokens>>,
-    /// Agent sessions whose scope was revoked. Their connections close.
-    revoked: Arc<watch::Sender<HashSet<SessionKey>>>,
     /// The bridges attached now, per session ([`Self::attachments`]).
     attached: Arc<watch::Sender<Attachments>>,
 }
@@ -89,6 +90,11 @@ struct Tokens {
     sessions: Vec<(SessionToken, Scope)>,
     tickets: Vec<Ticket>,
     next_ticket: u64,
+    /// Per agent session, what the connections admitted with its scope
+    /// since its last revocation wait on ([`Tokens::revocation`]). Revoking
+    /// the session cancels and removes it; the next admission starts a new
+    /// one. Entries no connection waits on any more are pruned.
+    scopes: HashMap<SessionKey, Arc<CancellationToken>>,
 }
 
 /// A one-time token. It lets in one `coqo/hello` while it is armed; that
@@ -150,8 +156,8 @@ impl Auth {
                 sessions: Vec::new(),
                 tickets: Vec::new(),
                 next_ticket: 0,
+                scopes: HashMap::new(),
             })),
-            revoked: Arc::new(watch::channel(HashSet::new()).0),
             attached: Arc::new(watch::channel(HashMap::new()).0),
         }
     }
@@ -237,25 +243,30 @@ impl Auth {
         tokens.sessions.len() != before
     }
 
-    /// End `session` in `workspace` (when the agent session closes): its
-    /// tokens and one-time tokens stop working for good (held ones are not
-    /// armed again), and connections attached with its scope are closed.
-    /// Returns how many tokens there were.
+    /// End `session` in `workspace` (when the agent session closes): the
+    /// tokens and one-time tokens issued for it so far stop working for
+    /// good (held ones are not armed again), and the connections attached
+    /// with its scope so far are closed. Returns how many tokens there were.
+    ///
+    /// It ends only what came before it: a session can be reopened, and the
+    /// one-time tokens issued for it then let its bridge in as usual (#832).
     pub fn revoke_session(&self, workspace: &str, session: &str) -> usize {
-        let removed = {
-            let mut tokens = self.lock();
-            let before = tokens.sessions.len() + tokens.tickets.len();
-            tokens
-                .sessions
-                .retain(|(_, scope)| !is_session(scope, workspace, session));
-            tokens
-                .tickets
-                .retain(|t| !is_session(&t.scope, workspace, session));
-            before - tokens.sessions.len() - tokens.tickets.len()
-        };
-        self.revoked.send_modify(|revoked| {
-            revoked.insert((workspace.to_owned(), session.to_owned()));
-        });
+        let mut tokens = self.lock();
+        let before = tokens.sessions.len() + tokens.tickets.len();
+        tokens
+            .sessions
+            .retain(|(_, scope)| !is_session(scope, workspace, session));
+        tokens
+            .tickets
+            .retain(|t| !is_session(&t.scope, workspace, session));
+        let removed = before - tokens.sessions.len() - tokens.tickets.len();
+        // Under the same lock as admissions: a connection is either let in
+        // before this, and closed by it, or after, with a token issued
+        // after it.
+        let key = (workspace.to_owned(), session.to_owned());
+        if let Some(connections) = tokens.scopes.remove(&key) {
+            connections.cancel();
+        }
         removed
     }
 
@@ -264,14 +275,18 @@ impl Auth {
         token: Option<&SessionToken>,
         now: Instant,
     ) -> Result<Scope, Unauthorized> {
-        self.redeem_at(token, now, false).map(|(scope, _)| scope)
+        self.lock()
+            .redeem(token, now, false)
+            .map(|(scope, _)| scope)
     }
+}
 
+impl Tokens {
     /// The scope `token` grants at `now`, and the one-time token it is. With
-    /// `hold`, the caller holds that token until it calls [`Self::release`];
+    /// `hold`, the caller holds that token until it calls [`Auth::release`];
     /// without, the token is used up.
-    fn redeem_at(
-        &self,
+    fn redeem(
+        &mut self,
         token: Option<&SessionToken>,
         now: Instant,
         hold: bool,
@@ -282,24 +297,23 @@ impl Auth {
                  directory (coqo-client does this; this client may be too old)"
             )));
         };
-        let mut tokens = self.lock();
-        tokens.tickets.retain(|t| t.live(now));
+        self.tickets.retain(|t| t.live(now));
         // `==` on tokens is constant-time; check every entry so the time
         // does not depend on which one matches either.
-        let mut scope = (*token == tokens.daemon).then_some(Scope::Daemon);
-        for (t, s) in &tokens.sessions {
+        let mut scope = (*token == self.daemon).then_some(Scope::Daemon);
+        for (t, s) in &self.sessions {
             if t == token && scope.is_none() {
                 scope = Some(s.clone());
             }
         }
         let mut ticket = None;
-        for (i, t) in tokens.tickets.iter().enumerate() {
+        for (i, t) in self.tickets.iter().enumerate() {
             if t.token == *token && t.armed(now) && scope.is_none() && ticket.is_none() {
                 ticket = Some(i);
             }
         }
         if let Some(i) = ticket {
-            let ticket = &mut tokens.tickets[i];
+            let ticket = &mut self.tickets[i];
             // How long agents take to start their MCP servers, to check
             // `TICKET_TTL` against (ADR 0012).
             tracing::debug!(
@@ -312,7 +326,7 @@ impl Auth {
                 ticket.armed_until = None;
             } else {
                 // Nothing would release it: used up.
-                tokens.tickets.swap_remove(i);
+                self.tickets.swap_remove(i);
             }
             return Ok(redeemed);
         }
@@ -326,6 +340,23 @@ impl Auth {
         })
     }
 
+    /// What a connection admitted now with `scope` waits on: it resolves
+    /// when the session is next revoked ([`Auth::revoke_session`]), and
+    /// never for [`Scope::Daemon`]. Take it under the same lock as the
+    /// admission, so no revocation falls between the two.
+    fn revocation(&mut self, scope: &Scope) -> Revoked {
+        let Scope::Session { workspace, session } = scope else {
+            return Box::pin(std::future::pending());
+        };
+        // Forget the sessions whose connections have all closed.
+        self.scopes.retain(|_, t| Arc::strong_count(t) > 1);
+        let key = (workspace.clone(), session.clone());
+        let revoked = Arc::clone(self.scopes.entry(key).or_default());
+        Box::pin(async move { revoked.cancelled().await })
+    }
+}
+
+impl Auth {
     /// The connection holding one-time token `id` closed at `now`: arm it
     /// again for [`REARM_WINDOW`]. A token its session's revocation dropped
     /// stays gone.
@@ -348,8 +379,12 @@ impl Authenticator for Auth {
     }
 
     fn admit(&self, token: Option<&SessionToken>) -> Result<Admission, Unauthorized> {
-        let (scope, ticket) = self.redeem_at(token, Instant::now(), true)?;
-        let revoked = self.revoked(&scope);
+        let (scope, ticket, revoked) = {
+            let mut tokens = self.lock();
+            let (scope, ticket) = tokens.redeem(token, Instant::now(), true)?;
+            let revoked = tokens.revocation(&scope);
+            (scope, ticket, revoked)
+        };
         let revoked: Revoked = match (&scope, ticket) {
             (Scope::Session { workspace, session }, Some(ticket)) => {
                 // A bridge: attached, and holding its token, for as long as
@@ -366,18 +401,10 @@ impl Authenticator for Auth {
         Ok(Admission { scope, revoked })
     }
 
+    /// Resolves when `scope`'s session is next revoked: a revocation before
+    /// this call does not count.
     fn revoked(&self, scope: &Scope) -> Revoked {
-        let Scope::Session { workspace, session } = scope else {
-            return Box::pin(std::future::pending());
-        };
-        let key = (workspace.clone(), session.clone());
-        let mut revoked = self.revoked.subscribe();
-        Box::pin(async move {
-            if revoked.wait_for(|r| r.contains(&key)).await.is_err() {
-                // The table is gone, and with it the daemon.
-                std::future::pending::<()>().await;
-            }
-        })
+        self.lock().revocation(scope)
     }
 }
 
@@ -559,7 +586,7 @@ mod tests {
     }
 
     fn rejected(auth: &Auth, token: &SessionToken, at: Instant) -> bool {
-        auth.redeem_at(Some(token), at, true).is_err()
+        auth.lock().redeem(Some(token), at, true).is_err()
     }
 
     #[test]
@@ -677,13 +704,76 @@ mod tests {
         })
         .await;
         assert!(pending.is_err(), "{pending:?}");
-        // A connection attached after the revocation closes at once.
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            auth.revoked(&session_scope("ws-a", "s-1")),
-        )
-        .await
-        .expect("already revoked");
+    }
+
+    /// Whether `revoked` has resolved, without waiting for it.
+    fn resolved(revoked: &mut Revoked) -> bool {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        revoked.as_mut().poll(&mut cx).is_ready()
+    }
+
+    #[test]
+    fn a_reopened_sessions_new_ticket_lets_its_bridge_in() {
+        let auth = Auth::generate().unwrap();
+        let old = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        let mut before = connect(&auth, &old).unwrap();
+        let unused = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        assert!(!resolved(&mut before.revoked));
+
+        // Closed: what it had is cut off and refused.
+        auth.revoke_session("ws-a", "s-1");
+        assert!(resolved(&mut before.revoked));
+        drop(before);
+        assert!(connect(&auth, &old).is_err());
+        assert!(connect(&auth, &unused).is_err());
+
+        // Reopened: the token for its next start lets the bridge in, and
+        // the connection stays open.
+        let new = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        let mut after = connect(&auth, &new).unwrap();
+        assert_eq!(after.scope, session_scope("ws-a", "s-1"));
+        assert!(!resolved(&mut after.revoked));
+        assert_eq!(
+            auth.attachments()
+                .borrow()
+                .get(&("ws-a".into(), "s-1".into())),
+            Some(&1)
+        );
+        // Its restart works too (ADR 0048), and the old token stays dead.
+        drop(after);
+        let mut restarted = connect(&auth, &new).unwrap();
+        assert!(!resolved(&mut restarted.revoked));
+        assert!(connect(&auth, &old).is_err());
+
+        // Closed again: cut off like the first time.
+        auth.revoke_session("ws-a", "s-1");
+        assert!(resolved(&mut restarted.revoked));
+        drop(restarted);
+        assert!(connect(&auth, &new).is_err());
+    }
+
+    #[test]
+    fn revocations_leave_nothing_behind() {
+        let auth = Auth::generate().unwrap();
+        for session in ["s-1", "s-2", "s-3"] {
+            let ticket = auth.issue_ticket("ws-a", session, TICKET_TTL).unwrap();
+            let connection = connect(&auth, &ticket).unwrap();
+            auth.revoke_session("ws-a", session);
+            drop(connection);
+        }
+        // A session whose connections all closed is forgotten at the next
+        // admission, revoked or not.
+        let ticket = auth.issue_ticket("ws-a", "s-4", TICKET_TTL).unwrap();
+        drop(connect(&auth, &ticket).unwrap());
+        assert!(auth.lock().scopes.len() <= 1);
+        let ticket = auth.issue_ticket("ws-a", "s-5", TICKET_TTL).unwrap();
+        let _open = connect(&auth, &ticket).unwrap();
+        let tokens = auth.lock();
+        assert_eq!(
+            tokens.scopes.keys().collect::<Vec<_>>(),
+            [&("ws-a".to_owned(), "s-5".to_owned())]
+        );
+        assert_eq!(tokens.tickets.len(), 2, "s-4's armed again, s-5's held");
     }
 
     #[test]

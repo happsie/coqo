@@ -39,7 +39,7 @@ So MCP-over-ACP with this adapter would put a reusable, connection-long bearer t
 | A `coqo/hello` presents it while armed | held by that connection; refused to everyone else |
 | That connection closes | armed again for `REARM_WINDOW` (15 s) from the close |
 | The window passes unused | gone for good |
-| Its session closes (`revoke_session`) | gone for good, armed or held; a later close does not re-arm it |
+| Its session closes (`revoke_session`) | gone for good, armed or held; a later close does not re-arm it. If the session is reopened, its next start gets a new token, which works (#832) |
 | The daemon restarts | gone (tokens are per daemon start) |
 
 **Mechanics.**
