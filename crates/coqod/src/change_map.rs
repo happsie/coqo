@@ -150,8 +150,8 @@ impl ChangeMaps {
                 from: e.from as u32,
                 to: e.to as u32,
                 confidence: match e.confidence {
-                    EdgeConfidence::Resolved => sm::EdgeConfidence::Resolved,
-                    EdgeConfidence::Ranked => sm::EdgeConfidence::Ranked,
+                    EdgeConfidence::Certain => sm::EdgeConfidence::Certain,
+                    EdgeConfidence::Likely => sm::EdgeConfidence::Likely,
                 },
                 sites: e.sites,
             })

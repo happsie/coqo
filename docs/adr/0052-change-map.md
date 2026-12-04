@@ -32,17 +32,18 @@ Coqo's index already does most of that recipe: definitions for 8 languages, the 
   - Each hunk maps to the innermost definitions its lines overlap: a method rather than its class, a field when only the field changed.
   - Lines outside every definition, such as imports, are counted, not mapped.
   - Each node gets only the added lines that fall inside it, so one new file doesn't credit its whole length to every function.
-- **Callees.** Every call or type use inside a changed callable is resolved with `nav::definition_in`, the same code as fallback go-to-definition. An edge is kept when:
-  - the resolver is certain (`resolved`: Java and Kotlin); or
-  - the best candidate ranks by the same file, an import, the package, an enclosing type, or is the only definition of that name (`ranked`).
-
-  A call that only matches several definitions by name is left out and counted, not guessed. **A call on a receiver of unknown type** (`items.map(…)`) needs the resolver, or `self`/`this` within the same file, because otherwise a library's `map` would link to the one workspace function named `map`. That one rule took a real Coqo commit (f80a92ce) from 187 nodes and 289 edges to 82 and 89, and removed nearly all the visible false callees.
+- **Callees.** Every call or type use inside a changed callable is resolved with `nav::definition_in`, the same code as fallback go-to-definition. An edge is kept when the best candidate is found by the resolver, the same file, an import, the package or an enclosing type, or is the only definition of that name. A call that only matches several definitions by name is left out and counted, not guessed. **A call on a receiver of unknown type** (`items.map(…)`) needs the resolver, or `self`/`this` within the same file, because otherwise a library's `map` would link to the one workspace function named `map`. That one rule took a real Coqo commit (f80a92ce) from 187 nodes and 289 edges to 82 and 89, and removed nearly all the visible false callees.
 - **Callers.** For each changed symbol:
   1. `nav::references_at` lists the references (the JVM ones are checked by the resolver);
   2. each site is **checked back**: what `definition_in` ranks first at the site must be the changed symbol;
   3. the caller is the innermost definition around the site.
 
   A caller through an unknown receiver counts only when the name has one definition in the workspace. At most 8 callers per symbol are kept, the surest and busiest first, and the rest are counted (`+N callers`).
+- **Certain or likely: every link says whether it is a fact** (amended after the spike, at the maintainer's request: "if a link is non-factual, add something that tells that", without brittle mapping logic). There is one rule and no per-language resolution:
+  - **certain** means the Java/Kotlin resolver proved the link (declared types, imports), or it is a plain call (no receiver, or `self`/`this`/`$this`) of a definition in the same file;
+  - **likely** is everything else that was kept: matched by an import, the package, an enclosing type, or a name defined once in the workspace.
+
+  The tab draws certain links solid and likely links dashed. A caller or callee card whose only links are likely carries a **likely** tag, and the legend's tooltip says what it means.
 - **Tests.** A test is a node like any other, but its callees are not followed. Tests are kept as callers: "which tests exercise this change" is a signal.
 - **Limits.** 40 changed symbols (the most changed first), 400 references read per symbol, and an 8 s budget in the daemon.
 
@@ -75,6 +76,8 @@ The engine runs in a release build (`cargo test --release -p coqo-symbols --test
 - On this spike's own change, the same cause gave false callers of the new free function `layout` (other code calling a different `layout`), plus `Target` and `Window` pointing at the wrong same-name types.
 
 **Readability:** a change of a few dozen symbols reads well. A change made mostly of new files, like this spike, turns into a dense fan of links between the new file's own symbols. Those links need bundling per file, or the new file folded into one node.
+
+**Every language, one small change each** (`crates/symbols/tests/changemap.rs`): Rust, TypeScript, TSX (a JSX element as the call), JavaScript, Java, Kotlin, Go and PHP all find the caller in another file, the plain call in the same file (always **certain**), and the call into another file. The only fix it took was PHP's `$this->`. Python is indexed but left out for now.
 
 ## Consequences and follow-ups
 

@@ -365,15 +365,16 @@ pub enum ChangeRole {
     Callee,
 }
 
-/// How sure an edge of a change map is.
+/// Whether an edge of a change map is a fact or a likely match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum EdgeConfidence {
-    /// Followed through declared types and imports (Java, Kotlin).
-    Resolved,
-    /// The best-ranked definition (same file, import, package, or the only
-    /// one of that name).
-    Ranked,
+    /// A fact: followed through declared types and imports (Java, Kotlin),
+    /// or a plain call of a definition in the same file.
+    Certain,
+    /// Likely, not proven: matched by an import, the package, or the only
+    /// definition of that name.
+    Likely,
 }
 
 /// A symbol on a change map.

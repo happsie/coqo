@@ -89,15 +89,16 @@ pub struct MapNode {
     pub test: bool,
 }
 
-/// How an edge was found, most certain first.
+/// Whether an edge is a fact or a likely match, most certain first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EdgeConfidence {
-    /// The scoped resolver followed declared types and imports to exactly
-    /// this definition (Java, Kotlin).
-    Resolved,
-    /// The best-ranked definition: the same file, an import, the same
-    /// package, an enclosing type, or the only definition of that name.
-    Ranked,
+    /// A fact: the scoped resolver followed declared types and imports to
+    /// exactly this definition (Java, Kotlin), or a plain call (no receiver,
+    /// or `self`/`this`) of a definition in the same file.
+    Certain,
+    /// Likely, not proven: the best match by an import, the package, or the
+    /// only definition of that name in the workspace.
+    Likely,
 }
 
 /// A call or use from one node to another.
@@ -282,20 +283,31 @@ fn node_of(key: &FileKey, s: &Symbol, lines: &LineStarts, text: &str, role: Role
     }
 }
 
-/// How sure a definition found at a call site is, or `None` when it is
-/// only one of several by name.
-fn sureness(resolved: bool, defs: &[Definition]) -> Option<EdgeConfidence> {
+/// How sure a definition found at a call site through `qualifier` is, or
+/// `None` when it is only one of several by name.
+fn sureness(
+    resolved: bool,
+    defs: &[Definition],
+    qualifier: Option<&str>,
+) -> Option<EdgeConfidence> {
     let first = defs.first()?;
     if resolved {
-        return Some(EdgeConfidence::Resolved);
+        return Some(EdgeConfidence::Certain);
     }
+    let own = qualifier.is_none_or(|q| {
+        matches!(
+            q.trim_start_matches('$'),
+            "self" | "this" | "Self" | "super"
+        )
+    });
     match first.confidence {
         Confidence::Declaration | Confidence::Local => None,
+        Confidence::SameFile if own => Some(EdgeConfidence::Certain),
         Confidence::Member
         | Confidence::SameFile
         | Confidence::Imported
-        | Confidence::SamePackage => Some(EdgeConfidence::Ranked),
-        Confidence::NameMatch if defs.len() == 1 => Some(EdgeConfidence::Ranked),
+        | Confidence::SamePackage => Some(EdgeConfidence::Likely),
+        Confidence::NameMatch if defs.len() == 1 => Some(EdgeConfidence::Likely),
         Confidence::NameMatch => None,
     }
 }
@@ -312,7 +324,8 @@ fn qualifier_fits(qualifier: Option<&str>, d: &Definition, resolved: bool) -> bo
     if resolved || d.confidence == Confidence::Member {
         return true;
     }
-    match q {
+    // PHP's `$this->sum()`.
+    match q.trim_start_matches('$') {
         "self" | "this" | "Self" | "super" => d.confidence <= Confidence::SameFile,
         _ if q.starts_with(char::is_uppercase) => {
             d.container.last().is_some_and(|c| c == q) || d.name == q
@@ -524,7 +537,9 @@ pub fn change_map(
             if !(callable(kind) || is_type(kind)) {
                 continue;
             }
-            let Some(confidence) = sureness(out.resolved, &out.definitions) else {
+            let Some(confidence) =
+                sureness(out.resolved, &out.definitions, site.qualifier.as_deref())
+            else {
                 if out.definitions.len() > 1 {
                     map.ambiguous_calls += 1;
                 }
@@ -578,7 +593,7 @@ pub fn change_map(
             let ctext = cp.analyzed.doc().text();
             let offset = cp.lines.offset(ctext, r.start);
             let confidence = if r.confidence == RefConfidence::Resolved {
-                EdgeConfidence::Resolved
+                EdgeConfidence::Certain
             } else {
                 let out = nav::definition_in(
                     &cp.analyzed,
@@ -598,7 +613,7 @@ pub fn change_map(
                             && (qualifier_fits(qualifier.as_deref(), d, out.resolved)
                                 || out.definitions.len() == 1) =>
                     {
-                        match sureness(out.resolved, &out.definitions) {
+                        match sureness(out.resolved, &out.definitions, qualifier.as_deref()) {
                             Some(c) => c,
                             None => {
                                 map.ambiguous_calls += 1;

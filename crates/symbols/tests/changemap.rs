@@ -310,3 +310,226 @@ fn real_commit() {
         );
     }
 }
+
+/// `from -> to (confidence)` per edge, sorted.
+fn links(m: &ChangeMap) -> Vec<String> {
+    let mut edges: Vec<String> = m
+        .edges
+        .iter()
+        .map(|e| {
+            format!(
+                "{} -> {} {:?}",
+                m.nodes[e.from].name, m.nodes[e.to].name, e.confidence
+            )
+        })
+        .collect();
+    edges.sort();
+    edges
+}
+
+/// One small change per language: `total` changed, calling `sum` in its
+/// own file and `round` from another, and called by `checkout` from a third
+/// file. `lines`: `total`'s body lines (0-based).
+fn per_language(files: &[(&str, &str)], changed: &str, lines: (u32, u32)) -> ChangeMap {
+    let m = map(files, &[(changed, lines)]);
+    eprintln!("{changed}: {:#?}\n{:#?}", describe(&m).0, links(&m));
+    m
+}
+
+fn has(m: &ChangeMap, edge: &str) -> bool {
+    links(m).iter().any(|l| l.starts_with(edge))
+}
+
+/// The three links every language should find: its caller, a call in its
+/// own file, a call into another file.
+fn assert_shop(m: &ChangeMap, total: &str, sum: &str, round: &str, checkout: &str) {
+    assert!(has(m, &format!("{checkout} -> {total}")), "{:#?}", links(m));
+    // A plain call in its own file is a fact in every language.
+    assert!(
+        has(m, &format!("{total} -> {sum} Certain")),
+        "{:#?}",
+        links(m)
+    );
+    assert!(has(m, &format!("{total} -> {round}")), "{:#?}", links(m));
+}
+
+#[test]
+fn rust() {
+    let m = per_language(
+        &[
+            (
+                "src/cart.rs",
+                "use crate::money::round;\n\npub fn total(items: &[u32]) -> u32 {\n    round(sum(items))\n}\n\nfn sum(items: &[u32]) -> u32 {\n    items.iter().sum()\n}\n",
+            ),
+            ("src/money.rs", "pub fn round(v: u32) -> u32 {\n    v\n}\n"),
+            (
+                "src/checkout.rs",
+                "use crate::cart;\n\npub fn checkout(items: &[u32]) -> u32 {\n    cart::total(items)\n}\n",
+            ),
+        ],
+        "src/cart.rs",
+        (3, 3),
+    );
+    assert_shop(&m, "total", "sum", "round", "checkout");
+}
+
+#[test]
+fn typescript() {
+    let m = per_language(
+        &[
+            (
+                "src/cart.ts",
+                "import { round } from './money';\n\nexport function total(items: number[]): number {\n  return round(sum(items));\n}\n\nfunction sum(items: number[]): number {\n  return items.reduce((a, b) => a + b, 0);\n}\n",
+            ),
+            (
+                "src/money.ts",
+                "export function round(v: number): number {\n  return v;\n}\n",
+            ),
+            (
+                "src/checkout.ts",
+                "import { total } from './cart';\n\nexport function checkout(items: number[]): number {\n  return total(items);\n}\n",
+            ),
+        ],
+        "src/cart.ts",
+        (3, 3),
+    );
+    assert_shop(&m, "total", "sum", "round", "checkout");
+}
+
+#[test]
+fn tsx() {
+    let m = per_language(
+        &[
+            (
+                "src/Cart.tsx",
+                "import { round } from './money';\n\nexport function Total(props: { items: number[] }) {\n  return <span>{round(sum(props.items))}</span>;\n}\n\nfunction sum(items: number[]): number {\n  return items.reduce((a, b) => a + b, 0);\n}\n",
+            ),
+            (
+                "src/money.ts",
+                "export function round(v: number): number {\n  return v;\n}\n",
+            ),
+            (
+                "src/Checkout.tsx",
+                "import { Total } from './Cart';\n\nexport function Checkout() {\n  return <Total items={[1, 2]} />;\n}\n",
+            ),
+        ],
+        "src/Cart.tsx",
+        (3, 3),
+    );
+    assert_shop(&m, "Total", "sum", "round", "Checkout");
+}
+
+#[test]
+fn javascript() {
+    let m = per_language(
+        &[
+            (
+                "src/cart.js",
+                "import { round } from './money';\n\nexport function total(items) {\n  return round(sum(items));\n}\n\nfunction sum(items) {\n  return items.reduce((a, b) => a + b, 0);\n}\n",
+            ),
+            (
+                "src/money.js",
+                "export function round(v) {\n  return v;\n}\n",
+            ),
+            (
+                "src/checkout.js",
+                "import { total } from './cart';\n\nexport const checkout = (items) => {\n  return total(items);\n};\n",
+            ),
+        ],
+        "src/cart.js",
+        (3, 3),
+    );
+    assert_shop(&m, "total", "sum", "round", "checkout");
+}
+
+#[test]
+fn java() {
+    let m = per_language(
+        &[
+            (
+                "src/main/java/shop/Cart.java",
+                "package shop;\n\npublic class Cart {\n    public static int total(int[] items) {\n        return Money.round(sum(items));\n    }\n    static int sum(int[] items) {\n        int s = 0; for (int i : items) s += i; return s;\n    }\n}\n",
+            ),
+            (
+                "src/main/java/shop/Money.java",
+                "package shop;\n\npublic class Money {\n    public static int round(int v) { return v; }\n}\n",
+            ),
+            (
+                "src/main/java/shop/Checkout.java",
+                "package shop;\n\npublic class Checkout {\n    public int checkout(int[] items) { return Cart.total(items); }\n}\n",
+            ),
+        ],
+        "src/main/java/shop/Cart.java",
+        (4, 4),
+    );
+    assert_shop(&m, "total", "sum", "round", "checkout");
+}
+
+#[test]
+fn kotlin() {
+    let m = per_language(
+        &[
+            (
+                "src/main/kotlin/shop/Cart.kt",
+                "package shop\n\nobject Cart {\n    fun total(items: List<Int>): Int {\n        return Money.round(sum(items))\n    }\n    fun sum(items: List<Int>): Int = items.sum()\n}\n",
+            ),
+            (
+                "src/main/kotlin/shop/Money.kt",
+                "package shop\n\nobject Money {\n    fun round(v: Int): Int = v\n}\n",
+            ),
+            (
+                "src/main/kotlin/shop/Checkout.kt",
+                "package shop\n\nclass Checkout {\n    fun checkout(items: List<Int>): Int = Cart.total(items)\n}\n",
+            ),
+        ],
+        "src/main/kotlin/shop/Cart.kt",
+        (4, 4),
+    );
+    assert_shop(&m, "total", "sum", "round", "checkout");
+}
+
+#[test]
+fn go() {
+    let m = per_language(
+        &[
+            (
+                "cart/cart.go",
+                "package cart\n\nimport \"shop/money\"\n\nfunc Total(items []int) int {\n\treturn money.Round(sum(items))\n}\n\nfunc sum(items []int) int {\n\ts := 0\n\tfor _, i := range items {\n\t\ts += i\n\t}\n\treturn s\n}\n",
+            ),
+            (
+                "money/money.go",
+                "package money\n\nfunc Round(v int) int {\n\treturn v\n}\n",
+            ),
+            (
+                "checkout/checkout.go",
+                "package checkout\n\nimport \"shop/cart\"\n\nfunc Checkout(items []int) int {\n\treturn cart.Total(items)\n}\n",
+            ),
+        ],
+        "cart/cart.go",
+        (5, 5),
+    );
+    assert_shop(&m, "Total", "sum", "Round", "Checkout");
+}
+
+#[test]
+fn php() {
+    let m = per_language(
+        &[
+            (
+                "src/Cart.php",
+                "<?php\nnamespace Shop;\n\nclass Cart {\n    public function total(array $items): int {\n        return Money::round($this->sum($items));\n    }\n    private function sum(array $items): int {\n        return array_sum($items);\n    }\n}\n",
+            ),
+            (
+                "src/Money.php",
+                "<?php\nnamespace Shop;\n\nclass Money {\n    public static function round(int $v): int { return $v; }\n}\n",
+            ),
+            (
+                "src/Checkout.php",
+                "<?php\nnamespace Shop;\n\nclass Checkout {\n    public function checkout(Cart $cart, array $items): int {\n        return $cart->total($items);\n    }\n}\n",
+            ),
+        ],
+        "src/Cart.php",
+        (5, 5),
+    );
+    assert_shop(&m, "total", "sum", "round", "checkout");
+}

@@ -182,7 +182,8 @@ struct Link {
     b: (f32, f32),
     /// Both ends in the middle column: an arc on its right.
     arc: bool,
-    resolved: bool,
+    /// A fact; otherwise likely, drawn dashed.
+    certain: bool,
     lit: bool,
     dim: bool,
 }
@@ -196,7 +197,7 @@ fn links(map: &ChangeMapResult, layout: &Layout, hovered: Option<usize>) -> Vec<
             let (pf, pt) = (*layout.nodes.get(f)?, *layout.nodes.get(t)?);
             let lit = hovered.is_some_and(|h| h == f || h == t);
             let dim = hovered.is_some() && !lit;
-            let resolved = e.confidence == EdgeConfidence::Resolved;
+            let certain = e.confidence == EdgeConfidence::Certain;
             let (a, b, arc) = if (pf.x - pt.x).abs() < 1. {
                 // Same column: out of the right side and back in.
                 ((pf.x + COL_W, mid_y(pf)), (pt.x + COL_W, mid_y(pt)), true)
@@ -209,10 +210,36 @@ fn links(map: &ChangeMapResult, layout: &Layout, hovered: Option<usize>) -> Vec<
                 a,
                 b,
                 arc,
-                resolved,
+                certain,
                 lit,
                 dim,
             })
+        })
+        .collect()
+}
+
+/// Points along a link's curve, about 5 px apart: drawn joined for a
+/// certain link, every other stretch for a likely one.
+fn curve_of(l: &Link) -> Vec<(f32, f32)> {
+    let (a, b) = (l.a, l.b);
+    let (c1, c2) = if l.arc {
+        let reach = (20. + (b.1 - a.1).abs() * 0.25).min(GAP - 20.);
+        ((a.0 + reach, a.1), (b.0 + reach, b.1))
+    } else {
+        let mid = (a.0 + b.0) / 2.;
+        ((mid, a.1), (mid, b.1))
+    };
+    let length = (b.0 - a.0).abs() + (b.1 - a.1).abs() + 2. * (c1.0 - a.0).abs();
+    let steps = ((length / 5.).ceil() as usize).clamp(4, 400);
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let u = 1. - t;
+            let (w0, w1, w2, w3) = (u * u * u, 3. * u * u * t, 3. * u * t * t, t * t * t);
+            (
+                w0 * a.0 + w1 * c1.0 + w2 * c2.0 + w3 * b.0,
+                w0 * a.1 + w1 * c1.1 + w2 * c2.1 + w3 * b.1,
+            )
         })
         .collect()
 }
@@ -370,16 +397,26 @@ impl ChangeMapTab {
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let legend = |colour: Hsla, label: &'static str| {
+        let legend = |colour: Hsla, label: &'static str, dashed: bool| {
+            let line = if dashed {
+                div()
+                    .flex()
+                    .gap(px(3.))
+                    .children((0..3).map(|_| div().w(px(4.)).h(px(2.)).bg(colour)))
+            } else {
+                div().w(px(18.)).h(px(2.)).rounded(px(1.)).bg(colour)
+            };
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.))
-                .child(div().w(px(18.)).h(px(2.)).rounded(px(1.)).bg(colour))
+                .child(line)
                 .child(label)
         };
         let note = self.map.as_ref().map(|m| {
-            let mut s = String::from("From the symbol index, no language server");
+            let mut s = String::from(
+                "From the symbol index, no language server. Dashed links are likely, not verified",
+            );
             if m.ambiguous_calls > 0 {
                 s.push_str(&format!(
                     "; {} calls that only matched by name were left out",
@@ -433,8 +470,20 @@ impl ChangeMapTab {
                             .gap_3()
                             .text_size(m.text_xs)
                             .text_color(p.text_subtle.hsla())
-                            .child(legend(p.blue.hsla(), "resolved"))
-                            .child(legend(p.text_subtle.alpha(0.7), "ranked")),
+                            .child(legend(p.blue.hsla(), "certain", false))
+                            .child(
+                                div()
+                                    .id("change-map-likely")
+                                    .child(legend(p.sand.hsla(), "likely", true))
+                                    .tooltip(|_, cx| {
+                                        super::pane::tooltip(
+                                            "Matched by name, an import or the package, \
+                                             not verified: it may point at the wrong symbol"
+                                                .into(),
+                                            cx,
+                                        )
+                                    }),
+                            ),
                     )
                     .child(
                         div()
@@ -496,6 +545,17 @@ impl ChangeMapTab {
             )
         };
         let test = node.test;
+        // A caller or callee known only through likely links.
+        let likely = node.role != ChangeRole::Changed
+            && self.map.as_ref().is_some_and(|m| {
+                let mut touching = m
+                    .edges
+                    .iter()
+                    .filter(|e| e.from as usize == ix || e.to as usize == ix)
+                    .peekable();
+                touching.peek().is_some()
+                    && touching.all(|e| e.confidence == EdgeConfidence::Likely)
+            });
         let badge = match node.role {
             ChangeRole::Changed => Some((format!("+{} −{}", node.added, node.removed), accent)),
             _ if node.more_callers > 0 => Some((format!("+{} callers", node.more_callers), p.sand)),
@@ -557,6 +617,18 @@ impl ChangeMapTab {
                             .text_color(p.text.hsla())
                             .child(node.name.clone()),
                     )
+                    .when(likely, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .rounded(px(5.))
+                                .bg(p.sand.alpha(0.16))
+                                .text_size(px(10.))
+                                .text_color(p.sand.hsla())
+                                .child("likely"),
+                        )
+                    })
                     .when(test, |d| {
                         d.child(
                             div()
@@ -598,7 +670,7 @@ impl ChangeMapTab {
         };
         let (width, height) = (self.layout.width, self.layout.height);
         let lines = links(map, &self.layout, self.hovered);
-        let (blue, muted) = (p.blue, p.text_subtle);
+        let (blue, sand, muted) = (p.blue, p.sand, p.text_subtle);
         let edges = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, _, window, _| {
@@ -606,25 +678,31 @@ impl ChangeMapTab {
                 let at = |(x, y): (f32, f32)| -> Point<Pixels> { point(o.x + px(x), o.y + px(y)) };
                 // Dim and plain first, lit on top.
                 let mut order: Vec<&Link> = lines.iter().collect();
-                order.sort_by_key(|l| (l.lit, l.resolved));
+                order.sort_by_key(|l| (l.lit, l.certain));
                 for l in order {
-                    let colour = match (l.resolved, l.lit, l.dim) {
+                    let colour = match (l.certain, l.lit, l.dim) {
                         (_, _, true) => muted.alpha(0.12),
                         (true, true, _) => blue.hsla(),
-                        (false, true, _) => muted.hsla(),
+                        (false, true, _) => sand.hsla(),
                         (true, false, _) => blue.alpha(0.65),
-                        (false, false, _) => muted.alpha(0.45),
+                        (false, false, _) => sand.alpha(0.55),
                     };
                     let width = if l.lit { 2. } else { 1.25 };
                     let mut path = PathBuilder::stroke(px(width));
-                    let (a, b) = (at(l.a), at(l.b));
-                    path.move_to(a);
-                    if l.arc {
-                        let reach = px((20. + (l.b.1 - l.a.1).abs() * 0.25).min(GAP - 20.));
-                        path.cubic_bezier_to(b, point(a.x + reach, a.y), point(b.x + reach, b.y));
+                    let curve = curve_of(l);
+                    if l.certain {
+                        path.move_to(at(curve[0]));
+                        for &q in &curve[1..] {
+                            path.line_to(at(q));
+                        }
                     } else {
-                        let mid = (a.x + b.x) / 2.;
-                        path.cubic_bezier_to(b, point(mid, a.y), point(mid, b.y));
+                        // Dashed: every other stretch of the curve.
+                        for (i, pair) in curve.windows(2).enumerate() {
+                            if i % 2 == 0 {
+                                path.move_to(at(pair[0]));
+                                path.line_to(at(pair[1]));
+                            }
+                        }
                     }
                     if let Ok(path) = path.build() {
                         window.paint_path(path, colour);
@@ -804,7 +882,7 @@ mod tests {
         ChangeMapEdge {
             from,
             to,
-            confidence: EdgeConfidence::Ranked,
+            confidence: EdgeConfidence::Likely,
             sites: 1,
         }
     }
