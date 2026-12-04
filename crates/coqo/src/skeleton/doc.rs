@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! One file of the skeleton as the text of a code editor (#610).
+//! The stub diff of one file as the text of a code editor (#610).
 //!
-//! The review shows each file in a read-only
+//! The review shows each stub file in a read-only
 //! [`CodeEditor`](coqo_ui::editor::CodeEditor), as file tabs show code, so
 //! decisions, steps and comments get the same markers and in-code card. The
-//! editor's text is built from the [`Rows`]: one line per code row (a
-//! flow's file, as it is) and one per ghost row (a step, indented as the
-//! code under it; a shape's file is its steps alone). Every other row (a comment,
+//! editor's text is the file's unified diff, built from the [`Rows`]: one
+//! line per code row (context, removed, added) and one per ghost row (a
+//! flow step, indented as the code under it). Every other row (a comment,
 //! the open decision, a pinned question, the step being added) is not text:
 //! it sits under the line before it ([`Doc::at_row`]) and shows as a marker
 //! or in the card.
@@ -18,7 +18,7 @@ use coqo_protocol::methods::git::LineKind;
 
 use super::{
     model::{Ghost, RowKind, Rows, StepChange},
-    source::ReviewFile,
+    source::StubFile,
 };
 
 /// What a line of the text is.
@@ -26,7 +26,7 @@ use super::{
 pub enum DocKind {
     /// Line `line` of the file's diff lines.
     Code { line: usize, kind: LineKind },
-    /// A step.
+    /// A flow step.
     Step(Ghost),
 }
 
@@ -67,7 +67,7 @@ impl Doc {
     }
 
     /// The line of the file's new-side line `line` (1-based).
-    pub fn new_line(&self, file: &ReviewFile, line: u32) -> Option<usize> {
+    pub fn new_line(&self, file: &StubFile, line: u32) -> Option<usize> {
         let lines = file.lines();
         self.lines.iter().position(|l| match l.kind {
             DocKind::Code { line: i, .. } => lines.get(i).and_then(|d| d.new_line) == Some(line),
@@ -77,7 +77,7 @@ impl Doc {
 
     /// The labels in place of line numbers: the old and new numbers of a
     /// code line and its sign (`+`, `−`), nothing on a step.
-    pub fn labels(&self, file: &ReviewFile) -> Vec<String> {
+    pub fn labels(&self, file: &StubFile) -> Vec<String> {
         let lines = file.lines();
         let width = lines
             .iter()
@@ -112,8 +112,9 @@ impl Doc {
     }
 }
 
-/// The texts of every file.
-pub fn docs(rows: &Rows, files: &[ReviewFile]) -> Vec<Option<Doc>> {
+/// The texts of every file: `None` for a file with no text to show (a file
+/// that only moves, or whose stub is open in the stub editor).
+pub fn docs(rows: &Rows, files: &[StubFile]) -> Vec<Option<Doc>> {
     let mut out: Vec<Option<Doc>> = vec![None; files.len()];
     let mut current: Option<usize> = None;
     for (ix, row) in rows.rows.iter().enumerate() {
@@ -121,6 +122,10 @@ pub fn docs(rows: &Rows, files: &[ReviewFile]) -> Vec<Option<Doc>> {
             RowKind::Header(fi) => {
                 current = Some(*fi);
                 out[*fi] = Some(Doc::default());
+            }
+            RowKind::Moved(fi) | RowKind::StubEditor(fi) => {
+                out[*fi] = None;
+                current = None;
             }
             RowKind::End(_) | RowKind::Gap => current = None,
             _ => {}
@@ -179,7 +184,7 @@ fn push(doc: &mut Doc, row: usize, text: &str, kind: DocKind, indent: usize) {
 }
 
 /// A step's indentation: the code line's after it (else before it).
-fn indent_at(rows: &Rows, ix: usize, fi: usize, file: &ReviewFile) -> String {
+fn indent_at(rows: &Rows, ix: usize, fi: usize, file: &StubFile) -> String {
     let lines = file.lines();
     let code = |r: &super::model::Row| match r.kind {
         RowKind::Line { file, line } if file == fi => Some(line),

@@ -1306,8 +1306,8 @@ async fn publish_walkthrough_lists_uncovered_hunks() {
 
 /// `propose_skeleton` end to end: a refused draft with every problem, a
 /// proposal that returns at once (the turn is not held while the user
-/// reviews), an approval that writes nothing (#753), and a next revision
-/// that returns at once too, even when the agent still asks to wait. The
+/// reviews), an approval that writes the stubs, and a next revision that
+/// returns at once too, even when the agent still asks to wait. The
 /// user's side is the daemon token. How the outcome reaches the agent is
 /// `skeletons::tests`'.
 #[tokio::test]
@@ -1351,23 +1351,24 @@ async fn propose_a_skeleton_end_to_end() {
         "title": "Squares",
         "summary": "Squares next to circles.",
         "elements": [{
-            "id": "area", "role": "Circle area", "kind": "flow",
-            "flow": {
-                "anchor": { "path": "src/main.rs", "start_line": 4, "end_line": 6, "text": "fn area" },
-                "steps": [{ "id": "s1", "text": "Use PI, not 3.14" }],
-            },
+            "id": "area", "role": "Circle area",
+            "path": "src/main.rs", "change": "modify",
+            "edits": [{
+                "old_text": "        3.14 * self.r * self.r\n",
+                "new_text": "        // TODO(skeleton): use PI, not 3.14\n        3.14 * self.r * self.r\n",
+            }],
         }, {
-            "id": "square", "role": "The square", "kind": "shape",
-            "shape": { "path": "src/square.rs", "change": "add", "steps": [{ "id": "q1", "text": "`Square`, with its side" }] },
+            "id": "square", "role": "The square",
+            "path": "src/square.rs", "change": "add", "content": "/// A square.\npub struct Square;\n",
         }],
-        "decisions": [{ "id": "d1", "question": "f32 or f64?", "options": ["f32", "f64"], "element_refs": ["area"] }],
+        "decisions": [{ "id": "d1", "question": "f32 or f64?", "options": ["f32", "f64"], "element_refs": ["area"], "at": "// TODO(skeleton): use PI, not 3.14" }],
     });
 
     // A bad draft: every problem at once, nothing proposed. The bridge
     // does not cut the list short with its own schema check.
     let mut bad = draft.clone();
-    bad["elements"][0]["flow"]["anchor"]["text"] = json!("fn perimeter");
-    bad["elements"][1]["shape"]["change"] = json!("create");
+    bad["elements"][0]["edits"][0]["old_text"] = json!("fn perimeter");
+    bad["elements"][1]["change"] = json!("create");
     bad["decisions"][0]["element_refs"] = json!(["nope"]);
     let e = agent.error("propose_skeleton", bad).await;
     assert!(
@@ -1406,7 +1407,7 @@ async fn propose_a_skeleton_end_to_end() {
         .state;
     assert_eq!(state, AgentState::NeedsInput);
 
-    // The user reviews and approves; nothing is written.
+    // The user reviews and approves; the skeleton is written.
     for element in ["area", "square"] {
         ui.request::<skm::MarkSeen>(MarkSeenParams {
             id: id.clone(),
@@ -1435,16 +1436,29 @@ async fn propose_a_skeleton_end_to_end() {
         .await
         .unwrap();
     assert_eq!(approved.state, SkeletonState::Approved);
+    assert_eq!(
+        std::fs::read_to_string(a_dir.path().join("src/square.rs")).unwrap(),
+        "/// A square.\npub struct Square;\n",
+    );
     assert!(
-        !a_dir.path().join("src/square.rs").exists(),
-        "a skeleton is text only: approving writes nothing (#753)"
+        std::fs::read_to_string(a_dir.path().join("src/main.rs"))
+            .unwrap()
+            .contains("        // TODO(skeleton): use PI, not 3.14\n        3.14 * self.r"),
     );
 
     // The next revision returns at once too, though the agent asks to
-    // wait as the tool once let it. The square's step is reworded.
+    // wait as the tool once let it. Both files are as approved now, so it
+    // changes them further.
     let mut args = draft;
-    args["elements"][1]["shape"]["steps"][0]["text"] =
-        json!("`Square`, with its side and `area()`");
+    args["elements"][0]["edits"] = json!([{
+        "old_text": "        3.14 * self.r * self.r\n",
+        "new_text": "        std::f64::consts::PI * self.r * self.r\n",
+    }]);
+    args["elements"][1] = json!({
+        "id": "square", "role": "The square", "path": "src/square.rs", "change": "modify",
+        "edits": [{ "old_text": "pub struct Square;", "new_text": "pub struct Square {\n    // TODO(skeleton): the side, in metres\n}" }],
+    });
+    args["decisions"][0]["at"] = json!("std::f64::consts::PI * self.r * self.r");
     args["wait"] = json!(true);
     args["timeout_s"] = json!(600);
     let r = agent.ok("propose_skeleton", args).await;

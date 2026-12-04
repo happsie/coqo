@@ -3,9 +3,9 @@
 //! A diff shown as text (#610): labels in place of line numbers, tints
 //! behind whole lines, and styles over ranges of the text.
 //!
-//! The skeleton review shows a file in a read-only [`CodeEditor`]: its
-//! lines (context, or removed and added in a diff) and the skeleton's steps
-//! as lines of their own. Those lines are not the file's, so the editor's numbers would
+//! The skeleton review shows a stub diff in a read-only [`CodeEditor`]: the
+//! unified lines (context, removed, added) and the flow's steps as lines of
+//! their own. Those lines are not the file's, so the editor's numbers would
 //! be wrong:
 //!
 //! - **Labels** ([`CodeEditor::set_line_labels`]): one per line, drawn

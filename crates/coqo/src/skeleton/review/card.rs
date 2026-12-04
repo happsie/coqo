@@ -107,8 +107,7 @@ impl SkeletonReview {
             .into_any_element()
     }
 
-    /// A step's card: its text, its detail (the longer explanation, #753),
-    /// its decisions and what can be done with it.
+    /// A flow step's card.
     fn render_step_card(
         &self,
         s: &Skeleton,
@@ -130,7 +129,7 @@ impl SkeletonReview {
             return None;
         };
         let current = g.is_current();
-        let total = self.step_lines(element).len();
+        let total = e.flow.as_ref().map_or(0, |f| f.steps.len());
         let vivid = indicator(&p);
         let color = match change {
             StepChange::Added => p.green.hsla(),
@@ -181,28 +180,6 @@ impl SkeletonReview {
                 })
                 .into_any_element()
         };
-        let detail = g.detail.clone().map(|d| {
-            div()
-                .id("skeleton-step-detail")
-                .test_support()
-                .font_family(m.font_ui.clone())
-                .text_size(px(13.))
-                .line_height(px(20.))
-                .text_color(if current {
-                    p.text.hsla()
-                } else {
-                    p.text_muted.hsla()
-                })
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .children(
-                    d.split("\n\n")
-                        .map(str::trim)
-                        .filter(|para| !para.is_empty())
-                        .map(|para| div().child(para.to_owned())),
-                )
-        });
         let mut actions = div().flex().flex_wrap().items_center().gap(px(6.));
         if open && current && !rewording {
             let at = CommentAt::Step {
@@ -335,7 +312,6 @@ impl SkeletonReview {
                         .child(self.card_close(cx)),
                 )
                 .child(text)
-                .children(detail)
                 .when(!decisions.is_empty(), |d| {
                     d.child(
                         div()

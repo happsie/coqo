@@ -6,9 +6,8 @@
 //! session's `needs_input`, its alert and transcript, flow anchors resolved
 //! after an edit, and the resolve hooks running before anyone hears of the
 //! outcome. Then approving (the gate, the mode switch while the agent's
-//! tool call is open, and nothing written: a skeleton is text only, #753),
-//! sending back, draft edits and abandoning (#275). The bridge's
-//! `propose_skeleton` is tested end to end in `mcp_tools::bridge_tests`.
+//! tool call is open, the stubs written into files and open buffers, all
+//! or none), sending back, draft edits and abandoning (#275). The bridge's `propose_skeleton` is tested end to end in `mcp_tools::bridge_tests`.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -19,14 +18,14 @@ use coqo_agents::model::{
 };
 use coqo_agents::testing::ScriptedProvider;
 use coqo_protocol::methods::alerts::{self as alm, AlertKind, AlertTarget};
+use coqo_protocol::methods::buffer as bufm;
 use coqo_protocol::methods::codes;
-use coqo_protocol::methods::questions::AnchorStatus;
 use coqo_protocol::methods::skeletons::{
-    self as skm, AnswerDecisionParams, MarkSeenParams, ReviewGaps, Skeleton, SkeletonId,
-    SkeletonListParams, SkeletonOutcome, SkeletonParams, SkeletonProblems, SkeletonState,
-    SkeletonVerdict, WatchSkeletonParams,
+    self as skm, AnswerDecisionParams, MarkSeenParams, ReviewGaps, ShapeChange, Skeleton,
+    SkeletonId, SkeletonListParams, SkeletonOutcome, SkeletonParams, SkeletonProblems,
+    SkeletonState, SkeletonVerdict, WatchSkeletonParams, WrittenFile,
 };
-use coqo_protocol::methods::workspace::{self as wsm, WorkspaceInfo};
+use coqo_protocol::methods::workspace::{self as wsm, RootId, WorkspaceInfo};
 use coqo_protocol::{
     Client, ClientConfig, ErrorObject, ProtocolError, Server, ServerConfig, SessionToken,
 };
@@ -147,43 +146,39 @@ async fn session(ui: &Client, dir: &TempDir, ws: &WorkspaceInfo) -> String {
     id.0
 }
 
-/// A shape element's `shape`: `path` and `change`, with one step.
-fn file(path: &str, change: &str) -> Value {
-    json!({ "path": path, "change": change, "steps": [{ "id": format!("f-{}", path.replace(['/', '.'], "-")), "text": "Why" }] })
-}
-
 fn draft() -> Value {
     json!({
         "title": "Partial refunds",
         "summary": "Refunds may be partial, never above what was paid.",
         "criteria_refs": ["AC1"],
         "elements": [{
-            "id": "api", "role": "Refund amounts", "kind": "shape",
-            "shape": { "path": "src/refund.rs", "change": "add", "steps": [
-                { "id": "p1", "text": "`Refund`: a refund of part of an order", "detail": "Holds the amount and the order it is for." },
-            ] },
+            "id": "api", "role": "Refund amounts",
+            "path": "src/refund.rs", "change": "add", "content": "/// A refund.\npub struct Refund;\n",
         }, {
-            "id": "lib", "role": "Wire it", "kind": "flow",
-            "flow": {
-                "anchor": { "path": "src/lib.rs", "start_line": 1, "text": "pub mod orders" },
-                "steps": [{ "id": "w1", "text": "Declare the `refund` module", "after_line": 1 }],
-            },
+            "id": "lib", "role": "Wire it",
+            "path": "src/lib.rs", "change": "modify",
+            "edits": [{ "old_text": "pub mod orders;\n", "new_text": "pub mod orders;\npub mod refund;\n" }],
         }, {
-            "id": "checks", "role": "Guard the amount", "kind": "flow",
-            "flow": {
-                "anchor": { "path": "src/orders.rs", "start_line": 1, "end_line": 6, "text": "fn process_refund" },
-                "steps": [
-                    { "id": "s1", "text": "Reject over-refunds", "after_line": 3 },
-                    { "id": "s2", "text": "Record the partial refund" },
-                ],
-            },
+            "id": "checks", "role": "Guard the amount",
+            "path": "src/orders.rs", "change": "modify",
+            "edits": [{
+                "old_text": "    let refunded = order.refunded();\n",
+                "new_text": "    let refunded = order.refunded();\n    // TODO(skeleton): reject over-refunds\n",
+            }, {
+                "old_text": "    order.record_refund(amount)?;\n",
+                "new_text": "    order.record_refund(amount)?;\n    // TODO(skeleton): record the partial refund\n",
+            }],
         }],
         "decisions": [{
             "id": "d1", "question": "Allow refunds after 90 days?",
             "options": ["Yes", "No"], "element_refs": ["checks"],
+            "at": "// TODO(skeleton): reject over-refunds",
         }],
     })
 }
+
+/// What `draft()`'s `checks` element proposes for `src/orders.rs`.
+const ORDERS_PROPOSED: &str = "pub fn process_refund(order: &Order, amount: u64) -> Result<(), Error> {\n    let paid = order.paid();\n    let refunded = order.refunded();\n    // TODO(skeleton): reject over-refunds\n    order.record_refund(amount)?;\n    // TODO(skeleton): record the partial refund\n    Ok(())\n}\n";
 
 async fn propose(
     agent: &Client,
@@ -272,18 +267,15 @@ async fn a_skeleton_with_problems_is_refused_whole_and_nothing_is_stored() {
     let agent = daemon.agent(&ws, &s).await;
 
     let mut bad = draft();
-    // Adding a file that is there, removing one outside the workspace and
-    // one that is not there, a stale anchor, a criterion the session lacks.
-    bad["elements"][0]["shape"]["path"] = json!("src/orders.rs");
+    // Adding a file that is there, modifying one that is not, removing one
+    // outside the workspace, an edit whose old text is not in its file, a
+    // criterion the session lacks.
+    bad["elements"][0]["path"] = json!("src/lib.rs");
+    bad["elements"][1]["path"] = json!("src/nope.rs");
     bad["elements"].as_array_mut().unwrap().push(json!({
-        "id": "gone", "role": "Out", "kind": "shape",
-        "shape": file("../outside.rs", "remove"),
+        "id": "gone", "role": "Out", "path": "../outside.rs", "change": "remove",
     }));
-    bad["elements"].as_array_mut().unwrap().push(json!({
-        "id": "nope", "role": "Not there", "kind": "shape",
-        "shape": file("src/nope.rs", "remove"),
-    }));
-    bad["elements"][2]["flow"]["anchor"]["text"] = json!("fn cancel_order");
+    bad["elements"][2]["edits"][0]["old_text"] = json!("fn cancel_order");
     bad["criteria_refs"] = json!(["AC9"]);
     let e = rpc(propose(&agent, &ws, &s, bad).await);
     assert_eq!(e.code, codes::INVALID_SKELETON);
@@ -299,49 +291,74 @@ async fn a_skeleton_with_problems_is_refused_whole_and_nothing_is_stored() {
         at,
         [
             "criteria_refs[0]",
-            "elements[0].shape.path",
-            "elements[3].shape.path",
-            "elements[4].shape.path",
-            "elements[2].flow.anchor.text",
+            "elements[0].path",
+            "elements[1].path",
+            "elements[2].edits[0].old_text",
+            "elements[3].path",
         ],
         "{problems:#?}"
     );
     for part in [
         "\n- criteria_refs[0]: no acceptance criterion `AC9`; this session's are AC1",
-        "\n- elements[0].shape.path: src/orders.rs already exists in",
-        "\n- elements[3].shape.path: ../outside.rs is outside the workspace",
-        "\n- elements[4].shape.path: there is no file src/nope.rs in",
-        "\n- elements[2].flow.anchor.text: `fn cancel_order` is not in lines 1-6 of src/orders.rs",
+        "\n- elements[0].path: src/lib.rs already exists in",
+        "\n- elements[1].path: there is no file src/nope.rs in",
+        "\n- elements[2].edits[0].old_text: is not in src/orders.rs; quote it exactly as it is now",
+        "\n- elements[3].path: ../outside.rs is outside the workspace",
     ] {
         assert!(e.message.contains(part), "{part:?} in {}", e.message);
     }
     assert!(list(&ui, &ws, true).await.is_empty(), "nothing is stored");
     assert_ne!(info(&ui, &s).await.state, AgentState::NeedsInput);
 
-    // Moving onto a file, two elements removing one, flow into a removed
-    // file: each said once.
+    // Moving onto a file, two elements removing one and a third changing
+    // it: each said once. Two elements changing one file are refused too.
     let mut bad = draft();
-    let mut onto = file("src/lib.rs", "move");
-    onto["moved_from"] = json!("src/old.rs");
-    bad["elements"][0]["shape"] = onto;
-    bad["elements"][1] = json!({
-        "id": "lib", "role": "Gone", "kind": "shape", "shape": file("src/orders.rs", "remove"),
+    bad["elements"][0] = json!({
+        "id": "api", "role": "Moved", "path": "src/lib.rs", "change": "move", "moved_from": "src/old.rs",
     });
+    bad["elements"][1] =
+        json!({ "id": "lib", "role": "Gone", "path": "src/orders.rs", "change": "remove" });
     bad["elements"].as_array_mut().unwrap().push(json!({
-        "id": "again", "role": "Again", "kind": "shape",
-        "shape": { "path": "src/orders.rs", "change": "remove", "steps": [{ "id": "a1", "text": "Again" }] },
+        "id": "again", "role": "Again", "path": "src/orders.rs", "change": "remove",
     }));
     let e = rpc(propose(&agent, &ws, &s, bad).await);
     let problems: SkeletonProblems = serde_json::from_value(e.data.clone().unwrap()).unwrap();
     let at: Vec<&str> = problems.problems.iter().map(|p| p.path.as_str()).collect();
     assert_eq!(
         at,
-        [
-            "elements[0].shape.path",
-            "elements[3].shape.path",
-            "elements[2].flow.anchor.path",
-        ],
+        ["elements[0].path", "elements[2].path", "elements[3].path"],
         "{problems:#?}"
+    );
+    let mut bad = draft();
+    bad["elements"][1]["path"] = json!("src/orders.rs");
+    bad["elements"][1]["edits"][0] = json!({ "old_text": "    Ok(())\n", "new_text": "    // TODO(skeleton): log it\n    Ok(())\n" });
+    let e = rpc(propose(&agent, &ws, &s, bad).await);
+    let problems: SkeletonProblems = serde_json::from_value(e.data.clone().unwrap()).unwrap();
+    assert_eq!(problems.problems.len(), 1, "{problems:#?}");
+    assert_eq!(
+        problems.problems[0].message,
+        "src/orders.rs is also in elements[1]; a file has one element: put all its edits in one"
+    );
+
+    // A decision's `at` must be a line of its element's code, once.
+    let mut bad = draft();
+    bad["decisions"][0]["at"] = json!("Ok(())");
+    bad["decisions"].as_array_mut().unwrap().push(json!({
+        "id": "d2", "question": "Which?", "element_refs": ["checks"], "at": "// TODO(skeleton)",
+    }));
+    let e = rpc(propose(&agent, &ws, &s, bad).await);
+    let problems: SkeletonProblems = serde_json::from_value(e.data.clone().unwrap()).unwrap();
+    let said: Vec<String> = problems
+        .problems
+        .iter()
+        .map(|p| format!("{}: {}", p.path, p.message))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "decisions[1].at: matches 2 lines of element `checks`'s code (src/orders.rs); quote one that occurs once",
+        ],
+        "`Ok(())` is a line of the code, once: {said:#?}"
     );
     assert!(list(&ui, &ws, true).await.is_empty());
     daemon.stop().await;
@@ -362,21 +379,40 @@ async fn revisions_supersede_and_keep_the_review_of_what_did_not_change() {
     assert!(one.id.0.starts_with("partial-refunds-"), "{}", one.id);
     assert_eq!(one.state, SkeletonState::Proposed);
     assert_eq!(one.created_by.session.0, s);
-    let api = one.elements[0].shape.as_ref().unwrap();
+    let lib = one.elements[1].shape.as_ref().unwrap();
     assert_eq!(
-        api.steps[0].detail.as_deref(),
-        Some("Holds the amount and the order it is for.")
+        lib.base_hash.as_deref(),
+        Some(coqo_anchors::text_hash("pub mod orders;\n").as_str())
     );
-    let flow = one.elements[2].flow.as_ref().unwrap();
-    assert_eq!(flow.anchor.anchor.range.start.line, 0);
-    // To the start of the line after the last.
-    assert_eq!(flow.anchor.anchor.range.end.line, 6);
-    // s1 after line 3, s2 where s1 goes.
+    // Every element is a file with its whole proposed text (ADR 0054):
+    // the new file, or the edits applied to the file as it is now.
+    assert!(one.elements.iter().all(|e| e.flow.is_none()));
     assert_eq!(
-        flow.steps[0].after.anchor.text,
-        "    let refunded = order.refunded();\n"
+        one.elements[0].shape.as_ref().unwrap().stub.as_deref(),
+        Some("/// A refund.\npub struct Refund;\n")
     );
-    assert_eq!(flow.steps[1].after.anchor.range.start.line, 2);
+    assert_eq!(
+        lib.stub.as_deref(),
+        Some("pub mod orders;\npub mod refund;\n")
+    );
+    let checks = one.elements[2].shape.as_ref().unwrap();
+    assert_eq!(checks.change, ShapeChange::Modify);
+    assert_eq!(checks.stub.as_deref(), Some(ORDERS_PROPOSED));
+    assert_eq!(
+        one.decisions[0].at.as_deref(),
+        Some("// TODO(skeleton): reject over-refunds")
+    );
+    // A revision in the text form of an older Coqo (a new file with no
+    // code) is never approved.
+    let mut text_form = one.clone();
+    text_form.elements[0].shape.as_mut().unwrap().stub = None;
+    let e = super::check_code_form(&text_form).unwrap_err();
+    assert!(
+        e.message.contains("text form of an older Coqo"),
+        "{}",
+        e.message
+    );
+    assert!(super::check_code_form(&one).is_ok());
     let state = info(&ui, &s).await;
     assert_eq!(state.state, AgentState::NeedsInput);
     assert_eq!(
@@ -469,10 +505,13 @@ async fn revisions_supersede_and_keep_the_review_of_what_did_not_change() {
     assert_eq!(gaps.unseen, ["lib"]);
     assert!(gaps.unanswered.is_empty());
 
-    // Revision 2 changes the flow's steps: revision 1 is superseded; the
-    // shapes stay seen, the flow and the decision on it are reviewed again.
+    // Revision 2 changes the checks' code: revision 1 is superseded; the
+    // other files stay seen, the checks and the decision on them are
+    // reviewed again.
     let mut next = draft();
-    next["elements"][2]["flow"]["steps"][0]["text"] = json!("Reject refunds above what is left");
+    next["elements"][2]["edits"][1]["new_text"] = json!(
+        "    order.record_refund(amount)?;\n    // TODO(skeleton): record it with its currency\n"
+    );
     let two = propose(&agent, &ws, &s, next).await.unwrap();
     assert_eq!((two.id.clone(), two.revision), (one.id.clone(), 2));
     assert_eq!(two.review.seen, ["api"]);
@@ -496,30 +535,6 @@ async fn revisions_supersede_and_keep_the_review_of_what_did_not_change() {
         (2, SkeletonState::Proposed)
     );
     assert_eq!(list(&ui, &ws, true).await.len(), 2);
-
-    // Lines added above the flow: its anchors resolve where the code is now.
-    write(
-        dir.path(),
-        "src/orders.rs",
-        &format!("use crate::Order;\n\n{ORDERS_RS}"),
-    );
-    let now = get(&ui, &one.id, 2).await;
-    let flow = now.elements[2].flow.as_ref().unwrap();
-    let r = flow.anchor.resolution.as_ref().unwrap();
-    assert_eq!(r.status, AnchorStatus::Moved);
-    assert_eq!(r.range.unwrap().start.line, 2);
-    assert_eq!(
-        flow.steps[0]
-            .after
-            .resolution
-            .as_ref()
-            .unwrap()
-            .range
-            .unwrap()
-            .start
-            .line,
-        4
-    );
 
     // Sent back: the session stops waiting, the alert goes, and the next
     // proposal leaves the sent-back revision as it was.
@@ -557,7 +572,7 @@ async fn revisions_supersede_and_keep_the_review_of_what_did_not_change() {
         get(&ui, &one.id, 2).await.state,
         SkeletonState::ChangesRequested
     );
-    // Back to revision 1's steps: changed from revision 2, so unseen.
+    // Back to revision 1's code: changed from revision 2, so unseen.
     assert_eq!(three.review.changed, ["checks"]);
     assert_eq!(three.review.seen, ["api", "lib"]);
 
@@ -662,10 +677,14 @@ impl ResolveHook for Hold {
             if self.fail {
                 return Err(ErrorObject::new(
                     codes::STORAGE_ERROR,
-                    "the mode could not be switched",
+                    "the stubs could not be written",
                 ));
             }
-            outcome.mode = Some("acceptEdits".into());
+            outcome.written.push(WrittenFile {
+                root: RootId(0),
+                path: "src/refund.rs".into(),
+                change: ShapeChange::Add,
+            });
             Ok(())
         })
     }
@@ -759,7 +778,7 @@ async fn resolve_hooks_run_before_the_outcome_is_stored_or_heard() {
     failing.started.notified().await;
     failing.release.notify_one();
     let e = resolving.await.unwrap().unwrap_err();
-    assert_eq!(e.message, "the mode could not be switched");
+    assert_eq!(e.message, "the stubs could not be written");
     assert_eq!(
         svc.get(SkeletonParams {
             id: s.id.clone(),
@@ -838,7 +857,7 @@ async fn resolve_hooks_run_before_the_outcome_is_stored_or_heard() {
         .unwrap();
     assert_eq!(heard.event, done);
     let outcome = done.outcome.unwrap();
-    assert_eq!(outcome.mode.as_deref(), Some("acceptEdits"));
+    assert_eq!(outcome.written[0].path, "src/refund.rs");
     assert_eq!(
         *hold.calls.lock().unwrap(),
         [(1, SkeletonVerdict::Approved)]
@@ -881,6 +900,10 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     out
 }
 
+fn read(dir: &Path, path: &str) -> String {
+    std::fs::read_to_string(dir.join(path)).unwrap()
+}
+
 /// Everything seen and every decision answered.
 async fn review_all(ui: &Client, s: &Skeleton) {
     ui.request::<skm::MarkSeen>(MarkSeenParams {
@@ -912,8 +935,56 @@ fn approve(s: &Skeleton) -> skm::ApproveSkeletonParams {
     }
 }
 
+type BufferChanges = coqo_protocol::Subscription<bufm::Changes>;
+
+async fn open_buffer(
+    ui: &Client,
+    ws: &WorkspaceInfo,
+    path: &str,
+) -> (bufm::OpenResult, BufferChanges) {
+    let open = ui
+        .request::<bufm::Open>(bufm::OpenParams {
+            workspace: ws.id.clone(),
+            root: ws.roots[0].id,
+            path: path.to_owned(),
+            replica: None,
+        })
+        .await
+        .unwrap();
+    let changes = ui
+        .subscribe::<bufm::Changes>(
+            bufm::ChangesParams {
+                buffer: open.buffer,
+            },
+            Some(open.rev),
+        )
+        .await
+        .unwrap();
+    (open, changes)
+}
+
+async fn next_change(changes: &mut BufferChanges) -> bufm::BufferChange {
+    tokio::time::timeout(TIMEOUT, changes.next())
+        .await
+        .expect("a buffer change in time")
+        .unwrap()
+        .unwrap()
+        .event
+}
+
+async fn reopen(ui: &Client, ws: &WorkspaceInfo, path: &str) -> bufm::OpenResult {
+    ui.request::<bufm::Open>(bufm::OpenParams {
+        workspace: ws.id.clone(),
+        root: ws.roots[0].id,
+        path: path.to_owned(),
+        replica: None,
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
-async fn approving_needs_the_review_and_writes_nothing() {
+async fn approving_needs_the_review_then_writes_the_stubs_into_files_and_open_buffers() {
     let data = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(data.path()).await;
     let ui = daemon.ui().await;
@@ -921,9 +992,10 @@ async fn approving_needs_the_review_and_writes_nothing() {
     let s = session(&ui, &dir, &ws).await;
     let agent = daemon.agent(&ws, &s).await;
     let one = propose(&agent, &ws, &s, draft()).await.unwrap();
+    let (lib, mut lib_changes) = open_buffer(&ui, &ws, "src/lib.rs").await;
     let before = snapshot(dir.path());
 
-    // Nothing reviewed: refused with what is left.
+    // Nothing reviewed: refused with what is left, nothing written.
     let e = rpc(ui.request::<skm::Approve>(approve(&one)).await);
     assert_eq!(e.code, codes::SKELETON_NOT_REVIEWED);
     let gaps: ReviewGaps = serde_json::from_value(e.data.unwrap()).unwrap();
@@ -951,17 +1023,80 @@ async fn approving_needs_the_review_and_writes_nothing() {
     let gaps: ReviewGaps = serde_json::from_value(e.data.unwrap()).unwrap();
     assert!(gaps.unanswered.is_empty());
     assert_eq!(gaps.unseen, ["checks"]);
+    assert_eq!(
+        snapshot(dir.path()),
+        before,
+        "nothing written while refused"
+    );
 
-    // Seen and answered: approved, and the worktree is as it was: the
-    // skeleton is text only, and the agent writes the code (#753).
+    // Seen and answered: approved, and the stubs are in the files.
     review_all(&ui, &one).await;
     let done = ui.request::<skm::Approve>(approve(&one)).await.unwrap();
     assert_eq!(done.state, SkeletonState::Approved);
     let outcome = done.outcome.clone().unwrap();
     assert_eq!(outcome.verdict, SkeletonVerdict::Approved);
+    let root = ws.roots[0].id;
+    assert_eq!(
+        outcome.written,
+        [
+            WrittenFile {
+                root,
+                path: "src/refund.rs".into(),
+                change: ShapeChange::Add
+            },
+            WrittenFile {
+                root,
+                path: "src/lib.rs".into(),
+                change: ShapeChange::Modify
+            },
+            WrittenFile {
+                root,
+                path: "src/orders.rs".into(),
+                change: ShapeChange::Modify
+            },
+        ]
+    );
     // The fake session never started, so it has no modes to leave.
     assert_eq!(outcome.mode, None);
-    assert_eq!(snapshot(dir.path()), before, "approving writes nothing");
+    assert_eq!(
+        read(dir.path(), "src/refund.rs"),
+        "/// A refund.\npub struct Refund;\n"
+    );
+    assert_eq!(
+        read(dir.path(), "src/lib.rs"),
+        "pub mod orders;\npub mod refund;\n"
+    );
+    // The pseudo-code blocks are in the file, where the build fills them
+    // in (ADR 0054).
+    assert_eq!(read(dir.path(), "src/orders.rs"), ORDERS_PROPOSED);
+
+    // The open buffer has it as the session's change, saved.
+    let change = next_change(&mut lib_changes).await;
+    assert_eq!(change.origin, bufm::Origin::agent(s.clone()));
+    let saved = next_change(&mut lib_changes).await;
+    assert_eq!(saved.origin.kind, bufm::OriginKind::Save);
+    assert!(!saved.dirty);
+    let reopened = reopen(&ui, &ws, "src/lib.rs").await;
+    assert_eq!(reopened.buffer, lib.buffer);
+    assert_eq!(reopened.text, "pub mod orders;\npub mod refund;\n");
+    assert!(!reopened.dirty);
+
+    // Who changed them: the session, on the user's approval.
+    until("provenance of the stubs", async || {
+        let by = ui
+            .request::<agm::ChangedBy>(agm::ChangedByParams {
+                workspace: ws.id.clone(),
+                root,
+                paths: vec!["src/lib.rs".into(), "src/refund.rs".into()],
+            })
+            .await
+            .unwrap();
+        by.sessions
+            .iter()
+            .any(|c| c.session.0 == s && c.paths.len() == 2)
+            .then_some(())
+    })
+    .await;
 
     // Once only.
     let e = rpc(ui.request::<skm::Approve>(approve(&one)).await);
@@ -971,7 +1106,7 @@ async fn approving_needs_the_review_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn approval_switches_the_mode_while_the_tool_call_is_open_then_answers() {
+async fn approval_switches_the_mode_while_the_tool_call_is_open_then_writes_then_answers() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use coqo_agents::AgentUpdate;
@@ -986,8 +1121,7 @@ async fn approval_switches_the_mode_while_the_tool_call_is_open_then_answers() {
     let worktree: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::default();
     let heard = Arc::new(AtomicBool::new(false));
     // What had happened when the agent got `session/set_mode`: the mode,
-    // whether a file was written (never, #753), whether the tool result
-    // was out.
+    // whether a stub was on disk, whether the tool result was out.
     let at_set_mode: Arc<Mutex<Vec<(String, bool, bool)>>> = Arc::default();
     let provider = {
         let (worktree, heard, at) = (
@@ -1094,8 +1228,8 @@ async fn approval_switches_the_mode_while_the_tool_call_is_open_then_answers() {
                 }
             };
             heard.store(true, Ordering::SeqCst);
-            // When the tool result goes out, the mode is switched, and
-            // nothing was written.
+            // When the tool result goes out, the mode is switched and the
+            // stubs are there.
             let switched = provider
                 .calls()
                 .contains(&Call::SetMode("acceptEdits".into()));
@@ -1111,15 +1245,11 @@ async fn approval_switches_the_mode_while_the_tool_call_is_open_then_answers() {
     );
     let (ended, switched, written) = listening.await.unwrap();
     assert_eq!(ended.state, SkeletonState::Approved);
-    assert!(switched, "the result goes out after the switch");
-    assert!(
-        !written,
-        "a skeleton is text only: nothing is written (#753)"
-    );
+    assert!(switched && written, "the result goes out after both");
     assert_eq!(
         *at_set_mode.lock().unwrap(),
         [("acceptEdits".to_owned(), false, false)],
-        "set_mode came first, before the tool result"
+        "set_mode came first: before the stubs and before the tool result"
     );
     // ... while the tool call was open: the turn still runs, never
     // cancelled, now in acceptEdits.
@@ -1136,11 +1266,168 @@ async fn approval_switches_the_mode_while_the_tool_call_is_open_then_answers() {
     daemon.stop().await;
 }
 
+#[tokio::test]
+async fn a_file_changed_since_the_proposal_refuses_the_approval_and_writes_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(data.path()).await;
+    let ui = daemon.ui().await;
+    let (dir, ws) = project(&ui).await;
+    let s = session(&ui, &dir, &ws).await;
+    let agent = daemon.agent(&ws, &s).await;
+    let one = propose(&agent, &ws, &s, draft()).await.unwrap();
+    review_all(&ui, &one).await;
+
+    // Meanwhile the user changes lib.rs, and someone adds refund.rs.
+    write(
+        dir.path(),
+        "src/lib.rs",
+        "pub mod orders;\npub mod billing;\n",
+    );
+    write(dir.path(), "src/refund.rs", "// mine\n");
+    let before = snapshot(dir.path());
+    let e = rpc(ui.request::<skm::Approve>(approve(&one)).await);
+    assert_eq!(e.code, codes::SKELETON_CONFLICT);
+    assert!(e.message.contains("nothing was written"), "{}", e.message);
+    let conflicts: skm::SkeletonConflicts = serde_json::from_value(e.data.unwrap()).unwrap();
+    let files: Vec<(&str, &str)> = conflicts
+        .files
+        .iter()
+        .map(|c| (c.path.as_str(), c.reason.as_str()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("src/refund.rs", "it exists now; it did not when proposed"),
+            ("src/lib.rs", "it changed since the proposal"),
+        ]
+    );
+    assert_eq!(snapshot(dir.path()), before, "byte for byte as it was");
+    assert_eq!(get(&ui, &one.id, 1).await.state, SkeletonState::Proposed);
+
+    // Put back as proposed: the approval goes through.
+    write(dir.path(), "src/lib.rs", "pub mod orders;\n");
+    std::fs::remove_file(dir.path().join("src/refund.rs")).unwrap();
+    let done = ui.request::<skm::Approve>(approve(&one)).await.unwrap();
+    assert_eq!(done.state, SkeletonState::Approved);
+    assert_eq!(
+        read(dir.path(), "src/lib.rs"),
+        "pub mod orders;\npub mod refund;\n"
+    );
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_write_that_fails_puts_back_every_file_written_before_it() {
+    let data = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(data.path()).await;
+    let ui = daemon.ui().await;
+    let (dir, ws) = project(&ui).await;
+    write(dir.path(), "src/legacy.rs", "pub fn legacy() {}\n");
+    let s = session(&ui, &dir, &ws).await;
+    let agent = daemon.agent(&ws, &s).await;
+    let file = |id: &str, file: Value| {
+        let mut e = json!({ "id": id, "role": "A piece" });
+        for (k, v) in file.as_object().unwrap() {
+            e[k] = v.clone();
+        }
+        e
+    };
+    let d = json!({
+        "title": "Reshape",
+        "summary": "Many files at once.",
+        "elements": [
+            file("lib", json!({ "path": "src/lib.rs", "change": "modify", "edits": [{ "old_text": "pub mod orders;\n", "new_text": "pub mod orders;\npub mod sub;\n" }] })),
+            file("new", json!({ "path": "src/sub/mod.rs", "change": "add", "content": "//! New.\n" })),
+            file("old", json!({ "path": "src/old.rs", "change": "remove" })),
+            file("mv", json!({ "path": "src/moved/legacy.rs", "change": "move", "moved_from": "src/legacy.rs", "edits": [{ "old_text": "pub fn legacy() {}", "new_text": "pub fn legacy() { todo!() }" }] })),
+            file("last", json!({ "path": "blocked/last.rs", "change": "add", "content": "//! Last.\n" })),
+        ],
+    });
+    let one = propose(&agent, &ws, &s, d).await.unwrap();
+    review_all(&ui, &one).await;
+    let (_lib, mut lib_changes) = open_buffer(&ui, &ws, "src/lib.rs").await;
+    // The last write cannot happen: a file is where its folder must go.
+    write(dir.path(), "blocked", "not a folder\n");
+    let before = snapshot(dir.path());
+
+    let e = rpc(ui.request::<skm::Approve>(approve(&one)).await);
+    assert!(
+        e.message
+            .starts_with("the approved stubs could not be written, so none were"),
+        "{}",
+        e.message
+    );
+    assert_eq!(
+        snapshot(dir.path()),
+        before,
+        "every file put back, byte for byte"
+    );
+    assert!(
+        !dir.path().join("src/sub").exists(),
+        "the folder made for it went too"
+    );
+    assert!(!dir.path().join("src/moved").exists());
+    assert_eq!(get(&ui, &one.id, 1).await.state, SkeletonState::Proposed);
+    // The open buffer got the stub and then its text back, saved each time.
+    let changes = [
+        next_change(&mut lib_changes).await,
+        next_change(&mut lib_changes).await,
+        next_change(&mut lib_changes).await,
+        next_change(&mut lib_changes).await,
+    ];
+    let kinds: Vec<bufm::OriginKind> = changes.iter().map(|c| c.origin.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            bufm::OriginKind::Agent,
+            bufm::OriginKind::Save,
+            bufm::OriginKind::Agent,
+            bufm::OriginKind::Save
+        ]
+    );
+    assert!(!changes[3].dirty);
+    assert_eq!(
+        reopen(&ui, &ws, "src/lib.rs").await.text,
+        "pub mod orders;\n"
+    );
+
+    // Out of the way: all of it is written.
+    std::fs::remove_file(dir.path().join("blocked")).unwrap();
+    let done = ui.request::<skm::Approve>(approve(&one)).await.unwrap();
+    let written: Vec<(&str, ShapeChange)> = done
+        .outcome
+        .as_ref()
+        .unwrap()
+        .written
+        .iter()
+        .map(|w| (w.path.as_str(), w.change))
+        .collect();
+    assert_eq!(
+        written,
+        [
+            ("src/lib.rs", ShapeChange::Modify),
+            ("src/sub/mod.rs", ShapeChange::Add),
+            ("src/old.rs", ShapeChange::Remove),
+            ("src/moved/legacy.rs", ShapeChange::Move),
+            ("blocked/last.rs", ShapeChange::Add),
+        ]
+    );
+    assert!(!dir.path().join("src/old.rs").exists());
+    assert!(!dir.path().join("src/legacy.rs").exists());
+    assert_eq!(
+        read(dir.path(), "src/moved/legacy.rs"),
+        "pub fn legacy() { todo!() }\n"
+    );
+    assert_eq!(read(dir.path(), "blocked/last.rs"), "//! Last.\n");
+    daemon.stop().await;
+}
+
 fn edit(s: &Skeleton, element: &str) -> skm::EditSkeletonParams {
     skm::EditSkeletonParams {
         id: s.id.clone(),
         revision: s.revision,
         element: element.into(),
+        stub: None,
         steps: None,
     }
 }
@@ -1149,13 +1436,12 @@ fn step(id: Option<&str>, text: &str, after_line: Option<u32>) -> skm::StepEdit 
     skm::StepEdit {
         id: id.map(str::to_owned),
         text: text.into(),
-        detail: None,
         after_line,
     }
 }
 
 #[tokio::test]
-async fn draft_edits_show_in_get_mark_the_element_seen_and_go_with_the_approval() {
+async fn draft_edits_show_in_get_mark_the_element_seen_and_are_written_on_approval() {
     let data = tempfile::tempdir().unwrap();
     let daemon = Daemon::start(data.path()).await;
     let ui = daemon.ui().await;
@@ -1164,146 +1450,68 @@ async fn draft_edits_show_in_get_mark_the_element_seen_and_go_with_the_approval(
     let agent = daemon.agent(&ws, &s).await;
     let one = propose(&agent, &ws, &s, draft()).await.unwrap();
     let before = snapshot(dir.path());
+    let partial = "/// A partial refund.\npub struct PartialRefund;\n";
 
-    // A file's steps: one reworded with a new detail, one added. In `get`,
-    // and the element is seen.
+    // A stub edit: in `get`, not on disk, and the element is seen.
     let edited = ui
         .request::<skm::Edit>(skm::EditSkeletonParams {
-            steps: Some(vec![
-                skm::StepEdit {
-                    detail: Some("  Partial or whole.  ".into()),
-                    ..step(
-                        Some("p1"),
-                        "`PartialRefund`: a refund of part of an order",
-                        None,
-                    )
-                },
-                step(None, "`Refund::amount()`", None),
-            ]),
+            stub: Some(partial.into()),
             ..edit(&one, "api")
         })
         .await
         .unwrap();
-    let api = |s: &Skeleton| -> Vec<(String, String, Option<String>)> {
-        s.elements[0]
-            .shape
-            .as_ref()
-            .unwrap()
-            .steps
-            .iter()
-            .map(|st| (st.id.clone(), st.text.clone(), st.detail.clone()))
-            .collect()
-    };
-    let want = vec![
-        (
-            "p1".to_owned(),
-            "`PartialRefund`: a refund of part of an order".to_owned(),
-            Some("Partial or whole.".to_owned()),
-        ),
-        ("u1".to_owned(), "`Refund::amount()`".to_owned(), None),
-    ];
-    assert_eq!(api(&edited), want);
+    let api = |s: &Skeleton| s.elements[0].shape.as_ref().unwrap().stub.clone().unwrap();
+    assert_eq!(api(&edited), partial);
     assert_eq!(edited.review.edited, ["api"]);
     assert_eq!(edited.review.seen, ["api"]);
     assert_eq!(get(&ui, &one.id, 1).await, edited);
+    assert_eq!(snapshot(dir.path()), before, "a draft is never written");
 
-    // A flow's steps: one reworded, one added after line 5, one dropped.
+    // The checks' code edited: a pseudo-code block reworded.
+    let checks_edited = ORDERS_PROPOSED.replace(
+        "// TODO(skeleton): reject over-refunds",
+        "// TODO(skeleton): reject refunds above what is left",
+    );
     let edited = ui
         .request::<skm::Edit>(skm::EditSkeletonParams {
-            steps: Some(vec![
-                step(Some("s1"), "Reject refunds above what is left", None),
-                step(None, "Log the refund", Some(5)),
-            ]),
+            stub: Some(checks_edited.clone()),
             ..edit(&one, "checks")
         })
         .await
         .unwrap();
-    let flow = edited.elements[2].flow.as_ref().unwrap();
-    let steps: Vec<(&str, &str, u32)> = flow
-        .steps
-        .iter()
-        .map(|st| {
-            let line = st
-                .after
-                .resolution
-                .as_ref()
-                .unwrap()
-                .range
-                .unwrap()
-                .start
-                .line;
-            (st.id.as_str(), st.text.as_str(), line + 1)
-        })
-        .collect();
     assert_eq!(
-        steps,
-        [
-            ("s1", "Reject refunds above what is left", 3),
-            // Step ids are unique across the skeleton: `u1` is the file's.
-            ("u2", "Log the refund", 5),
-        ]
+        edited.elements[2].shape.as_ref().unwrap().stub.as_deref(),
+        Some(checks_edited.as_str())
     );
     assert_eq!(edited.review.edited, ["api", "checks"]);
     assert_eq!(edited.review.seen, ["api", "checks"]);
 
-    // What is refused: a line for a file's step, no steps, a line outside
-    // the anchor, an unknown element, another element's step id, a detail
-    // too long, and (below) a revision no longer under review.
+    // What is refused: steps for a code element, an unknown element, and
+    // (below) a revision no longer under review.
     for (bad, says) in [
         (
             skm::EditSkeletonParams {
-                steps: Some(vec![step(None, "x", Some(1))]),
-                ..edit(&one, "api")
-            },
-            "its steps have no lines",
-        ),
-        (
-            skm::EditSkeletonParams {
-                steps: Some(vec![]),
-                ..edit(&one, "api")
-            },
-            "a file has 1 to 20 steps",
-        ),
-        (
-            skm::EditSkeletonParams {
-                steps: Some(vec![step(None, "x", Some(9))]),
-                ..edit(&one, "checks")
-            },
-            "outside the code the logic goes into (lines 1 to 6",
-        ),
-        (
-            skm::EditSkeletonParams {
                 steps: Some(vec![step(None, "x", None)]),
+                ..edit(&one, "api")
+            },
+            "is a shape",
+        ),
+        (
+            skm::EditSkeletonParams {
+                stub: Some("x".into()),
                 ..edit(&one, "nope")
             },
             "has no element `nope`",
-        ),
-        (
-            skm::EditSkeletonParams {
-                steps: Some(vec![step(Some("w1"), "x", None)]),
-                ..edit(&one, "api")
-            },
-            "step id `w1` is taken",
-        ),
-        (
-            skm::EditSkeletonParams {
-                steps: Some(vec![skm::StepEdit {
-                    detail: Some("x".repeat(5000)),
-                    ..step(None, "x", None)
-                }]),
-                ..edit(&one, "api")
-            },
-            "a step's detail is at most 4096 bytes",
         ),
     ] {
         let e = rpc(ui.request::<skm::Edit>(bad).await);
         assert!(e.message.contains(says), "{says:?} in {}", e.message);
     }
 
-    // An edit is replaced by the next one; no steps drops it.
+    // An edit is replaced by the next one; neither stub nor steps drops it.
     let lib = ui
         .request::<skm::Edit>(skm::EditSkeletonParams {
-            steps: Some(vec![step(Some("w1"), "Declare `refunds`", None)]),
+            stub: Some("pub mod orders;\npub mod refunds;\n".into()),
             ..edit(&one, "lib")
         })
         .await
@@ -1312,17 +1520,18 @@ async fn draft_edits_show_in_get_mark_the_element_seen_and_go_with_the_approval(
     let lib = ui.request::<skm::Edit>(edit(&one, "lib")).await.unwrap();
     assert_eq!(lib.review.edited, ["api", "checks"]);
     assert_eq!(
-        lib.elements[1].flow.as_ref().unwrap().steps[0].text,
-        "Declare the `refund` module"
+        lib.elements[1].shape.as_ref().unwrap().stub.as_deref(),
+        Some("pub mod orders;\npub mod refund;\n")
     );
     // Still seen: it was looked at.
     assert_eq!(lib.review.seen, ["api", "lib", "checks"]);
 
-    // Approved: the edits go to the agent as diffs against the proposal,
-    // and nothing is written.
+    // Approved: the edited stub is what is written, and the edits go to
+    // the agent as diffs against the proposal.
     review_all(&ui, &one).await;
     let done = ui.request::<skm::Approve>(approve(&one)).await.unwrap();
-    assert_eq!(api(&done), want);
+    assert_eq!(read(dir.path(), "src/refund.rs"), partial);
+    assert_eq!(api(&done), partial);
     let edits = &done.outcome.as_ref().unwrap().edits;
     assert_eq!(
         edits.iter().map(|e| e.element.as_str()).collect::<Vec<_>>(),
@@ -1331,28 +1540,28 @@ async fn draft_edits_show_in_get_mark_the_element_seen_and_go_with_the_approval(
     assert!(
         edits[0]
             .diff
-            .starts_with("--- a/api steps\n+++ b/api steps\n"),
+            .starts_with("--- a/src/refund.rs\n+++ b/src/refund.rs\n"),
         "{}",
         edits[0].diff
     );
     assert!(
         edits[0].diff.contains(
-            "-`Refund`: a refund of part of an order\n-    Holds the amount and the order it is for.\n+`PartialRefund`: a refund of part of an order\n+    Partial or whole.\n+`Refund::amount()`\n"
+            "-/// A refund.\n-pub struct Refund;\n+/// A partial refund.\n+pub struct PartialRefund;\n"
         ),
         "{}",
         edits[0].diff
     );
     assert!(
         edits[1].diff.contains(
-            "-Reject over-refunds (after line 3)\n-Record the partial refund (after line 3)\n+Reject refunds above what is left (after line 3)\n+Log the refund (after line 5)\n"
+            "-    // TODO(skeleton): reject over-refunds\n+    // TODO(skeleton): reject refunds above what is left\n"
         ),
         "{}",
         edits[1].diff
     );
-    assert_eq!(snapshot(dir.path()), before, "nothing is written");
+    assert_eq!(read(dir.path(), "src/orders.rs"), checks_edited);
     let e = rpc(ui
         .request::<skm::Edit>(skm::EditSkeletonParams {
-            steps: Some(vec![step(None, "x", None)]),
+            stub: Some("x".into()),
             ..edit(&one, "api")
         })
         .await);
@@ -1369,9 +1578,10 @@ async fn sending_back_returns_the_comments_and_edits_and_leaves_the_worktree() {
     let s = session(&ui, &dir, &ws).await;
     let agent = daemon.agent(&ws, &s).await;
     let one = propose(&agent, &ws, &s, draft()).await.unwrap();
+    let (lib, _changes) = open_buffer(&ui, &ws, "src/lib.rs").await;
     let before = snapshot(dir.path());
     ui.request::<skm::Edit>(skm::EditSkeletonParams {
-        steps: Some(vec![step(Some("w1"), "Declare the `refunds` module", None)]),
+        stub: Some("pub mod orders;\npub mod refunds;\n".into()),
         ..edit(&one, "lib")
     })
     .await
@@ -1393,28 +1603,16 @@ async fn sending_back_returns_the_comments_and_edits_and_leaves_the_worktree() {
         })
         .await);
     assert!(e.message.contains("no step `s9`"), "{}", e.message);
-    // A file's steps have no lines to point at (#753).
-    let e = rpc(ui
-        .request::<skm::SendBack>(skm::SendBackSkeletonParams {
-            id: one.id.clone(),
-            revision: 1,
-            note: None,
-            comments: vec![skm::SkeletonComment {
-                lines: Some(coqo_protocol::methods::editor::LineRange { start: 0, end: 0 }),
-                ..comment(Some("api"), None, "?")
-            }],
-        })
-        .await);
-    assert!(e.message.contains("`api` is a file"), "{}", e.message);
     let back = ui
         .request::<skm::SendBack>(skm::SendBackSkeletonParams {
             id: one.id.clone(),
             revision: 1,
             note: Some("  Split the checks  ".into()),
             comments: vec![
-                comment(Some("checks"), Some("s1"), "Before the load, not after"),
-                // A step of a file (#753).
-                comment(Some("api"), Some("p1"), "Call it PartialRefund"),
+                skm::SkeletonComment {
+                    lines: Some(coqo_protocol::methods::editor::LineRange { start: 3, end: 3 }),
+                    ..comment(Some("checks"), None, "Before the load, not after")
+                },
                 comment(None, None, "Fine otherwise"),
             ],
         })
@@ -1424,20 +1622,24 @@ async fn sending_back_returns_the_comments_and_edits_and_leaves_the_worktree() {
     let o = back.outcome.unwrap();
     assert_eq!(o.verdict, SkeletonVerdict::ChangesRequested);
     assert_eq!(o.note.as_deref(), Some("Split the checks"));
-    assert_eq!(o.comments.len(), 3);
-    assert_eq!(o.comments[0].step.as_deref(), Some("s1"));
-    assert_eq!(o.comments[1].step.as_deref(), Some("p1"));
+    assert_eq!(o.comments.len(), 2);
+    assert_eq!(
+        o.comments[0].lines,
+        Some(coqo_protocol::methods::editor::LineRange { start: 3, end: 3 })
+    );
     assert_eq!(o.edits.len(), 1);
     assert_eq!(o.edits[0].element, "lib");
     assert!(
-        o.edits[0].diff.contains(
-            "-Declare the `refund` module (after line 1)\n+Declare the `refunds` module (after line 1)\n"
-        ),
+        o.edits[0]
+            .diff
+            .contains("-pub mod refund;\n+pub mod refunds;\n"),
         "{}",
         o.edits[0].diff
     );
-    assert!(o.mode.is_none());
+    assert!(o.written.is_empty() && o.mode.is_none());
     assert_eq!(snapshot(dir.path()), before, "byte for byte as it was");
+    let reopened = reopen(&ui, &ws, "src/lib.rs").await;
+    assert_eq!((reopened.rev, reopened.dirty), (lib.rev, false));
     assert_ne!(info(&ui, &s).await.state, AgentState::NeedsInput);
     daemon.stop().await;
 }
@@ -1581,18 +1783,20 @@ async fn a_stopped_turn_keeps_the_skeleton_and_the_next_turn_hears_the_outcome()
     assert!(asked.ends_with("Why a new file?"), "{asked}");
     assert_eq!(get(&ui, &one.id, 1).await.state, SkeletonState::Proposed);
 
-    // Approving still works, and the idle session's next turn carries the
-    // outcome as the tool result would have said it.
+    // Approving still writes the stubs, and the idle session's next turn
+    // carries the outcome as the tool result would have said it.
     review_all(&ui, &one).await;
     let done = ui.request::<skm::Approve>(approve(&one)).await.unwrap();
     assert_eq!(done.state, SkeletonState::Approved);
+    assert!(dir.path().join("src/refund.rs").exists());
     let told = until("the outcome to reach the agent", async || {
         let p = prompts(&provider);
         (p.len() == 3).then(|| p[2].clone())
     })
     .await;
     assert!(told.contains("The user approved skeleton"), "{told}");
-    assert!(told.contains("Coqo wrote nothing"), "{told}");
+    assert!(told.contains("Coqo wrote the approved stubs"), "{told}");
+    assert!(told.contains("src/refund.rs"), "{told}");
     until("the delivering turn to end", async || {
         let snap = ui
             .request::<agm::Get>(SessionParams {

@@ -1,33 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The skeleton's files as rows (board 9), and what the review counts.
+//! The stub diff as rows (board 9), and what the review counts.
 //!
-//! The review draws its body as one flat list of [`Row`]s, so the seen
-//! tracker can tell exactly which rows were on screen. One card per file: a
-//! header, then its steps as ghost rows. A skeleton is text only (ADR
-//! 0051): a flow's steps sit between the lines of the code they go into, at
-//! their `after` anchors; a shape's file (added, removed or moved) has no
-//! code here, so its steps are all of it. Pending comments, the comment
-//! field and the open decision popover are rows of their own under the row
-//! they are on.
+//! The review draws its body as one flat list of [`Row`]s, each a direct
+//! child of the scrolled column, so the seen tracker can tell exactly which
+//! rows were on screen. One card per file: a header, the code rows (context
+//! far from any change folds), and, between them, a flow's steps as ghost
+//! rows at their `after` anchors. Pending comments, the comment field and
+//! the open decision popover are rows of their own under the row they are
+//! on.
 //!
-//! The user's edits (#279) have rows too: a step being added is a field
-//! ([`RowKind::NewStep`]) at the place it goes, among the ghost rows.
+//! The user's edits (#279) have rows too: a file whose stub is being edited
+//! shows its header, then the stub editor ([`RowKind::StubEditor`]) in place
+//! of its code rows, and a step being added is a field ([`RowKind::NewStep`])
+//! at the place it goes, among the ghost rows.
 //!
 //! The proposing session's open questions pinned to code (#561) have a row
 //! under the line they are pinned to, when that file is in the review, so
 //! the user sees them where they read, not only in the Questions pane.
 //!
 //! Each row that must be seen carries a stable key: an element is seen
-//! once every one of its keyed rows has been on screen long enough: its
-//! ghost rows (a shape from before #753 with no steps: its header).
-//! Comparing r2 with r1, only what changed counts.
+//! once every one of its keyed rows has been on screen long enough.
+//! A shape's keyed rows are its file's added and removed lines (or its
+//! header, if nothing changes); a flow's are its ghost rows. Comparing r2
+//! with r1, only what changed counts.
 
 use std::collections::{HashMap, HashSet};
 
 use coqo_protocol::methods::{
+    git::LineKind,
     questions::QuestionId,
-    skeletons::{Decision, ReviewGaps, Skeleton, SkeletonAnchor},
+    skeletons::{Decision, ReviewGaps, ShapeChange, Skeleton, SkeletonAnchor},
     workspace::RootId,
 };
 
@@ -45,7 +48,7 @@ pub struct Pinned {
     pub end: u32,
 }
 
-use super::source::{Compare, ReviewFile};
+use super::source::{Compare, StubFile};
 
 /// The step id of the step being added ([`Input::new_step`]): never a real
 /// one (step ids are letters, digits, `.`, `_` and `-`).
@@ -54,11 +57,11 @@ pub const NEW_STEP: &str = "+new";
 /// Where a step being added goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NewStepAt {
-    /// The element (index into the skeleton's elements).
+    /// The flow element (index into the skeleton's elements).
     pub element: usize,
-    /// Its place in the element's steps.
+    /// Its place in the flow's steps.
     pub index: usize,
-    /// For a flow, the 0-based worktree line it goes after.
+    /// The 0-based worktree line it goes after.
     pub after: u32,
 }
 
@@ -70,9 +73,9 @@ pub const MIN_FOLD: usize = 4;
 /// Where a pending comment is.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CommentAt {
-    /// A line of a flow's file (1-based).
+    /// A line of a file, on the new side (1-based).
     Line { path: String, line: u32 },
-    /// A step.
+    /// A flow step.
     Step { element: String, step: String },
 }
 
@@ -99,18 +102,16 @@ pub enum StepChange {
     New,
 }
 
-/// A step: drawn between a flow's code rows, or as a shape's file.
+/// A flow step drawn between the code rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ghost {
     pub file: usize,
-    /// The element (index into the skeleton's elements).
+    /// The flow element (index into the skeleton's elements).
     pub element: usize,
     pub step: String,
     /// 1-based, within the element.
     pub number: usize,
     pub text: String,
-    /// Its longer explanation, shown in the step's card.
-    pub detail: Option<String>,
     pub change: StepChange,
 }
 
@@ -128,6 +129,8 @@ pub enum RowKind {
     Gap,
     /// A file's header.
     Header(usize),
+    /// A file that only moves: its header is all of it.
+    Moved(usize),
     /// Line `line` of file `file`'s lines.
     Line {
         file: usize,
@@ -140,17 +143,19 @@ pub enum RowKind {
         to: usize,
     },
     Ghost(Ghost),
-    /// "+ Add a step here", after an element's last step, with its
+    /// "+ Add a step here", after a flow's last step, with the flow's
     /// "edited by you" and **Revert to proposal** once edited.
     AddStep {
         file: usize,
         element: usize,
     },
-    /// The field of a step being added to `element`.
+    /// The field of a step being added to flow `element`.
     NewStep {
         file: usize,
         element: usize,
     },
+    /// The stub editor of file `file`, in place of its code rows.
+    StubEditor(usize),
     /// Pending comment `id`.
     Comment(u64),
     /// The comment field.
@@ -163,7 +168,7 @@ pub enum RowKind {
     End(usize),
 }
 
-/// One row of the review.
+/// One row of the stub diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub kind: RowKind,
@@ -191,7 +196,7 @@ impl Row {
     }
 }
 
-/// The rows of the review, and where things are in them.
+/// The rows of a stub diff, and where things are in them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rows {
     pub rows: Vec<Row>,
@@ -212,7 +217,7 @@ pub struct Input<'a> {
     pub skeleton: &'a Skeleton,
     pub previous: Option<&'a Skeleton>,
     pub compare: Compare,
-    pub files: &'a [ReviewFile],
+    pub files: &'a [StubFile],
     /// Folds opened, by (file, first folded line).
     pub expanded: &'a HashSet<(usize, usize)>,
     /// Fold nothing: every line of every file is a row (the review shows
@@ -221,6 +226,8 @@ pub struct Input<'a> {
     pub comments: &'a [PendingComment],
     pub composer: Option<&'a CommentAt>,
     pub open_decision: Option<&'a str>,
+    /// The file whose stub is being edited.
+    pub editing_stub: Option<usize>,
     /// The step being added.
     pub new_step: Option<NewStepAt>,
     /// The proposing session's open questions pinned to code.
@@ -242,15 +249,21 @@ fn anchor_lines(a: &SkeletonAnchor) -> std::ops::Range<u32> {
     crate::questions::span_lines(&span)
 }
 
-/// The line (1-based) worktree line `line` (0-based) is, or the file's
-/// last when it is past the end (0: an empty file).
-pub(crate) fn to_new(file: &ReviewFile, line: u32) -> u32 {
-    (line + 1).min(file.lines().len() as u32)
+/// The new-side line (1-based) that worktree line `line` (0-based) is now,
+/// or the nearest one above it that is still there (0: none).
+pub(crate) fn to_new(file: &StubFile, line: u32) -> u32 {
+    let ix = (line as usize).min(file.worktree_to_new.len());
+    file.worktree_to_new[..ix.saturating_add(1).min(file.worktree_to_new.len())]
+        .iter()
+        .rev()
+        .find_map(|n| *n)
+        .unwrap_or(0)
 }
 
-/// Where a ghost row goes: before the first line whose number is past
-/// `after` (1-based), so it follows the line.
-fn insertion(file: &ReviewFile, after: u32) -> usize {
+/// Where a ghost row goes: before the first line whose new-side number is
+/// past `after` (1-based), so it follows the line and any lines the stub
+/// removes right after it.
+fn insertion(file: &StubFile, after: u32) -> usize {
     let lines = file.lines();
     lines
         .iter()
@@ -258,106 +271,63 @@ fn insertion(file: &ReviewFile, after: u32) -> usize {
         .unwrap_or(lines.len())
 }
 
-/// A step of either kind: (id, text, detail, the 0-based worktree line a
-/// flow's step goes after).
-struct AnyStep {
-    id: String,
-    text: String,
-    detail: Option<String>,
-    after: Option<u32>,
-}
-
-/// Element `e`'s steps, whichever its kind.
-fn steps_of(e: &coqo_protocol::methods::skeletons::Element) -> Vec<AnyStep> {
-    if let Some(flow) = &e.flow {
-        return flow
-            .steps
-            .iter()
-            .map(|st| AnyStep {
-                id: st.id.clone(),
-                text: st.text.clone(),
-                detail: st.detail.clone(),
-                after: Some(after_line(&st.after)),
-            })
-            .collect();
-    }
-    e.shape
-        .as_ref()
-        .map(|sh| {
-            sh.steps
-                .iter()
-                .map(|st| AnyStep {
-                    id: st.id.clone(),
-                    text: st.text.clone(),
-                    detail: st.detail.clone(),
-                    after: None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The ghost rows of file `fi`, as (insert before line index, ghost): its
-/// shape's steps first (a shape's file has no lines), then its flows'.
+/// The ghost rows of file `fi`, as (insert before line index, ghost).
 fn ghosts(input: &Input, fi: usize) -> Vec<(usize, Ghost)> {
     let file = &input.files[fi];
     let s = input.skeleton;
     let mut out = Vec::new();
-    let place = |st: &AnyStep| {
-        st.after
-            .map_or(0, |after| insertion(file, to_new(file, after)))
-    };
-    for ix in file.shape.into_iter().chain(file.flows.iter().copied()) {
-        let steps = steps_of(&s.elements[ix]);
+    for &ix in &file.flows {
+        let Some(flow) = &s.elements[ix].flow else {
+            continue;
+        };
         let before = (input.compare == Compare::Previous)
             .then(|| {
                 input
                     .previous?
                     .elements
                     .iter()
-                    .find(|e| e.id == s.elements[ix].id)
-                    .map(steps_of)
+                    .find(|e| e.id == s.elements[ix].id)?
+                    .flow
+                    .clone()
             })
             .flatten();
         let mut placed: Vec<(usize, Ghost)> = Vec::new();
-        for (k, step) in steps.iter().enumerate() {
-            let at = place(step);
-            let ghost = |st: &AnyStep, change| Ghost {
+        for (k, step) in flow.steps.iter().enumerate() {
+            let at = insertion(file, to_new(file, after_line(&step.after)));
+            let ghost = |text: &str, change| Ghost {
                 file: fi,
                 element: ix,
                 step: step.id.clone(),
                 number: k + 1,
-                text: st.text.clone(),
-                detail: st.detail.clone(),
+                text: text.to_owned(),
                 change,
             };
             match &before {
-                Some(old) => match old.iter().find(|o| o.id == step.id) {
-                    Some(o) if o.text == step.text && o.detail == step.detail => {
-                        placed.push((at, ghost(step, StepChange::Same)))
+                Some(old) => match old.steps.iter().find(|o| o.id == step.id) {
+                    Some(o) if o.text == step.text => {
+                        placed.push((at, ghost(&step.text, StepChange::Same)))
                     }
                     Some(o) => {
-                        placed.push((at, ghost(o, StepChange::Old)));
-                        placed.push((at, ghost(step, StepChange::New)));
+                        placed.push((at, ghost(&o.text, StepChange::Old)));
+                        placed.push((at, ghost(&step.text, StepChange::New)));
                     }
-                    None => placed.push((at, ghost(step, StepChange::Added))),
+                    None => placed.push((at, ghost(&step.text, StepChange::Added))),
                 },
-                None => placed.push((at, ghost(step, StepChange::Same))),
+                None => placed.push((at, ghost(&step.text, StepChange::Same))),
             }
         }
         if let Some(old) = &before {
-            for (k, o) in old.iter().enumerate() {
-                if steps.iter().any(|s| s.id == o.id) {
+            for (k, o) in old.steps.iter().enumerate() {
+                if flow.steps.iter().any(|s| s.id == o.id) {
                     continue;
                 }
-                let at = place(o);
+                let at = insertion(file, to_new(file, after_line(&o.after)));
                 let ghost = Ghost {
                     file: fi,
                     element: ix,
                     step: o.id.clone(),
                     number: k + 1,
                     text: o.text.clone(),
-                    detail: o.detail.clone(),
                     change: StepChange::Removed,
                 };
                 // After the steps already at that place.
@@ -369,15 +339,12 @@ fn ghosts(input: &Input, fi: usize) -> Vec<(usize, Ghost)> {
             }
         }
         if let Some(new) = input.new_step.filter(|n| n.element == ix) {
-            let pos = steps
+            let pos = flow
+                .steps
                 .get(new.index)
                 .and_then(|st| placed.iter().position(|(_, g)| g.step == st.id))
                 .unwrap_or(placed.len());
-            let at = if s.elements[ix].flow.is_some() {
-                insertion(file, to_new(file, new.after))
-            } else {
-                0
-            };
+            let at = insertion(file, to_new(file, new.after));
             placed.insert(
                 pos,
                 (
@@ -388,7 +355,6 @@ fn ghosts(input: &Input, fi: usize) -> Vec<(usize, Ghost)> {
                         step: NEW_STEP.to_owned(),
                         number: new.index + 1,
                         text: String::new(),
-                        detail: None,
                         change: StepChange::Same,
                     },
                 ),
@@ -405,8 +371,8 @@ fn ghosts(input: &Input, fi: usize) -> Vec<(usize, Ghost)> {
 /// line index, question), in order: under the line they are pinned to.
 fn asked(input: &Input, fi: usize) -> Vec<(usize, QuestionId)> {
     let file = &input.files[fi];
-    if file.shape.is_some() {
-        // A shape's file shows no lines to pin to.
+    if file.change == Some(ShapeChange::Add) {
+        // Nothing in the worktree to pin to yet.
         return Vec::new();
     }
     let worktree_path = file.orig_path.as_deref().unwrap_or(&file.path);
@@ -420,10 +386,11 @@ fn asked(input: &Input, fi: usize) -> Vec<(usize, QuestionId)> {
     out
 }
 
-/// Where decision `d`'s chip goes: on its first element's first step (its
-/// file's header, for a shape from before #753 with no steps).
+/// Where decision `d`'s chip goes: on its first element's first step (a
+/// flow) or first changed line (a shape).
 enum Host {
     Step(String),
+    Line { file: usize, line: usize },
     Header(usize),
 }
 
@@ -433,11 +400,32 @@ fn host(input: &Input, d: &Decision) -> Option<Host> {
         .element_refs
         .iter()
         .find_map(|r| s.elements.iter().position(|e| &e.id == r))?;
-    if let Some(st) = steps_of(&s.elements[ix]).first() {
-        return Some(Host::Step(st.id.clone()));
+    let e = &s.elements[ix];
+    if let Some(flow) = &e.flow {
+        return flow.steps.first().map(|st| Host::Step(st.id.clone()));
     }
     let fi = input.files.iter().position(|f| f.shape == Some(ix))?;
-    Some(Host::Header(fi))
+    let lines = input.files[fi].lines();
+    let line = lines
+        .iter()
+        .position(|l| l.kind == LineKind::Added)
+        .or_else(|| lines.iter().position(|l| l.kind == LineKind::Removed));
+    Some(match line {
+        Some(line) => Host::Line { file: fi, line },
+        None => Host::Header(fi),
+    })
+}
+
+/// The seen key of line `l` of a file.
+fn line_key(compare: Compare, path: &str, l: &coqo_protocol::methods::git::DiffLine) -> String {
+    let c = match compare {
+        Compare::WorkingTree => "w",
+        Compare::Previous => "p",
+    };
+    match l.kind {
+        LineKind::Removed => format!("{c}:{path}:-{}", l.old_line.unwrap_or(0)),
+        _ => format!("{c}:{path}:+{}", l.new_line.unwrap_or(0)),
+    }
 }
 
 fn ghost_key(compare: Compare, s: &Skeleton, g: &Ghost) -> String {
@@ -452,7 +440,7 @@ fn ghost_key(compare: Compare, s: &Skeleton, g: &Ghost) -> String {
 }
 
 /// Mark the open decision's range: every row of the elements it is about
-/// (their current steps) and its own host row.
+/// (their changed lines, their current steps) and its own host row.
 fn mark_range(input: &Input, out: &mut Rows) {
     let Some(open) = input.open_decision else {
         return;
@@ -476,7 +464,11 @@ fn mark_range(input: &Input, out: &mut Rows) {
             r.decisions.iter().any(|x| x == open)
                 || (r.probe.is_some()
                     && r.element.is_some_and(|e| elements.contains(&e))
-                    && matches!(&r.kind, RowKind::Ghost(g) if g.is_current()))
+                    && match &r.kind {
+                        RowKind::Line { .. } => true,
+                        RowKind::Ghost(g) => g.is_current(),
+                        _ => false,
+                    })
         })
         .map(|(ix, _)| ix)
         .collect();
@@ -494,10 +486,17 @@ pub fn rows(input: &Input) -> Rows {
     let mut out = Rows::default();
     // Decision hosts.
     let mut step_hosts: HashMap<String, Vec<String>> = HashMap::new();
+    let mut line_hosts: HashMap<(usize, usize), Vec<String>> = HashMap::new();
     let mut header_hosts: HashMap<usize, Vec<String>> = HashMap::new();
     for d in &s.decisions {
         match host(input, d) {
             Some(Host::Step(step)) => step_hosts.entry(step).or_default().push(d.id.clone()),
+            Some(Host::Line { file, line }) => {
+                line_hosts
+                    .entry((file, line))
+                    .or_default()
+                    .push(d.id.clone());
+            }
             Some(Host::Header(file)) => header_hosts.entry(file).or_default().push(d.id.clone()),
             None => {}
         }
@@ -535,13 +534,29 @@ pub fn rows(input: &Input) -> Rows {
         let shape = file.shape;
         let shape_id = shape.map(|ix| s.elements[ix].id.clone());
         let header_decisions = header_hosts.remove(&fi).unwrap_or_default();
+        if file.moved_only() && input.editing_stub != Some(fi) {
+            let mut row = Row::new(RowKind::Moved(fi), shape);
+            row.probe = shape_id.as_ref().map(|id| format!("moved:{id}"));
+            row.decisions = header_decisions.clone();
+            if let Some(id) = &shape_id {
+                out.first.entry(id.clone()).or_insert(out.rows.len());
+            }
+            for d in &header_decisions {
+                out.decisions.insert(d.clone(), out.rows.len());
+            }
+            out.rows.push(row);
+            attach(&mut out, None, &header_decisions, shape);
+            continue;
+        }
         // Header.
         let lines = file.lines();
+        let changed: Vec<usize> = (0..lines.len())
+            .filter(|&i| lines[i].kind != LineKind::Context)
+            .collect();
         let mut header = Row::new(RowKind::Header(fi), shape);
-        if let Some((ix, id)) = shape.zip(shape_id.as_ref()) {
+        if let Some(id) = &shape_id {
             out.first.entry(id.clone()).or_insert(out.rows.len());
-            // A shape with no steps (stored before #753) is its header.
-            if steps_of(&s.elements[ix]).is_empty() {
+            if changed.is_empty() && file.change.is_some() {
                 header.probe = Some(format!("header:{id}"));
             }
         }
@@ -551,6 +566,11 @@ pub fn rows(input: &Input) -> Rows {
         header.decisions = header_decisions.clone();
         out.rows.push(header);
         attach(&mut out, None, &header_decisions, shape);
+        if input.editing_stub == Some(fi) {
+            out.rows.push(Row::new(RowKind::StubEditor(fi), shape));
+            out.rows.push(Row::new(RowKind::End(fi), None));
+            continue;
+        }
         // Which lines show.
         let ghosts = ghosts(input, fi);
         let asked = asked(input, fi);
@@ -560,6 +580,9 @@ pub fn rows(input: &Input) -> Rows {
             let hi = (at + CONTEXT + 1).min(keep.len());
             keep[lo..hi].iter_mut().for_each(|k| *k = true);
         };
+        for &i in &changed {
+            mark(i, &mut keep);
+        }
         for at in ghosts
             .iter()
             .map(|(at, _)| at)
@@ -690,13 +713,26 @@ pub fn rows(input: &Input) -> Rows {
                 continue;
             }
             let l = &lines[i];
-            out.rows
-                .push(Row::new(RowKind::Line { file: fi, line: i }, None));
+            let element = if l.kind == LineKind::Context {
+                None
+            } else {
+                shape
+            };
+            let mut row = Row::new(RowKind::Line { file: fi, line: i }, element.or(shape));
+            if l.kind != LineKind::Context && shape.is_some() {
+                row.probe = Some(line_key(input.compare, &file.path, l));
+            }
+            let decisions = line_hosts.remove(&(fi, i)).unwrap_or_default();
+            for d in &decisions {
+                out.decisions.insert(d.clone(), out.rows.len());
+            }
+            row.decisions = decisions.clone();
+            out.rows.push(row);
             let at = l.new_line.map(|line| CommentAt::Line {
                 path: file.path.clone(),
                 line,
             });
-            attach(&mut out, at, &[], None);
+            attach(&mut out, at, &decisions, shape);
             i += 1;
         }
         out.rows.push(Row::new(RowKind::End(fi), None));
@@ -758,13 +794,13 @@ pub fn reason(s: &Skeleton, gaps: &ReviewGaps) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// The skeleton's size: (steps, files).
-pub fn size(s: &Skeleton, files: &[ReviewFile]) -> (usize, usize) {
-    (super::step_count(s), files.len())
+/// The skeleton's size: (changed stub lines, files).
+pub fn size(files: &[StubFile]) -> (u32, usize) {
+    (files.iter().map(|f| f.stub_changes).sum(), files.len())
 }
 
 /// Whether the review suggests a split.
-pub fn too_large(s: &Skeleton, files: &[ReviewFile]) -> bool {
-    let (steps, n) = size(s, files);
-    steps > super::SPLIT_STEPS || n > super::SPLIT_FILES
+pub fn too_large(files: &[StubFile]) -> bool {
+    let (lines, n) = size(files);
+    lines > super::SPLIT_LINES || n > super::SPLIT_FILES
 }

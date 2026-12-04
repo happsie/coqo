@@ -2677,6 +2677,26 @@
       ],
       "type": "object"
     },
+    "CodeEditDraft": {
+      "additionalProperties": false,
+      "description": "One replacement in an existing file.",
+      "properties": {
+        "new_text": {
+          "description": "What replaces it.",
+          "type": "string"
+        },
+        "old_text": {
+          "description": "Text that occurs exactly once in the file: include enough of the\nlines around it to make it unique.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "old_text",
+        "new_text"
+      ],
+      "type": "object"
+    },
     "CodeHostsChanged": {
       "description": "One event of `codehosts/changes`.",
       "properties": {
@@ -4190,6 +4210,13 @@
           ],
           "description": "The user's answer; absent until they give one. Approving waits for\nevery decision's."
         },
+        "at": {
+          "description": "The line of the first element's proposed text the question sits on\n(ADR 0054); absent: the element's first change.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "elementRefs": {
           "description": "The elements it is about (ids), at least one.",
           "items": {
@@ -4252,6 +4279,13 @@
       "additionalProperties": false,
       "description": "A choice that is the user's.",
       "properties": {
+        "at": {
+          "description": "A line of the first element's code as proposed (whitespace around it\nignored), occurring once there: the question sits on it. Default: the\nelement's first change.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "element_refs": {
           "description": "The elements (ids) it is about: at least one. The question is shown\non the first.",
           "items": {
@@ -5178,7 +5212,7 @@
       "type": "object"
     },
     "EditSkeletonParams": {
-      "description": "Params of [`Edit`]: the user's edit of one element's steps, which\nreplaces their earlier edit of it; no `steps` drops the element's edit\n(back to the proposal).",
+      "description": "Params of [`Edit`]: the user's edit of one element, which replaces\ntheir earlier edit of it. `stub` for a shape, `steps` for a flow;\nneither drops the element's edit (back to the proposal).",
       "properties": {
         "element": {
           "description": "The element (id).",
@@ -5195,12 +5229,19 @@
           "type": "integer"
         },
         "steps": {
-          "description": "The element's steps, all of them, in order (for a flow, the order\nthe code runs): reworded, reordered, added or deleted.",
+          "description": "A flow's steps, all of them, in the order the code runs: reworded,\nreordered, added or deleted.",
           "items": {
             "$ref": "#/$defs/StepEdit"
           },
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "stub": {
+          "description": "A shape's new stub: the whole file as it will be.",
+          "type": [
+            "string",
             "null"
           ]
         }
@@ -5349,64 +5390,79 @@
     },
     "ElementDraft": {
       "additionalProperties": false,
-      "description": "One piece of a skeleton: `flow` (with `flow`) for code that goes into\nan existing file, or `shape` (with `shape`) for a file added, removed or\nmoved.",
+      "description": "One file of a skeleton: what happens to it, and its code.",
       "properties": {
-        "flow": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/FlowDraft"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Where the logic goes and its steps; required for (and only for)\n`flow`."
+        "change": {
+          "$ref": "#/$defs/ShapeChange",
+          "description": "`add` (a new file, with `content`), `modify` (an existing file, with\n`edits`), `remove`, or `move` (from `moved_from`, with `edits` if it\nchanges too)."
+        },
+        "content": {
+          "description": "For `add`: the whole new file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "edits": {
+          "description": "For `modify` (and a `move` whose file changes): replacements applied\nin order to the file as it is now. Each `old_text` must occur exactly\nonce in the file as the edits before it left it.",
+          "items": {
+            "$ref": "#/$defs/CodeEditDraft"
+          },
+          "type": "array"
         },
         "id": {
           "description": "Unique within the skeleton (letters, digits, `.`, `_`, `-`; at most\n32): `refund-api`, `e1`.",
           "pattern": "^[A-Za-z0-9._-]{1,32}$",
           "type": "string"
         },
-        "kind": {
-          "$ref": "#/$defs/ElementKind",
-          "description": "`flow` for what goes into existing code; `shape` for a file added,\nremoved or moved."
+        "moved_from": {
+          "description": "The file it moves from (same root); only for `move`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The file, relative to the root or absolute inside the workspace.",
+          "type": "string"
         },
         "role": {
-          "description": "One line: what this piece is for.",
+          "description": "One line: what this file is for in the change (for `remove`, why it\ngoes).",
           "maxLength": 300,
           "minLength": 1,
           "type": "string"
         },
-        "shape": {
+        "root": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ShapeDraft"
+              "$ref": "#/$defs/RootId"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The file and its steps; required for (and only for) `shape`."
+          "description": "Root id from `editor_context`. Default: the first root, or the root\nan absolute path is in."
         }
       },
       "required": [
         "id",
         "role",
-        "kind"
+        "path",
+        "change"
       ],
       "type": "object"
     },
     "ElementKind": {
-      "description": "The two kinds of element.",
+      "description": "The two kinds of stored element. Every element proposed since ADR 0054\nis a `shape`.",
       "oneOf": [
         {
           "const": "shape",
-          "description": "A file the change adds, removes or moves, with steps saying what is\nin it (or why it goes). No code.",
+          "description": "A file the change adds, modifies, removes or moves, with its\nproposed text.",
           "type": "string"
         },
         {
           "const": "flow",
-          "description": "Logic added or changed inside existing code, as ordered intent steps\nanchored between the statements where it will go.",
+          "description": "Before ADR 0054: logic added inside existing code, as ordered intent\nsteps anchored between the statements where it will go.",
           "type": "string"
         }
       ]
@@ -6244,91 +6300,12 @@
       ],
       "type": "object"
     },
-    "FlowAnchorDraft": {
-      "additionalProperties": false,
-      "description": "Lines of an existing file, as it is now (open buffers with their\nunsaved edits).",
-      "properties": {
-        "end_line": {
-          "description": "Last line, 1-based, inclusive. Default: `start_line`.",
-          "format": "uint32",
-          "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "path": {
-          "description": "The file, relative to the root or absolute inside the workspace.",
-          "type": "string"
-        },
-        "root": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RootId"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Root id. Default: the first root, or the root an absolute path is\nin."
-        },
-        "start_line": {
-          "description": "First line, 1-based.",
-          "format": "uint32",
-          "minimum": 1,
-          "type": "integer"
-        },
-        "text": {
-          "description": "Code that must be in those lines (a line of it is enough;\nwhitespace is ignored), so a stale line number is caught.",
-          "type": [
-            "string",
-            "null"
-          ]
-        }
-      },
-      "required": [
-        "path",
-        "start_line"
-      ],
-      "type": "object"
-    },
-    "FlowDraft": {
-      "additionalProperties": false,
-      "description": "A flow element's place in the existing code and its steps. One anchor\nper element: logic that goes into two places is two flow elements\n(ADR 0036).",
-      "properties": {
-        "anchor": {
-          "$ref": "#/$defs/FlowAnchorDraft",
-          "description": "The existing code the logic goes into (usually the function), as\nthe file is now."
-        },
-        "steps": {
-          "description": "The intent steps, in the order the code runs: 1 to 20.",
-          "items": {
-            "$ref": "#/$defs/FlowStepDraft"
-          },
-          "maxItems": 20,
-          "minItems": 1,
-          "type": "array"
-        }
-      },
-      "required": [
-        "anchor",
-        "steps"
-      ],
-      "type": "object"
-    },
     "FlowStep": {
       "description": "One intent step, as stored.",
       "properties": {
         "after": {
           "$ref": "#/$defs/SkeletonAnchor",
           "description": "The line its code goes after, pinned as a one-line anchor (shown as\na ghost line under it)."
-        },
-        "detail": {
-          "description": "The longer explanation (markdown).",
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "id": {
           "description": "Unique within the skeleton.",
@@ -6343,45 +6320,6 @@
         "id",
         "text",
         "after"
-      ],
-      "type": "object"
-    },
-    "FlowStepDraft": {
-      "additionalProperties": false,
-      "description": "One intent step of a flow element.",
-      "properties": {
-        "after_line": {
-          "description": "The 1-based line of the anchored code this step's code goes after\n(inside the anchor's lines). Default: where the step before goes;\nfor the first step, after the anchor's first line (e.g. the\nfunction's signature).",
-          "format": "uint32",
-          "minimum": 1,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
-        "detail": {
-          "description": "The longer explanation, when one line is not enough (markdown, at\nmost 4 KiB). The user opens it under the step.",
-          "maxLength": 4096,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "id": {
-          "description": "Unique within the skeleton: `s1`, `reject-over-refund`.",
-          "pattern": "^[A-Za-z0-9._-]{1,32}$",
-          "type": "string"
-        },
-        "text": {
-          "description": "One line the user could disagree with: \"Reject if amount > remaining\nrefundable\", not \"loop over the line items\".",
-          "maxLength": 300,
-          "minLength": 1,
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "text"
       ],
       "type": "object"
     },
@@ -17147,8 +17085,15 @@
       ]
     },
     "Shape": {
-      "description": "A shape element's file and steps, as stored.",
+      "description": "A shape element's file and stub, as stored.",
       "properties": {
+        "baseHash": {
+          "description": "The `text_hash` (ADR 0013) of the existing file (`moved_from` for a\nmove) as Coqo saw it when proposed (the open buffer, else the disk),\nso approving can tell that it changed since; absent for `add`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "change": {
           "$ref": "#/$defs/ShapeChange",
           "description": "What happens to the file."
@@ -17168,12 +17113,12 @@
           "$ref": "#/$defs/RootId",
           "description": "The root `path` is relative to."
         },
-        "steps": {
-          "description": "What the file holds or why it goes. Empty only in revisions\nproposed before skeletons were text only (#753).",
-          "items": {
-            "$ref": "#/$defs/ShapeStep"
-          },
-          "type": "array"
+        "stub": {
+          "description": "The whole file as proposed: an `add`'s content, or the file with\nthe draft's edits applied (ADR 0054). Absent for `remove`, for a\n`move` that does not change the file, and in some revisions stored\nbefore ADR 0054.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -17188,12 +17133,12 @@
       "oneOf": [
         {
           "const": "add",
-          "description": "A new file (it must not exist yet).",
+          "description": "A new file (it must not exist yet), given as its `content`.",
           "type": "string"
         },
         {
           "const": "modify",
-          "description": "An existing file changes. Only revisions proposed before skeletons\nwere text only (#753) have it; a proposal now says what changes in\nan existing file with a flow element anchored where it goes.",
+          "description": "An existing file changes, given as `edits` to it.",
           "type": "string"
         },
         {
@@ -17203,112 +17148,10 @@
         },
         {
           "const": "move",
-          "description": "An existing file (`moved_from`) moves to `path`, which must not\nexist yet.",
+          "description": "An existing file (`moved_from`) moves to `path`, which must not\nexist yet; with `edits` if it changes too.",
           "type": "string"
         }
       ]
-    },
-    "ShapeDraft": {
-      "additionalProperties": false,
-      "description": "A shape element's file and steps.",
-      "properties": {
-        "change": {
-          "$ref": "#/$defs/ShapeChange",
-          "description": "`add` (a new file), `remove` or `move` (from `moved_from`). What\nchanges in an existing file is a `flow` element."
-        },
-        "moved_from": {
-          "description": "The file it moves from (same root); only for `move`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "path": {
-          "description": "The file, relative to the root or absolute inside the workspace.",
-          "type": "string"
-        },
-        "root": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RootId"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Root id from `editor_context`. Default: the first root, or the root\nan absolute path is in."
-        },
-        "steps": {
-          "description": "What the file holds or why it goes, as intent steps: 1 to 20. For a\nnew file, its public names and signatures in words (\"`RefundPolicy`:\nwhat is left to refund on an order\"), one per step.",
-          "items": {
-            "$ref": "#/$defs/ShapeStepDraft"
-          },
-          "maxItems": 20,
-          "minItems": 1,
-          "type": "array"
-        }
-      },
-      "required": [
-        "path",
-        "change",
-        "steps"
-      ],
-      "type": "object"
-    },
-    "ShapeStep": {
-      "description": "One step of a shape element, as stored.",
-      "properties": {
-        "detail": {
-          "description": "The longer explanation (markdown).",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "id": {
-          "description": "Unique within the skeleton.",
-          "type": "string"
-        },
-        "text": {
-          "description": "The intent, one line.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "text"
-      ],
-      "type": "object"
-    },
-    "ShapeStepDraft": {
-      "additionalProperties": false,
-      "description": "One step of a shape element.",
-      "properties": {
-        "detail": {
-          "description": "The longer explanation, when one line is not enough (markdown, at\nmost 4 KiB). The user opens it under the step.",
-          "maxLength": 4096,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "id": {
-          "description": "Unique within the skeleton: `p1`, `policy-type`.",
-          "pattern": "^[A-Za-z0-9._-]{1,32}$",
-          "type": "string"
-        },
-        "text": {
-          "description": "One line the user could disagree with.",
-          "maxLength": 300,
-          "minLength": 1,
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "text"
-      ],
-      "type": "object"
     },
     "ShutdownParams": {
       "description": "Params of `daemon/shutdown`.",
@@ -17710,10 +17553,10 @@
               "type": "null"
             }
           ],
-          "description": "The lines it is on, 0-based, `end` inclusive: of a flow's file."
+          "description": "The lines it is on, 0-based, `end` inclusive: of the element's stub\n(shape) or of its file (flow)."
         },
         "step": {
-          "description": "The step it is on (id).",
+          "description": "The flow step it is on (id).",
           "type": [
             "string",
             "null"
@@ -17729,9 +17572,48 @@
       ],
       "type": "object"
     },
+    "SkeletonConflict": {
+      "description": "A file an approval could not write as approved.",
+      "properties": {
+        "path": {
+          "description": "`/`-separated path relative to the root.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "What is in the way: it changed since the proposal, it is there now\n(or gone), or it has unsaved changes in an editor.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        }
+      },
+      "required": [
+        "root",
+        "path",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "SkeletonConflicts": {
+      "description": "The `data` of [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT).",
+      "properties": {
+        "files": {
+          "description": "Every file in the way.",
+          "items": {
+            "$ref": "#/$defs/SkeletonConflict"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "files"
+      ],
+      "type": "object"
+    },
     "SkeletonDraft": {
       "additionalProperties": false,
-      "description": "A skeleton as an agent proposes it with `propose_skeleton`: the change's\nstructure before it is written, as text only. Every element is one-line\nintent steps, each a branch, an ordering constraint, a side effect, an\nerror path, a boundary or a public name and signature in words that the\nuser could disagree with, with an optional `detail` for the longer\nexplanation. Flow elements put their steps between the lines of existing\ncode where they go; shape elements are files the change adds, removes\nor moves, with their steps. There is no code in it, and approving writes\nnothing: the agent builds from it. Coqo fills in the id, revision,\nauthor and time. Lines are 1-based.",
+      "description": "A skeleton as an agent proposes it with `propose_skeleton`: the change's\nstructure as **code**, before its bodies are written (ADR 0054). Every\nelement is one file. Declarations are real (types, fields, signatures,\nimports); a new body is a pseudo-code comment block that starts with\n`TODO(skeleton):`, then the language's not-implemented placeholder\n(`todo!()`, `TODO()`, `throw new UnsupportedOperationException(\"todo\")`);\na change inside an existing body is such a block at the exact spot.\nIt is written to compile. Coqo writes it into the worktree when the user\napproves it, and nothing before. Coqo fills in the id, revision, author\nand time.",
       "properties": {
         "criteria_refs": {
           "description": "The acceptance criteria (ids, from `set_acceptance_criteria`) the\nskeleton is meant to meet.",
@@ -17749,7 +17631,7 @@
           "type": "array"
         },
         "elements": {
-          "description": "The pieces of the change: 1 to 60.",
+          "description": "The files of the change, one element each: 1 to 60.",
           "items": {
             "$ref": "#/$defs/ElementDraft"
           },
@@ -17781,7 +17663,7 @@
       "description": "What the user changed in one element during the review.",
       "properties": {
         "diff": {
-          "description": "The change as a unified diff against the proposal, of the steps one\nper line.",
+          "description": "The change as a unified diff against the proposal: of the stub\n(shape), or of the steps one per line (flow).",
           "type": "string"
         },
         "element": {
@@ -17941,6 +17823,13 @@
         "verdict": {
           "$ref": "#/$defs/SkeletonVerdict",
           "description": "How it ended."
+        },
+        "written": {
+          "description": "Approved: the files written into the worktree.",
+          "items": {
+            "$ref": "#/$defs/WrittenFile"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -18147,6 +18036,12 @@
         "workspace": {
           "$ref": "#/$defs/WorkspaceId",
           "description": "The workspace."
+        },
+        "written": {
+          "description": "Approved: how many files its approval wrote into the worktree.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -18778,21 +18673,14 @@
       "type": "object"
     },
     "StepEdit": {
-      "description": "One step as the user edited it.",
+      "description": "One flow step as the user edited it.",
       "properties": {
         "afterLine": {
-          "description": "For a flow: the 1-based line of the file as it is now that the\nstep's code goes after, inside the flow's anchored code. Default: where the step\ngoes now (an existing step), else where the step before it goes\n(for the first, where the proposal's first step goes).",
+          "description": "The 1-based line of the file as it is now that the step's code goes\nafter, inside the flow's anchored code. Default: where the step\ngoes now (an existing step), else where the step before it goes\n(for the first, where the proposal's first step goes).",
           "format": "uint32",
           "minimum": 0,
           "type": [
             "integer",
-            "null"
-          ]
-        },
-        "detail": {
-          "description": "Its longer explanation (markdown); absent for none.",
-          "type": [
-            "string",
             "null"
           ]
         },
@@ -22546,6 +22434,29 @@
         "worktreesDir"
       ],
       "type": "object"
+    },
+    "WrittenFile": {
+      "description": "A file approving wrote into the worktree.",
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/ShapeChange",
+          "description": "What was done to it."
+        },
+        "path": {
+          "description": "`/`-separated path relative to the root.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        }
+      },
+      "required": [
+        "root",
+        "path",
+        "change"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -22606,6 +22517,7 @@
     "SESSION_ENDED": 1110,
     "SETTINGS_FILE_INVALID": 2203,
     "SKELETON_CLOSED": 2303,
+    "SKELETON_CONFLICT": 2305,
     "SKELETON_NOT_REVIEWED": 2304,
     "SPAWN_FAILED": 1302,
     "STALE_SELECTION": 1602,
@@ -24726,7 +24638,7 @@
       }
     },
     "skeletons/approve": {
-      "description": "The user approves a reviewed skeleton: the session leaves plan mode before the agent hears of it; nothing is written, the agent builds from the approved steps.",
+      "description": "The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it.",
       "direction": "client→server",
       "kind": "request",
       "params": {
@@ -24759,7 +24671,7 @@
       }
     },
     "skeletons/edit": {
-      "description": "The user edits an element's steps under review: kept as the revision's draft, never written to a file.",
+      "description": "The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval.",
       "direction": "client→server",
       "kind": "request",
       "params": {

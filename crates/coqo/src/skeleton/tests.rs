@@ -64,59 +64,57 @@ fn record(_: u64) -> Result<(), String> {
 }
 ";
 
-/// The new policy file's steps: (text, detail).
-const POLICY: &[(&str, Option<&str>)] = &[
-    (
-        "`RefundPolicy`: what can still be refunded on an order",
-        Some("A unit struct for now.\n\nThe shop's settings configure it later."),
-    ),
-    (
-        "`RefundPolicy::remaining(&self) -> u64`: the paid total minus refunds already made",
-        None,
-    ),
-];
-
-/// `policy` as a shape's steps, `p1`, `p2`, ….
-fn policy_steps(policy: &[(&str, Option<&str>)]) -> Value {
-    policy
-        .iter()
-        .enumerate()
-        .map(|(k, (text, detail))| match detail {
-            Some(d) => json!({ "id": format!("p{}", k + 1), "text": text, "detail": d }),
-            None => json!({ "id": format!("p{}", k + 1), "text": text }),
-        })
-        .collect()
+/// `src/orders.rs` as the stub has it: the refund takes an amount.
+const ORDERS_STUB: &str = "\
+pub struct Order {
+    pub paid: u64,
 }
 
-/// A skeleton for partial refunds: two flows in a file that changes, a new
-/// file, a removed one, and two decisions. Text only (#753): every element
-/// is steps.
-fn draft(policy: &[(&str, Option<&str>)]) -> Value {
+/// Refunds part or all of what was paid.
+pub fn process_refund(order: &Order, amount: u64) -> Result<(), String> {
+    let paid = order.paid;
+    record(paid)?;
+    Ok(())
+}
+
+fn record(_: u64) -> Result<(), String> {
+    Ok(())
+}
+";
+
+const POLICY: &str = "\
+/// What can still be refunded on an order.
+pub struct RefundPolicy;
+
+impl RefundPolicy {
+    /// The paid total minus refunds already made.
+    pub fn remaining(&self) -> u64 {
+        todo!()
+    }
+}
+";
+
+/// A skeleton for partial refunds: a changed file, a new one, a removed
+/// one, a flow of two steps and two decisions.
+fn draft(policy: &str) -> Value {
     json!({
         "title": "Partial refunds",
         "summary": "Refunds may be partial, never above what was paid.",
         "elements": [{
             "id": "refund-api",
             "role": "The refund takes an amount",
-            "kind": "flow",
-            "flow": {
-                "anchor": { "path": "src/orders.rs", "start_line": 5, "end_line": 5, "text": "pub fn process_refund" },
-                "steps": [
-                    { "id": "a1", "text": "Take the amount to refund as a `u64`", "after_line": 5 },
-                ],
-            },
+            "kind": "shape",
+            "shape": { "path": "src/orders.rs", "change": "modify", "stub": ORDERS_STUB },
         }, {
             "id": "policy",
             "role": "What is left to refund",
             "kind": "shape",
-            "shape": { "path": "src/policy.rs", "change": "add", "steps": policy_steps(policy) },
+            "shape": { "path": "src/policy.rs", "change": "add", "stub": policy },
         }, {
             "id": "old",
             "role": "The full-refund check goes",
             "kind": "shape",
-            "shape": { "path": "src/old.rs", "change": "remove", "steps": [
-                { "id": "o1", "text": "Gone: a full refund is one case of a partial one" },
-            ] },
+            "shape": { "path": "src/old.rs", "change": "remove" },
         }, {
             "id": "checks",
             "role": "Guard the amount",
@@ -429,19 +427,29 @@ fn line_text(review: &SkeletonReview, ix: usize) -> Option<String> {
 // ---- pure ---------------------------------------------------------------------------
 
 #[test]
-fn element_labels_name_the_symbol_or_the_role() {
-    let shape = |path: &str| -> coqo_protocol::methods::skeletons::Element {
+fn element_labels_name_the_symbol() {
+    let tmp_skeleton = |stub: &str, path: &str| -> coqo_protocol::methods::skeletons::Element {
         coqo_ui::serde_json::from_value(json!({
-            "id": "e1", "role": "What is left to refund", "kind": "shape",
-            "shape": { "root": 0, "path": path, "change": "add", "steps": [{ "id": "p1", "text": "x" }] },
+            "id": "e1", "role": "r", "kind": "shape",
+            "shape": { "root": 0, "path": path, "change": "add", "stub": stub },
         }))
         .unwrap()
     };
     assert_eq!(
-        element_label(&shape("src/policy.rs")),
-        ("What is left to refund".to_owned(), "·")
+        element_label(&tmp_skeleton(POLICY, "src/policy.rs")),
+        ("RefundPolicy".to_owned(), "C")
     );
-    assert_eq!(element_label(&shape("tests/caps.rs")).1, "T");
+    assert_eq!(
+        element_label(&tmp_skeleton(
+            "/// The type of a fn.\npub fn remaining() {}\n",
+            "src/a.rs"
+        )),
+        ("remaining".to_owned(), "ƒ")
+    );
+    assert_eq!(
+        element_label(&tmp_skeleton("#[test]\nfn caps() {}\n", "tests/caps.rs")).1,
+        "T"
+    );
     assert_eq!(change_tag(skm::ShapeChange::Move), "MOVED");
 }
 
@@ -463,12 +471,16 @@ fn a_line_diff_numbers_both_sides() {
             (LineKind::Added, None, Some(4)),
         ]
     );
+    assert_eq!(
+        source::line_map("a\nb\nc\n", "x\na\nc\n"),
+        [Some(2), None, Some(3)]
+    );
 }
 
 // ---- the review ---------------------------------------------------------------------
 
 #[test]
-fn the_outline_and_the_files_show_every_element_with_steps_at_their_anchors() {
+fn the_outline_and_the_diff_show_every_element_with_steps_at_their_anchors() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
@@ -481,9 +493,9 @@ fn the_outline_and_the_files_show_every_element_with_steps_at_their_anchors() {
         "r1",
         "3 files",
         "4 elements",
-        "6 steps",
+        "2 flow steps",
         "2 decisions",
-        "writes the code once you approve",
+        "nothing is written until you approve",
     ] {
         assert!(facts.contains(part), "{part:?} in {facts:?}");
     }
@@ -504,41 +516,26 @@ fn the_outline_and_the_files_show_every_element_with_steps_at_their_anchors() {
         .iter()
         .filter_map(|e| e.shape.as_ref().map(|sh| change_tag(sh.change)))
         .collect();
-    assert_eq!(tags, ["NEW", "REMOVED"]);
+    assert_eq!(tags, ["CHANGED", "NEW", "REMOVED"]);
     assert_eq!(
         element_label(&s.elements[1]).0,
-        "What is left to refund",
-        "a shape by its role"
+        "RefundPolicy",
+        "the shape's symbol"
     );
     assert!(ui.exists(("skeleton-decision-card", 0usize)));
     assert!(ui.exists(("skeleton-decision-card", 1usize)));
-    // Every element's steps, a shape's too (#753).
-    for step in [
-        "checks-0",
-        "checks-1",
-        "refund-api-0",
-        "policy-0",
-        "policy-1",
-        "old-0",
-    ] {
-        assert!(
-            ui.exists(format!("skeleton-outline-step-{step}")),
-            "{step} in the outline"
-        );
-    }
+    assert!(ui.exists("skeleton-outline-step-checks-0"));
+    assert!(ui.exists("skeleton-outline-step-checks-1"));
 
-    // The files, in proposal order: the flows' file as it is, the shapes'
-    // with no code at all.
+    // The diff: one card per file, in proposal order, with the stub's
+    // changes against the worktree.
     let files = ui.cx.read(|cx| review.read(cx).files().to_vec());
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["src/orders.rs", "src/policy.rs", "src/old.rs"]);
-    assert_eq!(files[0].lines().len(), ORDERS.lines().count());
-    assert!(
-        files[0].lines().iter().all(|l| l.kind == LineKind::Context),
-        "nothing in the code changes"
-    );
-    assert!(files[1].lines().is_empty() && files[2].lines().is_empty());
-    assert_eq!(files[0].flows.len(), 2);
+    assert_eq!((files[0].diff.additions, files[0].diff.deletions), (2, 1));
+    assert_eq!(files[1].diff.additions as usize, POLICY.lines().count());
+    assert_eq!(files[2].diff.deletions, 1);
+    assert_eq!(files[0].flows.len(), 1);
     // One file at a time, as a file tab shows it.
     for fi in 0..3usize {
         act(&mut ui, &review, |r, window, cx| {
@@ -548,8 +545,9 @@ fn the_outline_and_the_files_show_every_element_with_steps_at_their_anchors() {
         assert_eq!(ui.cx.read(|cx| review.read(cx).shown_file()), fi);
     }
 
-    // The steps are ghost rows right after their anchor lines, and
-    // nothing of them is in the file.
+    // The steps are ghost rows right after their anchor lines (the stub
+    // adds a line above, so worktree line 6 is line 7 of the stub), and
+    // nothing of them is in either side of the file.
     ui.cx.read(|cx| {
         let r = review.read(cx);
         let s1 = ghost_row(r, "s1");
@@ -571,11 +569,16 @@ fn the_outline_and_the_files_show_every_element_with_steps_at_their_anchors() {
                 .all(|l| !l.text.contains("Reject an amount")),
             "steps are never lines of the file"
         );
-        // d1's chip is on the flow's first step; d2's on the policy's.
+        // d1's chip is on the flow's first step; d2's on the policy's
+        // first new line.
         assert_eq!(r.rows().decisions["d1"], s1);
-        assert_eq!(r.rows().decisions["d2"], ghost_row(r, "p1"));
+        let d2 = r.rows().decisions["d2"];
+        assert!(matches!(
+            r.rows().rows[d2].kind,
+            RowKind::Line { file: 1, .. }
+        ));
     });
-    // The code is the file with the steps as lines of their own, indented
+    // The code is the diff with the steps as lines of their own, indented
     // as the code, with no number of the file's.
     let (text, labels) = ui.cx.read(|cx| {
         let r = review.read(cx);
@@ -591,19 +594,9 @@ fn the_outline_and_the_files_show_every_element_with_steps_at_their_anchors() {
     assert_eq!(lines[s1 - 1], "    let paid = order.paid;");
     assert_eq!(labels[s1], "", "a step has no line number");
     assert!(
-        labels[s1 - 1].trim_end().ends_with('6'),
+        labels[s1 - 1].trim_end().ends_with('7'),
         "{:?}",
         labels[s1 - 1]
-    );
-    // A shape's file is its steps alone.
-    let policy = ui.cx.read(|cx| review.read(cx).docs()[1].clone().unwrap());
-    assert_eq!(
-        policy.text,
-        POLICY
-            .iter()
-            .map(|(t, _)| *t)
-            .collect::<Vec<_>>()
-            .join("\n")
     );
 
     // Its marker opens its card, with its words and its decision.
@@ -618,32 +611,6 @@ fn the_outline_and_the_files_show_every_element_with_steps_at_their_anchors() {
     assert!(ui.exists("skeleton-step-card"));
     assert!(ui.exists("skeleton-step-text"));
     assert!(ui.exists(("skeleton-chip", 0usize)));
-    assert!(!ui.exists("skeleton-step-detail"), "s1 has no detail");
-
-    // A step's longer explanation is in its card, and its badge says so
-    // (#753).
-    act(&mut ui, &review, |r, window, cx| r.open_file(1, window, cx));
-    ui.open_card(
-        &review,
-        review::Card::Step {
-            element: "policy".into(),
-            step: "p1".into(),
-            change: StepChange::Same,
-        },
-    );
-    assert!(ui.exists("skeleton-step-detail"));
-    let labels: Vec<String> = ui.cx.read(|cx| {
-        let r = review.read(cx);
-        r.editor()
-            .unwrap()
-            .read(cx)
-            .markers()
-            .iter()
-            .filter_map(|m| m.label.as_ref().map(ToString::to_string))
-            .collect()
-    });
-    assert!(labels.contains(&"1\u{25be}".to_owned()), "{labels:?}");
-    assert!(labels.contains(&"2".to_owned()), "{labels:?}");
 }
 
 #[test]
@@ -961,8 +928,7 @@ fn comments_stay_pending_and_mark_what_they_are_on_seen() {
     let (_, id) = proposed(&mut ui, &daemon, &project);
     let review = ui.open_review(&id);
 
-    // A comment on a line of a flow's code: pending, on the flow whose
-    // code it is and the line.
+    // A comment on a stub line: pending, on its element and line.
     let line = CommentAt::Line {
         path: "src/orders.rs".into(),
         line: 6,
@@ -977,7 +943,7 @@ fn comments_stay_pending_and_mark_what_they_are_on_seen() {
     assert!(ui.exists(("skeleton-comment", 1usize)));
     let comments = ui.cx.read(|cx| review.read(cx).outgoing_comments());
     assert_eq!(comments.len(), 1);
-    assert_eq!(comments[0].element.as_deref(), Some("checks"));
+    assert_eq!(comments[0].element.as_deref(), Some("refund-api"));
     assert_eq!(comments[0].lines.map(|l| (l.start, l.end)), Some((5, 5)));
     assert_eq!(
         get(&daemon, &id, None).state,
@@ -1070,7 +1036,7 @@ fn send_back_works_at_any_time_with_the_comments_and_the_note() {
 }
 
 #[test]
-fn approve_writes_nothing_once_reviewed_and_shows_the_daemons_refusals() {
+fn approve_writes_the_stubs_once_reviewed_and_shows_the_daemons_refusals() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
@@ -1129,8 +1095,33 @@ fn approve_writes_nothing_once_reviewed_and_shows_the_daemons_refusals() {
     });
     ui.wait_for("ready", |ui| ui.blocked(&review).is_none());
 
-    // Approved: the agent builds from the steps; Coqo writes nothing
-    // (#753).
+    // A file the skeleton adds is there now: nothing is written (2305), and
+    // the footer names it.
+    write(&project, "src/policy.rs", "pub struct Mine;\n");
+    ui.click("skeleton-approve");
+    ui.wait_for("the daemon's answer", |ui| {
+        ui.cx.read(|cx| {
+            let r = review.read(cx);
+            r.notice().is_some()
+                || r.skeleton()
+                    .is_some_and(|s| s.state != SkeletonState::Proposed)
+        })
+    });
+    let notice = ui.cx.read(|cx| review.read(cx).notice().map(str::to_owned));
+    assert!(
+        notice
+            .as_deref()
+            .is_some_and(|n| n.contains("src/policy.rs")),
+        "{notice:?}"
+    );
+    assert_eq!(get(&daemon, &id, None).state, SkeletonState::Proposed);
+    assert_eq!(
+        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
+        ORDERS
+    );
+
+    // Out of the way, Approve writes the stubs.
+    std::fs::remove_file(project.join("src/policy.rs")).unwrap();
     ui.click("skeleton-approve");
     ui.wait_for("approved", |ui| {
         ui.cx.read(|cx| {
@@ -1142,13 +1133,14 @@ fn approve_writes_nothing_once_reviewed_and_shows_the_daemons_refusals() {
     });
     assert_eq!(
         std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
-        ORDERS
+        ORDERS_STUB
     );
-    assert!(!project.join("src/policy.rs").exists());
-    assert!(project.join("src/old.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(project.join("src/policy.rs")).unwrap(),
+        POLICY
+    );
+    assert!(!project.join("src/old.rs").exists());
     assert!(!ui.exists("skeleton-approve"));
-    let footer = ui.cx.read(|cx| review.read(cx).footer_text());
-    assert!(footer.contains("is building from these steps"), "{footer}");
 }
 
 #[test]
@@ -1199,7 +1191,8 @@ fn a_new_revision_clears_the_seen_marks_and_answers_of_changed_elements_only() {
     ui.wait_for("ready", |ui| ui.blocked(&review).is_none());
 
     // r2 changes the policy only.
-    propose(&mut ui, &daemon, &session, draft(&changed_policy()));
+    let policy = POLICY.replace("refunds already made", "refunds made or pending");
+    propose(&mut ui, &daemon, &session, draft(&policy));
     ui.wait_for("r2", |ui| {
         ui.cx
             .read(|cx| review.read(cx).skeleton().is_some_and(|s| s.revision == 2))
@@ -1228,35 +1221,23 @@ fn a_new_revision_clears_the_seen_marks_and_answers_of_changed_elements_only() {
         Some("1 decision to answer · 1 changed element not seen yet")
     );
 
-    // It compares with r1 at first: the policy's one reworded step, as r1
-    // had it and as it is now.
+    // It compares with r1 at first: the policy's one changed line.
     assert_eq!(
         ui.cx.read(|cx| review.read(cx).compare()),
         Compare::Previous
     );
     assert!(ui.exists("skeleton-compare-previous"));
-    let changes = |ui: &mut Ui| -> Vec<(String, StepChange)> {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .rows()
-                .rows
-                .iter()
-                .filter_map(|r| match &r.kind {
-                    RowKind::Ghost(g) if g.change != StepChange::Same => {
-                        Some((g.step.clone(), g.change))
-                    }
-                    _ => None,
-                })
-                .collect()
-        })
-    };
+    let files = ui.cx.read(|cx| review.read(cx).files().to_vec());
+    let policy_file = files.iter().find(|f| f.path == "src/policy.rs").unwrap();
     assert_eq!(
-        changes(&mut ui),
-        [
-            ("p2".to_owned(), StepChange::Old),
-            ("p2".to_owned(), StepChange::New)
-        ]
+        (policy_file.diff.additions, policy_file.diff.deletions),
+        (1, 1)
+    );
+    let orders = files.iter().find(|f| f.path == "src/orders.rs").unwrap();
+    assert_eq!(
+        orders.diff.additions + orders.diff.deletions,
+        0,
+        "unchanged since r1"
     );
     assert!(
         ui.cx
@@ -1267,21 +1248,17 @@ fn a_new_revision_clears_the_seen_marks_and_answers_of_changed_elements_only() {
     ui.read_through(&review);
     ui.wait_for("policy seen", |ui| ui.seen(&review, "policy"));
 
-    // On its own, r2's steps only.
+    // Against the working tree, the whole stub again.
     ui.click("skeleton-compare-worktree");
-    ui.wait_for("r2 alone", |ui| {
-        ui.cx
-            .read(|cx| review.read(cx).compare() == Compare::WorkingTree)
+    ui.wait_for("the worktree diff", |ui| {
+        ui.cx.read(|cx| {
+            let r = review.read(cx);
+            r.compare() == Compare::WorkingTree
+                && r.files()
+                    .iter()
+                    .any(|f| f.path == "src/policy.rs" && f.diff.deletions == 0)
+        })
     });
-    assert!(changes(&mut ui).is_empty());
-}
-
-/// [`POLICY`] with its second step reworded.
-fn changed_policy() -> Vec<(&'static str, Option<&'static str>)> {
-    let mut policy = POLICY.to_vec();
-    policy[1].0 =
-        "`RefundPolicy::remaining(&self) -> u64`: the paid total minus refunds made or pending";
-    policy
 }
 
 #[test]
@@ -1289,25 +1266,16 @@ fn a_large_skeleton_suggests_a_split_but_never_blocks() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let session = session(&mut ui, &daemon, &project);
-    // Two more new files of 20 steps each: 46 steps.
-    let mut big = draft(POLICY);
-    for f in 0..2 {
-        let steps: Vec<Value> = (0..20)
-            .map(|i| json!({ "id": format!("c{f}-{i}"), "text": format!("`C{i}`: a constant") }))
-            .collect();
-        big["elements"].as_array_mut().unwrap().push(json!({
-            "id": format!("consts-{f}"),
-            "role": "Many constants",
-            "kind": "shape",
-            "shape": { "path": format!("src/consts{f}.rs"), "change": "add", "steps": steps },
-        }));
+    let mut big = String::from("/// Many constants.\npub struct Big;\n");
+    for i in 0..320 {
+        big.push_str(&format!("pub const C{i}: u32 = {i};\n"));
     }
-    let id = propose(&mut ui, &daemon, &session, big);
+    let id = propose(&mut ui, &daemon, &session, draft(&big));
     let review = ui.open_review(&id);
     ui.wait_for("the banner", |ui| ui.exists("skeleton-size"));
     let banner = ui.cx.read(|cx| review.read(cx).size_text()).unwrap();
-    assert!(banner.contains("5 files"), "{banner}");
-    assert!(banner.contains("46 steps"), "{banner}");
+    assert!(banner.contains("3 files"), "{banner}");
+    assert!(banner.contains("changed stub lines"), "{banner}");
     assert!(ui.cx.read(|cx| review.read(cx).suggests_split()));
     // The size is not a reason Approve gives.
     let reason = ui.blocked(&review).unwrap();
@@ -1354,6 +1322,64 @@ fn act(
             review.update(cx, |r, cx| f(r, window, cx))
         })
         .unwrap()
+    });
+}
+
+/// The stub editor's text replaced by `text`, as the user types it.
+fn type_stub(ui: &mut Ui, review: &Entity<SkeletonReview>, text: &str) {
+    let editor = ui.cx.read(|cx| {
+        review
+            .read(cx)
+            .stub_editor()
+            .cloned()
+            .expect("the stub editor")
+    });
+    ui.frame(|window, cx| {
+        editor.update(cx, |e, cx| {
+            let len = e.text(cx).len();
+            let all = std::iter::once(0..len).collect::<Vec<_>>();
+            e.set_selections(&all, cx);
+            e.type_text(text, window, cx);
+        })
+    });
+}
+
+/// Edit shape `element`'s stub to `text` and save, as the user does.
+fn edit_stub(ui: &mut Ui, review: &Entity<SkeletonReview>, element: &str, text: &str) {
+    let id = element.to_owned();
+    act(ui, review, |r, window, cx| {
+        r.start_stub_edit(&id, window, cx)
+    });
+    ui.wait_for("the stub editor", |ui| ui.exists("skeleton-stub-editor"));
+    type_stub(ui, review, text);
+    ui.click("skeleton-stub-save");
+    ui.wait_for("the stub saved", |ui| {
+        ui.cx.read(|cx| {
+            let r = review.read(cx);
+            r.stub_editor().is_none() && r.stub_text(element).as_deref() == Some(text)
+        })
+    });
+    // The rows follow the stub's new files.
+    let want = text.to_owned();
+    ui.wait_for("the new stub in the diff", |ui| {
+        ui.cx.read(|cx| {
+            let r = review.read(cx);
+            let ix = r
+                .skeleton()
+                .unwrap()
+                .elements
+                .iter()
+                .position(|e| e.id == element);
+            r.files().iter().any(|f| {
+                f.shape == ix
+                    && f.lines()
+                        .iter()
+                        .filter(|l| l.new_line.is_some())
+                        .map(|l| format!("{}\n", l.text))
+                        .collect::<String>()
+                        == want
+            })
+        })
     });
 }
 
@@ -1415,20 +1441,13 @@ fn answer(
     daemon.with_client(async move |client| client.request::<skm::Answer>(params).await.unwrap());
 }
 
-/// Reword step `step` of `element` to `text`, as the user does.
-fn reword(ui: &mut Ui, review: &Entity<SkeletonReview>, element: &str, step: &str, text: &str) {
-    let (element, step) = (element.to_owned(), step.to_owned());
-    act(ui, review, |r, window, cx| {
-        r.start_reword(&element, &step, window, cx)
-    });
-    save_step(ui, review, text);
+/// `ORDERS_STUB` with the amount optional.
+fn optional_amount() -> String {
+    ORDERS_STUB.replace("amount: u64", "amount: Option<u64>")
 }
 
-/// The policy's first step as the user rewords it.
-const PARTIAL: &str = "`PartialRefundPolicy`: what can still be refunded on an order";
-
 #[test]
-fn an_edited_file_step_is_seen_and_edited_and_goes_with_the_approval() {
+fn an_edited_stub_shows_in_the_diff_is_seen_and_edited_and_approve_writes_it() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
@@ -1443,56 +1462,61 @@ fn an_edited_file_step_is_seen_and_edited_and_goes_with_the_approval() {
                 .is_some_and(|s| s.decisions[0].answer.is_some())
         })
     });
-    assert!(!ui.seen(&review, "policy"));
+    assert!(!ui.seen(&review, "refund-api"));
     assert_eq!(
         ui.cx.read(|cx| review.read(cx).changes_text()),
         "no changes yet"
     );
 
-    // A new file's step, reworded from its card, as a flow's is (#753).
-    act(&mut ui, &review, |r, window, cx| r.open_file(1, window, cx));
-    ui.open_card(
-        &review,
-        review::Card::Step {
-            element: "policy".into(),
-            step: "p1".into(),
-            change: StepChange::Same,
-        },
-    );
-    ui.click("skeleton-step-edit");
+    // **Edit stub** on the file's header swaps its rows for the editor.
+    assert!(ui.exists(("skeleton-stub-edit", 0usize)));
+    ui.click(("skeleton-stub-edit", 0usize));
+    ui.wait_for("the stub editor", |ui| ui.exists("skeleton-stub-editor"));
+    ui.cx.read(|cx| {
+        let r = review.read(cx);
+        assert_eq!(r.stub_text("refund-api").as_deref(), Some(ORDERS_STUB));
+        assert!(
+            r.rows()
+                .rows
+                .iter()
+                .all(|row| !matches!(row.kind, RowKind::Line { file: 0, .. })),
+            "the editor stands in for the file's rows"
+        );
+    });
     assert!(
-        !ui.cx.read(|cx| review.read(cx).is_edited("policy")),
+        !ui.cx.read(|cx| review.read(cx).is_edited("refund-api")),
         "nothing is sent before Save"
     );
-    save_step(&mut ui, &review, PARTIAL);
+    let stub = optional_amount();
+    type_stub(&mut ui, &review, &stub);
+    ui.click("skeleton-stub-save");
     ui.wait_for("the edit", |ui| {
-        ui.cx.read(|cx| review.read(cx).is_edited("policy"))
+        ui.cx.read(|cx| review.read(cx).is_edited("refund-api"))
     });
-    ui.wait_for("the reworded step in the file", |ui| {
+    ui.wait_for("the edited stub in the diff", |ui| {
         ui.cx.read(|cx| {
-            review.read(cx).docs()[1]
-                .as_ref()
-                .is_some_and(|d| d.text.starts_with(PARTIAL))
+            review.read(cx).files()[0].lines().iter().any(|l| {
+                l.kind == LineKind::Added
+                    && l.text == "pub fn process_refund(order: &Order, amount: Option<u64>) -> Result<(), String> {"
+            })
         })
     });
 
-    // Edited by the user, and seen by editing it: in the daemon and the
-    // tab. Its detail stays.
+    // Edited by the user, and seen by editing it: in the daemon and the tab.
     let s = get(&daemon, &id, None);
-    assert_eq!(s.review.edited, ["policy"]);
-    assert!(s.review.seen.contains(&"policy".to_owned()));
-    assert!(ui.seen(&review, "policy"));
-    let p1 = &s.elements[1].shape.as_ref().unwrap().steps[0];
+    assert_eq!(s.review.edited, ["refund-api"]);
+    assert!(s.review.seen.contains(&"refund-api".to_owned()));
+    assert!(ui.seen(&review, "refund-api"));
     assert_eq!(
-        (p1.text.as_str(), p1.detail.as_deref()),
-        (PARTIAL, POLICY[0].1)
+        s.elements[0].shape.as_ref().unwrap().stub.as_deref(),
+        Some(stub.as_str())
     );
-    assert!(ui.exists(("skeleton-edited", 1usize)), "the file's mark");
+    assert!(ui.exists(("skeleton-edited", 0usize)), "the diff's mark");
     assert!(
-        ui.exists(("skeleton-outline-edited", 1usize)),
+        ui.exists(("skeleton-outline-edited", 0usize)),
         "the outline's"
     );
-    assert!(ui.exists(("skeleton-revert", 1usize)));
+    assert!(ui.exists(("skeleton-revert", 0usize)));
     assert_eq!(
         ui.cx.read(|cx| review.read(cx).changes_text()),
         "1 element edited"
@@ -1501,12 +1525,17 @@ fn an_edited_file_step_is_seen_and_edited_and_goes_with_the_approval() {
         s.decisions[0].answer.is_some(),
         "an edit never clears an answer"
     );
+    assert_eq!(
+        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
+        ORDERS,
+        "nothing is written before approval"
+    );
 
-    // Approved: the agent gets the edit; nothing is written.
+    // Approve writes the edited stub, and the agent gets the edit.
     let mark = skm::MarkSeenParams {
         id: id.clone(),
         revision: 1,
-        elements: vec!["refund-api".into(), "old".into(), "checks".into()],
+        elements: vec!["policy".into(), "old".into(), "checks".into()],
     };
     daemon.with_client(async move |client| client.request::<skm::MarkSeen>(mark).await.unwrap());
     answer(&daemon, &id, "d2", None, Some("Per shop"));
@@ -1520,12 +1549,17 @@ fn an_edited_file_step_is_seen_and_edited_and_goes_with_the_approval() {
                 .is_some_and(|s| s.state == SkeletonState::Approved)
         })
     });
-    assert!(!project.join("src/policy.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
+        stub
+    );
     let edits = get(&daemon, &id, None).outcome.unwrap().edits;
     assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].element, "policy");
+    assert_eq!(edits[0].element, "refund-api");
     assert!(
-        edits[0].diff.contains(&format!("+{PARTIAL}\n")),
+        edits[0]
+            .diff
+            .contains("+pub fn process_refund(order: &Order, amount: Option<u64>)"),
         "{}",
         edits[0].diff
     );
@@ -1537,51 +1571,48 @@ fn revert_to_proposal_drops_the_edit() {
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
     let review = ui.open_review(&id);
+    // The toast sits over the stub editor's Save.
     ui.dismiss_toast();
-    act(&mut ui, &review, |r, window, cx| r.open_file(1, window, cx));
-    let p1 = |ui: &mut Ui| {
-        ui.cx
-            .read(|cx| review.read(cx).step_lines("policy")[0].1.clone())
-    };
 
     // **Revert to proposal**.
-    reword(&mut ui, &review, "policy", "p1", PARTIAL);
-    ui.wait_for("the edit", |ui| {
-        ui.cx.read(|cx| review.read(cx).is_edited("policy"))
-    });
-    assert_eq!(get(&daemon, &id, None).review.edited, ["policy"]);
-    ui.click(("skeleton-revert", 1usize));
+    edit_stub(&mut ui, &review, "refund-api", &optional_amount());
+    assert_eq!(get(&daemon, &id, None).review.edited, ["refund-api"]);
+    ui.click(("skeleton-revert", 0usize));
     ui.wait_for("the edit dropped", |ui| {
-        ui.cx.read(|cx| !review.read(cx).is_edited("policy"))
+        ui.cx.read(|cx| !review.read(cx).is_edited("refund-api"))
     });
     assert!(get(&daemon, &id, None).review.edited.is_empty());
-    assert_eq!(p1(&mut ui), POLICY[0].0);
-    assert!(!ui.exists(("skeleton-edited", 1usize)));
-    assert!(!ui.exists(("skeleton-revert", 1usize)));
+    ui.wait_for("the proposal's stub", |ui| {
+        ui.cx
+            .read(|cx| review.read(cx).stub_text("refund-api").as_deref() == Some(ORDERS_STUB))
+    });
+    assert!(!ui.exists(("skeleton-edited", 0usize)));
+    assert!(!ui.exists(("skeleton-revert", 0usize)));
     assert_eq!(
         ui.cx.read(|cx| review.read(cx).changes_text()),
         "no changes yet"
     );
 
-    // Rewording it back to the proposal's text drops it too.
-    reword(&mut ui, &review, "policy", "p1", PARTIAL);
-    ui.wait_for("the edit", |ui| {
-        ui.cx.read(|cx| review.read(cx).is_edited("policy"))
-    });
-    reword(&mut ui, &review, "policy", "p1", POLICY[0].0);
+    // Editing it back to the proposal's text drops it too.
+    edit_stub(&mut ui, &review, "refund-api", &optional_amount());
+    edit_stub(&mut ui, &review, "refund-api", ORDERS_STUB);
     ui.wait_for("the edit dropped", |ui| {
-        ui.cx.read(|cx| !review.read(cx).is_edited("policy"))
+        ui.cx.read(|cx| !review.read(cx).is_edited("refund-api"))
     });
     assert!(get(&daemon, &id, None).review.edited.is_empty());
 
     // Cancel changes nothing.
     act(&mut ui, &review, |r, window, cx| {
-        r.start_reword("policy", "p1", window, cx)
+        r.start_stub_edit("refund-api", window, cx)
     });
-    ui.wait_for("the step field", |ui| ui.exists("skeleton-step-field"));
-    act(&mut ui, &review, |r, _, cx| r.close_step_field(cx));
-    ui.wait_for("the field closed", |ui| !ui.exists("skeleton-step-field"));
-    assert_eq!(p1(&mut ui), POLICY[0].0);
+    ui.wait_for("the stub editor", |ui| ui.exists("skeleton-stub-editor"));
+    type_stub(&mut ui, &review, "pub struct Nothing;\n");
+    ui.click("skeleton-stub-cancel");
+    ui.wait_for("the editor closed", |ui| !ui.exists("skeleton-stub-editor"));
+    assert_eq!(
+        ui.cx.read(|cx| review.read(cx).stub_text("refund-api")),
+        Some(ORDERS_STUB.to_owned())
+    );
     assert!(get(&daemon, &id, None).review.edited.is_empty());
 }
 
@@ -1603,10 +1634,11 @@ fn steps_are_reworded_added_moved_and_deleted() {
             ),
         ]
     );
-    // The flow's code is lines 5 to 9: a step can go after any of them.
+    // The flow's code is lines 5 to 9; the stub replaces line 5 (the
+    // signature), so a step cannot go after it.
     assert_eq!(
         ui.cx.read(|cx| review.read(cx).anchor_lines("checks")),
-        [5, 6, 7, 8, 9]
+        [6, 7, 8, 9]
     );
 
     // Reword s1 in place.
@@ -1705,12 +1737,12 @@ fn steps_are_reworded_added_moved_and_deleted() {
         assert_eq!(r.line_step_place(struct_line), None, "line 1 is outside");
     });
 
-    // Move s1 down a line: after line 7, still first. Up, it would go
-    // after line 5, the flow's first.
+    // Move s1 down a line: after line 7, still first. Up, it has nowhere
+    // to go.
     assert_eq!(
         ui.cx
             .read(|cx| review.read(cx).move_target("checks", "s1", false)),
-        Some((0, 5))
+        None
     );
     act(&mut ui, &review, |r, window, cx| {
         r.move_step("checks", "s1", true, window, cx)
@@ -1791,57 +1823,33 @@ fn steps_are_reworded_added_moved_and_deleted() {
     ui.open_card(&review, card("s1"));
     assert!(ui.exists("skeleton-step-card"));
     assert!(!ui.exists("skeleton-step-edited"));
-
-    // A file's steps have no lines: they move past each other, and a new
-    // one goes where it is put (#753).
-    let policy = |ui: &mut Ui| -> Vec<String> {
-        ui.cx.read(|cx| {
-            review
-                .read(cx)
-                .step_lines("policy")
-                .into_iter()
-                .map(|(id, _, _)| id)
-                .collect()
-        })
-    };
-    assert_eq!(
-        ui.cx
-            .read(|cx| review.read(cx).move_target("policy", "p1", false)),
-        None
-    );
-    act(&mut ui, &review, |r, window, cx| {
-        r.move_step("policy", "p2", false, window, cx)
-    });
-    ui.wait_for("p2 first", |ui| policy(ui) == ["p2", "p1"]);
-    act(&mut ui, &review, |r, window, cx| {
-        r.add_step_after("policy", "p2", window, cx)
-    });
-    save_step(&mut ui, &review, "`RefundPolicy::new()`");
-    ui.wait_for("three policy steps", |ui| policy(ui).len() == 3);
-    let p = policy(&mut ui);
-    assert_eq!((p[0].as_str(), p[2].as_str()), ("p2", "p1"));
-    let s = get(&daemon, &id, None);
-    let steps = &s.elements[1].shape.as_ref().unwrap().steps;
-    assert_eq!(steps[1].text, "`RefundPolicy::new()`");
-    assert_eq!(
-        steps[2].detail.as_deref(),
-        POLICY[0].1,
-        "a moved step keeps its detail"
-    );
 }
 
-/// Whether the review's files and rows are its skeleton's own: each
-/// shape's file is a shape of it and, shown alone, the ghost rows are the
-/// elements' steps, in order.
+/// Whether the review's files and rows are its skeleton's own: each stub is
+/// the new side of its file and, against the working tree, the ghost rows
+/// are the flows' steps, in order.
 fn matches_skeleton(r: &SkeletonReview) -> Result<(), String> {
     let Some(s) = r.skeleton() else {
         return Ok(());
     };
     for f in r.files() {
-        if let Some(ix) = f.shape
-            && s.elements.get(ix).is_none_or(|e| e.shape.is_none())
-        {
-            return Err(format!("{}: r{} has no shape {ix}", f.path, s.revision));
+        let Some(ix) = f.shape else {
+            continue;
+        };
+        let Some(e) = s.elements.get(ix) else {
+            return Err(format!("{}: r{} has no element {ix}", f.path, s.revision));
+        };
+        let Some(stub) = e.shape.as_ref().and_then(|sh| sh.stub.as_deref()) else {
+            continue;
+        };
+        let new: Vec<&str> = f
+            .lines()
+            .iter()
+            .filter(|l| l.kind != LineKind::Removed)
+            .map(|l| l.text.as_str())
+            .collect();
+        if new != stub.lines().collect::<Vec<_>>() {
+            return Err(format!("{}: not r{}'s stub", f.path, s.revision));
         }
     }
     if r.compare() != Compare::WorkingTree {
@@ -1849,19 +1857,18 @@ fn matches_skeleton(r: &SkeletonReview) -> Result<(), String> {
     }
     let mut all = HashSet::new();
     for e in &s.elements {
-        let steps: Vec<&str> = match (&e.flow, &e.shape) {
-            (Some(f), _) => f.steps.iter().map(|st| st.id.as_str()).collect(),
-            (_, Some(sh)) => sh.steps.iter().map(|st| st.id.as_str()).collect(),
-            _ => continue,
+        let Some(flow) = &e.flow else {
+            continue;
         };
-        let rows: Vec<Option<usize>> = steps
+        let rows: Vec<Option<usize>> = flow
+            .steps
             .iter()
-            .map(|st| r.rows().steps.get(*st).copied())
+            .map(|st| r.rows().steps.get(&st.id).copied())
             .collect();
         if rows.iter().any(Option::is_none) || !rows.windows(2).all(|w| w[0] < w[1]) {
             return Err(format!("{}: the rows are not its steps: {rows:?}", e.id));
         }
-        all.extend(steps);
+        all.extend(flow.steps.iter().map(|st| st.id.as_str()));
     }
     match r.rows().steps.keys().find(|k| !all.contains(k.as_str())) {
         Some(k) => Err(format!("step {k} has a row but is not in r{}", s.revision)),
@@ -1905,15 +1912,18 @@ fn the_rows_and_files_are_the_shown_revisions_own_at_every_notify() {
     });
 
     // A new revision: its policy shows with it.
-    propose(&mut ui, &daemon, &session, draft(&changed_policy()));
+    let policy = POLICY.replace("refunds already made", "refunds made or pending");
+    propose(&mut ui, &daemon, &session, draft(&policy));
     ui.wait_for("r2", |ui| {
         ui.cx
             .read(|cx| review.read(cx).skeleton().is_some_and(|s| s.revision == 2))
     });
-    let p2 = ui
-        .cx
-        .read(|cx| review.read(cx).step_lines("policy")[1].1.clone());
-    assert_eq!(p2, changed_policy()[1].0);
+    let files = ui.cx.read(|cx| review.read(cx).files().to_vec());
+    let policy_file = files.iter().find(|f| f.path == "src/policy.rs").unwrap();
+    assert_eq!(
+        (policy_file.diff.additions, policy_file.diff.deletions),
+        (1, 1)
+    );
     assert_eq!(*mismatches.borrow(), Vec::<String>::new());
 }
 
@@ -1926,10 +1936,7 @@ fn send_back_carries_the_edits_and_keeps_the_answers() {
     ui.dismiss_toast();
     answer(&daemon, &id, "d1", Some("Count pending and settled"), None);
 
-    reword(&mut ui, &review, "policy", "p1", PARTIAL);
-    ui.wait_for("p1 reworded", |ui| {
-        ui.cx.read(|cx| review.read(cx).is_edited("policy"))
-    });
+    edit_stub(&mut ui, &review, "refund-api", &optional_amount());
     act(&mut ui, &review, |r, window, cx| {
         r.start_reword("checks", "s2", window, cx)
     });
@@ -1976,8 +1983,8 @@ fn send_back_carries_the_edits_and_keeps_the_answers() {
     let s = get(&daemon, &id, None);
     let outcome = s.outcome.clone().expect("an outcome");
     let edited: Vec<&str> = outcome.edits.iter().map(|e| e.element.as_str()).collect();
-    assert_eq!(edited, ["policy", "checks"]);
-    assert!(outcome.edits[0].diff.contains(PARTIAL));
+    assert_eq!(edited, ["refund-api", "checks"]);
+    assert!(outcome.edits[0].diff.contains("amount: Option<u64>"));
     assert!(
         outcome.edits[1]
             .diff
@@ -1987,7 +1994,10 @@ fn send_back_carries_the_edits_and_keeps_the_answers() {
     );
     assert_eq!(outcome.comments.len(), 1);
     assert!(s.decisions[0].answer.is_some());
-    assert!(!ui.exists(("skeleton-revert", 1usize)), "a closed revision");
+    assert!(
+        !ui.exists(("skeleton-stub-edit", 0usize)),
+        "a closed revision"
+    );
     assert_eq!(
         std::fs::read_to_string(project.join("src/orders.rs")).unwrap(),
         ORDERS
@@ -2006,7 +2016,7 @@ fn the_review_opens_with_the_intent_and_a_one_line_outline() {
     assert!(ui.exists("skeleton-overview-summary"));
     assert!(ui.exists("skeleton-overview-counts"));
     let counts = ui.cx.read(|cx| review.read(cx).overview_counts());
-    assert_eq!(counts, "3 files · 4 elements · 6 steps · 2 decisions");
+    assert_eq!(counts, "3 files · 4 elements · 2 flow steps · 2 decisions");
     let s = ui
         .cx
         .read(|cx| review.read(cx).skeleton().cloned().unwrap());
@@ -2067,20 +2077,23 @@ fn a_multi_row_decision_marks_every_row_of_its_range() {
         .unwrap()
     });
     ui.wait_for("the popover", |ui| ui.exists("skeleton-decision"));
-    let edges: Vec<_> = ui.cx.read(|cx| {
+    let (added, edges) = ui.cx.read(|cx| {
         let r = review.read(cx);
-        assert_eq!(
-            r.rows().decisions["d2"],
-            ghost_row(r, "p1"),
-            "d2 sits on p1"
-        );
-        r.rows().rows.iter().filter_map(|row| row.range).collect()
+        let host = &r.rows().rows[r.rows().decisions["d2"]];
+        let file = match host.kind {
+            RowKind::Line { file, .. } => file,
+            _ => panic!("d2 sits on a line"),
+        };
+        let added = r.files()[file]
+            .lines()
+            .iter()
+            .filter(|l| l.kind == coqo_protocol::methods::git::LineKind::Added)
+            .count();
+        let edges: Vec<_> = r.rows().rows.iter().filter_map(|row| row.range).collect();
+        (added, edges)
     });
-    assert_eq!(
-        edges.len(),
-        POLICY.len(),
-        "every step of the file is in the range"
-    );
+    assert!(added > 1, "the policy stub has several lines");
+    assert_eq!(edges.len(), added, "every changed row is in the range");
     assert_eq!(edges.iter().filter(|e| e.0).count(), 1, "one first row");
     assert_eq!(edges.iter().filter(|e| e.1).count(), 1, "one last row");
     assert!(edges.first().unwrap().0 && edges.last().unwrap().1);
@@ -2111,13 +2124,13 @@ fn a_multi_row_decision_marks_every_row_of_its_range() {
     assert!(ui.cx.read(|cx| review.read(cx).marked_rows().is_empty()));
 }
 
-/// A decision about a one-step element marks that one row, with all edges.
+/// A decision about a one-line element marks that one row, with all edges.
 #[test]
 fn a_single_row_decision_marks_its_one_row() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let session = session(&mut ui, &daemon, &project);
-    let id = propose(&mut ui, &daemon, &session, draft(&[("`one()`", None)]));
+    let id = propose(&mut ui, &daemon, &session, draft("pub fn one() {}\n"));
     let review = ui.open_review(&id);
     ui.cx.update(|cx| {
         cx.update_window(ui.window, |_, window, cx| {
@@ -2133,11 +2146,11 @@ fn a_single_row_decision_marks_its_one_row() {
     assert_eq!(edges, vec![(true, true)]);
 }
 
-/// A flow's code uses the editor's highlight theme, and follows it: after
+/// The stub diff uses the editor's highlight theme, and follows it: after
 /// the appearance changes its colours are the new theme's, not the ones it
 /// was loaded with (dark-theme colours left on the light panel was the bug).
 #[test]
-fn the_code_follows_the_editors_syntax_theme() {
+fn the_stub_diff_follows_the_editors_syntax_theme() {
     let (_tmp, project, daemon) = fixture();
     let mut ui = open_ui(&project, &daemon);
     let (_, id) = proposed(&mut ui, &daemon, &project);
@@ -2432,7 +2445,7 @@ fn a_decision_opens_as_the_in_code_card_over_its_whole_range() {
     ui.wait_for("the card", |ui| ui.exists("skeleton-decision"));
 
     // In the policy's file, as the editor's overlay at d2's marker.
-    let (fi, anchor, marker, text) = ui.cx.read(|cx| {
+    let (fi, anchor, marker, text, added) = ui.cx.read(|cx| {
         let r = review.read(cx);
         let fi = r.shown_file();
         let editor = r.editor().unwrap().read(cx);
@@ -2442,7 +2455,13 @@ fn a_decision_opens_as_the_in_code_card_over_its_whole_range() {
         };
         let marker = editor.markers().into_iter().find(|k| k.id == m).unwrap();
         let doc = r.docs()[fi].clone().unwrap();
-        (fi, anchor, marker, doc.text)
+        let added: Vec<String> = r.files()[fi]
+            .lines()
+            .iter()
+            .filter(|l| l.kind == LineKind::Added)
+            .map(|l| l.text.clone())
+            .collect();
+        (fi, anchor, marker, doc.text, added)
     });
     assert_eq!(fi, 1, "src/policy.rs");
     assert!(anchor.is_some());
@@ -2459,10 +2478,11 @@ fn a_decision_opens_as_the_in_code_card_over_its_whole_range() {
         })
         .unwrap()
     });
-    // Every step of the new file, first to last.
+    // Every line of the new file, first to last.
+    assert!(added.len() > 1);
     let range = &text[marker.range.clone()];
-    for (step, _) in POLICY {
-        assert!(range.contains(step), "{step:?} in the range");
+    for line in &added {
+        assert!(range.contains(line.as_str()), "{line:?} in the range");
     }
     assert!(marker.outline.is_some(), "the open range is outlined");
 
@@ -2490,8 +2510,7 @@ fn a_decision_opens_as_the_in_code_card_over_its_whole_range() {
 /// comment and decision d1's popover open, as `coqo-skeleton-{dark,light}.png`,
 /// and its ready state, every decision answered and every element seen, as
 /// `coqo-skeleton-ready-{dark,light}.png`, and between them the editing
-/// state (#279: a step reworded, then a new file's step card open with its
-/// detail, #753) as
+/// state (#279: a step reworded, a stub in the editor) as
 /// `coqo-skeleton-edit-{dark,light}.png`, in `$COQO_SHOT_DIR` (default:
 /// the system temp dir).
 #[test]
@@ -2649,8 +2668,8 @@ fn skeleton_screenshots() {
         settle(&mut cx, &|cx| r.read(cx).comments().len() == 1);
         shoot(&mut cx, format!("coqo-skeleton-{name}.png"));
 
-        // Editing (#279): a step reworded; then the new file, its first
-        // step's card open with its detail (#753).
+        // Editing (#279): a step reworded, and the policy's stub open in
+        // the editor.
         cx.update_window(handle, |_, window, cx| {
             r.update(cx, |r, cx| {
                 r.close_decision(window, cx);
@@ -2667,24 +2686,16 @@ fn skeleton_screenshots() {
         .unwrap();
         settle(&mut cx, &|cx| r.read(cx).is_edited("checks"));
         cx.update_window(handle, |_, window, cx| {
-            r.update(cx, |r, cx| {
-                r.open_file(1, window, cx);
-                r.open_card(
-                    review::Card::Step {
-                        element: "policy".into(),
-                        step: "p1".into(),
-                        change: StepChange::Same,
-                    },
-                    window,
-                    cx,
-                );
-            })
+            r.update(cx, |r, cx| r.start_stub_edit("policy", window, cx))
         })
         .unwrap();
-        settle(&mut cx, &|cx| r.read(cx).card().is_some());
+        settle(&mut cx, &|cx| r.read(cx).stub_editor().is_some());
         shoot(&mut cx, format!("coqo-skeleton-edit-{name}.png"));
         cx.update_window(handle, |_, window, cx| {
-            r.update(cx, |r, cx| r.revert("checks", window, cx))
+            r.update(cx, |r, cx| {
+                r.cancel_stub_edit(cx);
+                r.revert("checks", window, cx);
+            })
         })
         .unwrap();
         settle(&mut cx, &|cx| !r.read(cx).is_edited("checks"));

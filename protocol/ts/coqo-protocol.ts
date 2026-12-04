@@ -61,6 +61,7 @@ export const ErrorCodes = {
   SESSION_ENDED: 1110,
   SETTINGS_FILE_INVALID: 2203,
   SKELETON_CLOSED: 2303,
+  SKELETON_CONFLICT: 2305,
   SKELETON_NOT_REVIEWED: 2304,
   SPAWN_FAILED: 1302,
   STALE_SELECTION: 1602,
@@ -976,6 +977,14 @@ export type CodeAnchor = {
   textHash: string;
 };
 
+/** One replacement in an existing file. */
+export type CodeEditDraft = {
+  /** What replaces it. */
+  new_text: string;
+  /** Text that occurs exactly once in the file: include enough of the lines around it to make it unique. */
+  old_text: string;
+};
+
 /** One event of `codehosts/changes`. */
 export type CodeHostsChanged = {
   /** Goes up with each change. */
@@ -1440,6 +1449,8 @@ export type DaemonStatus = {
 export type Decision = {
   /** The user's answer; absent until they give one. Approving waits for every decision's. */
   answer?: DecisionAnswer | null;
+  /** The line of the first element's proposed text the question sits on (ADR 0054); absent: the element's first change. */
+  at?: string | null;
   /** The elements it is about (ids), at least one. */
   elementRefs: Array<string>;
   /** Unique among the decisions. */
@@ -1462,6 +1473,8 @@ export type DecisionAnswer = {
 
 /** A choice that is the user's. */
 export type DecisionDraft = {
+  /** A line of the first element's code as proposed (whitespace around it ignored), occurring once there: the question sits on it. Default: the element's first change. */
+  at?: string | null;
   /** The elements (ids) it is about: at least one. The question is shown on the first. */
   element_refs: Array<string>;
   /** Unique among the decisions: `d1`, `currency`. */
@@ -1788,7 +1801,7 @@ export type EditResult = {
   problems?: Array<ServerProblem>;
 };
 
-/** Params of [`Edit`]: the user's edit of one element's steps, which replaces their earlier edit of it; no `steps` drops the element's edit (back to the proposal). */
+/** Params of [`Edit`]: the user's edit of one element, which replaces their earlier edit of it. `stub` for a shape, `steps` for a flow; neither drops the element's edit (back to the proposal). */
 export type EditSkeletonParams = {
   /** The element (id). */
   element: string;
@@ -1796,8 +1809,10 @@ export type EditSkeletonParams = {
   id: SkeletonId;
   /** The revision under review. */
   revision: number;
-  /** The element's steps, all of them, in order (for a flow, the order the code runs): reworded, reordered, added or deleted. */
+  /** A flow's steps, all of them, in the order the code runs: reworded, reordered, added or deleted. */
   steps?: Array<StepEdit> | null;
+  /** A shape's new stub: the whole file as it will be. */
+  stub?: string | null;
 };
 
 /** Result of [`GetContext`]. */
@@ -1841,21 +1856,27 @@ export type Element = {
   shape?: Shape | null;
 };
 
-/** One piece of a skeleton: `flow` (with `flow`) for code that goes into an existing file, or `shape` (with `shape`) for a file added, removed or moved. */
+/** One file of a skeleton: what happens to it, and its code. */
 export type ElementDraft = {
-  /** Where the logic goes and its steps; required for (and only for) `flow`. */
-  flow?: FlowDraft | null;
+  /** `add` (a new file, with `content`), `modify` (an existing file, with `edits`), `remove`, or `move` (from `moved_from`, with `edits` if it changes too). */
+  change: ShapeChange;
+  /** For `add`: the whole new file. */
+  content?: string | null;
+  /** For `modify` (and a `move` whose file changes): replacements applied in order to the file as it is now. Each `old_text` must occur exactly once in the file as the edits before it left it. */
+  edits?: Array<CodeEditDraft>;
   /** Unique within the skeleton (letters, digits, `.`, `_`, `-`; at most 32): `refund-api`, `e1`. */
   id: string;
-  /** `flow` for what goes into existing code; `shape` for a file added, removed or moved. */
-  kind: ElementKind;
-  /** One line: what this piece is for. */
+  /** The file it moves from (same root); only for `move`. */
+  moved_from?: string | null;
+  /** The file, relative to the root or absolute inside the workspace. */
+  path: string;
+  /** One line: what this file is for in the change (for `remove`, why it goes). */
   role: string;
-  /** The file and its steps; required for (and only for) `shape`. */
-  shape?: ShapeDraft | null;
+  /** Root id from `editor_context`. Default: the first root, or the root an absolute path is in. */
+  root?: RootId | null;
 };
 
-/** The two kinds of element. */
+/** The two kinds of stored element. Every element proposed since ADR 0054 is a `shape`. */
 export type ElementKind = "shape" | "flow";
 
 /** How a frame's payload is encoded.  JSON is mandatory and is always used for the handshake. MessagePack is optional and is switched on for the rest of the connection when both sides list it in the handshake; it is intended for hot paths (buffer ops, trace streams). */
@@ -2130,49 +2151,13 @@ export type Flow = {
   steps: Array<FlowStep>;
 };
 
-/** Lines of an existing file, as it is now (open buffers with their unsaved edits). */
-export type FlowAnchorDraft = {
-  /** Last line, 1-based, inclusive. Default: `start_line`. */
-  end_line?: number | null;
-  /** The file, relative to the root or absolute inside the workspace. */
-  path: string;
-  /** Root id. Default: the first root, or the root an absolute path is in. */
-  root?: RootId | null;
-  /** First line, 1-based. */
-  start_line: number;
-  /** Code that must be in those lines (a line of it is enough; whitespace is ignored), so a stale line number is caught. */
-  text?: string | null;
-};
-
-/** A flow element's place in the existing code and its steps. One anchor per element: logic that goes into two places is two flow elements (ADR 0036). */
-export type FlowDraft = {
-  /** The existing code the logic goes into (usually the function), as the file is now. */
-  anchor: FlowAnchorDraft;
-  /** The intent steps, in the order the code runs: 1 to 20. */
-  steps: Array<FlowStepDraft>;
-};
-
 /** One intent step, as stored. */
 export type FlowStep = {
   /** The line its code goes after, pinned as a one-line anchor (shown as a ghost line under it). */
   after: SkeletonAnchor;
-  /** The longer explanation (markdown). */
-  detail?: string | null;
   /** Unique within the skeleton. */
   id: string;
   /** The intent, one line. */
-  text: string;
-};
-
-/** One intent step of a flow element. */
-export type FlowStepDraft = {
-  /** The 1-based line of the anchored code this step's code goes after (inside the anchor's lines). Default: where the step before goes; for the first step, after the anchor's first line (e.g. the function's signature). */
-  after_line?: number | null;
-  /** The longer explanation, when one line is not enough (markdown, at most 4 KiB). The user opens it under the step. */
-  detail?: string | null;
-  /** Unique within the skeleton: `s1`, `reject-over-refund`. */
-  id: string;
-  /** One line the user could disagree with: "Reject if amount > remaining refundable", not "loop over the line items". */
   text: string;
 };
 
@@ -5672,8 +5657,10 @@ export type Severity = "info" | "warning";
 /** How bad a diagnostic is. */
 export type Severity2 = "error" | "warning" | "information" | "hint";
 
-/** A shape element's file and steps, as stored. */
+/** A shape element's file and stub, as stored. */
 export type Shape = {
+  /** The `text_hash` (ADR 0013) of the existing file (`moved_from` for a move) as Coqo saw it when proposed (the open buffer, else the disk), so approving can tell that it changed since; absent for `add`. */
+  baseHash?: string | null;
   /** What happens to the file. */
   change: ShapeChange;
   /** The file it moves from (same root), for `move`. */
@@ -5682,46 +5669,12 @@ export type Shape = {
   path: string;
   /** The root `path` is relative to. */
   root: RootId;
-  /** What the file holds or why it goes. Empty only in revisions proposed before skeletons were text only (#753). */
-  steps?: Array<ShapeStep>;
+  /** The whole file as proposed: an `add`'s content, or the file with the draft's edits applied (ADR 0054). Absent for `remove`, for a `move` that does not change the file, and in some revisions stored before ADR 0054. */
+  stub?: string | null;
 };
 
 /** What a shape element does to its file. */
 export type ShapeChange = "add" | "modify" | "remove" | "move";
-
-/** A shape element's file and steps. */
-export type ShapeDraft = {
-  /** `add` (a new file), `remove` or `move` (from `moved_from`). What changes in an existing file is a `flow` element. */
-  change: ShapeChange;
-  /** The file it moves from (same root); only for `move`. */
-  moved_from?: string | null;
-  /** The file, relative to the root or absolute inside the workspace. */
-  path: string;
-  /** Root id from `editor_context`. Default: the first root, or the root an absolute path is in. */
-  root?: RootId | null;
-  /** What the file holds or why it goes, as intent steps: 1 to 20. For a new file, its public names and signatures in words ("`RefundPolicy`: what is left to refund on an order"), one per step. */
-  steps: Array<ShapeStepDraft>;
-};
-
-/** One step of a shape element, as stored. */
-export type ShapeStep = {
-  /** The longer explanation (markdown). */
-  detail?: string | null;
-  /** Unique within the skeleton. */
-  id: string;
-  /** The intent, one line. */
-  text: string;
-};
-
-/** One step of a shape element. */
-export type ShapeStepDraft = {
-  /** The longer explanation, when one line is not enough (markdown, at most 4 KiB). The user opens it under the step. */
-  detail?: string | null;
-  /** Unique within the skeleton: `p1`, `policy-type`. */
-  id: string;
-  /** One line the user could disagree with. */
-  text: string;
-};
 
 /** Params of `daemon/shutdown`. */
 export type ShutdownParams = {
@@ -5850,21 +5803,37 @@ export type SkeletonChangesParams = {
 export type SkeletonComment = {
   /** The element it is on (id); absent for the skeleton as a whole. */
   element?: string | null;
-  /** The lines it is on, 0-based, `end` inclusive: of a flow's file. */
+  /** The lines it is on, 0-based, `end` inclusive: of the element's stub (shape) or of its file (flow). */
   lines?: LineRange | null;
-  /** The step it is on (id). */
+  /** The flow step it is on (id). */
   step?: string | null;
   /** What the user wrote (markdown). */
   text: string;
 };
 
-/** A skeleton as an agent proposes it with `propose_skeleton`: the change's structure before it is written, as text only. Every element is one-line intent steps, each a branch, an ordering constraint, a side effect, an error path, a boundary or a public name and signature in words that the user could disagree with, with an optional `detail` for the longer explanation. Flow elements put their steps between the lines of existing code where they go; shape elements are files the change adds, removes or moves, with their steps. There is no code in it, and approving writes nothing: the agent builds from it. Coqo fills in the id, revision, author and time. Lines are 1-based. */
+/** A file an approval could not write as approved. */
+export type SkeletonConflict = {
+  /** `/`-separated path relative to the root. */
+  path: string;
+  /** What is in the way: it changed since the proposal, it is there now (or gone), or it has unsaved changes in an editor. */
+  reason: string;
+  /** The root. */
+  root: RootId;
+};
+
+/** The `data` of [`SKELETON_CONFLICT`](super::codes::SKELETON_CONFLICT). */
+export type SkeletonConflicts = {
+  /** Every file in the way. */
+  files: Array<SkeletonConflict>;
+};
+
+/** A skeleton as an agent proposes it with `propose_skeleton`: the change's structure as **code**, before its bodies are written (ADR 0054). Every element is one file. Declarations are real (types, fields, signatures, imports); a new body is a pseudo-code comment block that starts with `TODO(skeleton):`, then the language's not-implemented placeholder (`todo!()`, `TODO()`, `throw new UnsupportedOperationException("todo")`); a change inside an existing body is such a block at the exact spot. It is written to compile. Coqo writes it into the worktree when the user approves it, and nothing before. Coqo fills in the id, revision, author and time. */
 export type SkeletonDraft = {
   /** The acceptance criteria (ids, from `set_acceptance_criteria`) the skeleton is meant to meet. */
   criteria_refs?: Array<string>;
   /** The choices that are the user's, each about one or more elements: at most 20. The user answers every one before approving. */
   decisions?: Array<DecisionDraft>;
-  /** The pieces of the change: 1 to 60. */
+  /** The files of the change, one element each: 1 to 60. */
   elements: Array<ElementDraft>;
   /** The change and its approach in two to five sentences (markdown). */
   summary: string;
@@ -5874,7 +5843,7 @@ export type SkeletonDraft = {
 
 /** What the user changed in one element during the review. */
 export type SkeletonEdit = {
-  /** The change as a unified diff against the proposal, of the steps one per line. */
+  /** The change as a unified diff against the proposal: of the stub (shape), or of the steps one per line (flow). */
   diff: string;
   /** The element (id). */
   element: string;
@@ -5933,6 +5902,8 @@ export type SkeletonOutcome = {
   supersededBy?: number | null;
   /** How it ended. */
   verdict: SkeletonVerdict;
+  /** Approved: the files written into the worktree. */
+  written?: Array<WrittenFile>;
 };
 
 /** Params of [`Get`]. */
@@ -6000,6 +5971,8 @@ export type SkeletonSummary = {
   verdict?: SkeletonVerdict | null;
   /** The workspace. */
   workspace: WorkspaceId;
+  /** Approved: how many files its approval wrote into the worktree. */
+  written?: number;
 };
 
 /** How a proposal ended. */
@@ -6209,12 +6182,10 @@ export type StepDraft = {
   why: string;
 };
 
-/** One step as the user edited it. */
+/** One flow step as the user edited it. */
 export type StepEdit = {
-  /** For a flow: the 1-based line of the file as it is now that the step's code goes after, inside the flow's anchored code. Default: where the step goes now (an existing step), else where the step before it goes (for the first, where the proposal's first step goes). */
+  /** The 1-based line of the file as it is now that the step's code goes after, inside the flow's anchored code. Default: where the step goes now (an existing step), else where the step before it goes (for the first, where the proposal's first step goes). */
   afterLine?: number | null;
-  /** Its longer explanation (markdown); absent for none. */
-  detail?: string | null;
   /** The step it is (id); absent for a step the user added, which gets one. */
   id?: string | null;
   /** Its text, one line. */
@@ -7357,6 +7328,16 @@ export type WorktreesResult = {
   worktreesDir: string;
 };
 
+/** A file approving wrote into the worktree. */
+export type WrittenFile = {
+  /** What was done to it. */
+  change: ShapeChange;
+  /** `/`-separated path relative to the root. */
+  path: string;
+  /** The root. */
+  root: RootId;
+};
+
 /** Requests: method name → params and result. */
 export interface Requests {
   /** Handshake. Always the first request, always JSON. (client→server) */
@@ -7779,9 +7760,9 @@ export interface Requests {
   "skeletons/list": { params: SkeletonListParams; result: SkeletonList };
   /** One skeleton revision, flow anchors resolved against the files as they are now, the user's draft edits applied. (client→server) */
   "skeletons/get": { params: SkeletonParams; result: Skeleton };
-  /** The user edits an element's steps under review: kept as the revision's draft, never written to a file. (client→server) */
+  /** The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval. (client→server) */
   "skeletons/edit": { params: EditSkeletonParams; result: Skeleton };
-  /** The user approves a reviewed skeleton: the session leaves plan mode before the agent hears of it; nothing is written, the agent builds from the approved steps. (client→server) */
+  /** The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it. (client→server) */
   "skeletons/approve": { params: ApproveSkeletonParams; result: Skeleton };
   /** The user sends a skeleton back with a note, comments and their edits; nothing is written. (client→server) */
   "skeletons/sendBack": { params: SendBackSkeletonParams; result: Skeleton };
