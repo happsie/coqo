@@ -621,6 +621,11 @@ impl Workspaces {
 
     /// Set (or, with `null`, remove) an entry of the current workspace's
     /// state document. No-op without a current workspace.
+    ///
+    /// Not connected: nothing changes and it's an error, as reconnecting
+    /// fetches the daemon's document and would silently drop the change. The
+    /// change shows at once; if the daemon then refuses it, it's taken back
+    /// (unless something newer has set the entry since).
     pub fn set_state(
         &mut self,
         key: &str,
@@ -630,14 +635,19 @@ impl Workspaces {
         let Some(current) = &self.current else {
             return Task::ready(Ok(()));
         };
-        if value.is_null() {
-            self.state.remove(key);
-        } else {
-            self.state.insert(key.to_owned(), value.clone());
-        }
         let Some(daemon) = Self::daemon(cx) else {
             return Task::ready(Err(DaemonError::NotConnected));
         };
+        let previous = self.state.get(key).cloned();
+        let shown = (!value.is_null()).then(|| value.clone());
+        match &shown {
+            Some(value) => {
+                self.state.insert(key.to_owned(), value.clone());
+            }
+            None => {
+                self.state.remove(key);
+            }
+        }
         let set = daemon
             .read(cx)
             .request::<workspace::SetState>(SetStateParams {
@@ -645,7 +655,27 @@ impl Workspaces {
                 key: key.to_owned(),
                 value,
             });
-        cx.background_spawn(set)
+        let (done, result) = futures::channel::oneshot::channel();
+        let key = key.to_owned();
+        // Detached, so the rollback happens even if the caller drops the task.
+        cx.spawn(async move |this, cx| {
+            let outcome = set.await.map(|_| ());
+            if outcome.is_err() {
+                this.update(cx, |this, cx| {
+                    if this.state.get(&key) == shown.as_ref() {
+                        match previous {
+                            Some(previous) => this.state.insert(key, previous),
+                            None => this.state.remove(&key),
+                        };
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            done.send(outcome).ok();
+        })
+        .detach();
+        cx.background_spawn(async move { result.await.unwrap_or(Ok(())) })
     }
 
     fn daemon(cx: &App) -> Option<Entity<Daemon>> {

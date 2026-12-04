@@ -820,6 +820,7 @@ pub fn open_location(
         return;
     };
     let key = editor::key(&workspace.id, root, &path);
+    crate::files::finder::RecentFiles::touch(&workspace.id, root, &path, cx);
     let file = match dock.read(cx).find_tab(editor::KIND, &key, cx) {
         Some(id) => {
             dock.update(cx, |dock, cx| dock.activate_tab(id, window, cx));

@@ -433,7 +433,8 @@ impl FileTree {
         // builds its panes again): keep what it showed.
         subscriptions.push(cx.on_release(|this, cx| this.keep_shown(cx)));
         subscriptions.push(cx.observe_global::<Settings>(|this, cx| {
-            this.followed = None;
+            // `followed` is cleared by this while auto-reveal is off, so only
+            // turning it on reveals again, not any other setting.
             this.follow_active_tab(cx);
         }));
         let current = workspaces
@@ -1068,6 +1069,8 @@ impl FileTree {
         let (workspace, path) = (workspace.id.clone(), path.to_owned());
         // Show an open tab instead of opening the buffer a second time.
         let key = editor::key(&workspace, root, &path);
+        // The file finder lists it first next time.
+        super::finder::RecentFiles::touch(&workspace, root, &path, cx);
         if let Some(open) = dock.read(cx).find_tab(editor::KIND, &key, cx) {
             dock.update(cx, |dock, cx| dock.activate_tab(open, window, cx));
             return;
@@ -1130,7 +1133,7 @@ impl FileTree {
 
     /// Open the context menu for `target` at `at` (window coordinates).
     pub(crate) fn open_menu(&mut self, target: Target, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.pending_delete = None;
+        self.drop_pending_delete(cx);
         self.op_error = None;
         if !target.path.is_empty() || self.multi_root() {
             self.selected = Some((target.root, target.path.clone()));
@@ -1145,12 +1148,42 @@ impl FileTree {
         }
     }
 
-    fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
-        // An undo of a creation the user didn't confirm stays undoable.
+    /// Drop the delete card, unless its delete is already on its way (that
+    /// reply still needs it). An undo of a creation the user didn't confirm
+    /// goes back to the history, so it stays undoable.
+    fn drop_pending_delete(&mut self, cx: &mut Context<Self>) {
+        if self.pending_delete.as_ref().is_some_and(|p| p.busy) {
+            return;
+        }
         if let Some(op) = self.pending_delete.take().and_then(|p| p.undo) {
             self.history.update(cx, |h, _| h.put_back(op, true));
         }
+    }
+
+    /// Pretend the confirmed delete of the pending card is in flight.
+    #[cfg(test)]
+    pub fn mark_delete_busy_for_tests(&mut self) {
+        if let Some(p) = self.pending_delete.as_mut() {
+            p.busy = true;
+        }
+    }
+
+    /// Deliver a delete's reply as the daemon would.
+    #[cfg(test)]
+    pub fn deliver_delete_for_tests(
+        &mut self,
+        workspace: WorkspaceId,
+        target: Target,
+        result: Result<fs::DeleteResult, DaemonError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.deleted(workspace, target, result, window, cx);
+    }
+
+    fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.drop_pending_delete(cx);
         self.op_error = None;
         cx.notify();
     }
@@ -1254,7 +1287,7 @@ impl FileTree {
         cx: &mut Context<Self>,
     ) {
         self.menu = None;
-        self.pending_delete = None;
+        self.drop_pending_delete(cx);
         self.op_error = None;
         if self.expanded.insert(dir.clone()) && !self.dirs.contains_key(&dir) {
             self.load(dir.clone(), cx);
@@ -1296,7 +1329,7 @@ impl FileTree {
         cx: &mut Context<Self>,
     ) {
         self.menu = None;
-        self.pending_delete = None;
+        self.drop_pending_delete(cx);
         self.op_error = None;
         if path.is_empty() {
             return; // a root: renamed with the workspace, not here
@@ -1554,7 +1587,7 @@ impl FileTree {
         cx: &mut Context<Self>,
     ) {
         self.menu = None;
-        self.pending_delete = None;
+        self.drop_pending_delete(cx);
         if target.path.is_empty() {
             return; // a root is not copied
         }
@@ -1566,7 +1599,7 @@ impl FileTree {
     /// gets ` copy`.
     pub(crate) fn paste(&mut self, dir: DirKey, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        self.pending_delete = None;
+        self.drop_pending_delete(cx);
         let Some(from) = self.copied.clone() else {
             return;
         };
@@ -1678,11 +1711,16 @@ impl FileTree {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pending_delete.as_ref().is_some_and(|p| p.busy) {
+            return; // the last delete hasn't answered yet
+        }
         self.menu = None;
         self.op_error = None;
         if target.path.is_empty() {
             return; // a root: removed from the workspace, not deleted
         }
+        // A card still holding an undo gives it back before being replaced.
+        self.drop_pending_delete(cx);
         let mut dirty = self.dirty_tabs(&target, cx);
         dirty.dedup();
         self.selected = Some((target.root, target.path.clone()));
@@ -1736,9 +1774,18 @@ impl FileTree {
         cx: &mut Context<Self>,
     ) {
         let name = base_name(&target.path).to_owned();
+        // Only the card this reply was for may be touched.
+        let ours = self
+            .pending_delete
+            .as_ref()
+            .is_some_and(|p| p.target == target);
         match result {
             Ok(result) => {
-                let undo = self.pending_delete.take().and_then(|p| p.undo);
+                let undo = if ours {
+                    self.pending_delete.take().and_then(|p| p.undo)
+                } else {
+                    None
+                };
                 match undo {
                     // Undoing a creation, confirmed: it can be made again.
                     Some(op) => self.undone(op, cx),
@@ -1759,7 +1806,7 @@ impl FileTree {
                 self.apply_delete(workspace, target, window, cx);
             }
             Err(e) => {
-                if let Some(pending) = self.pending_delete.as_mut() {
+                if let Some(pending) = self.pending_delete.as_mut().filter(|_| ours) {
                     pending.busy = false;
                     if e.code() == Some(codes::TRASH_FAILED) {
                         pending.permanent = true;

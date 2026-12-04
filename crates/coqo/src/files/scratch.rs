@@ -770,6 +770,7 @@ impl ScratchEditor {
                 self.done = true;
                 self.save_as = None;
                 let workspace = self.workspace.clone();
+                super::finder::RecentFiles::touch(&workspace, root, &saved.path, cx);
                 let file =
                     cx.new(|cx| FileEditor::new(workspace, root, saved.path.clone(), window, cx));
                 if let Some(focus) = TabItem::focus_handle(file.read(cx), cx) {

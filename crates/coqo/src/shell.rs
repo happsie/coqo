@@ -256,7 +256,10 @@ impl Shell {
                 }
                 ContextPublisher::schedule(this, cx);
             }),
-            cx.observe(&workspaces, |_, _, cx| cx.notify()),
+            cx.observe(&workspaces, |this, _, cx| {
+                this.drop_stale_pending(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&workspaces, window, |this, _, event, window, cx| {
                 if *event == WorkspacesEvent::CurrentChanged {
                     this.workspace_changed(window, cx);
@@ -264,6 +267,7 @@ impl Shell {
                     ContextPublisher::schedule(this, cx);
                     this.open_pending_alert(window, cx);
                     this.open_pending_agent(window, cx);
+                    this.drop_stale_pending(cx);
                 }
             }),
         ];
@@ -424,6 +428,8 @@ impl Shell {
     ) -> Option<Entity<FileEditor>> {
         let dock = self.dock.clone();
         let key = file_editor::key(&workspace, root, &path);
+        // The file finder lists it first next time.
+        crate::files::finder::RecentFiles::touch(&workspace, root, &path, cx);
         let open = dock.read(cx).find_tab(file_editor::KIND, &key, cx);
         let file = match open {
             Some(id) => {
@@ -468,6 +474,12 @@ impl Shell {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn toast(&self) -> Option<&Alert> {
         self.toast.as_ref()
+    }
+
+    /// Whether an alert or agent still waits for its workspace to open.
+    #[cfg(test)]
+    pub fn has_pending_for_tests(&self) -> bool {
+        self.pending_alert.is_some() || self.pending_agent.is_some()
     }
 
     /// Show `alert` as the toast, for screenshots.
@@ -541,6 +553,34 @@ impl Shell {
         self.pending_alert = Some(alert);
         self.workspaces
             .update(cx, |w, cx| w.switch_to(workspace, cx));
+    }
+
+    /// An alert or agent waiting for its workspace to open is forgotten once
+    /// that open is over without showing it (it failed, or the user went
+    /// elsewhere meanwhile), or it would fire on a later, unrelated switch.
+    /// While the daemon is away the open is retried on reconnect: kept.
+    fn drop_stale_pending(&mut self, cx: &mut Context<Self>) {
+        let workspaces = self.workspaces.read(cx);
+        let waiting = workspaces.is_opening()
+            || !Daemon::global(cx).is_some_and(|d| d.read(cx).is_connected());
+        if waiting {
+            return;
+        }
+        let current = workspaces.current().map(|w| w.id.clone());
+        if self
+            .pending_alert
+            .as_ref()
+            .is_some_and(|a| a.workspace != current)
+        {
+            self.pending_alert = None;
+        }
+        if self
+            .pending_agent
+            .as_ref()
+            .is_some_and(|(w, _)| Some(w) != current.as_ref())
+        {
+            self.pending_agent = None;
+        }
     }
 
     fn open_pending_alert(&mut self, window: &mut Window, cx: &mut Context<Self>) {

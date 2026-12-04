@@ -37,6 +37,12 @@ impl FileEditor {
         self.blame.as_ref()
     }
 
+    /// How many subscriptions follow the open editor.
+    #[cfg(test)]
+    pub fn session_subscriptions_for_tests(&self) -> usize {
+        self._session_subscriptions.len()
+    }
+
     /// Make the column once the editor is there.
     pub(super) fn show_blame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.blame_wanted || self.blame.is_some() {

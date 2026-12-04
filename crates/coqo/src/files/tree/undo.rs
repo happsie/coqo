@@ -181,16 +181,20 @@ impl FileTree {
                     kind: *kind,
                 };
                 let dirty = self.dirty_tabs(&target, cx);
-                let delete = daemon.request::<fs::Delete>(DeleteParams {
-                    workspace: ws,
-                    root: *root,
-                    path: path.clone(),
-                    permanent: false,
+                // The request goes out as soon as it's built, so with unsaved tabs
+                // it must not be built at all: the user hasn't confirmed yet.
+                let delete = dirty.is_empty().then(|| {
+                    daemon.request::<fs::Delete>(DeleteParams {
+                        workspace: ws,
+                        root: *root,
+                        path: path.clone(),
+                        permanent: false,
+                    })
                 });
                 cx.background_spawn(async move {
-                    if !dirty.is_empty() {
+                    let Some(delete) = delete else {
                         return Ok(Outcome::Ask { dirty });
-                    }
+                    };
                     match delete.await {
                         Ok(r) => Ok(Outcome::Deleted {
                             restore: r.restore.ok_or_else(|| r.no_restore.unwrap_or_default()),

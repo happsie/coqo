@@ -22,7 +22,12 @@
 //! `<data dir>/ui/recent-files.json` (the last 100 across workspaces). They
 //! follow the tree's renames and deletes.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 use coqo_protocol::methods::{
     editor::{Position, Range},
@@ -88,7 +93,10 @@ pub fn init(cx: &mut App) {
     if let Some(events) = FileEvents::global(cx) {
         cx.subscribe(&events, |_, event: &FileEvent, cx| {
             if cx.has_global::<RecentFiles>() {
-                cx.global_mut::<RecentFiles>().follow(event);
+                let changed = cx.global_mut::<RecentFiles>().follow(event);
+                if changed {
+                    RecentFiles::save(cx);
+                }
             }
         })
         .detach();
@@ -112,6 +120,7 @@ pub fn keep_recent_in(path: PathBuf, cx: &mut App) {
             })
             .collect(),
         path: Some(path),
+        saving: None,
     };
     recent.entries.truncate(RECENT_MAX);
     cx.set_global(recent);
@@ -126,12 +135,17 @@ pub struct RecentFile {
 }
 
 /// The recently opened files, most recent first. A GPUI global.
-#[derive(Debug, Clone, Default)]
+#[derive(Default)]
 pub struct RecentFiles {
     entries: Vec<RecentFile>,
     /// Where they are kept, once set.
     path: Option<PathBuf>,
+    /// The write waiting out [`SAVE_AFTER`], or running.
+    saving: Option<Task<()>>,
 }
+
+/// How long a change waits for more before the list is written.
+const SAVE_AFTER: Duration = Duration::from_millis(500);
 
 impl Global for RecentFiles {}
 
@@ -153,7 +167,7 @@ impl RecentFiles {
         recent.entries.retain(|e| *e != entry);
         recent.entries.insert(0, entry);
         recent.entries.truncate(RECENT_MAX);
-        recent.save();
+        Self::save(cx);
     }
 
     /// `workspace`'s recently opened files, most recent first.
@@ -170,7 +184,9 @@ impl RecentFiles {
     }
 
     /// Follow a rename or a delete in the tree.
-    fn follow(&mut self, event: &FileEvent) {
+    /// Whether the list changed.
+    fn follow(&mut self, event: &FileEvent) -> bool {
+        let before = self.entries.clone();
         match event {
             FileEvent::Moved {
                 workspace,
@@ -198,30 +214,51 @@ impl RecentFiles {
             // opened again.
             FileEvent::Restored { .. } | FileEvent::ViewChanged { .. } => {}
         }
-        self.save();
+        self.entries != before
     }
 
-    fn save(&self) {
-        let Some(path) = &self.path else {
+    /// Write the list, a moment from now and off the UI thread (a burst of
+    /// changes is one write). Through a temporary file, so a crash can't
+    /// leave half a list behind.
+    fn save(cx: &mut App) {
+        let recent = cx.global_mut::<RecentFiles>();
+        let Some(path) = recent.path.clone() else {
             return;
         };
-        let entries: Vec<(&str, u32, &str)> = self
+        let entries: Vec<(&str, u32, &str)> = recent
             .entries
             .iter()
             .map(|e| (e.workspace.0.as_str(), e.root.0, e.path.as_str()))
             .collect();
-        let saved = serde_json::to_vec(&entries)
-            .map_err(std::io::Error::other)
-            .and_then(|json| {
-                if let Some(dir) = path.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
-                std::fs::write(path, json)
-            });
-        if let Err(e) = saved {
-            eprintln!("coqo: cannot save recently opened files: {e}");
-        }
+        let json = match serde_json::to_vec(&entries) {
+            Ok(json) => json,
+            Err(e) => {
+                eprintln!("coqo: cannot save recently opened files: {e}");
+                return;
+            }
+        };
+        let task = cx.spawn(async move |cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let saved = cx
+                .background_spawn(async move { write_atomically(&path, &json) })
+                .await;
+            if let Err(e) = saved {
+                eprintln!("coqo: cannot save recently opened files: {e}");
+            }
+        });
+        cx.global_mut::<RecentFiles>().saving = Some(task);
     }
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    let temp = PathBuf::from(temp);
+    std::fs::write(&temp, bytes)?;
+    std::fs::rename(&temp, path)
 }
 
 /// A query split into the path to look for and where to go in the file.
@@ -649,6 +686,7 @@ mod tests {
         let mut recent = RecentFiles {
             entries: vec![entry("src/a.rs"), entry("src/b.rs"), entry("c.rs")],
             path: None,
+            saving: None,
         };
         recent.follow(&FileEvent::Moved {
             workspace: ws.clone(),

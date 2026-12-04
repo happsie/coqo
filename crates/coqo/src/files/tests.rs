@@ -1772,6 +1772,229 @@ fn undoes_and_redoes_file_operations_in_the_tree() {
     assert_eq!(ui.next_undo(), None, "dropped");
 }
 
+/// Undoing a duplicate whose tab has unsaved edits asks first. The copy went
+/// to the trash before the question was even answered (#852).
+#[test]
+fn undoing_a_copy_with_unsaved_edits_keeps_it_until_confirmed() {
+    use super::history::FileOp;
+
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    let tree = ui.tree();
+    ui.right_click_row("README.md");
+    ui.click("file-menu-duplicate");
+    ui.wait_for("the copy's name field", |ui| {
+        ui.rows().iter().any(|r| r.editing)
+    });
+    ui.press("escape");
+    assert!(matches!(ui.next_undo(), Some(FileOp::Copy { .. })));
+    let copy = ui.open_file("README copy.md");
+    ui.type_at(&copy, 0, "x");
+    ui.wait_for("the edit", |ui| ui.dirty(&copy));
+    ui.select_in_tree("README copy.md");
+    ui.press(UNDO);
+    ui.wait_for("the question", |ui| ui.shows("file-delete-confirm"));
+    ui.cx.run_until_parked();
+    assert!(
+        fixture.project.join("README copy.md").is_file(),
+        "not deleted before the user confirms"
+    );
+    assert!(!fixture.daemon.trash().join("README copy.md").exists());
+    ui.press("escape");
+    assert!(fixture.project.join("README copy.md").is_file());
+    assert!(matches!(ui.next_undo(), Some(FileOp::Copy { .. })));
+    assert!(ui.cx.read(|cx| tree.read(cx).pending_delete().is_none()));
+}
+
+/// An undo waiting for its answer goes back to the history when something
+/// else replaces the delete card (#852).
+#[test]
+fn an_undo_waiting_in_the_delete_card_survives_the_card_being_replaced() {
+    use super::history::FileOp;
+
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    let tree = ui.tree();
+    ui.click_row("src");
+    ui.wait_for("src to expand", |ui| ui.names().len() == 7);
+    ui.right_click_row("src");
+    ui.click("file-menu-new-file");
+    ui.wait_for("the name field", |ui| ui.rows().iter().any(|r| r.editing));
+    ui.enter_name("notes.md");
+    ui.wait_for("notes.md open", |ui| ui.tab_at("src/notes.md").is_some());
+    ui.wait_for("notes.md in the tree", |ui| {
+        ui.names().contains(&"  notes.md".to_owned())
+    });
+    write(&fixture.project, "src/notes.md", "# Notes\n");
+    ui.select_in_tree("src/notes.md");
+    ui.press(UNDO);
+    ui.wait_for("the question", |ui| ui.shows("file-delete-confirm"));
+    assert!(ui.cx.read(|cx| tree.read(cx).pending_delete().is_some()));
+    assert!(
+        ui.next_undo()
+            .is_none_or(|op| !matches!(op, FileOp::Create { .. }))
+    );
+
+    // A context menu on another row replaces the card.
+    ui.right_click_row("README.md");
+    assert!(ui.cx.read(|cx| tree.read(cx).pending_delete().is_none()));
+    assert!(
+        matches!(ui.next_undo(), Some(FileOp::Create { .. })),
+        "the creation is undoable again"
+    );
+    assert!(fixture.project.join("src/notes.md").is_file());
+}
+
+/// A delete's reply only touches its own card, and a second delete can't be
+/// asked while the first is in flight (#852).
+#[test]
+fn a_delete_reply_only_applies_to_its_own_card() {
+    use super::tree::Target;
+    use crate::daemon::DaemonError;
+    use coqo_protocol::{ErrorObject, methods::codes};
+
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    let tree = ui.tree();
+    let (workspace, root) = ui.workspace_id();
+    let file = |path: &str| Target {
+        root,
+        path: path.into(),
+        kind: EntryKind::File,
+    };
+    ui.right_click_row("README.md");
+    ui.click("file-menu-delete");
+    let card = |ui: &mut Ui| {
+        ui.cx
+            .read(|cx| tree.read(cx).pending_delete().cloned())
+            .map(|p| (p.target.path, p.permanent, p.error))
+    };
+    assert_eq!(card(&mut ui), Some(("README.md".to_owned(), false, None)));
+    ui.cx
+        .update(|cx| tree.update(cx, |t, _| t.mark_delete_busy_for_tests()));
+
+    // Asking about another file while README.md's delete is in flight.
+    ui.frame(|window, cx| tree.update(cx, |t, cx| t.request_delete(file("logo.png"), window, cx)));
+    assert_eq!(card(&mut ui), Some(("README.md".to_owned(), false, None)));
+
+    // A reply for a different entry leaves the card alone.
+    let failed = || {
+        Err(DaemonError::Rpc(ErrorObject::new(
+            codes::TRASH_FAILED,
+            "no trash",
+        )))
+    };
+    ui.frame(|window, cx| {
+        tree.update(cx, |t, cx| {
+            t.deliver_delete_for_tests(workspace.clone(), file("logo.png"), failed(), window, cx)
+        })
+    });
+    assert_eq!(card(&mut ui), Some(("README.md".to_owned(), false, None)));
+
+    // Its own reply does.
+    ui.frame(|window, cx| {
+        tree.update(cx, |t, cx| {
+            t.deliver_delete_for_tests(workspace.clone(), file("README.md"), failed(), window, cx)
+        })
+    });
+    let (path, permanent, error) = card(&mut ui).unwrap();
+    assert_eq!(path, "README.md");
+    assert!(permanent && error.is_some());
+}
+
+/// A workspace state write the daemon doesn't take is not kept: not while the
+/// daemon is away (reconnecting would drop it silently), and taken back when
+/// the daemon refuses it (#852).
+#[test]
+fn a_state_write_the_daemon_did_not_take_is_not_kept() {
+    use futures::FutureExt as _;
+
+    let mut fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    let workspaces = ui.cx.read(|cx| Workspaces::global(cx).unwrap());
+    let set = |ui: &mut Ui, key: &str, value: i64| {
+        let key = key.to_owned();
+        ui.cx.update(|cx| {
+            workspaces.update(cx, |w, cx| {
+                w.set_state(&key, coqo_ui::serde_json::json!(value), cx)
+            })
+        })
+    };
+    let get = |ui: &mut Ui, key: &str| ui.cx.read(|cx| workspaces.read(cx).state(key).cloned());
+
+    // Accepted: kept.
+    let write = set(&mut ui, "g6-ok", 1);
+    ui.wait_for("the write", |ui| {
+        ui.cx.run_until_parked();
+        get(ui, "g6-ok").is_some()
+    });
+    drop(write);
+
+    // Refused (a key the daemon says is too long): shown, then taken back.
+    let long = "k".repeat(10_000);
+    let _write = set(&mut ui, &long, 1);
+    assert!(get(&mut ui, &long).is_some(), "shown at once");
+    ui.wait_for("the refusal", |ui| {
+        ui.cx.run_until_parked();
+        get(ui, &long).is_none()
+    });
+    assert!(get(&mut ui, &long).is_none(), "taken back");
+
+    // Daemon away: nothing changes, and it says so.
+    fixture.daemon.stop();
+    ui.wait_for("the drop", |ui| {
+        matches!(state(ui), ConnectionState::Disconnected { .. })
+    });
+    let write = set(&mut ui, "g6-offline", 2);
+    assert!(get(&mut ui, "g6-offline").is_none());
+    assert!(matches!(
+        write.now_or_never(),
+        Some(Err(crate::daemon::DaemonError::NotConnected))
+    ));
+}
+
+/// An alert waiting for its workspace to open is forgotten when that open
+/// fails, so it doesn't fire on a later switch (#852).
+#[test]
+fn an_alert_for_a_workspace_that_fails_to_open_is_forgotten() {
+    use coqo_protocol::methods::alerts::{Alert, AlertId, AlertKind};
+
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    let alert = Alert {
+        id: AlertId(1),
+        kind: AlertKind::NeedsYou,
+        title: "Needs you".into(),
+        body: None,
+        workspace: Some(WorkspaceId("ws-that-is-gone".into())),
+        session: None,
+        target: None,
+        source: "test".into(),
+        key: "k".into(),
+        created_at: 0,
+        updated_at: 0,
+        resolved_at: None,
+        seq: 1,
+        read: false,
+        dismissed: false,
+    };
+    let shell = ui.shell.clone();
+    ui.frame(|window, cx| shell.update(cx, |s, cx| s.open_alert(alert, window, cx)));
+    assert!(ui.cx.read(|cx| shell.read(cx).has_pending_for_tests()));
+    ui.wait_for("the failed open", |ui| {
+        ui.cx.read(|cx| {
+            let workspaces = Workspaces::global(cx).unwrap().read(cx);
+            !workspaces.is_opening() && workspaces.error().is_some()
+        })
+    });
+    assert!(!ui.cx.read(|cx| shell.read(cx).has_pending_for_tests()));
+}
+
 /// Duplicate's name field takes keys at once. The daemon answers `fs/copy`
 /// before the tree has listed the folder again; the field was in the copy's
 /// row, which wasn't there yet, so the field had the focus but wasn't in the
@@ -2189,6 +2412,83 @@ fn a_tab_deleted_and_restored_while_it_loads_opens_the_file() {
     assert_ne!(fresh, replica, "a fresh replica, not the stale open's");
     assert!(ui.cx.read(|cx| tab.read(cx).is_subscribed()));
     assert!(!ui.dirty(&tab));
+}
+
+/// A tab closed by a delete and opened again by its undo has what follows its
+/// editor (the Problems and Bolt observers, the blame column) once, bound to
+/// the new editor, not added twice or left on the old one (#852).
+#[test]
+fn a_tab_reopened_by_an_undo_does_not_keep_the_old_editors_state() {
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    let tab = ui.open_file("README.md");
+    ui.edit(&tab, |_, _, _| ());
+    ui.frame(|window, cx| tab.update(cx, |tab, cx| tab.toggle_blame(window, cx)));
+    assert!(ui.cx.read(|cx| tab.read(cx).blame().is_some()));
+    let observers = ui
+        .cx
+        .read(|cx| tab.read(cx).session_subscriptions_for_tests());
+    assert!(observers > 0);
+
+    ui.delete_row(&fixture, "README.md");
+    ui.wait_for("the tab told", |ui| ui.content(&tab) == Content::Missing);
+    assert_eq!(
+        ui.cx
+            .read(|cx| tab.read(cx).session_subscriptions_for_tests()),
+        0,
+        "dropped with the editor"
+    );
+    assert!(ui.cx.read(|cx| tab.read(cx).blame().is_none()));
+    assert!(
+        ui.cx.read(|cx| tab.read(cx).shows_blame()),
+        "still asked for"
+    );
+
+    ui.press(UNDO);
+    ui.wait_for_toast("Undid delete of “README.md”");
+    ui.wait_for("the tab open", |ui| {
+        ui.text(&tab).as_deref() == Some("# Demo\n")
+    });
+    ui.wait_for("the blame column again", |ui| {
+        ui.cx.read(|cx| tab.read(cx).blame().is_some())
+    });
+    assert_eq!(
+        ui.cx
+            .read(|cx| tab.read(cx).session_subscriptions_for_tests()),
+        observers,
+        "once, not twice"
+    );
+}
+
+/// Opening a file puts it first in the recent files; restoring a saved
+/// layout's tabs does not reorder them (#852).
+#[test]
+fn restoring_tabs_does_not_reorder_the_recent_files() {
+    use super::finder::RecentFiles;
+
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    ui.cx.update(|cx| cx.set_global(RecentFiles::default()));
+    let (workspace, root) = ui.workspace_id();
+    ui.open_file("README.md");
+    let recent = |ui: &mut Ui| ui.cx.read(|cx| RecentFiles::of(&workspace, cx));
+    assert_eq!(recent(&mut ui), [(root, "README.md".to_owned())]);
+
+    let state = coqo_ui::serde_json::json!({
+        "workspace": workspace.0,
+        "root": root.0,
+        "path": "logo.png",
+    });
+    ui.frame(|window, cx| {
+        assert!(super::editor::restore(&state, window, cx).is_some());
+    });
+    assert_eq!(
+        recent(&mut ui),
+        [(root, "README.md".to_owned())],
+        "a restored tab isn't a file the user just opened"
+    );
 }
 
 /// Renders the workbench with this repository open, `crates/coqo/src/files`

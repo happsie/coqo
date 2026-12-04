@@ -86,15 +86,15 @@ impl FileEditor {
         if let Some(problems) = Problems::global(cx) {
             let ws = self.workspace.clone();
             problems.update(cx, |p, cx| p.watch(ws, cx));
-            self._subscriptions
+            self._session_subscriptions
                 .push(cx.observe(&problems, |this, _, cx| this.sync_diagnostics(cx)));
         }
-        self._subscriptions.push(cx.subscribe_in(
+        self._session_subscriptions.push(cx.subscribe_in(
             editor,
             window,
             |this, _, e: &HoverRequested, _, cx| this.hover_requested(e, cx),
         ));
-        self._subscriptions.push(cx.subscribe_in(
+        self._session_subscriptions.push(cx.subscribe_in(
             editor,
             window,
             |this, _, e: &QuickFixChosen, _, cx| this.apply_fix(e.handle.to_string(), cx),
