@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use coqo_protocol::methods::{
     lsp::{self as lspm, Location, Target, VirtualDocumentParams},
-    workspace::{RootId, WorkspaceId},
+    workspace::WorkspaceId,
 };
 use coqo_ui::{
     ActiveTokens as _,
@@ -60,7 +60,7 @@ pub struct Peek {
     source: AnsweredBy,
     selected: usize,
     pub(super) focus: FocusHandle,
-    _loading: Task<()>,
+    _loading: Vec<Task<()>>,
 }
 
 impl EventEmitter<PeekEvent> for Peek {}
@@ -76,7 +76,7 @@ impl Peek {
         origin: Origin,
         locations: Vec<Location>,
         source: AnsweredBy,
-        roots: Rc<Vec<(RootId, PathBuf)>>,
+        roots: Rc<navigator::Roots>,
         cx: &mut Context<Self>,
     ) -> Self {
         let loading = load(&origin.workspace, &locations, roots, cx);
@@ -185,21 +185,28 @@ impl Peek {
 }
 
 /// Read each target's lines around it, off the UI thread (a virtual
-/// document from the server).
+/// document from the server). Each snippet shows as soon as it is read,
+/// so a slow decompile holds back no other target.
 fn load(
     workspace: &WorkspaceId,
     locations: &[Location],
-    roots: Rc<Vec<(RootId, PathBuf)>>,
+    roots: Rc<navigator::Roots>,
     cx: &mut Context<Peek>,
-) -> Task<()> {
+) -> Vec<Task<()>> {
     let daemon = Daemon::global(cx);
-    let jobs: Vec<_> = locations
+    locations
         .iter()
-        .map(|l| {
+        .enumerate()
+        .map(|(ix, l)| {
             let line = l.range.start.line as usize;
             let source = match &l.target {
+                // An open file with unsaved edits: the server answered
+                // against that text, not the disk's.
+                _ if roots.buffer(l).is_some() => {
+                    roots.buffer(l).map(|t| Source::Text(t.to_owned()))
+                }
                 Target::Workspace { root, path } => {
-                    roots.iter().find(|(id, _)| id == root).map(|(_, base)| {
+                    roots.dirs().find(|(id, _)| id == root).map(|(_, base)| {
                         Source::File(path.split('/').fold(base.clone(), |p, c| p.join(c)))
                     })
                 }
@@ -217,31 +224,31 @@ fn load(
                 }),
                 Target::Virtual { .. } => None,
             };
-            (line, source)
+            cx.spawn(async move |this, cx| {
+                let text = match source {
+                    Some(Source::Text(text)) => Some(text),
+                    Some(Source::File(path)) => {
+                        cx.background_spawn(async move { std::fs::read_to_string(path).ok() })
+                            .await
+                    }
+                    Some(Source::Server(request)) => request.await.ok().map(|r| r.text),
+                    None => None,
+                };
+                let snippet = text.map(|t| snippet(&t, line));
+                this.update(cx, |this, cx| {
+                    if let Some(slot) = this.snippets.get_mut(ix) {
+                        *slot = snippet;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
         })
-        .collect();
-    cx.spawn(async move |this, cx| {
-        let mut snippets = Vec::with_capacity(jobs.len());
-        for (line, source) in jobs {
-            let text = match source {
-                Some(Source::File(path)) => {
-                    cx.background_spawn(async move { std::fs::read_to_string(path).ok() })
-                        .await
-                }
-                Some(Source::Server(request)) => request.await.ok().map(|r| r.text),
-                None => None,
-            };
-            snippets.push(text.map(|t| snippet(&t, line)));
-        }
-        this.update(cx, |this, cx| {
-            this.snippets = snippets;
-            cx.notify();
-        })
-        .ok();
-    })
+        .collect()
 }
 
 enum Source {
+    Text(String),
     File(PathBuf),
     Server(
         std::pin::Pin<

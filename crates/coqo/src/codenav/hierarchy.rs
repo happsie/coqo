@@ -78,6 +78,8 @@ pub struct Node {
     pub children: Option<Vec<usize>>,
     pub open: bool,
     pub loading: bool,
+    /// Why expanding it failed (shown under its row; a click tries again).
+    pub error: Option<String>,
 }
 
 /// What the tab shows instead of (or above) the tree.
@@ -163,6 +165,7 @@ impl HierarchyTab {
                 children: None,
                 open: false,
                 loading: false,
+                error: None,
             });
             parents.push(ix);
         }
@@ -255,6 +258,7 @@ impl HierarchyTab {
                                 children: None,
                                 open: false,
                                 loading: false,
+                                error: None,
                             })
                             .collect();
                         this.roots = this.nodes.len();
@@ -306,6 +310,7 @@ impl HierarchyTab {
         };
         node.loading = true;
         node.open = true;
+        node.error = None;
         let params = HierarchyParams {
             workspace: self.origin.workspace.clone(),
             item: node.item.handle.clone(),
@@ -367,12 +372,18 @@ impl HierarchyTab {
                                 children: None,
                                 open: false,
                                 loading: false,
+                                error: None,
                             }));
                         this.nodes[ix].children = Some((first..this.nodes.len()).collect());
                     }
                     Err(e) => {
                         this.nodes[ix].open = false;
-                        this.state = failed(&e, language);
+                        // A dead server or a forgotten handle is the tab's
+                        // problem; any other failure belongs to the node.
+                        match failed(&e, language) {
+                            State::Failed(text) => this.nodes[ix].error = Some(text),
+                            state => this.state = state,
+                        }
                     }
                 }
                 cx.notify();
@@ -633,7 +644,20 @@ impl Render for HierarchyTab {
             State::Ready => self
                 .visible()
                 .into_iter()
-                .map(|ix| self.render_node(ix, cx))
+                .flat_map(|ix| {
+                    let error = self.nodes[ix].error.clone();
+                    let row = self.render_node(ix, cx);
+                    let depth = self.nodes[ix].depth;
+                    let note = error.map(|text| {
+                        div()
+                            .pl(px(28. + 16. * depth as f32))
+                            .text_size(cx.tokens().metrics.text_xs)
+                            .text_color(cx.tokens().palette.text_subtle.hsla())
+                            .child(SharedString::from(text))
+                            .into_any_element()
+                    });
+                    std::iter::once(row).chain(note)
+                })
                 .collect(),
             State::Off(text) => vec![
                 div()

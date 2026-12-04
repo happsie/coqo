@@ -10,13 +10,9 @@
 //! are labelled approximate.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
 use std::rc::Rc;
 
-use coqo_protocol::methods::{
-    lsp::{Location, Target},
-    workspace::RootId,
-};
+use coqo_protocol::methods::lsp::{Location, Target};
 use coqo_ui::{
     ActiveTokens as _,
     dock::TabItem,
@@ -103,7 +99,7 @@ impl ResultsTab {
         locations: Vec<Location>,
         approximate: bool,
         source: AnsweredBy,
-        roots: Rc<Vec<(RootId, PathBuf)>>,
+        roots: Rc<navigator::Roots>,
         cx: &mut Context<Self>,
     ) -> Self {
         let previews =
@@ -401,7 +397,10 @@ impl Render for ResultsTab {
 #[cfg(test)]
 mod unit {
     use super::*;
-    use coqo_protocol::methods::lsp::{Pos, TextRange};
+    use coqo_protocol::methods::{
+        lsp::{Pos, TextRange},
+        workspace::RootId,
+    };
 
     fn at(target: Target, uri: &str, line: u32) -> Location {
         Location {

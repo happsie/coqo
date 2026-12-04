@@ -5,6 +5,7 @@
 //! the notices over the workbench.
 
 use coqo_ui::popup::popup;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use std::time::Duration;
 use coqo_protocol::methods::{
     codes,
     lsp::{self as lspm, AtParams, Location, NavResult, ReferencesParams, ServerProblem, Target},
-    workspace::WorkspaceId,
+    workspace::{RootId, WorkspaceId},
 };
 use coqo_ui::{
     ActiveTokens as _,
@@ -234,6 +235,19 @@ fn useful(kind: NavKind, origin: &Origin, locations: Vec<Location>) -> Vec<Locat
         .collect()
 }
 
+/// Open `tab`, replacing an open tab with the same kind and key: a second
+/// request at the same spot has a fresh answer, and the old tab's is stale.
+fn open_fresh(dock: &Entity<Dock>, tab: AnyTab, window: &mut Window, cx: &mut App) {
+    dock.update(cx, |dock, cx| {
+        if let Some(key) = tab.key(cx)
+            && let Some(old) = dock.find_tab(&tab.kind(cx), &key, cx)
+        {
+            dock.close_tab(old, cx);
+        }
+        dock.open_tab(tab, window, cx);
+    });
+}
+
 impl Navigator {
     /// Make `window`'s navigator, opening tabs in `dock`. The shell holds it.
     pub fn attach(dock: &Entity<Dock>, window: &mut Window, cx: &mut App) -> Entity<Self> {
@@ -273,6 +287,12 @@ impl Navigator {
             .iter()
             .find(|(w, _)| *w == handle)
             .and_then(|(_, n)| n.upgrade())
+    }
+
+    /// Open tabs in `dock` from now on: the shell builds a new dock when it
+    /// restores a layout, and the old one is dropped.
+    pub fn set_dock(&mut self, dock: &Entity<Dock>) {
+        self.dock = dock.downgrade();
     }
 
     /// The dock this navigator opens tabs in.
@@ -667,7 +687,7 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let roots = roots(&origin.workspace, window, cx);
+        let roots = roots(&origin.workspace, self.dock.upgrade().as_ref(), window, cx);
         let picker =
             cx.new(|cx| Picker::new(kind, origin, locations, approximate, source, roots, cx));
         let sub = cx.subscribe_in(&picker, window, |this, picker, event, window, cx| {
@@ -697,7 +717,7 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let roots = roots(&origin.workspace, window, cx);
+        let roots = roots(&origin.workspace, self.dock.upgrade().as_ref(), window, cx);
         let card = cx.new(|cx| Peek::new(origin, locations, source, roots, cx));
         let sub = cx.subscribe_in(&card, window, |this, card, event, window, cx| {
             let (workspace, from) = {
@@ -748,13 +768,11 @@ impl Navigator {
         let Some(dock) = self.dock.upgrade() else {
             return;
         };
-        let roots = roots(&origin.workspace, window, cx);
+        let roots = roots(&origin.workspace, self.dock.upgrade().as_ref(), window, cx);
         let origin = origin.clone();
         let tab = cx
             .new(|cx| results::ResultsTab::new(origin, locations, approximate, source, roots, cx));
-        dock.update(cx, |dock, cx| {
-            dock.open_tab(AnyTab::new(tab), window, cx);
-        });
+        open_fresh(&dock, AnyTab::new(tab), window, cx);
     }
 
     /// Open a hierarchy tab for the symbol at `origin`.
@@ -770,9 +788,7 @@ impl Navigator {
             return;
         };
         let tab = cx.new(|cx| super::hierarchy::HierarchyTab::new(kind, origin, cx));
-        dock.update(cx, |dock, cx| {
-            dock.open_tab(AnyTab::new(tab), window, cx);
-        });
+        open_fresh(&dock, AnyTab::new(tab), window, cx);
     }
 
     /// Open a hierarchy tab already expanded (screenshots).
@@ -1004,12 +1020,48 @@ fn request(
 }
 
 /// The absolute paths of `workspace`'s roots, for previews from disk.
-pub(super) fn roots(
+/// Where a window's workspace lives, and what its open files say.
+#[derive(Clone, Debug, Default)]
+pub struct Roots {
+    dirs: Vec<(RootId, PathBuf)>,
+    /// The text of open files with unsaved edits: the language server
+    /// answers against these, not against the disk.
+    buffers: HashMap<(RootId, String), String>,
+}
+
+impl Roots {
+    fn path_of(&self, location: &Location) -> Option<PathBuf> {
+        match &location.target {
+            Target::Workspace { root, path } => self
+                .dirs
+                .iter()
+                .find(|(id, _)| id == root)
+                .map(|(_, base)| path.split('/').fold(base.clone(), |p, c| p.join(c))),
+            Target::External { path } => Some(PathBuf::from(path)),
+            Target::Virtual { .. } => None,
+        }
+    }
+
+    pub(super) fn dirs(&self) -> impl Iterator<Item = &(RootId, PathBuf)> {
+        self.dirs.iter()
+    }
+
+    /// The unsaved text of the file `location` is in, if it is open and edited.
+    pub(super) fn buffer(&self, location: &Location) -> Option<&str> {
+        let Target::Workspace { root, path } = &location.target else {
+            return None;
+        };
+        self.buffers.get(&(*root, path.clone())).map(String::as_str)
+    }
+}
+
+pub fn roots(
     workspace: &WorkspaceId,
+    dock: Option<&Entity<Dock>>,
     window: &Window,
     cx: &App,
-) -> Rc<Vec<(coqo_protocol::methods::workspace::RootId, PathBuf)>> {
-    let roots = Workspaces::for_window(window, cx)
+) -> Rc<Roots> {
+    let dirs = Workspaces::for_window(window, cx)
         .and_then(|w| {
             w.read(cx)
                 .current()
@@ -1022,26 +1074,53 @@ pub(super) fn roots(
                 })
         })
         .unwrap_or_default();
-    Rc::new(roots)
+    let buffers = dock.map_or_else(HashMap::new, |dock| open_edits(workspace, dock, cx));
+    Rc::new(Roots { dirs, buffers })
 }
 
-/// The source line a location starts on, trimmed, from the open buffer or
-/// the disk; `None` for virtual documents and unreadable files.
-pub fn preview_line(
-    location: &Location,
-    roots: &[(coqo_protocol::methods::workspace::RootId, PathBuf)],
-) -> Option<String> {
-    let path = match &location.target {
-        Target::Workspace { root, path } => roots
-            .iter()
-            .find(|(id, _)| id == root)
-            .map(|(_, base)| base.join(path))?,
-        Target::External { path } => PathBuf::from(path),
-        Target::Virtual { .. } => return None,
-    };
-    let text = std::fs::read_to_string(path).ok()?;
-    let line = text.lines().nth(location.range.start.line as usize)?;
-    Some(trim_preview(line))
+/// The unsaved text of the files open in `dock`.
+fn open_edits(
+    workspace: &WorkspaceId,
+    dock: &Entity<Dock>,
+    cx: &App,
+) -> HashMap<(RootId, String), String> {
+    let dock = dock.read(cx);
+    dock.tree()
+        .tabs()
+        .into_iter()
+        .filter_map(|t| dock.tab(t.id)?.downcast::<FileEditor>())
+        .filter_map(|tab| {
+            let tab = tab.read(cx);
+            if tab.workspace() != workspace || !tab.is_dirty() {
+                return None;
+            }
+            let (_, editor) = tab.text_and_editor()?;
+            Some((
+                (tab.root(), tab.path().to_owned()),
+                editor.read(cx).text(cx),
+            ))
+        })
+        .collect()
+}
+
+/// The previews of `locations`, each file read once.
+fn preview_lines(locations: &[Location], roots: &Roots) -> Vec<Option<String>> {
+    let mut files: HashMap<PathBuf, Option<Vec<String>>> = HashMap::new();
+    locations
+        .iter()
+        .map(|location| {
+            let path = roots.path_of(location)?;
+            let lines = files.entry(path.clone()).or_insert_with(|| {
+                let text = match roots.buffer(location) {
+                    Some(text) => text.to_owned(),
+                    None => std::fs::read_to_string(&path).ok()?,
+                };
+                Some(text.lines().map(str::to_owned).collect())
+            });
+            let line = lines.as_ref()?.get(location.range.start.line as usize)?;
+            Some(trim_preview(line))
+        })
+        .collect()
 }
 
 /// A line for a row: no indent, at most 160 characters.
@@ -1058,17 +1137,12 @@ pub fn trim_preview(line: &str) -> String {
 /// The previews of `locations`, read off the UI thread.
 pub(super) fn load_previews<T: 'static>(
     locations: Vec<Location>,
-    roots: Rc<Vec<(coqo_protocol::methods::workspace::RootId, PathBuf)>>,
+    roots: Rc<Roots>,
     cx: &mut Context<T>,
     done: impl FnOnce(&mut T, Vec<Option<String>>, &mut Context<T>) + 'static,
 ) -> Task<()> {
-    let roots: Vec<_> = (*roots).clone();
-    let read = cx.background_spawn(async move {
-        locations
-            .iter()
-            .map(|l| preview_line(l, &roots))
-            .collect::<Vec<_>>()
-    });
+    let roots = Rc::unwrap_or_clone(roots);
+    let read = cx.background_spawn(async move { preview_lines(&locations, &roots) });
     cx.spawn(async move |this, cx| {
         let previews = read.await;
         this.update(cx, |this, cx| {
@@ -1279,7 +1353,7 @@ impl Picker {
         locations: Vec<Location>,
         approximate: bool,
         source: AnsweredBy,
-        roots: Rc<Vec<(coqo_protocol::methods::workspace::RootId, PathBuf)>>,
+        roots: Rc<Roots>,
         cx: &mut Context<Self>,
     ) -> Self {
         let previews = load_previews(
@@ -1511,5 +1585,53 @@ impl Render for Picker {
                     .track_scroll(&self.scroll)
                     .children(rows),
             )
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use coqo_protocol::methods::lsp::{Pos, TextRange};
+
+    use super::*;
+
+    fn at(root: RootId, path: &str, line: u32) -> Location {
+        Location {
+            target: Target::Workspace {
+                root,
+                path: path.into(),
+            },
+            uri: String::new(),
+            range: TextRange::new(Pos::new(line, 0), Pos::new(line, 1)),
+            selection: None,
+            origin: None,
+            server: "s".into(),
+        }
+    }
+
+    #[test]
+    fn previews_read_the_unsaved_buffer_and_the_disk_otherwise() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.kt"), "disk 0\ndisk 1\n").unwrap();
+        std::fs::write(dir.path().join("b.kt"), "  b 0\n  b 1\n").unwrap();
+        let root = RootId(1);
+        let roots = Roots {
+            dirs: vec![(root, dir.path().to_owned())],
+            buffers: HashMap::from([((root, "a.kt".to_owned()), "new\nnew\nbuffer 2\n".into())]),
+        };
+        let locations = [
+            at(root, "a.kt", 2),
+            at(root, "a.kt", 0),
+            at(root, "b.kt", 1),
+            at(root, "missing.kt", 0),
+        ];
+        assert_eq!(
+            preview_lines(&locations, &roots),
+            [
+                Some("buffer 2".to_owned()),
+                Some("new".to_owned()),
+                Some("b 1".to_owned()),
+                None
+            ]
+        );
     }
 }
