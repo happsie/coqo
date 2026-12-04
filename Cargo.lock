@@ -1373,7 +1373,6 @@ dependencies = [
  "coqo-protocol",
  "coqo-workspace-hack",
  "futures-util",
- "serde_json",
  "tokio",
 ]
 
@@ -1428,7 +1427,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "tracing",
 ]
 
@@ -1532,7 +1530,6 @@ dependencies = [
  "keyring-core",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
  "zbus-secret-service-keyring-store",
 ]
 
