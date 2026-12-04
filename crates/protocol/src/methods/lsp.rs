@@ -1194,6 +1194,18 @@ pub struct DiagnosticsResult {
     pub problems: Vec<ServerProblem>,
 }
 
+/// Result of [`Problems`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ProblemsResult {
+    /// The `lsp/events` sequence number this snapshot is at or after:
+    /// subscribe with `since` set to it. Events after it may already be in
+    /// `files`; applying them again is harmless (each set replaces the last).
+    pub seq: u64,
+    /// The last pushed diagnostics of every file with problems.
+    pub files: Vec<FileDiagnostics>,
+}
+
 // ---- servers ---------------------------------------------------------------------
 
 /// Where a server's command was found.
@@ -1713,9 +1725,18 @@ method!(
     DiagnosticsResult
 );
 
+method!(
+    /// `lsp/problems`: the pushed diagnostics of every file of a workspace,
+    /// with the `lsp/events` seq to resume from.
+    Problems,
+    "lsp/problems",
+    ServersParams,
+    ProblemsResult
+);
+
 /// `lsp/events`: server state, progress, messages and pushed diagnostics of
 /// a workspace. Resumable with `since`; a resume gap means: call
-/// [`Servers`] and [`Diagnostics`] again.
+/// [`Servers`] and [`Problems`] again.
 #[derive(Debug)]
 pub enum Events {}
 impl Topic for Events {

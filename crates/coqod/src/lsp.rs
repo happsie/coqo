@@ -735,6 +735,14 @@ pub fn register(router: Router, svc: Arc<LspService>) -> Router {
         }
     });
     let s = Arc::clone(&svc);
+    let r = r.method_with::<lspm::Problems, _, _>(Access::daemon(), move |_ctx, p| {
+        let s = Arc::clone(&s);
+        async move {
+            s.ensure_workspace(&p.workspace).await?;
+            Ok(s.manager.problems(&p.workspace.0))
+        }
+    });
+    let s = Arc::clone(&svc);
     r.topic_with::<lspm::Events, _, _>(Access::daemon(), move |_ctx, p, since| {
         let s = Arc::clone(&s);
         async move {

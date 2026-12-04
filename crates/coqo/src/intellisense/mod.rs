@@ -43,6 +43,10 @@ use crate::daemon::{Daemon, DaemonEvent};
 pub const AGENTS_WAKE: &str = "intellisense.agents_wake";
 /// How often the list is asked again while a server runs (its memory).
 const POLL: Duration = Duration::from_secs(4);
+
+/// How long to wait before following the changes again after the stream
+/// ended.
+const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 /// A click on the button right after a click outside closed the popover is
 /// that same click.
 const REOPEN_GUARD: Duration = Duration::from_millis(250);
@@ -334,15 +338,32 @@ impl Bolt {
         let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
             return;
         };
-        let changes = daemon.read(cx).subscribe::<ism::Changes>(ListParams {
-            workspace: workspace.clone(),
-        });
         let ws = workspace.clone();
         let follow = cx.spawn(async move |this, cx| {
-            let Ok(mut stream) = changes.await else {
-                return;
-            };
-            while let Some(Ok(_)) = stream.next().await {
+            // A stream that ends while connected (this client lagged, or the
+            // subscription failed) is subscribed again, then the list is
+            // fetched for what was missed. It stops when the daemon goes: a
+            // new connection watches again.
+            loop {
+                let Ok(Some(changes)) = this.update(cx, |_, cx| {
+                    Daemon::global(cx)
+                        .filter(|d| d.read(cx).is_connected())
+                        .map(|d| {
+                            d.read(cx).subscribe::<ism::Changes>(ListParams {
+                                workspace: ws.clone(),
+                            })
+                        })
+                }) else {
+                    return;
+                };
+                if let Ok(mut stream) = changes.await {
+                    while let Some(Ok(_)) = stream.next().await {
+                        if this.update(cx, |this, cx| this.fetch(&ws, cx)).is_err() {
+                            return;
+                        }
+                    }
+                }
+                cx.background_executor().timer(RESUBSCRIBE_DELAY).await;
                 if this.update(cx, |this, cx| this.fetch(&ws, cx)).is_err() {
                     return;
                 }
@@ -354,9 +375,18 @@ impl Bolt {
                 cx.background_executor().timer(POLL).await;
                 let running = this.update(cx, |this, cx| {
                     let running = this.list(&ws).is_some_and(|l| {
-                        l.languages
-                            .iter()
-                            .any(|l| l.rss_bytes.is_some() || l.state != LanguageState::Sleeping)
+                        // Only a server that runs changes by itself (memory,
+                        // indexing). Missing, Failed and Installing rows wait
+                        // for a change event.
+                        l.languages.iter().any(|l| {
+                            l.rss_bytes.is_some()
+                                || matches!(
+                                    l.state,
+                                    LanguageState::Starting
+                                        | LanguageState::Indexing
+                                        | LanguageState::Ready
+                                )
+                        })
                     });
                     if running {
                         this.fetch(&ws, cx);
@@ -402,19 +432,32 @@ impl Bolt {
                     return;
                 };
                 entry.fetching = false;
+                let mut changed = false;
                 match result {
                     Ok(list) => {
                         let missing = list
                             .languages
                             .iter()
                             .any(|l| l.state == LanguageState::Missing);
+                        let was_missing = entry.list.as_ref().is_some_and(|l| {
+                            l.languages
+                                .iter()
+                                .any(|l| l.state == LanguageState::Missing)
+                        });
+                        changed = entry.list.as_ref() != Some(&list) || entry.error.is_some();
                         entry.list = Some(list);
                         entry.error = None;
-                        if missing {
+                        // The servers' install info changes when a row turns
+                        // Missing, not on every poll.
+                        if missing && (!was_missing || this.servers.is_empty()) {
                             this.fetch_servers(cx);
                         }
                     }
-                    Err(e) => entry.error = Some(error_text(&e)),
+                    Err(e) => {
+                        let text = error_text(&e);
+                        changed = entry.error.as_deref() != Some(text.as_str());
+                        entry.error = Some(text);
+                    }
                 }
                 let Some(entry) = this.workspaces.get_mut(&ws) else {
                     return;
@@ -422,9 +465,11 @@ impl Bolt {
                 if std::mem::take(&mut entry.again) {
                     this.fetch(&ws, cx);
                 }
-                cx.notify();
-                // File tabs read the bolt for their ⚡.
-                cx.refresh_windows();
+                if changed {
+                    cx.notify();
+                    // File tabs read the bolt for their ⚡.
+                    cx.refresh_windows();
+                }
             })
             .ok();
         })

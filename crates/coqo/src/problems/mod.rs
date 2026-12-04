@@ -21,11 +21,11 @@ use coqo_protocol::methods::lsp::{
 };
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
-    gpui::{App, AppContext as _, Context, Entity, Global, Subscription, Task},
+    gpui::{App, AppContext as _, Context, Entity, Global, Subscription},
     slots::{Slot, Slots},
 };
 
-use crate::daemon::{Daemon, DaemonEvent};
+use crate::resume::{Resumable, Update};
 
 /// How bad, in the three steps the panel filters by. A hint is information;
 /// a server that did not say is an error.
@@ -112,10 +112,12 @@ impl FileProblems {
 
 type Key = (String, Target);
 
-#[derive(Default)]
 struct Entry {
     files: HashMap<Key, FileProblems>,
-    _follow: Option<Task<()>>,
+    /// The snapshot of `lsp/problems`, then `lsp/events` after it. Dropping
+    /// it stops following; it resnapshots after a `RESUME_GAP`.
+    _feed: Entity<Resumable<lspm::ProblemsResult, LspEvent>>,
+    _follow: Subscription,
 }
 
 /// The diagnostics of every workspace a window shows. See the module docs.
@@ -124,7 +126,6 @@ pub struct Problems {
     workspaces: HashMap<WorkspaceId, Entry>,
     /// The last [`FileProblems::generation`] given out.
     generation: u64,
-    _daemon: Option<Subscription>,
 }
 
 struct GlobalProblems(Entity<Problems>);
@@ -133,24 +134,7 @@ impl Global for GlobalProblems {}
 
 /// Create the app's [`Problems`] and the status bar's count.
 pub fn init(cx: &mut App) {
-    let problems = cx.new(|cx| {
-        let mut this = Problems::default();
-        if let Some(daemon) = Daemon::global(cx) {
-            this._daemon = Some(cx.subscribe(
-                &daemon,
-                |this: &mut Problems, _, event: &DaemonEvent, cx| {
-                    if matches!(event, DaemonEvent::Connected) {
-                        let ids: Vec<WorkspaceId> = this.workspaces.keys().cloned().collect();
-                        this.workspaces.clear();
-                        for id in ids {
-                            this.watch(id, cx);
-                        }
-                    }
-                },
-            ));
-        }
-        this
-    });
+    let problems = cx.new(|_| Problems::default());
     cx.set_global(GlobalProblems(problems));
     Slots::register(cx, Slot::StatusBarStart, "problems", 10, view::status_item);
     view::init(cx);
@@ -161,33 +145,32 @@ impl Problems {
         cx.try_global::<GlobalProblems>().map(|g| g.0.clone())
     }
 
-    /// Follow `workspace`'s diagnostics (once). The log is replayed from its
-    /// start, so what was pushed before is here too.
+    /// Follow `workspace`'s diagnostics (once). It starts from the daemon's
+    /// snapshot (`lsp/problems`), not from the start of the event log, which
+    /// the daemon trims; it follows the log from there, and takes a fresh
+    /// snapshot after a gap or a reconnect (see [`Resumable`]).
     pub fn watch(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
         if self.workspaces.contains_key(&workspace) {
             return;
         }
-        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
-            return;
-        };
-        let events = daemon.read(cx).subscribe_since::<lspm::Events>(
-            lspm::EventsParams {
-                workspace: workspace.clone(),
-            },
-            0,
-        );
         let ws = workspace.clone();
-        let follow = cx.spawn(async move |this, cx| {
-            let Ok(mut stream) = events.await else {
-                return;
-            };
-            while let Some(item) = stream.next().await {
-                let Ok(item) = item else { continue };
-                if let LspEvent::Diagnostics(fd) = item.event {
-                    let alive = this.update(cx, |this, cx| this.received(&ws, fd, cx));
-                    if alive.is_err() {
-                        return;
-                    }
+        let feed = cx.new(|cx| {
+            Resumable::follow::<lspm::Problems, lspm::Events>(
+                lspm::ServersParams {
+                    workspace: workspace.clone(),
+                },
+                |result| result.seq,
+                lspm::EventsParams {
+                    workspace: workspace.clone(),
+                },
+                cx,
+            )
+        });
+        let follow = cx.subscribe(&feed, move |this, _, update, cx| match update {
+            Update::Snapshot(snapshot) => this.replace(&ws, snapshot.files.clone(), cx),
+            Update::Event(item) => {
+                if let LspEvent::Diagnostics(fd) = &item.event {
+                    this.received(&ws, fd.clone(), cx);
                 }
             }
         });
@@ -195,9 +178,26 @@ impl Problems {
             workspace,
             Entry {
                 files: HashMap::new(),
-                _follow: Some(follow),
+                _feed: feed,
+                _follow: follow,
             },
         );
+    }
+
+    /// A snapshot replaces everything known of `workspace`.
+    fn replace(
+        &mut self,
+        workspace: &WorkspaceId,
+        files: Vec<FileDiagnostics>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entry) = self.workspaces.get_mut(workspace) {
+            entry.files.clear();
+        }
+        for fd in files {
+            self.received(workspace, fd, cx);
+        }
+        cx.notify();
     }
 
     fn received(&mut self, workspace: &WorkspaceId, fd: FileDiagnostics, cx: &mut Context<Self>) {

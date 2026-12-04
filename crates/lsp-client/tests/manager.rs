@@ -2212,3 +2212,30 @@ fn expiring(base: &Path) -> (ManagerConfig, PathBuf, PathBuf, PathBuf) {
     config.restart.backoff.initial = Duration::from_secs(3);
     (config, old, old_runs, managed)
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn problems_is_a_snapshot_to_resume_the_event_log_from() {
+    let f = Fixture::new(vec![mock_def("mock-a", "ma", &[])], &[("a.ma", A)]);
+    f.open("a.ma", A);
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+    f.start("mock-a").await;
+    // Wait for the server's push; the snapshot then holds it.
+    let seq = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let ev = events.next().await.unwrap().unwrap();
+            if matches!(&ev.event, LspEvent::Diagnostics(d) if !d.diagnostics.is_empty()) {
+                return ev.seq;
+            }
+        }
+    })
+    .await
+    .expect("a push");
+
+    let snapshot = f.mgr.problems(WS);
+    assert!(snapshot.seq >= seq, "the snapshot is at or after the push");
+    assert_eq!(snapshot.files.len(), 1);
+    assert_eq!(snapshot.files[0].target, ws_target("a.ma"));
+    assert!(!snapshot.files[0].diagnostics.is_empty());
+    assert!(f.mgr.events(WS).subscribe(Some(snapshot.seq)).is_ok());
+    assert!(f.mgr.problems("other").files.is_empty());
+}
