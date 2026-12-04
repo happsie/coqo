@@ -13,7 +13,7 @@ use gpui_kit::test::TestWindowExt as _;
 
 use crate::{
     Appearance,
-    popup::{popup, room},
+    popup::{dropdown, popup, room},
 };
 
 /// A page that scrolls, with one popup opened over it.
@@ -150,4 +150,85 @@ fn the_wheel_beside_a_popup_still_scrolls_the_page() {
     frame(&mut cx, window);
     wheel(&mut cx, window, "behind", -200.);
     assert!(cx.read(|cx| page.read(cx).behind.offset().y) < px(0.));
+}
+
+/// A pane that scrolls, with a [`dropdown`] open inside it: a list that
+/// scrolls on its own.
+struct Pane {
+    pane: ScrollHandle,
+    list: ScrollHandle,
+}
+
+impl Render for Pane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = (0..40usize).map(|i| {
+            div()
+                .id(("dropdown-row", i))
+                .h(px(24.))
+                .flex_none()
+                .child(format!("branch {i}"))
+        });
+        div()
+            .id("pane")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.pane)
+            .child(div().id("above").test_support().h(px(100.)).child("above"))
+            .child(
+                dropdown("dropdown-card", cx).w(px(240.)).child(
+                    div()
+                        .id("dropdown-list")
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .max_h(px(180.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.list)
+                        .children(rows),
+                ),
+            )
+            .child(div().h(px(5000.)).child("below"))
+    }
+}
+
+fn open_pane() -> (TestAppContext, AnyWindowHandle, Entity<Pane>) {
+    let cx = TestAppContext::single();
+    let (window, pane) = cx.update(|cx| {
+        crate::init(Appearance::Dark, cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(800.), px(500.)),
+            })),
+            ..Default::default()
+        };
+        crate::open_window(options, cx, |_, cx| {
+            cx.new(|_| Pane {
+                pane: ScrollHandle::new(),
+                list: ScrollHandle::new(),
+            })
+        })
+        .expect("window")
+    });
+    (cx, window, pane)
+}
+
+#[test]
+fn the_wheel_over_a_dropdown_scrolls_its_list_and_not_the_pane() {
+    let (mut cx, window, pane) = open_pane();
+    frame(&mut cx, window);
+    wheel(&mut cx, window, "dropdown-list", -200.);
+    let (list, behind) = cx.read(|cx| {
+        let pane = pane.read(cx);
+        (pane.list.offset().y, pane.pane.offset().y)
+    });
+    assert!(list < px(0.), "the list scrolls: {list:?}");
+    assert_eq!(behind, px(0.));
+    // At the list's end, more wheel still stays in the dropdown.
+    wheel(&mut cx, window, "dropdown-list", -100_000.);
+    wheel(&mut cx, window, "dropdown-list", -100_000.);
+    assert_eq!(cx.read(|cx| pane.read(cx).pane.offset().y), px(0.));
+    // Beside it, the pane scrolls.
+    wheel(&mut cx, window, "above", -200.);
+    assert!(cx.read(|cx| pane.read(cx).pane.offset().y) < px(0.));
 }

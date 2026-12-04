@@ -27,7 +27,8 @@ use coqo_ui::{
         InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
         StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
     },
-    input::PromptInput,
+    input::{PromptInput, PromptInputEvent},
+    popup::dropdown,
     widgets::{
         FluentBuilder as _, Icon, TestSupportExt as _, icon, primary, raised, section_label,
     },
@@ -68,7 +69,6 @@ struct Open {
     /// Bumped by every `prs/target`: an older answer is dropped.
     loads: u64,
     as_draft: bool,
-    picking_base: bool,
     step: Step,
     error: Option<String>,
 }
@@ -91,7 +91,25 @@ pub struct PrForm {
     /// What the last create (or an open one found instead) did, until
     /// dismissed.
     note: Option<String>,
+    /// The base's dropdown, while it is open.
+    picker: Option<BasePicker>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The base dropdown: a filter over the remote's branches (#795), like the
+/// "New worktree" form's.
+struct BasePicker {
+    filter: Entity<PromptInput>,
+    _events: Subscription,
+}
+
+/// The `bases` whose name holds `filter` (case ignored), in their order.
+fn matching_bases(bases: Vec<String>, filter: &str) -> Vec<String> {
+    let filter = filter.trim().to_lowercase();
+    bases
+        .into_iter()
+        .filter(|b| filter.is_empty() || b.to_lowercase().contains(&filter))
+        .collect()
 }
 
 impl std::fmt::Debug for PrForm {
@@ -143,6 +161,7 @@ impl PrForm {
             body,
             open: None,
             note: None,
+            picker: None,
             _subscriptions: subscriptions,
         }
     }
@@ -212,6 +231,7 @@ impl PrForm {
         self.title.update(cx, |t, cx| t.set_text("", window, cx));
         self.body.update(cx, |b, cx| b.set_text("", window, cx));
         self.note = None;
+        self.picker = None;
         self.open = Some(Open {
             root,
             workspace: workspace.id,
@@ -219,7 +239,6 @@ impl PrForm {
             target: Target::Loading,
             loads: 0,
             as_draft: false,
-            picking_base: false,
             step: Step::Editing,
             error: None,
         });
@@ -248,7 +267,6 @@ impl PrForm {
             target: Target::Ready(Box::new(target)),
             loads: 1,
             as_draft: true,
-            picking_base: false,
             step: Step::Editing,
             error: None,
         });
@@ -259,6 +277,7 @@ impl PrForm {
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drafter.update(cx, |d, cx| d.cancel(cx));
         self.open = None;
+        self.picker = None;
         self.title.update(cx, |t, cx| t.set_text("", window, cx));
         self.body.update(cx, |b, cx| b.set_text("", window, cx));
         cx.notify();
@@ -271,10 +290,26 @@ impl PrForm {
 
     /// Merge into `base` instead.
     pub fn set_base(&mut self, base: String, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.open {
-            open.picking_base = false;
-        }
+        self.picker = None;
         self.load(Some(base), cx);
+    }
+
+    /// The base dropdown's filter, while it is open.
+    #[cfg(test)]
+    pub fn base_filter(&self) -> Option<Entity<PromptInput>> {
+        self.picker.as_ref().map(|p| p.filter.clone())
+    }
+
+    /// The bases the open dropdown lists for what its filter holds.
+    fn shown_bases(&self, cx: &App) -> Vec<String> {
+        let (Some(open), Some(picker)) = (&self.open, &self.picker) else {
+            return Vec::new();
+        };
+        let Target::Ready(target) = &open.target else {
+            return Vec::new();
+        };
+        let typed = picker.filter.read(cx).text(cx);
+        matching_bases(self.bases(target, cx), &typed)
     }
 
     /// Ask `prs/target` where the branch goes, into `base` (default: the
@@ -411,11 +446,34 @@ impl PrForm {
         }
     }
 
-    pub fn toggle_base_picker(&mut self, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.open {
-            open.picking_base = !open.picking_base;
-            cx.notify();
+    /// Open the base dropdown, its filter focused, or close it.
+    pub fn toggle_base_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.is_none() {
+            return;
         }
+        if self.picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let filter = cx.new(|cx| PromptInput::new("Filter branches", 1, 1, window, cx));
+        let events = cx.subscribe_in(&filter, window, |this, _, event, window, cx| match event {
+            // Enter takes the first branch the filter leaves.
+            PromptInputEvent::Submit => {
+                if let Some(base) = this.shown_bases(cx).into_iter().next() {
+                    this.set_base(base, cx);
+                }
+            }
+            PromptInputEvent::Cancel => this.toggle_base_picker(window, cx),
+            PromptInputEvent::Changed => cx.notify(),
+            PromptInputEvent::Key(_) | PromptInputEvent::PasteImage => {}
+        });
+        let focus = coqo_ui::gpui::Focusable::focus_handle(filter.read(cx), cx);
+        window.focus(&focus, cx);
+        self.picker = Some(BasePicker {
+            filter,
+            _events: events,
+        });
+        cx.notify();
     }
 
     /// Why Create can't run now; `None` when it can.
@@ -697,7 +755,9 @@ impl Render for PrForm {
                         .text_color(p.text.hsla())
                         .child(target.base.clone())
                         .child(icon(Icon::ChevronDown, px(11.), p.text_subtle.hsla()))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_base_picker(cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_base_picker(window, cx)),
+                        ),
                     );
                 div()
                     .flex()
@@ -713,10 +773,11 @@ impl Render for PrForm {
                     .into_any_element()
             }
         };
-        let picker = match (&open.target, open.picking_base) {
-            (Target::Ready(target), true) => {
+        let picker = match (&open.target, &self.picker) {
+            (Target::Ready(target), Some(picker)) => {
+                let any = !self.bases(target, cx).is_empty();
                 let rows: Vec<_> = self
-                    .bases(target, cx)
+                    .shown_bases(cx)
                     .into_iter()
                     .enumerate()
                     .map(|(ix, name)| {
@@ -754,30 +815,32 @@ impl Render for PrForm {
                             )
                     })
                     .collect();
+                let empty = match (any, rows.is_empty()) {
+                    (false, _) => Some("No other branches on the remote: fetch first"),
+                    (true, true) => Some("No branch matches"),
+                    (true, false) => None,
+                };
                 Some(
-                    div()
-                        .id(id("bases"))
+                    dropdown(id("bases"), cx)
                         .test_support()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .p(px(4.))
-                        .rounded(m.radius_control)
-                        .bg(p.panel_raised.hsla())
-                        .border_1()
-                        .border_color(p.border.hsla())
-                        .when(rows.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .px(px(8.))
-                                    .text_size(m.text_xs)
-                                    .text_color(p.text_subtle.hsla())
-                                    .child("No other branches on the remote: fetch first"),
-                            )
-                        })
-                        .children(rows),
+                        .child(div().px(px(6.)).py(px(4.)).child(picker.filter.clone()))
+                        .child(
+                            div()
+                                .id(id("base-items"))
+                                .flex()
+                                .flex_col()
+                                .max_h(px(180.))
+                                .overflow_y_scroll()
+                                .children(empty.map(|why| {
+                                    div()
+                                        .px(px(8.))
+                                        .py(px(4.))
+                                        .text_size(m.text_xs)
+                                        .text_color(p.text_subtle.hsla())
+                                        .child(why)
+                                }))
+                                .children(rows),
+                        ),
                 )
             }
             _ => None,
