@@ -1520,6 +1520,48 @@ async fn an_error_a_server_shows_is_its_notice_until_it_restarts() {
     assert_eq!(notice(&f).await, None);
 }
 
+/// An error a server logs reaches its definition's notice (#825): vtsls
+/// logs `TSServer exited … SIGABRT` when tsserver runs out of memory, and
+/// the row says so. Logs below errors stay chatter.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_error_a_server_logs_reaches_its_notice() {
+    use coqo_lsp_client::lang::web;
+    let log = |kind: u32, text: &str| json!({"method": "window/logMessage", "params": {"type": kind, "message": text}});
+    let show = |text: &str| json!({"method": "window/showMessage", "params": {"type": 3, "message": text}});
+    let def = mock_def("mock-a", "ma", &[]).notice(web::vtsls_notice);
+    let f = Fixture::new(vec![def], &[("a.ma", A)]);
+    f.open("a.ma", A);
+    f.start("mock-a").await;
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+    let crash = "TSServer exited. Code: null. Signal: SIGABRT";
+    // An info line saying the same is dropped; the message after it marks
+    // that it was handled (notifications are handled in order).
+    f.raw("mock-a", "mock/notify", log(3, crash)).await;
+    f.raw("mock-a", "mock/notify", show("after the info")).await;
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .expect("events")
+            .unwrap()
+            .unwrap()
+            .event;
+        if matches!(&ev, LspEvent::Message { text, .. } if text == "after the info") {
+            break;
+        }
+    }
+    assert_eq!(f.mgr.mgr_info().await.instances[0].notice, None);
+    f.raw("mock-a", "mock/notify", log(1, crash)).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let notice = f.mgr.mgr_info().await.instances[0].notice.clone();
+        if notice.as_deref() == Some(web::TSSERVER_CRASHED) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "notice {notice:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// What a server says keeps it from working becomes its instance's notice,
 /// in its own words (#460, ADR 0047): the IntelliJ server's licensing state
 /// sets it and a valid license clears it; a stderr line about its license

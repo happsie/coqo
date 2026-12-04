@@ -401,7 +401,9 @@ async fn serve_incoming(
         let Some(s) = server.upgrade() else { return };
         match msg {
             Incoming::Notification { method, params } => {
-                if method == "window/logMessage" {
+                // Only errors go on, to the definition's notice and ask
+                // (vtsls's "TSServer exited", #825); the rest is chatter.
+                if method == "window/logMessage" && params["type"].as_u64() != Some(1) {
                     tracing::debug!(server = %s.id(), message = %params["message"].as_str().unwrap_or(""), "server log");
                     continue;
                 }

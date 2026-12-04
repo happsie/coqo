@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Java and Kotlin navigation the way the user meets it: a real `coqod`,
-//! the bolt's own switch, a real server, and a real Ctrl/Cmd+click with the
-//! mouse on a real project. Each click prints what the user would see: the
-//! tab and line it landed on, a notice, a picker, or nothing at all.
+//! Java, Kotlin and TypeScript navigation the way the user meets it: a
+//! real `coqod`, the bolt's own switch, a real server, and a real
+//! Ctrl/Cmd+click with the mouse on a real project. Each click prints what
+//! the user would see: the tab and line it landed on, a notice, a picker,
+//! or nothing at all.
 //!
 //! Opt-in, like `real_jdtls_tests`:
 //!
 //! ```sh
 //! COQO_REAL_SERVERS=1 \
 //! COQO_CLICK_DATA=<a folder that keeps installed servers between runs> \
-//! COQO_CLICK_PROJECT=<a Java or Kotlin project> \
-//! COQO_CLICK_LANG=java|kotlin \
+//! COQO_CLICK_PROJECT=<a Java, Kotlin or TypeScript project> \
+//! COQO_CLICK_LANG=java|kotlin|typescript \
 //! COQO_CLICK_FILE=<a file in it, relative> \
 //! COQO_CLICK_AT='<text to click>@<chars into it>;…' \
 //!   cargo test -p coqo --bin coqo -- --ignored jvm_click_in_the_ui --nocapture
@@ -20,7 +21,14 @@
 //! Each click rests the pointer first, then presses the modifier and
 //! clicks without moving (#785); `COQO_CLICK_MOVING=1` moves with the
 //! modifier held instead. A `CLICK … NOTHING` line is the bug #785 fixed:
-//! the click changed nothing the user can see.
+//! the click changed nothing the user can see. `COQO_CLICK_SETTLE=1` waits
+//! for the server to load the file's project before clicking, and
+//! `COQO_CLICK_IDLE=<seconds>` prints the bolt's row that long first (a
+//! server that keeps crashing, #825).
+//!
+//! `ts_click_in_the_ui` needs no project: it writes a small TypeScript
+//! monorepo and checks that each kind of import lands on its definition
+//! (`COQO_REAL_SERVERS=1`, and `COQO_CLICK_DATA` to keep vtsls).
 
 #![allow(clippy::single_range_in_vec_init)] // selections are lists of ranges
 
@@ -119,6 +127,32 @@ impl Ui {
         })
     }
 
+    /// Wait for the bolt's row to be Ready (or Failed), printing each
+    /// change.
+    fn until_settled(&mut self, what: &str) {
+        let t0 = Instant::now();
+        let mut last = None;
+        loop {
+            self.pump();
+            let row = self.row();
+            let now = row
+                .as_ref()
+                .map(|r| (r.server.clone(), r.state, r.message.clone()));
+            if now != last {
+                eprintln!("[{:6.1}s] ROW ({what}) {now:?}", t0.elapsed().as_secs_f64());
+                last = now;
+            }
+            if row
+                .as_ref()
+                .is_some_and(|r| matches!(r.state, LanguageState::Ready | LanguageState::Failed))
+            {
+                return;
+            }
+            assert!(t0.elapsed() < LOAD, "never Ready: {row:?}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn open(&mut self, path: &str) -> Entity<FileEditor> {
         let (workspace, root) = self.workspace().unwrap();
         let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
@@ -167,11 +201,20 @@ impl Ui {
             };
             let nav = Navigator::for_window(w, cx).map(|n| {
                 let n = n.read(cx);
+                let picker = n.picker().map(|p| {
+                    let p = p.read(cx);
+                    let first = p.locations().first().map(|l| format!("{:?}", l.target));
+                    format!(
+                        "{} first={}",
+                        p.locations().len(),
+                        first.unwrap_or_default()
+                    )
+                });
                 format!(
-                    "busy={} notice={:?} picker={} peek={} source={:?}",
+                    "busy={} notice={:?} picker={:?} peek={} source={:?}",
                     n.is_busy(),
                     n.notice().map(|n| n.text.to_string()),
-                    n.picker().is_some(),
+                    picker,
                     n.peek_card().is_some(),
                     n.last_source().map(|(_, s)| format!("{s:?}")),
                 )
@@ -225,8 +268,115 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|s| !s.is_empty())
 }
 
+/// Turn `ui`'s language on with the bolt's own switch, as the popover's
+/// toggle calls it, and wait for its row to settle.
+fn turn_on(ui: &mut Ui) {
+    ui.wait_for("the bolt's row", ANSWER, |ui| ui.row().is_some());
+    eprintln!("ROW before: {:?}", ui.row());
+    let (workspace, _) = ui.workspace().unwrap();
+    let bolt = ui
+        .cx
+        .read(|cx| crate::intellisense::Bolt::global(cx).unwrap());
+    let l = ui.lang.clone();
+    ui.cx
+        .update(|cx| bolt.update(cx, |b, cx| b.set(&workspace, &l, true, cx)));
+    ui.until_settled("on");
+}
+
+/// Ctrl/Cmd+click `plus` chars into the first `needle` of `file`, the way a
+/// hand does, and say what the user saw: the verdict and the screen after
+/// (`None` when the text isn't there or never shows).
+fn click(ui: &mut Ui, file: &str, needle: &str, plus: usize) -> Option<(&'static str, String)> {
+    // Back to the file, with the target on screen.
+    let tab = ui.open(file);
+    let editor = ui.editor(&tab);
+    let text = ui.cx.read(|cx| editor.read(cx).text(cx));
+    let Some(found) = text.find(needle) else {
+        eprintln!("CLICK {needle:?}: not in the file");
+        return None;
+    };
+    let offset = found + plus;
+    // The last click's notice or picker away.
+    ui.frame(|window, cx| {
+        if let Some(nav) = Navigator::for_window(window, cx) {
+            nav.update(cx, |nav, cx| nav.dismiss(window, cx));
+        }
+    });
+    ui.frame(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.focus(window, cx);
+            e.set_selections(&[0..0], cx);
+            e.reveal(offset..offset + 1, window, cx);
+        })
+    });
+    let mut point = None;
+    for _ in 0..50 {
+        ui.pump();
+        point = ui
+            .cx
+            .read(|cx| editor.read(cx).bounds_of(offset..offset + 1, cx))
+            .map(|b| b.center());
+        if point.is_some() {
+            break;
+        }
+    }
+    let Some(point) = point else {
+        eprintln!("CLICK {needle:?}: never on screen");
+        return None;
+    };
+    let before = ui.screen();
+    let secondary = ui.cx.update(|cx| Modifiers::secondary_key(cx));
+    let mut vcx = VisualTestContext::from_window(ui.window, &ui.cx);
+    // A hand's way (#785): the pointer rests on the word, then the
+    // modifier goes down and it clicks without moving. COQO_CLICK_MOVING
+    // moves the pointer with the modifier held instead.
+    let still = env("COQO_CLICK_MOVING").is_none();
+    vcx.simulate_mouse_move(
+        point,
+        None,
+        if still { Modifiers::none() } else { secondary },
+    );
+    ui.pump();
+    if still {
+        vcx.simulate_modifiers_change(secondary);
+        ui.pump();
+    }
+    vcx.simulate_click(point, secondary);
+    let t = Instant::now();
+    let mut seen = vec![];
+    while t.elapsed() < ANSWER {
+        ui.pump();
+        let s = ui.screen();
+        if seen.last() != Some(&s) {
+            eprintln!("  [{:5.2}s] {s}", t.elapsed().as_secs_f64());
+            seen.push(s.clone());
+        }
+        // Settled: no longer busy and something showed, for 3 s.
+        if !s.contains("busy=true") && s != before && t.elapsed() > Duration::from_secs(3) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let after = ui.screen();
+    let verdict = if after == before {
+        "NOTHING"
+    } else if after.contains("notice=Some") {
+        "NOTICE"
+    } else if after.contains("picker=Some") {
+        "PICKER"
+    } else if !after.starts_with(&format!("file {file} ")) {
+        "MOVED (another tab)"
+    } else if after.split(" | ").next() != before.split(" | ").next() {
+        "MOVED (same file)"
+    } else {
+        "CHANGED, NOT MOVED"
+    };
+    println!("CLICK {needle:?}+{plus}: {verdict}\n  before: {before}\n  after:  {after}");
+    Some((verdict, after))
+}
+
 #[test]
-#[ignore = "a real Java or Kotlin server; COQO_REAL_SERVERS=1 (see the module docs)"]
+#[ignore = "a real language server; COQO_REAL_SERVERS=1 (see the module docs)"]
 fn jvm_click_in_the_ui() {
     if env("COQO_REAL_SERVERS").is_none() {
         eprintln!("skipped: set COQO_REAL_SERVERS=1");
@@ -238,126 +388,156 @@ fn jvm_click_in_the_ui() {
     let file = env("COQO_CLICK_FILE").expect("COQO_CLICK_FILE");
     let clicks = env("COQO_CLICK_AT").expect("COQO_CLICK_AT");
     let mut ui = open_ui(project, data, &lang);
+    turn_on(&mut ui);
 
-    // The bolt's own switch, as the popover's toggle calls it.
-    ui.wait_for("the bolt's row", ANSWER, |ui| ui.row().is_some());
-    eprintln!("ROW before: {:?}", ui.row());
-    let (workspace, _) = ui.workspace().unwrap();
-    let bolt = ui
-        .cx
-        .read(|cx| crate::intellisense::Bolt::global(cx).unwrap());
-    let l = lang.clone();
-    ui.cx
-        .update(|cx| bolt.update(cx, |b, cx| b.set(&workspace, &l, true, cx)));
-    let t0 = Instant::now();
-    let mut last = None;
-    loop {
+    let _tab = ui.open(&file);
+    // COQO_CLICK_SETTLE: wait for the server to load the file's project too.
+    if env("COQO_CLICK_SETTLE").is_some() {
         ui.pump();
-        let row = ui.row();
-        let now = row
-            .as_ref()
-            .map(|r| (r.server.clone(), r.state, r.message.clone()));
-        if now != last {
-            eprintln!("[{:6.1}s] ROW {now:?}", t0.elapsed().as_secs_f64());
-            last = now;
-        }
-        if row
-            .as_ref()
-            .is_some_and(|r| matches!(r.state, LanguageState::Ready | LanguageState::Failed))
-        {
-            break;
-        }
-        assert!(t0.elapsed() < LOAD, "never Ready: {row:?}");
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_secs(2));
+        ui.until_settled("file open");
     }
-
-    let tab = ui.open(&file);
-    let editor = ui.editor(&tab);
-    let text = ui.cx.read(|cx| editor.read(cx).text(cx));
+    // COQO_CLICK_IDLE=<seconds>: watch the row that long before clicking
+    // (a server that keeps crashing, #825).
+    if let Some(idle) = env("COQO_CLICK_IDLE").and_then(|s| s.parse::<u64>().ok()) {
+        let t0 = Instant::now();
+        let mut last = None;
+        while t0.elapsed() < Duration::from_secs(idle) {
+            ui.pump();
+            let now = ui.row().map(|r| (r.state, r.message));
+            if now != last {
+                eprintln!("[{:6.1}s] ROW (idle) {now:?}", t0.elapsed().as_secs_f64());
+                last = now;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     let mut silent = Vec::new();
     for spec in clicks.split(';').filter(|s| !s.is_empty()) {
         let (needle, plus) = spec.rsplit_once('@').unwrap_or((spec, "1"));
         let plus: usize = plus.parse().unwrap();
-        let Some(found) = text.find(needle) else {
-            eprintln!("CLICK {needle:?}: not in the file");
-            continue;
-        };
-        let offset = found + plus;
-        // Back to the file, with the target on screen.
-        let tab = ui.open(&file);
-        let editor = ui.editor(&tab);
-        ui.frame(|window, cx| {
-            editor.update(cx, |e, cx| {
-                e.focus(window, cx);
-                e.set_selections(&[0..0], cx);
-                e.reveal(offset..offset + 1, window, cx);
-            })
-        });
-        let mut point = None;
-        for _ in 0..50 {
-            ui.pump();
-            point = ui
-                .cx
-                .read(|cx| editor.read(cx).bounds_of(offset..offset + 1, cx))
-                .map(|b| b.center());
-            if point.is_some() {
-                break;
-            }
-        }
-        let Some(point) = point else {
-            eprintln!("CLICK {needle:?}: never on screen");
-            continue;
-        };
-        let before = ui.screen();
-        let secondary = ui.cx.update(|cx| Modifiers::secondary_key(cx));
-        let mut vcx = VisualTestContext::from_window(ui.window, &ui.cx);
-        // A hand's way (#785): the pointer rests on the word, then the
-        // modifier goes down and it clicks without moving. COQO_CLICK_MOVING
-        // moves the pointer with the modifier held instead.
-        let still = env("COQO_CLICK_MOVING").is_none();
-        vcx.simulate_mouse_move(
-            point,
-            None,
-            if still { Modifiers::none() } else { secondary },
-        );
-        ui.pump();
-        if still {
-            vcx.simulate_modifiers_change(secondary);
-            ui.pump();
-        }
-        vcx.simulate_click(point, secondary);
-        let t = Instant::now();
-        let mut seen = vec![];
-        while t.elapsed() < ANSWER {
-            ui.pump();
-            let s = ui.screen();
-            if seen.last() != Some(&s) {
-                eprintln!("  [{:5.2}s] {s}", t.elapsed().as_secs_f64());
-                seen.push(s.clone());
-            }
-            // Settled: no longer busy and something showed, or 5 s of the
-            // same.
-            if !s.contains("busy=true") && s != before && t.elapsed() > Duration::from_secs(3) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let after = ui.screen();
-        let verdict = if after == before {
-            "NOTHING"
-        } else if after.contains("notice=Some") {
-            "NOTICE"
-        } else if !after.starts_with(&format!("file {file} ")) {
-            "MOVED (another tab)"
-        } else if after.split(" | ").next() != before.split(" | ").next() {
-            "MOVED (same file)"
-        } else {
-            "CHANGED, NOT MOVED"
-        };
-        println!("CLICK {needle:?}+{plus}: {verdict}\n  before: {before}\n  after:  {after}");
-        if verdict == "NOTHING" || verdict == "CHANGED, NOT MOVED" {
+        if let Some((verdict, _)) = click(&mut ui, &file, needle, plus)
+            && matches!(verdict, "NOTHING" | "CHANGED, NOT MOVED")
+        {
             silent.push(needle.to_owned());
         }
     }
     assert!(silent.is_empty(), "clicks that showed nothing: {silent:?}");
+}
+
+/// A small TypeScript monorepo, written out, with what its clicks must
+/// reach: a relative import, a `paths` alias, a workspace package (linked
+/// into `node_modules` as npm does), a `.tsx` component, and a package's
+/// typings in `node_modules`. No install: the links and typings are
+/// written by hand.
+fn ts_monorepo(root: &std::path::Path) {
+    let write = |path: &str, text: &str| {
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    write(
+        "package.json",
+        r#"{ "name": "mono", "private": true, "workspaces": ["packages/*", "apps/*"] }"#,
+    );
+    write(
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "target": "ES2022", "module": "ESNext",
+  "moduleResolution": "Bundler", "strict": true, "jsx": "preserve", "baseUrl": ".",
+  "paths": { "@app/*": ["apps/web/src/*"] } },
+  "include": ["apps", "packages"] }"#,
+    );
+    write(
+        "packages/util/package.json",
+        r#"{ "name": "@mono/util", "version": "1.0.0", "types": "src/index.ts" }"#,
+    );
+    write(
+        "packages/util/src/index.ts",
+        "export function clamp(n: number, lo: number, hi: number): number {\n  \
+         return Math.min(hi, Math.max(lo, n));\n}\n",
+    );
+    write(
+        "node_modules/left-pad/package.json",
+        r#"{ "name": "left-pad", "version": "1.3.0", "types": "index.d.ts" }"#,
+    );
+    write(
+        "node_modules/left-pad/index.d.ts",
+        "declare function leftPad(text: string, length: number): string;\n\
+         export default leftPad;\n",
+    );
+    std::fs::create_dir_all(root.join("node_modules/@mono")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../../packages/util", root.join("node_modules/@mono/util"))
+        .unwrap();
+    write(
+        "apps/web/src/lib/math.ts",
+        "export function double(n: number): number {\n  return n * 2;\n}\n",
+    );
+    write(
+        "apps/web/src/lib/greet.ts",
+        "export function greet(name: string): string {\n  return `hello ${name}`;\n}\n",
+    );
+    write(
+        "apps/web/src/Badge.tsx",
+        "export function Badge(props: { label: string }) {\n  return props.label;\n}\n",
+    );
+    write(
+        "apps/web/src/main.tsx",
+        "import leftPad from \"left-pad\";\n\
+         import { clamp } from \"@mono/util\";\n\
+         import { greet } from \"@app/lib/greet\";\n\
+         import { double } from \"./lib/math\";\n\
+         import { Badge } from \"./Badge\";\n\
+         \n\
+         export const out = leftPad(greet(\"x\"), clamp(double(2), 0, 9));\n\
+         export const badge = <Badge label={out} />;\n",
+    );
+}
+
+/// TypeScript's Ctrl/Cmd+click on real vtsls, the way a hand does (#825):
+/// every kind of import lands on its definition. `COQO_CLICK_DATA` keeps
+/// vtsls between runs (it is installed on the first).
+#[test]
+#[ignore = "real vtsls; COQO_REAL_SERVERS=1 (see the module docs)"]
+fn ts_click_in_the_ui() {
+    if env("COQO_REAL_SERVERS").is_none() {
+        eprintln!("skipped: set COQO_REAL_SERVERS=1");
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    ts_monorepo(project.path());
+    let scratch = tempfile::tempdir().unwrap();
+    let data = env("COQO_CLICK_DATA").map_or_else(|| scratch.path().join("data"), PathBuf::from);
+    let mut ui = open_ui(project.path().to_path_buf(), data, "typescript");
+    turn_on(&mut ui);
+    let file = "apps/web/src/main.tsx";
+    let _tab = ui.open(file);
+    ui.pump();
+    std::thread::sleep(Duration::from_secs(1));
+    ui.until_settled("file open");
+    let row = ui.row().unwrap();
+    assert_eq!(row.state, LanguageState::Ready, "{row:?}");
+    let mut wrong = Vec::new();
+    for (needle, plus, lands) in [
+        (
+            "leftPad(greet",
+            2,
+            "file node_modules/left-pad/index.d.ts line 1:",
+        ),
+        ("clamp(double", 2, "file packages/util/src/index.ts line 1:"),
+        ("greet(\"x\")", 2, "file apps/web/src/lib/greet.ts line 1:"),
+        ("double(2)", 2, "file apps/web/src/lib/math.ts line 1:"),
+        ("<Badge", 2, "file apps/web/src/Badge.tsx line 1:"),
+        ("{ greet }", 3, "file apps/web/src/lib/greet.ts line 1:"),
+    ] {
+        match click(&mut ui, file, needle, plus) {
+            Some(("MOVED (another tab)", after)) if after.starts_with(lands) => {}
+            other => wrong.push(format!("{needle}: {other:?}, wanted {lands}")),
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "clicks that did not land:\n{}",
+        wrong.join("\n")
+    );
 }
