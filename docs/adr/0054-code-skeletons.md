@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-04
-- **Issue:** #851. Supersedes [ADR 0051](0051-text-only-skeletons.md). Amends [ADR 0035](0035-skeleton-plan-mode.md) (Decisions 6, 8, 9 and 10) and [ADR 0036](0036-skeletons.md) (the draft and the stored shape, *What a stub is*, validation, approving and editing), restoring much of what 0051 took out of them.
+- **Issue:** #851. Supersedes [ADR 0051](0051-text-only-skeletons.md). Amends [ADR 0035](0035-skeleton-plan-mode.md) (Decisions 6, 8, 9 and 10) and [ADR 0036](0036-skeletons.md) (the draft, *What a stub is*, validation and editing), and restores what 0051 took out of 0036's approval (writing the files, `SKELETON_CONFLICT`). It also amends [ADR 0021](0021-diff-view.md): the skeleton review is a view on the shared diff surface.
 
 ## Context
 
@@ -68,7 +68,7 @@ DecisionDraft { id, question, options[0 or 2..6], element_refs[1..], at? }
 - **`remove`** has neither. Its `role` says why.
 - **A decision's `at`** is a line of the first referenced element's new text that the decision's card sits on. Without it, the card sits on the element's first change.
 
-The stored `Element` keeps the path, change, `content` or `edits`, and a `baseHash` of the file it starts from (as ADR 0036 had). `skeletons/get` also serves each element's **proposed text**, with the user's draft applied (see *The review*).
+The daemon applies the edits when it checks the draft and stores each element as ADR 0036's `shape`: its path, change, `movedFrom`, `baseHash` (the file it starts from) and `stub`, now the file's whole **proposed text** (an `add`'s content, or the file with the edits applied). So the stored form, the user's draft, approval and the outcome's edits work on whole texts as before 0051, and `skeletons/get` serves the proposed text with the user's draft applied.
 
 ### Validation
 
@@ -78,7 +78,7 @@ Validation stays as ADR 0036 describes it: every problem is reported at once, wi
 - `modify` needs at least one edit, and its target must exist and be text. Every `old_text` occurs exactly once in turn; a miss or a repeat is reported with the edit's path and the number of matches. Edits that leave the file as it was are refused.
 - `move` needs a `moved_from` that differs from `path`. Its source must exist and its destination must be free. Its `edits` are checked like a `modify`'s.
 - `remove` takes no `content` and no `edits`.
-- A file has one element.
+- A file has one element, `modify` included: two elements' texts would each be written whole, and the second would undo the first.
 - `content` and each proposed text are at most 128 KiB.
 - A decision's `at` must occur exactly once in the element's proposed text.
 - `steps`, `kind`, `shape`, `flow` and `stub` are refused in a new proposal. The message says that a skeleton is code, and how to write it.
@@ -87,12 +87,13 @@ There is no check that the code compiles, and none that each body has a `TODO(sk
 
 ### The review
 
-- **Each element is a diff** in the code editor: the file as it is against the proposed text, as the stub diff of #656 showed it. It is read-only until the user edits. Unchanged runs are folded. `TODO(skeleton):` blocks are drawn as pseudo-code, set apart from the real code.
-- **Seen** is every changed hunk of the element on screen for about a second, or the user's tick in the outline (ADR 0035 Decision 9, as amended by #752). A removed file is seen by its header.
+- **It is the shared diff view.** The review is board 4's review surface (`DiffView`, ADR 0021) over a `SkeletonDiffSource`: the files as they are against the proposed texts, with a skeleton overlay for decisions, comments and the pseudo-code tint, as the walkthrough player shows a change. There is one code-review renderer, not one per feature. The text-row renderer of #610/#656 is removed.
+- **Each element is a file of that diff**, read-only. Unchanged runs are folded. `TODO(skeleton):` blocks are tinted as pseudo-code, set apart from the real code.
+- **Seen** is every changed line of the element on screen for about a second, or the user's tick (ADR 0035 Decision 9, as amended by #752). The tick is the diff view's *viewed* checkbox in its file list, so there is one seen control. A removed file is seen by its header.
 - **Decisions** are in-code cards on their `at` line, as before. Approve waits for every answer and every element seen. The daemon enforces this.
 - **Comments** go on any line of the proposed text.
-- **Editing is editing the code.** The proposed side is editable. The user's text is the element's draft, kept by the daemon (`skeletons/edit { element, text }`), never written to a file before approval. The outcome's `edits` are unified diffs of the draft against the proposal.
-- **The outline** lists the files, each with the declarations it adds or changes and its seen mark.
+- **Editing is editing the code.** A file can be switched to an editor on its proposed text, as the walkthrough player switches between editor and diff. The user's text is the element's draft, kept by the daemon (`skeletons/edit { element, stub }`), never written to a file before approval. The outcome's `edits` are unified diffs of the draft against the proposal.
+- **The side panel** keeps what is the skeleton's own: the intent, and the decisions with how many are answered.
 - **Size.** The review suggests a split above about **8 files or 400 changed lines**.
 - **Revisions.** A new revision shows each element against the one before it. Unchanged elements keep their seen mark, as ADR 0036 had.
 
@@ -133,11 +134,8 @@ A revision stored as text steps still loads. The review shows its steps as a lis
 - **The worktree holds the skeleton between approval and build.** Tests that reach a placeholder fail until it is filled in. Existing behaviour is unchanged, because the pseudo-code is comments.
 - **Approval can conflict again.** A file edited since the proposal, or one with unsaved edits, refuses the approval, as before 0051. That cost is accepted.
 - **Proposals are larger** than text steps, and so are revisions. That is accepted too: the point is confidence, not tokens.
+- **One review renderer.** The skeleton review, the walkthrough's diff mode and the diff review share `DiffView`. The diff body gained one more additive patch in the vendored gpui-component (the lines on screen), for seen.
 - **Nothing checks that it compiles.** A skeleton that doesn't compile is visible in the diff, and the build fixes it.
 - **The drift guard gets its signature check back** (#276, #277), and the walkthrough's grouping (#283) shows the approved declaration or pseudo-code block in each group's header.
-- **Follow-ups:**
-  - the daemon and protocol (the draft, validation, the proposed text, approval writing it);
-  - the review UI (the code diff, editing the code, seen per hunk, the outline);
-  - the `coqo-skeleton` skill, `/coqo:skeleton` and the evals;
-  - #276, #277 and #283, re-scoped to this ADR;
-  - board 9, which still shows text steps.
+- **Built with this ADR (#851):** the draft and its checks, approval writing the files, the review on the diff view, the `coqo-skeleton` skill (plugin 0.4.0) and `/coqo:skeleton`.
+- **Follow-ups:** #276, #277 and #283, re-scoped to this ADR; board 9 in the design canvas, which still shows text steps.
