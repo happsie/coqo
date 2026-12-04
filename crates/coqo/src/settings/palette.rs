@@ -8,15 +8,13 @@
 use std::rc::Rc;
 
 use coqo_ui::{
+    fuzzy::fuzzy,
     gpui::{App, SharedString, Task, Window},
     widgets::Icon,
 };
 
 use super::page::{NavEntry, nav_entries};
-use crate::{
-    chat::tab::composer::fuzzy,
-    commands::{PaletteItem, PaletteProvider, PaletteScope, palette},
-};
+use crate::commands::{PaletteItem, PaletteProvider, PaletteScope, palette};
 
 /// The mode's prefix.
 pub const PREFIX: &str = "#";

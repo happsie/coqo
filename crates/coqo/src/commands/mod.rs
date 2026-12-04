@@ -221,7 +221,7 @@ pub fn rank(query: &str, scope: &PaletteScope, cx: &App) -> Vec<PaletteItem> {
         .filter(|c| is_available(c, scope))
         .filter_map(|c| {
             let label = format!("{}: {}", c.category, c.title);
-            let (score, positions) = crate::chat::tab::composer::fuzzy(query, &label)?;
+            let (score, positions) = coqo_ui::fuzzy::fuzzy(query, &label)?;
             let title_at = c.category.len() + 2;
             let mut item = PaletteItem::new(c.id.clone(), c.title.clone());
             item.prefix = Some(c.category.clone());

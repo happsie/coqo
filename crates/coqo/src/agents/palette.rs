@@ -8,12 +8,13 @@
 use std::rc::Rc;
 
 use coqo_protocol::methods::{agents::SessionId, workspace::WorkspaceId};
+use coqo_ui::fuzzy::fuzzy;
 use coqo_ui::gpui::{App, SharedString, Task, Window};
 
 use super::{AgentTarget, ordered, title, workspace_name};
 use crate::{
     activity::AgentActivity,
-    chat::{state_name, tab::composer::fuzzy},
+    chat::state_name,
     commands::{PaletteItem, PaletteProvider, PaletteScope, palette},
 };
 

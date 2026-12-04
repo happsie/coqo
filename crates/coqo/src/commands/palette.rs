@@ -524,7 +524,7 @@ impl Palette {
                 }
                 items
                     .first()
-                    .and_then(|i| crate::chat::tab::composer::fuzzy(&query, &i.title))
+                    .and_then(|i| coqo_ui::fuzzy::fuzzy(&query, &i.title))
                     .map_or(0, |(s, _)| s)
             };
             sections.sort_by_key(|(p, items)| {

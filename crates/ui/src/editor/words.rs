@@ -293,36 +293,9 @@ pub(super) fn rank(prefix: &str, candidates: Vec<Candidate>) -> Vec<String> {
 /// How well `query` matches `word`: `None` when it doesn't. A prefix beats
 /// word-start matches (`fB` for `fooBar`), which beat a plain subsequence.
 fn fuzzy(query: &str, word: &str) -> Option<i32> {
-    if word.starts_with(query) {
-        return Some(1000);
-    }
-    let q: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-    let w: Vec<char> = word.chars().collect();
-    let lower: Vec<char> = word.chars().flat_map(char::to_lowercase).collect();
-    if lower.len() >= q.len() && lower[..q.len()] == q[..] {
-        return Some(900);
-    }
-    // A greedy subsequence match, preferring word starts.
-    let mut score = 100;
-    let mut at = 0;
-    let mut previous: Option<usize> = None;
-    for qc in &q {
-        let found = (at..lower.len()).find(|&i| lower[i] == *qc)?;
-        let boundary = found == 0
-            || matches!(w.get(found - 1), Some('_' | '-' | '$'))
-            || (w.get(found).is_some_and(|c| c.is_uppercase())
-                && w.get(found - 1).is_some_and(|c| c.is_lowercase()));
-        if boundary {
-            score += 30;
-        }
-        if previous.is_some_and(|p| p + 1 == found) {
-            score += 15;
-        }
-        score -= (found - at).min(10) as i32;
-        previous = Some(found);
-        at = found + 1;
-    }
-    Some(score + 10 - (w.len().saturating_sub(q.len())).min(10) as i32)
+    let options = crate::fuzzy::Options { prefix_bias: true };
+    let (score, _) = crate::fuzzy::fuzzy_with(query, word, options)?;
+    Some(score as i32)
 }
 
 #[cfg(test)]
