@@ -10,9 +10,11 @@
 //!   a save → `didSave`, unloaded → `didClose`, moved → closed and reopened
 //!   under the new path. A mirror that misses a change is reset from the
 //!   buffer's head.
-//! - **Watcher → servers.** `fs/changes` of a workspace with mirrored
-//!   buffers becomes `workspace/didChangeWatchedFiles` for the servers that
-//!   registered a matching watcher.
+//! - **Workspaces → servers.** A workspace the servers serve is followed:
+//!   its `fs/changes` become `workspace/didChangeWatchedFiles` for the
+//!   servers that registered a matching watcher; a root added or removed
+//!   reaches the manager; closed or removed, its servers stop and its
+//!   mirrors end (they start again if it opens again).
 //! - **Servers → files.** Rename, code actions and formatting go through the
 //!   buffers' write path ([`BufferService::replace_in_file_as`]): an open
 //!   buffer gets one `replace` (or `format`) change, refused if it moved on
@@ -36,6 +38,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use coqo_lsp_client::runtimes::Requirement;
@@ -44,11 +47,13 @@ use coqo_lsp_client::{
     ProvideProgress, ServerDef, registry,
 };
 use coqo_protocol::methods::buffer::{BufferId, OriginKind};
+use coqo_protocol::methods::codes;
 use coqo_protocol::methods::fs::ChangesParams;
 use coqo_protocol::methods::lsp::{self as lspm, Applied, ApplyFailure};
-use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
-use coqo_protocol::{Access, ErrorObject, RequestContext, Router};
+use coqo_protocol::methods::workspace::{EventsParams, RootId, WorkspaceEvent, WorkspaceId};
+use coqo_protocol::{Access, ErrorObject, EventStream, RequestContext, Router};
 use futures_util::StreamExt;
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
@@ -206,8 +211,14 @@ async fn confined(
 struct Tracked {
     workspace: WorkspaceId,
     path: PathBuf,
+    /// Which mirror task this is: a task whose entry was removed, or
+    /// replaced (the buffer moved), no longer touches the manager.
+    generation: u64,
     task: tokio::task::JoinHandle<()>,
 }
+
+/// Workspace closings seen at once, for [`LspService::closed_workspaces`].
+const CLOSINGS_SEEN: usize = 64;
 
 /// The daemon's language servers.
 #[derive(Debug)]
@@ -216,9 +227,13 @@ pub struct LspService {
     host: Arc<Host>,
     buffers: Arc<BufferService>,
     workspaces: Arc<WorkspaceService>,
-    /// Workspaces the manager knows (roots set, watcher followed).
+    /// Workspaces the manager knows (roots set, workspace followed).
     known: tokio::sync::Mutex<HashSet<WorkspaceId>>,
     tracked: Mutex<HashMap<BufferId, Tracked>>,
+    /// The next [`Tracked::generation`].
+    generations: AtomicU64,
+    /// Workspaces whose servers were stopped because they closed.
+    closed: broadcast::Sender<WorkspaceId>,
     shutdown: CancellationToken,
 }
 
@@ -251,6 +266,8 @@ impl LspService {
             workspaces,
             known: tokio::sync::Mutex::default(),
             tracked: Mutex::default(),
+            generations: AtomicU64::new(0),
+            closed: broadcast::channel(CLOSINGS_SEEN).0,
             shutdown: shutdown.clone(),
         });
         svc.follow_buffers();
@@ -274,14 +291,21 @@ impl LspService {
         &self.manager
     }
 
+    /// Each workspace whose servers stopped because it closed (or was
+    /// removed), so what decided to run them can decide again when it
+    /// opens.
+    pub fn closed_workspaces(&self) -> broadcast::Receiver<WorkspaceId> {
+        self.closed.subscribe()
+    }
+
     fn tracked(&self) -> MutexGuard<'_, HashMap<BufferId, Tracked>> {
         self.tracked.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     // ---- workspaces --------------------------------------------------------------
 
-    /// Tell the manager about `workspace` (its roots) and follow its
-    /// watcher, once.
+    /// Tell the manager about `workspace` (its roots), follow it, and
+    /// mirror its open buffers, once (and again after it closed).
     pub(crate) async fn ensure_workspace(
         self: &Arc<Self>,
         workspace: &WorkspaceId,
@@ -290,15 +314,36 @@ impl LspService {
         if known.contains(workspace) {
             return Ok(());
         }
+        // Before reading the roots, so a root added in between is not missed.
+        let events = self
+            .workspaces
+            .events(
+                EventsParams {
+                    workspace: Some(workspace.clone()),
+                },
+                None,
+            )
+            .await?;
         let roots = self.workspaces.roots(workspace.clone()).await?;
         self.manager.set_workspace(&workspace.0, roots.clone());
         known.insert(workspace.clone());
         drop(known);
-        self.follow_watcher(workspace.clone(), roots);
+        self.follow_workspace(workspace.clone(), roots, events.events);
+        // Buffers whose mirrors ended when it closed are mirrored again.
+        for (id, real, _) in self.buffers.open_buffers_in(workspace) {
+            self.track(id, workspace.clone(), real);
+        }
         Ok(())
     }
 
-    fn follow_watcher(self: &Arc<Self>, workspace: WorkspaceId, roots: Vec<(RootId, PathBuf)>) {
+    /// Follow `workspace` until it closes: its file changes to the
+    /// servers, its roots to the manager.
+    fn follow_workspace(
+        self: &Arc<Self>,
+        workspace: WorkspaceId,
+        mut roots: Vec<(RootId, PathBuf)>,
+        events: EventStream<WorkspaceEvent>,
+    ) {
         let me = Arc::downgrade(self);
         let shutdown = self.shutdown.clone();
         tokio::spawn(async move {
@@ -313,44 +358,101 @@ impl LspService {
                 )
                 .await;
             drop(svc);
-            let mut events = match feed {
-                Ok(f) => f.events,
+            let mut changes = match feed {
+                Ok(f) => Some(f.events),
                 Err(e) => {
                     tracing::debug!(workspace = %workspace.0, error = %e.message, "language servers cannot follow fs/changes");
-                    return;
+                    if e.code == codes::WORKSPACE_CLOSED {
+                        if let Some(svc) = me.upgrade() {
+                            svc.close_workspace(&workspace).await;
+                        }
+                        return;
+                    }
+                    None
                 }
             };
+            let mut events = Some(events);
             loop {
-                let item = tokio::select! {
+                tokio::select! {
                     () = shutdown.cancelled() => return,
-                    item = events.next() => item,
-                };
-                let Some(item) = item else { break };
-                let Ok(batch) = item else { continue };
-                let Some(svc) = me.upgrade() else { return };
-                let c = batch.event;
-                let Some((_, root)) = roots.iter().find(|(id, _)| *id == c.root) else {
-                    continue;
-                };
-                let paths: Vec<PathBuf> = c.paths.iter().map(|p| root.join(p)).collect();
-                let changes = tokio::task::spawn_blocking(move || {
-                    paths
-                        .into_iter()
-                        .map(|p| {
-                            let exists = p.exists();
-                            (p, exists)
+                    item = next_of(&mut changes) => {
+                        // The watcher stopped: the workspace closed.
+                        let Some(item) = item else { break };
+                        let Ok(batch) = item else { continue };
+                        let Some(svc) = me.upgrade() else { return };
+                        let c = batch.event;
+                        let Some((_, root)) = roots.iter().find(|(id, _)| *id == c.root) else {
+                            continue;
+                        };
+                        let paths: Vec<PathBuf> = c.paths.iter().map(|p| root.join(p)).collect();
+                        let changed = tokio::task::spawn_blocking(move || {
+                            paths
+                                .into_iter()
+                                .map(|p| {
+                                    let exists = p.exists();
+                                    (p, exists)
+                                })
+                                .collect::<Vec<_>>()
                         })
-                        .collect::<Vec<_>>()
-                })
-                .await
-                .unwrap_or_default();
-                svc.manager.files_changed(&workspace.0, &changes);
+                        .await
+                        .unwrap_or_default();
+                        svc.manager.files_changed(&workspace.0, &changed);
+                    }
+                    item = next_of(&mut events) => {
+                        let Some(svc) = me.upgrade() else { return };
+                        match item {
+                            Some(Ok(e)) => match e.event {
+                                WorkspaceEvent::Changed { workspace: info } => {
+                                    roots = info
+                                        .roots
+                                        .iter()
+                                        .map(|r| (r.id, PathBuf::from(&r.path)))
+                                        .collect();
+                                    svc.manager.set_workspace(&workspace.0, roots.clone());
+                                }
+                                WorkspaceEvent::Closed { .. } | WorkspaceEvent::Removed { .. } => {
+                                    break;
+                                }
+                                _ => {}
+                            },
+                            // Some were missed: read the roots again.
+                            Some(Err(_)) => {
+                                if let Ok(now) = svc.workspaces.roots(workspace.clone()).await {
+                                    roots = now;
+                                    svc.manager.set_workspace(&workspace.0, roots.clone());
+                                }
+                            }
+                            None => events = None,
+                        }
+                    }
+                }
             }
-            // The workspace was closed.
             if let Some(svc) = me.upgrade() {
-                svc.known.lock().await.remove(&workspace);
+                svc.close_workspace(&workspace).await;
             }
         });
+    }
+
+    /// `workspace` closed (or was removed): forget it, end its mirrors and
+    /// stop its servers. [`Self::ensure_workspace`] starts over if it opens
+    /// again.
+    async fn close_workspace(&self, workspace: &WorkspaceId) {
+        let stopping = {
+            let mut known = self.known.lock().await;
+            if !known.remove(workspace) {
+                return;
+            }
+            self.tracked().retain(|_, t| {
+                let ends = t.workspace == *workspace;
+                if ends {
+                    t.task.abort();
+                }
+                !ends
+            });
+            self.manager.close_workspace(&workspace.0)
+        };
+        let _ = self.closed.send(workspace.clone());
+        stopping.await;
     }
 
     // ---- buffers -----------------------------------------------------------------
@@ -429,6 +531,7 @@ impl LspService {
         if tracked.contains_key(&id) {
             return;
         }
+        let generation = self.generations.fetch_add(1, Ordering::Relaxed);
         let me = Arc::downgrade(self);
         let ws = workspace.clone();
         let task = tokio::spawn(async move {
@@ -437,24 +540,37 @@ impl LspService {
                 tracing::debug!(workspace = %ws.0, error = %e.message, "no language servers for a buffer");
                 return;
             }
-            svc.mirror(id, ws).await;
+            svc.mirror(id, ws, generation).await;
         });
         tracked.insert(
             id,
             Tracked {
                 workspace,
                 path: real,
+                generation,
                 task,
             },
         );
     }
 
-    fn path_of(&self, id: BufferId) -> Option<PathBuf> {
-        self.tracked().get(&id).map(|t| t.path.clone())
+    /// Run `f` on buffer `id`'s path if mirror `generation` is still its
+    /// mirror; `false` if it isn't. Under the lock [`Self::untrack`] takes,
+    /// so an unload or a move can't fall between the check and `f`: `f`
+    /// never opens a document that nothing would close.
+    fn as_mirror(&self, id: BufferId, generation: u64, f: impl FnOnce(&Path)) -> bool {
+        let tracked = self.tracked();
+        match tracked.get(&id) {
+            Some(t) if t.generation == generation => {
+                f(&t.path);
+                true
+            }
+            _ => false,
+        }
     }
 
-    /// Follow buffer `id`'s changes into its mirror until it is unloaded.
-    async fn mirror(self: &Arc<Self>, id: BufferId, ws: WorkspaceId) {
+    /// Follow buffer `id`'s changes into its mirror (`generation`) until it
+    /// is unloaded, moved, or its workspace closes.
+    async fn mirror(self: &Arc<Self>, id: BufferId, ws: WorkspaceId, generation: u64) {
         // Subscribe before reading the head, so no change falls between.
         let Ok(mut changes) = self.buffers.follow_changes(id) else {
             return;
@@ -462,16 +578,25 @@ impl LspService {
         let Ok((mut rev, text)) = self.buffers.head(id) else {
             return;
         };
-        let Some(path) = self.path_of(id) else { return };
-        self.manager.open_doc(&ws.0, &path, &text, rev);
+        let reset = |text: &str, r: u64| {
+            self.as_mirror(id, generation, |path| {
+                self.manager.reset_doc(&ws.0, path, text, r);
+            })
+        };
+        if !self.as_mirror(id, generation, |path| {
+            self.manager.open_doc(&ws.0, path, &text, rev);
+        }) {
+            return;
+        }
         while let Some(item) = changes.next().await {
-            let Some(path) = self.path_of(id) else { return };
             let change = match item {
                 Ok(c) => c.event,
                 Err(_) => {
                     // Lagged: start over from the head.
                     if let Ok((r, text)) = self.buffers.head(id) {
-                        self.manager.reset_doc(&ws.0, &path, &text, r);
+                        if !reset(&text, r) {
+                            return;
+                        }
                         rev = r;
                     }
                     continue;
@@ -480,31 +605,52 @@ impl LspService {
             if change.rev <= rev {
                 continue;
             }
-            let ok = change.rev == rev + 1
-                && self
-                    .manager
-                    .change_doc(&ws.0, &path, &change.edits, change.rev)
-                    .is_ok();
+            let mut ok = false;
+            if !self.as_mirror(id, generation, |path| {
+                ok = change.rev == rev + 1
+                    && self
+                        .manager
+                        .change_doc(&ws.0, path, &change.edits, change.rev)
+                        .is_ok();
+            }) {
+                return;
+            }
             if ok {
                 rev = change.rev;
             } else if let Ok((r, text)) = self.buffers.head(id) {
                 tracing::debug!(buffer = %id, "a language-server mirror missed a change; resetting it");
-                self.manager.reset_doc(&ws.0, &path, &text, r);
+                if !reset(&text, r) {
+                    return;
+                }
                 rev = r;
             }
-            if change.origin.kind == OriginKind::Save {
-                self.manager.save_doc(&ws.0, &path);
+            if change.origin.kind == OriginKind::Save
+                && !self.as_mirror(id, generation, |path| self.manager.save_doc(&ws.0, path))
+            {
+                return;
             }
         }
         // Unloaded.
-        self.untrack(id, &ws);
+        self.untrack_mirror(id, &ws, Some(generation));
     }
 
     fn untrack(&self, id: BufferId, workspace: &WorkspaceId) {
-        let Some(t) = self.tracked().remove(&id) else {
+        self.untrack_mirror(id, workspace, None);
+    }
+
+    /// Stop mirroring buffer `id` (only if its mirror is `generation`, when
+    /// given) and close its document.
+    fn untrack_mirror(&self, id: BufferId, workspace: &WorkspaceId, generation: Option<u64>) {
+        let mut tracked = self.tracked();
+        if generation.is_some_and(|g| tracked.get(&id).is_none_or(|t| t.generation != g)) {
+            return;
+        }
+        let Some(t) = tracked.remove(&id) else {
             return;
         };
         t.task.abort();
+        // Under the lock: a mirror of the same path opened after this one
+        // is not closed by it.
         self.manager.close_doc(&workspace.0, &t.path);
     }
 
@@ -517,10 +663,12 @@ impl LspService {
         from: &std::path::Path,
         to: PathBuf,
     ) {
-        let old = self.tracked().remove(&id);
-        if let Some(t) = old {
-            t.task.abort();
-            self.manager.close_doc(&workspace.0, from);
+        {
+            let mut tracked = self.tracked();
+            if let Some(t) = tracked.remove(&id) {
+                t.task.abort();
+                self.manager.close_doc(&workspace.0, from);
+            }
         }
         self.track(id, workspace, to);
     }
@@ -545,6 +693,14 @@ impl LspService {
             path: file.real,
             rev,
         })
+    }
+}
+
+/// The next item of `stream`; never, without one.
+async fn next_of<S: futures_util::Stream + Unpin>(stream: &mut Option<S>) -> Option<S::Item> {
+    match stream {
+        Some(s) => s.next().await,
+        None => std::future::pending().await,
     }
 }
 

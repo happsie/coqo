@@ -18,7 +18,9 @@ use coqo_protocol::methods::lsp::{
     self as lspm, AtParams, CommandSource, DocParams, LspEvent, Pos, RenameParams, ServerParams,
     ServerState, Target,
 };
-use coqo_protocol::methods::workspace::{OpenParams, RootId, WorkspaceId};
+use coqo_protocol::methods::workspace::{
+    AddRootParams, OpenParams, RootId, WorkspaceId, WorkspaceParams,
+};
 use coqo_protocol::server::{Server, ServerConfig};
 use coqo_protocol::{Client, ClientConfig, Router};
 use coqo_storage::DataDirs;
@@ -38,6 +40,7 @@ struct Env {
     root_id: RootId,
     workspace: WorkspaceId,
     buffers: Arc<BufferService>,
+    workspaces: Arc<WorkspaceService>,
     lsp: Arc<LspService>,
     client: Client,
     shutdown: CancellationToken,
@@ -129,6 +132,7 @@ impl Env {
             root_id,
             workspace,
             buffers,
+            workspaces,
             lsp,
             client,
             shutdown,
@@ -506,4 +510,104 @@ async fn a_hierarchy_handle_is_stale_after_stop_and_start() {
         e.rpc().unwrap().code,
         coqo_protocol::methods::codes::LSP_STALE_HANDLE
     );
+}
+
+/// Wait until `check` holds.
+async fn wait_until(what: &str, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !check() {
+        assert!(Instant::now() < deadline, "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A root added after the servers began serving the workspace: its files
+/// get a server too (the manager learns the root).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_root_added_later_gets_its_servers() {
+    let env = Env::new().await;
+    let ws = env.workspace.clone();
+    let a = env.open("src/a.ma").await;
+    let _watching = env
+        .client
+        .subscribe::<bufm::Changes>(bufm::ChangesParams { buffer: a.buffer }, None)
+        .await
+        .unwrap();
+    env.start_mock().await;
+    env.wait_for("textDocument/didOpen", "src/a.ma").await;
+
+    let other = env.root.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("mock.root"), "").unwrap();
+    std::fs::write(other.join("c.ma"), "fn other\n").unwrap();
+    let info = env
+        .workspaces
+        .add_root(AddRootParams {
+            id: ws.clone(),
+            path: other.to_string_lossy().into_owned(),
+            name: None,
+        })
+        .await
+        .unwrap();
+    let other_id = info
+        .roots
+        .iter()
+        .find(|r| Path::new(&r.path) == other)
+        .unwrap()
+        .id;
+    let c = env
+        .client
+        .request::<bufm::Open>(bufm::OpenParams {
+            workspace: ws.clone(),
+            root: other_id,
+            path: "c.ma".into(),
+            replica: None,
+        })
+        .await
+        .unwrap();
+    let _watching_c = env
+        .client
+        .subscribe::<bufm::Changes>(bufm::ChangesParams { buffer: c.buffer }, None)
+        .await
+        .unwrap();
+    wait_until("the new root's file got no server", || {
+        env.lsp.manager().pid_of(&ws.0, "mock", &other).is_some()
+    })
+    .await;
+}
+
+/// Closing the workspace stops its servers; opened again, the buffers
+/// still open are mirrored again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn closing_the_workspace_stops_its_servers() {
+    let env = Env::new().await;
+    let ws = env.workspace.clone();
+    let a = env.open("src/a.ma").await;
+    let _watching = env
+        .client
+        .subscribe::<bufm::Changes>(bufm::ChangesParams { buffer: a.buffer }, None)
+        .await
+        .unwrap();
+    env.start_mock().await;
+    env.wait_for("textDocument/didOpen", "src/a.ma").await;
+
+    env.workspaces
+        .close(WorkspaceParams { id: ws.clone() })
+        .await
+        .unwrap();
+    wait_until("the server still runs", || {
+        !env.lsp.manager().is_enabled(&ws.0, "mock")
+            && env.lsp.manager().pid_of(&ws.0, "mock", &env.root).is_none()
+    })
+    .await;
+
+    env.workspaces
+        .open_workspace(OpenParams {
+            id: Some(ws.clone()),
+            ..OpenParams::default()
+        })
+        .await
+        .unwrap();
+    env.start_mock().await;
+    env.wait_for("textDocument/didOpen", "src/a.ma").await;
 }

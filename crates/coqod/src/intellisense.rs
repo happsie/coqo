@@ -44,8 +44,8 @@
 //!   workspace's state, so it survives restarts), else
 //!   `intellisense.<language>.enabled` in the workspace's `.coqo/settings.toml`,
 //!   else in the user's settings, else off. The first `intellisense/list`
-//!   for a workspace starts what should be on; a settings change applies at
-//!   once.
+//!   for a workspace starts what should be on (again after the workspace
+//!   closed, which stops its servers); a settings change applies at once.
 //! - **Off** stops the server cleanly (`shutdown`, `exit`), freeing its
 //!   memory. Servers keep their own index caches on disk (their cache
 //!   folders, never removed here), so turning a language on again is
@@ -97,6 +97,7 @@ use coqo_protocol::methods::workspace::{SetStateParams, WorkspaceId, WorkspacePa
 use coqo_protocol::{Access, ErrorObject, Router, SeqLog};
 use futures_util::StreamExt as _;
 use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 
 use crate::lsp::LspService;
@@ -474,7 +475,11 @@ impl Default for IntellisenseConfig {
 #[derive(Debug)]
 struct Ws {
     /// Its switches and peaks were loaded, and what should run was started.
+    /// Cleared when the workspace closes (its servers stopped).
     applied: bool,
+    /// Its servers' events are followed (once: the manager keeps them
+    /// across a close).
+    followed: bool,
     /// The bolt's switches (persisted).
     switches: BTreeMap<String, bool>,
     /// The most memory each language took (persisted).
@@ -497,6 +502,7 @@ impl Default for Ws {
     fn default() -> Self {
         Self {
             applied: false,
+            followed: false,
             switches: BTreeMap::new(),
             peaks: BTreeMap::new(),
             woken: HashMap::new(),
@@ -550,8 +556,45 @@ impl IntellisenseService {
             shutdown,
         });
         svc.follow_settings();
+        svc.follow_closings();
         svc.sweep();
         svc
+    }
+
+    /// A workspace closed and its servers stopped ([`LspService`]): what
+    /// it runs is decided again when it is next used, and agents' wakes
+    /// in it are over.
+    fn follow_closings(self: &Arc<Self>) {
+        let mut closed = self.lsp.closed_workspaces();
+        let me = Arc::downgrade(self);
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                let item = tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    item = closed.recv() => item,
+                };
+                let Some(svc) = me.upgrade() else { return };
+                let gone: Vec<WorkspaceId> = match item {
+                    Ok(ws) => vec![ws],
+                    // Missed some: decide again everywhere (it is the same
+                    // for a workspace still open).
+                    Err(RecvError::Lagged(_)) => svc.state().keys().cloned().collect(),
+                    Err(RecvError::Closed) => return,
+                };
+                for ws in gone {
+                    {
+                        let _apply = svc.apply.lock().await;
+                        if let Some(w) = svc.state().get_mut(&ws) {
+                            w.applied = false;
+                            w.woken.clear();
+                            w.counts = None;
+                        }
+                    }
+                    svc.changed(&ws, None);
+                }
+            }
+        });
     }
 
     fn state(&self) -> MutexGuard<'_, HashMap<WorkspaceId, Ws>> {
@@ -698,7 +741,7 @@ impl IntellisenseService {
             .get(PEAKS_KEY)
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
-        {
+        let follow = {
             let mut st = self.state();
             let ws = st.entry(workspace.clone()).or_default();
             if ws.applied {
@@ -707,8 +750,11 @@ impl IntellisenseService {
             ws.applied = true;
             ws.switches = switches;
             ws.peaks = peaks;
+            !std::mem::replace(&mut ws.followed, true)
+        };
+        if follow {
+            self.follow_servers(workspace.clone());
         }
-        self.follow_servers(workspace.clone());
         self.apply_all(workspace).await;
         Ok(())
     }
@@ -1378,11 +1424,19 @@ impl IntellisenseService {
         main: Option<Arc<ServerDef>>,
         companions: Vec<Arc<ServerDef>>,
     ) {
-        {
+        // What is being installed already is not installed twice; the rest
+        // is: the language's own server may go missing (an expired copy,
+        // #817) while its companions install.
+        let (main, companions) = {
             let mut st = self.state();
             let ws = st.entry(workspace.clone()).or_default();
-            if ws.installing.contains_key(&language) || ws.companions_installing.contains(&language)
-            {
+            let main = main.filter(|_| !ws.installing.contains_key(&language));
+            let companions = if ws.companions_installing.contains(&language) {
+                Vec::new()
+            } else {
+                companions
+            };
+            if main.is_none() && companions.is_empty() {
                 return;
             }
             if main.is_some() {
@@ -1392,7 +1446,9 @@ impl IntellisenseService {
                 ws.companions_installing.insert(language.clone());
             }
             ws.errors.remove(&language);
-        }
+            (main, companions)
+        };
+        let installs_companions = !companions.is_empty();
         let me = Arc::downgrade(self);
         let (w, l) = (workspace.clone(), language.clone());
         let progress: InstallProgress = Arc::new(move |p: Progress| {
@@ -1453,7 +1509,9 @@ impl IntellisenseService {
             {
                 let mut st = svc.state();
                 let ws = st.entry(workspace.clone()).or_default();
-                ws.companions_installing.remove(&language);
+                if installs_companions {
+                    ws.companions_installing.remove(&language);
+                }
                 if !failed.is_empty() {
                     ws.errors.insert(language.clone(), failed.join(" "));
                 }
@@ -1560,6 +1618,8 @@ impl IntellisenseService {
                     .or_default()
                     .woken
                     .remove(&lang.id);
+                // The wake started its companions: asleep again, they stop.
+                self.apply(workspace, &lang.id).await;
             }
             return Err(AgentRefusal {
                 reason: RefusalReason::NotInstalled,
