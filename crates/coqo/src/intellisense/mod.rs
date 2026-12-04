@@ -661,6 +661,7 @@ pub fn detail(lang: &LanguageInfo) -> String {
             None => "indexing…".to_owned(),
         },
         LanguageState::Ready => "indexed".to_owned(),
+        LanguageState::Failed if lang.expired => "expired".to_owned(),
         LanguageState::Failed => "stopped after crashes".to_owned(),
         LanguageState::Missing => match &lang.needs {
             Some(needs) => needs.label.clone(),
@@ -729,6 +730,8 @@ pub fn state_word(lang: &LanguageInfo) -> String {
             None => "indexing".to_owned(),
         },
         LanguageState::Ready => "ready".to_owned(),
+        // Its server's build has expired and nothing replaces it (#817).
+        LanguageState::Failed if lang.expired => "expired".to_owned(),
         LanguageState::Failed => "stopped".to_owned(),
         LanguageState::Missing => "missing".to_owned(),
         LanguageState::Installing => {
@@ -753,8 +756,9 @@ pub fn installing_what(lang: &LanguageInfo) -> Option<String> {
 }
 
 /// The row's tooltip: [`detail`], then what Install fetches, why it can't
-/// install, where a server you bring was looked for (#515), and the
-/// server's own words, one per line.
+/// install, where a server you bring was looked for (#515), the server's
+/// own words, and which copy of it runs and why another was skipped
+/// (#817), one per line.
 pub fn row_tooltip(
     lang: &LanguageInfo,
     confirm: Option<&str>,
@@ -763,10 +767,16 @@ pub fn row_tooltip(
 ) -> String {
     let mut lines = vec![detail(lang)];
     lines.extend(
-        [confirm, blocked, searched, lang.message.as_deref()]
-            .into_iter()
-            .flatten()
-            .map(str::to_owned),
+        [
+            confirm,
+            blocked,
+            searched,
+            lang.message.as_deref(),
+            lang.note.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::to_owned),
     );
     lines.join("\n")
 }

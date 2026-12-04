@@ -129,6 +129,16 @@ pub struct LanguageInfo {
     /// ([`Answer`]): trust a Gradle wrapper (#687).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<super::lsp::Ask>,
+    /// Which copy of its server runs and why another was skipped, for the
+    /// tooltip; not a problem (#817): "Your kotlin-lsp at <path> has
+    /// expired; using Coqo's."
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The copy of its server that would run has expired and doesn't run
+    /// (#817: the user's `lsp.<id>.command` names it, or Coqo's own did):
+    /// the row says "expired", and `message` what to do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
 }
 
 /// A server the user brings themselves: what to say, and where its docs
@@ -306,6 +316,8 @@ mod tests {
             stalled: false,
             log: None,
             ask: None,
+            note: None,
+            expired: false,
         };
         assert_eq!(
             serde_json::to_value(&l).unwrap(),

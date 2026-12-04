@@ -63,6 +63,13 @@
 //!   line), or why Coqo can't install it here. [`NoInstaller`] is the
 //!   installer of a daemon built without one: it refuses with
 //!   `UNSUPPORTED`.
+//! - **An expired copy** (#817): when the copy of a server found first
+//!   says its build has expired (an old kotlin-lsp on `PATH`), the manager
+//!   skips it; if nothing else is found, its instance is `Missing` and the
+//!   server is installed here as for a language switched on, then started.
+//!   The row's tooltip says which copy runs and why ([`LanguageInfo::note`]);
+//!   one the user's setting names, or Coqo's own, isn't replaced: the row
+//!   says "expired" ([`LanguageInfo::expired`]) and what to do.
 //! - **What a server needs** before it starts (#687: a JDK, Maven) is
 //!   installed as the instance starts; meanwhile the row is *Installing*
 //!   and says what ("Installing JDK 17 for this Gradle build"), and a
@@ -725,7 +732,22 @@ impl IntellisenseService {
                 let Some(item) = item else { return };
                 let Some(svc) = me.upgrade() else { return };
                 let server = match item {
-                    Ok(e) => changed_server(&mut states, e.event),
+                    Ok(e) => {
+                        // A running server's program is gone: an expired
+                        // copy was skipped and nothing else is found
+                        // (#817). Install Coqo's, as for a missing server.
+                        if let LspEvent::State {
+                            server,
+                            state: ServerState::Missing,
+                            ..
+                        } = &e.event
+                        {
+                            let (svc, ws, server) =
+                                (Arc::clone(&svc), workspace.clone(), server.clone());
+                            tokio::spawn(async move { svc.install_gone(&ws, &server).await });
+                        }
+                        changed_server(&mut states, e.event)
+                    }
                     // Lagged: something changed.
                     Err(_) => {
                         svc.changed(&workspace, None);
@@ -739,6 +761,34 @@ impl IntellisenseService {
                 }
             }
         });
+    }
+
+    /// `server` was running in `workspace` and its program is gone (#817:
+    /// the copy found has expired, and no other is): install it in the
+    /// background as switching its language on does, if its language is on
+    /// or awake, runs it, and Coqo can install it. It starts once
+    /// installed.
+    async fn install_gone(self: &Arc<Self>, workspace: &WorkspaceId, server: &str) {
+        let Some(lang) = self.all.iter().find(|l| l.serves(server)).cloned() else {
+            return;
+        };
+        let (on, _) = self.wanted(workspace, &lang.id);
+        let awake = self
+            .state()
+            .get(workspace)
+            .is_some_and(|w| w.woken.contains_key(&lang.id));
+        let Some(def) = lang.servers.iter().find(|s| s.id == server).cloned() else {
+            return;
+        };
+        if !(on || awake) || !self.installer.can_install(&def) {
+            return;
+        }
+        if self.pick(workspace, &lang).await.map(|s| s.id.clone()) != Some(def.id.clone()) {
+            return;
+        }
+        tracing::info!(workspace = %workspace.0, server, "a running language server's program is gone; installing Coqo's");
+        self.spawn_install(workspace.clone(), lang.id.clone(), Some(def), Vec::new());
+        self.changed(workspace, Some(&lang.id));
     }
 
     /// Start or stop every language's server as it should be.
@@ -1080,6 +1130,27 @@ impl IntellisenseService {
                     .flatten()
             })
             .or_else(|| (picked && missing).then(|| missing_pick(lang, &server)));
+        // Its copies that expired (#817): the one in use can't run, and the
+        // row says so; one skipped for another is a note for the tooltip.
+        let expired_note = info.and_then(|i| {
+            let expired: Vec<std::path::PathBuf> = i
+                .command
+                .expired
+                .iter()
+                .map(std::path::PathBuf::from)
+                .collect();
+            coqo_lsp_client::registry::expired_note(
+                &server.id,
+                &expired,
+                i.command.path.as_deref().map(Path::new),
+                i.command.source,
+            )
+        });
+        let (message, note, expired) = match expired_note {
+            Some((text, true)) => (message.or(Some(text)), None, true),
+            Some((text, false)) => (message, Some(text), false),
+            None => (message, None, false),
+        };
         LanguageInfo {
             id: lang.id.clone(),
             name: lang.name.clone(),
@@ -1104,6 +1175,8 @@ impl IntellisenseService {
             stalled,
             log: instances.iter().find_map(|i| i.log.clone()),
             ask,
+            note,
+            expired,
         }
     }
 
@@ -1333,6 +1406,7 @@ impl IntellisenseService {
         tokio::spawn(async move {
             let mut main_ok = true;
             if let Some(server) = main {
+                let id = server.id.clone();
                 let result = svc.installer.install(server, progress).await;
                 {
                     let mut st = svc.state();
@@ -1344,6 +1418,14 @@ impl IntellisenseService {
                 }
                 main_ok = result.is_ok();
                 if main_ok {
+                    // Already on, its instances found nothing to run (an
+                    // expired copy skipped, #817): they start afresh.
+                    let manager = svc.lsp.manager();
+                    if manager.is_enabled(&workspace.0, &id)
+                        && let Err(e) = manager.start(&workspace.0, &id).await
+                    {
+                        tracing::warn!(workspace = %workspace.0, server = %id, error = %e.message, "a language server did not start after its install");
+                    }
                     svc.apply(&workspace, &language).await;
                 }
                 svc.changed(&workspace, Some(&language));

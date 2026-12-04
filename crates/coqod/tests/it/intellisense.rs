@@ -331,6 +331,7 @@ impl Env {
             ManagerConfig {
                 registry: options.registry.unwrap_or_else(registry),
                 path_env: Some(path),
+                managed_dir: Some(dir.path().join("managed")),
                 probe: false,
                 idle_after: None,
                 ..ManagerConfig::default()
@@ -1411,4 +1412,119 @@ async fn a_conditional_addition_runs_only_with_its_marker() {
     env.set("kotlin", false).await;
     wait_gone(pid).await;
     assert!(!m.is_enabled(&ws, "kotlin-detekt"));
+}
+
+/// "Installs" a server as Coqo does: its recipe's program under the
+/// manager's managed folder, here the scripted server.
+#[derive(Debug)]
+struct ManagedInstaller {
+    root: PathBuf,
+}
+
+impl ServerInstaller for ManagedInstaller {
+    fn can_install(&self, def: &ServerDef) -> bool {
+        def.install.is_some()
+    }
+
+    fn install(
+        &self,
+        def: Arc<ServerDef>,
+        _progress: InstallProgress,
+    ) -> BoxFuture<Result<(), ErrorObject>> {
+        let recipe = def.install.clone().unwrap();
+        let target = self
+            .root
+            .join(&def.id)
+            .join(recipe.version())
+            .join(recipe.entry());
+        Box::pin(async move {
+            std::fs::create_dir_all(target.parent().unwrap())
+                .and_then(|()| std::os::unix::fs::symlink(FAKE, &target))
+                .map_err(|e| ErrorObject::internal(e.to_string()))
+        })
+    }
+}
+
+/// #817: an old kotlin-lsp first on `PATH` says its build has expired and
+/// exits 7. Kotlin switched on runs it once, then installs Coqo's own and
+/// runs that; the row is ready and its tooltip says which copy was
+/// skipped and why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_server_on_path_gives_way_to_coqos_own() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new(None, None, Options::default()).await;
+    let old = env.dir.path().join("bin/coqo-test-expired-kotlin");
+    let runs = env.dir.path().join("old.runs");
+    std::fs::write(
+        &old,
+        format!(
+            "#!/bin/sh\necho run >> '{}'\nsleep 0.2\n\
+             echo 'WARNING: kotlin-lsp.sh is deprecated and will be removed in a future release. Use bin/intellij-server instead.' >&2\n\
+             echo 'This build of kotlin-server has expired.' >&2\n\
+             echo 'The IDE will now close.' >&2\n\
+             exit 7\n",
+            runs.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut r = Registry::empty();
+    r.add(
+        ServerDef::new(
+            "kotlin-lsp",
+            "Kotlin (fake)",
+            "coqo-test-expired-kotlin",
+            vec![DocumentFilter::new("kotlin", &["*.kt", "*.kts"])],
+        )
+        .args(&["--name", "kotlin-lsp"])
+        .roots(RootMode::Outermost, &["pom.xml"])
+        .install(recipe("coqo-test-expired-kotlin"), None)
+        .expires(coqo_lsp_client::lang::intellij::expired),
+    );
+    let installer = Arc::new(ManagedInstaller {
+        root: env.dir.path().join("managed"),
+    });
+    let (dir, root, ws) = (
+        Arc::clone(&env.dir),
+        env.root.clone(),
+        env.workspace.clone(),
+    );
+    drop(env);
+    let env = Env::start(
+        dir,
+        root,
+        Some(ws),
+        Options {
+            installer: Some(installer),
+            registry: Some(r),
+            ..Options::default()
+        },
+    )
+    .await;
+    env.set("kotlin", true).await;
+    let row = env
+        .wait_row("kotlin", "Coqo's own installed and ready", |r| {
+            r.state == LanguageState::Ready
+        })
+        .await;
+    assert_eq!(
+        row.note.as_deref(),
+        Some(
+            format!(
+                "Your kotlin-lsp at {} has expired; using Coqo's.",
+                old.display()
+            )
+            .as_str()
+        )
+    );
+    assert!(!row.expired);
+    assert_eq!(row.message, None);
+    assert!(
+        env.dir
+            .path()
+            .join("managed/kotlin-lsp/v0.0.0/coqo-test-expired-kotlin")
+            .exists()
+    );
+    let runs = std::fs::read_to_string(&runs).unwrap();
+    assert_eq!(runs.lines().count(), 1, "run once, never restarted");
 }

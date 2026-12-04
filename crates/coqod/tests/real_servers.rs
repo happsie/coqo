@@ -248,14 +248,19 @@ async fn turn_on(r: &Running, ext: &str) -> (LanguageInfo, Duration) {
     let mut last = None;
     loop {
         let lang = row(&r.client, &r.ws, ext).await;
-        let word = (lang.state, lang.message.clone());
+        let word = (lang.state, lang.message.clone(), lang.note.clone());
         if last.as_ref() != Some(&word) {
             eprintln!(
-                "[{:6.1}s] {} {:?} {:?}",
+                "[{:6.1}s] {} {:?} {:?}{}",
                 t0.elapsed().as_secs_f64(),
                 lang.server,
                 word.0,
-                word.1
+                word.1,
+                // Which copy runs and why (#817).
+                word.2
+                    .as_deref()
+                    .map(|n| format!(" note: {n}"))
+                    .unwrap_or_default()
             );
             last = Some(word);
         }

@@ -52,6 +52,8 @@ fn lang(id: &str, name: &str, ext: &str, server: &str) -> LanguageInfo {
         stalled: false,
         log: None,
         ask: None,
+        note: None,
+        expired: false,
     }
 }
 
@@ -147,6 +149,33 @@ fn the_text_says_what_board_one_says() {
     assert_eq!(
         row_tooltip(&woken, Some("Installs x"), Some("Needs Go"), None),
         "jdtls · indexing 40% · 300 MB · woken by an agent\nInstalls x\nNeeds Go"
+    );
+    // An expired copy skipped for Coqo's (#817): still just "ready", the
+    // why in the tooltip.
+    let mut fell_back = list.languages[0].clone();
+    fell_back.note =
+        Some("Your kotlin-lsp at /opt/bin/kotlin-lsp has expired; using Coqo's.".into());
+    assert_eq!(state_word(&fell_back), "ready");
+    assert!(!super::needs_attention(&fell_back));
+    assert_eq!(
+        row_tooltip(&fell_back, None, None, None),
+        "kotlin-lsp · indexed · 1.4 GB\nYour kotlin-lsp at /opt/bin/kotlin-lsp has expired; using Coqo's."
+    );
+    // The user's own pick expired: one word on the row, what to do in the
+    // tooltip.
+    let mut expired = list.languages[0].clone();
+    expired.state = LanguageState::Failed;
+    expired.rss_bytes = None;
+    expired.expired = true;
+    expired.message = Some(
+        "Your kotlin-lsp at /opt/bin/kotlin-lsp has expired: update it, or clear lsp.kotlin-lsp.command."
+            .into(),
+    );
+    assert_eq!(state_word(&expired), "expired");
+    assert!(super::needs_attention(&expired));
+    assert_eq!(
+        row_tooltip(&expired, None, None, None),
+        "kotlin-lsp · expired\nYour kotlin-lsp at /opt/bin/kotlin-lsp has expired: update it, or clear lsp.kotlin-lsp.command."
     );
 }
 
@@ -347,6 +376,7 @@ fn managed_gopls(blocked: Option<&str>) -> ManagedServer {
         error: None,
         needs: None,
         tried: vec![],
+        note: None,
     }
 }
 

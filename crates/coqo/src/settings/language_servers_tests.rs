@@ -42,6 +42,7 @@ fn server(id: &str) -> ManagedServer {
         error: None,
         needs: None,
         tried: vec![],
+        note: None,
     }
 }
 
@@ -209,7 +210,12 @@ impl Ui {
 
 #[test]
 fn the_page_renders_each_rows_state() {
-    let mut ui = Ui::open(board());
+    let mut list = board();
+    // Coqo's runs because the user's expired (#817): the row says so.
+    list.servers[2].note = Some("Your updatable at /opt/bin/x has expired; using Coqo's.".into());
+    let mut ui = Ui::open(list);
+    assert!(ui.shows("ls-note-updatable"));
+    assert!(!ui.shows("ls-note-missing"));
     assert!(ui.shows("settings-language-servers"));
     // Not installed: the confirm line, then Install.
     assert!(ui.shows("ls-confirm-missing"));

@@ -999,6 +999,8 @@ export type Color = "default" | {
 
 /** How the daemon would run a server. */
 export type CommandInfo = {
+  /** Copies found that said their build has expired (#817: an old kotlin-lsp on `PATH`), in the order found. They are skipped, unless `path` is one of them (the user's setting names it, or it is Coqo's own): then it doesn't run. */
+  expired?: Array<string>;
   /** The program, if found. */
   path?: string | null;
   /** Where it was found; `None`: missing. */
@@ -2827,6 +2829,8 @@ export type LanguageInfo = {
   ask?: Ask | null;
   /** About how much memory it takes when on: the most it took in this workspace before, else a typical figure. */
   estimateBytes?: number | null;
+  /** The copy of its server that would run has expired and doesn't run (#817: the user's `lsp.<id>.command` names it, or Coqo's own did): the row says "expired", and `message` what to do. */
+  expired?: boolean;
   /** File extensions it covers, without the dot (`kt`, `kts`). */
   extensions: Array<string>;
   /** Files of the language in the workspace (0 when it is on without any). */
@@ -2843,6 +2847,8 @@ export type LanguageInfo = {
   name: string;
   /** What the user must bring when its server is missing and Coqo will not install it (JetBrains' IntelliJ server: the user's own install and license, #460). Never offered for install. */
   needs?: Needs | null;
+  /** Which copy of its server runs and why another was skipped, for the tooltip; not a problem (#817): "Your kotlin-lsp at <path> has expired; using Coqo's." */
+  note?: string | null;
   /** The user wants it on. */
   on: boolean;
   /** Work in progress (importing, indexing). */
@@ -3176,6 +3182,8 @@ export type ManagedServer = {
   name: string;
   /** What the user must bring, for a server Coqo never installs (JetBrains' IntelliJ server). */
   needs?: Needs | null;
+  /** Which copy runs and why another was skipped, or that the one in use has expired (#817): "Your kotlin-lsp at <path> has expired; using Coqo's." */
+  note?: string | null;
   /** What an install fetches. */
   offer?: InstallOffer | null;
   /** The version this Coqo pins, when it can install it at all. */

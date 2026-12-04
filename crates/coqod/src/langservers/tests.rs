@@ -299,6 +299,60 @@ async fn row(svc: &LangServers, id: &str) -> ManagedServer {
         .unwrap()
 }
 
+/// #817: a copy on `PATH` that said its build has expired is skipped here
+/// as the manager skips it, and the row says so beside the copy in use.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_copy_is_skipped_and_said() {
+    let fx = Fixture::new();
+    let exe = |p: &Path| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let def = ServerDef::new("fakels", "Fake LS", "fakels", doc()).install(
+        InstallRecipe::Archive {
+            url_template: "https://example.invalid/{asset}".into(),
+            version: "1.0.0".into(),
+            assets: Vec::new(),
+            entry: "srv/bin/fakels".into(),
+        },
+        None,
+    );
+    let old = fx.bin.join("fakels");
+    exe(&old);
+    let svc = fx.service(vec![def]);
+    let s = row(&svc, "fakels").await;
+    assert_eq!(s.in_use.unwrap().source, CommandSource::Path);
+    assert_eq!(s.note, None);
+
+    let manager = LspManager::new(
+        coqo_lsp_client::ManagerConfig {
+            registry: Registry::empty(),
+            ..coqo_lsp_client::ManagerConfig::default()
+        },
+        coqo_lsp_client::DiskHost::new(),
+    );
+    svc.attach(Arc::clone(&manager));
+    manager.mark_expired(&old);
+    let s = row(&svc, "fakels").await;
+    assert_eq!(s.in_use, None);
+    assert_eq!(
+        s.note,
+        Some(format!("Your fakels at {} has expired.", old.display()))
+    );
+
+    exe(&fx.root.join("fakels/1.0.0/srv/bin/fakels"));
+    let s = row(&svc, "fakels").await;
+    assert_eq!(s.in_use.unwrap().source, CommandSource::Managed);
+    assert_eq!(
+        s.note,
+        Some(format!(
+            "Your fakels at {} has expired; using Coqo's.",
+            old.display()
+        ))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_archive_installs_verified_and_is_used() {
     let fx = Fixture::new();

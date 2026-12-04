@@ -2780,6 +2780,13 @@
     "CommandInfo": {
       "description": "How the daemon would run a server.",
       "properties": {
+        "expired": {
+          "description": "Copies found that said their build has expired (#817: an old\nkotlin-lsp on `PATH`), in the order found. They are skipped, unless\n`path` is one of them (the user's setting names it, or it is Coqo's\nown): then it doesn't run.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "path": {
           "description": "The program, if found.",
           "type": [
@@ -8282,6 +8289,10 @@
             "null"
           ]
         },
+        "expired": {
+          "description": "The copy of its server that would run has expired and doesn't run\n(#817: the user's `lsp.<id>.command` names it, or Coqo's own did):\nthe row says \"expired\", and `message` what to do.",
+          "type": "boolean"
+        },
         "extensions": {
           "description": "File extensions it covers, without the dot (`kt`, `kts`).",
           "items": {
@@ -8338,6 +8349,13 @@
             }
           ],
           "description": "What the user must bring when its server is missing and Coqo will\nnot install it (JetBrains' IntelliJ server: the user's own install\nand license, #460). Never offered for install."
+        },
+        "note": {
+          "description": "Which copy of its server runs and why another was skipped, for the\ntooltip; not a problem (#817): \"Your kotlin-lsp at <path> has\nexpired; using Coqo's.\"",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "on": {
           "description": "The user wants it on.",
@@ -9434,6 +9452,13 @@
             }
           ],
           "description": "What the user must bring, for a server Coqo never installs\n(JetBrains' IntelliJ server)."
+        },
+        "note": {
+          "description": "Which copy runs and why another was skipped, or that the one in use\nhas expired (#817): \"Your kotlin-lsp at <path> has expired; using\nCoqo's.\"",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "offer": {
           "anyOf": [

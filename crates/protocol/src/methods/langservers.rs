@@ -108,6 +108,11 @@ pub struct ManagedServer {
     /// it (#515).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tried: Vec<String>,
+    /// Which copy runs and why another was skipped, or that the one in use
+    /// has expired (#817): "Your kotlin-lsp at <path> has expired; using
+    /// Coqo's."
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Params of [`List`] and [`Changes`].
@@ -234,6 +239,7 @@ mod tests {
             error: None,
             needs: None,
             tried: vec![],
+            note: None,
         };
         assert_eq!(
             serde_json::to_value(&s).unwrap(),

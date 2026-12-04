@@ -297,6 +297,12 @@ impl LangServers {
     }
 
     fn lookup(&self, id: &str, project: Vec<PathBuf>) -> Lookup {
+        let lsp = self
+            .inner
+            .lsp
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         Lookup {
             user: self.user_command(id),
             path: self.inner.config.env.path.clone(),
@@ -304,6 +310,9 @@ impl LangServers {
             probe: self.inner.config.probe,
             home: self.inner.config.home.clone(),
             project,
+            // The copies that said they expired, skipped as the manager
+            // skips them (#817).
+            expired: lsp.map(|m| m.expired_programs()).unwrap_or_default(),
         }
     }
 
@@ -564,6 +573,7 @@ impl LangServers {
             } else {
                 Vec::new()
             },
+            note: resolution.expired_note(def).map(|(text, _)| text),
         }
     }
 
