@@ -899,6 +899,159 @@ async fn a_companion_starts_as_soon_as_it_is_installed() {
     );
 }
 
+/// [`registry`] with a companion of Go that is installed (`go-lint`) and
+/// one that is not (`go-helper`), while gopls itself is missing.
+fn go_companions_registry() -> Registry {
+    let mut r = registry();
+    r.add(
+        ServerDef::new(
+            "go-lint",
+            "Go linter (fake)",
+            "coqod-fake-lsp-server",
+            vec![DocumentFilter::new("go", &["*.go"])],
+        )
+        .args(&["--name", "go-lint"])
+        .companion_of(&["go"]),
+    );
+    r.add(
+        ServerDef::new(
+            "go-helper",
+            "Go helper (fake, not installed)",
+            "coqo-test-go-helper",
+            vec![DocumentFilter::new("go", &["*.go"])],
+        )
+        .install(recipe("coqo-test-go-helper"), None)
+        .companion_of(&["go"]),
+    );
+    r
+}
+
+/// An agent's call that would wake a language whose server is missing is
+/// refused, and leaves nothing of the wake running: not its companions
+/// either (they started with the wake).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_wake_leaves_no_companion_running() {
+    let env = Env::new(
+        None,
+        None,
+        Options {
+            registry: Some(go_companions_registry()),
+            ..Options::default()
+        },
+    )
+    .await;
+    let e = env
+        .svc
+        .agent_access(&env.workspace, &env.root.join("tool.go"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.reason, RefusalReason::NotInstalled);
+    assert!(!env.row("go").await.unwrap().woken_by_agent);
+    assert!(!env.lsp.manager().is_enabled(&env.workspace.0, "go-lint"));
+}
+
+/// [`LinkInstaller`] that logs what it is asked to install and holds
+/// `held`'s install until the test lets it go. One already there is left.
+#[derive(Debug)]
+struct LoggedInstaller {
+    inner: LinkInstaller,
+    held: &'static str,
+    release: Arc<tokio::sync::Semaphore>,
+    asked: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl ServerInstaller for LoggedInstaller {
+    fn can_install(&self, def: &ServerDef) -> bool {
+        self.inner.can_install(def)
+    }
+
+    fn install(
+        &self,
+        def: Arc<ServerDef>,
+        progress: InstallProgress,
+    ) -> BoxFuture<Result<(), ErrorObject>> {
+        self.asked.lock().unwrap().push(def.id.clone());
+        let release = Arc::clone(&self.release);
+        let held = def.id == self.held;
+        let there = self.inner.bin.join(&def.commands[0]).exists();
+        let install = self.inner.install(def, progress);
+        Box::pin(async move {
+            if held {
+                let _ = release.acquire().await;
+            }
+            if there { Ok(()) } else { install.await }
+        })
+    }
+}
+
+/// A language's own server asked for while only its companions install
+/// (its copy went missing, or Install was pressed) is installed, not
+/// dropped because the language is "installing" already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn installing_companions_dont_swallow_the_servers_install() {
+    let env = Env::new(None, None, Options::default()).await;
+    let bin = env.dir.path().join("bin");
+    // gopls is installed; its companion go-helper is not.
+    std::os::unix::fs::symlink(FAKE, bin.join("coqo-test-gopls")).unwrap();
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let installer = Arc::new(LoggedInstaller {
+        inner: LinkInstaller { bin },
+        held: "go-helper",
+        release: Arc::clone(&release),
+        asked: Arc::clone(&asked),
+    });
+    let (dir, root, ws) = (
+        Arc::clone(&env.dir),
+        env.root.clone(),
+        env.workspace.clone(),
+    );
+    drop(env);
+    let env = Env::start(
+        dir,
+        root,
+        Some(ws),
+        Options {
+            installer: Some(installer),
+            registry: Some(go_companions_registry()),
+            ..Options::default()
+        },
+    )
+    .await;
+    let wait_asked = |id: &'static str| {
+        let asked = Arc::clone(&asked);
+        async move {
+            let deadline = Instant::now() + TIMEOUT;
+            while !asked.lock().unwrap().iter().any(|a| a == id) {
+                assert!(
+                    Instant::now() < deadline,
+                    "{id} was never installed: {:?}",
+                    asked.lock().unwrap()
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    // On: only the companion is missing, and its install is held.
+    env.set("go", true).await;
+    wait_asked("go-helper").await;
+
+    env.client
+        .request::<ism::Install>(ism::InstallParams {
+            workspace: env.workspace.clone(),
+            language: "go".into(),
+        })
+        .await
+        .unwrap();
+    // It used to be dropped while go-helper's install ran.
+    wait_asked("gopls").await;
+    release.add_permits(1);
+    env.wait_row("go", "both installs over", |r| {
+        r.state == LanguageState::Ready
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn companions_run_with_their_language() {
     let env = Env::new(None, None, Options::default()).await;

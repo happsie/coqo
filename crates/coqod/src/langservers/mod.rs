@@ -1249,7 +1249,13 @@ impl ServerInstaller for LangServers {
     fn can_install(&self, def: &ServerDef) -> bool {
         // A runtime that is missing fails the install with its message
         // (shown in the bolt), so only "is there a pinned way" counts here.
-        self.offer(def).is_ok()
+        // A `go install`'s offer asks the user's Go which version to build,
+        // a blocking `go version`, and its answer doesn't change that: this
+        // is called from async code, so it never asks.
+        match &def.install {
+            Some(InstallRecipe::GoInstall { .. }) => true,
+            _ => self.offer(def).is_ok(),
+        }
     }
 
     fn install(

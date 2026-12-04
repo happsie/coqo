@@ -851,6 +851,27 @@ async fn a_go_too_old_for_any_version_names_the_go_to_get() {
     assert!(fx.listing("fakels").is_empty());
 }
 
+/// The bolt asks `can_install` from async code: for a `go install` with
+/// per-Go versions it must not run the user's Go (a blocking `go version`
+/// on a runtime worker).
+#[test]
+fn can_install_never_asks_go_which_version() {
+    let fx = Fixture::new();
+    let asked = fx.bin.join("asked");
+    script(
+        &fx.bin,
+        "go",
+        &format!(
+            "touch {}\necho 'go version go1.26.5 linux/amd64'",
+            asked.display()
+        ),
+    );
+    let def = by_go_def(true);
+    let svc = fx.service(vec![def.clone()]);
+    assert!(svc.can_install(&def));
+    assert!(!asked.exists(), "can_install ran go");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn go_saying_it_is_too_old_becomes_the_action_to_take() {
     // No per-Go versions: Go's own refusal, reworded as what to do.
