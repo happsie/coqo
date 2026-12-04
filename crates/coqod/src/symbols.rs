@@ -955,6 +955,57 @@ impl SymbolService {
         .map_err(|e| ErrorObject::internal(format!("symbols task failed: {e}")))
     }
 
+    /// Run `f` on a blocking thread over `workspace`'s index (spike #798,
+    /// the change map): the files a search may read, a reader (an open
+    /// buffer's text, else the disk's) and the index's snapshot and
+    /// overlay. Also says whether the index is still being built.
+    pub(crate) async fn with_index<T, F>(
+        self: &Arc<Self>,
+        workspace: &WorkspaceId,
+        f: F,
+    ) -> Result<(T, bool), ErrorObject>
+    where
+        T: Send + 'static,
+        F: FnOnce(&nav::FileListing, nav::ReadText<'_>, nav::IndexFiles<'_>) -> T + Send + 'static,
+    {
+        let ws = self.index_of(workspace).await?;
+        let ready = *ws.ready.borrow() || ws.wait_ready(SEARCH_WAIT).await;
+        let listing = ws.lock().listing();
+        let overlay = self.overlay(workspace, &ws).await;
+        let snapshot = ws.lock().snapshot();
+        let mut open: HashMap<FileKey, String> = HashMap::new();
+        for (buffer, real, _) in self.buffers.open_buffers_in(workspace) {
+            if let (Some(k), Some(text)) = (key_of(&ws, &real), self.buffers.text(buffer)) {
+                open.insert(k, text);
+            }
+        }
+        let ws2 = Arc::clone(&ws);
+        tokio::task::spawn_blocking(move || {
+            let read = |k: &FileKey| -> Option<String> {
+                if let Some(t) = open.get(k) {
+                    return Some(t.clone());
+                }
+                let abs = join(ws2.root_path(k.root)?, &k.path);
+                let meta = std::fs::metadata(&abs).ok()?;
+                if meta.len() > MAX_FILE_BYTES {
+                    return None;
+                }
+                std::fs::read_to_string(abs).ok()
+            };
+            let out = f(
+                &listing,
+                &read,
+                nav::IndexFiles {
+                    snapshot: &snapshot,
+                    overlay: &overlay,
+                },
+            );
+            (out, !ready)
+        })
+        .await
+        .map_err(|e| ErrorObject::internal(format!("symbols task failed: {e}")))
+    }
+
     /// Whether `workspace` has a symbol index. For tests.
     #[cfg(test)]
     pub(crate) fn following(&self, workspace: &WorkspaceId) -> bool {

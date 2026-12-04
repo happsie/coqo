@@ -69,6 +69,7 @@ pub mod alerts;
 pub mod auth;
 pub mod buffers;
 pub mod builtins;
+pub mod change_map;
 pub mod cli;
 pub mod code_hosts;
 pub mod daemon;
