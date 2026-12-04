@@ -30,7 +30,8 @@ use coqo_ui::{
     input::{PromptInput, PromptInputEvent},
     popup::dropdown,
     widgets::{
-        FluentBuilder as _, Icon, TestSupportExt as _, icon, primary, raised, section_label,
+        FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon, primary, raised,
+        section_label, spinner,
     },
 };
 
@@ -704,7 +705,7 @@ impl Render for PrForm {
                 .gap(px(6.))
                 .text_size(m.text_xs)
                 .text_color(p.text_muted.hsla())
-                .child(icon(Icon::LoaderCircle, px(12.), p.sand.hsla()))
+                .child(spinner(id("loading-spinner"), px(12.), p.sand.hsla()))
                 .child("Looking up where the branch goes…")
                 .into_any_element(),
             Target::Failed(why) => div()
@@ -871,7 +872,7 @@ impl Render for PrForm {
                 draft_base
                     .cursor_pointer()
                     .text_color(p.sand.hsla())
-                    .child(icon(Icon::LoaderCircle, px(13.), p.sand.hsla()))
+                    .child(spinner(id("draft-spinner"), px(13.), p.sand.hsla()))
                     .child("Drafting…")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.drafter.update(cx, |d, cx| d.cancel(cx));
@@ -949,11 +950,12 @@ impl Render for PrForm {
                 .id(id("create"))
                 .test_support()
                 .text_color(p.text_subtle.hsla())
-                .child(icon(
+                .child(glyph(
+                    id("create-spinner"),
                     if open.step == Step::Editing {
-                        Icon::GitPullRequest
+                        Icon::GitPullRequest.into()
                     } else {
-                        Icon::LoaderCircle
+                        Glyph::Spinner
                     },
                     px(13.),
                     if open.step == Step::Editing {

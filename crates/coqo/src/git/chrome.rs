@@ -26,7 +26,7 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
         px,
     },
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
+    widgets::{FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon},
 };
 
 use super::model::{GitModel, GitModelEvent, RemoteOp};
@@ -316,12 +316,13 @@ impl GitChrome {
                     .py(px(6.))
                     .rounded(px(8.))
                     .text_color(if enabled { p.text } else { p.text_subtle }.hsla())
-                    .child(icon(
+                    .child(glyph(
+                        "status-git-op-spinner",
                         match (this_runs, op) {
-                            (true, _) => Icon::LoaderCircle,
-                            (_, RemoteOp::Fetch) => Icon::RefreshCw,
-                            (_, RemoteOp::Pull) => Icon::ArrowDown,
-                            (_, RemoteOp::Push) => Icon::ArrowUp,
+                            (true, _) => Glyph::Spinner,
+                            (_, RemoteOp::Fetch) => Icon::RefreshCw.into(),
+                            (_, RemoteOp::Pull) => Icon::ArrowDown.into(),
+                            (_, RemoteOp::Push) => Icon::ArrowUp.into(),
                         },
                         px(13.),
                         if this_runs { p.sand } else { p.text_muted }.hsla(),

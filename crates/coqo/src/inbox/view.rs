@@ -20,7 +20,7 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{Icon, TestSupportExt as _, icon, popover, raised, tooltip},
+    widgets::{Glyph, Icon, TestSupportExt as _, glyph, icon, popover, raised, tooltip},
 };
 
 use coqo_protocol::methods::inbox::{
@@ -410,19 +410,19 @@ pub fn until(then: i64, now: i64) -> String {
 }
 
 /// What a row's checks say, and in which colour.
-fn checks_text(row: &InboxRow, cx: &App) -> Option<(Icon, String, Rgb)> {
+fn checks_text(row: &InboxRow, cx: &App) -> Option<(Glyph, String, Rgb)> {
     let p = &cx.tokens().palette;
     let c = row.checks;
     Some(match c.state {
         ChecksState::None => return None,
-        ChecksState::Passing => (Icon::Check, "checks".into(), p.green),
-        ChecksState::Pending => (Icon::LoaderCircle, "checks running".into(), p.blue),
+        ChecksState::Passing => (Icon::Check.into(), "checks".into(), p.green),
+        ChecksState::Pending => (Glyph::Spinner, "checks running".into(), p.blue),
         ChecksState::Failing if c.total > 0 && c.failing > 0 => (
-            Icon::X,
+            Icon::X.into(),
             format!("{} of {} checks failed", c.failing, c.total),
             p.rose,
         ),
-        ChecksState::Failing => (Icon::X, "checks failed".into(), p.rose),
+        ChecksState::Failing => (Icon::X.into(), "checks failed".into(), p.rose),
     })
 }
 
@@ -543,7 +543,7 @@ impl InboxTab {
         } else {
             facts = facts.children(people.into_iter().map(fact));
         }
-        if let Some((glyph, text, color)) = checks_text(row, cx) {
+        if let Some((checks, text, color)) = checks_text(row, cx) {
             facts = facts.child(
                 div()
                     .flex()
@@ -551,7 +551,7 @@ impl InboxTab {
                     .items_center()
                     .gap(px(4.))
                     .text_color(color.hsla())
-                    .child(icon(glyph, px(11.), color.hsla()))
+                    .child(glyph("inbox-checks-spinner", checks, px(11.), color.hsla()))
                     .child(div().max_w(px(220.)).truncate().child(text)),
             );
         }
@@ -1215,11 +1215,12 @@ impl Render for InboxTab {
             .rounded(px(8.))
             .cursor_pointer()
             .hover(|s| s.bg(p.surface.hsla()))
-            .child(icon(
+            .child(glyph(
+                "inbox-refresh-spinner",
                 if refreshing {
-                    Icon::LoaderCircle
+                    Glyph::Spinner
                 } else {
-                    Icon::RefreshCw
+                    Icon::RefreshCw.into()
                 },
                 px(14.),
                 p.text_muted.hsla(),
