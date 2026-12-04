@@ -131,8 +131,10 @@ fn control_byte(c: char) -> Option<u8> {
 pub fn paste(text: &str, modes: &Modes) -> String {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
     if modes.bracketed_paste {
-        // A paste must not end the bracket early.
-        let text = text.replace("\x1b[201~", "");
+        // A paste must not end the bracket early. Removing only the end
+        // marker is not enough (removing one can join the text around it
+        // into another), so no escape byte gets through, as in Alacritty.
+        let text = text.replace('\x1b', "");
         format!("\x1b[200~{text}\x1b[201~")
     } else {
         text
@@ -198,6 +200,10 @@ mod tests {
             bracketed_paste: true,
             ..Modes::default()
         };
-        assert_eq!(paste("x\x1b[201~y", &modes), "\x1b[200~xy\x1b[201~");
+        assert_eq!(paste("x\x1b[201~y", &modes), "\x1b[200~x[201~y\x1b[201~");
+        // A marker split around another cannot rebuild the end marker.
+        let nested = paste("a\x1b[20\x1b[201~1~b", &modes);
+        let inner = &nested["\x1b[200~".len()..nested.len() - "\x1b[201~".len()];
+        assert!(!inner.contains('\x1b'), "{nested:?}");
     }
 }

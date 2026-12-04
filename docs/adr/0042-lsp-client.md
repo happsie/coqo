@@ -83,7 +83,7 @@ Hierarchy items, completions and code actions are returned with opaque **handles
 - Rename, code actions (including the edits a server sends with `workspace/applyEdit` while its command runs) and formatting are applied through `LspHost::apply_edits`. In the daemon that is `BufferService::replace_in_file_as`:
   - an open buffer gets one change with origin `replace` (`format` for formatting), refused with `STALE_EDIT` if the buffer moved past the revision the server computed against;
   - a file that is not open is rewritten atomically, keeping its encoding and line endings.
-- Edits to `External` or `Virtual` targets are refused.
+- Edits to `External` or `Virtual` targets are refused. A file is inside the workspace only as a client's path is (`fs/read`): no `..` after the root (a URI's `%2F..` decodes to one) and a real path, symlinks followed, inside a root (#843).
 - Results list every file's edits, and what was applied or failed, so the UI can preview before applying (`apply: false`).
 
 ### Client capabilities

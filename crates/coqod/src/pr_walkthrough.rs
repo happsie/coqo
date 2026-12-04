@@ -14,15 +14,20 @@
 //!   changes under `.coqo/walkthroughs/` (ADR 0020's committed storage): the
 //!   host's file list names it, and it is read at the head through the
 //!   host (`prs/file`), with no checkout. At most
-//!   [`MAX_COMMITTED_READS`] files are read; the newest wins. Playing it
-//!   needs the code: after `prs/checkout`, [`PrWalkthroughs::import`]
-//!   stores it in the worktree's workspace, linked to the change request.
+//!   [`MAX_COMMITTED_READS`] files are read; the newest valid one wins
+//!   (checked like an attached one, [`validate::stored`]: the file is as
+//!   untrusted as a comment). Playing it needs the code: after
+//!   `prs/checkout`, [`PrWalkthroughs::import`] stores it in the worktree's
+//!   workspace, linked to the change request.
 //! - **Attached.** Otherwise, a walkthrough in a comment of the change
 //!   request (the author opted in to `walkthroughs.storage = "pr"`, #234):
 //!   found through the conversation by its marker
 //!   ([`crate::pr_attach`]), validated like a published one, and imported
-//!   like a committed one (the `path` is the comment's URL). A comment that
-//!   cannot be read is not offered; importing it says why.
+//!   like a committed one (the `path` is the comment's URL). Only a comment
+//!   by the change request's author or the signed-in user counts (anyone
+//!   can comment; the host's own author field says who wrote it), the
+//!   newest by the host's clock. A comment that cannot be read, or that
+//!   someone else wrote, is not offered; importing it says why.
 //! - **The head** comes from the host on every `find` (one details request;
 //!   the merge base is memoised by `coqo-githost`), so a push since the
 //!   walkthrough was made is noticed even between inbox polls.
@@ -45,8 +50,8 @@ use coqo_protocol::methods::workspace::WorkspaceParams;
 use coqo_protocol::{Access, ErrorObject, Router};
 
 use crate::pr_attach;
-use crate::pr_view::PrService;
-use crate::walkthroughs::{PrIndex, WalkthroughService};
+use crate::pr_view::{PrService, Revisions};
+use crate::walkthroughs::{PrIndex, WalkthroughService, validate};
 use crate::workspace::WorkspaceService;
 
 /// Whether `path` names a committed walkthrough: a `.json` file directly in
@@ -55,6 +60,21 @@ fn is_committed_walkthrough(path: &str) -> bool {
     path.strip_prefix(COMMITTED_PREFIX)
         .is_some_and(|name| !name.contains('/') && name.len() > ".json".len())
         && path.ends_with(".json")
+}
+
+/// The walkthrough in the committed file `path`, checked as strictly as one
+/// read from a comment: the change request's author wrote it, so it is as
+/// untrusted.
+fn committed_doc(path: &str, text: &str) -> Result<Walkthrough, ErrorObject> {
+    let invalid = |why: String| {
+        ErrorObject::new(
+            codes::INVALID_WALKTHROUGH,
+            format!("{path} is not a usable walkthrough: {why}"),
+        )
+    };
+    let doc: Walkthrough = serde_json::from_str(text).map_err(|e| invalid(e.to_string()))?;
+    validate::stored(&doc).map_err(invalid)?;
+    Ok(doc)
 }
 
 /// The daemon's PR walkthroughs. See the module docs.
@@ -85,7 +105,8 @@ impl PrWalkthroughs {
 
     /// `prs/walkthrough`.
     pub async fn find(&self, p: PrParams) -> Result<FindResult, ErrorObject> {
-        let (head, merge_base) = self.prs.revisions(&p.id).await?;
+        let revs = self.prs.revisions(&p.id).await?;
+        let (head, merge_base) = (revs.head_sha.clone(), revs.merge_base.clone());
         for w in self.walkthroughs.for_change(&p.id)? {
             let Some(link) = &w.pr else { continue };
             // Its worktree was removed (and the workspace with it): it has
@@ -113,7 +134,7 @@ impl PrWalkthroughs {
         }
         let mut walkthrough = self.committed(&p, &head).await?;
         if walkthrough == PrWalkthrough::None {
-            walkthrough = self.attached(&p, &head).await;
+            walkthrough = self.attached(&p, &revs).await;
         }
         Ok(FindResult {
             head_sha: head,
@@ -122,10 +143,13 @@ impl PrWalkthroughs {
         })
     }
 
-    /// The newest walkthrough attached to the change request as a comment.
+    /// The newest walkthrough attached to the change request as a comment
+    /// by its author or the signed-in user, newest by the host's clock.
+    /// Anyone who can comment could post one, so nobody else's is offered.
     /// A host that cannot be read here is no walkthrough, not an error: the
     /// tab still offers to generate one.
-    async fn attached(&self, p: &PrParams, head: &str) -> PrWalkthrough {
+    async fn attached(&self, p: &PrParams, revs: &Revisions) -> PrWalkthrough {
+        let head = revs.head_sha.as_str();
         let found = match pr_attach::comments(&self.prs, &p.id).await {
             Ok(c) => c.found,
             Err(e) => {
@@ -135,16 +159,23 @@ impl PrWalkthroughs {
         };
         let best = found
             .into_iter()
+            .filter(|f| {
+                let trusted = revs.speaks_for_it(f.author.as_deref());
+                if !trusted {
+                    tracing::debug!(url = %f.url, "a walkthrough comment by someone else");
+                }
+                trusted
+            })
             .filter_map(|f| match f.walkthrough {
-                Ok(w) => Some((f.url, w)),
+                Ok(w) => Some((f.at, f.url, w)),
                 Err(e) => {
                     tracing::debug!(url = %f.url, error = %e, "not a usable walkthrough comment");
                     None
                 }
             })
-            .max_by_key(|(_, w)| w.created_at);
+            .max_by_key(|(at, ..)| *at);
         match best {
-            Some((url, w)) => {
+            Some((_, url, w)) => {
                 let made_for = w
                     .scope
                     .head_commit
@@ -183,8 +214,8 @@ impl PrWalkthroughs {
             let PrFileContent::Text { text } = read else {
                 continue;
             };
-            match serde_json::from_str::<Walkthrough>(&text) {
-                Ok(w) if !w.steps.is_empty() => {
+            match committed_doc(&f.path, &text) {
+                Ok(w) => {
                     if best
                         .as_ref()
                         .is_none_or(|(_, b)| w.created_at > b.created_at)
@@ -192,9 +223,8 @@ impl PrWalkthroughs {
                         best = Some((f.path.clone(), w));
                     }
                 }
-                Ok(_) => {}
                 Err(e) => {
-                    tracing::debug!(path = %f.path, error = %e, "not a walkthrough");
+                    tracing::debug!(path = %f.path, error = %e.message, "not a walkthrough");
                 }
             }
         }
@@ -224,12 +254,15 @@ impl PrWalkthroughs {
                 format!("#{} has no local worktree; check it out first", p.id.number),
             )
         })?;
-        let (head, merge_base) = self.prs.revisions(&p.id).await?;
+        let revs = self.prs.revisions(&p.id).await?;
         if attached {
-            return self
-                .import_attached(&p, &worktree.workspace, head, &merge_base)
-                .await;
+            return self.import_attached(&p, &worktree.workspace, revs).await;
         }
+        let Revisions {
+            head_sha: head,
+            merge_base,
+            ..
+        } = revs;
         let read = self
             .prs
             .file(&PrFileParams {
@@ -253,12 +286,7 @@ impl PrWalkthroughs {
                 ));
             }
         };
-        let doc: Walkthrough = serde_json::from_str(&text).map_err(|e| {
-            ErrorObject::new(
-                codes::INVALID_WALKTHROUGH,
-                format!("{} is not a walkthrough: {e}", p.path),
-            )
-        })?;
+        let doc = committed_doc(&p.path, &text)?;
         let link = WalkthroughPr {
             id: p.id.clone(),
             head_sha: head,
@@ -285,8 +313,7 @@ impl PrWalkthroughs {
         &self,
         p: &ImportParams,
         workspace: &coqo_protocol::methods::workspace::WorkspaceId,
-        head: String,
-        merge_base: &str,
+        revs: Revisions,
     ) -> Result<ImportResult, ErrorObject> {
         let invalid = |why: &str| {
             ErrorObject::new(
@@ -307,14 +334,28 @@ impl PrWalkthroughs {
                     format!("no walkthrough comment at {} on #{}", p.path, p.id.number),
                 )
             })?;
+        if !revs.speaks_for_it(found.author.as_deref()) {
+            return Err(invalid(&format!(
+                "it was posted by {}, not by #{}'s author",
+                found.author.as_deref().unwrap_or("an unknown account"),
+                p.id.number
+            )));
+        }
         let doc = found.walkthrough.map_err(|e| invalid(&e))?;
         let link = WalkthroughPr {
             id: p.id.clone(),
-            head_sha: head,
+            head_sha: revs.head_sha,
         };
         let w = self
             .walkthroughs
-            .import(workspace, doc, &p.path, StorageMode::Pr, link, merge_base)
+            .import(
+                workspace,
+                doc,
+                &p.path,
+                StorageMode::Pr,
+                link,
+                &revs.merge_base,
+            )
             .await?;
         Ok(ImportResult {
             id: w.id,

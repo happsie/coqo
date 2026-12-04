@@ -99,6 +99,19 @@ fn the_embedded_data_round_trips_to_the_same_walkthrough() {
 }
 
 #[test]
+fn a_comment_edited_on_the_web_with_crlf_still_parses() {
+    let w = walkthrough();
+    let body = render(&w, &links(ProviderKind::Github))
+        .unwrap()
+        .replace('\n', "\r\n");
+    assert_eq!(
+        marker_id(&body).as_deref(),
+        Some("volume-discount-0a1b2c3d")
+    );
+    assert_eq!(parse(&body).unwrap(), Some(embedded(&w)));
+}
+
+#[test]
 fn text_cannot_break_out_of_the_comment() {
     let mut w = walkthrough();
     w.steps[0].what =

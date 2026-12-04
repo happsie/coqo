@@ -34,18 +34,23 @@
 //!   long to have been read to the end.
 //! - **The data** is the last fenced `json` block: the `Walkthrough` as
 //!   published, without the reader's progress, resolutions, storage or
-//!   change-request link. [`parse`] reads it back and checks it ([`validate`])
-//!   as strictly as `walkthroughs/create` does: sizes, ids, the dependency
-//!   graph, paths that stay in the repository. A comment whose marker and
-//!   data disagree, whose JSON is not a walkthrough, or that breaks a limit
-//!   is refused with the reason.
+//!   change-request link. [`parse`] reads it back (with LF or CRLF line
+//!   endings: a comment edited on the web has CRLF) and checks it
+//!   ([`validate::stored`]) as strictly as `walkthroughs/create` does:
+//!   sizes, ids, the dependency graph, paths that stay in the repository. A
+//!   comment whose marker and data disagree, whose JSON is not a
+//!   walkthrough, or that breaks a limit is refused with the reason.
+//! - **Who wrote it.** [`comments`] keeps each comment's author and the
+//!   host's time; `pr_walkthrough` only offers a walkthrough from the change
+//!   request's author or the signed-in user.
 //! - **Links** point at the files at the PR's head commit
 //!   ([`blob_url`]); a provider without a known link layout gets plain
 //!   `path:line` text.
 //!
 //! Anyone who can comment can write such a comment, so what is parsed is
-//! never trusted: the player resolves its anchors against the PR's own
-//! files, like those of a committed walkthrough.
+//! never trusted: only the author's comments are offered, and the player
+//! resolves its anchors against the PR's own files, like those of a
+//! committed walkthrough.
 
 #[cfg(test)]
 mod tests;
@@ -57,8 +62,7 @@ use coqo_githost::{CommentId, ProviderKind};
 use coqo_protocol::methods::inbox::ChangeRef;
 use coqo_protocol::methods::prs::{PrEvent, PrParams};
 use coqo_protocol::methods::walkthroughs::{
-    self as wtm, MAX_NOTE, MAX_PR_COMMENT, MAX_RISKS, MAX_STEP_ANCHORS, MAX_STEPS, MAX_TEXT,
-    MAX_TITLE, MAX_TRIVIAL_HUNKS, PR_COMMENT_MARKER, RiskSeverity, Step, Walkthrough,
+    self as wtm, MAX_PR_COMMENT, PR_COMMENT_MARKER, RiskSeverity, Step, Walkthrough,
 };
 use futures_util::future::BoxFuture;
 
@@ -235,105 +239,6 @@ pub fn render(w: &Walkthrough, links: &Links) -> Result<String, String> {
     Ok(out)
 }
 
-fn valid_path(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 1024
-        && !path.starts_with('/')
-        && !path.contains(['\\', '\0'])
-        && path
-            .split('/')
-            .all(|c| !c.is_empty() && c != "." && c != "..")
-}
-
-/// The limits `walkthroughs/create` applies, for a stored walkthrough read
-/// from a comment.
-///
-/// # Errors
-///
-/// The first one broken, as a sentence.
-pub fn validate(w: &Walkthrough) -> Result<(), String> {
-    let n = w.steps.len();
-    if n == 0 || n > MAX_STEPS {
-        return Err(format!(
-            "it has {n} steps; a walkthrough has 1 to {MAX_STEPS}"
-        ));
-    }
-    if w.title.trim().is_empty() || w.title.chars().count() > MAX_TITLE {
-        return Err(format!("its title is empty or over {MAX_TITLE} characters"));
-    }
-    if w.summary.len() > MAX_TEXT {
-        return Err(format!("its summary is over {MAX_TEXT} bytes"));
-    }
-    if w.trivial_hunks.len() > MAX_TRIVIAL_HUNKS {
-        return Err(format!("it lists over {MAX_TRIVIAL_HUNKS} trivial hunks"));
-    }
-    for h in &w.trivial_hunks {
-        if !valid_path(&h.path) {
-            return Err(format!("a trivial hunk has the path {:?}", h.path));
-        }
-    }
-    let mut index = std::collections::BTreeMap::new();
-    for (i, s) in w.steps.iter().enumerate() {
-        if !validate::valid_id(&s.id) {
-            return Err(format!("step {} has the id {:?}", i + 1, s.id));
-        }
-        if index.insert(s.id.as_str(), i).is_some() {
-            return Err(format!("two steps have the id {:?}", s.id));
-        }
-    }
-    let mut edges = std::collections::BTreeMap::new();
-    for (i, s) in w.steps.iter().enumerate() {
-        let at = format!("step {:?}", s.id);
-        if s.title.trim().is_empty() || s.title.chars().count() > MAX_TITLE {
-            return Err(format!(
-                "{at} has an empty title or one over {MAX_TITLE} characters"
-            ));
-        }
-        if s.what.len() > MAX_TEXT || s.why.len() > MAX_TEXT {
-            return Err(format!("{at} has text over {MAX_TEXT} bytes"));
-        }
-        if s.anchors.is_empty() || s.anchors.len() > MAX_STEP_ANCHORS {
-            return Err(format!(
-                "{at} has {} anchors; a step has 1 to {MAX_STEP_ANCHORS}",
-                s.anchors.len()
-            ));
-        }
-        for a in &s.anchors {
-            if !valid_path(&a.anchor.path) {
-                return Err(format!("{at} is anchored to the path {:?}", a.anchor.path));
-            }
-            let r = a.anchor.range;
-            if r.end.line < r.start.line || a.anchor.text.len() > MAX_TEXT {
-                return Err(format!(
-                    "{at} has an anchor that is not a range of the file"
-                ));
-            }
-        }
-        if s.risks.len() > MAX_RISKS || s.risks.iter().any(|r| r.text.chars().count() > MAX_NOTE) {
-            return Err(format!("{at} has too many risks, or one too long"));
-        }
-        let mut deps = Vec::new();
-        for d in &s.depends_on {
-            match index.get(d.as_str()) {
-                Some(&j) if j != i => deps.push(j),
-                _ => return Err(format!("{at} depends on {d:?}, which is not another step")),
-            }
-        }
-        edges.insert(i, deps);
-        for c in &s.criteria_refs {
-            if !w.acceptance_criteria.iter().any(|a| &a.id == c) {
-                return Err(format!(
-                    "{at} refers to the criterion {c:?}, which is not listed"
-                ));
-            }
-        }
-    }
-    if !validate::cycles(n, &edges).is_empty() {
-        return Err("its steps depend on each other in a circle".into());
-    }
-    Ok(())
-}
-
 /// The walkthrough id a comment's marker names; `None` for a comment that
 /// does not start with one.
 pub fn marker_id(body: &str) -> Option<String> {
@@ -349,8 +254,11 @@ pub fn marker_id(body: &str) -> Option<String> {
 ///
 /// A Coqo comment that cannot be read as a walkthrough: no data, JSON that
 /// is not a walkthrough, a marker that names another walkthrough than the
-/// data, or a broken limit ([`validate`]).
+/// data, or a broken limit ([`validate::stored`]).
 pub fn parse(body: &str) -> Result<Option<Walkthrough>, String> {
+    // A comment edited in the host's web page comes back with CRLF line
+    // endings (GitHub's).
+    let body = body.replace("\r\n", "\n");
     let Some(rest) = body.trim_start().strip_prefix(PR_COMMENT_MARKER) else {
         return Ok(None);
     };
@@ -374,7 +282,7 @@ pub fn parse(body: &str) -> Result<Option<Walkthrough>, String> {
             doc.id.0
         ));
     }
-    validate(&doc)?;
+    validate::stored(&doc)?;
     Ok(Some(doc))
 }
 
@@ -387,6 +295,11 @@ pub struct Found {
     pub comment: String,
     /// Its web page.
     pub url: String,
+    /// Its author's login (absent when the host does not say, or the
+    /// account was deleted).
+    pub author: Option<String>,
+    /// Written, by the host's clock, Unix milliseconds.
+    pub at: i64,
     /// What it holds, or why it cannot be read.
     pub walkthrough: Result<Walkthrough, String>,
 }
@@ -425,6 +338,8 @@ pub async fn comments(prs: &PrService, id: &ChangeRef) -> Result<Comments, Strin
             marker_id,
             comment,
             url,
+            author: item.actor.map(|a| a.login),
+            at: item.at,
             walkthrough: parse(&body).and_then(|w| w.ok_or_else(|| "no marker".to_owned())),
         });
     }

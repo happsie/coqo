@@ -56,7 +56,7 @@ pub fn is_markdown(name: &str) -> bool {
 /// Where a link of a preview goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkTarget {
-    /// An address for the browser (`https:`, `mailto:`, ...).
+    /// An address for the browser: `http:`, `https:` or `mailto:` only.
     External(String),
     /// A file of the workspace, root-relative.
     File(String),
@@ -74,7 +74,13 @@ pub fn resolve_link(file: &str, href: &str) -> LinkTarget {
         return LinkTarget::External(format!("https://{rest}"));
     }
     if has_scheme(href) {
-        return LinkTarget::External(href.to_owned());
+        // A file from a cloned repository is not trusted: any other scheme
+        // (`file:`, a custom app's) could launch a program with one click.
+        return if is_web_link(href) {
+            LinkTarget::External(href.to_owned())
+        } else {
+            LinkTarget::Nowhere
+        };
     }
     match join(file, href) {
         Some(path) => LinkTarget::File(path),
@@ -90,6 +96,15 @@ pub fn resolve_image(root_dir: &Path, file: &str, src: &str) -> Option<PathBuf> 
         return None;
     }
     join(file, src).map(|path| root_dir.join(path))
+}
+
+/// Whether `href` (which has a scheme) is one the browser may open.
+fn is_web_link(href: &str) -> bool {
+    href.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+    })
 }
 
 fn has_scheme(s: &str) -> bool {
@@ -196,6 +211,22 @@ mod tests {
             resolve_link("a.md", "//example.com"),
             External("https://example.com".into())
         );
+        assert_eq!(
+            resolve_link("a.md", "HTTP://example.com"),
+            External("HTTP://example.com".into())
+        );
+    }
+
+    #[test]
+    fn links_with_other_schemes_open_nothing() {
+        for href in [
+            "file:///Users/me/tool.app",
+            "smb://server/share",
+            "someapp://do-something",
+            "C:\\tools\\run.exe",
+        ] {
+            assert_eq!(resolve_link("a.md", href), LinkTarget::Nowhere, "{href}");
+        }
     }
 
     #[test]
