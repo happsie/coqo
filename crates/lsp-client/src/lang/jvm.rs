@@ -2404,3 +2404,24 @@ mod tests {
         );
     }
 }
+
+/// `4g`, `1500m`: `v` when it is a valid `-Xmx` size (digits, then one of
+/// `g G m M`), else `None`. Never slices inside a multi-byte character.
+pub(crate) fn heap_size(v: &str) -> Option<&str> {
+    let digits = v.strip_suffix(['g', 'G', 'm', 'M'])?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(v)
+}
+
+#[cfg(test)]
+mod heap_size_tests {
+    use super::heap_size;
+
+    #[test]
+    fn only_digits_and_a_unit_pass() {
+        assert_eq!(heap_size("4g"), Some("4g"));
+        assert_eq!(heap_size("512m"), Some("512m"));
+        for bad in ["4\u{413}", "2\u{e9}", "", "G", "4", "g4", "4 g"] {
+            assert_eq!(heap_size(bad), None, "{bad:?}");
+        }
+    }
+}

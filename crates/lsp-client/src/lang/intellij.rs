@@ -289,10 +289,7 @@ pub fn project_jdk(option: Option<&str>, jdks: &[Jdk]) -> Option<Jdk> {
 /// `4g`, `1500m`: a valid `-Xmx` size.
 fn heap(option: Option<&str>) -> Option<String> {
     let v = option.map(str::trim).unwrap_or("");
-    let ok = v.len() >= 2
-        && v[..v.len() - 1].bytes().all(|b| b.is_ascii_digit())
-        && matches!(v.as_bytes()[v.len() - 1], b'g' | b'G' | b'm' | b'M');
-    ok.then(|| v.to_owned())
+    super::jvm::heap_size(v).map(str::to_owned)
 }
 
 /// How one instance runs with the project JDK `jdk`. Creates its system

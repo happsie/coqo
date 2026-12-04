@@ -963,10 +963,7 @@ fn shared_configuration(install: &Path) -> PathBuf {
 /// `2G`, `1500m`: a valid `-Xmx` size, else the default.
 fn heap(option: Option<&str>) -> String {
     let v = option.map(str::trim).unwrap_or("");
-    let ok = v.len() >= 2
-        && v[..v.len() - 1].bytes().all(|b| b.is_ascii_digit())
-        && matches!(v.as_bytes()[v.len() - 1], b'g' | b'G' | b'm' | b'M');
-    if ok { v.to_owned() } else { "2G".to_owned() }
+    super::jvm::heap_size(v).unwrap_or("2G").to_owned()
 }
 
 /// How one instance runs (see the module docs). Creates its state folders
@@ -1838,6 +1835,8 @@ mod tests {
         assert_eq!(heap(Some("lots")), "2G");
         assert_eq!(heap(Some("4G -Dx=y")), "2G");
         assert_eq!(heap(None), "2G");
+        assert_eq!(heap(Some("4Г")), "2G");
+        assert_eq!(heap(Some("2é")), "2G");
     }
 
     #[test]
