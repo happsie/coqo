@@ -444,6 +444,53 @@ fn a_click_outside_the_peek_closes_it_and_losing_the_window_focus_does_too() {
     }
 }
 
+/// Restoring a saved layout replaces the dock; navigation must follow it.
+#[test]
+fn navigation_still_works_after_a_layout_is_restored() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let old = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    let shell = ui.shell.clone();
+    ui.frame(|window, cx| shell.update(cx, |s, cx| s.apply_layout(None, window, cx)));
+    let new = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    assert_ne!(old, new);
+    let nav = ui.navigator();
+    assert_eq!(ui.cx.read(|cx| nav.read(cx).dock()), Some(new));
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::References);
+    ui.wait_for("the references", |ui| {
+        ui.active_tab::<ResultsTab>().is_some()
+    });
+}
+
+/// Asking again at the same spot shows the new answer, not the old tab.
+#[test]
+fn asking_for_references_again_replaces_the_tab() {
+    let mut ui = open_ui();
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::References);
+    ui.wait_for("the references", |ui| {
+        ui.active_tab::<ResultsTab>().is_some()
+    });
+    let first = ui.active_tab::<ResultsTab>().unwrap();
+    ui.navigate(&cart, NavKind::References);
+    ui.wait_for("a fresh tab", |ui| {
+        ui.active_tab::<ResultsTab>().is_some_and(|t| t != first)
+    });
+    let tabs = ui.cx.read(|cx| {
+        let dock = ui.shell.read(cx).dock().read(cx);
+        dock.tree()
+            .tabs()
+            .into_iter()
+            .filter(|t| t.kind == "nav-results")
+            .count()
+    });
+    assert_eq!(tabs, 1);
+}
+
 #[test]
 fn references_open_a_panel_grouped_by_file() {
     let mut ui = open_ui();

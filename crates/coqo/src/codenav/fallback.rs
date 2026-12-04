@@ -117,7 +117,10 @@ impl ApproximateNav for SymbolIndex {
             }
             NavKind::TypeDefinition | NavKind::Implementation => return Task::ready(None),
         };
-        let roots: HashMap<RootId, PathBuf> = Workspaces::global(cx)
+        // The window showing the origin's workspace, not the focused one:
+        // focus may have moved while the server was answering.
+        let roots: HashMap<RootId, PathBuf> = Workspaces::window_showing(&origin.workspace, cx)
+            .and_then(|handle| Workspaces::for_handle(handle, cx))
             .and_then(|w| {
                 w.read(cx)
                     .current()

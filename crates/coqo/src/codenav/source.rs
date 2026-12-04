@@ -19,9 +19,9 @@
 //! [`Navigator`](super::Navigator); the outline asks its server only once
 //! it is [`server_ready`] (`files::editor::nav`), and the daemon merges
 //! only Ready servers' workspace symbols into the index's (`symbols/search`).
-//! Hover (#590) is meant to route the same way: [`Route::Server`] asks
-//! `lsp/hover`, [`Route::Index`] answers from the syntax layer, and its
-//! card shows the same [`chip`].
+//! Hover (#590) does not route through here: it asks `lsp/hover` of the
+//! file's server directly (`files::editor::problems`), with no index answer
+//! and no chip.
 
 use coqo_protocol::methods::{
     intellisense::{LanguageInfo, LanguageState},

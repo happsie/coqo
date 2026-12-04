@@ -1007,7 +1007,7 @@ impl Shell {
     }
 
     /// Replace the dock and sidebar with `layout` (or the default).
-    fn apply_layout(
+    pub(crate) fn apply_layout(
         &mut self,
         layout: Option<WorkbenchLayout>,
         window: &mut Window,
@@ -1016,6 +1016,9 @@ impl Shell {
         let dock = new_dock(layout.as_ref(), window, cx);
         self._dock_events = dock_events(&dock, cx);
         self.dock = dock;
+        // The navigator holds the dock weakly: point it at the new one.
+        let dock = self.dock.clone();
+        self.navigator.update(cx, |nav, _| nav.set_dock(&dock));
         // Panes hold the old dock: build them again.
         self.pane_views.clear();
         let sidebar = layout.map(|l| l.sidebar);
