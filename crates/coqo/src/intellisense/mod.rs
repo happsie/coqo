@@ -335,9 +335,9 @@ impl Bolt {
         if self.workspaces.contains_key(&workspace) {
             return;
         }
-        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+        if !Daemon::global(cx).is_some_and(|d| d.read(cx).is_connected()) {
             return;
-        };
+        }
         let ws = workspace.clone();
         let follow = cx.spawn(async move |this, cx| {
             // A stream that ends while connected (this client lagged, or the
@@ -432,7 +432,7 @@ impl Bolt {
                     return;
                 };
                 entry.fetching = false;
-                let mut changed = false;
+                let changed;
                 match result {
                     Ok(list) => {
                         let missing = list
