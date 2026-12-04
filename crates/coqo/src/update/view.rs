@@ -14,7 +14,7 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div,
         prelude::FluentBuilder as _, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, primary, raised},
+    widgets::{Glyph, Icon, TestSupportExt as _, glyph, icon, primary, raised},
 };
 
 use super::{Busy, Updates};
@@ -124,13 +124,13 @@ fn tone_color(tone: Tone, p: &coqo_ui::Palette) -> Rgb {
     }
 }
 
-fn tone_icon(tone: Tone) -> Icon {
+fn tone_glyph(tone: Tone) -> Glyph {
     match tone {
-        Tone::Info => Icon::ArrowUp,
-        Tone::Busy => Icon::LoaderCircle,
-        Tone::Waiting => Icon::RotateCw,
-        Tone::Failed => Icon::CircleAlert,
-        Tone::Muted => Icon::Check,
+        Tone::Info => Icon::ArrowUp.into(),
+        Tone::Busy => Glyph::Spinner,
+        Tone::Waiting => Icon::RotateCw.into(),
+        Tone::Failed => Icon::CircleAlert.into(),
+        Tone::Muted => Icon::Check.into(),
     }
 }
 
@@ -195,7 +195,12 @@ impl Render for UpdateItem {
             .cursor_pointer()
             .text_color(color.hsla())
             .hover(|s| s.text_color(p.text.hsla()))
-            .child(icon(tone_icon(tone), px(12.), color.hsla()))
+            .child(glyph(
+                "status-update-spinner",
+                tone_glyph(tone),
+                px(12.),
+                color.hsla(),
+            ))
             .child(label)
             .on_click(move |_, _, cx| {
                 entity.update(cx, |u, cx| u.toggle(window, cx));

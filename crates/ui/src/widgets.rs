@@ -40,7 +40,6 @@ pub enum Icon {
     Check,
     Circle,
     CircleDot,
-    LoaderCircle,
     Square,
     FilePen,
     Terminal,
@@ -102,7 +101,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every variant, for tests that check the bundle.
-    pub const ALL: [Icon; 61] = [
+    pub const ALL: [Icon; 60] = [
         Icon::Search,
         Icon::Zap,
         Icon::Bell,
@@ -128,7 +127,6 @@ impl Icon {
         Icon::Check,
         Icon::Circle,
         Icon::CircleDot,
-        Icon::LoaderCircle,
         Icon::Square,
         Icon::FilePen,
         Icon::Terminal,
@@ -193,7 +191,6 @@ impl Icon {
             Icon::Check => "icons/check.svg",
             Icon::Circle => "icons/circle.svg",
             Icon::CircleDot => "icons/circle-dot.svg",
-            Icon::LoaderCircle => "icons/loader-circle.svg",
             Icon::Square => "icons/square.svg",
             Icon::FilePen => "icons/file-pen.svg",
             Icon::Terminal => "icons/terminal.svg",
@@ -242,6 +239,10 @@ pub fn icon(icon: Icon, size: Pixels, color: Hsla) -> Svg {
         .text_color(color)
 }
 
+/// The loader glyph [`spinner`] turns. It is not an [`Icon`], so a loading
+/// state can't be drawn as a still loader by mistake.
+pub const LOADER_PATH: &str = "icons/loader-circle.svg";
+
 /// A spinner: the loader glyph, turning once a second. `id` must be unique
 /// among the spinners on screen, since it keys the animation.
 pub fn spinner(
@@ -250,11 +251,43 @@ pub fn spinner(
     color: Hsla,
 ) -> gpui_kit::AnimationElement<Svg> {
     use gpui_kit::{Animation, AnimationExt as _, Transformation, percentage};
-    icon(Icon::LoaderCircle, size, color).with_animation(
-        id,
-        Animation::new(std::time::Duration::from_millis(1000)).repeat(),
-        |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
-    )
+    svg()
+        .path(LOADER_PATH)
+        .size(size)
+        .flex_none()
+        .text_color(color)
+        .with_animation(
+            id,
+            Animation::new(std::time::Duration::from_millis(1000)).repeat(),
+            |svg, delta| svg.with_transformation(Transformation::rotate(percentage(delta))),
+        )
+}
+
+/// What a status slot shows: an icon, or a [`spinner`] while something runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glyph {
+    Icon(Icon),
+    Spinner,
+}
+
+impl From<Icon> for Glyph {
+    fn from(icon: Icon) -> Self {
+        Glyph::Icon(icon)
+    }
+}
+
+/// `glyph` drawn in `color` at `size`. `id` keys the spinner's animation,
+/// so it must be unique among the spinners on screen.
+pub fn glyph(
+    id: impl Into<ElementId>,
+    glyph: impl Into<Glyph>,
+    size: Pixels,
+    color: Hsla,
+) -> gpui_kit::AnyElement {
+    match glyph.into() {
+        Glyph::Icon(i) => icon(i, size, color).into_any_element(),
+        Glyph::Spinner => spinner(id, size, color).into_any_element(),
+    }
 }
 
 /// Coqo's logo mark (`assets/brand/`) at `size`: the ring in `text` and the
@@ -624,5 +657,47 @@ mod tests {
             line * lines as f32 + px(2. * TIP_PAD_Y + 2.),
             "the tooltip is tall enough for all {lines} lines"
         );
+    }
+
+    struct Shows(Glyph);
+
+    impl Render for Shows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(glyph("glyph", self.0, px(14.), hsla(0., 0., 1., 1.)))
+        }
+    }
+
+    /// How many frame callbacks are waiting at each of four frames while
+    /// `shown` is on screen.
+    fn frames_asked(shown: Glyph) -> Vec<usize> {
+        let mut cx = TestAppContext::single();
+        let (window, _) = cx.update(|cx| {
+            crate::init(Appearance::Dark, cx);
+            crate::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| Shows(shown))
+            })
+            .expect("window")
+        });
+        cx.run_until_parked();
+        (0..4)
+            .map(|_| {
+                let n = cx
+                    .update_window(window, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+                n
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_spinner_keeps_turning_and_an_icon_stays_still() {
+        // The first frame may also carry the window's own first-frame work.
+        let spinner = frames_asked(Glyph::Spinner);
+        assert!(spinner[1..].iter().all(|&n| n == 1), "{spinner:?}");
+        let still = frames_asked(Icon::Check.into());
+        assert!(still[1..].iter().all(|&n| n == 0), "{still:?}");
     }
 }

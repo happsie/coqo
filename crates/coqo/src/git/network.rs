@@ -17,7 +17,7 @@ use coqo_ui::{
         ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
         Window, div, px,
     },
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, raised},
+    widgets::{FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon, raised, spinner},
 };
 
 use super::model::{GitModel, RemoteOp, RootGit};
@@ -172,11 +172,12 @@ pub fn buttons(model: &Entity<GitModel>, repo: &RootGit, cx: &App) -> AnyElement
             )
             .id(op_id("git", op))
             .test_support()
-            .child(icon(
+            .child(glyph(
+                "git-op-spinner",
                 if this_runs {
-                    Icon::LoaderCircle
+                    Glyph::Spinner
                 } else {
-                    op_icon(op)
+                    op_icon(op).into()
                 },
                 px(13.),
                 color.hsla(),
@@ -227,7 +228,7 @@ pub fn notice(
                 .test_support()
                 .bg(p.surface.hsla())
                 .text_color(p.text_muted.hsla())
-                .child(icon(Icon::LoaderCircle, px(13.), p.sand.hsla()))
+                .child(spinner(id("running-spinner"), px(13.), p.sand.hsla()))
                 .child(run.op.running())
                 .into_any_element(),
         );

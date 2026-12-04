@@ -38,7 +38,7 @@ use coqo_ui::{
     input::{PromptInput, PromptInputEvent},
     widgets::{
         FluentBuilder as _, Icon, TestSupportExt as _, icon, popover, primary, raised,
-        section_label,
+        section_label, spinner,
     },
 };
 
@@ -970,7 +970,7 @@ impl GitPane {
                 "Stop drafting".into(),
                 base.cursor_pointer()
                     .text_color(p.sand.hsla())
-                    .child(icon(Icon::LoaderCircle, px(13.), p.sand.hsla()))
+                    .child(spinner("git-draft-spinner", px(13.), p.sand.hsla()))
                     .child("Drafting…")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.drafter.update(cx, |d, cx| d.cancel(cx));

@@ -55,7 +55,7 @@ use coqo_ui::{
         SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity,
         Window, base::ObservedElement, div, px,
     },
-    widgets::{Icon, TestSupportExt as _, icon, raised},
+    widgets::{Glyph, Icon, TestSupportExt as _, glyph, icon, raised},
 };
 
 use crate::{
@@ -740,7 +740,7 @@ impl PrWalkthroughPanel {
     fn card(
         &self,
         id: &'static str,
-        glyph: (Icon, coqo_ui::Rgb),
+        mark: (impl Into<Glyph>, coqo_ui::Rgb),
         title: impl Into<SharedString>,
         text: Option<String>,
         actions: Vec<AnyElement>,
@@ -770,7 +770,12 @@ impl PrWalkthroughPanel {
                             .gap(px(8.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text.hsla())
-                            .child(icon(glyph.0, px(14.), glyph.1.hsla()))
+                            .child(glyph(
+                                SharedString::from(format!("{id}-spinner")),
+                                mark.0,
+                                px(14.),
+                                mark.1.hsla(),
+                            ))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("{id}-title")))
@@ -992,7 +997,7 @@ impl Render for PrWalkthroughPanel {
         let body = match self.stage.clone() {
             Stage::Unlooked | Stage::Looking => self.card(
                 "pr-walkthrough-looking",
-                (Icon::LoaderCircle, p.blue),
+                (Glyph::Spinner, p.blue),
                 "Looking for a walkthrough…",
                 None,
                 Vec::new(),
@@ -1001,7 +1006,7 @@ impl Render for PrWalkthroughPanel {
             Stage::Offer => self.render_offer(cx),
             Stage::Busy(message) => self.card(
                 "pr-walkthrough-busy",
-                (Icon::LoaderCircle, p.blue),
+                (Glyph::Spinner, p.blue),
                 message,
                 None,
                 Vec::new(),

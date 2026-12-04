@@ -120,6 +120,14 @@ mod tests {
                 .unwrap_or_else(|| panic!("{icon:?}: missing"));
             assert!(bytes.starts_with(b"<svg"), "{icon:?} is not an SVG");
         }
+        let loader = CoqoAssets
+            .load(crate::widgets::LOADER_PATH)
+            .unwrap()
+            .unwrap();
+        assert!(
+            loader.starts_with(b"<svg"),
+            "the spinner's loader is not an SVG"
+        );
     }
 
     #[test]
