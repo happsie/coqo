@@ -17,6 +17,7 @@ pub mod diff;
 pub mod dismiss;
 pub mod dock;
 pub mod editor;
+pub mod fuzzy;
 pub mod input;
 pub mod keys;
 pub mod popup;

@@ -27,6 +27,7 @@
 //!   queued message back to edit ([`super::queue`]), or else recalls the
 //!   last prompt; Up and Down then step through the earlier ones.
 
+use coqo_ui::fuzzy::fuzzy;
 use coqo_ui::popup::popup;
 use std::{
     collections::{HashSet, VecDeque},
@@ -341,75 +342,6 @@ pub struct Attachment {
 }
 
 // ---- pure helpers ----------------------------------------------------------------
-
-/// Score `candidate` against `query`: every query character in order
-/// (smart case: case-sensitive only if the query has an upper-case letter),
-/// with bonuses for runs, word and path-segment starts and the file name.
-/// Returns the score and the matched byte offsets.
-pub fn fuzzy(query: &str, candidate: &str) -> Option<(i64, Vec<usize>)> {
-    let query: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
-    if query.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let smart = query.iter().any(|c| c.is_uppercase());
-    let eq = |a: char, b: char| {
-        if smart {
-            a == b
-        } else {
-            a.to_lowercase().eq(b.to_lowercase())
-        }
-    };
-    let chars: Vec<(usize, char)> = candidate.char_indices().collect();
-    let name_start = candidate.rfind('/').map_or(0, |i| i + 1);
-    let mut best: Option<(i64, Vec<usize>)> = None;
-    let mut starts = 0;
-    for start in 0..chars.len() {
-        if !eq(query[0], chars[start].1) {
-            continue;
-        }
-        starts += 1;
-        if starts > 24 {
-            break;
-        }
-        let (mut qi, mut score, mut prev) = (0, 0i64, None::<usize>);
-        let mut positions = Vec::with_capacity(query.len());
-        for k in start..chars.len() {
-            if qi == query.len() {
-                break;
-            }
-            let (byte, c) = chars[k];
-            if !eq(query[qi], c) {
-                continue;
-            }
-            score += 1;
-            if k > 0 && prev == Some(k - 1) {
-                score += 6;
-            }
-            let boundary = k == 0
-                || matches!(chars[k - 1].1, '/' | '_' | '-' | '.' | ' ')
-                || (c.is_uppercase() && chars[k - 1].1.is_lowercase());
-            if boundary {
-                score += 8;
-            }
-            if byte >= name_start {
-                score += 3;
-            }
-            positions.push(byte);
-            prev = Some(k);
-            qi += 1;
-        }
-        if qi < query.len() {
-            // Later starts can only match less.
-            break;
-        }
-        let spread = (positions[positions.len() - 1] - positions[0]) as i64;
-        score -= spread / 4 + chars.len() as i64 / 10;
-        if best.as_ref().is_none_or(|(b, _)| score > *b) {
-            best = Some((score, positions));
-        }
-    }
-    best
-}
 
 /// The `@query` the cursor is in: its byte range (from the `@` to the
 /// cursor) and the query. The `@` starts a word and isn't part of a chip.
@@ -2819,19 +2751,6 @@ impl ChatTab {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fuzzy_prefers_file_names_and_segment_starts() {
-        let (a, _) = fuzzy("main", "src/main.rs").unwrap();
-        let (b, _) = fuzzy("main", "src/domain/lib.rs").unwrap();
-        assert!(a > b, "{a} > {b}");
-        assert!(fuzzy("xyz", "src/main.rs").is_none());
-        let (_, positions) = fuzzy("sm", "src/main.rs").unwrap();
-        assert_eq!(positions, [0, 4]);
-        // Smart case.
-        assert!(fuzzy("Main", "src/main.rs").is_none());
-        assert!(fuzzy("main", "src/Main.rs").is_some());
-    }
 
     #[test]
     fn a_submenu_opens_on_the_side_with_room() {
