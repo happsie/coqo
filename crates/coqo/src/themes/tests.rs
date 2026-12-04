@@ -287,3 +287,26 @@ fn an_installed_theme_remembers_its_link_and_updates_in_place() {
     .unwrap();
     assert_eq!(id, "paper");
 }
+
+#[test]
+fn the_poller_picks_up_a_changed_theme_file() {
+    let cx = coqo_ui::test::TestAppContext::single();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.toml");
+    write_file(&path, "name = \"One\"\n").unwrap();
+    let folder = dir.path().to_owned();
+    cx.update(|cx| super::init_at(folder, cx));
+    assert_eq!(
+        cx.update(|cx| super::get(cx).find("p").unwrap().theme.name.to_string()),
+        "One"
+    );
+
+    write_file(&path, "name = \"Two, longer\"\n").unwrap();
+    cx.executor().advance_clock(super::POLL);
+    cx.executor().allow_parking();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| super::get(cx).find("p").unwrap().theme.name.to_string()),
+        "Two, longer"
+    );
+}

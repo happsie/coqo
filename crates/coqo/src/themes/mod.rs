@@ -253,20 +253,27 @@ pub fn init_at(dir: PathBuf, cx: &mut App) {
     let poll = cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(POLL).await;
-            cx.update(refresh_if_changed);
+            let Some(seen) = cx.update(|cx| cx.try_global::<Themes>().cloned()) else {
+                continue;
+            };
+            // The folder may be slow (a network home): stat and read it off
+            // the UI thread, and only swap the result in here.
+            let (dir, old) = (seen.dir.clone(), seen.stamp.clone());
+            let fresh = cx
+                .background_executor()
+                .spawn(async move { (stamp(&dir) != old).then(|| Themes::scan(&dir)) })
+                .await;
+            let Some(fresh) = fresh else { continue };
+            cx.update(|cx| {
+                // A `refresh` in the meantime read the folder later than we did.
+                let current = cx.try_global::<Themes>();
+                if current.is_some_and(|c| c.stamp == seen.stamp && c != &fresh) {
+                    cx.set_global(fresh);
+                }
+            });
         }
     });
     cx.set_global(Poll(poll));
-}
-
-/// Read the folder again if a file in it changed.
-pub fn refresh_if_changed(cx: &mut App) {
-    let Some(themes) = cx.try_global::<Themes>() else {
-        return;
-    };
-    if stamp(&themes.dir) != themes.stamp {
-        refresh(cx);
-    }
 }
 
 /// Read the folder again.
