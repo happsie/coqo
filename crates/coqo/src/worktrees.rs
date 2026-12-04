@@ -964,6 +964,8 @@ impl Render for WorktreeSwitcher {
             .child(
                 div()
                     .px(px(4.))
+                    // Room for the sidebar's close button in the corner.
+                    .pr(px(28.))
                     .text_size(m.text_label)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text_subtle.hsla())

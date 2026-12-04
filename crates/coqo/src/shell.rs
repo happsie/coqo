@@ -31,7 +31,7 @@ use coqo_protocol::methods::{
 
 use coqo_ui::{
     ActiveTokens as _,
-    collapse::{self, Collapse, Fold},
+    collapse::Collapse,
     dock::{
         AnyTab, Dock, DockEvent,
         store::{LAYOUT_VERSION, LayoutStore, SidebarLayout, WorkbenchLayout},
@@ -46,7 +46,7 @@ use coqo_ui::{
     slots::{PaneBuilder, SidebarPanes, Slot, Slots},
     widgets::{
         FluentBuilder as _, Icon, TestSupportExt as _, icon, kbd, logo_mark, panel, primary,
-        primary_text, tab_frame,
+        primary_text, tab_frame, tooltip,
     },
 };
 
@@ -98,8 +98,8 @@ const SIDEBAR_AUTO_MAX: Pixels = px(300.);
 const SIDEBAR_TAB_PAD: f32 = 8.;
 /// Below this window width the sidebar folds on its own (#769).
 pub const SIDEBAR_FOLD_BELOW: Pixels = px(1100.);
-/// The fold button's width and the gap before it, in the tab strip.
-const SIDEBAR_FOLD_BUTTON: f32 = 30.;
+/// The close button's width and the gap before it, in the tab strip.
+const SIDEBAR_CLOSE_BUTTON: f32 = 30.;
 
 #[allow(unused_imports)]
 use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
@@ -335,6 +335,7 @@ impl Shell {
                 RailEvent::ShowAgents => this.show_agents(window, cx),
                 RailEvent::ShowSettings => this.show_settings(None, window, cx),
                 RailEvent::ShowInbox => this.show_inbox(window, cx),
+                RailEvent::ToggleSidebar => this.toggle_sidebar(cx),
             },
         ));
         ShellWindows::add(window.window_handle(), cx.entity().downgrade(), cx);
@@ -1141,7 +1142,6 @@ impl Shell {
     }
 
     /// Whether the sidebar is folded away.
-    #[cfg(test)]
     pub fn sidebar_collapsed(&self) -> bool {
         self.sidebar_fold.collapsed()
     }
@@ -1153,6 +1153,12 @@ impl Shell {
             self.schedule_save(cx);
             cx.notify();
         }
+    }
+
+    /// Fold the sidebar when it is open, open it when it is folded.
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        let folded = self.sidebar_fold.collapsed();
+        self.set_sidebar_collapsed(!folded, cx);
     }
 
     fn select_pane(&mut self, id: SharedString, cx: &mut Context<Self>) {
@@ -1213,11 +1219,8 @@ impl Render for Shell {
         self.sidebar_fold
             .fit(window.viewport_size().width < SIDEBAR_FOLD_BELOW);
         let folded = self.sidebar_fold.collapsed();
-        let sidebar = if folded {
-            self.render_folded_sidebar(cx)
-        } else {
-            self.render_sidebar(window, cx)
-        };
+        // Folded, the sidebar is gone; the rail's button brings it back.
+        let sidebar = (!folded).then(|| self.render_sidebar(window, cx));
         let status = status_bar(window, cx);
         let rail = self.rail.clone();
         let workspaces = self.workspaces.downgrade();
@@ -1388,10 +1391,7 @@ impl Render for Shell {
                     crate::threads::open_review_diff(&this.dock, action, window, cx)
                 },
             ))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                let folded = this.sidebar_fold.collapsed();
-                this.set_sidebar_collapsed(!folded, cx)
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, action: &OpenQuestionChat, window, cx| {
                 let id = coqo_protocol::methods::questions::QuestionId(action.id);
                 navigate::open_chat(&this.dock, &this.workspaces, id, window, cx)
@@ -1424,10 +1424,10 @@ impl Render for Shell {
                     ))
                     .child(rail)
                     .child(div().w(m.gap).flex_none())
-                    .child(sidebar)
+                    .children(sidebar)
                     .map(|body| {
                         if folded {
-                            return body.child(div().w(m.gap).flex_none());
+                            return body;
                         }
                         body.child(
                             div()
@@ -1634,13 +1634,21 @@ impl Shell {
             );
         }
 
-        let strip = strip.child(div().flex_1()).child(collapse::toggle(
-            "sidebar-fold",
-            Fold::Side,
-            false,
-            cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(true, cx)),
-            cx,
-        ));
+        // The close button sits in the sidebar's top-right corner: beside the
+        // project's name above the worktree switcher, or at the end of the
+        // tab strip when there is no switcher (a folder in no repository).
+        let switcher_shown = self
+            .workspaces
+            .read(cx)
+            .current()
+            .is_some_and(|w| w.project.is_some());
+        let mut strip = strip.child(div().flex_1());
+        let mut header = div().relative().child(self.switcher.clone());
+        if switcher_shown {
+            header = header.child(self.close_sidebar_button(true, cx));
+        } else {
+            strip = strip.child(self.close_sidebar_button(false, cx));
+        }
         let content = active.and_then(|id| self.pane_view(&id, window, cx));
 
         panel(p.panel_raised, cx)
@@ -1648,7 +1656,7 @@ impl Shell {
             .test_support()
             .w(self.shown_sidebar_width(window, cx))
             .flex_none()
-            .child(self.switcher.clone())
+            .child(header)
             .child(strip)
             .child(
                 div()
@@ -1676,25 +1684,27 @@ impl Shell {
 }
 
 impl Shell {
-    /// The folded sidebar: a slim strip beside the rail with the button
-    /// that unfolds it.
-    fn render_folded_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The cross that closes the sidebar. The rail's sidebar button opens
+    /// it again.
+    /// In the `corner`, it is placed over the worktree switcher's header.
+    fn close_sidebar_button(&self, corner: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
-        panel(p.panel_raised, cx)
-            .id("sidebar-folded")
-            .test_support()
+        div()
+            .id("sidebar-close")
+            .size(px(22.))
+            .when(corner, |d| d.absolute().top(px(5.)).right(px(6.)))
+            .flex()
             .flex_none()
             .items_center()
-            .py(m.gap)
-            .px(px(4.))
-            .child(collapse::toggle(
-                "sidebar-unfold",
-                Fold::Side,
-                true,
-                cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(false, cx)),
-                cx,
-            ))
+            .justify_center()
+            .rounded(m.radius_control)
+            .cursor_pointer()
+            .hover(|s| s.bg(p.surface.hsla()))
+            .child(icon(Icon::X, px(14.), p.text_muted.hsla()))
+            .tooltip(|_, cx| tooltip("Hide sidebar", cx))
+            .on_click(cx.listener(|this, _, _, cx| this.set_sidebar_collapsed(true, cx)))
+            .test_support()
             .into_any_element()
     }
 }
@@ -1721,11 +1731,11 @@ fn sidebar_fit(window: &Window, cx: &App) -> Pixels {
             need += px(26.);
         }
     }
-    // The strip's own gaps (4 px) and its padding, the fold button and the
+    // The strip's own gaps (4 px) and its padding, the close button and the
     // panel's border.
     need += px(4.) * panes.len().saturating_sub(1) as f32
         + m.gap * 2.
-        + px(SIDEBAR_FOLD_BUTTON)
+        + px(SIDEBAR_CLOSE_BUTTON)
         + px(2.);
     need.min(SIDEBAR_MAX)
 }

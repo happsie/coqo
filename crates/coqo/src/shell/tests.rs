@@ -671,26 +671,50 @@ fn the_sidebar_opens_wide_enough_for_all_its_tabs() {
 }
 
 #[test]
-fn the_sidebar_folds_by_hand_and_the_choice_is_saved() {
+fn the_sidebar_closes_by_its_cross_and_the_choice_is_saved() {
     let store = MemoryLayoutStore::default();
     let mut h = open_with(store.clone(), Appearance::Dark);
     let open = h.bounds("main").left();
-    h.frame(|window, cx| window.click("sidebar-fold", cx));
+    // The cross sits in the sidebar's top-right corner.
+    let (sidebar, cross) = (h.bounds("sidebar"), h.bounds("sidebar-close"));
+    assert!(cross.right() <= sidebar.right() && sidebar.right() - cross.right() < px(16.));
+    assert!(cross.top() - sidebar.top() < px(48.));
+    h.frame(|window, cx| window.click("sidebar-close", cx));
     h.frame(|window, _| {
         assert!(window.try_find("sidebar").is_none());
-        assert!(window.find("sidebar-folded").visible());
         assert!(window.try_find("sidebar-handle").is_none());
     });
-    assert!(h.bounds("main").left() < open, "the dock takes the room");
+    let rail = h.bounds("workspace-rail");
+    assert_eq!(
+        h.bounds("main").left(),
+        rail.right() + px(10.),
+        "the dock takes the room, up to the rail"
+    );
+    assert!(h.bounds("main").left() < open);
     h.save_now();
     assert_eq!(h.layout().sidebar.collapsed, Some(true));
 
     // It comes back folded after a restart, and unfolds by hand.
     let mut second = open_with(store, Appearance::Dark);
     second.frame(|window, _| assert!(window.try_find("sidebar").is_none()));
-    second.frame(|window, cx| window.click("sidebar-unfold", cx));
+    second.frame(|window, cx| window.click("rail-sidebar", cx));
     second.frame(|window, _| assert!(window.find("sidebar").visible()));
     assert_eq!(second.layout().sidebar.collapsed, Some(false));
+}
+
+#[test]
+fn the_rail_sidebar_button_sits_above_the_inbox_and_toggles_the_sidebar() {
+    let mut h = open(Appearance::Dark);
+    let (button, inbox) = (h.bounds("rail-sidebar"), h.bounds("rail-inbox"));
+    assert!(
+        button.bottom() <= inbox.top(),
+        "above the pull-request button"
+    );
+    assert_eq!(button.left(), inbox.left());
+    h.frame(|window, cx| window.click("rail-sidebar", cx));
+    h.frame(|window, _| assert!(window.try_find("sidebar").is_none()));
+    h.frame(|window, cx| window.click("rail-sidebar", cx));
+    h.frame(|window, _| assert!(window.find("sidebar").visible()));
 }
 
 #[test]
@@ -703,12 +727,12 @@ fn the_sidebar_folds_on_a_narrow_window_until_the_user_says_otherwise() {
     };
 
     resize(&mut h, 900.);
-    h.frame(|window, _| assert!(window.find("sidebar-folded").visible()));
+    h.frame(|window, _| assert!(window.try_find("sidebar").is_none()));
     // Not a choice: nothing to save.
     assert_eq!(h.layout().sidebar.collapsed, None);
 
     // Unfolded by hand on the narrow window, it stays while the window does.
-    h.frame(|window, cx| window.click("sidebar-unfold", cx));
+    h.frame(|window, cx| window.click("rail-sidebar", cx));
     resize(&mut h, 950.);
     h.frame(|window, _| assert!(window.find("sidebar").visible()));
 
@@ -716,7 +740,7 @@ fn the_sidebar_folds_on_a_narrow_window_until_the_user_says_otherwise() {
     resize(&mut h, 1400.);
     h.frame(|window, _| assert!(window.find("sidebar").visible()));
     resize(&mut h, 900.);
-    h.frame(|window, _| assert!(window.find("sidebar-folded").visible()));
+    h.frame(|window, _| assert!(window.try_find("sidebar").is_none()));
 
     // Showing a pane unfolds it.
     h.cx.update(|cx| {
@@ -731,7 +755,7 @@ fn the_sidebar_folds_on_a_narrow_window_until_the_user_says_otherwise() {
 fn the_palette_command_toggles_the_sidebar() {
     let mut h = open(Appearance::Dark);
     h.frame(|window, cx| window.dispatch_action(Box::new(super::ToggleSidebar), cx));
-    h.frame(|window, _| assert!(window.find("sidebar-folded").visible()));
+    h.frame(|window, _| assert!(window.try_find("sidebar").is_none()));
     h.frame(|window, cx| window.dispatch_action(Box::new(super::ToggleSidebar), cx));
     h.frame(|window, _| assert!(window.find("sidebar").visible()));
     h.cx.read(|cx| {

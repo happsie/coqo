@@ -124,6 +124,8 @@ pub enum RailEvent {
     ShowSettings,
     /// Show the PR inbox (its button was clicked).
     ShowInbox,
+    /// Open the sidebar, or close it (its button was clicked).
+    ToggleSidebar,
 }
 
 /// A click on the bell this soon after the alert center closed by a click
@@ -533,6 +535,7 @@ impl Render for Rail {
                     .on_click(move |_, _, cx| prompt_open_folder_in(open_folder.clone(), cx)),
             )
             .child(div().flex_1())
+            .child(self.render_sidebar_button(window, cx))
             .child(self.render_inbox(window, cx))
             .child(self.render_agents(window, cx))
             .child(self.render_bell(cx))
@@ -588,6 +591,32 @@ impl Rail {
             button.child(icon(Icon::LayoutGrid, px(20.), p.text_muted.hsla()))
         };
         button.test_support().into_any_element()
+    }
+
+    /// The sidebar button: opens the sidebar when its cross closed it, and
+    /// closes it when it is open.
+    fn render_sidebar_button(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let open = Shell::of_window(window.window_handle(), cx)
+            .is_some_and(|shell| !shell.read(cx).sidebar_collapsed());
+        let p = cx.tokens().palette.clone();
+        let name: SharedString = if open { "Hide sidebar" } else { "Show sidebar" }.into();
+        let color = if open { p.text_muted } else { p.text };
+        rail_button("rail-sidebar", cx)
+            .test_support()
+            .cursor_pointer()
+            .hover(|s| s.bg(p.surface.hsla()))
+            .child(icon(Icon::Files, px(20.), color.hsla()))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(RailEvent::ToggleSidebar)))
+            .tooltip(move |_, cx| {
+                let name = name.clone();
+                cx.new(|_| RailTooltip {
+                    name,
+                    key: None,
+                    sessions: Vec::new(),
+                })
+                .into()
+            })
+            .into_any_element()
     }
 
     /// The PR inbox button (board 5): lit in sage while the inbox is on
