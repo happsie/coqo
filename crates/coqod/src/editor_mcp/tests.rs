@@ -838,20 +838,69 @@ async fn a_closed_sessions_bridge_cannot_come_back() {
     let bridge = Bridge::launch(&h, &second_spec, None).await;
     assert_eq!(bridge.quit().await, Exit::StdinClosed);
     detached(&h, &ws2, &second.id).await;
+    let revoked = revocation(&h, &ws2, &second.id);
     assert!(h.manager().close(&second.id).await.unwrap());
     // `revoke_on_close` follows the session feed: wait for its revocation.
-    tokio::time::timeout(
-        TIMEOUT,
-        coqo_protocol::Authenticator::revoked(
-            &h.ctx.auth,
-            &coqo_protocol::Scope::Session {
-                workspace: ws2.id.0.clone(),
-                session: second.id.0.clone(),
-            },
-        ),
-    )
-    .await
-    .expect("the session's scope is revoked");
+    tokio::time::timeout(TIMEOUT, revoked)
+        .await
+        .expect("the session's scope is revoked");
     let token = SessionToken::new(env(&second_spec, SESSION_TOKEN_ENV));
     assert!(unauthorized(h.connect(token).await));
+}
+
+/// Resolves at `session`'s next revocation; take it before the close.
+fn revocation(h: &Harness, ws: &WorkspaceInfo, session: &SessionId) -> coqo_protocol::Revoked {
+    coqo_protocol::Authenticator::revoked(
+        &h.ctx.auth,
+        &coqo_protocol::Scope::Session {
+            workspace: ws.id.0.clone(),
+            session: session.0.clone(),
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_reopened_sessions_bridge_attaches_and_stays() {
+    let h = Harness::start();
+    let admin = h.connect(h.ctx.auth.daemon_token()).await.unwrap();
+    let (_dir, ws, session) = editor_session(&h, &admin).await;
+    let id = &session.id;
+    let first_spec = h.last_spec();
+    let bridge = Bridge::launch(&h, &first_spec, None).await;
+    tools_become(h.manager(), id, EditorTools::Connected).await;
+
+    // Closed: the bridge is cut off, and its scope revoked.
+    let revoked = revocation(&h, &ws, id);
+    assert!(h.manager().close(id).await.unwrap());
+    assert_eq!(bridge.exit().await, Exit::DaemonGone);
+    tokio::time::timeout(TIMEOUT, revoked)
+        .await
+        .expect("the session's scope is revoked");
+
+    // Reopened and prompted: the agent starts again with a new token, and
+    // its bridge gets in and keeps working (#832).
+    h.manager().reopen(id).unwrap();
+    h.manager()
+        .prompt(id, vec![ContentBlock::text("again")])
+        .await
+        .unwrap();
+    let spec = h.last_spec();
+    assert_ne!(
+        env(&spec, SESSION_TOKEN_ENV),
+        env(&first_spec, SESSION_TOKEN_ENV)
+    );
+    let mut bridge = Bridge::launch(&h, &spec, None).await;
+    tools_become(h.manager(), id, EditorTools::Connected).await;
+    for _ in 0..2 {
+        let (is_error, text, context) = bridge.call("editor_context", json!({})).await;
+        assert!(!is_error, "{text}");
+        assert_eq!(context["workspace"]["session"], id.0);
+    }
+    // The token from before the close stays dead.
+    let old = SessionToken::new(env(&first_spec, SESSION_TOKEN_ENV));
+    assert!(unauthorized(h.connect(old).await));
+
+    // Closed again: cut off like the first time.
+    assert!(h.manager().close(id).await.unwrap());
+    assert_eq!(bridge.exit().await, Exit::DaemonGone);
 }

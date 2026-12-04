@@ -34,6 +34,8 @@ So what ends up on Claude Code's command line is spent within a second or two of
 
 **Revocation.** `Auth::revoke_session` (called when an agent session closes: `revoke_on_close` follows `sessions/changes`) drops the session's tokens and unused one-time tokens **and closes connections attached with its scope**. The last part is new in `coqo-protocol`: `Authenticator::revoked(scope)` returns a future, and the server closes the connection when it resolves (default: never). For `Scope::Daemon` it never resolves.
 
+A revocation ends what came **before** it. A closed session can be reopened (`SessionManager::reopen`), and its next start issues a new one-time token for the same scope; that token works, and its connection stays open until the session closes again (#832). So `Auth` keeps, per session, a cancellation token that the connections admitted since the last revocation wait on. Admission takes it under the same lock that `revoke_session` holds while it drops the tokens and cancels it, so a connection is either admitted before a revocation, and closed by it, or after it, with a token issued after it. `revoke_session` removes the entry, and an entry no connection waits on any more is pruned at the next admission, so nothing grows with the number of closed sessions.
+
 **Tool registry.** Tools run in the bridge and reach editor state only through daemon methods on the session-scoped connection, so the route policy covers everything they do:
 
 ```rust
