@@ -525,6 +525,14 @@ pub fn notice(said: &Said<'_>) -> Option<Option<String>> {
                     error.then(|| d.get("message").and_then(Value::as_str))?
                 })
             };
+            // A Kotlin class folder of Coqo's glue missing (#819): the glue
+            // makes it again and says itself what it can't do, so neither
+            // it nor the "cannot be built" that follows is a notice.
+            if errors().any(|t| {
+                t.contains("missing required library") && t.contains(super::jvm::FOLDER_PREFIX)
+            }) {
+                return None;
+            }
             if let Some(text) = errors().find(|t| t.starts_with("The project was not built")) {
                 return Some(Some(not_a_jdk(text).unwrap_or_else(|| {
                     format!("JDT LS can't build the project: {text}")
@@ -1354,6 +1362,13 @@ mod jdk_tests {
                  Check its build file, then turn Java off and on."
             )
         );
+        // A Kotlin class folder of Coqo's glue missing (#819) is the glue's
+        // to put right and to say: not a notice, nor what follows from it.
+        let glue = json!({"uri": "file:///w/svc/checkout-core", "diagnostics": [
+            {"severity": 1, "message": "Project 'checkout-core' is missing required library: 'target/coqo-kotlin-classes'"},
+            {"severity": 1, "message": "The project cannot be built until build path errors are resolved"},
+        ]});
+        assert_eq!(said("textDocument/publishDiagnostics", glue), None);
         assert_eq!(
             said(
                 "textDocument/publishDiagnostics",

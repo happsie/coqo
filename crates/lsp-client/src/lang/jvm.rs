@@ -14,6 +14,14 @@
 //!   every Kotlin type and member: no false "cannot be resolved" errors.
 //!   This runs when JDT LS says it is ready ([`Mixed::ready`]), after m2e's
 //!   import wrote `.classpath`; a module never compiled is compiled first.
+//! - **No `.classpath` names a folder JDT LS can't see** (#819): that is a
+//!   "missing required library" build path error on the module, and "not
+//!   built" on every module that needs it. So the folders are made and
+//!   announced before the compile and before any entry names them; an
+//!   entry whose folder can't be made goes; and before JDT LS starts
+//!   ([`repair`]), the folders a `.classpath` already names are made again
+//!   (`mvn clean` removes them with `target/`, and the entries stay). What
+//!   the glue can't do is said once on the Java row ([`NOT_VISIBLE`]).
 //! - **Compile on save.** Saving a `.kt` file while JDT LS runs compiles
 //!   its module and the modules it needs (`mvnw -q -o compile -pl <m> -am`,
 //!   `test-compile` for a test source), copies the Kotlin classes again and
@@ -182,8 +190,14 @@ fn skipped(name: &str) -> bool {
 /// The Maven modules under `root` (folders with a `pom.xml`, `root`
 /// first) that have Kotlin sources. Blocking.
 pub fn kotlin_modules(root: &Path) -> Vec<PathBuf> {
-    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-        if dir.join("pom.xml").is_file() && has_kotlin(dir) {
+    maven_modules(root, &has_kotlin)
+}
+
+/// The Maven modules under `root` (folders with a `pom.xml`, `root`
+/// first) for which `keep` holds. Blocking.
+fn maven_modules(root: &Path, keep: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
+        if dir.join("pom.xml").is_file() && keep(dir) {
             out.push(dir.to_path_buf());
         }
         if depth == 0 {
@@ -204,11 +218,11 @@ pub fn kotlin_modules(root: &Path) -> Vec<PathBuf> {
             .collect();
         dirs.sort();
         for d in dirs {
-            walk(&d, depth - 1, out);
+            walk(&d, depth - 1, keep, out);
         }
     }
     let mut out = Vec::new();
-    walk(root, 6, &mut out);
+    walk(root, 6, keep, &mut out);
     out
 }
 
@@ -261,46 +275,152 @@ fn entry(folder: &str, test: bool) -> String {
     }
 }
 
+/// What the Kotlin class folders' paths start with.
+pub const FOLDER_PREFIX: &str = "target/coqo-kotlin-";
+
+/// Coqo's Kotlin class folders, and whether each is the tests'.
+const FOLDERS: [(&str, bool); 2] = [(KOTLIN_CLASSES, false), (KOTLIN_TEST_CLASSES, true)];
+
+/// What the Java row says when the glue can't work (#819), before why.
+pub const NOT_VISIBLE: &str = "Kotlin classes not visible to Java";
+
 /// `xml` (a module's `.classpath`) with the Kotlin class folders as
 /// libraries, before the output entry; `None` when they are there already.
 pub fn with_kotlin_entries(xml: &str) -> Option<String> {
+    kotlin_entries(xml, [true, true], true)
+}
+
+/// `xml` (a module's `.classpath`) naming only the Kotlin class folders
+/// that are there (`present`, in [`FOLDERS`]' order): the entry of one
+/// that is not goes, and, when `add`, one that is gets an entry before the
+/// output entry. A `.classpath` that names a folder JDT LS can't see is a
+/// build path error ("missing required library") on the module and on every
+/// module that needs it (#819). `None` when nothing changes.
+pub fn kotlin_entries(xml: &str, present: [bool; 2], add: bool) -> Option<String> {
     let mut out = xml.to_owned();
     let mut changed = false;
-    for (folder, test) in [(KOTLIN_CLASSES, false), (KOTLIN_TEST_CLASSES, true)] {
-        if out.contains(&format!("path=\"{folder}\"")) {
-            continue;
+    for ((folder, test), there) in FOLDERS.into_iter().zip(present) {
+        let named = out.contains(&format!("path=\"{folder}\""));
+        if named && !there {
+            out = without_entry(&out, folder)?;
+            changed = true;
+        } else if !named && there && add {
+            let at = out
+                .find("<classpathentry kind=\"output\"")
+                .or_else(|| out.rfind("</classpath>"))?;
+            out.insert_str(at, &format!("{}\n\t", entry(folder, test)));
+            changed = true;
         }
-        let at = out
-            .find("<classpathentry kind=\"output\"")
-            .or_else(|| out.rfind("</classpath>"))?;
-        out.insert_str(at, &format!("{}\n\t", entry(folder, test)));
-        changed = true;
     }
     changed.then_some(out)
 }
 
-/// Create `module`'s Kotlin class folders; the ones created.
-fn ensure_folders(module: &Path) -> Vec<(PathBuf, FileChange)> {
-    let mut out = Vec::new();
-    for f in [KOTLIN_CLASSES, KOTLIN_TEST_CLASSES] {
+/// `xml` without the `<classpathentry>` of `path` (and the blank after it);
+/// `None` when its end is not found.
+fn without_entry(xml: &str, path: &str) -> Option<String> {
+    let at = xml.find(&format!("path=\"{path}\""))?;
+    let start = xml[..at].rfind("<classpathentry")?;
+    let open_end = start + xml[start..].find('>')?;
+    let end = if xml[..open_end].ends_with('/') {
+        open_end + 1
+    } else {
+        let close = "</classpathentry>";
+        open_end + xml[open_end..].find(close)? + close.len()
+    };
+    let rest = &xml[end..];
+    let blank = rest.len() - rest.trim_start().len();
+    Some(format!("{}{}", &xml[..start], &rest[blank..]))
+}
+
+/// Whether `module`'s `.classpath` names a Kotlin class folder.
+fn names_folders(module: &Path) -> bool {
+    std::fs::read_to_string(module.join(".classpath"))
+        .is_ok_and(|xml| FOLDERS.iter().any(|(f, _)| xml.contains(f)))
+}
+
+/// `module` relative to `root`, for what the row says.
+fn rel(module: &Path, root: &Path) -> String {
+    match module.strip_prefix(root) {
+        Ok(p) if !p.as_os_str().is_empty() => {
+            p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+        }
+        _ => module
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+    }
+}
+
+/// What making the class folders of a module did.
+#[derive(Debug, Default)]
+struct Folders {
+    /// Which of [`FOLDERS`] are there now.
+    present: [bool; 2],
+    /// The folders created, to announce to JDT LS.
+    created: Vec<(PathBuf, FileChange)>,
+    /// The ones that could not be made, and why.
+    failed: Vec<String>,
+}
+
+/// Create `module`'s Kotlin class folders (`mvn clean` removes them with
+/// `target/`). Blocking.
+fn ensure_folders(module: &Path) -> Folders {
+    let mut out = Folders::default();
+    for (i, (f, _)) in FOLDERS.iter().enumerate() {
         let dir = module.join(f);
-        if !dir.is_dir() && std::fs::create_dir_all(&dir).is_ok() {
-            out.push((dir, FileChange::Created));
+        if dir.is_dir() {
+            out.present[i] = true;
+            continue;
+        }
+        match std::fs::create_dir_all(&dir) {
+            Ok(()) => {
+                out.present[i] = true;
+                out.created.push((dir, FileChange::Created));
+            }
+            Err(e) => out.failed.push(format!("can't create {f} ({e})")),
         }
     }
     out
 }
 
-/// Add the Kotlin class folders to `module`'s `.classpath`; the file, when
-/// it changed. Blocking. Only once JDT LS knows the folders: a `.classpath`
-/// naming a folder it has never seen is a build path error ("missing
-/// required library") until the project is imported again.
-fn ensure_entries(module: &Path) -> Option<PathBuf> {
+/// Make `module`'s `.classpath` name the Kotlin class folders that are
+/// there (`present`) and no other ([`kotlin_entries`]); the file, when it
+/// changed, or why it could not be written. A module without a
+/// `.classpath` (JDT LS has not imported it) is left alone. Blocking.
+///
+/// Only once JDT LS knows the folders: a `.classpath` naming a folder it has
+/// never seen is a build path error until the project is imported again.
+fn ensure_entries(module: &Path, present: [bool; 2], add: bool) -> Result<Option<PathBuf>, String> {
     let path = module.join(".classpath");
-    let xml = std::fs::read_to_string(&path).ok()?;
-    let new = with_kotlin_entries(&xml)?;
-    std::fs::write(&path, new).ok()?;
-    Some(path)
+    let Ok(xml) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let Some(new) = kotlin_entries(&xml, present, add) else {
+        return Ok(None);
+    };
+    std::fs::write(&path, new).map_err(|e| format!("can't write .classpath ({e})"))?;
+    Ok(Some(path))
+}
+
+/// Before JDT LS starts (#819): each module under `root` whose
+/// `.classpath` names the Kotlin class folders gets back the ones that are
+/// gone (`mvn clean` removed `target/` while the entries stayed), so JDT
+/// LS's import never finds a library missing; a folder that can't be made
+/// loses its entry instead. What could not be done, by module. Blocking.
+pub fn repair(root: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    for module in maven_modules(root, &names_folders) {
+        let folders = ensure_folders(&module);
+        let name = rel(&module, root);
+        problems.extend(folders.failed.iter().map(|f| format!("{name}: {f}")));
+        match ensure_entries(&module, folders.present, false) {
+            Ok(_) => {}
+            Err(e) => problems.push(format!("{name}: {e}")),
+        }
+        if !folders.created.is_empty() {
+            tracing::info!(module = %module.display(), "Kotlin class folders made again before JDT LS starts");
+        }
+    }
+    problems
 }
 
 /// The Kotlin classes seen before, by class file: its modification time,
@@ -405,17 +525,18 @@ fn files_with_all(dir: &Path, ext: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Whether `module` has Kotlin classes in `target/classes` (it was
+/// Whether `module` has Kotlin classes in `target/classes` or, for a
+/// module with Kotlin only in its tests, `target/test-classes` (it was
 /// compiled).
 fn compiled(module: &Path) -> bool {
-    files_with_all(&module.join("target/classes"), "class")
-        .iter()
-        .any(|c| {
+    ["target/classes", "target/test-classes"].iter().any(|out| {
+        files_with_all(&module.join(out), "class").iter().any(|c| {
             std::fs::read(c)
                 .ok()
                 .and_then(|b| class_info(&b))
                 .is_some_and(|i| i.kotlin)
         })
+    })
 }
 
 // ---- compile on save ---------------------------------------------------------------------
@@ -537,7 +658,7 @@ async fn compile(root: &Path, modules: &[String], test: bool) -> bool {
         "Kotlin compile for JDT LS"
     );
     if !ok {
-        tracing::debug!(root = %root.display(), output = %said, "the Kotlin compile failed");
+        tracing::info!(root = %root.display(), output = %said, "the Kotlin compile failed");
     }
     ok
 }
@@ -956,6 +1077,186 @@ struct RootJobs {
     /// The first glue ran for this root.
     glued: bool,
     seen: Seen,
+    /// Kotlin modules (as the row names them) whose compile failed and
+    /// that have no Kotlin classes yet.
+    uncompiled: BTreeSet<String>,
+    /// What the Java row was told the glue can't do, if anything.
+    said: Option<String>,
+}
+
+/// What one pass of the glue did.
+struct Pass {
+    seen: Seen,
+    /// Files changed, for the log.
+    changed: usize,
+    /// What could not be done (a folder, a `.classpath`), by module.
+    problems: Vec<String>,
+    /// Modules whose compile failed and that have no Kotlin classes.
+    uncompiled: Vec<String>,
+    /// Modules that have Kotlin classes for JDT LS.
+    visible: Vec<String>,
+}
+
+/// `names`, at most three, then how many more.
+fn listed(names: &[String]) -> String {
+    let shown = names.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+    match names.len() {
+        n if n > 3 => format!("{shown} and {} more", n - 3),
+        _ => shown,
+    }
+}
+
+/// `module` as Maven's `-pl` names it from `root` (empty: the root).
+fn selector(module: &Path, root: &Path) -> String {
+    module
+        .strip_prefix(root)
+        .map(|p| p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"))
+        .unwrap_or_default()
+}
+
+/// Whether `module` has Kotlin classes in its Kotlin class folders.
+fn visible(module: &Path) -> bool {
+    FOLDERS
+        .iter()
+        .any(|(f, _)| !files_with(&module.join(f), "class", 1).is_empty())
+}
+
+/// One pass of the glue over the `kotlin` modules of `root` (#83, #819).
+/// In this order, so that no `.classpath` names a folder JDT LS can't see
+/// and no compile delays the folders:
+///
+/// 1. the class folders are made (`mvn clean` removes them) and announced
+///    (`didChangeWatchedFiles`, `Created`);
+/// 2. on the `first` pass, the modules never compiled are (with what they
+///    need, tests included); else the saved `modules`, if any;
+/// 3. the Kotlin classes are copied and announced;
+/// 4. each `.classpath` names the folders that are there, and no other.
+#[allow(clippy::too_many_arguments)]
+async fn glue_pass(
+    mgr: &Arc<LspManager>,
+    workspace: &str,
+    root: &Path,
+    kotlin: &[PathBuf],
+    first: bool,
+    modules: &[String],
+    test: bool,
+    seen: Seen,
+) -> Pass {
+    let (mods, r) = (kotlin.to_vec(), root.to_path_buf());
+    let (folders, never) = tokio::task::spawn_blocking(move || {
+        let folders: Vec<Folders> = mods.iter().map(|m| ensure_folders(m)).collect();
+        let never: Vec<String> = if first {
+            mods.iter()
+                .filter(|m| !compiled(m))
+                .map(|m| selector(m, &r))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (folders, never)
+    })
+    .await
+    .unwrap_or_default();
+    let created: Vec<_> = folders
+        .iter()
+        .flat_map(|f| f.created.iter().cloned())
+        .collect();
+    mgr.notify_changed(workspace, java::ID, root, &created);
+    let mut changed = created.len();
+
+    // Never compiled (a fresh clone, `mvn clean`): those modules, tests
+    // included, so Java sees all of Kotlin; the root among them, every one.
+    // `asked`: the modules compiled (empty: every one). Maven's status
+    // doesn't say which failed (`-fn` ends well), so one that has Kotlin
+    // sources and still no Kotlin classes after its compile is one.
+    let asked: Option<Vec<String>> = if !never.is_empty() {
+        let pl = if never.iter().any(String::is_empty) {
+            Vec::new()
+        } else {
+            never
+        };
+        compile(root, &pl, true).await;
+        Some(pl)
+    } else if !modules.is_empty() {
+        compile(root, modules, test).await;
+        Some(modules.to_vec())
+    } else {
+        None
+    };
+
+    let presence: Vec<[bool; 2]> = folders.iter().map(|f| f.present).collect();
+    let failed: Vec<Vec<String>> = folders.into_iter().map(|f| f.failed).collect();
+    let (mods, r, both) = (kotlin.to_vec(), root.to_path_buf(), presence.clone());
+    let (classes, seen, visible_now) = tokio::task::spawn_blocking(move || {
+        let mut seen = seen;
+        let mut changes = Vec::new();
+        for (m, present) in mods.iter().zip(both) {
+            if present.iter().all(|p| *p) {
+                changes.extend(sync_classes(m, &mut seen));
+            }
+        }
+        // (selector, name, has Kotlin classes, has Kotlin sources)
+        let shown: Vec<(String, String, bool, bool)> = mods
+            .iter()
+            .map(|m| {
+                let sources = !files_with(&m.join("src"), "kt", 1).is_empty();
+                (selector(m, &r), rel(m, &r), visible(m), sources)
+            })
+            .collect();
+        (changes, seen, shown)
+    })
+    .await
+    .unwrap_or_else(|_| (Vec::new(), Seen::new(), Vec::new()));
+    mgr.notify_changed(workspace, java::ID, root, &classes);
+    changed += classes.len();
+
+    let (mods, r) = (kotlin.to_vec(), root.to_path_buf());
+    let (classpaths, problems) = tokio::task::spawn_blocking(move || {
+        let mut classpaths = Vec::new();
+        let mut problems = Vec::new();
+        for ((m, present), failed) in mods.iter().zip(presence).zip(failed) {
+            let name = rel(m, &r);
+            problems.extend(failed.into_iter().map(|f| format!("{name}: {f}")));
+            match ensure_entries(m, present, true) {
+                Ok(Some(p)) => classpaths.push((p, FileChange::Changed)),
+                Ok(None) => {}
+                Err(e) => problems.push(format!("{name}: {e}")),
+            }
+        }
+        (classpaths, problems)
+    })
+    .await
+    .unwrap_or_default();
+    mgr.notify_changed(workspace, java::ID, root, &classpaths);
+    changed += classpaths.len();
+    for p in &problems {
+        tracing::warn!(root = %root.display(), problem = %p, "the Kotlin classes can't reach JDT LS");
+    }
+
+    // A failed compile: the modules it was for (all: every one) that have
+    // no Kotlin classes.
+    let uncompiled = match &asked {
+        Some(asked) => visible_now
+            .iter()
+            .filter(|(sel, _, v, sources)| {
+                !v && *sources && (asked.is_empty() || asked.contains(sel))
+            })
+            .map(|(_, name, _, _)| name.clone())
+            .collect(),
+        None => Vec::new(),
+    };
+    let visible = visible_now
+        .into_iter()
+        .filter(|(_, _, v, _)| *v)
+        .map(|(_, name, _, _)| name)
+        .collect();
+    Pass {
+        seen,
+        changed,
+        problems,
+        uncompiled,
+        visible,
+    }
 }
 
 /// The mixed Java and Kotlin hook (see the module docs).
@@ -992,54 +1293,46 @@ impl Mixed {
                 };
                 let t0 = Instant::now();
                 let r = root.clone();
-                let modules_found = tokio::task::spawn_blocking(move || {
-                    let m = kotlin_modules(&r);
-                    let never = m.iter().any(|m| !compiled(m));
-                    (m, never)
-                })
-                .await
-                .unwrap_or_default();
-                let (kotlin, never_compiled) = modules_found;
+                let kotlin = tokio::task::spawn_blocking(move || kotlin_modules(&r))
+                    .await
+                    .unwrap_or_default();
                 if !kotlin.is_empty() {
-                    if first && never_compiled {
-                        // Never compiled (a fresh clone): every module,
-                        // tests included, so Java sees all of Kotlin.
-                        compile(&root, &[], true).await;
-                    } else if !modules.is_empty() {
-                        compile(&root, &modules, test).await;
-                    }
-                    // The folders and classes first, then the `.classpath`
-                    // that names the folders (see [`ensure_entries`]).
-                    let mods = kotlin.clone();
-                    let (mut changes, back) = tokio::task::spawn_blocking(move || {
-                        let mut changes = Vec::new();
-                        for m in &mods {
-                            changes.extend(ensure_folders(m));
-                            changes.extend(sync_classes(m, &mut seen));
+                    let pass = glue_pass(
+                        &mgr, &workspace, &root, &kotlin, first, &modules, test, seen,
+                    )
+                    .await;
+                    seen = pass.seen;
+                    let (say, unsay) = {
+                        let mut all = jobs.lock().unwrap_or_else(|e| e.into_inner());
+                        let j = all.entry(key.clone()).or_default();
+                        for m in &pass.visible {
+                            j.uncompiled.remove(m);
                         }
-                        (changes, seen)
-                    })
-                    .await
-                    .unwrap_or_default();
-                    seen = back;
-                    mgr.notify_changed(&workspace, java::ID, &root, &changes);
-                    let classpaths = tokio::task::spawn_blocking(move || {
-                        kotlin
-                            .iter()
-                            .filter_map(|m| ensure_entries(m))
-                            .collect::<Vec<_>>()
-                    })
-                    .await
-                    .unwrap_or_default();
-                    let classpaths: Vec<_> = classpaths
-                        .into_iter()
-                        .map(|p| (p, FileChange::Changed))
-                        .collect();
-                    mgr.notify_changed(&workspace, java::ID, &root, &classpaths);
-                    changes.extend(classpaths);
+                        j.uncompiled.extend(pass.uncompiled);
+                        let mut problems = pass.problems;
+                        if !j.uncompiled.is_empty() {
+                            let names: Vec<String> = j.uncompiled.iter().cloned().collect();
+                            problems
+                                .push(format!("the Kotlin compile failed in {}", listed(&names)));
+                        }
+                        let now = (!problems.is_empty())
+                            .then(|| format!("{NOT_VISIBLE}: {}.", problems.join("; ")));
+                        if now == j.said {
+                            (None, None)
+                        } else {
+                            let before = std::mem::replace(&mut j.said, now.clone());
+                            (now, before)
+                        }
+                    };
+                    // Said once, and taken back once the glue works.
+                    if let Some(now) = say {
+                        mgr.say_notice(&workspace, java::ID, &root, now);
+                    } else if let Some(before) = unsay {
+                        mgr.unsay_notice(&workspace, java::ID, &root, &before);
+                    }
                     tracing::info!(
                         root = %root.display(),
-                        changed = changes.len(),
+                        changed = pass.changed,
                         took_ms = t0.elapsed().as_millis() as u64,
                         "Kotlin classes for JDT LS"
                     );
@@ -1598,15 +1891,26 @@ impl RequestHook for Mixed {
         })
     }
 
+    fn starting(&self, workspace: &str, server: &str, root: &Path) {
+        if server == java::ID {
+            // Before JDT LS's import reads `.classpath` (#819).
+            for problem in repair(root) {
+                tracing::warn!(workspace, root = %root.display(), problem = %problem, "the Kotlin classes can't reach JDT LS");
+            }
+        }
+    }
+
     fn ready(&self, mgr: &Arc<LspManager>, workspace: &str, server: &str, root: &Path) {
         if server == java::ID {
             // A new JDT LS process (a start, a restart): the glue again, now
-            // that its import wrote `.classpath`.
+            // that its import wrote `.classpath`. Its row starts without
+            // notices, so what the glue can't do is said again.
             if let Some(j) = self
                 .jobs()
                 .get_mut(&(workspace.to_owned(), root.to_path_buf()))
             {
                 j.glued = false;
+                j.said = None;
             }
             self.schedule(mgr, workspace, root, None);
         }
@@ -1711,6 +2015,115 @@ mod tests {
                 .contains("coqo-kotlin-classes")
         );
         assert_eq!(with_kotlin_entries("not a classpath"), None);
+    }
+
+    /// A `.classpath` names only the folders that are there (#819), in
+    /// Coqo's format and as Eclipse writes it back.
+    #[test]
+    fn the_classpath_names_only_folders_that_are_there() {
+        let xml = "<?xml version=\"1.0\"?>\n<classpath>\n\t<classpathentry kind=\"src\" path=\"src/main/java\"/>\n\t<classpathentry kind=\"output\" path=\"target/classes\"/>\n</classpath>\n";
+        let both = with_kotlin_entries(xml).unwrap();
+        assert_eq!(kotlin_entries(&both, [true, true], true), None);
+        // The test folder can't be made: its entry goes, the other stays.
+        let main_only = kotlin_entries(&both, [true, false], true).unwrap();
+        assert!(main_only.contains("path=\"target/coqo-kotlin-classes\""));
+        assert!(!main_only.contains("coqo-kotlin-test-classes"));
+        assert!(!main_only.contains("<attribute"), "{main_only}");
+        // Neither: the file as it was before the glue.
+        assert_eq!(kotlin_entries(&both, [false, false], true).unwrap(), xml);
+        // Not adding (before JDT LS starts): only removing.
+        assert_eq!(kotlin_entries(xml, [true, true], false), None);
+        assert_eq!(
+            kotlin_entries(&both, [false, true], false).unwrap(),
+            kotlin_entries(&both, [false, true], true).unwrap()
+        );
+        // As Eclipse writes the entries back: attributes reordered, the
+        // test entry's attributes on lines of their own.
+        let eclipse = "<classpath>\n\t<classpathentry kind=\"lib\" path=\"target/coqo-kotlin-test-classes\">\n\t\t<attributes>\n\t\t\t<attribute name=\"test\" value=\"true\"/>\n\t\t</attributes>\n\t</classpathentry>\n\t<classpathentry exported=\"true\" kind=\"lib\" path=\"target/coqo-kotlin-classes\"/>\n\t<classpathentry kind=\"output\" path=\"target/classes\"/>\n</classpath>\n";
+        assert_eq!(
+            kotlin_entries(eclipse, [false, false], false).unwrap(),
+            "<classpath>\n\t<classpathentry kind=\"output\" path=\"target/classes\"/>\n</classpath>\n"
+        );
+    }
+
+    /// Before JDT LS starts (#819): the folders a `.classpath` names are
+    /// made again after `mvn clean`, at any depth of nested aggregators; a
+    /// folder that can't be made loses its entry and is said; a module the
+    /// glue never touched is left alone.
+    #[test]
+    fn repair_makes_the_named_folders_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let xml = "<classpath>\n\t<classpathentry kind=\"output\" path=\"target/classes\"/>\n</classpath>\n";
+        let glued = with_kotlin_entries(xml).unwrap();
+        let module = |rel: &str, classpath: Option<&str>| {
+            let d = root.join(rel);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("pom.xml"), "<project/>").unwrap();
+            if let Some(c) = classpath {
+                std::fs::write(d.join(".classpath"), c).unwrap();
+            }
+            d
+        };
+        module("", None);
+        let deep = module("apps/web/api", Some(&glued));
+        let stuck = module("services/stuck", Some(&glued));
+        std::fs::write(stuck.join("target"), "a file, not a folder").unwrap();
+        let plain = module("legacy", Some(xml));
+
+        let problems = repair(root);
+        for f in [KOTLIN_CLASSES, KOTLIN_TEST_CLASSES] {
+            assert!(deep.join(f).is_dir(), "{f}");
+            assert!(!plain.join(f).exists(), "{f}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(deep.join(".classpath")).unwrap(),
+            glued
+        );
+        assert_eq!(
+            std::fs::read_to_string(stuck.join(".classpath")).unwrap(),
+            xml
+        );
+        assert_eq!(
+            std::fs::read_to_string(plain.join(".classpath")).unwrap(),
+            xml
+        );
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(
+            problems[0].starts_with("services/stuck: can't create target/coqo-kotlin-classes"),
+            "{problems:?}"
+        );
+        // Nothing to do the second time: `stuck` names no folder now.
+        assert_eq!(repair(root), Vec::<String>::new());
+    }
+
+    /// A module with Kotlin only in its tests is compiled once its test
+    /// classes are there: it is not compiled again on every start (#819).
+    #[test]
+    fn test_only_kotlin_counts_as_compiled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = tmp.path();
+        assert!(!compiled(m));
+        let tests = m.join("target/test-classes/com/acme");
+        std::fs::create_dir_all(&tests).unwrap();
+        std::fs::write(
+            tests.join("Fixtures.class"),
+            minimal_class_file("Fixtures.kt", true),
+        )
+        .unwrap();
+        assert!(compiled(m));
+        assert!(!visible(m));
+        let copied = m.join(KOTLIN_TEST_CLASSES).join("com/acme");
+        std::fs::create_dir_all(&copied).unwrap();
+        std::fs::write(
+            copied.join("Fixtures.class"),
+            minimal_class_file("Fixtures.kt", true),
+        )
+        .unwrap();
+        assert!(visible(m));
+        let names: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+        assert_eq!(listed(&names[..2]), "a, b");
+        assert_eq!(listed(&names), "a, b, c and 2 more");
     }
 
     #[test]

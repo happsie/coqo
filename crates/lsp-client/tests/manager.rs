@@ -1771,6 +1771,59 @@ fn mixed(hooks: bool) -> Fixture {
     f
 }
 
+/// Before JDT LS starts, the Kotlin class folders its `.classpath` names
+/// are there again (#819): `mvn clean` removed `target/` and the entries
+/// stayed, which JDT LS's import calls a missing library, failing the build
+/// of the module and of every module that needs it. One that can't be made
+/// loses its entry instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn jdtls_starts_with_the_kotlin_folders_its_classpath_names() {
+    use coqo_lsp_client::lang::jvm::{KOTLIN_CLASSES, KOTLIN_TEST_CLASSES, with_kotlin_entries};
+    use coqo_lsp_client::registry::{ConfigContext, Launch};
+    // The process starts only if the folders are there by then.
+    fn launch(def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<Launch, String> {
+        let there = [KOTLIN_CLASSES, KOTLIN_TEST_CLASSES]
+            .iter()
+            .all(|f| cx.root.join("lib").join(f).is_dir());
+        if !there {
+            return Err("the Kotlin class folders are missing".into());
+        }
+        Ok(Launch {
+            program: program.to_path_buf(),
+            args: def.args.clone(),
+            env: def.env.clone(),
+        })
+    }
+    let jdtls = mock_def("jdtls", "java", &[])
+        .roots(RootMode::Outermost, &["pom.xml"])
+        .launch(launch);
+    let f = Fixture::with(config(vec![jdtls]), &[("pom.xml", "<project/>")]);
+    let classpath = "<?xml version=\"1.0\"?>\n<classpath>\n\t<classpathentry kind=\"src\" path=\"src/main/java\"/>\n\t<classpathentry kind=\"output\" path=\"target/classes\"/>\n</classpath>\n";
+    let glued = with_kotlin_entries(classpath).unwrap();
+    // `lib`: glued before, then `mvn clean`.
+    // `stuck`: its `target` is a file, so no folder can be made in it.
+    for (module, target_is_file) in [("lib", false), ("stuck", true)] {
+        let dir = f.path(module);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("pom.xml"), "<project/>").unwrap();
+        std::fs::write(dir.join(".classpath"), &glued).unwrap();
+        if target_is_file {
+            std::fs::write(dir.join("target"), "").unwrap();
+        }
+    }
+    f.start("jdtls").await;
+    assert_eq!(
+        std::fs::read_to_string(f.path("lib/.classpath")).unwrap(),
+        glued,
+        "kept as it was"
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.path("stuck/.classpath")).unwrap(),
+        classpath,
+        "no entry for a folder that can't be there"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_kotlin_class_file_from_java_is_its_kotlin_source() {
     const MAIN: &str = "src/main/java/com/acme/Main.java";
