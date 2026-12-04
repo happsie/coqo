@@ -629,6 +629,42 @@ async fn a_server_that_keeps_crashing_stays_failed_and_says_why() {
     assert_ne!(again.instances[0].state, ServerState::Failed, "{again:?}");
 }
 
+/// A server that exits before `initialize` answers says its exit code and
+/// last meaningful stderr line, not just that it exited (#818).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_exits_during_initialize_says_why() {
+    use coqo_lsp_client::registry::{ConfigContext, Launch};
+    fn expired(_: &ServerDef, _: &Path, _: &ConfigContext<'_>) -> Result<Launch, String> {
+        Ok(Launch {
+            program: PathBuf::from("/bin/sh"),
+            args: vec![
+                "-c".into(),
+                "echo 'This build of the server has expired.' >&2; echo 'IJ_JAVA_OPTIONS=-Xmx1g' >&2; exit 7"
+                    .into(),
+            ],
+            env: Vec::new(),
+        })
+    }
+    let def = mock_def("mock-a", "ma", &[]).launch(expired);
+    let f = Fixture::new(vec![def], &[("a.ma", A)]);
+    f.open("a.ma", A);
+    f.mgr.start(WS, "mock-a").await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let info = f.mgr.mgr_info().await;
+        let said = info.instances.iter().find_map(|i| i.message.clone());
+        if let Some(m) = said
+            && m.contains("This build of the server has expired.")
+        {
+            assert!(m.contains("exit code 7"), "{m}");
+            assert!(!m.contains("IJ_JAVA_OPTIONS"), "{m}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "never said why: {info:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// A small deterministic generator.
 struct Lcg(u64);
 impl Lcg {

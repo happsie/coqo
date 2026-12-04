@@ -579,3 +579,22 @@ fn bolt_screenshots() {
         println!("wrote {}", path.display());
     }
 }
+
+/// A server that exited during `initialize` says so in the row's tooltip, in
+/// its own words (#818); the row keeps one short state word.
+#[test]
+fn a_failed_row_says_why_in_its_tooltip() {
+    let row = LanguageInfo {
+        state: LanguageState::Failed,
+        message: Some(
+            "exited during initialize (exit code 7): This build of kotlin-server has expired."
+                .into(),
+        ),
+        ..lang("kotlin", "Kotlin", "kt", "kotlin-lsp")
+    };
+    assert_eq!(state_word(&row), "stopped");
+    let tip = row_tooltip(&row, None, None, None);
+    assert!(tip.contains("has expired."), "{tip}");
+    let bare = crate::daemon::DaemonError::Protocol("error".into());
+    assert_ne!(super::error_text(&bare), "error");
+}

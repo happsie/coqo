@@ -60,7 +60,7 @@ use crate::registry::{
     ConfigContext, Lookup, Registry, Resolution, Said, ServerDef, probe_version, resolve,
 };
 use crate::rpc::{CallError, Connection};
-use crate::server::{BoxFuture, Server, ServerSink, SyncKind};
+use crate::server::{BoxFuture, Server, ServerSink, StartError, SyncKind};
 use crate::text::{Encoding, Text};
 
 /// Events kept per workspace for `lsp/events` resumes.
@@ -3781,6 +3781,35 @@ fn minimal_edit(text: &Text, before: &str, after: &str) -> Option<RangeEdit> {
     })
 }
 
+/// Lines a launcher prints that say nothing about why a server stopped.
+fn is_launcher_noise(line: &str) -> bool {
+    let l = line.trim_start();
+    l.starts_with("IJ_JAVA_OPTIONS=")
+        || l.starts_with("idea.config.path=")
+        || l.starts_with("Log file:")
+        || l.starts_with("WARNING:")
+        || l.contains("has been deprecated")
+}
+
+/// The last line on `stderr` that says something: a server's last words.
+fn last_words(stderr: &VecDeque<String>) -> Option<String> {
+    stderr
+        .iter()
+        .rev()
+        .find(|l| !is_launcher_noise(l))
+        .or_else(|| stderr.back())
+        .cloned()
+}
+
+/// `what (exit): last words`.
+fn exit_message(what: &str, exit: Option<String>, said: Option<String>) -> String {
+    let exit = exit.unwrap_or_else(|| "unknown".into());
+    match said {
+        Some(line) => format!("{what} ({exit}): {line}"),
+        None => format!("{what} ({exit})"),
+    }
+}
+
 /// Keep `inst`'s last stderr lines, and its notices from them.
 fn follow_stderr(
     mgr: &Weak<LspManager>,
@@ -4100,9 +4129,25 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(server = %def.id, error = %e, "a language server did not initialize");
-                inst.status().message = Some(e.to_string());
                 // Wait for the process to go; the supervisor restarts it.
                 conn.closed().await;
+                // A server that exits before it answers `initialize` says
+                // why on its way out (#818): its exit code and last words,
+                // as for a later exit.
+                let message = if matches!(e, StartError::Initialize(CallError::Closed)) {
+                    let mut reaped = status.clone();
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        reaped.wait_for(|s| !matches!(s.state, ChildState::Running { .. })),
+                    )
+                    .await;
+                    let exit = status.borrow().last_exit.map(|e| e.to_string());
+                    let said = last_words(&inst.status().stderr);
+                    exit_message("exited during initialize", exit, said)
+                } else {
+                    e.to_string()
+                };
+                inst.status().message = Some(message);
                 continue;
             }
         };
@@ -4169,18 +4214,13 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             s.pid = None;
             s.restarts = restarts + 1;
             s.progress.clear();
-            s.stderr.back().cloned()
+            last_words(&s.stderr)
         };
         tracing::warn!(server = %def.id, root = %inst.key.2.display(), exit = ?exit, "a language server exited; restarting");
-        let exit = exit.unwrap_or_else(|| "unknown".into());
         mgr.set_state(
             &inst,
             ServerState::Restarting,
-            Some(match said {
-                // Its own last words say why, more often than not.
-                Some(line) => format!("exited ({exit}): {line}"),
-                None => format!("exited ({exit})"),
-            }),
+            Some(exit_message("exited", exit, said)),
         );
     }
     kill.cancel();
@@ -4198,7 +4238,11 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
     } else {
         let gave_up = matches!(status.borrow().state, ChildState::Failed);
         let why = if gave_up {
-            "it kept crashing; start it again".to_owned()
+            // Keep what it said last: that is the reason.
+            match inst.status().message.clone() {
+                Some(m) => format!("{m} (it kept crashing)"),
+                None => "it kept crashing; start it again".to_owned(),
+            }
         } else {
             "it exited".to_owned()
         };

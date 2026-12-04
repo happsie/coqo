@@ -1065,6 +1065,20 @@ impl IntellisenseService {
                     .find(|i| i.state == ServerState::Failed)
                     .and_then(|i| i.message.clone())
             })
+            // A server that exited and is starting again says why it did
+            // (#818); else the row said only "starting" until it gave up.
+            .or_else(|| {
+                (state == LanguageState::Starting)
+                    .then(|| {
+                        instances
+                            .iter()
+                            .filter(|i| {
+                                matches!(i.state, ServerState::Starting | ServerState::Restarting)
+                            })
+                            .find_map(|i| i.message.clone())
+                    })
+                    .flatten()
+            })
             .or_else(|| (picked && missing).then(|| missing_pick(lang, &server)));
         LanguageInfo {
             id: lang.id.clone(),

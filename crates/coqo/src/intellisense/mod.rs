@@ -414,7 +414,7 @@ impl Bolt {
                             this.fetch_servers(cx);
                         }
                     }
-                    Err(e) => entry.error = Some(e.to_string()),
+                    Err(e) => entry.error = Some(error_text(&e)),
                 }
                 let Some(entry) = this.workspaces.get_mut(&ws) else {
                     return;
@@ -565,7 +565,7 @@ impl Bolt {
                     }
                     Err(e) => {
                         if let Some(entry) = this.workspaces.get_mut(&ws) {
-                            entry.error = Some(e.to_string());
+                            entry.error = Some(error_text(&e));
                         }
                     }
                 }
@@ -683,6 +683,21 @@ pub fn detail(lang: &LanguageInfo) -> String {
         parts.push("woken by an agent".into());
     }
     parts.join(" · ")
+}
+
+/// What a failed call says: the daemon's own words, never a bare "error"
+/// (#818).
+pub fn error_text(e: &crate::daemon::DaemonError) -> String {
+    let text = e.to_string();
+    let t = text.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("error") {
+        match e.code() {
+            Some(code) => format!("The language server failed without saying why (code {code})"),
+            None => "The language server failed without saying why".to_owned(),
+        }
+    } else {
+        text
+    }
 }
 
 /// Whether the row needs the user's eye: its server stopped, or it runs but
