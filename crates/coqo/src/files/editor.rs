@@ -570,7 +570,6 @@ impl FileEditor {
     }
 
     /// The editor, once the file is open as text.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn editor(&self) -> Option<&Entity<CodeEditor>> {
         self.session.as_ref().map(|s| &s.editor)
     }
@@ -2334,7 +2333,6 @@ impl FileEditor {
     }
 
     /// Whether the step popover is shown in the editor.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn shows_step(&self) -> bool {
         self.step.as_ref().is_some_and(|s| s.placed) && self.popover.is_none() && self.ask.is_none()
     }

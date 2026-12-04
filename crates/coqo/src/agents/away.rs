@@ -97,11 +97,12 @@ impl LastSeenStore for FileLastSeen {
 
 /// A [`LastSeenStore`] in memory.
 #[derive(Debug, Default)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct MemoryLastSeen(Cell<Option<i64>>);
 
 impl MemoryLastSeen {
     /// A store that remembers `at`.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn at(at: Option<i64>) -> Self {
         Self(Cell::new(at))
     }

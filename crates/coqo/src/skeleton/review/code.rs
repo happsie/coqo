@@ -376,6 +376,7 @@ impl SkeletonReview {
     // ---- the editor's markers, tints and styles -----------------------------------
 
     /// What marker `id` of the editors marks.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn marker_target(&self, id: u64) -> Option<&Target> {
         self.marker_targets.get(&id)
     }

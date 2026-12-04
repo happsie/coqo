@@ -79,19 +79,16 @@ pub struct Folders {
 }
 
 impl Folders {
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_expanded(&self, root: RootId, path: &str) -> bool {
         self.expanded.contains_key(&(root, path.to_owned()))
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn listed(&self, root: RootId, path: &str) -> Option<&gm::UntrackedFiles> {
         self.expanded
             .get(&(root, path.to_owned()))
             .and_then(|e| e.files.as_ref())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn pending_delete(&self) -> Option<&(RootId, String, u32)> {
         self.pending_delete.as_ref()
     }

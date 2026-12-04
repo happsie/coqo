@@ -393,7 +393,6 @@ impl ScratchEditor {
     }
 
     /// Whether the daemon has the latest text.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_written(&self) -> bool {
         self.written == self.revision
     }

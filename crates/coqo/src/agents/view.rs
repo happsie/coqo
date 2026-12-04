@@ -183,7 +183,7 @@ impl AgentsTab {
     }
 
     /// The daemon's status, once fetched.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn status(&self) -> Option<&DaemonStatus> {
         self.status.as_ref()
     }
@@ -314,7 +314,7 @@ impl AgentsTab {
     }
 
     /// The selected session.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn selected(&self) -> Option<&SessionId> {
         self.selected.as_ref()
     }
@@ -354,7 +354,7 @@ impl AgentsTab {
     }
 
     /// The waiting permission request of `session`, once fetched.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn ask(&self, session: &SessionId) -> Option<&PermissionRequest> {
         self.asks.get(session)?.request.as_ref()
     }

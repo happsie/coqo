@@ -242,13 +242,11 @@ impl ChatTab {
     }
 
     /// The session this tab shows.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn session(&self) -> &SessionId {
         &self.session
     }
 
     /// The folded transcript.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn transcript(&self) -> &Transcript {
         &self.transcript
     }

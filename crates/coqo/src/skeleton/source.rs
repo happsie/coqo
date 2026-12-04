@@ -13,7 +13,6 @@
 //! The review follows `skeletons/changes` itself.
 
 // Accessors serve the tests.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::{collections::HashMap, rc::Rc};
 
