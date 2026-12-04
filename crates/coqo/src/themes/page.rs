@@ -25,6 +25,9 @@ use super::{Entry, SYSTEM, Themes};
 use crate::commands::{self, Command};
 use crate::settings::Settings;
 use crate::settings::page::{CustomPage, OpenSettingsAt, register_page};
+use coqo_ui::gpui::{ClipboardItem, Focusable as _, Task};
+use coqo_ui::input::{PromptInput, PromptInputEvent};
+use coqo_ui::widgets::{raised, spinner};
 
 /// The page's id in the section list.
 pub const PAGE: &str = "themes";
@@ -63,7 +66,25 @@ pub struct ThemesPage {
     editing: Option<Entity<ThemeEditor>>,
     /// Why the last action failed.
     error: Option<String>,
+    /// The open "Install from URL" field (#813).
+    install: Option<InstallForm>,
+    /// What is being fetched: [`INSTALLING`] or the id of a theme being
+    /// updated.
+    busy: Option<String>,
+    /// The theme whose file Share just copied.
+    copied: Option<String>,
+    _fetch: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// [`ThemesPage::busy`] while installing from the field.
+const INSTALLING: &str = "\u{0}install";
+
+/// The "Install from URL" field.
+struct InstallForm {
+    input: Entity<PromptInput>,
+    error: Option<String>,
+    _submit: Subscription,
 }
 
 impl std::fmt::Debug for ThemesPage {
@@ -82,6 +103,10 @@ impl ThemesPage {
             confirm_delete: None,
             editing: None,
             error: None,
+            install: None,
+            busy: None,
+            copied: None,
+            _fetch: None,
             _subscriptions: vec![
                 cx.observe_global::<Themes>(|_, cx| cx.notify()),
                 cx.observe_global::<Settings>(|_, cx| cx.notify()),
@@ -142,6 +167,102 @@ impl ThemesPage {
         self.editing.clone()
     }
 
+    /// Show the URL field, focused.
+    fn open_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            PromptInput::new(
+                "https://github.com/…/theme.toml, or a gist",
+                1,
+                1,
+                window,
+                cx,
+            )
+        });
+        let submit = cx.subscribe(&input, |this, _, event, cx| {
+            if *event == PromptInputEvent::Submit {
+                this.start_install(cx);
+            }
+        });
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.install = Some(InstallForm {
+            input,
+            error: None,
+            _submit: submit,
+        });
+        cx.notify();
+    }
+
+    /// The URL field.
+    #[cfg(test)]
+    pub fn install_input(&self) -> Option<Entity<PromptInput>> {
+        self.install.as_ref().map(|f| f.input.clone())
+    }
+
+    /// Install the theme at the field's URL.
+    fn start_install(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.install else {
+            return;
+        };
+        let link = form.input.read(cx).text(cx);
+        if link.trim().is_empty() || self.busy.is_some() {
+            return;
+        }
+        form.error = None;
+        self.busy = Some(INSTALLING.to_owned());
+        let task = super::install::install(&link, cx);
+        self._fetch = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                match result {
+                    Ok(_) => this.install = None,
+                    Err(e) => {
+                        if let Some(form) = &mut this.install {
+                            form.error = Some(e);
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Fetch theme `id` again from its link.
+    fn update(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.error = None;
+        self.busy = Some(id.to_owned());
+        let task = super::install::update(id, cx);
+        self._fetch = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = None;
+                this.error = result.err();
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Copy theme `id`'s file, to paste into a gist or a repository.
+    fn share(&mut self, id: &str, cx: &mut Context<Self>) {
+        match super::install::share_text(id, cx) {
+            Ok(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.copied = Some(id.to_owned());
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+        cx.notify();
+    }
+
     fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.confirm_delete.as_deref() != Some(id) {
             self.confirm_delete = Some(id.to_owned());
@@ -176,6 +297,28 @@ fn preview(theme: &Theme) -> gpui::Div {
                 .gap(px(3.))
                 .children(super::swatches(theme).into_iter().map(dot)),
         )
+}
+
+/// A row's small text action: "Edit", "Share", "Update".
+fn action(
+    id: String,
+    label: &'static str,
+    tip: &'static str,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let t = cx.tokens();
+    let p = &t.palette;
+    div()
+        .id(SharedString::from(id))
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(8.))
+        .text_size(t.metrics.text_xs)
+        .cursor_pointer()
+        .text_color(p.text_muted.hsla())
+        .hover(|s| s.bg(p.surface_strong.hsla()))
+        .tooltip(move |_, cx| tooltip(tip, cx))
+        .child(label)
 }
 
 fn dot(color: Rgb) -> gpui::Div {
@@ -226,36 +369,61 @@ impl ThemesPage {
         // A user's own theme is edited; a shipped or installed one is
         // copied first.
         let editable = entry.is_some_and(|e| !e.is_shipped() && e.source.is_none());
-        let action = entry.map(|_| {
+        let edit = entry.map(|_| {
             let id = id.to_owned();
             let (label, tip) = if editable {
                 ("Edit", "Change its colours")
             } else {
                 ("Duplicate", "Edit a copy of your own")
             };
-            div()
-                .id(SharedString::from(format!(
-                    "theme-{}-{id}",
-                    label.to_lowercase()
-                )))
-                .test_support()
-                .px(px(8.))
-                .py(px(3.))
-                .rounded(px(8.))
-                .text_size(m.text_xs)
-                .cursor_pointer()
-                .text_color(p.text_muted.hsla())
-                .hover(|s| s.bg(p.surface_strong.hsla()))
-                .tooltip(move |_, cx| tooltip(tip, cx))
-                .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    if editable {
-                        this.edit(&id, window, cx);
-                    } else {
-                        this.duplicate(&id, window, cx);
-                    }
-                }))
+            action(
+                format!("theme-{}-{id}", label.to_lowercase()),
+                label,
+                tip,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if editable {
+                    this.edit(&id, window, cx);
+                } else {
+                    this.duplicate(&id, window, cx);
+                }
+            }))
+            .test_support()
+        });
+        // An installed theme can be fetched again.
+        let source = entry.and_then(|e| e.source.clone());
+        let updating = self.busy.as_deref() == Some(id);
+        let update = source.map(|_| {
+            let id = id.to_owned();
+            let label = if updating { "Updating…" } else { "Update" };
+            action(
+                format!("theme-update-{id}"),
+                label,
+                "Fetch it again from the link it was installed from",
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.update(&id, cx);
+            }))
+            .test_support()
+        });
+        let copied = self.copied.as_deref() == Some(id);
+        let share = entry.map(|_| {
+            let id = id.to_owned();
+            action(
+                format!("theme-share-{id}"),
+                if copied { "Copied" } else { "Share" },
+                "Copy the theme file, to put in a gist or a repository",
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.share(&id, cx);
+            }))
+            .test_support()
         });
         let issues = (!problems.is_empty()).then(|| {
             let count = problems.len();
@@ -308,7 +476,9 @@ impl ThemesPage {
                     ),
             )
             .children(issues)
-            .children(action)
+            .children(update)
+            .children(share)
+            .children(edit)
             .children(delete)
             .when(chosen, |d| {
                 d.child(
@@ -325,21 +495,24 @@ impl ThemesPage {
     }
 }
 
+/// The host of `link`: "github.com".
+fn host(link: &str) -> &str {
+    let rest = link.split_once("://").map_or(link, |(_, r)| r);
+    rest.split('/').next().unwrap_or(rest)
+}
+
 /// "Custom · dark · by Ana" and the like.
 fn detail(entry: &Entry) -> String {
     let base = match entry.theme.appearance {
         coqo_ui::Appearance::Light => "light",
         _ => "dark",
     };
-    let mut parts = vec![
-        if entry.is_shipped() {
-            "Shipped"
-        } else {
-            "Custom"
-        }
-        .to_owned(),
-        base.to_owned(),
-    ];
+    let kind = match (&entry.source, entry.is_shipped()) {
+        (_, true) => "Shipped".to_owned(),
+        (Some(link), _) => format!("Installed from {}", host(link)),
+        (None, _) => "Custom".to_owned(),
+    };
+    let mut parts = vec![kind, base.to_owned()];
     if let Some(author) = &entry.author {
         parts.push(format!("by {author}"));
     }
@@ -438,6 +611,103 @@ impl Render for ThemesPage {
         .test_support()
         .tooltip(|_, cx| tooltip("A copy of the theme in use, as a file of your own", cx))
         .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
+        let install_button = self.install.is_none().then(|| {
+            raised(
+                div()
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded(px(10.))
+                    .text_size(m.text_sm)
+                    .cursor_pointer()
+                    .child("Install from URL…"),
+                cx,
+            )
+            .text_color(p.text.hsla())
+            .id("themes-install")
+            .test_support()
+            .tooltip(|_, cx| tooltip("A theme someone shared: a file on GitHub, or a gist", cx))
+            .on_click(cx.listener(|this, _, window, cx| this.open_install(window, cx)))
+        });
+        let installing = self.busy.as_deref() == Some(INSTALLING);
+        let form = self.install.as_ref().map(|form| {
+            let go = if installing {
+                div()
+                    .id("themes-install-busy")
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(m.text_sm)
+                    .text_color(p.text_muted.hsla())
+                    .child(spinner(
+                        "themes-install-spinner",
+                        px(12.),
+                        p.text_muted.hsla(),
+                    ))
+                    .child("Installing…")
+            } else {
+                primary(
+                    div()
+                        .px(px(12.))
+                        .py(px(5.))
+                        .rounded(px(10.))
+                        .text_size(m.text_sm)
+                        .cursor_pointer()
+                        .child("Install"),
+                    cx,
+                )
+                .id("themes-install-go")
+                .test_support()
+                .on_click(cx.listener(|this, _, _, cx| this.start_install(cx)))
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .id("themes-install-url")
+                                .test_support()
+                                .flex_1()
+                                .min_w(px(240.))
+                                .px(px(10.))
+                                .py(px(5.))
+                                .rounded(px(9.))
+                                .bg(p.ground.hsla())
+                                .text_size(m.text_sm)
+                                .child(form.input.clone()),
+                        )
+                        .child(go)
+                        .child(
+                            div()
+                                .id("themes-install-cancel")
+                                .test_support()
+                                .text_size(m.text_xs)
+                                .text_color(p.text_subtle.hsla())
+                                .cursor_pointer()
+                                .child("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.install = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when_some(form.error.clone(), |d, e| {
+                    d.child(
+                        div()
+                            .id("themes-install-error")
+                            .test_support()
+                            .text_size(m.text_sm)
+                            .text_color(p.rose.hsla())
+                            .child(e),
+                    )
+                })
+        });
 
         panel(p.panel, cx)
             .id("settings-themes")
@@ -484,6 +754,7 @@ impl Render for ThemesPage {
                 )
             })
             .child(div().flex().flex_col().gap(px(2.)).children(rows))
+            .children(form)
             .child(
                 div()
                     .flex()
@@ -491,6 +762,7 @@ impl Render for ThemesPage {
                     .items_center()
                     .gap(px(12.))
                     .child(new)
+                    .children(install_button)
                     .child(div().flex_1())
                     .child(
                         div()

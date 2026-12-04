@@ -785,3 +785,125 @@ fn the_theme_editor_applies_colours_live_and_saves_them() {
     });
     assert!(themes_dir.join("zen-light-copy.toml").exists());
 }
+
+/// Installing a theme from a link (#813), against a stand-in for the
+/// daemon's `themes/download` (its own tests fetch from a local server):
+/// a GitHub page becomes its raw file, the theme is saved with its link and
+/// applied, Update fetches it again, Share copies the file, and a link
+/// that isn't a theme installs nothing.
+#[test]
+fn a_theme_is_installed_from_a_link_updated_and_shared() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use coqo_ui::Rgb;
+    use coqo_ui::gpui::Task;
+
+    use crate::themes::page::ThemesPage;
+
+    let mut ui = open_ui_with_themes("", &[]);
+    let themes_dir = ui.config.with_file_name(crate::themes::DIR_NAME);
+    let raw = "https://raw.githubusercontent.com/ana/themes/main/nord.toml";
+    let served: Rc<RefCell<HashMap<String, String>>> = Rc::default();
+    served.borrow_mut().insert(raw.into(), NORD.into());
+    served.borrow_mut().insert(
+        "https://example.com/readme.toml".into(),
+        "title = \"hi\"\n".into(),
+    );
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    {
+        let (served, asked) = (served.clone(), asked.clone());
+        ui.cx.update(|cx| {
+            crate::themes::install::set_fetch(
+                Rc::new(move |url: String, _: &mut App| {
+                    asked.borrow_mut().push(url.clone());
+                    Task::ready(
+                        served
+                            .borrow()
+                            .get(&url)
+                            .cloned()
+                            .ok_or_else(|| "Couldn't get it: 404.".to_owned()),
+                    )
+                }),
+                cx,
+            )
+        });
+    }
+    ui.frame(|window, cx| {
+        window.dispatch_action(
+            Box::new(page::OpenSettingsAt {
+                section: crate::themes::page::PAGE.into(),
+            }),
+            cx,
+        )
+    });
+    ui.wait_for("the page", |ui| ui.shows("themes-install"));
+    let themes_page = ui
+        .page()
+        .and_then(|p| {
+            ui.cx
+                .read(|cx| p.read(cx).custom_page_view(crate::themes::page::PAGE))
+        })
+        .and_then(|v| v.downcast::<ThemesPage>().ok())
+        .expect("the themes page");
+    let install = |ui: &mut Ui, link: &str| {
+        ui.click("themes-install");
+        let input = ui
+            .cx
+            .read(|cx| themes_page.read(cx).install_input())
+            .expect("the URL field");
+        ui.frame(|window, cx| input.update(cx, |i, cx| i.set_text(link.to_owned(), window, cx)));
+        ui.click("themes-install-go");
+    };
+
+    // Not a theme, or not https: an error under the field, nothing saved.
+    install(&mut ui, "https://example.com/readme.toml");
+    ui.wait_for("the error", |ui| ui.shows("themes-install-error"));
+    assert!(ui.shows("themes-install-url"));
+    ui.click("themes-install-cancel");
+    install(&mut ui, "http://example.com/nord.toml");
+    ui.wait_for("the https error", |ui| ui.shows("themes-install-error"));
+    ui.click("themes-install-cancel");
+    assert_eq!(std::fs::read_dir(&themes_dir).unwrap().count(), 0);
+
+    // A GitHub file page: its raw file is fetched, saved with its link and
+    // applied; the field closes.
+    let link = "https://github.com/ana/themes/blob/main/nord.toml";
+    install(&mut ui, link);
+    ui.wait_for("nord-ish in use", |ui| {
+        ui.cx.read(|cx| cx.tokens().theme_id == "nord-ish")
+    });
+    assert_eq!(asked.borrow().last().map(String::as_str), Some(raw));
+    ui.wait_for("the field to close", |ui| !ui.shows("themes-install-url"));
+    let path = themes_dir.join("nord-ish.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(&format!("source = \"{link}\"")), "{text}");
+    // Installed themes are updated, not edited in place.
+    assert!(ui.shows("theme-update-nord-ish"));
+    assert!(ui.shows("theme-duplicate-nord-ish"));
+    assert!(!ui.shows("theme-edit-nord-ish"));
+
+    // Update fetches it again.
+    served
+        .borrow_mut()
+        .insert(raw.into(), NORD.replace("#2E3440", "#3B4252"));
+    ui.click("theme-update-nord-ish");
+    ui.wait_for("the updated panel", |ui| {
+        ui.cx.read(|cx| cx.tokens().palette.panel == Rgb(0x3B4252))
+    });
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("source = ")
+    );
+
+    // Share copies the file.
+    ui.click("theme-share-nord-ish");
+    let copied = ui
+        .cx
+        .read_from_clipboard()
+        .and_then(|c| c.text())
+        .unwrap_or_default();
+    assert!(copied.contains("name = \"Nord-ish\""), "{copied}");
+    assert!(copied.contains("#3B4252"), "{copied}");
+}

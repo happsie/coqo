@@ -103,6 +103,7 @@ pub mod skeletons;
 pub mod symbols;
 pub mod syntax;
 pub mod terminal;
+pub mod themes;
 pub mod threads;
 pub mod updates;
 pub mod walkthroughs;

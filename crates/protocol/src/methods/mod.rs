@@ -47,6 +47,8 @@
 //! - [`symbols`]: `symbols/*`, the workspace symbol index: search by name,
 //!   and approximate definition and references with no language server.
 //! - [`update`]: `update/*`, the in-app updater (ADR 0031).
+//! - [`themes`]: `themes/*`, fetching a theme file shared on the web for
+//!   the UI (#813).
 //! - [`settings`]: `settings/*`, the user's and the workspaces'
 //!   `settings.toml`, and the schema built-in features contribute.
 //! - [`codehosts`]: `codehosts/*`, signing in to code hosts (GitHub and
@@ -84,6 +86,7 @@ pub mod skeletons;
 pub mod symbols;
 pub mod syntax;
 pub mod terminal;
+pub mod themes;
 pub mod threads;
 pub mod update;
 pub mod walkthroughs;
@@ -358,4 +361,7 @@ pub mod codes {
     /// there is no pinned download for this platform. The message says
     /// what to install (#452).
     pub const LSP_INSTALL_BLOCKED: i64 = 2609;
+    /// `themes/download` got no theme file: not an `https` URL, a network
+    /// or HTTP error, too large, or not text. The message says which (#813).
+    pub const THEME_DOWNLOAD_FAILED: i64 = 2701;
 }

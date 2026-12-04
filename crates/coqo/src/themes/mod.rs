@@ -18,6 +18,7 @@
 
 pub mod editor;
 pub mod file;
+pub mod install;
 pub mod page;
 
 #[cfg(test)]

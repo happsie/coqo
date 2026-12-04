@@ -5002,6 +5002,32 @@
       ],
       "type": "object"
     },
+    "DownloadParams": {
+      "description": "Params of `themes/download`.",
+      "properties": {
+        "url": {
+          "description": "The file's URL: `https` only.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "type": "object"
+    },
+    "DownloadResult": {
+      "description": "Result of `themes/download`.",
+      "properties": {
+        "text": {
+          "description": "The file's text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
     "EdgeKind": {
       "description": "How a graph line meets a row.",
       "oneOf": [
@@ -24954,6 +24980,17 @@
       },
       "result": {
         "$ref": "#/$defs/TerminalInfo"
+      }
+    },
+    "themes/download": {
+      "description": "Fetch a theme file shared on the web (https only, at most 256 KiB of text).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/DownloadParams"
+      },
+      "result": {
+        "$ref": "#/$defs/DownloadResult"
       }
     },
     "threads/changes": {

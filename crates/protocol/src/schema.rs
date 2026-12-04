@@ -28,7 +28,7 @@ use crate::method::{Method, NotificationMethod, Topic, builtin};
 use crate::methods::{
     self, agents, alerts, buffer, codehosts, editor, fs, git, inbox, intellisense, langservers,
     lsp, mcp, pr_walkthrough, pr_worktree, prs, questions, scratch, search, secrets, settings,
-    skeletons, symbols, syntax, terminal, threads, update, walkthroughs, workspace,
+    skeletons, symbols, syntax, terminal, themes, threads, update, walkthroughs, workspace,
 };
 use crate::subscription::ResumeGap;
 
@@ -142,6 +142,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             g,
             "client→server",
             "Swap the verified release in and restart the daemon once agents are idle.",
+        ),
+        request::<themes::Download>(
+            g,
+            "client→server",
+            "Fetch a theme file shared on the web (https only, at most 256 KiB of text).",
         ),
         request::<workspace::Open>(
             g,
@@ -1633,6 +1638,7 @@ fn schema_covers_every_builtin_method() {
         update::Status::NAME,
         update::Check::NAME,
         update::Install::NAME,
+        themes::Download::NAME,
         agents::Providers::NAME,
         agents::RunAction::NAME,
         agents::Tools::NAME,

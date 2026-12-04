@@ -1727,6 +1727,18 @@ export type DocumentSymbolsResult = {
   symbols: Array<DocumentSymbol>;
 };
 
+/** Params of `themes/download`. */
+export type DownloadParams = {
+  /** The file's URL: `https` only. */
+  url: string;
+};
+
+/** Result of `themes/download`. */
+export type DownloadResult = {
+  /** The file's text. */
+  text: string;
+};
+
 /** How a graph line meets a row. */
 export type EdgeKind = "through" | "in" | "out";
 
@@ -7355,6 +7367,8 @@ export interface Requests {
   "update/check": { params: null; result: UpdateStatus };
   /** Swap the verified release in and restart the daemon once agents are idle. (client→server) */
   "update/install": { params: InstallParams; result: UpdateStatus };
+  /** Fetch a theme file shared on the web (https only, at most 256 KiB of text). (client→server) */
+  "themes/download": { params: DownloadParams; result: DownloadResult };
   /** Open (creating if needed) the workspace for a folder, or reopen one by id. (client→server) */
   "workspace/open": { params: OpenParams; result: WorkspaceInfo };
   /** Every known workspace, with the event-log seq the snapshot reflects. (client→server) */
