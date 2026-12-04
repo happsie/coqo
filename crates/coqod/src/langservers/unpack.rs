@@ -6,7 +6,9 @@
 //! Only folders, regular files and symbolic links are allowed. Every path
 //! must be relative and stay inside the folder (no `..`, no root). A link
 //! must be relative and point inside the folder too, and links are made
-//! last, so nothing is ever written through one. Files get mode 0755 or
+//! last, so nothing is ever written through one. Once they are all made,
+//! each is resolved again on disk, so a target that climbs out through
+//! another link is refused too. Files get mode 0755 or
 //! 0644 (no set-id bits, nothing writable by others), whatever the archive
 //! says; nothing is written twice; entry counts and unpacked bytes are
 //! capped.
@@ -188,7 +190,7 @@ impl<'a> Writer<'a> {
     }
 
     fn finish(self) -> Result<(), UnpackError> {
-        for (path, target) in self.links {
+        for (path, target) in &self.links {
             // The lexical check above holds only if no folder on the way is
             // itself a link (a link `x -> .` would make `x/l -> ..` climb
             // out).
@@ -202,12 +204,12 @@ impl<'a> Writer<'a> {
                     )));
                 }
             }
-            let dest = self.into.join(&path);
+            let dest = self.into.join(path);
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent)
                     .map_err(io_err(format!("cannot create {}", parent.display())))?;
             }
-            std::os::unix::fs::symlink(&target, &dest).map_err(|e| {
+            std::os::unix::fs::symlink(target, &dest).map_err(|e| {
                 if e.kind() == io::ErrorKind::AlreadyExists {
                     UnpackError::Unsafe(format!("{} is in it twice", path.display()))
                 } else {
@@ -215,8 +217,55 @@ impl<'a> Writer<'a> {
                 }
             })?;
         }
+        // Each target was checked as written, but a target can climb
+        // through another link (`x -> .`, then `y -> x/..`). Now that every
+        // link is there, check where each one really goes.
+        let root = fs::canonicalize(self.into).map_err(io_err("cannot read the install folder"))?;
+        for (path, target) in &self.links {
+            let outside = || {
+                UnpackError::Unsafe(format!(
+                    "the link {} -> {} points outside the install folder",
+                    path.display(),
+                    target.display()
+                ))
+            };
+            match fs::canonicalize(self.into.join(path)) {
+                Ok(real) if real.starts_with(&root) => {}
+                Ok(_) => return Err(outside()),
+                // It points at nothing (yet): it must not climb through a
+                // link at all, so the lexical check holds.
+                Err(_) if passes_through_a_link(self.into, path, target) => {
+                    return Err(outside());
+                }
+                Err(_) => {}
+            }
+        }
         Ok(())
     }
+}
+
+/// Whether following `target` from link `link`'s folder (under `into`)
+/// passes through another link before its last component.
+fn passes_through_a_link(into: &Path, link: &Path, target: &Path) -> bool {
+    let mut at = into.join(link.parent().unwrap_or(Path::new("")));
+    let mut comps = target.components().peekable();
+    while let Some(c) = comps.next() {
+        match c {
+            Component::Normal(name) => {
+                at.push(name);
+                if comps.peek().is_some()
+                    && fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink())
+                {
+                    return true;
+                }
+            }
+            Component::ParentDir => {
+                at.pop();
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Unpack `archive` (in `format`) into the empty folder `into`. A `Gz` or
@@ -437,5 +486,38 @@ mod tests {
         assert!(!ok("b", "/etc/passwd"));
         assert!(!ok("b", ".."));
         assert!(!ok("b", ""));
+    }
+
+    /// Links made by a writer into a fresh folder, then checked.
+    fn links(links: &[(&str, &str)]) -> Result<(), UnpackError> {
+        let dir = tempfile::tempdir().unwrap();
+        let into = dir.path().join("staging");
+        fs::create_dir(&into).unwrap();
+        let mut w = Writer::new(&into);
+        w.dir(Path::new("real")).unwrap();
+        w.file(Path::new("real/f"), false, &mut io::empty())
+            .unwrap();
+        for (link, target) in links {
+            w.link(Path::new(link), Path::new(target))?;
+        }
+        w.finish()
+    }
+
+    #[test]
+    fn a_link_cannot_climb_out_through_another_link() {
+        // Each target alone stays inside; together they climb out.
+        let e = links(&[("x", "."), ("y", "x/..")]).unwrap_err();
+        assert!(matches!(e, UnpackError::Unsafe(_)), "{e}");
+        // The same, in the other order, and pointing at nothing.
+        let e = links(&[("y", "x/../gone"), ("x", ".")]).unwrap_err();
+        assert!(matches!(e, UnpackError::Unsafe(_)), "{e}");
+    }
+
+    #[test]
+    fn links_through_links_that_stay_inside_are_kept() {
+        // A framework's layout: `Current -> real`, `f -> Current/f`.
+        links(&[("Current", "real"), ("f", "Current/f")]).unwrap();
+        // Pointing at nothing, without climbing through a link.
+        links(&[("dangling", "real/gone")]).unwrap();
     }
 }
