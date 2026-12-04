@@ -31,8 +31,11 @@
 //! **Access:** daemon token only. Agents have no language-server tools
 //! (ADR 0014); their harness brings its own.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use coqo_lsp_client::runtimes::Requirement;
@@ -126,13 +129,13 @@ impl LspHost for Host {
                 .unwrap_or_default();
             let mut applied = Applied::default();
             for e in edits {
-                if !roots.iter().any(|(_, root)| e.path.starts_with(root)) {
+                let Some(real) = confined(&workspaces, &workspace, &roots, &e.path).await else {
                     applied.failed.push(ApplyFailure {
                         uri: e.uri,
                         message: "outside the workspace (read-only)".into(),
                     });
                     continue;
-                }
+                };
                 let origin = match e.origin {
                     EditOrigin::Format => OriginKind::Format,
                     _ => OriginKind::Replace,
@@ -141,7 +144,7 @@ impl LspHost for Host {
                 let bad_in = Arc::clone(&bad);
                 let range_edits = e.edits;
                 let result = buffers
-                    .replace_in_file_as(&workspace, e.path, origin, e.expected_rev, move |text| {
+                    .replace_in_file_as(&workspace, real, origin, e.expected_rev, move |text| {
                         match coqo_lsp_client::range_edits_to_bytes(text, &range_edits) {
                             Ok(edits) => edits,
                             Err(why) => {
@@ -169,6 +172,33 @@ impl LspHost for Host {
             applied
         })
     }
+}
+
+/// The real file a server's edit of `path` writes, if it is a file inside
+/// one of `roots`: checked like a client's path (`fs/read`), so neither a
+/// `..` (a URI's `%2F..` decodes to one) nor a symlink out of the root
+/// gets a write outside the workspace.
+async fn confined(
+    workspaces: &Arc<WorkspaceService>,
+    workspace: &WorkspaceId,
+    roots: &[(RootId, PathBuf)],
+    path: &Path,
+) -> Option<PathBuf> {
+    let (root, rest) = roots
+        .iter()
+        .find_map(|(id, root)| Some((*id, path.strip_prefix(root).ok()?)))?;
+    let mut rel = Vec::new();
+    for c in rest.components() {
+        match c {
+            Component::Normal(name) => rel.push(name.to_str()?),
+            _ => return None,
+        }
+    }
+    workspaces
+        .resolve_file(workspace.clone(), root, rel.join("/"))
+        .await
+        .ok()
+        .map(|r| r.real)
 }
 
 /// A mirrored buffer.
