@@ -37,7 +37,7 @@ use coqo_ui::{
         div, point, px,
     },
     serde_json::{Value, json},
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},
+    widgets::{FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon},
 };
 
 use crate::codenav::Navigator;
@@ -822,13 +822,13 @@ impl ChangeMapTab {
         let t = cx.tokens();
         let p = t.palette.clone();
         let layer = self.layer(ix, side);
-        let glyph = match (side, layer) {
-            (_, Layer::Loading) => Icon::LoaderCircle,
-            (_, Layer::Empty) => Icon::Circle,
+        let mark: Glyph = match (side, layer) {
+            (_, Layer::Loading) => Glyph::Spinner,
+            (_, Layer::Empty) => Icon::Circle.into(),
             (NeighbourDirection::Callers, Layer::Closed)
-            | (NeighbourDirection::Callees, Layer::Open) => Icon::ChevronLeft,
+            | (NeighbourDirection::Callees, Layer::Open) => Icon::ChevronLeft.into(),
             (NeighbourDirection::Callers, Layer::Open)
-            | (NeighbourDirection::Callees, Layer::Closed) => Icon::ChevronRight,
+            | (NeighbourDirection::Callees, Layer::Closed) => Icon::ChevronRight.into(),
         };
         let tip: SharedString = match (side, layer) {
             (_, Layer::Loading) => "Looking…".into(),
@@ -856,7 +856,12 @@ impl ChangeMapTab {
             .when(open, |d| d.bg(accent.alpha(0.22)))
             .hover(|s| s.bg(p.surface_strong.hsla()))
             .cursor_pointer()
-            .child(icon(glyph, px(12.), p.text_muted.hsla()))
+            .child(glyph(
+                SharedString::from(format!("{}-spinner-{ix}", id.0)),
+                mark,
+                px(12.),
+                p.text_muted.hsla(),
+            ))
             .tooltip(move |_, cx| super::pane::tooltip(tip.clone(), cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
