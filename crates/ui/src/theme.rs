@@ -5,6 +5,8 @@
 //! Views read colours and metrics from [`Tokens`] through [`ActiveTokens::tokens`],
 //! never from hard-coded hex values, so light and dark stay in sync.
 
+use std::collections::BTreeMap;
+
 use gpui_kit::{App, Global, Hsla, Pixels, SharedString, Window, WindowAppearance, px};
 
 /// An opaque sRGB colour, `0xRRGGBB`.
@@ -15,6 +17,28 @@ impl Rgb {
     /// The colour as a GPUI colour.
     pub fn hsla(self) -> Hsla {
         gpui_kit::rgb(self.0).into()
+    }
+
+    /// Parse `#RRGGBB` (the `#` is optional; `#RGB` is expanded).
+    pub fn parse(text: &str) -> Option<Rgb> {
+        let hex = text.trim();
+        let hex = hex.strip_prefix('#').unwrap_or(hex);
+        if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        match hex.len() {
+            6 => u32::from_str_radix(hex, 16).ok().map(Rgb),
+            3 => {
+                let wide: String = hex.chars().flat_map(|c| [c, c]).collect();
+                u32::from_str_radix(&wide, 16).ok().map(Rgb)
+            }
+            _ => None,
+        }
+    }
+
+    /// `#RRGGBB`, upper case.
+    pub fn hex(self) -> String {
+        format!("#{:06X}", self.0 & 0xFF_FFFF)
     }
 
     /// The colour with an alpha channel.
@@ -220,6 +244,177 @@ impl Palette {
     }
 }
 
+/// `Palette::TOKENS`, `Palette::get` and `Palette::set`: the tokens by
+/// name, as theme files spell them.
+macro_rules! palette_tokens {
+    ($($field:ident),* $(,)?) => {
+        impl Palette {
+            /// Every token's name, in the order of the struct.
+            pub const TOKENS: &'static [&'static str] = &[$(stringify!($field)),*];
+
+            /// The token called `name`.
+            pub fn get(&self, name: &str) -> Option<Rgb> {
+                match name {
+                    $(stringify!($field) => Some(self.$field),)*
+                    _ => None,
+                }
+            }
+
+            /// Set the token called `name`; `false` if there is none.
+            pub fn set(&mut self, name: &str, color: Rgb) -> bool {
+                match name {
+                    $(stringify!($field) => {
+                        self.$field = color;
+                        true
+                    })*
+                    _ => false,
+                }
+            }
+        }
+    };
+}
+
+palette_tokens!(
+    ground,
+    panel,
+    panel_raised,
+    surface,
+    surface_strong,
+    surface_selected,
+    border,
+    border_strong,
+    raised_top,
+    raised_bottom,
+    text,
+    text_muted,
+    text_subtle,
+    sage,
+    sand,
+    bolt,
+    blue,
+    rose,
+    lavender,
+    peach,
+    green,
+);
+
+/// The id of the shipped zen dark theme (`appearance.theme = "dark"`).
+pub const ZEN_DARK: &str = "dark";
+/// The id of the shipped zen light theme.
+pub const ZEN_LIGHT: &str = "light";
+
+/// A whole theme: one of the shipped zen themes, or a user's theme file
+/// (`coqo::themes`). Views never read it: they read [`Tokens`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Theme {
+    /// [`ZEN_DARK`], [`ZEN_LIGHT`], or a theme file's name without `.toml`.
+    pub id: SharedString,
+    /// What the user sees.
+    pub name: SharedString,
+    /// `Dark` or `Light`: gpui-component's mode, and the base palette a
+    /// theme file's missing keys come from.
+    pub appearance: Appearance,
+    pub palette: Palette,
+    /// Editor syntax colours by highlight class (`keyword`, `comment.doc`),
+    /// over the ones derived from the palette.
+    pub syntax: BTreeMap<String, Rgb>,
+}
+
+impl Theme {
+    /// Zen dark or zen light; `System` is dark.
+    pub fn zen(appearance: Appearance) -> Self {
+        match appearance {
+            Appearance::Light => Self {
+                id: ZEN_LIGHT.into(),
+                name: "Zen light".into(),
+                appearance: Appearance::Light,
+                palette: Palette::LIGHT,
+                syntax: BTreeMap::new(),
+            },
+            _ => Self {
+                id: ZEN_DARK.into(),
+                name: "Zen dark".into(),
+                appearance: Appearance::Dark,
+                palette: Palette::DARK,
+                syntax: BTreeMap::new(),
+            },
+        }
+    }
+
+    /// The editor colour of highlight class `class`: the theme's own, else
+    /// the one derived from its palette. `None` for an unknown class, or
+    /// one that only sets a font style (`emphasis`).
+    pub fn syntax_color(&self, class: &str) -> Option<Rgb> {
+        self.syntax
+            .get(class)
+            .copied()
+            .or_else(|| syntax_defaults(&self.palette).find(|s| s.0 == class)?.1)
+    }
+}
+
+/// A highlight class's font style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontStyle {
+    Plain,
+    Italic,
+    Bold,
+    Strong,
+}
+
+/// The highlight classes Coqo colours, as on design board 2 (keywords
+/// lavender, types bolt, functions blue, strings green, numbers peach,
+/// comments subtle italic): each class, its colour from `p`, its style.
+fn syntax_defaults(
+    p: &Palette,
+) -> impl Iterator<Item = (&'static str, Option<Rgb>, FontStyle)> + '_ {
+    use FontStyle::{Bold, Italic, Plain, Strong};
+    [
+        ("attribute", Some(p.sand), Plain),
+        ("boolean", Some(p.peach), Plain),
+        ("comment", Some(p.text_subtle), Italic),
+        ("comment.doc", Some(p.text_subtle), Italic),
+        ("constant", Some(p.peach), Plain),
+        ("constructor", Some(p.bolt), Plain),
+        ("embedded", Some(p.text), Plain),
+        ("emphasis", None, Italic),
+        ("emphasis.strong", None, Strong),
+        ("enum", Some(p.bolt), Plain),
+        ("function", Some(p.blue), Plain),
+        ("keyword", Some(p.lavender), Plain),
+        ("label", Some(p.sand), Plain),
+        ("link_text", Some(p.blue), Plain),
+        ("link_uri", Some(p.blue), Italic),
+        ("number", Some(p.peach), Plain),
+        ("operator", Some(p.text_muted), Plain),
+        ("preproc", Some(p.lavender), Plain),
+        ("property", Some(p.text), Plain),
+        ("punctuation", Some(p.text_muted), Plain),
+        ("punctuation.bracket", Some(p.text_muted), Plain),
+        ("punctuation.delimiter", Some(p.text_muted), Plain),
+        ("punctuation.list_marker", Some(p.sand), Plain),
+        ("punctuation.special", Some(p.lavender), Plain),
+        ("string", Some(p.green), Plain),
+        ("string.escape", Some(p.peach), Plain),
+        ("string.regex", Some(p.peach), Plain),
+        ("string.special", Some(p.peach), Plain),
+        ("string.special.symbol", Some(p.peach), Plain),
+        ("tag", Some(p.lavender), Plain),
+        ("text.literal", Some(p.green), Plain),
+        ("text.code.span", Some(p.green), Plain),
+        ("title", Some(p.blue), Bold),
+        ("type", Some(p.bolt), Plain),
+        ("variable", Some(p.text), Plain),
+        ("variable.special", Some(p.lavender), Plain),
+        ("variant", Some(p.peach), Plain),
+    ]
+    .into_iter()
+}
+
+/// The highlight classes a theme's `[syntax]` table may set.
+pub fn syntax_classes() -> Vec<&'static str> {
+    syntax_defaults(&Palette::DARK).map(|s| s.0).collect()
+}
+
 /// Terminal colours, derived from a [`Palette`]: the ANSI colours are the zen
 /// accents, the bright ones lean towards the text colour, and the rest of the
 /// 256-colour palette (the 6×6×6 cube and the grey ramp) is computed as xterm
@@ -345,10 +540,15 @@ impl Default for Metrics {
 /// The active theme: the user's appearance choice, its resolved palette and metrics.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {
+    /// `System` (zen, following the OS), else the chosen theme's appearance.
     pub choice: Appearance,
     pub appearance: Appearance,
     pub palette: Palette,
     pub metrics: Metrics,
+    /// The theme in use: its id and name, and its syntax colours.
+    pub theme_id: SharedString,
+    pub theme_name: SharedString,
+    pub syntax: BTreeMap<String, Rgb>,
 }
 
 impl Tokens {
@@ -362,16 +562,33 @@ impl Tokens {
             Appearance::Light => Appearance::Light,
             Appearance::Dark | Appearance::System => Appearance::Dark,
         };
-        let palette = match appearance {
-            Appearance::Light => Palette::LIGHT,
-            _ => Palette::DARK,
-        };
+        let theme = Theme::zen(appearance);
         Self {
             choice,
-            appearance,
-            palette,
-            metrics: Metrics::default(),
+            ..Self::for_theme(theme)
         }
+    }
+
+    /// The tokens of `theme`, chosen by the user (not following the OS).
+    pub fn for_theme(theme: Theme) -> Self {
+        let appearance = match theme.appearance {
+            Appearance::Light => Appearance::Light,
+            _ => Appearance::Dark,
+        };
+        Self {
+            choice: appearance,
+            appearance,
+            palette: theme.palette,
+            metrics: Metrics::default(),
+            theme_id: theme.id,
+            theme_name: theme.name,
+            syntax: theme.syntax,
+        }
+    }
+
+    /// Whether the user chose `System`: zen, following the OS.
+    pub fn follows_system(&self) -> bool {
+        self.choice == Appearance::System
     }
 }
 
@@ -394,17 +611,29 @@ pub fn apply(choice: Appearance, window: Option<&Window>, cx: &mut App) {
     let system = window
         .map(Window::appearance)
         .unwrap_or(WindowAppearance::Dark);
-    let tokens = Tokens::new(choice, choice.resolve(system));
+    install(Tokens::new(choice, choice.resolve(system)), cx);
+}
+
+/// Install `theme` (a shipped one or a user's) and map it onto
+/// gpui-component's theme. Nothing happens if it is already in use.
+pub fn apply_theme(theme: Theme, cx: &mut App) {
+    install(Tokens::for_theme(theme), cx);
+}
+
+fn install(tokens: Tokens, cx: &mut App) {
+    if cx.try_global::<Tokens>() == Some(&tokens) {
+        return;
+    }
     sync_component_theme(&tokens, cx);
     cx.set_global(tokens);
     cx.refresh_windows();
 }
 
-/// Re-resolve a `System` choice after the OS appearance changed.
+/// Re-resolve a `System` choice after the OS appearance changed, or for a
+/// new window. A chosen theme stays.
 pub fn on_system_appearance_changed(window: &mut Window, cx: &mut App) {
-    let choice = cx.tokens().choice;
-    if choice == Appearance::System {
-        apply(choice, Some(&*window), cx);
+    if cx.tokens().follows_system() {
+        apply(Appearance::System, Some(&*window), cx);
     }
 }
 
@@ -450,57 +679,34 @@ fn sync_component_theme(tokens: &Tokens, cx: &mut App) {
 fn highlight_theme(tokens: &Tokens) -> Option<gpui_kit::component::highlighter::HighlightTheme> {
     let p = &tokens.palette;
     let hex = |c: Rgb| format!("#{:06x}", c.0);
-    let color = |c: Rgb| serde_json::json!({ "color": hex(c) });
-    let italic = |c: Rgb| serde_json::json!({ "color": hex(c), "font_style": "italic" });
-    let bold = |c: Rgb| serde_json::json!({ "color": hex(c), "font_weight": 600 });
     let appearance = match tokens.appearance {
         Appearance::Light => "light",
         _ => "dark",
     };
-    let syntax: serde_json::Map<String, serde_json::Value> = [
-        ("attribute", color(p.sand)),
-        ("boolean", color(p.peach)),
-        ("comment", italic(p.text_subtle)),
-        ("comment.doc", italic(p.text_subtle)),
-        ("constant", color(p.peach)),
-        ("constructor", color(p.bolt)),
-        ("embedded", color(p.text)),
-        ("emphasis", serde_json::json!({ "font_style": "italic" })),
-        ("emphasis.strong", serde_json::json!({ "font_weight": 700 })),
-        ("enum", color(p.bolt)),
-        ("function", color(p.blue)),
-        ("keyword", color(p.lavender)),
-        ("label", color(p.sand)),
-        ("link_text", color(p.blue)),
-        ("link_uri", italic(p.blue)),
-        ("number", color(p.peach)),
-        ("operator", color(p.text_muted)),
-        ("preproc", color(p.lavender)),
-        ("property", color(p.text)),
-        ("punctuation", color(p.text_muted)),
-        ("punctuation.bracket", color(p.text_muted)),
-        ("punctuation.delimiter", color(p.text_muted)),
-        ("punctuation.list_marker", color(p.sand)),
-        ("punctuation.special", color(p.lavender)),
-        ("string", color(p.green)),
-        ("string.escape", color(p.peach)),
-        ("string.regex", color(p.peach)),
-        ("string.special", color(p.peach)),
-        ("string.special.symbol", color(p.peach)),
-        ("tag", color(p.lavender)),
-        ("text.literal", color(p.green)),
-        ("text.code.span", color(p.green)),
-        ("title", bold(p.blue)),
-        ("type", color(p.bolt)),
-        ("variable", color(p.text)),
-        ("variable.special", color(p.lavender)),
-        ("variant", color(p.peach)),
-    ]
-    .into_iter()
-    .map(|(name, style)| (name.to_owned(), style))
-    .collect();
+    let syntax: serde_json::Map<String, serde_json::Value> = syntax_defaults(p)
+        .map(|(name, color, style)| {
+            let color = tokens.syntax.get(name).copied().or(color);
+            let mut value = serde_json::Map::new();
+            if let Some(c) = color {
+                value.insert("color".into(), hex(c).into());
+            }
+            match style {
+                FontStyle::Plain => {}
+                FontStyle::Italic => {
+                    value.insert("font_style".into(), "italic".into());
+                }
+                FontStyle::Bold => {
+                    value.insert("font_weight".into(), 600.into());
+                }
+                FontStyle::Strong => {
+                    value.insert("font_weight".into(), 700.into());
+                }
+            }
+            (name.to_owned(), serde_json::Value::Object(value))
+        })
+        .collect();
     let value = serde_json::json!({
-        "name": "Coqo zen",
+        "name": tokens.theme_name.as_ref(),
         "appearance": appearance,
         "style": {
             "editor.background": hex(p.panel),
@@ -744,6 +950,51 @@ mod tests {
                 assert_eq!(color_at(at), color, "{token:?} in {file}: {}", dump());
             }
         }
+    }
+
+    #[test]
+    fn every_palette_field_has_a_token_name() {
+        let fields = format!("{:?}", Palette::DARK).matches(": Rgb(").count();
+        assert_eq!(Palette::TOKENS.len(), fields);
+        let mut p = Palette::DARK;
+        for (i, name) in Palette::TOKENS.iter().enumerate() {
+            assert!(p.set(name, Rgb(i as u32)), "{name}");
+        }
+        for (i, name) in Palette::TOKENS.iter().enumerate() {
+            assert_eq!(p.get(name), Some(Rgb(i as u32)), "{name}");
+        }
+        assert_eq!(p.get("nope"), None);
+        assert!(!p.set("nope", Rgb(0)));
+    }
+
+    #[test]
+    fn colours_parse_and_print_as_hex() {
+        assert_eq!(Rgb::parse("#1c1D21"), Some(Rgb(0x1C1D21)));
+        assert_eq!(Rgb::parse("1C1D21"), Some(Rgb(0x1C1D21)));
+        assert_eq!(Rgb::parse(" #abc "), Some(Rgb(0xAABBCC)));
+        for bad in ["", "#12345", "#1234567", "#GGGGGG", "+12345", "#-12345"] {
+            assert_eq!(Rgb::parse(bad), None, "{bad}");
+        }
+        assert_eq!(Rgb(0x0A0B0C).hex(), "#0A0B0C");
+    }
+
+    #[test]
+    fn a_theme_s_syntax_colours_override_the_palette_s() {
+        let mut theme = Theme::zen(Appearance::Dark);
+        theme.syntax.insert("keyword".into(), Rgb(0x112233));
+        theme.palette.green = Rgb(0x445566);
+        assert_eq!(theme.syntax_color("keyword"), Some(Rgb(0x112233)));
+        assert_eq!(theme.syntax_color("string"), Some(Rgb(0x445566)));
+        assert_eq!(theme.syntax_color("emphasis"), None);
+        let tokens = Tokens::for_theme(theme);
+        assert_eq!(tokens.choice, Appearance::Dark);
+        assert!(!tokens.follows_system());
+        let highlight = highlight_theme(&tokens).unwrap();
+        let style: gpui_kit::HighlightStyle = highlight.style.syntax.keyword.unwrap().into();
+        assert_eq!(style.color, Some(Rgb(0x112233).hsla()));
+        let style: gpui_kit::HighlightStyle = highlight.style.syntax.string.unwrap().into();
+        assert_eq!(style.color, Some(Rgb(0x445566).hsla()));
+        assert!(syntax_classes().contains(&"comment.doc"));
     }
 
     #[test]

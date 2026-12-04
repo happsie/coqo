@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Theme files: reading, writing, the folder. The Themes page is tested
+//! with the Settings tab (`settings::tests`).
+
+use coqo_ui::theme::Theme;
+use coqo_ui::{Appearance, Palette, Rgb};
+
+use super::file::{self, GROUPS, ThemeFile};
+use super::{Themes, write_file};
+
+#[test]
+fn every_token_is_in_one_group() {
+    let mut grouped: Vec<&str> = GROUPS.iter().flat_map(|(_, t)| t.iter().copied()).collect();
+    grouped.sort_unstable();
+    let mut tokens = Palette::TOKENS.to_vec();
+    tokens.sort_unstable();
+    assert_eq!(grouped, tokens);
+}
+
+#[test]
+fn a_small_file_takes_the_rest_from_its_base() {
+    let parsed = file::parse(
+        "name = \"Paper\"\nappearance = \"light\"\nauthor = \"Ana\"\n\
+         [colors]\npanel = \"#FAFAFA\"\n[syntax]\nkeyword = \"#123456\"\n\"comment.doc\" = \"#abc\"\n",
+    )
+    .unwrap();
+    assert_eq!(parsed.problems, Vec::<String>::new());
+    let theme = parsed.file.theme("paper");
+    assert_eq!(theme.id.as_ref(), "paper");
+    assert_eq!(theme.name.as_ref(), "Paper");
+    assert_eq!(theme.appearance, Appearance::Light);
+    assert_eq!(theme.palette.panel, Rgb(0xFAFAFA));
+    assert_eq!(theme.palette.text, Palette::LIGHT.text);
+    assert_eq!(theme.syntax_color("keyword"), Some(Rgb(0x123456)));
+    assert_eq!(theme.syntax_color("comment.doc"), Some(Rgb(0xAABBCC)));
+    assert_eq!(parsed.file.author.as_deref(), Some("Ana"));
+
+    // Nothing at all is zen dark, named after its file.
+    let empty = file::parse("").unwrap().file.theme("blank");
+    assert_eq!(empty.name.as_ref(), "blank");
+    assert_eq!(empty.palette, Palette::DARK);
+}
+
+#[test]
+fn problems_are_reported_and_the_rest_applies() {
+    let parsed = file::parse(
+        "appearance = \"sepia\"\ncolour = 1\nname = 3\n\
+         [colors]\npanle = \"#000000\"\ntext = \"white\"\nblue = \"#0000FF\"\n\
+         [syntax]\nkeywrd = \"#111111\"\n",
+    )
+    .unwrap();
+    let mut problems = parsed.problems.clone();
+    problems.sort();
+    assert_eq!(
+        problems,
+        [
+            "`appearance` should be \"dark\" or \"light\", not \"sepia\"",
+            "`colors.panle` is not a colour Coqo knows",
+            "`colors.text` should be a colour like \"#1C1D21\", not \"white\"",
+            "`colour` is not a theme setting",
+            "`name` should be text",
+            "`syntax.keywrd` is not a colour Coqo knows",
+        ]
+    );
+    let theme = parsed.file.theme("x");
+    assert_eq!(theme.palette.blue, Rgb(0x0000FF));
+    assert_eq!(theme.palette.text, Palette::DARK.text);
+
+    let err = file::parse("name = \"oops\n").unwrap_err();
+    assert!(err.starts_with("not a theme file: "), "{err}");
+}
+
+#[test]
+fn a_written_theme_reads_back_the_same() {
+    let mut theme = Theme::zen(Appearance::Light);
+    theme.palette.sage = Rgb(0x0A0B0C);
+    theme.syntax.insert("string.escape".into(), Rgb(0x445566));
+    let mut out = ThemeFile::from_theme(&theme, "Mine \"quoted\"");
+    out.author = Some("Ana".into());
+    out.source = Some("https://example.com/mine.toml".into());
+    let text = out.to_toml();
+    assert!(text.contains("# Surfaces\nground = "), "{text}");
+    assert!(text.contains("sage = \"#0A0B0C\""), "{text}");
+    let back = file::parse(&text).unwrap();
+    assert_eq!(back.problems, Vec::<String>::new());
+    assert_eq!(back.file, out);
+    let read = back.file.theme("mine");
+    assert_eq!(read.palette, theme.palette);
+    assert_eq!(read.syntax, theme.syntax);
+}
+
+#[test]
+fn slugs_are_file_names() {
+    assert_eq!(file::slug("Nord-ish Night!"), "nord-ish-night");
+    assert_eq!(file::slug("  Zen dark copy "), "zen-dark-copy");
+    assert_eq!(file::slug("✨"), "theme");
+}
+
+#[test]
+fn the_folder_lists_themes_and_reports_broken_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |n: &str| dir.path().join(n);
+    write_file(&path("b.toml"), "name = \"Beta\"\n").unwrap();
+    write_file(
+        &path("a.toml"),
+        "name = \"alpha\"\n[colors]\nnope = \"#000000\"\n",
+    )
+    .unwrap();
+    write_file(&path("broken.toml"), "name = \n").unwrap();
+    write_file(&path("dark.toml"), "").unwrap();
+    std::fs::write(path("notes.txt"), "not a theme").unwrap();
+
+    let themes = Themes::scan(dir.path());
+    let ids: Vec<_> = themes
+        .all()
+        .iter()
+        .map(|e| e.theme.id.to_string())
+        .collect();
+    assert_eq!(ids, ["dark", "light", "a", "b"]);
+    assert_eq!(themes.find("a").unwrap().problems.len(), 1);
+    assert!(themes.find("dark").unwrap().is_shipped());
+    assert!(themes.find("system").is_none());
+    assert!(themes.find("zzz").is_none());
+    let broken: Vec<_> = themes.broken().iter().map(|b| b.file.as_str()).collect();
+    assert_eq!(broken, ["broken.toml", "dark.toml"]);
+
+    assert_eq!(themes.free_id("c"), "c");
+    assert_eq!(themes.free_id("a"), "a-2");
+    assert_eq!(themes.free_id("light"), "light-2");
+    // No partial file is left behind.
+    assert!(!path(".b.toml.partial").exists());
+
+    // The folder's stamp sees a change; a missing folder is empty.
+    assert_eq!(Themes::scan(dir.path()), themes);
+    write_file(&path("b.toml"), "name = \"Beta two\"\n").unwrap();
+    assert_ne!(Themes::scan(dir.path()), themes);
+    assert_eq!(Themes::scan(&path("missing")).all().len(), 2);
+}

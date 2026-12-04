@@ -1,0 +1,68 @@
+# Themes
+
+Custom themes (epic #810, [ADR 0053](../adr/0053-theme-files.md)). The code is in `crates/coqo/src/themes/`: `file.rs` reads and writes theme files, `mod.rs` holds the folder and the choice, and `page.rs` is the Themes page. The palette and how it reaches the widgets is in `crates/ui/src/theme.rs` ([tokens.md](tokens.md)).
+
+![The Themes page, dark](screenshots/themes-dark.png)
+
+## Theme files
+
+A theme is one TOML file in Coqo's themes folder: `~/.config/coqo/themes/` on Linux, `~/Library/Application Support/Coqo/themes/` on macOS, or `$COQO_CONFIG_DIR/themes/`. Its id is its file name without `.toml`. `system.toml`, `dark.toml` and `light.toml` are refused, because those names belong to the shipped choices.
+
+```toml
+name = "Nord-ish"
+# dark or light: the base for colours left out
+appearance = "dark"
+author = "Ana"                  # optional
+source = "https://…"            # written by Coqo when installed from a URL (#813)
+
+[colors]
+panel = "#2E3440"
+text = "#ECEFF4"
+blue = "#88C0D0"
+
+[syntax]
+keyword = "#81A1C1"
+"comment.doc" = "#616E88"       # classes with a dot are quoted
+```
+
+- **`[colors]`** sets any of the palette tokens in [tokens.md](tokens.md) by name: the surfaces (`ground` … `raised_bottom`), the text tokens and the accents.
+- **`[syntax]`** sets editor colours by tree-sitter highlight class: `keyword`, `type`, `function`, `string`, `number`, `comment`, `constant`, `operator`, `punctuation`, `property`, `variable`, `tag`, `attribute` and the rest of `coqo_ui::theme::syntax_classes()`. A class the file doesn't set keeps the colour derived from the palette (keywords `lavender`, strings `green`, …). Its font style (italic comments, bold titles) stays.
+- **Everything is optional.** Whatever is left out comes from zen dark or zen light, chosen by `appearance`. `name` defaults to the id.
+- **Problems don't stop a theme.** An unknown key, a token Coqo doesn't know or a colour that isn't `#RRGGBB` (or `#RGB`) is listed on the theme's row and the rest applies. A file that isn't TOML is listed as broken at the top of the page.
+- Terminal colours are derived from the palette and aren't set by themes ([terminal.md](terminal.md)).
+
+Coqo writes theme files through a temporary file, so a half-written theme is never read. A file written by **New theme** spells out every token, grouped under `# Surfaces`, `# Text` and `# Accents` comments.
+
+## Choosing a theme
+
+`appearance.theme` in the user's `settings.toml` is `system` (the default), `dark`, `light` or a theme file's id. It is user-only. `system` is zen dark or zen light, following the OS. An id with no file falls back to System, and the Themes page says so.
+
+The theme applies at once, everywhere: picking it, a change to the setting by hand, and a save to the theme file in use all re-apply it. Coqo checks the folder for changes once a second.
+
+## The Themes page
+
+In the Settings tab's section list after Appearance (order 12), from the Appearance section's theme row, or with "Choose a theme" in the palette (Preferences).
+
+One `panel` card, 18 px padding, 12 px gap, scrolling. From the top:
+
+1. **Title**: "Themes", 16 px semibold, and under it, in `text_muted`: "A theme is one file. Make your own, or share one on GitHub."
+2. **Problem banner**, only while there is something to say. It has the settings page's banner style (rose at 14 % on `surface`, 35 % rose hairline, radius 12, 14 × 10 px padding), one line each:
+   - "There is no theme `x` in the themes folder, so Coqo uses System."
+   - "`broken.toml`: not a theme file: …" for each file that isn't TOML or has a reserved name.
+   - Why the last action failed (a write or a delete).
+3. **Rows**, 2 px apart: System, Zen dark, Zen light, then the user's themes by name. Each row is 10 × 8 px padding, radius 12, 12 px gap:
+   - **Preview**: 56 × 34, radius 8, a `border_strong` hairline, filled with the theme's own `panel`. Inside, 6 px in, a 26 × 4 bar in its `text` and four 7 px dots in its `sage`, `blue`, `lavender` and `sand`. System's preview is half zen dark's panel and half zen light's.
+   - **Name** in `text`, semibold when chosen. Under it, in `text_xs` `text_subtle`: "Shipped · dark", "Custom · light · by Ana". System's line is "Zen dark or zen light, following your operating system".
+   - **"n problems"** in `text_xs` `rose`, when the file has problems. Its tooltip lists them.
+   - **Delete** in `text_xs` `text_subtle`, on the user's themes only. The first click turns it into "Delete?" in `rose`, and a second click deletes the file. Deleting the theme in use goes back to System.
+   - The chosen row has a `surface_selected` fill and an 8 px `sage` dot at the end. Others get a `surface` fill on hover.
+   - Clicking a row makes it the theme in use and saves it.
+4. **Footer**: **New theme** (the primary button) on the left, and the folder's path on the right in mono `text_xs` `text_subtle`. New theme copies the theme in use into "<name> copy" (`zen-dark-copy.toml`; "… copy 2" when that exists) and makes it the theme in use.
+
+![The Themes page, light](screenshots/themes-light.png)
+
+## Sharing
+
+A theme is shared as its file: commit it to a repository or paste it into a gist. Installing from such a URL (Coqo fetches the raw file and remembers the URL so it can update the theme) is #813.
+
+Screenshots come from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU).

@@ -98,6 +98,7 @@ pub fn init(cx: &mut App) {
     super::about::register(cx);
     super::code_hosts::register(cx);
     super::language_servers::register(cx);
+    crate::themes::page::register(cx);
     super::palette::init(cx);
 }
 
@@ -957,6 +958,34 @@ impl SettingsPage {
         slot.into_any_element()
     }
 
+    /// The theme row's control: the chosen theme's name, opening the
+    /// Themes page, where themes are picked and made (#811).
+    fn render_theme_link(&mut self, current: &Value, cx: &mut Context<Self>) -> AnyElement {
+        let id = current.as_str().unwrap_or(crate::themes::SYSTEM);
+        let name = crate::themes::lookup(id, cx)
+            .map(|t| t.name.to_string())
+            .unwrap_or_else(|| "System".to_owned());
+        let t = cx.tokens();
+        raised(
+            div()
+                .px(px(12.))
+                .py(px(5.))
+                .rounded(px(10.))
+                .text_size(t.metrics.text_sm)
+                .cursor_pointer()
+                .flex()
+                .gap(px(8.))
+                .child(name)
+                .child(div().text_color(t.palette.text_subtle.hsla()).child("›")),
+            cx,
+        )
+        .text_color(t.palette.text.hsla())
+        .id(SharedString::from(format!("setting-{}", super::THEME)))
+        .test_support()
+        .on_click(cx.listener(|this, _, _, cx| this.select(crate::themes::page::PAGE, cx)))
+        .into_any_element()
+    }
+
     /// Open the dropdown for `key`, its search field focused.
     fn open_fonts(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let query = cx.new(|cx| PromptInput::new("Search fonts", 1, 1, window, cx));
@@ -1033,6 +1062,7 @@ impl SettingsPage {
                     .collect();
                 segmented(cx).children(options).into_any_element()
             }
+            _ if field.key == super::THEME => self.render_theme_link(&current, cx),
             _ if fonts::is_family_key(&field.key) => {
                 self.render_font_control(&key, &current, window, cx)
             }

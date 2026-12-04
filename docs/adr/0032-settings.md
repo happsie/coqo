@@ -62,7 +62,7 @@ The maintainer wants this for the first release (2026-11-30). It must have a the
 - `Setting` gained builders (`boolean`, `enumeration`, `string`, `integer`, `number`, `with_description`, `with_bounds`, `user_only`), a `scope`, `default_value()` and `check_value()`. The daemon validates with `check_value()`, so a mod's schema and the check of its values can't drift apart.
 - A manifest declares the same contributions as `[[contributes.settings_sections]]` and `[[contributes.settings]]`. The Claude mod's manifest does this.
 - The UI's own features register through a built-in core mod in the daemon, `coqo.workbench` (`crates/coqod/src/settings/workbench.rs`):
-  - Appearance (`appearance.theme`, user-only)
+  - Appearance (`appearance.theme`, user-only; a string since [ADR 0053](0053-theme-files.md): `system`, `dark`, `light` or a theme file's id)
   - Files (`files.auto_reveal`)
   - Questions and notes (`questions.findings_in_gutter`, #345)
   - ~~AI review (`review.skill`, #110)~~: removed with the AI review tab (#614). The maintainer found choosing or typing a review skill too loose, and its empty state off-style; the feature is deferred until it is redesigned. Git history keeps the setting and its row.

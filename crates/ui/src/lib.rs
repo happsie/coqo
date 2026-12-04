@@ -40,7 +40,7 @@ pub mod gpui {
     pub use gpui_kit::*;
 }
 
-pub use theme::{ActiveTokens, Appearance, Palette, Rgb, TerminalPalette, Tokens};
+pub use theme::{ActiveTokens, Appearance, Palette, Rgb, TerminalPalette, Theme, Tokens};
 
 /// Test helpers: GPUI's headless test context and window queries.
 #[cfg(feature = "test-support")]
@@ -119,8 +119,7 @@ pub fn open_window<V: Render>(
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
 ) -> Result<(AnyWindowHandle, Entity<V>)> {
     gpui_kit::open_window(options, cx, move |window, cx| {
-        let choice = cx.global::<Tokens>().choice;
-        theme::apply(choice, Some(window), cx);
+        theme::on_system_appearance_changed(window, cx);
         popup::track_window(window, cx);
         let view = build(window, cx);
         window
