@@ -955,16 +955,19 @@ impl SymbolService {
         .map_err(|e| ErrorObject::internal(format!("symbols task failed: {e}")))
     }
 
-    /// The change map of `changed`'s hunks in `workspace` (spike #798):
-    /// see [`coqo_symbols::changemap`]. Changed files are read as callers
-    /// are: an open buffer's text, else the disk's. Also says whether the
-    /// index is still being built.
-    pub(crate) async fn change_map(
+    /// Run `f` on a blocking thread over `workspace`'s index (spike #798,
+    /// the change map): the files a search may read, a reader (an open
+    /// buffer's text, else the disk's) and the index's snapshot and
+    /// overlay. Also says whether the index is still being built.
+    pub(crate) async fn with_index<T, F>(
         self: &Arc<Self>,
         workspace: &WorkspaceId,
-        changed: Vec<(FileKey, Vec<coqo_symbols::changemap::Hunk>)>,
-        limits: coqo_symbols::changemap::MapLimits,
-    ) -> Result<(coqo_symbols::changemap::ChangeMap, bool), ErrorObject> {
+        f: F,
+    ) -> Result<(T, bool), ErrorObject>
+    where
+        T: Send + 'static,
+        F: FnOnce(&nav::FileListing, nav::ReadText<'_>, nav::IndexFiles<'_>) -> T + Send + 'static,
+    {
         let ws = self.index_of(workspace).await?;
         let ready = *ws.ready.borrow() || ws.wait_ready(SEARCH_WAIT).await;
         let listing = ws.lock().listing();
@@ -989,28 +992,15 @@ impl SymbolService {
                 }
                 std::fs::read_to_string(abs).ok()
             };
-            let files: Vec<coqo_symbols::changemap::ChangedFile> = changed
-                .into_iter()
-                .filter(|(k, _)| indexed_language(&k.path).is_some())
-                .filter_map(|(key, hunks)| {
-                    Some(coqo_symbols::changemap::ChangedFile {
-                        text: read(&key)?,
-                        key,
-                        hunks,
-                    })
-                })
-                .collect();
-            let map = coqo_symbols::changemap::change_map(
-                &files,
+            let out = f(
                 &listing,
                 &read,
                 nav::IndexFiles {
                     snapshot: &snapshot,
                     overlay: &overlay,
                 },
-                limits,
             );
-            (map, !ready)
+            (out, !ready)
         })
         .await
         .map_err(|e| ErrorObject::internal(format!("symbols task failed: {e}")))

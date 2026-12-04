@@ -10,7 +10,15 @@ use std::{
 };
 
 use coqo_git::testing::Fixture as Repo;
-use coqo_protocol::methods::symbols::ChangeRole;
+use coqo_protocol::methods::{
+    editor::{Position, Range},
+    symbols::{
+        ChangeMapEdge, ChangeMapNode, ChangeMapResult, ChangeRole, EdgeConfidence,
+        NeighbourDirection,
+    },
+    syntax::SymbolKind,
+    workspace::{RootId, WorkspaceId},
+};
 use coqo_ui::{
     Appearance, CoqoAssets,
     dock::store::MemoryLayoutStore,
@@ -18,10 +26,10 @@ use coqo_ui::{
         App, AppContext as _, Bounds, HeadlessAppContext, Point, WindowBounds, WindowOptions,
         platform, px, size,
     },
-    test::TestWindowExt as _,
+    test::{TestAppContext, TestWindowExt as _},
 };
 
-use super::change_map_tab::{self, ChangeMapTab};
+use super::change_map_tab::{self, ChangeMapTab, Layer};
 use super::history::{OpenChangeMap, open_change_map};
 use crate::{
     daemon::{self, DaemonConfig},
@@ -215,6 +223,61 @@ fn change_map_screenshots() {
                 "{names:?}"
             );
         }
+        // Open one more layer on each side: the first caller's callers and
+        // the first callee's callees.
+        let firsts = |cx: &App| {
+            let t = tab(cx)?;
+            let m = t.read(cx).map()?.clone();
+            let caller = m
+                .nodes
+                .iter()
+                .position(|n| n.role == ChangeRole::Caller && !n.test);
+            let callee = m.nodes.iter().position(|n| {
+                n.role == ChangeRole::Callee
+                    && matches!(n.kind, SymbolKind::Function | SymbolKind::Method)
+            });
+            Some((t, caller, callee))
+        };
+        if let Some((t, caller, callee)) = cx.update(|cx| firsts(cx)) {
+            cx.update(|cx| {
+                t.update(cx, |t, cx| {
+                    if let Some(i) = caller {
+                        t.toggle_layer(i, NeighbourDirection::Callers, cx);
+                    }
+                    if let Some(i) = callee {
+                        t.toggle_layer(i, NeighbourDirection::Callees, cx);
+                    }
+                })
+            });
+            settle(&mut cx, Duration::from_secs(60), &|cx| {
+                let t = t.read(cx);
+                [
+                    caller.map(|i| t.layer(i, NeighbourDirection::Callers)),
+                    callee.map(|i| t.layer(i, NeighbourDirection::Callees)),
+                ]
+                .iter()
+                .all(|l| *l != Some(Layer::Loading))
+            });
+            let depths: Vec<i32> = cx.update(|cx| {
+                let t = t.read(cx);
+                (0..t.map().unwrap().nodes.len())
+                    .filter_map(|i| t.depth(i))
+                    .collect()
+            });
+            let states = cx.update(|cx| {
+                let t = t.read(cx);
+                (
+                    caller.map(|i| t.layer(i, NeighbourDirection::Callers)),
+                    callee.map(|i| t.layer(i, NeighbourDirection::Callees)),
+                )
+            });
+            println!(
+                "{name}: layers {states:?}, then {} nodes, columns {:?}..{:?}",
+                depths.len(),
+                depths.iter().min(),
+                depths.iter().max()
+            );
+        }
         for _ in 0..20 {
             settle(&mut cx, Duration::from_secs(5), &|_| true);
             std::thread::sleep(Duration::from_millis(20));
@@ -224,4 +287,121 @@ fn change_map_screenshots() {
         image.save(&path).expect("save png");
         println!("wrote {}", path.display());
     }
+}
+
+fn node(name: &str, path: &str, line: u32, role: ChangeRole) -> ChangeMapNode {
+    ChangeMapNode {
+        root: RootId(0),
+        path: path.into(),
+        name: name.into(),
+        container: Vec::new(),
+        kind: SymbolKind::Function,
+        language: "rust".into(),
+        range: Range::new(Position::new(line, 3), Position::new(line, 3)),
+        start_line: line,
+        end_line: line + 3,
+        role,
+        added: 1,
+        removed: 0,
+        more_callers: 0,
+        test: false,
+    }
+}
+
+fn edge(from: u32, to: u32) -> ChangeMapEdge {
+    ChangeMapEdge {
+        from,
+        to,
+        confidence: EdgeConfidence::Certain,
+        sites: 1,
+    }
+}
+
+fn result(nodes: Vec<ChangeMapNode>, edges: Vec<ChangeMapEdge>) -> ChangeMapResult {
+    ChangeMapResult {
+        base: "HEAD".into(),
+        nodes,
+        edges,
+        files: 1,
+        unmapped_hunks: 0,
+        more_changed: 0,
+        ambiguous_calls: 0,
+        truncated: false,
+        indexing: false,
+        unavailable: None,
+        elapsed_ms: 1,
+    }
+}
+
+/// A caller's ◀ adds its callers a column further out; a callee's ▶ what
+/// it calls; folding a layer takes away what it added and the layers
+/// opened from there.
+#[test]
+fn layers_open_further_out_and_fold_away() {
+    let mut cx = TestAppContext::single();
+    let (window, tab) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        coqo_ui::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| ChangeMapTab::new(WorkspaceId("ws".into()), RootId(0), window, cx))
+        })
+        .unwrap()
+    });
+    let total = node("total", "src/cart.rs", 10, ChangeRole::Changed);
+    let checkout = node("checkout", "src/checkout.rs", 2, ChangeRole::Caller);
+    let sum = node("sum", "src/cart.rs", 30, ChangeRole::Callee);
+    let main = node("main", "src/main.rs", 1, ChangeRole::Changed);
+    let cli = node("cli", "src/cli.rs", 1, ChangeRole::Caller);
+    let add = node("add", "src/math.rs", 1, ChangeRole::Callee);
+    cx.update(|cx| {
+        tab.update(cx, |t, cx| {
+            t.set_map(result(
+                vec![total.clone(), checkout.clone(), sum.clone()],
+                vec![edge(1, 0), edge(0, 2)],
+            ));
+            // `checkout`'s callers: `main`, and `total` again (no copy).
+            t.add_layer(
+                1,
+                NeighbourDirection::Callers,
+                result(
+                    vec![checkout.clone(), main.clone(), total.clone()],
+                    vec![edge(1, 0), edge(2, 0)],
+                ),
+            );
+            assert_eq!(t.map().unwrap().nodes.len(), 4);
+            assert_eq!(t.depth(3), Some(-2));
+            assert_eq!(t.layer(1, NeighbourDirection::Callers), Layer::Open);
+            // And `main`'s own callers, one further out.
+            t.add_layer(
+                3,
+                NeighbourDirection::Callers,
+                result(vec![main.clone(), cli.clone()], vec![edge(1, 0)]),
+            );
+            assert_eq!(t.depth(4), Some(-3));
+            // What `sum` calls, right of it.
+            t.add_layer(
+                2,
+                NeighbourDirection::Callees,
+                result(vec![sum.clone(), add.clone()], vec![edge(0, 1)]),
+            );
+            assert_eq!(t.depth(5), Some(2));
+            assert_eq!(t.map().unwrap().edges.len(), 6);
+            // Folding `checkout`'s callers takes `main` and `cli` with it,
+            // and leaves `sum`'s layer.
+            t.toggle_layer(1, NeighbourDirection::Callers, cx);
+            let names: Vec<&str> = t
+                .map()
+                .unwrap()
+                .nodes
+                .iter()
+                .map(|n| n.name.as_str())
+                .collect();
+            assert_eq!(names, ["total", "checkout", "sum", "add"]);
+            // The link it found between two symbols still shown stays.
+            assert_eq!(t.map().unwrap().edges.len(), 4);
+            assert_eq!(t.layer(1, NeighbourDirection::Callers), Layer::Closed);
+            assert_eq!(t.depth(3), Some(2));
+        })
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
 }

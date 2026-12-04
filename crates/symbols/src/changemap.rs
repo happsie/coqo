@@ -508,103 +508,212 @@ pub fn change_map(
     }
 
     // 2. Callees: the calls inside each changed callable.
-    for &(ix, ref range, ref name_range) in &changed_ids {
-        let node = b.nodes[ix].clone();
+    for (ix, _, _) in &changed_ids {
         // A test's helpers say nothing about the change.
-        if !callable(node.kind) || node.test {
-            continue;
-        }
-        let Some(Some(p)) = parsed.get(&node.file) else {
-            continue;
-        };
-        let analyzed = Arc::clone(&p.analyzed);
-        for site in calls_in(analyzed.doc(), range.clone(), name_range) {
-            let out = nav::definition_in(
-                &analyzed,
-                &node.file,
-                site.range.start,
-                index.snapshot,
-                index.overlay,
-                4,
-            );
-            if out.external {
-                continue;
-            }
-            let Some(d) = out.definitions.first() else {
-                continue;
-            };
-            let Some(kind) = d.kind else { continue };
-            if !(callable(kind) || is_type(kind)) {
-                continue;
-            }
-            let Some(confidence) =
-                sureness(out.resolved, &out.definitions, site.qualifier.as_deref())
-            else {
-                if out.definitions.len() > 1 {
-                    map.ambiguous_calls += 1;
-                }
-                continue;
-            };
-            if !qualifier_fits(site.qualifier.as_deref(), d, out.resolved) {
-                map.ambiguous_calls += 1;
-                continue;
-            }
-            let target = callee_node(&mut b, &mut parsed, d, read);
-            b.edge(ix, target, confidence);
+        if !b.nodes[*ix].test {
+            add_callees(&mut b, &mut map, &mut parsed, *ix, read, index);
         }
     }
 
     // 3. Callers: the references of each changed symbol, checked back.
-    for &(ix, _, ref name_range) in &changed_ids {
+    for (ix, _, _) in &changed_ids {
         if limits.deadline.is_some_and(|d| Instant::now() >= d) {
             map.truncated = true;
             break;
         }
-        let node = b.nodes[ix].clone();
-        let id: Id = (node.file.clone(), node.start);
-        let Some(Some(p)) = parsed.get(&node.file) else {
-            continue;
-        };
-        let analyzed = Arc::clone(&p.analyzed);
-        let refs = nav::references_at(
-            analyzed.doc(),
-            &node.file,
-            name_range.start,
+        add_callers(
+            &mut b,
+            &mut map,
+            &mut parsed,
+            *ix,
             files,
             read,
-            Some(index),
-            RefLimits {
-                max_results: limits.max_references,
-                deadline: limits.deadline,
-            },
+            index,
+            limits,
         );
-        map.files_searched += refs.files_searched;
-        map.truncated |= refs.truncated && limits.deadline.is_some_and(|d| Instant::now() >= d);
-        // (caller node, confidence) per site.
-        let mut found: HashMap<usize, (EdgeConfidence, u32)> = HashMap::new();
-        for r in refs.references {
-            if r.definition || r.confidence == RefConfidence::Scoped {
-                continue;
+    }
+    finish(b, map)
+}
+
+/// Which way [`neighbours`] looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    /// The code that calls or uses the symbol.
+    Callers,
+    /// What the symbol calls or uses.
+    Callees,
+}
+
+/// One more layer of the map (the tab's ◀ and ▶): the callers or the
+/// callees of the definition whose name starts at `at` in `key` (its text
+/// `text`), with the same rules as [`change_map`]. The definition is
+/// `nodes[0]`, with role [`Role::Changed`]; the others are callers or
+/// callees. Empty when no definition's name starts there.
+#[allow(clippy::too_many_arguments)]
+pub fn neighbours(
+    key: &FileKey,
+    text: String,
+    at: Pos,
+    direction: Direction,
+    files: &FileListing,
+    read: ReadText<'_>,
+    index: IndexFiles<'_>,
+    limits: MapLimits,
+) -> ChangeMap {
+    let mut b = Builder::default();
+    let mut map = ChangeMap::default();
+    let mut parsed: HashMap<FileKey, Option<Parsed>> = HashMap::new();
+    let Some(p) = parse(key, text) else {
+        return map;
+    };
+    let ptext = p.analyzed.doc().text();
+    let Some(s) = p
+        .symbols
+        .iter()
+        .find(|s| on_map(s.kind) && p.lines.pos(ptext, s.name_range.start) == at)
+    else {
+        return map;
+    };
+    let language = p.analyzed.doc().language().id();
+    let mut focus = node_of(key, s, &p.lines, ptext, Role::Changed);
+    focus.language = language;
+    b.node((key.clone(), at), || focus);
+    parsed.insert(key.clone(), Some(p));
+    match direction {
+        Direction::Callees => add_callees(&mut b, &mut map, &mut parsed, 0, read, index),
+        Direction::Callers => {
+            add_callers(&mut b, &mut map, &mut parsed, 0, files, read, index, limits)
+        }
+    }
+    finish(b, map)
+}
+
+/// The definition of node `ix` in its file's parse: its whole range and
+/// its name's.
+fn ranges_of(p: &Parsed, node: &MapNode) -> Option<(Range<usize>, Range<usize>)> {
+    let text = p.analyzed.doc().text();
+    p.symbols
+        .iter()
+        .find(|s| p.lines.pos(text, s.name_range.start) == node.start)
+        .map(|s| (s.range.clone(), s.name_range.clone()))
+}
+
+/// Link node `ix` to what it calls or uses.
+fn add_callees(
+    b: &mut Builder,
+    map: &mut ChangeMap,
+    parsed: &mut HashMap<FileKey, Option<Parsed>>,
+    ix: usize,
+    read: ReadText<'_>,
+    index: IndexFiles<'_>,
+) {
+    let node = b.nodes[ix].clone();
+    if !callable(node.kind) {
+        return;
+    }
+    let Some(Some(p)) = parsed.get(&node.file) else {
+        return;
+    };
+    let Some((range, name_range)) = ranges_of(p, &node) else {
+        return;
+    };
+    let analyzed = Arc::clone(&p.analyzed);
+    for site in calls_in(analyzed.doc(), range, &name_range) {
+        let out = nav::definition_in(
+            &analyzed,
+            &node.file,
+            site.range.start,
+            index.snapshot,
+            index.overlay,
+            4,
+        );
+        if out.external {
+            continue;
+        }
+        let Some(d) = out.definitions.first() else {
+            continue;
+        };
+        let Some(kind) = d.kind else { continue };
+        if !(callable(kind) || is_type(kind)) {
+            continue;
+        }
+        let Some(confidence) = sureness(out.resolved, &out.definitions, site.qualifier.as_deref())
+        else {
+            if out.definitions.len() > 1 {
+                map.ambiguous_calls += 1;
             }
-            let entry = parsed
-                .entry(r.file.clone())
-                .or_insert_with(|| read(&r.file).and_then(|t| parse(&r.file, t)));
-            let Some(cp) = entry.as_ref() else { continue };
-            let ctext = cp.analyzed.doc().text();
-            let offset = cp.lines.offset(ctext, r.start);
-            let confidence = if r.confidence == RefConfidence::Resolved {
-                EdgeConfidence::Certain
-            } else {
-                let out = nav::definition_in(
-                    &cp.analyzed,
-                    &r.file,
-                    offset,
-                    index.snapshot,
-                    index.overlay,
-                    4,
-                );
-                let qualifier = out.identifier.as_ref().and_then(|i| i.qualifier.clone());
-                match out.definitions.first() {
+            continue;
+        };
+        if !qualifier_fits(site.qualifier.as_deref(), d, out.resolved) {
+            map.ambiguous_calls += 1;
+            continue;
+        }
+        let target = callee_node(b, parsed, d, read);
+        b.edge(ix, target, confidence);
+    }
+}
+
+/// Link node `ix` to the code that calls or uses it, each site checked
+/// back; at most [`MapLimits::max_callers`] of them, the rest counted.
+#[allow(clippy::too_many_arguments)]
+fn add_callers(
+    b: &mut Builder,
+    map: &mut ChangeMap,
+    parsed: &mut HashMap<FileKey, Option<Parsed>>,
+    ix: usize,
+    files: &FileListing,
+    read: ReadText<'_>,
+    index: IndexFiles<'_>,
+    limits: MapLimits,
+) {
+    let node = b.nodes[ix].clone();
+    let id: Id = (node.file.clone(), node.start);
+    let Some(Some(p)) = parsed.get(&node.file) else {
+        return;
+    };
+    let Some((_, name_range)) = ranges_of(p, &node) else {
+        return;
+    };
+    let analyzed = Arc::clone(&p.analyzed);
+    let refs = nav::references_at(
+        analyzed.doc(),
+        &node.file,
+        name_range.start,
+        files,
+        read,
+        Some(index),
+        RefLimits {
+            max_results: limits.max_references,
+            deadline: limits.deadline,
+        },
+    );
+    map.files_searched += refs.files_searched;
+    map.truncated |= refs.truncated && limits.deadline.is_some_and(|d| Instant::now() >= d);
+    // (caller node, confidence) per site.
+    let mut found: HashMap<usize, (EdgeConfidence, u32)> = HashMap::new();
+    for r in refs.references {
+        if r.definition || r.confidence == RefConfidence::Scoped {
+            continue;
+        }
+        let entry = parsed
+            .entry(r.file.clone())
+            .or_insert_with(|| read(&r.file).and_then(|t| parse(&r.file, t)));
+        let Some(cp) = entry.as_ref() else { continue };
+        let ctext = cp.analyzed.doc().text();
+        let offset = cp.lines.offset(ctext, r.start);
+        let confidence = if r.confidence == RefConfidence::Resolved {
+            EdgeConfidence::Certain
+        } else {
+            let out = nav::definition_in(
+                &cp.analyzed,
+                &r.file,
+                offset,
+                index.snapshot,
+                index.overlay,
+                4,
+            );
+            let qualifier = out.identifier.as_ref().and_then(|i| i.qualifier.clone());
+            match out.definitions.first() {
                     Some(d)
                         // A caller through an unknown receiver counts when
                         // the name is defined only once in the workspace:
@@ -623,53 +732,54 @@ pub fn change_map(
                     }
                     _ => continue,
                 }
-            };
-            let Some(caller) = enclosing(&cp.symbols, offset) else {
-                continue;
-            };
-            let cid = (r.file.clone(), cp.lines.pos(ctext, caller.name_range.start));
-            if cid == id {
-                continue;
-            }
-            let language = cp.analyzed.doc().language().id();
-            let cix = b.node(cid, || {
-                let mut n = node_of(&r.file, caller, &cp.lines, ctext, Role::Caller);
-                n.language = language;
-                n
-            });
-            let e = found.entry(cix).or_insert((confidence, 0));
-            e.0 = e.0.min(confidence);
-            e.1 += 1;
+        };
+        let Some(caller) = enclosing(&cp.symbols, offset) else {
+            continue;
+        };
+        let cid = (r.file.clone(), cp.lines.pos(ctext, caller.name_range.start));
+        if cid == id {
+            continue;
         }
-        // The surest and busiest callers; changed ones always stay.
-        let mut callers: Vec<(usize, EdgeConfidence, u32)> = found
-            .into_iter()
-            .map(|(c, (conf, n))| (c, conf, n))
-            .collect();
-        callers.sort_by_key(|&(c, conf, n)| {
-            (
-                b.nodes[c].role != Role::Changed,
-                conf,
-                std::cmp::Reverse(n),
-                c,
-            )
+        let language = cp.analyzed.doc().language().id();
+        let cix = b.node(cid, || {
+            let mut n = node_of(&r.file, caller, &cp.lines, ctext, Role::Caller);
+            n.language = language;
+            n
         });
-        let mut kept = 0;
-        for (c, conf, n) in callers {
-            if b.nodes[c].role != Role::Changed {
-                if kept >= limits.max_callers {
-                    b.nodes[ix].more_callers += 1;
-                    continue;
-                }
-                kept += 1;
+        let e = found.entry(cix).or_insert((confidence, 0));
+        e.0 = e.0.min(confidence);
+        e.1 += 1;
+    }
+    // The surest and busiest callers; changed ones always stay.
+    let mut callers: Vec<(usize, EdgeConfidence, u32)> = found
+        .into_iter()
+        .map(|(c, (conf, n))| (c, conf, n))
+        .collect();
+    callers.sort_by_key(|&(c, conf, n)| {
+        (
+            b.nodes[c].role != Role::Changed,
+            conf,
+            std::cmp::Reverse(n),
+            c,
+        )
+    });
+    let mut kept = 0;
+    for (c, conf, n) in callers {
+        if b.nodes[c].role != Role::Changed {
+            if kept >= limits.max_callers {
+                b.nodes[ix].more_callers += 1;
+                continue;
             }
-            for _ in 0..n {
-                b.edge(c, ix, conf);
-            }
+            kept += 1;
+        }
+        for _ in 0..n {
+            b.edge(c, ix, conf);
         }
     }
+}
 
-    // Callers that were never linked (over the limit) are dropped.
+/// The map: nodes that are changed or linked, the edges between them.
+fn finish(b: Builder, mut map: ChangeMap) -> ChangeMap {
     let linked: Vec<bool> = (0..b.nodes.len())
         .map(|i| b.nodes[i].role == Role::Changed || b.edges.keys().any(|&(f, t)| f == i || t == i))
         .collect();

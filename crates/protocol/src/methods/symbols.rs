@@ -465,6 +465,39 @@ impl Method for ChangeMap {
     type Result = ChangeMapResult;
 }
 
+/// Which way `symbols/neighbours` looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NeighbourDirection {
+    /// The code that calls or uses the symbol.
+    Callers,
+    /// What the symbol calls or uses.
+    Callees,
+}
+
+/// `symbols/neighbours`' parameters: the definition whose name starts at
+/// `position`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NeighboursParams {
+    pub workspace: WorkspaceId,
+    pub root: RootId,
+    pub path: String,
+    pub position: Position,
+    pub direction: NeighbourDirection,
+}
+
+/// `symbols/neighbours` (spike #798): one more layer of a change map, the
+/// callers or the callees of any definition, by the change map's rules.
+/// The definition is `nodes[0]` (role `changed`); `base` is empty.
+#[derive(Debug)]
+pub enum Neighbours {}
+impl Method for Neighbours {
+    const NAME: &'static str = "symbols/neighbours";
+    type Params = NeighboursParams;
+    type Result = ChangeMapResult;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

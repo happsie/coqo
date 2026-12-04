@@ -12,12 +12,16 @@ use coqo_git::Side;
 use coqo_protocol::methods::editor::{Position, Range};
 use coqo_protocol::methods::symbols::{
     self as sm, ChangeMapEdge, ChangeMapNode, ChangeMapParams, ChangeMapResult, ChangeRole,
+    NeighbourDirection, NeighboursParams,
 };
 use coqo_protocol::methods::walkthroughs::WholeFile;
 use coqo_protocol::methods::workspace::RootId;
 use coqo_protocol::{Access, ErrorObject, Router};
 use coqo_symbols::FileKey;
-use coqo_symbols::changemap::{EdgeConfidence, Hunk, MapLimits, Role};
+use coqo_symbols::changemap::{
+    ChangeMap, ChangedFile, Direction, EdgeConfidence, Hunk, MapLimits, Role, change_map,
+    neighbours,
+};
 
 use crate::git::GitService;
 use crate::symbols::SymbolService;
@@ -101,88 +105,135 @@ impl ChangeMaps {
             }
         }
         let files = u32::try_from(changed.len()).unwrap_or(u32::MAX);
+        let limits = MapLimits {
+            deadline: Some(Instant::now() + BUDGET),
+            ..MapLimits::default()
+        };
         let (map, indexing) = self
             .symbols
-            .change_map(
-                &p.workspace,
-                changed,
-                MapLimits {
-                    deadline: Some(Instant::now() + BUDGET),
-                    ..MapLimits::default()
-                },
-            )
+            .with_index(&p.workspace, move |listing, read, index| {
+                let files: Vec<ChangedFile> = changed
+                    .into_iter()
+                    .filter(|(k, _)| coqo_symbols::indexed_language(&k.path).is_some())
+                    .filter_map(|(key, hunks)| {
+                        Some(ChangedFile {
+                            text: read(&key)?,
+                            key,
+                            hunks,
+                        })
+                    })
+                    .collect();
+                change_map(&files, listing, read, index, limits)
+            })
             .await?;
-        let pos = |q: coqo_symbols::Pos| Position::new(q.line, q.character);
-        let nodes = map
-            .nodes
-            .into_iter()
-            .map(|n| {
-                let end = coqo_symbols::Pos::new(
-                    n.start.line,
-                    n.start.character + n.name.chars().count() as u32,
-                );
-                ChangeMapNode {
-                    root: RootId(n.file.root),
-                    path: n.file.path.to_string(),
-                    container: n.container,
-                    kind: wire_kind(n.kind),
-                    language: n.language.to_owned(),
-                    range: Range::new(pos(n.start), pos(end)),
-                    start_line: n.lines.0,
-                    end_line: n.lines.1,
-                    role: match n.role {
-                        Role::Changed => ChangeRole::Changed,
-                        Role::Caller => ChangeRole::Caller,
-                        Role::Callee => ChangeRole::Callee,
-                    },
-                    added: n.added,
-                    removed: n.removed,
-                    more_callers: n.more_callers,
-                    test: n.test,
-                    name: n.name,
-                }
+        tracing::info!(files, files_searched = map.files_searched, "change map");
+        Ok(to_wire(map, base, files, indexing, started))
+    }
+
+    /// `symbols/neighbours`: one more layer of a change map.
+    pub async fn neighbours(&self, p: NeighboursParams) -> Result<ChangeMapResult, ErrorObject> {
+        let started = Instant::now();
+        let key = FileKey::new(p.root.0, p.path.trim_start_matches("./"));
+        let at = coqo_symbols::Pos::new(p.position.line, p.position.character);
+        let direction = match p.direction {
+            NeighbourDirection::Callers => Direction::Callers,
+            NeighbourDirection::Callees => Direction::Callees,
+        };
+        let limits = MapLimits {
+            deadline: Some(Instant::now() + BUDGET),
+            ..MapLimits::default()
+        };
+        let (map, indexing) = self
+            .symbols
+            .with_index(&p.workspace, move |listing, read, index| {
+                let Some(text) = read(&key) else {
+                    return ChangeMap::default();
+                };
+                neighbours(&key, text, at, direction, listing, read, index, limits)
             })
-            .collect();
-        let edges = map
-            .edges
-            .into_iter()
-            .map(|e| ChangeMapEdge {
-                from: e.from as u32,
-                to: e.to as u32,
-                confidence: match e.confidence {
-                    EdgeConfidence::Certain => sm::EdgeConfidence::Certain,
-                    EdgeConfidence::Likely => sm::EdgeConfidence::Likely,
-                },
-                sites: e.sites,
-            })
-            .collect();
-        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        tracing::info!(
-            elapsed_ms,
-            files,
-            files_searched = map.files_searched,
-            "change map"
-        );
-        Ok(ChangeMapResult {
-            base,
-            nodes,
-            edges,
-            files,
-            unmapped_hunks: map.unmapped_hunks,
-            more_changed: map.more_changed,
-            ambiguous_calls: map.ambiguous_calls,
-            truncated: map.truncated,
-            indexing,
-            unavailable: None,
-            elapsed_ms,
-        })
+            .await?;
+        Ok(to_wire(map, String::new(), 0, indexing, started))
     }
 }
 
-/// Register `symbols/changeMap` (daemon token only).
+/// A map as the protocol carries it.
+fn to_wire(
+    map: ChangeMap,
+    base: String,
+    files: u32,
+    indexing: bool,
+    started: Instant,
+) -> ChangeMapResult {
+    let pos = |q: coqo_symbols::Pos| Position::new(q.line, q.character);
+    let nodes = map
+        .nodes
+        .into_iter()
+        .map(|n| {
+            let end = coqo_symbols::Pos::new(
+                n.start.line,
+                n.start.character + n.name.chars().count() as u32,
+            );
+            ChangeMapNode {
+                root: RootId(n.file.root),
+                path: n.file.path.to_string(),
+                container: n.container,
+                kind: wire_kind(n.kind),
+                language: n.language.to_owned(),
+                range: Range::new(pos(n.start), pos(end)),
+                start_line: n.lines.0,
+                end_line: n.lines.1,
+                role: match n.role {
+                    Role::Changed => ChangeRole::Changed,
+                    Role::Caller => ChangeRole::Caller,
+                    Role::Callee => ChangeRole::Callee,
+                },
+                added: n.added,
+                removed: n.removed,
+                more_callers: n.more_callers,
+                test: n.test,
+                name: n.name,
+            }
+        })
+        .collect();
+    let edges = map
+        .edges
+        .into_iter()
+        .map(|e| ChangeMapEdge {
+            from: e.from as u32,
+            to: e.to as u32,
+            confidence: match e.confidence {
+                EdgeConfidence::Certain => sm::EdgeConfidence::Certain,
+                EdgeConfidence::Likely => sm::EdgeConfidence::Likely,
+            },
+            sites: e.sites,
+        })
+        .collect();
+    ChangeMapResult {
+        base,
+        nodes,
+        edges,
+        files,
+        unmapped_hunks: map.unmapped_hunks,
+        more_changed: map.more_changed,
+        ambiguous_calls: map.ambiguous_calls,
+        truncated: map.truncated,
+        indexing,
+        unavailable: None,
+        elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    }
+}
+
+/// Register `symbols/changeMap` and `symbols/neighbours` (daemon token
+/// only).
 pub fn register(router: Router, svc: Arc<ChangeMaps>) -> Router {
-    router.method_with::<sm::ChangeMap, _, _>(Access::daemon(), move |_ctx, p| {
-        let s = Arc::clone(&svc);
-        async move { s.change_map(p).await }
-    })
+    let layers = Arc::clone(&svc);
+    router
+        .method_with::<sm::ChangeMap, _, _>(Access::daemon(), move |_ctx, p| {
+            let s = Arc::clone(&svc);
+            async move { s.change_map(p).await }
+        })
+        .method_with::<sm::Neighbours, _, _>(Access::daemon(), move |_ctx, p| {
+            let s = Arc::clone(&layers);
+            async move { s.neighbours(p).await }
+        })
 }

@@ -6,9 +6,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use coqo_symbols::changemap::{ChangeMap, ChangedFile, Hunk, MapLimits, Role, change_map};
+use coqo_symbols::changemap::{
+    ChangeMap, ChangedFile, Direction, Hunk, MapLimits, Role, change_map, neighbours,
+};
 use coqo_symbols::nav::IndexFiles;
-use coqo_symbols::{FileKey, FileSymbols, Stamp, SymbolIndex, indexed_language};
+use coqo_symbols::{FileKey, FileSymbols, Pos, Stamp, SymbolIndex, indexed_language};
 
 fn map(files: &[(&str, &str)], changed: &[(&str, (u32, u32))]) -> ChangeMap {
     let mut index = SymbolIndex::new();
@@ -532,4 +534,67 @@ fn php() {
         (5, 5),
     );
     assert_shop(&m, "total", "sum", "round", "checkout");
+}
+
+/// One more layer: the callers or callees of any symbol.
+fn layer(files: &[(&str, &str)], path: &str, word: &str, direction: Direction) -> Vec<String> {
+    let mut index = SymbolIndex::new();
+    let mut texts = HashMap::new();
+    for (p, text) in files {
+        let key = FileKey::new(0, *p);
+        let lang = indexed_language(p).unwrap();
+        index.insert(
+            key.clone(),
+            Stamp::default(),
+            Arc::new(FileSymbols::extract(lang, text)),
+        );
+        texts.insert(key, (*text).to_owned());
+    }
+    let snapshot = index.snapshot();
+    let listing = index.listing();
+    let key = FileKey::new(0, path);
+    let text = texts[&key].clone();
+    let (line, col) = text
+        .lines()
+        .enumerate()
+        .find_map(|(i, l)| l.find(&format!("fn {word}")).map(|c| (i, c + 3)))
+        .unwrap();
+    let read = |k: &FileKey| texts.get(k).cloned();
+    let m = neighbours(
+        &key,
+        text.clone(),
+        Pos::new(line as u32, col as u32),
+        direction,
+        &listing,
+        &read,
+        IndexFiles {
+            snapshot: &snapshot,
+            overlay: &[],
+        },
+        MapLimits::default(),
+    );
+    assert_eq!(
+        m.nodes.first().map(|n| n.name.as_str()),
+        Some(word),
+        "{m:#?}"
+    );
+    links(&m)
+}
+
+#[test]
+fn a_layer_of_callers_or_callees_of_any_symbol() {
+    let files = [
+        ("src/cart.rs", CART),
+        ("src/checkout.rs", CHECKOUT),
+        ("src/invoice.rs", OTHER),
+    ];
+    // `checkout` is not changed: what it calls, and who calls `total`.
+    assert_eq!(
+        layer(&files, "src/checkout.rs", "checkout", Direction::Callees),
+        ["checkout -> Cart Likely", "checkout -> total Likely"]
+    );
+    assert_eq!(
+        layer(&files, "src/cart.rs", "sum", Direction::Callers),
+        ["total -> sum Certain"]
+    );
 }

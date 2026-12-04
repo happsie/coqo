@@ -52,9 +52,11 @@ Coqo's index already does most of that recipe: definitions for 8 languages, the 
 - The result has nodes (role `changed`, `caller` or `callee`, `+added −removed`, `test`, `moreCallers`) and edges (confidence and site count), plus what was left out: `unmappedHunks`, `moreChanged`, `ambiguousCalls`, `truncated`.
 
 **A prototype view: the `change-map` tab** (the palette's **Change map**, Git category).
-- Three columns: callers, then the changed symbols grouped by file, then callees. That's a 1-hop layered layout, not a force-directed graph.
-- The sides are ordered by the mean height of what each node links to (one barycentre pass), and each card sits level with its links unless that would overlap the card above. The layout is deterministic, so it doesn't jump on refresh.
+- Three columns: callers, then the changed symbols grouped by file, then callees. That's a layered layout, not a force-directed graph.
+- Each column is ordered by the mean height of what its nodes link to in the column next to it towards the middle (a barycentre pass, outwards), and each card sits level with its links unless that would overlap the card above. The layout is deterministic, so it doesn't jump on refresh.
 - Links between two changed symbols arc out to the right of the middle column.
+- **One more layer, on demand.** A caller card has ◀, which adds *its* callers one column further left; a callee card has ▶ (functions and methods only), which adds what *it* calls one column further right. The same button folds the layer away, and with it any layers opened from there. A layer that finds nothing says so. Each click is one **`symbols/neighbours`** call (daemon token only): the callers or callees of any definition, by the same rules and limits as the map. Nodes already on the map are reused, not copied.
+- **The columns spread over the tab's whole width** (190–290 px cards, the rest goes to the links). The map scrolls sideways only when the layers don't fit.
 - Hovering a card brings out its links and dims the rest; a click opens the symbol.
 - The header says how the map was made: "From the symbol index, no language server", how many calls were left out, and whether time ran out.
 

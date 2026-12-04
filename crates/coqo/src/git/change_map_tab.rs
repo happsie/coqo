@@ -1,19 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The `change-map` tab kind (spike #798, a prototype): the work tree's
-//! change as a map. The changed symbols sit in the middle, grouped by file;
-//! the code that calls them on the left; what they call on the right. Each
-//! side is ordered by where its links land (a barycentre pass), so lines
-//! cross as little as they can. Hovering a symbol brings out its links; a
-//! click opens it.
+//! change as a map. The changed symbols sit in the middle column, grouped
+//! by file; the code that calls them to the left; what they call to the
+//! right. A caller's ◀ adds *its* callers one column further left, a
+//! callee's ▶ what *it* calls one column further right (`symbols/neighbours`),
+//! and the same button folds that layer away again. Columns spread over the
+//! tab's whole width. Each column is ordered by where its links land (a
+//! barycentre pass towards the middle), so lines cross as little as they
+//! can. Hovering a symbol brings out its links; a click opens it.
 //!
-//! The map is `symbols/changeMap`: the index's view, no language server.
+//! The map is the symbol index's view, no language server: certain links
+//! are solid, likely ones (matched by name, an import or the package)
+//! dashed, and a card known only through likely links says so.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
+use coqo_protocol::methods::syntax::SymbolKind;
 use coqo_protocol::methods::{
     lsp::{Location, Pos, Target, TextRange},
-    symbols::{self as sm, ChangeMapNode, ChangeMapResult, ChangeRole, EdgeConfidence},
+    symbols::{
+        self as sm, ChangeMapEdge, ChangeMapNode, ChangeMapResult, ChangeRole, EdgeConfidence,
+        NeighbourDirection,
+    },
     workspace::{RootId, WorkspaceId},
 };
 use coqo_ui::{
@@ -35,10 +46,12 @@ use crate::daemon::{Daemon, DaemonError};
 /// The tab kind. Persisted: never change it.
 pub const KIND: &str = "change-map";
 
-/// A column's width.
-pub const COL_W: f32 = 220.;
-/// The room between columns, where the links run.
-pub const GAP: f32 = 100.;
+/// The narrowest and widest a column gets.
+pub const COL_MIN: f32 = 190.;
+pub const COL_MAX: f32 = 290.;
+/// The least room between columns, where the links run; with less, the
+/// map scrolls sideways.
+pub const GAP_MIN: f32 = 80.;
 /// A symbol's card.
 pub const NODE_H: f32 = 44.;
 /// Between cards.
@@ -49,6 +62,8 @@ pub const HEADER_H: f32 = 26.;
 pub const PAD: f32 = 24.;
 /// Above the columns: their titles.
 const TITLES_H: f32 = 28.;
+/// The width laid out for before the tab is measured.
+const DEFAULT_WIDTH: f32 = 1100.;
 
 /// The de-duplication key of a change-map tab.
 pub fn key(workspace: &WorkspaceId, root: RootId) -> String {
@@ -78,55 +93,71 @@ pub struct Layout {
     pub nodes: Vec<Placed>,
     /// The middle column's file headings: path and where.
     pub headers: Vec<(String, Placed)>,
+    /// Each column's depth and x, left to right.
+    pub columns: Vec<(i32, f32)>,
+    pub col_w: f32,
+    pub gap: f32,
     pub width: f32,
     pub height: f32,
 }
 
-/// The x of a role's column.
-pub fn column_x(role: ChangeRole) -> f32 {
+/// The column of a role in a fresh map: callers left of the change, what
+/// it calls right of it.
+pub fn depth_of(role: ChangeRole) -> i32 {
     match role {
-        ChangeRole::Caller => PAD,
-        ChangeRole::Changed => PAD + COL_W + GAP,
-        ChangeRole::Callee => PAD + 2. * (COL_W + GAP),
+        ChangeRole::Caller => -1,
+        ChangeRole::Changed => 0,
+        ChangeRole::Callee => 1,
     }
 }
 
-/// Lay the map out: the changed symbols by file and line in the middle,
-/// then each side ordered by the mean height of what it links to, each card
-/// as close to that height as the cards above it allow.
-pub fn layout(map: &ChangeMapResult) -> Layout {
+/// Lay the map out over `avail` pixels of width: one column per depth
+/// (the change at 0, callers below, callees above, always at least -1..=1),
+/// as wide as the room allows. The middle holds the changed symbols by file
+/// and line; every other column is ordered by the mean height of its links
+/// into the column next to it towards the middle, each card as close to
+/// that height as the cards above it allow.
+pub fn layout(map: &ChangeMapResult, depth: &[i32], avail: f32) -> Layout {
     let n = map.nodes.len();
+    let lo = depth.iter().copied().min().unwrap_or(0).min(-1);
+    let hi = depth.iter().copied().max().unwrap_or(0).max(1);
+    let count = (hi - lo + 1) as f32;
+    let room = (avail - 2. * PAD).max(0.);
+    let col_w = (room / count * 0.62).clamp(COL_MIN, COL_MAX);
+    let gap = ((room - count * col_w) / (count - 1.)).max(GAP_MIN);
+    let x_of = |d: i32| PAD + (d - lo) as f32 * (col_w + gap);
+    let columns: Vec<(i32, f32)> = (lo..=hi).map(|d| (d, x_of(d))).collect();
     let mut placed = vec![Placed { x: 0., y: 0. }; n];
+    let mut done = vec![false; n];
     let mut headers = Vec::new();
     let top = PAD + TITLES_H;
     // The middle: by file, then line.
     let mut by_file: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (i, node) in map.nodes.iter().enumerate() {
-        if node.role == ChangeRole::Changed {
+        if depth.get(i) == Some(&0) {
             by_file.entry(node.path.as_str()).or_default().push(i);
         }
     }
     let mut y = top;
-    let mid = column_x(ChangeRole::Changed);
     for (path, mut ixs) in by_file {
         ixs.sort_by_key(|&i| map.nodes[i].start_line);
-        headers.push((path.to_owned(), Placed { x: mid, y }));
+        headers.push((path.to_owned(), Placed { x: x_of(0), y }));
         y += HEADER_H;
         for i in ixs {
-            placed[i] = Placed { x: mid, y };
+            placed[i] = Placed { x: x_of(0), y };
+            done[i] = true;
             y += NODE_H + NODE_GAP;
         }
         y += NODE_GAP;
     }
     let mut bottom = y;
-    // The sides, by the mean centre of their links into the middle.
-    for role in [ChangeRole::Caller, ChangeRole::Callee] {
-        let mut side: Vec<(f32, usize)> = map
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(_, node)| node.role == role)
-            .map(|(i, _)| {
+    // Outwards from the middle: each column after the one it links into.
+    let order: Vec<i32> = (lo..0).rev().chain(1..=hi).collect();
+    for d in order {
+        let inner = if d < 0 { d + 1 } else { d - 1 };
+        let mut column: Vec<(f32, usize)> = (0..n)
+            .filter(|&i| depth.get(i) == Some(&d))
+            .map(|i| {
                 let ys: Vec<f32> = map
                     .edges
                     .iter()
@@ -139,7 +170,8 @@ pub fn layout(map: &ChangeMapResult) -> Layout {
                         } else {
                             return None;
                         };
-                        (map.nodes.get(other)?.role == ChangeRole::Changed).then(|| placed[other].y)
+                        (done.get(other) == Some(&true) && depth.get(other) == Some(&inner))
+                            .then(|| placed[other].y)
                     })
                     .collect();
                 let want = if ys.is_empty() {
@@ -150,19 +182,19 @@ pub fn layout(map: &ChangeMapResult) -> Layout {
                 (want, i)
             })
             .collect();
-        side.sort_by(|a, b| {
+        column.sort_by(|a, b| {
             a.0.total_cmp(&b.0)
                 .then_with(|| map.nodes[a.1].name.cmp(&map.nodes[b.1].name))
         });
-        let x = column_x(role);
         let mut next = top;
-        for (want, i) in side {
+        for (want, i) in column {
             let y = if want == f32::MAX {
                 next
             } else {
                 want.max(next)
             };
-            placed[i] = Placed { x, y };
+            placed[i] = Placed { x: x_of(d), y };
+            done[i] = true;
             next = y + NODE_H + NODE_GAP;
         }
         bottom = bottom.max(next);
@@ -170,7 +202,10 @@ pub fn layout(map: &ChangeMapResult) -> Layout {
     Layout {
         nodes: placed,
         headers,
-        width: column_x(ChangeRole::Callee) + COL_W + PAD,
+        columns,
+        col_w,
+        gap,
+        width: (x_of(hi) + col_w + PAD).max(avail),
         height: bottom + PAD,
     }
 }
@@ -180,8 +215,8 @@ pub fn layout(map: &ChangeMapResult) -> Layout {
 struct Link {
     a: (f32, f32),
     b: (f32, f32),
-    /// Both ends in the middle column: an arc on its right.
-    arc: bool,
+    /// Both ends in one column: an arc on its right, reaching this far.
+    arc: Option<f32>,
     /// A fact; otherwise likely, drawn dashed.
     certain: bool,
     lit: bool,
@@ -190,6 +225,7 @@ struct Link {
 
 fn links(map: &ChangeMapResult, layout: &Layout, hovered: Option<usize>) -> Vec<Link> {
     let mid_y = |p: Placed| p.y + NODE_H / 2.;
+    let w = layout.col_w;
     map.edges
         .iter()
         .filter_map(|e| {
@@ -200,11 +236,12 @@ fn links(map: &ChangeMapResult, layout: &Layout, hovered: Option<usize>) -> Vec<
             let certain = e.confidence == EdgeConfidence::Certain;
             let (a, b, arc) = if (pf.x - pt.x).abs() < 1. {
                 // Same column: out of the right side and back in.
-                ((pf.x + COL_W, mid_y(pf)), (pt.x + COL_W, mid_y(pt)), true)
+                let reach = (20. + (pt.y - pf.y).abs() * 0.25).min(layout.gap - 20.);
+                ((pf.x + w, mid_y(pf)), (pt.x + w, mid_y(pt)), Some(reach))
             } else if pf.x < pt.x {
-                ((pf.x + COL_W, mid_y(pf)), (pt.x, mid_y(pt)), false)
+                ((pf.x + w, mid_y(pf)), (pt.x, mid_y(pt)), None)
             } else {
-                ((pf.x, mid_y(pf)), (pt.x + COL_W, mid_y(pt)), false)
+                ((pf.x, mid_y(pf)), (pt.x + w, mid_y(pt)), None)
             };
             Some(Link {
                 a,
@@ -222,15 +259,15 @@ fn links(map: &ChangeMapResult, layout: &Layout, hovered: Option<usize>) -> Vec<
 /// certain link, every other stretch for a likely one.
 fn curve_of(l: &Link) -> Vec<(f32, f32)> {
     let (a, b) = (l.a, l.b);
-    let (c1, c2) = if l.arc {
-        let reach = (20. + (b.1 - a.1).abs() * 0.25).min(GAP - 20.);
-        ((a.0 + reach, a.1), (b.0 + reach, b.1))
-    } else {
-        let mid = (a.0 + b.0) / 2.;
-        ((mid, a.1), (mid, b.1))
+    let (c1, c2) = match l.arc {
+        Some(reach) => ((a.0 + reach, a.1), (b.0 + reach, b.1)),
+        None => {
+            let mid = (a.0 + b.0) / 2.;
+            ((mid, a.1), (mid, b.1))
+        }
     };
     let length = (b.0 - a.0).abs() + (b.1 - a.1).abs() + 2. * (c1.0 - a.0).abs();
-    let steps = ((length / 5.).ceil() as usize).clamp(4, 400);
+    let steps = ((length / 5.).ceil() as usize).clamp(4, 600);
     (0..=steps)
         .map(|i| {
             let t = i as f32 / steps as f32;
@@ -244,17 +281,58 @@ fn curve_of(l: &Link) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// A node's identity across layers: its file and where its name starts.
+type NodeId = (u32, String, u32, u32);
+
+fn id_of(n: &ChangeMapNode) -> NodeId {
+    (
+        n.root.0,
+        n.path.clone(),
+        n.range.start.line,
+        n.range.start.character,
+    )
+}
+
+/// One side's extra layer of a node.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layer {
+    #[default]
+    Closed,
+    Loading,
+    Open,
+    /// Opened, and nothing was found.
+    Empty,
+}
+
+/// What the tab knows of a node besides the node.
+#[derive(Clone, Debug, Default)]
+struct Slot {
+    /// Its column: 0 the change, below 0 callers, above 0 callees.
+    depth: i32,
+    /// The node and side whose layer added it.
+    origin: Option<(NodeId, NeighbourDirection)>,
+    callers: Layer,
+    callees: Layer,
+}
+
 /// The prototype change map of a root's work tree against `HEAD`.
 pub struct ChangeMapTab {
     workspace: WorkspaceId,
     root: RootId,
     map: Option<ChangeMapResult>,
+    /// Per node of `map`.
+    slots: Vec<Slot>,
     layout: Layout,
+    /// The width `layout` is for.
+    laid_for: f32,
+    /// The tab's width, as last measured.
+    avail: Rc<Cell<f32>>,
     loading: bool,
     error: Option<String>,
     hovered: Option<usize>,
     focus: FocusHandle,
     _load: Option<Task<()>>,
+    _layers: HashMap<(NodeId, NeighbourDirection), Task<()>>,
 }
 
 impl std::fmt::Debug for ChangeMapTab {
@@ -277,18 +355,22 @@ impl ChangeMapTab {
             workspace,
             root,
             map: None,
+            slots: Vec::new(),
             layout: Layout::default(),
+            laid_for: 0.,
+            avail: Rc::new(Cell::new(DEFAULT_WIDTH)),
             loading: false,
             error: None,
             hovered: None,
             focus: cx.focus_handle(),
             _load: None,
+            _layers: HashMap::new(),
         };
         this.refresh(cx);
         this
     }
 
-    /// Ask for the map again.
+    /// Ask for the map again; extra layers are folded away.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(daemon) = Daemon::global(cx) else {
             self.error = Some("Not connected to coqod".into());
@@ -321,11 +403,29 @@ impl ChangeMapTab {
         cx.notify();
     }
 
-    /// Show `map`.
+    /// Show `map`, with no extra layers.
     pub fn set_map(&mut self, map: ChangeMapResult) {
-        self.layout = layout(&map);
+        self.slots = map
+            .nodes
+            .iter()
+            .map(|n| Slot {
+                depth: depth_of(n.role),
+                ..Slot::default()
+            })
+            .collect();
+        self._layers.clear();
         self.hovered = None;
         self.map = Some(map);
+        self.relayout();
+    }
+
+    fn relayout(&mut self) {
+        let Some(map) = &self.map else {
+            return;
+        };
+        let depth: Vec<i32> = self.slots.iter().map(|s| s.depth).collect();
+        self.laid_for = self.avail.get();
+        self.layout = layout(map, &depth, self.laid_for);
     }
 
     /// The map shown, if any.
@@ -337,6 +437,202 @@ impl ChangeMapTab {
     #[cfg(test)]
     pub fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    /// Node `ix`'s column. For tests.
+    #[cfg(test)]
+    pub fn depth(&self, ix: usize) -> Option<i32> {
+        self.slots.get(ix).map(|s| s.depth)
+    }
+
+    /// Node `ix`'s extra layer on `side`.
+    pub fn layer(&self, ix: usize, side: NeighbourDirection) -> Layer {
+        self.slots.get(ix).map_or(Layer::Closed, |s| match side {
+            NeighbourDirection::Callers => s.callers,
+            NeighbourDirection::Callees => s.callees,
+        })
+    }
+
+    fn set_layer(&mut self, ix: usize, side: NeighbourDirection, layer: Layer) {
+        if let Some(s) = self.slots.get_mut(ix) {
+            match side {
+                NeighbourDirection::Callers => s.callers = layer,
+                NeighbourDirection::Callees => s.callees = layer,
+            }
+        }
+    }
+
+    fn index_of(&self, id: &NodeId) -> Option<usize> {
+        self.map
+            .as_ref()?
+            .nodes
+            .iter()
+            .position(|n| id_of(n) == *id)
+    }
+
+    /// Open or fold node `ix`'s extra layer on `side`: its callers one
+    /// column further out on the left, or what it calls on the right.
+    pub fn toggle_layer(&mut self, ix: usize, side: NeighbourDirection, cx: &mut Context<Self>) {
+        match self.layer(ix, side) {
+            Layer::Loading => {}
+            Layer::Open | Layer::Empty => {
+                self.fold(ix, side);
+                cx.notify();
+            }
+            Layer::Closed => self.open_layer(ix, side, cx),
+        }
+    }
+
+    fn open_layer(&mut self, ix: usize, side: NeighbourDirection, cx: &mut Context<Self>) {
+        let Some(node) = self.map.as_ref().and_then(|m| m.nodes.get(ix)).cloned() else {
+            return;
+        };
+        let Some(daemon) = Daemon::global(cx) else {
+            return;
+        };
+        let call = daemon
+            .read(cx)
+            .request::<sm::Neighbours>(sm::NeighboursParams {
+                workspace: self.workspace.clone(),
+                root: node.root,
+                path: node.path.clone(),
+                position: node.range.start,
+                direction: side,
+            });
+        self.set_layer(ix, side, Layer::Loading);
+        let id = id_of(&node);
+        let task = cx.spawn({
+            let id = id.clone();
+            async move |this, cx| {
+                let result = call.await;
+                this.update(cx, |this, cx| {
+                    this._layers.remove(&(id.clone(), side));
+                    let Some(ix) = this.index_of(&id) else {
+                        return;
+                    };
+                    match result {
+                        Ok(layer) => this.add_layer(ix, side, layer),
+                        Err(_) => this.set_layer(ix, side, Layer::Closed),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self._layers.insert((id, side), task);
+        cx.notify();
+    }
+
+    /// Add `layer` (`symbols/neighbours`' answer for node `ix`) to the map.
+    pub fn add_layer(&mut self, ix: usize, side: NeighbourDirection, layer: ChangeMapResult) {
+        let Some(map) = &mut self.map else {
+            return;
+        };
+        let Some(focus) = map.nodes.get(ix).cloned() else {
+            return;
+        };
+        let origin = (id_of(&focus), side);
+        let step = match side {
+            NeighbourDirection::Callers => -1,
+            NeighbourDirection::Callees => 1,
+        };
+        let depth = self.slots[ix].depth + step;
+        // The layer's nodes in the map: found by identity, or added.
+        let mut at: Vec<usize> = Vec::with_capacity(layer.nodes.len());
+        for (j, n) in layer.nodes.into_iter().enumerate() {
+            if j == 0 {
+                if side == NeighbourDirection::Callers {
+                    map.nodes[ix].more_callers = n.more_callers;
+                }
+                at.push(ix);
+                continue;
+            }
+            let id = id_of(&n);
+            match map.nodes.iter().position(|m| id_of(m) == id) {
+                Some(k) => at.push(k),
+                None => {
+                    at.push(map.nodes.len());
+                    map.nodes.push(ChangeMapNode {
+                        role: if step < 0 {
+                            ChangeRole::Caller
+                        } else {
+                            ChangeRole::Callee
+                        },
+                        ..n
+                    });
+                    self.slots.push(Slot {
+                        depth,
+                        origin: Some(origin.clone()),
+                        ..Slot::default()
+                    });
+                }
+            }
+        }
+        for e in layer.edges {
+            let (Some(&from), Some(&to)) = (at.get(e.from as usize), at.get(e.to as usize)) else {
+                continue;
+            };
+            let (from, to) = (from as u32, to as u32);
+            if !map.edges.iter().any(|x| x.from == from && x.to == to) {
+                map.edges.push(ChangeMapEdge { from, to, ..e });
+            }
+        }
+        let found = at.len() > 1;
+        self.set_layer(ix, side, if found { Layer::Open } else { Layer::Empty });
+        self.relayout();
+    }
+
+    /// Fold node `ix`'s layer on `side`: the nodes it added go, and the
+    /// layers those had open.
+    fn fold(&mut self, ix: usize, side: NeighbourDirection) {
+        let Some(map) = &self.map else {
+            return;
+        };
+        let mut gone = vec![false; map.nodes.len()];
+        let mut origins = vec![(id_of(&map.nodes[ix]), side)];
+        while let Some(origin) = origins.pop() {
+            for (i, slot) in self.slots.iter().enumerate() {
+                if !gone[i] && slot.origin.as_ref() == Some(&origin) {
+                    gone[i] = true;
+                    let id = id_of(&map.nodes[i]);
+                    origins.push((id.clone(), NeighbourDirection::Callers));
+                    origins.push((id, NeighbourDirection::Callees));
+                }
+            }
+        }
+        self.set_layer(ix, side, Layer::Closed);
+        self.remove(&gone);
+        self.relayout();
+    }
+
+    fn remove(&mut self, gone: &[bool]) {
+        let Some(map) = &mut self.map else {
+            return;
+        };
+        let mut remap = vec![u32::MAX; gone.len()];
+        let mut nodes = Vec::new();
+        let mut slots = Vec::new();
+        for (i, (n, s)) in map
+            .nodes
+            .drain(..)
+            .zip(std::mem::take(&mut self.slots))
+            .enumerate()
+        {
+            if !gone[i] {
+                remap[i] = nodes.len() as u32;
+                nodes.push(n);
+                slots.push(s);
+            }
+        }
+        map.nodes = nodes;
+        self.slots = slots;
+        map.edges.retain_mut(|e| {
+            let (f, t) = (remap[e.from as usize], remap[e.to as usize]);
+            e.from = f;
+            e.to = t;
+            f != u32::MAX && t != u32::MAX
+        });
+        self.hovered = None;
     }
 
     /// Open node `ix`'s symbol.
@@ -373,14 +669,14 @@ impl ChangeMapTab {
         let Some(m) = &self.map else {
             return String::new();
         };
-        let count = |r| m.nodes.iter().filter(|n| n.role == r).count();
+        let count = |f: fn(i32) -> bool| self.slots.iter().filter(|s| f(s.depth)).count();
         let plural =
             |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         let mut parts = vec![
             format!("vs {}", m.base),
-            format!("{} changed", count(ChangeRole::Changed)),
-            plural(count(ChangeRole::Caller), "caller", "callers"),
-            plural(count(ChangeRole::Callee), "callee", "callees"),
+            format!("{} changed", count(|d| d == 0)),
+            plural(count(|d| d < 0), "caller", "callers"),
+            plural(count(|d| d > 0), "callee", "callees"),
             plural(m.edges.len(), "link", "links"),
         ];
         if m.more_changed > 0 {
@@ -515,14 +811,69 @@ impl ChangeMapTab {
             .into_any_element()
     }
 
+    /// The ◀ or ▶ on a card: opens or folds its layer on `side`.
+    fn render_layer_button(
+        &self,
+        ix: usize,
+        side: NeighbourDirection,
+        accent: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let p = t.palette.clone();
+        let layer = self.layer(ix, side);
+        let glyph = match (side, layer) {
+            (_, Layer::Loading) => Icon::LoaderCircle,
+            (_, Layer::Empty) => Icon::Circle,
+            (NeighbourDirection::Callers, Layer::Closed)
+            | (NeighbourDirection::Callees, Layer::Open) => Icon::ChevronLeft,
+            (NeighbourDirection::Callers, Layer::Open)
+            | (NeighbourDirection::Callees, Layer::Closed) => Icon::ChevronRight,
+        };
+        let tip: SharedString = match (side, layer) {
+            (_, Layer::Loading) => "Looking…".into(),
+            (NeighbourDirection::Callers, Layer::Empty) => "No callers found".into(),
+            (NeighbourDirection::Callees, Layer::Empty) => "Calls nothing in the workspace".into(),
+            (NeighbourDirection::Callers, Layer::Closed) => "Show its callers".into(),
+            (NeighbourDirection::Callers, Layer::Open) => "Hide its callers".into(),
+            (NeighbourDirection::Callees, Layer::Closed) => "Show what it calls".into(),
+            (NeighbourDirection::Callees, Layer::Open) => "Hide what it calls".into(),
+        };
+        let open = layer == Layer::Open;
+        let id = match side {
+            NeighbourDirection::Callers => ("change-map-callers", ix),
+            NeighbourDirection::Callees => ("change-map-callees", ix),
+        };
+        div()
+            .id(id)
+            .test_support()
+            .flex_none()
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .when(open, |d| d.bg(accent.alpha(0.22)))
+            .hover(|s| s.bg(p.surface_strong.hsla()))
+            .cursor_pointer()
+            .child(icon(glyph, px(12.), p.text_muted.hsla()))
+            .tooltip(move |_, cx| super::pane::tooltip(tip.clone(), cx))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_layer(ix, side, cx);
+            }))
+            .into_any_element()
+    }
+
     fn render_node(&self, ix: usize, node: &ChangeMapNode, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let at = self.layout.nodes[ix];
-        let accent = match node.role {
-            ChangeRole::Changed => p.peach,
-            ChangeRole::Caller => p.sage,
-            ChangeRole::Callee => p.lavender,
+        let depth = self.slots.get(ix).map_or(0, |s| s.depth);
+        let accent = match depth.signum() {
+            0 => p.peach,
+            -1 => p.sage,
+            _ => p.lavender,
         };
         let lit = self.hovered == Some(ix);
         let dim = self.hovered.is_some_and(|h| {
@@ -544,9 +895,8 @@ impl ChangeMapTab {
                 node.start_line + 1
             )
         };
-        let test = node.test;
         // A caller or callee known only through likely links.
-        let likely = node.role != ChangeRole::Changed
+        let likely = depth != 0
             && self.map.as_ref().is_some_and(|m| {
                 let mut touching = m
                     .edges
@@ -556,51 +906,28 @@ impl ChangeMapTab {
                 touching.peek().is_some()
                     && touching.all(|e| e.confidence == EdgeConfidence::Likely)
             });
-        let badge = match node.role {
-            ChangeRole::Changed => Some((format!("+{} −{}", node.added, node.removed), accent)),
+        let badge = match depth {
+            0 => Some((format!("+{} −{}", node.added, node.removed), accent)),
             _ if node.more_callers > 0 => Some((format!("+{} callers", node.more_callers), p.sand)),
             _ => None,
         };
-        let more = (node.role == ChangeRole::Changed && node.more_callers > 0)
+        let more = (depth == 0 && node.more_callers > 0)
             .then(|| format!("+{} callers not shown", node.more_callers));
-        div()
-            .id(("change-map-node", ix))
-            .test_support()
-            .absolute()
-            .left(px(at.x))
-            .top(px(at.y))
-            .w(px(COL_W))
-            .h(px(NODE_H))
-            .px(px(10.))
+        let before = (depth < 0)
+            .then(|| self.render_layer_button(ix, NeighbourDirection::Callers, accent.hsla(), cx));
+        // A type calls nothing: only callables get ▶.
+        let callable = matches!(
+            node.kind,
+            SymbolKind::Function | SymbolKind::Method | SymbolKind::Constructor
+        );
+        let after = (depth > 0 && callable)
+            .then(|| self.render_layer_button(ix, NeighbourDirection::Callees, accent.hsla(), cx));
+        let text = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
-            .justify_center()
             .gap(px(1.))
-            .rounded(px(8.))
-            .bg(p.panel_raised.hsla())
-            .border_1()
-            .border_color(if lit {
-                accent.hsla()
-            } else {
-                accent.alpha(0.45)
-            })
-            .border_l(px(3.))
-            .when(dim, |d| d.opacity(0.35))
-            .cursor_pointer()
-            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
-                let next = if *hovering {
-                    Some(ix)
-                } else if this.hovered == Some(ix) {
-                    None
-                } else {
-                    this.hovered
-                };
-                if next != this.hovered {
-                    this.hovered = next;
-                    cx.notify();
-                }
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| this.open(ix, window, cx)))
             .child(
                 div()
                     .flex()
@@ -629,7 +956,7 @@ impl ChangeMapTab {
                                 .child("likely"),
                         )
                     })
-                    .when(test, |d| {
+                    .when(node.test, |d| {
                         d.child(
                             div()
                                 .flex_none()
@@ -658,15 +985,78 @@ impl ChangeMapTab {
                     .text_size(px(11.))
                     .text_color(p.text_subtle.hsla())
                     .child(more.unwrap_or(place)),
-            )
+            );
+        div()
+            .id(("change-map-node", ix))
+            .test_support()
+            .absolute()
+            .left(px(at.x))
+            .top(px(at.y))
+            .w(px(self.layout.col_w))
+            .h(px(NODE_H))
+            .pl(px(if before.is_some() { 4. } else { 10. }))
+            .pr(px(if after.is_some() { 4. } else { 10. }))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(8.))
+            .bg(p.panel_raised.hsla())
+            .border_1()
+            .border_color(if lit {
+                accent.hsla()
+            } else {
+                accent.alpha(0.45)
+            })
+            .when(depth <= 0, |d| d.border_l(px(3.)))
+            .when(depth > 0, |d| d.border_r(px(3.)))
+            .when(dim, |d| d.opacity(0.35))
+            .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
+                let next = if *hovering {
+                    Some(ix)
+                } else if this.hovered == Some(ix) {
+                    None
+                } else {
+                    this.hovered
+                };
+                if next != this.hovered {
+                    this.hovered = next;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| this.open(ix, window, cx)))
+            .children(before)
+            .child(text)
+            .children(after)
             .into_any_element()
     }
 
     fn render_map(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
+        // Measures the tab: a new width lays the map out again.
+        let avail = Rc::clone(&self.avail);
+        let measure = canvas(
+            move |bounds: Bounds<Pixels>, window, _| {
+                let w = bounds.size.width / px(1.);
+                if (avail.get() - w).abs() > 1. {
+                    avail.set(w);
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .left_0()
+        .top_0()
+        .size_full();
         let Some(map) = &self.map else {
-            return div().into_any_element();
+            return div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(measure)
+                .into_any_element();
         };
         let (width, height) = (self.layout.width, self.layout.height);
         let lines = links(map, &self.layout, self.hovered);
@@ -715,17 +1105,31 @@ impl ChangeMapTab {
         .top_0()
         .w(px(width))
         .h(px(height));
-        let title = |role: ChangeRole, label: &'static str| {
-            div()
-                .absolute()
-                .left(px(column_x(role)))
-                .top(px(PAD))
-                .w(px(COL_W))
-                .text_size(m.text_label)
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text_subtle.hsla())
-                .child(label)
-        };
+        let col_w = self.layout.col_w;
+        let titles: Vec<AnyElement> = self
+            .layout
+            .columns
+            .iter()
+            .map(|&(d, x)| {
+                let label = match d {
+                    0 => "CHANGED".to_owned(),
+                    -1 => "CALLERS".to_owned(),
+                    1 => "CALLS".to_owned(),
+                    d if d < 0 => format!("CALLERS · {} STEPS", -d),
+                    d => format!("CALLS · {d} STEPS"),
+                };
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(PAD))
+                    .w(px(col_w))
+                    .text_size(m.text_label)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_subtle.hsla())
+                    .child(label)
+                    .into_any_element()
+            })
+            .collect();
         let headers: Vec<AnyElement> = self
             .layout
             .headers
@@ -735,7 +1139,7 @@ impl ChangeMapTab {
                     .absolute()
                     .left(px(at.x))
                     .top(px(at.y))
-                    .w(px(COL_W))
+                    .w(px(col_w))
                     .h(px(HEADER_H))
                     .flex()
                     .items_center()
@@ -754,22 +1158,26 @@ impl ChangeMapTab {
             .map(|(i, n)| self.render_node(i, n, cx))
             .collect();
         div()
-            .id("change-map-scroll")
-            .test_support()
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_scroll()
+            .child(measure)
             .child(
                 div()
-                    .relative()
-                    .w(px(width))
-                    .h(px(height))
-                    .child(edges)
-                    .child(title(ChangeRole::Caller, "CALLERS"))
-                    .child(title(ChangeRole::Changed, "CHANGED"))
-                    .child(title(ChangeRole::Callee, "CALLS"))
-                    .children(headers)
-                    .children(nodes),
+                    .id("change-map-scroll")
+                    .test_support()
+                    .size_full()
+                    .overflow_scroll()
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(width))
+                            .h(px(height))
+                            .child(edges)
+                            .children(titles)
+                            .children(headers)
+                            .children(nodes),
+                    ),
             )
             .into_any_element()
     }
@@ -812,6 +1220,9 @@ impl TabItem for ChangeMapTab {
 
 impl Render for ChangeMapTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if (self.avail.get() - self.laid_for).abs() > 1. {
+            self.relayout();
+        }
         let t = cx.tokens();
         let p = t.palette.clone();
         let message = if let Some(e) = &self.error {
@@ -887,7 +1298,7 @@ mod tests {
         }
     }
 
-    pub fn sample() -> ChangeMapResult {
+    fn sample() -> ChangeMapResult {
         ChangeMapResult {
             base: "HEAD".into(),
             nodes: vec![
@@ -909,33 +1320,66 @@ mod tests {
         }
     }
 
+    fn depths(m: &ChangeMapResult) -> Vec<i32> {
+        m.nodes.iter().map(|n| depth_of(n.role)).collect()
+    }
+
     #[test]
     fn changed_symbols_sit_in_the_middle_by_file_and_the_sides_follow_their_links() {
         let m = sample();
-        let l = layout(&m);
+        let l = layout(&m, &depths(&m), 1200.);
         // The middle: cart.rs's `total`, then order.rs's `place`.
         assert_eq!(l.headers.len(), 2);
         assert_eq!(l.headers[0].0, "src/cart.rs");
         assert!(l.nodes[0].y < l.nodes[1].y);
-        assert_eq!(l.nodes[0].x, column_x(ChangeRole::Changed));
         // `checkout` calls `total`, `ship` calls `place`: in that order,
         // each level with what it calls.
-        assert_eq!(l.nodes[2].x, column_x(ChangeRole::Caller));
+        assert!(l.nodes[2].x < l.nodes[0].x && l.nodes[0].x < l.nodes[3].x);
         assert_eq!(l.nodes[2].y, l.nodes[0].y);
         assert_eq!(l.nodes[4].y, l.nodes[1].y);
-        assert_eq!(l.nodes[3].x, column_x(ChangeRole::Callee));
         assert!(l.height > l.nodes[1].y + NODE_H);
     }
 
     #[test]
-    fn cards_on_a_side_never_overlap() {
+    fn the_columns_spread_over_the_whole_width() {
+        let m = sample();
+        for avail in [900., 1400., 2200.] {
+            let l = layout(&m, &depths(&m), avail);
+            let right = l.columns.last().unwrap().1 + l.col_w;
+            assert!((avail - PAD - right).abs() < 1., "{avail}: {right}");
+            assert_eq!(l.width, avail);
+        }
+        // Too narrow for its columns: it scrolls instead of squeezing.
+        let l = layout(&m, &depths(&m), 500.);
+        assert!(l.gap >= GAP_MIN && l.col_w >= COL_MIN);
+        assert!(l.width > 500.);
+    }
+
+    #[test]
+    fn a_layer_of_callers_goes_one_column_further_out() {
+        let mut m = sample();
+        // `checkout`'s own caller, `main`.
+        m.nodes
+            .push(node("main", "src/main.rs", 1, ChangeRole::Caller));
+        m.edges.push(edge(5, 2));
+        let mut d = depths(&m);
+        d[5] = -2;
+        let l = layout(&m, &d, 1600.);
+        assert_eq!(l.columns.first().unwrap().0, -2);
+        assert!(l.nodes[5].x < l.nodes[2].x);
+        // Level with the caller it calls.
+        assert_eq!(l.nodes[5].y, l.nodes[2].y);
+    }
+
+    #[test]
+    fn cards_in_a_column_never_overlap() {
         let mut m = sample();
         // Three callers of `total`: stacked, not on top of each other.
         m.nodes.push(node("a", "src/a.rs", 1, ChangeRole::Caller));
         m.nodes.push(node("b", "src/b.rs", 1, ChangeRole::Caller));
         m.edges.push(edge(5, 0));
         m.edges.push(edge(6, 0));
-        let l = layout(&m);
+        let l = layout(&m, &depths(&m), 1200.);
         let mut ys: Vec<f32> = [2, 5, 6].iter().map(|&i| l.nodes[i].y).collect();
         ys.sort_by(f32::total_cmp);
         assert!(ys.windows(2).all(|w| w[1] - w[0] >= NODE_H + NODE_GAP));
