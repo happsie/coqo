@@ -172,6 +172,7 @@ impl ChatTab {
                 cx,
             );
             input.set_paste_images(true);
+            input.set_links(true);
             input
         });
         let list = ListState::new(0, ListAlignment::Top, px(600.));

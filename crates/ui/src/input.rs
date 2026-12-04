@@ -21,6 +21,9 @@
 //! - **Edge keys:** with [`PromptInput::set_edge_keys`], `Up` on the text's
 //!   first line and `Down` on its last are reported, so arrows can leave a
 //!   short field (a question card's answer box).
+//! - **Links:** with [`PromptInput::set_links`], a pasted `http(s)://` URL
+//!   becomes an atomic link in the text, and clicking it opens the URL. Links
+//!   are not [mentions](PromptInput::mentions): the text keeps the URL.
 
 use std::ops::Range;
 
@@ -31,7 +34,7 @@ use gpui_kit::component::input::{
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::ActiveTokens as _;
@@ -112,6 +115,8 @@ pub struct PromptInput {
     paste_images: bool,
     /// `Enter` submits; off, it inserts a newline.
     submit_on_enter: bool,
+    /// Pasted URLs become clickable links.
+    links: bool,
     _events: Subscription,
 }
 
@@ -127,6 +132,72 @@ impl EventEmitter<PromptInputEvent> for PromptInput {}
 
 fn token(mention: &Mention) -> InlineToken {
     InlineToken::new(mention.id.clone(), mention.text.clone()).with_label(mention.label.clone())
+}
+
+/// The id prefix of a link token, so links never pass for mentions.
+const LINK_ID: &str = "link:";
+
+fn link_token(url: &str) -> InlineToken {
+    InlineToken::new(format!("{LINK_ID}{url}"), url.to_owned()).with_label(url.to_owned())
+}
+
+/// The URL a token links to, if it is a link.
+fn link_url(token: &InlineToken) -> Option<&str> {
+    token.id().strip_prefix(LINK_ID)
+}
+
+/// The byte ranges of the `http://` and `https://` URLs in `text`.
+///
+/// A URL starts at a word boundary and runs to whitespace or a character
+/// that can't sit in one unquoted (`<>"'` and the backtick). Trailing
+/// sentence punctuation is left out, and so is a closing `)` or `]` without
+/// its opening one, so `(see https://x.dev/a)` links `https://x.dev/a`.
+pub fn link_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut from = 0;
+    while let Some(found) = text[from..].find("http") {
+        let start = from + found;
+        from = start + 4;
+        let rest = &text[start..];
+        let scheme = ["https://", "http://"]
+            .into_iter()
+            .find(|scheme| rest.starts_with(scheme));
+        let at_boundary = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let Some(scheme) = scheme.filter(|_| at_boundary) else {
+            continue;
+        };
+        let len = rest
+            .find(|c: char| c.is_whitespace() || "<>\"'`".contains(c))
+            .unwrap_or(rest.len());
+        let mut url = &rest[..len];
+        loop {
+            let trimmed = url.trim_end_matches(['.', ',', ';', ':', '!', '?']);
+            let trimmed = match trimmed.chars().next_back() {
+                Some(close @ (')' | ']')) => {
+                    let open = if close == ')' { '(' } else { '[' };
+                    let unbalanced = trimmed.matches(close).count() > trimmed.matches(open).count();
+                    if unbalanced {
+                        &trimmed[..trimmed.len() - 1]
+                    } else {
+                        trimmed
+                    }
+                }
+                _ => trimmed,
+            };
+            if trimmed.len() == url.len() {
+                break;
+            }
+            url = trimmed;
+        }
+        if url.len() > scheme.len() {
+            ranges.push(start..start + url.len());
+        }
+        from = start + len.max(4);
+    }
+    ranges
 }
 
 impl PromptInput {
@@ -170,6 +241,7 @@ impl PromptInput {
             edge_keys: false,
             paste_images: false,
             submit_on_enter: true,
+            links: false,
             _events: events,
         }
     }
@@ -184,12 +256,13 @@ impl PromptInput {
         self.state.read(cx).cursor()
     }
 
-    /// The mentions, in text order.
+    /// The mentions, in text order. Links are not mentions.
     pub fn mentions(&self, cx: &App) -> Vec<MentionSpan> {
         self.state
             .read(cx)
             .tokens()
             .iter()
+            .filter(|span| link_url(span.token()).is_none())
             .map(|span| MentionSpan {
                 range: span.range(),
                 mention: Mention {
@@ -214,6 +287,7 @@ impl PromptInput {
 
     /// Replace the text and its mentions (each span's range must hold its
     /// mention's text; others are dropped) and put the cursor at the end.
+    /// With [links](Self::set_links) on, its URLs become links.
     pub fn set_content(
         &mut self,
         text: impl Into<SharedString>,
@@ -228,6 +302,9 @@ impl PromptInput {
             if let Ok(with) = with {
                 content = with;
             }
+        }
+        if self.links {
+            content = with_links(content, 0..text.len());
         }
         self.recalled = None;
         let end = text.len();
@@ -327,6 +404,22 @@ impl PromptInput {
         self.paste_images = on;
     }
 
+    /// While on, a pasted URL becomes a link that opens when clicked, and so
+    /// do the URLs of text set by [`Self::set_content`].
+    pub fn set_links(&mut self, on: bool) {
+        self.links = on;
+    }
+
+    /// Turn the URLs in `range` (a paste that just landed) into links.
+    fn link_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            let content = with_links(state.content(), range);
+            // Fails only if the selection cuts through a new link: the URLs
+            // then stay plain text.
+            let _ = state.set_tokens(content, cx);
+        });
+    }
+
     /// Whether `Enter` submits (the default) or inserts a newline, as in a
     /// text area of a form.
     pub fn set_submit_on_enter(&mut self, submit: bool, cx: &mut Context<Self>) {
@@ -358,6 +451,24 @@ impl PromptInput {
             cx.stop_propagation();
         }
     }
+}
+
+/// `content` with the URLs in `range` as links, where no token is already.
+fn with_links(mut content: InputContent, range: Range<usize>) -> InputContent {
+    let text = content.text().clone();
+    let Some(part) = text.get(range.clone()) else {
+        return content;
+    };
+    for link in link_ranges(part) {
+        let link = range.start + link.start..range.start + link.end;
+        if let Ok(with) = content
+            .clone()
+            .with_token(link.clone(), link_token(&text[link]))
+        {
+            content = with;
+        }
+    }
+    content
 }
 
 impl Focusable for PromptInput {
@@ -394,9 +505,10 @@ impl Render for PromptInput {
             .capture_action(
                 cx.listener(|this, _: &Escape, _, cx| this.capture_key(PromptKey::Dismiss, cx)),
             )
-            .capture_action(cx.listener(|this, _: &Paste, _, cx| {
+            .capture_action(cx.listener(|this, _: &Paste, window, cx| {
+                let clipboard = cx.read_from_clipboard();
                 let image_only = this.paste_images
-                    && cx.read_from_clipboard().is_some_and(|item| {
+                    && clipboard.as_ref().is_some_and(|item| {
                         item.text().is_none()
                             && item
                                 .entries()
@@ -406,6 +518,22 @@ impl Render for PromptInput {
                 if image_only {
                     cx.emit(PromptInputEvent::PasteImage);
                     cx.stop_propagation();
+                    return;
+                }
+                let has_link = clipboard
+                    .and_then(|item| item.text())
+                    .is_some_and(|text| !link_ranges(&text).is_empty());
+                if this.links && has_link {
+                    // The field pastes as usual; the URLs it pasted (from
+                    // where the selection started to the cursor after) then
+                    // become links.
+                    let start = this.state.read(cx).selected_range().start;
+                    cx.defer_in(window, move |this, _, cx| {
+                        let end = this.cursor(cx);
+                        if start < end {
+                            this.link_range(start..end, cx);
+                        }
+                    });
                 }
             }))
             // The field propagates `Escape` when it has nothing to dismiss.
@@ -416,9 +544,33 @@ impl Render for PromptInput {
             .child(
                 Textarea::new(&self.state)
                     .appearance(false)
+                    // Only with links: a click listener makes every token a
+                    // button to assistive tech.
+                    .when(self.links, |field| {
+                        field.on_token_click(|event, _, cx| {
+                            if let Some(url) = link_url(event.token()) {
+                                cx.open_url(url);
+                            }
+                        })
+                    })
                     .token(|token, _, cx| {
                         let t = cx.tokens();
                         let p = &t.palette;
+                        if link_url(token.token()).is_some() {
+                            return div()
+                                .h(token.line_height())
+                                .max_w(token.available_width())
+                                .flex()
+                                .items_center()
+                                .when(token.is_selected(), |d| d.bg(p.blue.alpha(0.3)))
+                                .text_color(p.blue.hsla())
+                                .underline()
+                                .cursor_pointer()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(token.token().label().clone());
+                        }
                         div()
                             .flex()
                             .items_center()
@@ -716,5 +868,138 @@ mod tests {
         let spans = mentions.clone();
         h.with(|i, window, cx| i.recall("see @src/main.rs ", spans, window, cx));
         assert_eq!(h.cx.read(|cx| h.input.read(cx).mentions(cx)), mentions);
+    }
+}
+
+#[cfg(test)]
+mod link_tests {
+    use gpui_kit::{
+        AnyWindowHandle, Bounds, ClipboardItem, Point, TestAppContext, WindowBounds, WindowOptions,
+        size,
+    };
+
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+
+    fn urls(text: &str) -> Vec<&str> {
+        link_ranges(text).into_iter().map(|r| &text[r]).collect()
+    }
+
+    #[test]
+    fn urls_are_found_without_their_surrounding_punctuation() {
+        assert_eq!(
+            urls("see https://x.dev/a?b=1#c."),
+            ["https://x.dev/a?b=1#c"]
+        );
+        assert_eq!(urls("(see http://x.dev/a)"), ["http://x.dev/a"]);
+        assert_eq!(
+            urls("https://en.wikipedia.org/wiki/Rust_(language), ok"),
+            ["https://en.wikipedia.org/wiki/Rust_(language)"]
+        );
+        assert_eq!(
+            urls("<https://a.io> and \"https://b.io\""),
+            ["https://a.io", "https://b.io"]
+        );
+        assert_eq!(
+            urls("line\nhttps://a.io\thttps://b.io"),
+            ["https://a.io", "https://b.io"]
+        );
+        assert_eq!(
+            urls("xhttps://a.io https:// http ftp://a.io"),
+            [] as [&str; 0]
+        );
+    }
+
+    fn open(links: bool) -> (TestAppContext, AnyWindowHandle, Entity<PromptInput>) {
+        let mut cx = TestAppContext::single();
+        let (window, input) = cx.update(|cx| {
+            crate::init(crate::Appearance::Dark, cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(600.), px(300.)),
+                })),
+                ..Default::default()
+            };
+            crate::open_window(options, cx, |window, cx| {
+                cx.new(|cx| {
+                    let mut input = PromptInput::new("Message", 2, 8, window, cx);
+                    input.set_links(links);
+                    input
+                })
+            })
+            .expect("open window")
+        });
+        cx.update_window(window, |_, window, cx| {
+            let focus = input.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        (cx, window, input)
+    }
+
+    fn paste(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned())));
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_action(Box::new(Paste), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn links(cx: &TestAppContext, input: &Entity<PromptInput>) -> Vec<(Range<usize>, String)> {
+        cx.read(|cx| {
+            input
+                .read(cx)
+                .state
+                .read(cx)
+                .tokens()
+                .iter()
+                .filter_map(|span| Some((span.range(), link_url(span.token())?.to_owned())))
+                .collect()
+        })
+    }
+
+    #[test]
+    fn a_pasted_url_becomes_a_link_that_is_not_a_mention() {
+        let (mut cx, window, input) = open(true);
+        cx.update_window(window, |_, window, cx| {
+            input.update(cx, |i, cx| i.set_text("look: ", window, cx))
+        })
+        .unwrap();
+        paste(
+            &mut cx,
+            window,
+            "https://github.com/happsie/coqo/pull/1, thanks",
+        );
+        let (text, cursor, mentions) = cx.read(|cx| {
+            let i = input.read(cx);
+            (i.text(cx), i.cursor(cx), i.mentions(cx))
+        });
+        assert_eq!(text, "look: https://github.com/happsie/coqo/pull/1, thanks");
+        assert_eq!(cursor, text.len(), "the cursor ends after the paste");
+        assert_eq!(
+            links(&cx, &input),
+            [(6..44, "https://github.com/happsie/coqo/pull/1".to_owned())]
+        );
+        assert_eq!(mentions, [], "a link is sent as text, not read as a file");
+        // A recalled prompt gets its links back.
+        cx.update_window(window, |_, window, cx| {
+            input.update(cx, |i, cx| {
+                i.recall("again https://a.io", Vec::new(), window, cx)
+            })
+        })
+        .unwrap();
+        assert_eq!(links(&cx, &input), [(6..18, "https://a.io".to_owned())]);
+    }
+
+    #[test]
+    fn fields_without_links_paste_plain_text() {
+        let (mut cx, window, input) = open(false);
+        paste(&mut cx, window, "https://a.io");
+        assert_eq!(cx.read(|cx| input.read(cx).text(cx)), "https://a.io");
+        assert_eq!(links(&cx, &input), []);
     }
 }
