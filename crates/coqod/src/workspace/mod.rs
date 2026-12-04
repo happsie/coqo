@@ -38,7 +38,7 @@ mod error;
 mod events;
 mod find;
 mod fs;
-mod ignores;
+pub(crate) mod ignores;
 mod index;
 mod ops;
 mod paths;

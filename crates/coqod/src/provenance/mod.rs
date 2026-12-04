@@ -312,15 +312,11 @@ impl Provenance {
                 "at most {MAX_PATHS} paths at once"
             )));
         }
-        let wanted: std::collections::HashSet<&str> = p.paths.iter().map(String::as_str).collect();
         let rows = lock(&self.store)
-            .rows(&p.workspace, p.root)
+            .rows_of(&p.workspace, p.root, &p.paths)
             .map_err(|e| storage_error(&e))?;
         let mut by_session: HashMap<SessionId, Vec<Row>> = HashMap::new();
-        for row in rows
-            .into_iter()
-            .filter(|r| wanted.contains(r.path.as_str()))
-        {
+        for row in rows {
             by_session.entry(row.session.clone()).or_default().push(row);
         }
         if by_session.is_empty() {

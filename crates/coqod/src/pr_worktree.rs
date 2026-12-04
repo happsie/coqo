@@ -639,10 +639,26 @@ impl PrWorktrees {
                         .map_err(crate::git::error)?
                         .path
                 };
-                // A branch left from an earlier checkout may be behind.
-                let wt = git.open(&made).map_err(crate::git::error)?;
-                if wt.head_commit().map_err(crate::git::error)?.as_deref() != Some(sha.as_str()) {
-                    wt.fast_forward_to(&sha).map_err(crate::git::error)?;
+                // A branch left from an earlier checkout may be behind, or
+                // (after a force push) on commits the change no longer has.
+                let moved = (|| -> Result<(), GitError> {
+                    let wt = git.open(&made)?;
+                    if wt.head_commit()?.as_deref() == Some(sha.as_str()) {
+                        return Ok(());
+                    }
+                    match wt.fast_forward_to(&sha) {
+                        Err(e) if e.kind == GitErrorKind::Diverged => wt.reset_keep_to(&sha),
+                        other => other,
+                    }
+                })();
+                if let Err(e) = moved {
+                    let e = crate::git::error(e);
+                    if !adopted {
+                        // Leave no half-made worktree for the next try to
+                        // adopt.
+                        let _ = repo.remove_worktree(&made, true);
+                    }
+                    return Err(e);
                 }
                 Ok((made, remote, sha))
             }
@@ -814,6 +830,7 @@ impl PrWorktrees {
             format!("Updating #{} locally…", id.number),
         );
         let (remote, number) = (rec.remote.clone(), id.number);
+        let last_head = rec.head_sha.clone();
         let result = Self::blocking({
             let path = path.clone();
             move || {
@@ -826,16 +843,22 @@ impl PrWorktrees {
                     .fetch_ref(&remote, &src, &tracking_ref(&remote, number))
                     .map_err(crate::git::error)?;
                 if head != previous {
-                    wt.fast_forward_to(&head).map_err(|e| {
-                        if e.kind == GitErrorKind::Diverged {
-                            ErrorObject::new(
+                    match wt.fast_forward_to(&head) {
+                        Ok(()) => {}
+                        // The author rewrote history, and the worktree has
+                        // no commits of its own (it is where the last fetch
+                        // left it, and it was clean): follow the new head.
+                        Err(e) if e.kind == GitErrorKind::Diverged && previous == last_head => {
+                            wt.reset_keep_to(&head).map_err(crate::git::error)?;
+                        }
+                        Err(e) if e.kind == GitErrorKind::Diverged => {
+                            return Err(ErrorObject::new(
                                 codes::GIT_DIVERGED,
                                 "The worktree has commits the change request doesn't: update it by hand",
-                            )
-                        } else {
-                            crate::git::error(e)
+                            ));
                         }
-                    })?;
+                        Err(e) => return Err(crate::git::error(e)),
+                    }
                 }
                 Ok((previous, head))
             }

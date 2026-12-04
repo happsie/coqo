@@ -202,7 +202,7 @@ impl GitService {
             if collapse {
                 for e in &mut entries {
                     if e.unstaged == Some(gm::FileChange::Untracked) && e.path.ends_with('/') {
-                        e.files = count_files(&workdir.join(e.path.trim_end_matches('/')));
+                        e.files = count_files(&workdir, e.path.trim_end_matches('/'));
                     }
                 }
             }
@@ -1340,32 +1340,58 @@ fn status_entry(e: mg::StatusEntry) -> gm::StatusEntry {
     }
 }
 
-/// How many files are under `dir` (no `stat` per file: the directory
-/// entries say what they are), at most [`gm::UNTRACKED_COUNT_CAP`]. `None`
-/// for a nested repository.
-fn count_files(dir: &std::path::Path) -> Option<u32> {
-    if dir.join(".git").exists() {
-        return None;
-    }
-    let mut count = 0u32;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&d) else {
+/// The files git would show under the untracked folder `workdir/folder`:
+/// the ignore rules apply (`.gitignore`, `.git/info/exclude`, global
+/// excludes) and nested repositories and worktrees at any depth are skipped
+/// (`stands_apart`), like the file tree does. `visit` returns whether to go
+/// on.
+fn walk_untracked(
+    workdir: &std::path::Path,
+    folder: &str,
+    mut visit: impl FnMut(&std::path::Path) -> bool,
+) {
+    use crate::workspace::ignores::IgnoreCache;
+    let cache = IgnoreCache::default();
+    let comps: Vec<&str> = folder.split('/').filter(|c| !c.is_empty()).collect();
+    let Some((_, parents)) = comps.split_last() else {
+        return;
+    };
+    let top = workdir.join(folder);
+    // The folder itself is untracked, so the ignore files keep it; only its
+    // contents are filtered.
+    let top_chain = cache.descend(&cache.chain(workdir, parents), &top);
+    let mut stack = vec![(top, top_chain)];
+    while let Some((dir, chain)) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in read.flatten() {
-            match entry.file_type() {
-                Ok(t) if t.is_dir() => stack.push(entry.path()),
-                Ok(_) => {
-                    count += 1;
-                    if count >= gm::UNTRACKED_COUNT_CAP {
-                        return Some(count);
-                    }
-                }
-                Err(_) => {}
+            let Ok(t) = entry.file_type() else { continue };
+            let path = entry.path();
+            if chain.is_ignored(&path, t.is_dir()) {
+                continue;
+            }
+            if t.is_dir() {
+                let below = cache.descend(&chain, &path);
+                stack.push((path, below));
+            } else if !visit(&path) {
+                return;
             }
         }
     }
+}
+
+/// How many files are under `workdir/folder`, at most
+/// [`gm::UNTRACKED_COUNT_CAP`]. `None` for a nested repository.
+fn count_files(workdir: &std::path::Path, folder: &str) -> Option<u32> {
+    if workdir.join(folder).join(".git").exists() {
+        return None;
+    }
+    let mut count = 0u32;
+    walk_untracked(workdir, folder, |_| {
+        count += 1;
+        count < gm::UNTRACKED_COUNT_CAP
+    });
     Some(count)
 }
 
@@ -1374,24 +1400,17 @@ fn count_files(dir: &std::path::Path) -> Option<u32> {
 fn list_files(workdir: &std::path::Path, folder: &str) -> gm::UntrackedFiles {
     let mut files = Vec::new();
     let mut truncated = false;
-    let mut stack = vec![workdir.join(folder)];
-    'walk: while let Some(d) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&d) else {
-            continue;
+    walk_untracked(workdir, folder, |path| {
+        let Ok(rel) = path.strip_prefix(workdir) else {
+            return true;
         };
-        for entry in read.flatten() {
-            let Ok(t) = entry.file_type() else { continue };
-            if t.is_dir() {
-                stack.push(entry.path());
-            } else if let Ok(rel) = entry.path().strip_prefix(workdir) {
-                if files.len() >= gm::UNTRACKED_LIST_CAP {
-                    truncated = true;
-                    break 'walk;
-                }
-                files.push(rel.to_string_lossy().replace('\\', "/"));
-            }
+        if files.len() >= gm::UNTRACKED_LIST_CAP {
+            truncated = true;
+            return false;
         }
-    }
+        files.push(rel.to_string_lossy().replace('\\', "/"));
+        true
+    });
     files.sort();
     gm::UntrackedFiles { files, truncated }
 }

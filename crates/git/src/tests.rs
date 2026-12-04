@@ -1255,3 +1255,21 @@ fn log_matches_git_log() {
 
 mod discard;
 mod renames;
+
+/// gix's collapsed walk lists a folder holding only ignored content and an
+/// empty folder; git does not (seen live with `.claude/`).
+#[test]
+fn collapsed_status_skips_folders_with_nothing_untracked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = Fixture::init(tmp.path());
+    f.write(".gitignore", ".claude/worktrees/\n");
+    f.write("a.txt", "a\n");
+    f.commit_all("init");
+    f.write(".claude/worktrees/w/file.txt", "ignored\n");
+    std::fs::create_dir_all(f.path().join(".claude/empty")).unwrap();
+    f.write("real/new.txt", "new\n");
+    let repo = open(&f);
+    let paths = |s: crate::Status| s.entries.into_iter().map(|e| e.path).collect::<Vec<_>>();
+    assert_eq!(paths(repo.status_collapsed().unwrap()), vec!["real/"]);
+    assert_eq!(paths(repo.status().unwrap()), vec!["real/new.txt"]);
+}

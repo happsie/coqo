@@ -108,6 +108,35 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The records of the given `paths` of `root`.
+    pub fn rows_of(
+        &self,
+        workspace: &WorkspaceId,
+        root: RootId,
+        paths: &[String],
+    ) -> Result<Vec<Row>> {
+        let conn = self.db.connection();
+        let mut stmt = conn.prepare_cached(
+            "SELECT path, session, strength, at FROM file_changes \
+             WHERE workspace = ?1 AND root = ?2 AND path = ?3",
+        )?;
+        let mut out = Vec::new();
+        for path in paths {
+            let rows = stmt.query_map(params![workspace.0, root.0, path], |r| {
+                Ok(Row {
+                    path: r.get(0)?,
+                    session: SessionId(r.get(1)?),
+                    strength: strength_of(&r.get::<_, String>(2)?),
+                    at: r.get(3)?,
+                })
+            })?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
     /// How many files each session changed last at or after `since` (Unix
     /// milliseconds), of `workspace` or of every workspace, most first.
     pub fn counts_since(

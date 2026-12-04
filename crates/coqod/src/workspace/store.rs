@@ -123,6 +123,12 @@ pub(crate) fn add_root(
 
 /// Returns whether the root existed.
 pub(crate) fn remove_root(conn: &Connection, id: &str, root: RootId) -> Result<bool> {
+    // The agent provenance of the root's files goes with it (`file_changes`
+    // has no foreign key).
+    conn.execute(
+        "DELETE FROM file_changes WHERE workspace = ?1 AND root = ?2",
+        params![id, root.0],
+    )?;
     Ok(conn.execute(
         "DELETE FROM workspace_roots WHERE workspace = ?1 AND root_id = ?2",
         params![id, root.0],
@@ -183,6 +189,8 @@ pub(crate) fn rename(conn: &Connection, id: &str, name: &str) -> Result<()> {
 
 /// Deletes the workspace with its roots and state. Returns whether it existed.
 pub(crate) fn remove(conn: &Connection, id: &str) -> Result<bool> {
+    // Agent provenance (`file_changes`) has no foreign key: delete it here.
+    conn.execute("DELETE FROM file_changes WHERE workspace = ?1", [id])?;
     Ok(conn.execute("DELETE FROM workspaces WHERE id = ?1", [id])? > 0)
 }
 

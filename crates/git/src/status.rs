@@ -336,11 +336,61 @@ impl Repo {
                 e
             })
             .filter(|e| e.conflict.is_some() || e.staged.is_some() || e.unstaged.is_some())
-            .collect();
+            .collect::<Vec<_>>();
+        let entries = if collapsed {
+            self.drop_empty_untracked_folders(entries)?
+        } else {
+            entries
+        };
         Ok(Status {
             head: self.head()?,
             entries,
         })
+    }
+
+    /// gix's collapsed walk reports a folder that holds only ignored content
+    /// and empty folders; git never lists those. Keep a collapsed folder
+    /// only when a file-by-file walk below it finds something untracked.
+    fn drop_empty_untracked_folders(&self, entries: Vec<StatusEntry>) -> Result<Vec<StatusEntry>> {
+        let mut kept = Vec::with_capacity(entries.len());
+        for e in entries {
+            let folder_only = e.path.ends_with('/')
+                && e.unstaged == Some(Change::Untracked)
+                && e.staged.is_none()
+                && e.conflict.is_none();
+            if !folder_only || self.has_untracked_below(&e.path)? {
+                kept.push(e);
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Whether the folder `path` (ending in `/`) holds an untracked entry
+    /// that git would show: a file or a nested repository.
+    fn has_untracked_below(&self, path: &str) -> Result<bool> {
+        use gix::status::UntrackedFiles;
+        let iter = self
+            .gix()
+            .status(gix::progress::Discard)
+            .map_err(GitError::other)?
+            .untracked_files(UntrackedFiles::Files)
+            .index_worktree_rewrites(None)
+            .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
+            .into_iter(Some(gix::bstr::BString::from(path)))
+            .map_err(GitError::other)?;
+        for item in iter {
+            if let gix::status::Item::IndexWorktree(
+                gix::status::index_worktree::Item::DirectoryContents { entry, .. },
+            ) = item.map_err(GitError::other)?
+                && entry.status == gix::dir::entry::Status::Untracked
+                && entry
+                    .disk_kind
+                    .is_none_or(|k| !k.is_dir() || k == gix::dir::entry::Kind::Repository)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Where `HEAD` is, with the branch's upstream and how far apart they

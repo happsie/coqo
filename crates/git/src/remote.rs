@@ -540,6 +540,25 @@ impl Repo {
         Err(GitError::new(ErrorKind::Command, said))
     }
 
+    /// Move the current branch to `rev` whatever `HEAD` was
+    /// (`git reset --keep`): the branch gives up its old commits, which stay
+    /// in the reflog. Uncommitted changes stay; if one is in the way the
+    /// reset fails and changes nothing. For a branch Coqo owns, after the
+    /// remote's history was rewritten.
+    pub fn reset_keep_to(&self, rev: &str) -> Result<()> {
+        check_ref_arg(rev)?;
+        let out = self.run_at(
+            self.workdir(),
+            ["reset", "--keep", "--quiet", rev],
+            None,
+            &[],
+        )?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(GitError::new(ErrorKind::Command, failure(&out)))
+    }
+
     /// `git fetch --prune` from the current branch's remote, or from every
     /// remote (`--all`).
     pub fn fetch(&self, all: bool) -> Result<Fetched> {
