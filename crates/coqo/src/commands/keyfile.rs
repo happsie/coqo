@@ -128,7 +128,11 @@ fn split_chord(chord: &str, sep: char) -> Vec<String> {
 pub fn to_gpui(keys: &str, mac: bool) -> Result<String, String> {
     let mut chords = Vec::new();
     for chord in keys.split_whitespace() {
-        let sep = if chord.len() > 1 && chord.contains('+') {
+        // GPUI's own spelling of the plus key (`ctrl-+`) is not `+` syntax.
+        let gpui_plus = chord
+            .strip_suffix("-+")
+            .is_some_and(|rest| !rest.contains('+'));
+        let sep = if chord.len() > 1 && chord.contains('+') && !gpui_plus {
             '+'
         } else {
             '-'
@@ -350,6 +354,9 @@ mod tests {
         assert_eq!(to_gpui("mod-k", true).unwrap(), "cmd-k");
         assert!(to_gpui("hyper+k", false).is_err());
         assert!(to_gpui("ctrl+", false).is_err());
+        assert_eq!(to_gpui("ctrl-+", false).unwrap(), "ctrl-+");
+        assert_eq!(to_gpui("ctrl-shift-+", false).unwrap(), "ctrl-shift-+");
+        assert_eq!(to_gpui("ctrl++", false).unwrap(), "ctrl-+");
         assert!(to_gpui("   ", false).is_err());
     }
 

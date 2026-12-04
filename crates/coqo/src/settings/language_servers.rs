@@ -236,7 +236,10 @@ impl LanguageServersPage {
             let result = list.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(list) => this.list = Some(list),
+                    Ok(list) => {
+                        this.list = Some(list);
+                        this.error = None;
+                    }
                     Err(e) => {
                         this.error = Some(format!("Couldn't list the language servers: {e}"));
                     }
@@ -316,9 +319,11 @@ impl LanguageServersPage {
             let Some(path) = paths.first() else { return };
             let value = serde_json::Value::String(path.display().to_string());
             let key = format!("lsp.{server}.command");
-            let _ = this.update(cx, |this, cx| {
-                crate::settings::set(cx, &key, Some(value), None);
-                this.fetch(cx);
+            cx.update(|cx| {
+                // List again once the write is on disk, not before.
+                crate::settings::set_then(cx, &key, Some(value), None, move |cx| {
+                    this.update(cx, |this, cx| this.fetch(cx)).ok();
+                });
             });
         }));
     }

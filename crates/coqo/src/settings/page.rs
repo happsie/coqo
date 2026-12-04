@@ -38,8 +38,8 @@ use coqo_ui::{
     gpui::{
         AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
         FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-        deferred, div, prelude::FluentBuilder as _, px,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+        Window, deferred, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     popup::popup,
@@ -256,19 +256,52 @@ pub struct SettingsPage {
     selected: Option<SharedString>,
     scope: Scope,
     workspaces: Option<Entity<Workspaces>>,
-    /// Text fields by (scope, key).
-    inputs: HashMap<(bool, String), Entity<PromptInput>>,
+    /// Text fields by (file written, key): the user's file or a workspace's.
+    inputs: HashMap<(Option<WorkspaceId>, String), Entity<PromptInput>>,
     /// What a text field holds that is not a valid value, by key.
     input_errors: HashMap<String, String>,
     /// Built custom pages, by id.
     pages: HashMap<SharedString, AnyView>,
-    /// A text field's save, waiting for the typing to pause, by key.
-    typing: HashMap<String, Task<()>>,
+    /// A text field's save, waiting for the typing to pause, by (file, key).
+    typing: HashMap<(Option<WorkspaceId>, String), PendingSave>,
     /// The installed font families, read on first use (#594).
     families: Option<Rc<fonts::Families>>,
+    /// The font list is being read.
+    families_loading: bool,
     /// The open font family dropdown.
     font_pick: Option<FontPick>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A text field's save that waits for the typing to pause. It remembers the
+/// file it is for, so a scope or workspace change meanwhile can't redirect it.
+struct PendingSave {
+    kind: FieldKind,
+    input: WeakEntity<PromptInput>,
+    _timer: Task<()>,
+}
+
+/// Save what the fields of `pending` hold, now (the page is closing).
+fn flush(pending: HashMap<(Option<WorkspaceId>, String), PendingSave>, cx: &mut App) {
+    for ((target, key), save) in pending {
+        let Some(input) = save.input.upgrade() else {
+            continue;
+        };
+        let text = input.read(cx).text(cx);
+        let Ok(value) = parse_text(save.kind, &text) else {
+            continue;
+        };
+        let unchanged = get(cx).snapshot().is_some_and(|snapshot| {
+            let file = match &target {
+                None => Some(&snapshot.user),
+                Some(w) => snapshot.workspace(w),
+            };
+            file.and_then(|f| f.values.get(&key)) == Some(&value)
+        });
+        if !unchanged {
+            set(cx, &key, Some(value), target);
+        }
+    }
 }
 
 /// An open font family dropdown.
@@ -298,6 +331,8 @@ impl SettingsPage {
         if let Some(sync) = super::SettingsSync::global(cx) {
             sync.update(cx, |sync, cx| sync.fetch(cx));
         }
+        // Closing the tab must not lose an edit still waiting for its pause.
+        subscriptions.push(cx.on_release(|this, cx| flush(std::mem::take(&mut this.typing), cx)));
         Self {
             focus: cx.focus_handle(),
             selected: None,
@@ -308,6 +343,7 @@ impl SettingsPage {
             pages: HashMap::new(),
             typing: HashMap::new(),
             families: None,
+            families_loading: false,
             font_pick: None,
             _subscriptions: subscriptions,
         }
@@ -361,12 +397,24 @@ impl SettingsPage {
     }
 
     /// Save a text field's `text` as `key`'s value, if it is one.
-    fn commit(&mut self, key: &str, kind: FieldKind, text: &str, cx: &mut Context<Self>) {
+    fn commit(
+        &mut self,
+        target: Option<WorkspaceId>,
+        key: &str,
+        kind: FieldKind,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) {
         match parse_text(kind, text) {
             Ok(value) => {
-                let file = self.file(cx);
+                if self.input_errors.remove(key).is_some() {
+                    cx.notify();
+                }
+                let file = self.file_of(target.as_ref(), cx);
                 if file.as_ref().and_then(|f| f.values.get(key)) != Some(&value) {
-                    self.write(key, Some(value), cx);
+                    self.input_errors.remove(key);
+                    set(cx, key, Some(value), target);
+                    cx.notify();
                 }
             }
             Err(e) => {
@@ -376,13 +424,13 @@ impl SettingsPage {
         }
     }
 
-    /// The file the page edits, as the daemon last sent it.
-    fn file(&self, cx: &App) -> Option<FileSettings> {
+    /// The file of `target` (`None`: the user's), as the daemon last sent it.
+    fn file_of(&self, target: Option<&WorkspaceId>, cx: &App) -> Option<FileSettings> {
         let settings = get(cx);
         let snapshot = settings.snapshot()?;
-        match self.target(cx) {
+        match target {
             None => Some(snapshot.user.clone()),
-            Some(w) => snapshot.workspace(&w).cloned(),
+            Some(w) => snapshot.workspace(w).cloned(),
         }
     }
 
@@ -401,8 +449,18 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<PromptInput> {
-        let slot = (self.scope == Scope::Workspace, field.key.clone());
+        let target = self.target(cx);
+        let slot = (target.clone(), field.key.clone());
+        let text = value_text(current);
         if let Some(input) = self.inputs.get(&slot) {
+            // Follow the file (a reset, a hand edit, another window) unless
+            // the user is in the middle of an edit.
+            let editing = self.typing.contains_key(&slot)
+                || self.input_errors.contains_key(&field.key)
+                || input.focus_handle(cx).contains_focused(window, cx);
+            if !editing && input.read(cx).text(cx) != text {
+                input.update(cx, |input, cx| input.set_text(text, window, cx));
+            }
             return input.clone();
         }
         let placeholder = match field.kind {
@@ -410,7 +468,6 @@ impl SettingsPage {
             FieldKind::Integer | FieldKind::Number => "A number",
             _ => "",
         };
-        let text = value_text(current);
         let kind = field.kind;
         let input = cx.new(|cx| {
             let mut input = if kind == FieldKind::Text {
@@ -427,28 +484,37 @@ impl SettingsPage {
         });
         let key = field.key.clone();
         let sub = cx.subscribe(&input, move |this, input, event: &PromptInputEvent, cx| {
+            // The file this field was made for, whatever the page shows now.
+            let slot = (target.clone(), key.clone());
             match event {
                 PromptInputEvent::Submit => {
-                    this.typing.remove(&key);
-                    this.commit(&key, kind, &input.read(cx).text(cx), cx);
+                    this.typing.remove(&slot);
+                    this.commit(target.clone(), &key, kind, &input.read(cx).text(cx), cx);
                 }
                 // Saved once the typing pauses.
                 PromptInputEvent::Changed => {
-                    let waiting = key.clone();
-                    let input = input.downgrade();
+                    let waiting = slot.clone();
+                    let weak = input.downgrade();
                     let pause = cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(SAVE_PAUSE).await;
-                        let Some(input) = input.upgrade() else {
+                        let Some(input) = weak.upgrade() else {
                             return;
                         };
                         let text = cx.update(|cx| input.read(cx).text(cx));
                         this.update(cx, |this, cx| {
                             this.typing.remove(&waiting);
-                            this.commit(&waiting, kind, &text, cx);
+                            this.commit(waiting.0.clone(), &waiting.1, kind, &text, cx);
                         })
                         .ok();
                     });
-                    this.typing.insert(key.clone(), pause);
+                    this.typing.insert(
+                        slot,
+                        PendingSave {
+                            kind,
+                            input: input.downgrade(),
+                            _timer: pause,
+                        },
+                    );
                 }
                 _ => {}
             }
@@ -464,10 +530,19 @@ impl SettingsPage {
         self.pages.get(id).cloned()
     }
 
+    /// The text input made for `key` for the workspace's file.
+    #[cfg(test)]
+    pub(super) fn workspace_input_for(&self, key: &str) -> Option<Entity<PromptInput>> {
+        self.inputs
+            .iter()
+            .find(|((target, k), _)| target.is_some() && k == key)
+            .map(|(_, input)| input.clone())
+    }
+
     /// The text input made for `key` in the user's scope.
     #[cfg(test)]
     pub(super) fn input_for(&self, key: &str) -> Option<Entity<PromptInput>> {
-        self.inputs.get(&(false, key.to_owned())).cloned()
+        self.inputs.get(&(None, key.to_owned())).cloned()
     }
 
     fn custom_page(
@@ -812,19 +887,30 @@ impl SettingsPage {
         &mut self,
         key: &str,
         current: &Value,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let families = match &self.families {
-            Some(f) => f.clone(),
-            None => {
-                let f = Rc::new(fonts::Families::installed(window.text_system()));
-                self.families = Some(f.clone());
-                f
-            }
-        };
+        let loading = self.families.is_none();
+        if loading && !self.families_loading {
+            // Listing the fonts loads each one: not on the UI thread.
+            self.families_loading = true;
+            let text_system = cx.text_system().clone();
+            cx.spawn(async move |this, cx| {
+                let found = cx
+                    .background_spawn(async move { fonts::Families::installed(&text_system) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    this.families = Some(Rc::new(found));
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        let families = self.families.clone().unwrap_or_default();
         let value = current.as_str().unwrap_or_default().trim().to_owned();
-        let missing = !value.is_empty()
+        let missing = !loading
+            && !value.is_empty()
             && !families
                 .mono
                 .iter()
@@ -959,7 +1045,11 @@ impl SettingsPage {
                         div()
                             .px(px(10.))
                             .text_color(p.text_subtle.hsla())
-                            .child("No installed font matches"),
+                            .child(if loading {
+                                "Loading fonts…"
+                            } else {
+                                "No installed font matches"
+                            }),
                     )
                 });
             slot = slot.child(

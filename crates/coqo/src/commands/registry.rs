@@ -323,7 +323,12 @@ impl CommandRegistry {
                     if let Some(dir) = path.parent() {
                         std::fs::create_dir_all(dir)?;
                     }
-                    std::fs::write(path, json)
+                    // Write beside it and rename, so a crash can't leave half a file.
+                    let mut tmp = path.clone().into_os_string();
+                    tmp.push(".tmp");
+                    let tmp = PathBuf::from(tmp);
+                    std::fs::write(&tmp, json)?;
+                    std::fs::rename(&tmp, path)
                 });
             if let Err(e) = saved {
                 eprintln!("coqo: cannot save recent commands: {e}");

@@ -99,6 +99,9 @@ pub struct KeybindingsEditor {
     confirm_reset_all: bool,
     /// Why the last write failed.
     error: Option<String>,
+    /// Where keys go while the page is shown: recording only takes keys while
+    /// it holds the focus, so leaving the page can't trap them.
+    focus: gpui::FocusHandle,
     /// Takes every keystroke while recording.
     intercept: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -117,6 +120,7 @@ impl KeybindingsEditor {
             recording: None,
             confirm_reset_all: false,
             error: None,
+            focus: cx.focus_handle(),
             intercept: None,
             _subscriptions: vec![sub],
         }
@@ -133,8 +137,16 @@ impl KeybindingsEditor {
         });
         let this = cx.weak_entity();
         let handle = window.window_handle();
+        let focus = self.focus.clone();
+        window.focus(&focus, cx);
         self.intercept = Some(cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != handle {
+                return;
+            }
+            if !focus.contains_focused(window, cx) {
+                // The page was left (another section, tab or field): the
+                // keys belong to whatever has the focus now.
+                this.update(cx, |this, cx| this.stop(cx)).ok();
                 return;
             }
             let keystroke = event.keystroke.clone();
@@ -315,6 +327,7 @@ fn button(
 
 impl Render for KeybindingsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus = self.focus.clone();
         let t = cx.tokens();
         let p = &t.palette;
         let registry = cx.global::<CommandRegistry>();
@@ -356,6 +369,7 @@ impl Render for KeybindingsEditor {
 
         panel(p.panel, cx)
             .id("settings-keyboard")
+            .track_focus(&focus)
             .test_support()
             .size_full()
             .px(px(18.))

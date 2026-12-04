@@ -281,11 +281,23 @@ fn set_global(cx: &mut App, f: impl FnOnce(&mut Settings)) {
 /// at once; the daemon writes it and says when it did (`settings/changes`).
 /// A failed write is [`Settings::error`] and the daemon's values come back.
 pub fn set(cx: &mut App, key: &str, value: Option<Value>, workspace: Option<WorkspaceId>) {
+    set_then(cx, key, value, workspace, |_| {});
+}
+
+/// [`set`], then `after` once the daemon has answered the write.
+pub fn set_then(
+    cx: &mut App,
+    key: &str,
+    value: Option<Value>,
+    workspace: Option<WorkspaceId>,
+    after: impl FnOnce(&mut App) + 'static,
+) {
     set_global(cx, |s| {
         s.apply(key, value.clone(), workspace.as_ref());
         s.error = None;
     });
     let Some(daemon) = Daemon::global(cx) else {
+        after(cx);
         return;
     };
     let write = daemon.read(cx).request::<setm::Set>(setm::SetParams {
@@ -308,6 +320,7 @@ pub fn set(cx: &mut App, key: &str, value: Option<Value>, workspace: Option<Work
             if let Some(sync) = SettingsSync::global(cx) {
                 sync.update(cx, |sync, cx| sync.fetch(cx));
             }
+            after(cx);
         });
     })
     .detach();

@@ -323,6 +323,8 @@ pub struct Palette {
     selected: usize,
     scroll: ScrollHandle,
     searching: Option<Task<()>>,
+    /// Enter pressed while a search ran: run the top row once it ends.
+    pending_confirm: Option<(bool, coqo_ui::gpui::AnyWindowHandle)>,
     closed: bool,
     _events: Subscription,
 }
@@ -386,6 +388,7 @@ impl Palette {
             selected: 0,
             scroll: ScrollHandle::new(),
             searching: None,
+            pending_confirm: None,
             closed: false,
             _events: events,
         };
@@ -453,6 +456,8 @@ impl Palette {
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
+        // The text changed: an Enter for the old one no longer applies.
+        self.pending_confirm = None;
         let text = self.text(cx);
         let sections = prefixed_provider(&text, cx).is_none()
             && self.pin == Pin::All
@@ -493,6 +498,7 @@ impl Palette {
                 cx.notify();
             })
             .ok();
+            Self::run_pending(&this, cx);
         }));
         cx.notify();
     }
@@ -576,6 +582,7 @@ impl Palette {
                 cx.notify();
             })
             .ok();
+            Self::run_pending(&this, cx);
         }));
         cx.notify();
     }
@@ -657,7 +664,26 @@ impl Palette {
         self.run_selected(true, window, cx);
     }
 
+    /// Run the row Enter was pressed for while the search was running.
+    fn run_pending(this: &coqo_ui::gpui::WeakEntity<Self>, cx: &mut coqo_ui::gpui::AsyncApp) {
+        let Ok(Some((secondary, handle))) = this.update(cx, |this, _| this.pending_confirm.take())
+        else {
+            return;
+        };
+        let this = this.clone();
+        cx.update_window(handle, |_, window, cx| {
+            this.update(cx, |this, cx| this.run_selected(secondary, window, cx))
+                .ok();
+        })
+        .ok();
+    }
+
     fn run_selected(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.searching.is_some() {
+            // The rows are an earlier text's: wait for the right ones.
+            self.pending_confirm = Some((secondary, window.window_handle()));
+            return;
+        }
         let (Some(item), Some(meta)) = (
             self.selected().cloned(),
             self.meta.get(self.selected).cloned(),
