@@ -50,7 +50,7 @@ use coqo_protocol::methods::{
     },
     workspace::WorkspaceInfo,
 };
-use coqo_ui::popup::popup;
+use coqo_ui::popup::{dropdown, popup};
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
@@ -1486,17 +1486,10 @@ impl WorktreeSwitcher {
                         .into_any_element(),
                     );
                 }
-                div()
-                    .id("worktree-base-picker")
+                // Keeps the wheel: scrolling the branches never scrolls the
+                // switcher (#795).
+                dropdown("worktree-base-picker", cx)
                     .test_support()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .p(px(4.))
-                    .rounded(m.radius_control)
-                    .bg(p.panel_raised.hsla())
-                    .border_1()
-                    .border_color(p.border_strong.hsla())
                     .child(div().px(px(6.)).py(px(4.)).child(picker.filter.clone()))
                     .child(
                         div()

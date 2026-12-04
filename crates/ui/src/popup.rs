@@ -4,15 +4,16 @@
 //! it never grows taller than the room the window has, its body scrolls
 //! inside it, and the wheel over it never reaches what is behind it (#597).
 //!
-//! Build the card with [`popup`]. The window's size comes from a global kept
+//! Build the card with [`popup`], or with [`dropdown`] for one that opens in
+//! the layout under its button. The window's size comes from a global kept
 //! by [`track_window`], which [`crate::open_window`] calls for every window.
 
 use gpui_kit::{
     App, AppContext as _, Div, ElementId, Entity, Global, InteractiveElement as _, Pixels, Size,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
-use crate::widgets::popover;
+use crate::{theme::ActiveTokens as _, widgets::popover};
 
 /// The gap a popup keeps from the window's edges.
 pub const EDGE: f32 = 8.;
@@ -69,4 +70,26 @@ pub fn popup(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         Some(h) => card.max_h(h),
         None => card,
     }
+}
+
+/// A dropdown that opens in the layout under its button (a form's base
+/// picker) instead of floating over the window: a small raised card for a
+/// filter and a list. Like [`popup`], it swallows the mouse, so the wheel
+/// over it scrolls its own list and never the pane it sits in, even with
+/// the list at an end (#795). The list inside scrolls on its own
+/// (`.max_h(…)`, `.overflow_y_scroll()`).
+pub fn dropdown(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let t = cx.tokens();
+    let (p, m) = (&t.palette, &t.metrics);
+    div()
+        .id(id)
+        .occlude()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .p(px(4.))
+        .rounded(m.radius_control)
+        .bg(p.panel_raised.hsla())
+        .border_1()
+        .border_color(p.border_strong.hsla())
 }

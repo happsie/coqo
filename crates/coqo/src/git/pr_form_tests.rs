@@ -22,8 +22,8 @@ use coqo_ui::{
     Appearance,
     dock::store::MemoryLayoutStore,
     gpui::{
-        AnyWindowHandle, App, AppContext as _, Bounds, Entity, Point, Window, WindowBounds,
-        WindowOptions, px, size,
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Keystroke, Point, Window,
+        WindowBounds, WindowOptions, px, size,
     },
     test::{TestAppContext, TestWindowExt as _},
 };
@@ -162,9 +162,32 @@ impl Ui {
         }
     }
 
-    fn click(&mut self, id: impl Into<coqo_ui::gpui::ElementId>) {
+    fn click(&mut self, id: impl Into<ElementId>) {
         let id = id.into();
         self.frame(|window, cx| window.click(id, cx));
+    }
+
+    fn shows(&mut self, id: impl Into<ElementId>) -> bool {
+        let id = id.into();
+        self.frame(|window, _| window.try_find(id).is_some())
+    }
+
+    fn press(&mut self, keys: &'static str) {
+        self.frame(|window, cx| {
+            window.dispatch_keystroke(Keystroke::parse(keys).unwrap(), cx);
+        });
+    }
+
+    /// Type `text` in the open base dropdown's filter.
+    fn filter_bases(&mut self, text: &str) {
+        let filter = self
+            .read(|f, _| f.base_filter())
+            .expect("the base dropdown is open");
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                filter.update(cx, |i, cx| i.set_text(text.to_owned(), window, cx));
+            })
+            .unwrap();
     }
 
     fn pane(&mut self) -> Entity<GitPane> {
@@ -409,4 +432,55 @@ fn a_base_with_nothing_to_merge_turns_create_off() {
     assert_eq!(why, "loyalty has no commits that release lacks");
     let draft = ui.read(|f, cx| f.cannot_draft(cx)).unwrap();
     assert_eq!(draft, why);
+}
+
+/// #795: the base dropdown has a filter over the remote's branches, like
+/// the "New worktree" form's: typing narrows it, Enter takes the first
+/// branch left, Escape closes it.
+#[test]
+fn the_base_dropdown_filters_the_remotes_branches() {
+    let provider = agent("unused");
+    let mut ui = open(&provider, true);
+    ui.me
+        .git(&["push", "-q", "origin", "main:docs", "main:release/1.0"]);
+    ui.me.git(&["fetch", "-q", "origin"]);
+    ui.show_git();
+    ui.click("git-pr-open");
+    ui.wait_for("the target", |ui| {
+        ui.read(|f, _| matches!(f.target(), Some(Target::Ready(_))))
+    });
+    ui.click("git-pr-base");
+    ui.wait_for("the remote's three branches", |ui| {
+        ui.shows(("git-pr-base-option", 2usize))
+    });
+    assert!(
+        ui.read(|f, _| f.base_filter()).is_some(),
+        "the filter is open"
+    );
+
+    // Case ignored.
+    ui.filter_bases("REL");
+    ui.wait_for("only release/1.0", |ui| {
+        ui.shows(("git-pr-base-option", 0usize)) && !ui.shows(("git-pr-base-option", 1usize))
+    });
+    ui.filter_bases("nothing-like-it");
+    ui.wait_for("no branch", |ui| !ui.shows(("git-pr-base-option", 0usize)));
+
+    // Enter takes the first match and closes the dropdown.
+    ui.filter_bases("rel");
+    ui.press("enter");
+    ui.wait_for("release/1.0", |ui| {
+        ui.read(|f, _| matches!(f.target(), Some(Target::Ready(t)) if t.base == "release/1.0"))
+    });
+    assert!(!ui.shows("git-pr-bases"));
+
+    // Escape closes it without picking.
+    ui.click("git-pr-base");
+    assert!(ui.shows("git-pr-bases"));
+    ui.press("escape");
+    assert!(!ui.shows("git-pr-bases"));
+    assert!(ui.read(|f, _| f.is_open()), "only the dropdown closes");
+    assert!(
+        ui.read(|f, _| matches!(f.target(), Some(Target::Ready(t)) if t.base == "release/1.0"))
+    );
 }
