@@ -495,6 +495,51 @@ async fn a_committed_walkthrough_is_found_at_the_head_and_imported() {
     env.stop();
 }
 
+#[tokio::test]
+async fn a_committed_walkthrough_that_breaks_the_limits_is_not_offered_or_imported() {
+    let env = Env::new().await;
+    let ui = env.ui().await;
+    let theirs = env.open(&ui, &env.seed).await;
+    let mut doc = env.publish(&ui, &theirs, &env.seed).await;
+    doc.step_states.clear();
+    // Two steps with the same id: `walkthroughs/create` would refuse it.
+    let first = doc.steps[0].id.clone();
+    doc.steps[1].id = first;
+    doc.steps[1].depends_on.clear();
+    let text = serde_json::to_string_pretty(&doc).unwrap();
+    {
+        let mut s = env.host.script();
+        s.files.get_mut(&7).unwrap().push(ChangedFile {
+            path: COMMITTED.into(),
+            previous_path: None,
+            status: FileStatus::Added,
+            additions: 40,
+            deletions: 0,
+            patch: Some("@@".into()),
+        });
+        s.contents
+            .insert((COMMITTED.into(), env.head.clone()), text.into_bytes());
+    }
+    assert_eq!(env.find(&ui).await, PrWalkthrough::None);
+
+    env.checkout(&ui).await;
+    let err = ui
+        .request::<ImportWalkthrough>(ImportParams {
+            id: id(),
+            path: COMMITTED.into(),
+        })
+        .await
+        .unwrap_err();
+    match err {
+        ProtocolError::Rpc(e) => {
+            assert_eq!(e.code, codes::INVALID_WALKTHROUGH);
+            assert!(e.message.contains("two steps have the id"), "{}", e.message);
+        }
+        other => panic!("{other:?}"),
+    }
+    env.stop();
+}
+
 // ---- attached to the PR (#234) --------------------------------------------------
 
 mod attached {
@@ -558,13 +603,18 @@ mod attached {
 
     /// A comment on the change request, as its author left it.
     fn comment(env: &Env, body: &str) -> String {
+        comment_by(env, "jonas-b", body)
+    }
+
+    /// A comment on the change request by `login`, after the others.
+    fn comment_by(env: &Env, login: &str, body: &str) -> String {
         let mut s = env.host.script();
         let items = s.conversation.entry(7).or_default();
         let n = items.len() + 1;
         let url = format!("https://github.com/acme/app/pull/7#issuecomment-{n}");
         let c = Comment {
             id: CommentId(format!("theirs-{n}")),
-            author: Some(user("jonas-b")),
+            author: Some(user(login)),
             body: body.into(),
             created_at: 1_795_900_000_000 + n as i64,
             edited_at: None,
@@ -847,6 +897,78 @@ mod attached {
             matches!(&err, ProtocolError::Rpc(e) if e.code == codes::NOT_FOUND),
             "{err:?}"
         );
+        env.stop();
+    }
+
+    #[tokio::test]
+    async fn a_walkthrough_comment_by_someone_else_is_not_offered_or_imported() {
+        let env = Env::new().await;
+        let ui = env.ui().await;
+        let theirs = env.open(&ui, &env.seed).await;
+        let doc = env.publish(&ui, &theirs, &env.seed).await;
+        let authors = comment(&env, &pr_attach::render(&doc, &links(&env)).unwrap());
+        // Anyone can comment: a valid walkthrough by another account, which
+        // claims to be the newest, does not stand in for the author's.
+        let mut other = doc.clone();
+        other.id.0 = "drive-by-0a1b2c3d".into();
+        other.title = "Not the author's".into();
+        other.created_at = doc.created_at + 1_000_000_000;
+        let drive_by = comment_by(
+            &env,
+            "someone-else",
+            &pr_attach::render(&other, &links(&env)).unwrap(),
+        );
+        match env.find(&ui).await {
+            PrWalkthrough::Attached { comment_url, .. } => assert_eq!(comment_url, authors),
+            other => panic!("{other:?}"),
+        }
+
+        env.checkout(&ui).await;
+        let err = ui
+            .request::<ImportWalkthrough>(ImportParams {
+                id: id(),
+                path: drive_by,
+            })
+            .await
+            .unwrap_err();
+        match err {
+            ProtocolError::Rpc(e) => {
+                assert_eq!(e.code, codes::INVALID_WALKTHROUGH);
+                assert!(e.message.contains("someone-else"), "{}", e.message);
+            }
+            other => panic!("{other:?}"),
+        }
+        env.stop();
+    }
+
+    #[tokio::test]
+    async fn the_newest_comment_by_the_hosts_clock_wins_and_the_user_counts() {
+        let env = Env::new().await;
+        let ui = env.ui().await;
+        let theirs = env.open(&ui, &env.seed).await;
+        let mut first = env.publish(&ui, &theirs, &env.seed).await;
+        // Its own data says it is newer; the host says it came first.
+        first.created_at += 1_000_000_000;
+        comment(&env, &pr_attach::render(&first, &links(&env)).unwrap());
+        let mut second = first.clone();
+        second.id.0 = "second-look-0a1b2c3d".into();
+        second.title = "Second look".into();
+        second.created_at = 0;
+        // The signed-in user (the mock's `me`) posted the later one.
+        let url = comment_by(
+            &env,
+            "me",
+            &pr_attach::render(&second, &links(&env)).unwrap(),
+        );
+        match env.find(&ui).await {
+            PrWalkthrough::Attached {
+                comment_url, title, ..
+            } => {
+                assert_eq!(comment_url, url);
+                assert_eq!(title, "Second look");
+            }
+            other => panic!("{other:?}"),
+        }
         env.stop();
     }
 }

@@ -27,7 +27,8 @@ use coqo_protocol::methods::questions::MAX_ANCHOR_LINES;
 use coqo_protocol::methods::walkthroughs::{
     AnchorDraft, CriterionDraft, MAX_NOTE, MAX_RISKS, MAX_STEP_ANCHORS, MAX_STEP_ID, MAX_STEPS,
     MAX_TEXT, MAX_TITLE, MAX_TRIVIAL_HUNKS, Risk, RiskSeverity, ScopeDraft, ScopeKind, StepDraft,
-    StepKind, TrivialHunkDraft, WalkthroughCriterion, WalkthroughDraft, WalkthroughProblem,
+    StepKind, TrivialHunkDraft, Walkthrough, WalkthroughCriterion, WalkthroughDraft,
+    WalkthroughProblem,
 };
 use coqo_protocol::methods::workspace::RootId;
 use serde_json::{Map, Value};
@@ -947,6 +948,107 @@ pub(crate) fn cycles(n: usize, edges: &BTreeMap<usize, Vec<usize>>) -> Vec<Vec<u
         }
     }
     out
+}
+
+/// A repository-relative path that stays inside the repository.
+fn valid_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1024
+        && !path.starts_with('/')
+        && !path.contains(['\\', '\0'])
+        && path
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
+/// The limits `walkthroughs/create` applies, for a stored walkthrough read
+/// from somewhere untrusted: a change request's comment (`pr_attach`) or a
+/// file it commits (`pr_walkthrough`).
+///
+/// # Errors
+///
+/// The first one broken, as a sentence.
+pub(crate) fn stored(w: &Walkthrough) -> Result<(), String> {
+    let n = w.steps.len();
+    if n == 0 || n > MAX_STEPS {
+        return Err(format!(
+            "it has {n} steps; a walkthrough has 1 to {MAX_STEPS}"
+        ));
+    }
+    if w.title.trim().is_empty() || w.title.chars().count() > MAX_TITLE {
+        return Err(format!("its title is empty or over {MAX_TITLE} characters"));
+    }
+    if w.summary.len() > MAX_TEXT {
+        return Err(format!("its summary is over {MAX_TEXT} bytes"));
+    }
+    if w.trivial_hunks.len() > MAX_TRIVIAL_HUNKS {
+        return Err(format!("it lists over {MAX_TRIVIAL_HUNKS} trivial hunks"));
+    }
+    for h in &w.trivial_hunks {
+        if !valid_path(&h.path) {
+            return Err(format!("a trivial hunk has the path {:?}", h.path));
+        }
+    }
+    let mut index = BTreeMap::new();
+    for (i, s) in w.steps.iter().enumerate() {
+        if !valid_id(&s.id) {
+            return Err(format!("step {} has the id {:?}", i + 1, s.id));
+        }
+        if index.insert(s.id.as_str(), i).is_some() {
+            return Err(format!("two steps have the id {:?}", s.id));
+        }
+    }
+    let mut edges = BTreeMap::new();
+    for (i, s) in w.steps.iter().enumerate() {
+        let at = format!("step {:?}", s.id);
+        if s.title.trim().is_empty() || s.title.chars().count() > MAX_TITLE {
+            return Err(format!(
+                "{at} has an empty title or one over {MAX_TITLE} characters"
+            ));
+        }
+        if s.what.len() > MAX_TEXT || s.why.len() > MAX_TEXT {
+            return Err(format!("{at} has text over {MAX_TEXT} bytes"));
+        }
+        if s.anchors.is_empty() || s.anchors.len() > MAX_STEP_ANCHORS {
+            return Err(format!(
+                "{at} has {} anchors; a step has 1 to {MAX_STEP_ANCHORS}",
+                s.anchors.len()
+            ));
+        }
+        for a in &s.anchors {
+            if !valid_path(&a.anchor.path) {
+                return Err(format!("{at} is anchored to the path {:?}", a.anchor.path));
+            }
+            let r = a.anchor.range;
+            if r.end.line < r.start.line || a.anchor.text.len() > MAX_TEXT {
+                return Err(format!(
+                    "{at} has an anchor that is not a range of the file"
+                ));
+            }
+        }
+        if s.risks.len() > MAX_RISKS || s.risks.iter().any(|r| r.text.chars().count() > MAX_NOTE) {
+            return Err(format!("{at} has too many risks, or one too long"));
+        }
+        let mut deps = Vec::new();
+        for d in &s.depends_on {
+            match index.get(d.as_str()) {
+                Some(&j) if j != i => deps.push(j),
+                _ => return Err(format!("{at} depends on {d:?}, which is not another step")),
+            }
+        }
+        edges.insert(i, deps);
+        for c in &s.criteria_refs {
+            if !w.acceptance_criteria.iter().any(|a| &a.id == c) {
+                return Err(format!(
+                    "{at} refers to the criterion {c:?}, which is not listed"
+                ));
+            }
+        }
+    }
+    if !cycles(n, &edges).is_empty() {
+        return Err("its steps depend on each other in a circle".into());
+    }
+    Ok(())
 }
 
 /// The text without whitespace, and the 0-based line of each byte kept.

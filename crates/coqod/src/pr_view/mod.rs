@@ -280,6 +280,31 @@ struct Revs {
     merge_base: String,
 }
 
+/// A change request's commits now, and who may speak for it
+/// ([`PrService::revisions`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revisions {
+    /// The head commit.
+    pub head_sha: String,
+    /// The merge base of the base branch and the head.
+    pub merge_base: String,
+    /// The change request's author's login (absent for a deleted account).
+    pub author: Option<String>,
+    /// The signed-in user's login, when the host could say.
+    pub viewer: Option<String>,
+}
+
+impl Revisions {
+    /// Whether `login` is the change request's author or the signed-in user.
+    pub fn speaks_for_it(&self, login: Option<&str>) -> bool {
+        // Logins are unique regardless of case on the hosts Coqo knows.
+        let same = |who: &Option<String>, l: &str| {
+            who.as_deref().is_some_and(|w| w.eq_ignore_ascii_case(l))
+        };
+        login.is_some_and(|l| same(&self.author, l) || same(&self.viewer, l))
+    }
+}
+
 /// The PR view's routes, over the daemon's code-host registry.
 #[derive(Debug)]
 pub struct PrService {
@@ -352,11 +377,19 @@ impl PrService {
 
     /// The change request's head commit and merge base now, from its host
     /// (one details request; the merge base is memoised), remembered for
-    /// `prs/file` (#109).
-    pub async fn revisions(&self, id: &im::ChangeRef) -> Result<(String, String), ErrorObject> {
+    /// `prs/file` (#109), with who may speak for the change request: its
+    /// author and the signed-in user (#843).
+    pub async fn revisions(&self, id: &im::ChangeRef) -> Result<Revisions, ErrorObject> {
         let (change, host) = self.host(id)?;
         let (d, merge_base) = self.details(&change, host.as_ref()).await?;
-        Ok((d.summary.head_sha, merge_base))
+        // Remembered by the host after the first time.
+        let viewer = host.viewer().await.ok().map(|a| a.login);
+        Ok(Revisions {
+            head_sha: d.summary.head_sha,
+            merge_base,
+            author: d.summary.author.map(|a| a.login),
+            viewer,
+        })
     }
 
     /// `prs/get`.
