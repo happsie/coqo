@@ -40,6 +40,11 @@
 //!   is over (`FINISHED`, `FAILED`, `CANCELLED`).
 //! - **Library classes and the JDK** are `jar:` and `jrt:` virtual
 //!   documents, fetched with `workspace/textDocumentContent`.
+//! - **An expired build** ([`expired`], #817): JetBrains' preview builds
+//!   stop working on a date. One says "This build of kotlin-server has
+//!   expired." on stderr and exits (code 7, which is not documented, so
+//!   the words are the signal). That copy is never restarted, and Coqo
+//!   looks for the next one (for kotlin-lsp, its own install).
 
 use std::path::{Path, PathBuf};
 
@@ -100,6 +105,7 @@ pub fn server() -> ServerDef {
         "JetBrains Toolbox apps: ~/.local/share/JetBrains/Toolbox/apps and ~/Library/Application Support/JetBrains/Toolbox/apps",
     ])
     .accept(accept)
+    .expires(expired)
     .notice(notice)
     .needs(NEEDS, DOCS)
     .per_language()
@@ -360,6 +366,15 @@ fn configure(_def: &ServerDef, cx: &ConfigContext<'_>) -> Configured {
 }
 
 // ---- what it says --------------------------------------------------------------
+
+/// Whether a stderr line says the build has expired: "This build of
+/// kotlin-server has expired." (an old kotlin-lsp on `PATH`, #817), and
+/// the same words from any server of the IntelliJ family. A license that
+/// expired is something else ([`notice`]).
+pub fn expired(line: &str) -> bool {
+    let l = line.to_ascii_lowercase();
+    l.contains("this build of") && l.contains("has expired")
+}
 
 /// `text` and the activation note, as one sentence after another.
 fn with_note(text: &str) -> String {
@@ -777,6 +792,27 @@ mod tests {
             })),
             None
         );
+    }
+
+    /// An old kotlin-lsp's stderr, word for word (#817): only the line
+    /// about the build expiring is the signal, for kotlin-lsp and this
+    /// server alike; a license that expired is a notice instead.
+    #[test]
+    fn an_expired_build_is_known_by_its_words() {
+        assert!(expired("This build of kotlin-server has expired."));
+        assert!(expired("This build of IntelliJ IDEA has expired"));
+        for line in [
+            "WARNING: kotlin-lsp.sh is deprecated and will be removed in a future release. Use bin/intellij-server instead.",
+            "The IDE will now close.",
+            "Please download a new build from https://www.jetbrains.com/",
+            "Your license has expired",
+        ] {
+            assert!(!expired(line), "{line}");
+        }
+        let line = "This build of kotlin-server has expired.";
+        for def in [server(), crate::lang::kotlin::server()] {
+            assert!(def.expired.is_some_and(|f| f(line)), "{}", def.id);
+        }
     }
 
     #[test]

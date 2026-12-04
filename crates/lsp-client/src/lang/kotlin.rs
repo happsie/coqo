@@ -36,6 +36,12 @@
 //!   before the folder's short "Gradle sync failed". A new import clears
 //!   it.
 //!
+//! - **An expired build** ([`intellij::expired`], #817): an old kotlin-lsp
+//!   found first (Homebrew's, on `PATH`) that says "This build of
+//!   kotlin-server has expired." is not restarted; Coqo's own install runs
+//!   instead, installed first if need be, and the row says which copy runs
+//!   and why.
+//!
 //! Its custom notifications (`intellij/importLog`,
 //! `intellij/workspaceImportState`) are read here only: kotlin-lsp is
 //! pre-1.0, so a protocol change touches this module.
@@ -90,6 +96,9 @@ pub fn server() -> ServerDef {
         "/phase",
         &["FINISHED", "FAILED", "CANCELLED"],
     )
+    // An old preview build on `PATH` that has expired is skipped for
+    // Coqo's own (#817).
+    .expires(intellij::expired)
     // A failed import in its own words (#522, #82).
     .notice(notice)
     .keep_first_notice()

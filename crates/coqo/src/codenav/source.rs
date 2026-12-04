@@ -251,6 +251,8 @@ mod unit {
             stalled: false,
             log: None,
             ask: None,
+            note: None,
+            expired: false,
         }
     }
 

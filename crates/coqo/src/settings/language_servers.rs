@@ -457,6 +457,15 @@ impl LanguageServersPage {
                 .text_color(p.text_muted.hsla())
                 .child(text)
         });
+        // Which copy runs and why another was skipped (#817).
+        let note = s.note.clone().map(|text| {
+            div()
+                .id(id("note"))
+                .test_support()
+                .text_size(t.metrics.text_xs)
+                .text_color(p.text_muted.hsla())
+                .child(text)
+        });
         let mut buttons = div().flex().flex_wrap().items_center().gap(px(8.));
         for action in actions(s) {
             let server = s.id.clone();
@@ -477,6 +486,7 @@ impl LanguageServersPage {
             .rounded(px(16.))
             .bg(p.panel_raised.hsla())
             .child(title)
+            .children(note)
             .children(bar)
             .children(confirm_line)
             .children(blocked)

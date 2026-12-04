@@ -1232,6 +1232,12 @@ pub struct CommandInfo {
     /// What was tried, in order, when it is missing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tried: Vec<String>,
+    /// Copies found that said their build has expired (#817: an old
+    /// kotlin-lsp on `PATH`), in the order found. They are skipped, unless
+    /// `path` is one of them (the user's setting names it, or it is Coqo's
+    /// own): then it doesn't run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expired: Vec<String>,
 }
 
 /// How Coqo can install a missing server (#452).

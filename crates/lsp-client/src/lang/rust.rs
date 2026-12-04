@@ -762,6 +762,7 @@ mod tests {
                 probe: false,
                 home: None,
                 project: Vec::new(),
+                expired: Vec::new(),
             },
         );
         assert!(r.is_missing(), "{r:?}");
@@ -773,6 +774,7 @@ mod tests {
             probe: false,
             home: None,
             project: Vec::new(),
+            expired: Vec::new(),
         };
         let def = server();
         let r = resolve(&def, &lookup);

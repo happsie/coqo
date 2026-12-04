@@ -14,7 +14,11 @@
 //! user's own installs in known places ([`ServerDef::locate`]: a VS Code
 //! extension's folder), then the Coqo-managed install under
 //! `<data>/language-servers/<id>/<version>/` (#452). A program the server's
-//! check rejects ([`ServerDef::accept`]) is skipped. [`Resolution`] says
+//! check rejects ([`ServerDef::accept`]) is skipped, and so is a copy that
+//! said its build has expired ([`ServerDef::expired`], #817: an old
+//! kotlin-lsp on `PATH`), so Coqo's own runs instead; one the user's
+//! setting names, or Coqo's own, is kept and said to have expired, never
+//! run ([`Resolution::runs_expired`]). [`Resolution`] says
 //! which won (`user`, `path`, `known`, `managed`) or what was tried when
 //! none did: the "missing" state the bolt and the installer act on.
 //!
@@ -243,6 +247,12 @@ pub type LocateFn = fn(home: &Path) -> Vec<PathBuf>;
 /// (the free kotlin-lsp is also called `intellij-server`), and the program
 /// is skipped. Blocking (it may read the install's files).
 pub type AcceptFn = fn(program: &Path) -> Result<(), String>;
+
+/// Whether a line a server wrote to stderr says its build has expired
+/// (#817: the IntelliJ family's "This build of kotlin-server has
+/// expired."). Such a copy never runs again: it is not restarted, and
+/// [`resolve`] skips it for the next copy found.
+pub type ExpiredFn = fn(line: &str) -> bool;
 
 /// Something a running server says, for [`NoticeFn`].
 #[derive(Clone, Copy, Debug)]
@@ -900,6 +910,8 @@ pub struct ServerDef {
     pub known_places: Vec<String>,
     /// Checks that a program found is this server.
     pub accept: Option<AcceptFn>,
+    /// Reads its stderr for a build that has expired (#817).
+    pub expired: Option<ExpiredFn>,
     /// Turns what it says into a notice for the user.
     pub notice: Option<NoticeFn>,
     /// Turns what it says into a one-click question for the user.
@@ -960,6 +972,7 @@ impl ServerDef {
             locate: None,
             known_places: Vec::new(),
             accept: None,
+            expired: None,
             notice: None,
             notice_keeps_cause: false,
             ask: None,
@@ -1154,6 +1167,14 @@ impl ServerDef {
     /// Skip programs `accept` rejects.
     pub fn accept(mut self, accept: AcceptFn) -> Self {
         self.accept = Some(accept);
+        self
+    }
+
+    /// A copy that says on stderr that it has expired ([`ExpiredFn`]) is
+    /// unusable: not restarted, and skipped when Coqo looks for the server
+    /// again (#817).
+    pub fn expires(mut self, expired: ExpiredFn) -> Self {
+        self.expired = Some(expired);
         self
     }
 
@@ -1437,6 +1458,11 @@ pub struct Resolution {
     pub version: Option<String>,
     /// What was tried, in order.
     pub tried: Vec<String>,
+    /// Copies found that have expired ([`Lookup::expired`]), in the order
+    /// found: skipped, unless one is the user's setting or Coqo's own
+    /// install, which is then [`program`](Self::program) and must not run
+    /// ([`runs_expired`](Self::runs_expired)).
+    pub expired: Vec<PathBuf>,
 }
 
 impl Resolution {
@@ -1444,6 +1470,68 @@ impl Resolution {
     pub fn is_missing(&self) -> bool {
         self.program.is_none()
     }
+
+    /// Whether the program found has expired: the user's setting names it,
+    /// so nothing replaces it silently, or it is Coqo's own install, which
+    /// only a newer Coqo updates.
+    pub fn runs_expired(&self) -> bool {
+        self.program
+            .as_ref()
+            .is_some_and(|p| self.expired.contains(p))
+    }
+
+    /// What to say about its expired copies (#817), if any
+    /// ([`expired_note`]).
+    pub fn expired_note(&self, def: &ServerDef) -> Option<(String, bool)> {
+        expired_note(&def.id, &self.expired, self.program.as_deref(), self.source)
+    }
+}
+
+/// What a server's row says about its expired copies (#817), from the
+/// copies found that expired, the program in use and where it was found:
+/// `(text, in_use)`, `in_use` being whether the program in use is one of
+/// them (then it can't run). `None` when none expired.
+///
+/// - Yours, named by the setting: "Your kotlin-lsp at <path> has expired:
+///   update it, or clear lsp.kotlin-lsp.command."
+/// - Coqo's own: "Coqo's kotlin-lsp has expired: update Coqo."
+/// - Another runs instead: "Your kotlin-lsp at <path> has expired; using
+///   Coqo's." (or "; using <path>.")
+/// - None runs: "Your kotlin-lsp at <path> has expired."
+pub fn expired_note(
+    id: &str,
+    expired: &[PathBuf],
+    program: Option<&Path>,
+    source: Option<CommandSource>,
+) -> Option<(String, bool)> {
+    let first = expired.first()?;
+    if let Some(p) = program.filter(|p| expired.iter().any(|e| e == p)) {
+        let text = match source {
+            Some(CommandSource::User) => format!(
+                "Your {id} at {} has expired: update it, or clear {}.",
+                p.display(),
+                setting_key(id)
+            ),
+            Some(CommandSource::Managed) => format!("Coqo's {id} has expired: update Coqo."),
+            _ => format!("{id} at {} has expired: update it.", p.display()),
+        };
+        return Some((text, true));
+    }
+    let text = match (program, source) {
+        (Some(_), Some(CommandSource::Managed)) => {
+            format!(
+                "Your {id} at {} has expired; using Coqo's.",
+                first.display()
+            )
+        }
+        (Some(p), _) => format!(
+            "Your {id} at {} has expired; using {}.",
+            first.display(),
+            p.display()
+        ),
+        (None, _) => format!("Your {id} at {} has expired.", first.display()),
+    };
+    Some((text, false))
 }
 
 /// Where to look for a server's command.
@@ -1463,6 +1551,37 @@ pub struct Lookup {
     /// Project folders for [`ServerDef::project_bins`], nearest first: a
     /// server's root and the folders above it, up to the workspace root.
     pub project: Vec<PathBuf>,
+    /// Programs that said their build has expired ([`ServerDef::expired`],
+    /// #817), as they were found. A copy that is one of them (following
+    /// symlinks) is skipped for the next, unless the user's setting names
+    /// it or it is Coqo's own install ([`Resolution::expired`]).
+    pub expired: Vec<PathBuf>,
+}
+
+impl Lookup {
+    /// Whether `program` is one of the copies that expired, following
+    /// symlinks: a Homebrew link and the file it points at are one copy.
+    fn has_expired(&self, program: &Path) -> bool {
+        if self.expired.is_empty() {
+            return false;
+        }
+        let real = std::fs::canonicalize(program).ok();
+        self.expired
+            .iter()
+            .any(|e| e == program || (real.is_some() && std::fs::canonicalize(e).ok() == real))
+    }
+}
+
+/// Whether `program` has expired ([`Lookup::expired`]): then it is noted
+/// in `r` and skipped.
+fn skip_expired(lookup: &Lookup, program: &Path, r: &mut Resolution) -> bool {
+    if !lookup.has_expired(program) {
+        return false;
+    }
+    r.tried
+        .push(format!("{}: skipped, it has expired", program.display()));
+    r.expired.push(program.to_path_buf());
+    true
 }
 
 /// The first of `def`'s project bins in `folders` (nearest first) that is
@@ -1524,8 +1643,9 @@ fn accepted(def: &ServerDef, program: &Path, r: &mut Resolution) -> bool {
 
 /// Resolve `def`'s command: the user's override, then the project's own
 /// copy ([`ServerDef::project_bins`]), then `PATH` (and its probe), then the user's installs in known places, then the managed
-/// install folder; a program [`ServerDef::accept`] rejects is skipped.
-/// Blocking (it may stat files and run the probe): call it off the async
+/// install folder; a program [`ServerDef::accept`] rejects is skipped, and
+/// so is one that has expired ([`Lookup::expired`]) unless the setting
+/// names it or it is Coqo's own. Blocking (it may stat files and run the probe): call it off the async
 /// workers.
 pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
     let mut r = Resolution::default();
@@ -1544,6 +1664,11 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
         r.tried
             .push(format!("setting {} = {user}", setting_key(&def.id)));
         if let Some(p) = found.filter(|p| accepted(def, p, &mut r)) {
+            // Expired, it is still the user's pick: said, never replaced
+            // behind their back.
+            if lookup.has_expired(&p) {
+                r.expired.push(p.clone());
+            }
             r.program = Some(p);
             r.source = Some(CommandSource::User);
             return r;
@@ -1555,7 +1680,10 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
         for folder in &lookup.project {
             for bin in &def.project_bins {
                 let p = folder.join(bin);
-                if is_executable(&p) && accepted(def, &p, &mut r) {
+                if is_executable(&p)
+                    && !skip_expired(lookup, &p, &mut r)
+                    && accepted(def, &p, &mut r)
+                {
                     r.program = Some(p);
                     r.source = Some(CommandSource::Project);
                     return r;
@@ -1571,8 +1699,9 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
                     .push(format!("{} is {launcher}'s proxy: skipped", p.display()));
                 break;
             }
-            // A program it rejects may be followed by the right one.
-            if !accepted(def, &p, &mut r) {
+            // A program it rejects, or one that expired, may be followed by
+            // the right one.
+            if skip_expired(lookup, &p, &mut r) || !accepted(def, &p, &mut r) {
                 continue;
             }
             r.program = Some(p);
@@ -1594,7 +1723,7 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
             && out.status.success()
         {
             let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-            if is_executable(&p) {
+            if is_executable(&p) && !skip_expired(lookup, &p, &mut r) {
                 r.program = Some(p);
                 r.source = Some(CommandSource::Path);
                 return r;
@@ -1608,7 +1737,7 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
             r.tried.extend(def.known_places.iter().cloned());
         }
         for p in locate(home) {
-            if is_executable(&p) && accepted(def, &p, &mut r) {
+            if is_executable(&p) && !skip_expired(lookup, &p, &mut r) && accepted(def, &p, &mut r) {
                 r.program = Some(p);
                 r.source = Some(CommandSource::Known);
                 return r;
@@ -1625,6 +1754,11 @@ pub fn resolve(def: &ServerDef, lookup: &Lookup) -> Resolution {
         // one, else the newest still there; never a staging folder.
         let found = crate::managed::pick(managed, &def.id, recipe.version(), &recipe.entry());
         if let Some((version, p)) = found {
+            // Expired, it is still Coqo's: installing again would fetch the
+            // same build, so the row says to update Coqo instead.
+            if lookup.has_expired(&p) {
+                r.expired.push(p.clone());
+            }
             r.program = Some(p);
             r.source = Some(CommandSource::Managed);
             r.version = Some(version);
@@ -1756,6 +1890,7 @@ mod tests {
             probe: false,
             home: None,
             project: Vec::new(),
+            expired: Vec::new(),
         };
         let r = resolve(&def, &lookup);
         assert!(r.is_missing());
@@ -1917,5 +2052,122 @@ mod tests {
             lookup.user = Some(bin.join(name).display().to_string());
             assert_eq!(resolve(&def, &lookup).source, Some(CommandSource::User));
         }
+    }
+
+    /// An expired kotlin-lsp on `PATH` (#817), a Homebrew link to the file
+    /// that said so, is skipped for the next copy and then Coqo's own; the
+    /// user's setting and Coqo's own are kept and said to have expired.
+    #[test]
+    fn an_expired_copy_is_skipped_unless_it_is_the_setting_or_coqos() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = |p: &Path| {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let def = Registry::builtin()
+            .get("kotlin-lsp")
+            .unwrap()
+            .as_ref()
+            .clone();
+        let cellar = dir.path().join("Cellar/kotlin-lsp/262/kotlin-lsp.sh");
+        exe(&cellar);
+        let brew = dir.path().join("brew");
+        std::fs::create_dir_all(&brew).unwrap();
+        std::os::unix::fs::symlink(&cellar, brew.join("kotlin-lsp")).unwrap();
+        let other = dir.path().join("other");
+        exe(&other.join("kotlin-lsp"));
+        let managed = dir.path().join("language-servers");
+        let mut lookup = Lookup {
+            path: Some(std::env::join_paths([&brew, &other]).unwrap()),
+            managed: Some(managed.clone()),
+            ..Lookup::default()
+        };
+        assert_eq!(
+            resolve(&def, &lookup).program,
+            Some(brew.join("kotlin-lsp"))
+        );
+
+        // The file the link leads to said it: the link is that copy.
+        lookup.expired = vec![cellar.clone()];
+        let r = resolve(&def, &lookup);
+        assert_eq!(r.program, Some(other.join("kotlin-lsp")));
+        assert_eq!(r.expired, [brew.join("kotlin-lsp")]);
+        assert!(!r.runs_expired());
+        assert!(
+            r.tried
+                .iter()
+                .any(|t| t.ends_with("kotlin-lsp: skipped, it has expired")),
+            "{:?}",
+            r.tried
+        );
+        let (note, in_use) = r.expired_note(&def).unwrap();
+        assert!(!in_use);
+        assert_eq!(
+            note,
+            format!(
+                "Your kotlin-lsp at {} has expired; using {}.",
+                brew.join("kotlin-lsp").display(),
+                other.join("kotlin-lsp").display()
+            )
+        );
+
+        // Nothing else on PATH: Coqo's own, once installed.
+        lookup.path = Some(brew.clone().into_os_string());
+        let r = resolve(&def, &lookup);
+        assert!(r.is_missing());
+        assert_eq!(
+            r.expired_note(&def).unwrap().0,
+            format!(
+                "Your kotlin-lsp at {} has expired.",
+                brew.join("kotlin-lsp").display()
+            )
+        );
+        let recipe = def.install.as_ref().unwrap();
+        let ours = managed
+            .join("kotlin-lsp")
+            .join(recipe.version())
+            .join(recipe.entry());
+        exe(&ours);
+        let r = resolve(&def, &lookup);
+        assert_eq!(
+            (r.program.as_deref(), r.source),
+            (Some(ours.as_path()), Some(CommandSource::Managed))
+        );
+        assert_eq!(
+            r.expired_note(&def).unwrap().0,
+            format!(
+                "Your kotlin-lsp at {} has expired; using Coqo's.",
+                brew.join("kotlin-lsp").display()
+            )
+        );
+
+        // Named by the setting, it stays: it doesn't run, and says why.
+        lookup.user = Some(cellar.display().to_string());
+        let r = resolve(&def, &lookup);
+        assert_eq!(r.source, Some(CommandSource::User));
+        assert!(r.runs_expired());
+        let (note, in_use) = r.expired_note(&def).unwrap();
+        assert!(in_use);
+        assert!(
+            note.contains("update it, or clear lsp.kotlin-lsp.command"),
+            "{note}"
+        );
+
+        // Coqo's own expired too: installing it again would fetch the
+        // same build, so it stays, and says to update Coqo.
+        lookup.user = None;
+        lookup.expired.push(ours.clone());
+        let r = resolve(&def, &lookup);
+        assert_eq!(r.source, Some(CommandSource::Managed));
+        assert!(r.runs_expired());
+        assert_eq!(
+            r.expired_note(&def).unwrap().0,
+            "Coqo's kotlin-lsp has expired: update Coqo."
+        );
+
+        // Nothing expired: nothing said.
+        assert_eq!(resolve(&def, &Lookup::default()).expired_note(&def), None);
     }
 }

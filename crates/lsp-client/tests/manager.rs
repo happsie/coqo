@@ -2032,3 +2032,183 @@ async fn what_a_server_needs_is_provided_first_and_a_failure_says_why() {
         mgr.shutdown().await;
     }
 }
+
+/// Writes an executable script.
+fn script(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A copy of a server whose build has expired, as an old kotlin-lsp on
+/// `PATH` behaves (#817): after a moment of start-up, its deprecation
+/// warning, the expiry, then exit 7. Each run adds a line to `runs`.
+fn expired_server(path: &Path, runs: &Path) {
+    script(
+        path,
+        &format!(
+            "#!/bin/sh\necho run >> '{}'\nsleep 0.2\n\
+             echo 'WARNING: kotlin-lsp.sh is deprecated and will be removed in a future release. Use bin/intellij-server instead.' >&2\n\
+             echo 'This build of kotlin-server has expired.' >&2\n\
+             echo 'The IDE will now close.' >&2\n\
+             echo 'Please download a new build from https://example.invalid/' >&2\n\
+             exit 7\n",
+            runs.display()
+        ),
+    );
+}
+
+/// How many times a script of [`expired_server`] ran.
+fn runs(path: &Path) -> usize {
+    std::fs::read_to_string(path).map_or(0, |t| t.lines().count())
+}
+
+/// #817: an expired kotlin-lsp found first, on `PATH`, said so on stderr
+/// and exited 7, and was restarted until the supervisor gave up; Kotlin
+/// never ran. Now it runs once: the instance is `Missing` (the daemon
+/// installs Coqo's own), and once Coqo's is there it runs, the server's
+/// info naming the copy skipped. One the user's setting names is not
+/// replaced: it runs once and fails, saying it expired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_copy_is_not_restarted_and_coqos_runs_instead() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let (config, old, old_runs, managed) = expiring(&base);
+    let host = DiskHost::new();
+    let f = Fixture::with_host(config, &[("a.ma", A)], Arc::clone(&host));
+    f.open("a.ma", A);
+
+    // It runs once; then the instance is Missing, saying which copy
+    // expired.
+    f.mgr.start(WS, "kt").await.unwrap();
+    f.wait_state("kt", ServerState::Missing).await;
+    let info = f.mgr.mgr_info().await;
+    assert_eq!(info.command.source, None, "{info:?}");
+    assert_eq!(info.command.expired, [old.display().to_string()]);
+    assert_eq!(
+        info.instances[0].message.as_deref(),
+        Some(format!("Your kt at {} has expired.", old.display()).as_str())
+    );
+    assert_eq!(f.mgr.expired_programs(), std::slice::from_ref(&old));
+    assert_eq!(runs(&old_runs), 1, "not restarted");
+
+    // Coqo's own installed (as the daemon's installer does): it runs.
+    install_managed(&managed);
+    f.mgr.forget_resolution("kt");
+    f.mgr.start(WS, "kt").await.unwrap();
+    f.wait_state("kt", ServerState::Ready).await;
+    let info = f.mgr.mgr_info().await;
+    assert_eq!(info.command.source, Some(CommandSource::Managed));
+    assert_eq!(info.command.expired, [old.display().to_string()]);
+    assert_eq!(f.mock_text("kt", "a.ma").await["text"], json!(A));
+
+    // The user's own pick that has expired is said, and never replaced.
+    let (mine, mine_runs) = (base.join("mine/kotlin-lsp"), base.join("mine.runs"));
+    expired_server(&mine, &mine_runs);
+    host.set_override("kt", &mine.display().to_string());
+    f.mgr.stop(WS, "kt").await.unwrap();
+    f.mgr.start(WS, "kt").await.unwrap();
+    f.wait_state("kt", ServerState::Failed).await;
+    let info = f.mgr.mgr_info().await;
+    assert_eq!(info.command.source, Some(CommandSource::User));
+    assert_eq!(info.command.path, Some(mine.display().to_string()));
+    assert_eq!(
+        info.instances[0].message.as_deref(),
+        Some(
+            format!(
+                "Your kt at {} has expired: update it, or clear lsp.kt.command.",
+                mine.display()
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(runs(&mine_runs), 1, "not restarted");
+    // Started again, it doesn't run again.
+    f.mgr.start(WS, "kt").await.unwrap();
+    f.wait_state("kt", ServerState::Failed).await;
+    assert_eq!(runs(&mine_runs), 1);
+    assert_eq!(runs(&old_runs), 1);
+}
+
+/// #817, with Coqo's own already installed: the same instance moves on to
+/// it at once, and what the expired copy said on its way out is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_copy_gives_way_to_coqos_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(tmp.path()).unwrap();
+    let (config, old, old_runs, managed) = expiring(&base);
+    install_managed(&managed);
+    let f = Fixture::with(config, &[("a.ma", A)]);
+    f.open("a.ma", A);
+    // Found first on PATH.
+    assert_eq!(
+        f.mgr.mgr_info().await.command.path,
+        Some(old.display().to_string())
+    );
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+    f.mgr.start(WS, "kt").await.unwrap();
+    f.wait_state("kt", ServerState::Ready).await;
+    let info = f.mgr.mgr_info().await;
+    assert_eq!(info.command.source, Some(CommandSource::Managed));
+    assert_eq!(info.command.expired, [old.display().to_string()]);
+    assert_eq!(info.instances.len(), 1);
+    assert_eq!(info.instances[0].message, None, "{info:?}");
+    assert_eq!(runs(&old_runs), 1, "not restarted");
+    // It never went down on the way.
+    while let Ok(Some(Ok(e))) = tokio::time::timeout(Duration::from_millis(50), events.next()).await
+    {
+        if let LspEvent::State { state, .. } = e.event {
+            assert!(
+                !matches!(
+                    state,
+                    ServerState::Failed | ServerState::Missing | ServerState::Restarting
+                ),
+                "{state:?}"
+            );
+        }
+    }
+}
+
+/// Coqo's own copy of [`expiring`]'s server: the mock.
+fn install_managed(managed: &Path) {
+    script(
+        &managed.join("kt/1.0/server/bin/intellij-server"),
+        &format!("#!/bin/sh\nexec '{MOCK}' \"$@\"\n"),
+    );
+}
+
+/// A manager under `base` with server `kt`, which Coqo installs, whose
+/// copy on `PATH` has expired ([`expired_server`]): the config, that copy,
+/// its runs file, and the managed folder.
+fn expiring(base: &Path) -> (ManagerConfig, PathBuf, PathBuf, PathBuf) {
+    use coqo_lsp_client::lang::intellij;
+    use coqo_lsp_client::registry::InstallRecipe;
+    let (bin, managed) = (base.join("bin"), base.join("language-servers"));
+    let (old, old_runs) = (bin.join("coqo-test-kotlin"), base.join("old.runs"));
+    expired_server(&old, &old_runs);
+    let def = ServerDef::new(
+        "kt",
+        "Kotlin (test)",
+        "coqo-test-kotlin",
+        vec![DocumentFilter::new("mock", &["*.ma"])],
+    )
+    .args(&["--name", "kt"])
+    .roots(RootMode::Nearest, &["mock.root"])
+    .install(
+        InstallRecipe::Archive {
+            url_template: "https://example.invalid/{asset}".into(),
+            version: "1.0".into(),
+            assets: Vec::new(),
+            entry: "server/bin/intellij-server".into(),
+        },
+        None,
+    )
+    .expires(intellij::expired);
+    let mut config = config(vec![def]);
+    config.path_env = Some(bin.clone().into_os_string());
+    config.managed_dir = Some(managed.clone());
+    // A restart, if one came, would come long after the expiry is read.
+    config.restart.backoff.initial = Duration::from_secs(3);
+    (config, old, old_runs, managed)
+}

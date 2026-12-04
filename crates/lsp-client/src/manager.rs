@@ -24,6 +24,12 @@
 //! - **Stale requests.** A newer request of the same kind from the same
 //!   caller cancels the older one ([`Caller`]); the server gets
 //!   `$/cancelRequest`.
+//! - **An expired build** (#817): a server whose stderr says its build has
+//!   expired ([`ServerDef::expired`]) is not restarted. Its program is
+//!   remembered as expired (until the file changes), and the instance looks
+//!   for its server again, skipping it: another copy runs, or the instance
+//!   is `Missing` for the daemon to install Coqo's own. One the user's
+//!   setting names, or Coqo's own install, is `Failed` and says so.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -297,6 +303,9 @@ struct Status {
     ask: Option<coqo_protocol::methods::lsp::Ask>,
     /// Its last lines on stderr, for the message when it exits.
     stderr: VecDeque<String>,
+    /// What the running process said on stderr when its build has expired
+    /// ([`ServerDef::expired`], #817).
+    expired: Option<String>,
     /// Starting or loading, it has said nothing for
     /// [`ManagerConfig::stall_after`].
     stalled: bool,
@@ -348,6 +357,9 @@ struct Instance {
     idle_since: Mutex<Option<Instant>>,
     /// Its log (#516), once it runs.
     log: Mutex<Option<Arc<ServerLog>>>,
+    /// The supervisor's number of the last process whose exit its stderr
+    /// reader has seen: all it wrote has been read by then.
+    exited: watch::Sender<Option<u32>>,
 }
 
 impl Instance {
@@ -413,6 +425,15 @@ struct State {
     /// server (#687): each once, so a server that still lacks it says so
     /// instead of restarting again and again.
     remedied: HashSet<(String, String, String)>,
+    /// Programs that said their build has expired (#817), as found, with
+    /// the modification time of the file they lead to then: one changed
+    /// since (an update in place) is tried again.
+    expired: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+}
+
+/// The modification time of the file `program` leads to.
+fn modified(program: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(program).and_then(|m| m.modified()).ok()
 }
 
 /// Every language server of every workspace.
@@ -684,6 +705,7 @@ impl LspManager {
             probe: self.config.probe,
             home: self.config.home.clone(),
             project,
+            expired: self.expired_programs(),
         };
         let d = Arc::clone(def);
         let r = tokio::task::spawn_blocking(move || resolve(&d, &lookup))
@@ -834,6 +856,26 @@ impl LspManager {
         self.state().resolved.retain(|(s, _), _| s != server);
     }
 
+    /// The programs that said their build has expired (#817), as found:
+    /// [`resolve`] skips them ([`Lookup::expired`]). One whose file changed
+    /// since (updated in place) is forgotten, and tried again. Blocking
+    /// (it stats the files), briefly.
+    pub fn expired_programs(&self) -> Vec<PathBuf> {
+        let mut st = self.state();
+        st.expired.retain(|(p, at)| modified(p) == *at);
+        st.expired.iter().map(|(p, _)| p.clone()).collect()
+    }
+
+    /// `program` said its build has expired: skip it from now on, and look
+    /// for every server again.
+    pub fn mark_expired(&self, program: &Path) {
+        let mut st = self.state();
+        if !st.expired.iter().any(|(p, _)| p == program) {
+            st.expired.push((program.to_path_buf(), modified(program)));
+        }
+        st.resolved.clear();
+    }
+
     /// The workspaces `server` is enabled in.
     pub fn enabled_in(&self, server: &str) -> Vec<String> {
         self.state()
@@ -883,6 +925,7 @@ impl LspManager {
             collected: Mutex::default(),
             idle_since: Mutex::default(),
             log: Mutex::default(),
+            exited: watch::Sender::new(None),
         });
         st.instances.insert(key, Arc::clone(&inst));
         drop(st);
@@ -1000,6 +1043,7 @@ impl LspManager {
                 } else {
                     Vec::new()
                 },
+                expired: r.expired.iter().map(|p| p.display().to_string()).collect(),
             },
             install: def.install_info(),
             enabled,
@@ -3852,12 +3896,21 @@ fn follow_stderr(
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             };
-            let ChildEvent::Output(out) = event else {
-                continue;
+            let out = match event {
+                ChildEvent::Output(out) => out,
+                // Its output has all been read by now.
+                ChildEvent::Exited { instance, .. } => {
+                    inst.exited.send_replace(Some(instance));
+                    continue;
+                }
+                _ => continue,
             };
             let line = out.line.trim();
             if out.stream != OutputStream::Stderr || line.is_empty() {
                 continue;
+            }
+            if inst.def.expired.is_some_and(|f| f(line)) {
+                inst.status().expired = Some(line.to_owned());
             }
             if let Some(log) = inst.log.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 log.stderr(line);
@@ -3967,17 +4020,63 @@ async fn provide_needs(
     result
 }
 
+/// What [`run`] leaves an instance to do next.
+enum Next {
+    /// It is down (stopped, failed, missing) or was stopped.
+    Done,
+    /// Its program has expired (#817): look for its server again.
+    Again,
+}
+
+/// How long the stderr of a process that ended may take to be read to its
+/// end, before deciding whether it said its build has expired.
+const EXIT_READ: Duration = Duration::from_secs(5);
+
 async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
+    while let Next::Again = run(Arc::clone(&mgr), Arc::clone(&inst)).await {}
+}
+
+/// Whether process `instance` of `inst`, which has ended, said its build
+/// has expired: decided once its stderr has been read to the end (its
+/// exit), or after [`EXIT_READ`].
+async fn said_expired(inst: &Instance, instance: u32) -> bool {
+    if inst.def.expired.is_none() {
+        return false;
+    }
+    let mut exited = inst.exited.subscribe();
+    let _ = tokio::time::timeout(
+        EXIT_READ,
+        exited.wait_for(|e| e.is_some_and(|n| n >= instance)),
+    )
+    .await;
+    inst.status().expired.is_some()
+}
+
+/// Resolve `inst`'s server and run it until it is down or stopped, or its
+/// program has expired.
+async fn run(mgr: Arc<LspManager>, inst: Arc<Instance>) -> Next {
     let weak = Arc::downgrade(&mgr);
     mgr.set_state(&inst, ServerState::Starting, None);
     let folders = mgr.project_folders(&inst.key.0, Some(&inst.key.2));
     let resolution = mgr.resolution(&inst.def, folders).await;
+    let note = resolution.expired_note(&inst.def).map(|(text, _)| text);
     let Some(program) = resolution.program.clone() else {
-        let why = format!("not installed: tried {}", resolution.tried.join(", "));
+        // The expired copy skipped says why, more than where else it was
+        // looked for.
+        let why =
+            note.unwrap_or_else(|| format!("not installed: tried {}", resolution.tried.join(", ")));
         mgr.set_state(&inst, ServerState::Missing, Some(why.clone()));
         inst.phase.send_replace(Phase::Down(why));
-        return;
+        return Next::Done;
     };
+    // The user's own pick, or Coqo's install, that has expired: said, not
+    // run, and not replaced behind the user's back (#817).
+    if resolution.runs_expired() {
+        let why = note.unwrap_or_else(|| format!("{} has expired", program.display()));
+        mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
+        inst.phase.send_replace(Phase::Down(why));
+        return Next::Done;
+    }
     let def = Arc::clone(&inst.def);
     // What it needs first (#687): a managed runtime, a file to check.
     if def.prepare.is_some() {
@@ -3985,13 +4084,13 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         // folder is cleaned up by the next one.
         let provided = tokio::select! {
             r = provide(&mgr, &inst, &program) => r,
-            () = inst.stop.cancelled() => return,
+            () = inst.stop.cancelled() => return Next::Done,
         };
         if let Err(why) = provided {
             tracing::warn!(server = %def.id, why = %why, "a language server's needs were not met");
             mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
             inst.phase.send_replace(Phase::Down(why));
-            return;
+            return Next::Done;
         }
     }
     // The hooks' work before the process starts (#819: the Kotlin class
@@ -4006,6 +4105,7 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         })
         .await;
     }
+    let resolved = program.clone();
     // How this instance runs: its arguments may depend on its root (JDT
     // LS's `-data`, #465) and on the program found.
     let launch = {
@@ -4031,7 +4131,7 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             tracing::warn!(server = %def.id, why = %why, "a language server cannot run");
             mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
             inst.phase.send_replace(Phase::Down(why));
-            return;
+            return Next::Done;
         }
     };
     // Its log, begun afresh (#516); a watchdog for silence while it starts
@@ -4077,10 +4177,13 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             let why = format!("cannot start: {e}");
             mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
             inst.phase.send_replace(Phase::Down(why));
-            return;
+            return Next::Done;
         }
     };
     let status = handle.watch_status();
+    // A new child: its processes are numbered from 0 again.
+    inst.exited.send_replace(None);
+    inst.status().expired = None;
     follow_stderr(&weak, &inst, handle.subscribe());
     // Cancelled once the server was asked to shut down (or is to be
     // stopped before it started): then the process group is stopped.
@@ -4104,12 +4207,15 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         });
         rx
     };
+    // Its build has expired (#817): it is not restarted.
+    let mut expired = false;
     loop {
         let io = tokio::select! {
             io = io_rx.recv() => io,
             () = inst.stop.cancelled() => None,
         };
         let Some(io) = io else { break };
+        let process = io.instance;
         let generation = mgr.generations.fetch_add(1, Ordering::AcqRel) + 1;
         {
             let st = status.borrow().clone();
@@ -4169,7 +4275,8 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(server = %def.id, error = %e, "a language server did not initialize");
-                // Wait for the process to go; the supervisor restarts it.
+                // Wait for the process to go; the supervisor restarts it,
+                // unless its build has expired.
                 conn.closed().await;
                 // A server that exits before it answers `initialize` says
                 // why on its way out (#818): its exit code and last words,
@@ -4188,6 +4295,10 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
                     e.to_string()
                 };
                 inst.status().message = Some(message);
+                if said_expired(&inst, process).await {
+                    expired = true;
+                    break;
+                }
                 continue;
             }
         };
@@ -4247,6 +4358,10 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             reaped.wait_for(|s| !matches!(s.state, ChildState::Running { .. })),
         )
         .await;
+        if said_expired(&inst, process).await {
+            expired = true;
+            break;
+        }
         let exit = status.borrow().last_exit.map(|e| e.to_string());
         let restarts = status.borrow().restarts;
         let said = {
@@ -4275,6 +4390,22 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         .await;
         mgr.set_state(&inst, ServerState::Stopped, None);
         inst.phase.send_replace(Phase::Down("stopped".into()));
+    } else if expired {
+        // Stopped before the supervisor's next try, then looked for again
+        // without this copy.
+        let mut st = status.clone();
+        let _ = tokio::time::timeout(
+            mgr.config.shutdown_timeout * 2,
+            st.wait_for(|s| s.state.is_terminal()),
+        )
+        .await;
+        let said = inst.status().expired.take().unwrap_or_default();
+        tracing::warn!(server = %def.id, program = %resolved.display(), said = %said, "a language server's build has expired; looking for another copy");
+        mgr.mark_expired(&resolved);
+        // What the expired copy said on its way out is not the next one's.
+        inst.status().message = None;
+        inst.phase.send_replace(Phase::Waiting);
+        return Next::Again;
     } else {
         let gave_up = matches!(status.borrow().state, ChildState::Failed);
         let why = if gave_up {
@@ -4293,6 +4424,7 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
         mgr.set_state(&inst, ServerState::Failed, Some(why.clone()));
         inst.phase.send_replace(Phase::Down(why));
     }
+    Next::Done
 }
 
 fn clear_diagnostics(mgr: &LspManager, inst: &Instance) {
