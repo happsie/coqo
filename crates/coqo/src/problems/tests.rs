@@ -15,7 +15,7 @@ use std::{
 
 use coqo_protocol::methods::{
     intellisense as ism,
-    lsp::Pos,
+    lsp::{Pos, Target},
     settings as setm,
     workspace::{RootId, WorkspaceId},
 };
@@ -152,6 +152,27 @@ impl Ui {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// The generation of the last diagnostics set Problems took for the
+    /// workspace file ending in `name` (0 if none).
+    fn generation_of(&mut self, name: &str) -> u64 {
+        let Some((ws, _)) = self.workspace() else {
+            return 0;
+        };
+        self.cx.read(|cx| {
+            let problems = Problems::global(cx).unwrap();
+            let problems = problems.read(cx);
+            problems
+                .files(&ws)
+                .iter()
+                .filter(
+                    |f| matches!(&f.target, Target::Workspace { path, .. } if path.ends_with(name)),
+                )
+                .map(|f| f.generation)
+                .max()
+                .unwrap_or(0)
+        })
     }
 
     fn workspace(&mut self) -> Option<(WorkspaceId, RootId)> {
@@ -377,6 +398,7 @@ fn diagnostics_are_squiggles_with_gutter_marks_that_follow_edits() {
     let marks = ui.cx.read(|cx| editor.read(cx).diagnostic_gutter_marks(cx));
     assert_eq!(marks.len(), 2, "one mark per line");
     assert_eq!(diagnostic_lines(&mut ui, &editor), [2, 3]);
+    let before = ui.generation_of("Cart.kt");
     // An edit above: they move with the text at once, and stay on it.
     ui.frame(|window, cx| {
         editor.update(cx, |e, cx| {
@@ -387,9 +409,12 @@ fn diagnostics_are_squiggles_with_gutter_marks_that_follow_edits() {
     });
     assert_eq!(squiggled(&mut ui, &editor), ["TODO", "TODO"]);
     assert_eq!(diagnostic_lines(&mut ui, &editor), [3, 4]);
-    // The server's next push agrees.
+    // The server's next push agrees: a new set for the file reaches the
+    // editor, not only the shifted old one.
     ui.wait_for("the server's diagnostics", |ui| {
-        ui.cx.read(|cx| cart.read(cx).is_synced()) && squiggled(ui, &editor) == ["TODO", "TODO"]
+        ui.generation_of("Cart.kt") > before
+            && ui.cx.read(|cx| cart.read(cx).is_synced())
+            && squiggled(ui, &editor) == ["TODO", "TODO"]
     });
     assert_eq!(diagnostic_lines(&mut ui, &editor), [3, 4]);
 }

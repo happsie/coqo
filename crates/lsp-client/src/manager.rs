@@ -49,8 +49,8 @@ use coqo_protocol::methods::lsp::{
     CompletionItem, CompletionResult, DiagnosticsResult, DocumentSymbolsResult, EditResult,
     FileDiagnostics, FileEdits, FormatResult, HierarchyCall, HighlightsResult, Hover, HoverResult,
     InlayHintsResult, InstanceInfo, LspEvent, MessageLevel, NavResult, Pos, PrepareHierarchyResult,
-    PrepareRenameResult, Progress, RangeEdit, SemanticTokensResult, ServerInfo, ServerProblem,
-    ServerState, SignatureHelpResult, Target, TextRange, TypeHierarchyResult,
+    PrepareRenameResult, ProblemsResult, Progress, RangeEdit, SemanticTokensResult, ServerInfo,
+    ServerProblem, ServerState, SignatureHelpResult, Target, TextRange, TypeHierarchyResult,
     VirtualDocumentResult, WorkspaceSymbolsResult,
 };
 use coqo_protocol::methods::workspace::RootId;
@@ -3225,7 +3225,18 @@ impl LspManager {
         Ok(out)
     }
 
-    /// Every pushed diagnostic set of `workspace` (to resume `lsp/events`).
+    /// Every pushed diagnostic set of `workspace`, with the `lsp/events` seq
+    /// to resume from (`lsp/problems`). The seq is read first, so no event
+    /// is missed; one that lands in between is in both, which is harmless.
+    pub fn problems(&self, workspace: &str) -> ProblemsResult {
+        let seq = self.events(workspace).head();
+        ProblemsResult {
+            seq,
+            files: self.pushed_diagnostics(workspace),
+        }
+    }
+
+    /// Every pushed diagnostic set of `workspace`.
     pub fn pushed_diagnostics(&self, workspace: &str) -> Vec<FileDiagnostics> {
         self.state()
             .diagnostics

@@ -279,6 +279,30 @@ async fn the_routes_follow_the_buffers_and_write_through_them() {
     .await
     .expect("ready");
 
+    // The snapshot to resume the log from: the state events are behind it.
+    let problems = env
+        .client
+        .request::<lspm::Problems>(lspm::ServersParams {
+            workspace: ws.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        problems.seq > 0,
+        "a snapshot is at a seq the log can resume"
+    );
+    assert!(
+        env.client
+            .subscribe::<lspm::Events>(
+                lspm::EventsParams {
+                    workspace: ws.clone(),
+                },
+                Some(problems.seq),
+            )
+            .await
+            .is_ok()
+    );
+
     // The open buffer was given to it; edits follow, unsaved.
     env.wait_for("textDocument/didOpen", "src/a.ma").await;
     let mut rev = a.rev;
