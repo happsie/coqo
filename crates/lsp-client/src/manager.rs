@@ -4402,6 +4402,8 @@ async fn run(mgr: Arc<LspManager>, inst: Arc<Instance>) -> Next {
         let said = inst.status().expired.take().unwrap_or_default();
         tracing::warn!(server = %def.id, program = %resolved.display(), said = %said, "a language server's build has expired; looking for another copy");
         mgr.mark_expired(&resolved);
+        // What the expired copy said on its way out is not the next one's.
+        inst.status().message = None;
         inst.phase.send_replace(Phase::Waiting);
         return Next::Again;
     } else {
