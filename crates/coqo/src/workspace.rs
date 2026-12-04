@@ -237,6 +237,7 @@ pub struct KnownWorkspaces {
     list: Vec<WorkspaceInfo>,
     loaded: bool,
     first_window: Option<FirstWindow>,
+    #[cfg_attr(not(test), allow(dead_code))]
     feed: Entity<Resumable<ListResult, WorkspaceEvent>>,
     _feed: Subscription,
 }
@@ -327,7 +328,6 @@ impl KnownWorkspaces {
     }
 
     /// Every known workspace, most recently opened first.
-    #[allow(dead_code)] // For the workspace switcher; tests use it.
     pub fn all(&self) -> &[WorkspaceInfo] {
         &self.list
     }
@@ -353,19 +353,12 @@ impl KnownWorkspaces {
     }
 
     /// Open workspaces (watched by the daemon), most recently opened first.
-    #[allow(dead_code)] // Tests use it.
     pub fn open_workspaces(&self) -> impl Iterator<Item = &WorkspaceInfo> {
         self.list.iter().filter(|w| w.open)
     }
 
-    /// Whether the first snapshot arrived.
-    #[allow(dead_code)] // Tests use it.
-    pub fn is_loaded(&self) -> bool {
-        self.loaded
-    }
-
     /// The feed behind the list, for its `seq` and snapshot count.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn feed(&self) -> &Entity<Resumable<ListResult, WorkspaceEvent>> {
         &self.feed
     }
@@ -447,15 +440,6 @@ impl std::fmt::Debug for Workspaces {
 }
 
 impl EventEmitter<WorkspacesEvent> for Workspaces {}
-
-/// Show the platform folder picker and open the chosen folder in the
-/// focused window.
-#[allow(dead_code)] // For callers without a window at hand.
-pub fn prompt_open_folder(cx: &mut App) {
-    if let Some(workspaces) = Workspaces::global(cx) {
-        prompt_open_folder_in(workspaces.downgrade(), cx);
-    }
-}
 
 /// Show the platform folder picker and open the chosen folder in the window
 /// of `workspaces`.
@@ -546,7 +530,6 @@ impl Workspaces {
 
     /// The focused window's workspace (or the last opened window's). Views
     /// inside a window use [`Workspaces::for_window`].
-    #[allow(dead_code)] // For callers without a window at hand; tests use it.
     pub fn global(cx: &App) -> Option<Entity<Workspaces>> {
         let windows = &cx.try_global::<WindowWorkspaces>()?.0;
         let active = cx.active_window();
@@ -638,7 +621,6 @@ impl Workspaces {
 
     /// Set (or, with `null`, remove) an entry of the current workspace's
     /// state document. No-op without a current workspace.
-    #[allow(dead_code)] // For tabs and settings that live with the workspace.
     pub fn set_state(
         &mut self,
         key: &str,
@@ -952,7 +934,7 @@ impl Workspaces {
 
     /// Whether the window follows its workspace's file changes (the daemon
     /// watches it).
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_watching(&self) -> bool {
         self._changes.is_some()
     }

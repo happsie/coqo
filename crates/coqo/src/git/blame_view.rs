@@ -205,7 +205,6 @@ impl BlameGutter {
     }
 
     /// Remaps of the buffer done so far (tests).
-    #[cfg_attr(not(test), allow(dead_code))]
     /// Show `data`, each editor line mapped as `lines` says, without
     /// asking the daemon (screenshots).
     #[cfg(test)]

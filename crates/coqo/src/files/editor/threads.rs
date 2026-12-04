@@ -70,6 +70,7 @@ pub(super) struct OpenCard {
 
 /// The composer of a new thread open in a file tab (#311).
 pub(super) struct OpenComposer {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) view: Entity<ThreadComposer>,
     /// Its field's focus, to give the keyboard back to the code on close.
     field: FocusHandle,

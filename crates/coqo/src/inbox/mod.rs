@@ -254,7 +254,6 @@ impl Inbox {
     }
 
     /// One row, by id.
-    #[allow(dead_code)] // Tests use it.
     pub fn row(&self, id: &ChangeRef) -> Option<&InboxRow> {
         self.snapshot
             .as_ref()?
@@ -265,7 +264,7 @@ impl Inbox {
     }
 
     /// Whether `inbox/focus` last said the inbox is on screen.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_focused(&self) -> bool {
         self.focused
     }

@@ -255,7 +255,6 @@ impl StepPopover {
     }
 
     /// Whether the keyboard is in the popover.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn contains_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus.contains_focused(window, cx)
             || self

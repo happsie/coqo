@@ -427,7 +427,6 @@ impl GitPane {
         names
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn model(&self) -> &Entity<GitModel> {
         &self.model
     }

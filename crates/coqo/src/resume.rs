@@ -177,13 +177,6 @@ impl<S: Send + 'static, E: Send + 'static> Resumable<S, E> {
         self.snapshots
     }
 
-    /// Why following stopped, if it did: it tries again on the next
-    /// connection.
-    #[allow(dead_code)] // For views that show it; tests use it.
-    pub fn error(&self) -> Option<&DaemonError> {
-        self.error.as_ref()
-    }
-
     fn start(&mut self, cx: &mut Context<Self>) {
         self._run = Some(cx.spawn(async move |this, cx| {
             Self::run(this, cx).await;

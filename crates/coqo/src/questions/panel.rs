@@ -120,12 +120,6 @@ impl QuestionsPane {
         cx.notify();
     }
 
-    /// Which list is shown.
-    #[allow(dead_code)]
-    pub fn showing(&self) -> Showing {
-        self.showing
-    }
-
     /// Show the open questions or the answered ones.
     pub fn show(&mut self, showing: Showing, cx: &mut Context<Self>) {
         self.showing = showing;

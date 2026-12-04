@@ -216,18 +216,6 @@ impl WorkspaceQuestions {
         }
     }
 
-    /// The workspace.
-    #[allow(dead_code)] // For badges and alerts (#76).
-    pub fn workspace(&self) -> &WorkspaceId {
-        &self.workspace
-    }
-
-    /// Whether the first list arrived.
-    #[allow(dead_code)]
-    pub fn is_loaded(&self) -> bool {
-        self.loaded
-    }
-
     /// One question or note.
     pub fn get(&self, id: QuestionId) -> Option<&Question> {
         self.questions.get(&id)
@@ -285,25 +273,13 @@ impl WorkspaceQuestions {
     }
 
     /// Open questions (not notes, not the user's threads): what needs the
-    /// user. For badges and alerts (#76).
-    #[allow(dead_code)]
+    /// user.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn open_count(&self) -> usize {
         self.open()
             .iter()
             .filter(|q| q.kind.is_question() && q.author.is_agent())
             .count()
-    }
-
-    /// Open questions an agent is blocked on right now.
-    #[allow(dead_code)]
-    pub fn waiting_count(&self) -> usize {
-        self.open().iter().filter(|q| q.waiting).count()
-    }
-
-    /// Open notes.
-    #[allow(dead_code)]
-    pub fn note_count(&self) -> usize {
-        self.open().iter().filter(|q| !q.kind.is_question()).count()
     }
 
     /// The asking agent and session: "Claude · Volume discount".

@@ -460,7 +460,7 @@ impl Shell {
     }
 
     /// The toast shown now, if any.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn toast(&self) -> Option<&Alert> {
         self.toast.as_ref()
     }
@@ -936,25 +936,24 @@ impl Shell {
     }
 
     /// The window's workspace.
-    #[allow(dead_code)] // Used by tests.
     pub fn workspaces(&self) -> &Entity<Workspaces> {
         &self.workspaces
     }
 
     /// The window's workspace rail.
-    #[allow(dead_code)] // Used by tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn rail(&self) -> &Entity<Rail> {
         &self.rail
     }
 
     /// The window's worktree switcher.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn switcher(&self) -> &Entity<WorktreeSwitcher> {
         &self.switcher
     }
 
     /// The key the layout is saved under now.
-    #[allow(dead_code)] // Used by tests.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn layout_key(&self) -> &SharedString {
         &self.layout_key
     }
@@ -1031,8 +1030,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The main tab area, for opening and arranging tabs.
-    #[allow(dead_code)] // Used by tests now; by the file tree and chat list next.
+    /// The main tab area.
     pub fn dock(&self) -> &Entity<Dock> {
         &self.dock
     }

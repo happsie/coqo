@@ -271,7 +271,7 @@ impl Rail {
     }
 
     /// Where the dragged button would land, while one is dragged.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn drop_at(&self) -> Option<usize> {
         self.drag.and_then(|(_, to)| to)
     }
@@ -311,13 +311,13 @@ impl Rail {
     }
 
     /// The workspace whose context menu is open.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn menu(&self) -> Option<&WorkspaceId> {
         self.menu.as_ref()
     }
 
     /// The name field of a rename in progress.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn rename_input(&self) -> Option<&Entity<PromptInput>> {
         self.renaming.as_ref().map(|r| &r.input)
     }
@@ -347,7 +347,6 @@ impl Rail {
     }
 
     /// Whether the alert center is open.
-    #[allow(dead_code)] // Tests use it.
     pub fn alerts_open(&self) -> bool {
         self.alerts_open
     }

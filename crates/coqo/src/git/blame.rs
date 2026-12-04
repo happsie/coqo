@@ -44,7 +44,6 @@ pub struct BlameData {
     /// The file's path in the repository at `rev`.
     pub path: String,
     /// The commit blamed.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub rev: String,
     pub hunks: Vec<BlameHunk>,
     pub commits: BTreeMap<String, CommitInfo>,

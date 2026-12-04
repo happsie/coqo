@@ -148,13 +148,12 @@ impl InboxTab {
     }
 
     /// The filters in force.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn filters(&self) -> &Filters {
         &self.filters
     }
 
     /// Set the filters (the text field's too).
-    #[allow(dead_code)] // Tests use it.
     pub fn set_filters(&mut self, filters: Filters, window: &mut Window, cx: &mut Context<Self>) {
         let text = filters.text.clone();
         self.filters = filters;
@@ -164,13 +163,13 @@ impl InboxTab {
     }
 
     /// The selected row.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn selected(&self) -> Option<&ChangeRef> {
         self.selected.as_ref()
     }
 
     /// The rows listed, top to bottom, and the sections with their counts.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn listed_rows(&self) -> Vec<ChangeRef> {
         self.items
             .iter()
@@ -182,7 +181,7 @@ impl InboxTab {
     }
 
     /// The sections listed, with their counts.
-    #[allow(dead_code)] // Tests use it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn listed_sections(&self) -> Vec<(SectionKey, usize)> {
         self.items
             .iter()

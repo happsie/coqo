@@ -475,7 +475,6 @@ impl FileTree {
     }
 
     /// What row `ix` shows besides its name.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn decoration(&self, ix: usize, cx: &App) -> RowDecoration {
         self.rows
             .get(ix)

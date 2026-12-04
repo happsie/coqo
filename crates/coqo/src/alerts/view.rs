@@ -412,7 +412,7 @@ pub fn toast(alert: &Alert, open: OnAlert, later: OnClick, cx: &App) -> AnyEleme
 }
 
 /// The element id of the `ix`th row of the alert center, top to bottom.
-#[allow(dead_code)] // Tests use it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn row_id(ix: usize) -> ElementId {
     ("alert", ix).into()
 }
