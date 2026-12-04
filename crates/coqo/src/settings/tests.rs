@@ -40,10 +40,20 @@ fn name(id: &str) -> ElementId {
 }
 
 fn open_ui(user_settings: &str) -> Ui {
+    open_ui_with_themes(user_settings, &[])
+}
+
+/// The UI with these `(file name, text)` theme files in its themes folder.
+fn open_ui_with_themes(user_settings: &str, themes: &[(&str, &str)]) -> Ui {
     let fixture = Fixture::new();
     let config = fixture.daemon.config_dir();
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join(super::FILE_NAME), user_settings).unwrap();
+    let themes_dir = config.join(crate::themes::DIR_NAME);
+    std::fs::create_dir_all(&themes_dir).unwrap();
+    for (name, text) in themes {
+        std::fs::write(themes_dir.join(name), text).unwrap();
+    }
     let mut cx = TestAppContext::single();
     cx.executor().allow_parking();
     let paths = fixture.daemon.paths.clone();
@@ -55,6 +65,7 @@ fn open_ui(user_settings: &str) -> Ui {
         daemon::init(config, cx);
         workspace::init(Some(folder), cx);
         crate::shell::init(cx);
+        crate::themes::init_at(themes_dir, cx);
         super::init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
@@ -188,8 +199,11 @@ fn the_page_switches_the_theme_live_and_saves_settings() {
     assert!(ui.shows("settings-nav-claude"));
     assert!(ui.shows("settings-nav-keyboard"));
 
-    // Appearance is first: Light applies at once and is saved.
-    ui.click("setting-appearance.theme-light");
+    // Appearance is first: its theme row opens the Themes page, where
+    // Light applies at once and is saved.
+    ui.click("setting-appearance.theme");
+    ui.wait_for("the themes page", |ui| ui.shows("theme-row-light"));
+    ui.click("theme-row-light");
     ui.wait_for("the light theme", |ui| ui.theme() == Appearance::Light);
     ui.wait_for("the file to say light", |ui| {
         ui.file().contains("theme = \"light\"")
@@ -371,10 +385,10 @@ fn settings_screenshots() {
                     ..field(
                         THEME,
                         "Theme",
-                        "System follows your operating system's light or dark mode.",
-                        FieldKind::Enum,
+                        "System follows your operating system's light or dark mode. More themes, and your own, are on the Themes page.",
+                        FieldKind::String,
                         json!("system"),
-                        &["system", "dark", "light"],
+                        &[],
                     )
                 }],
             ),
@@ -435,10 +449,23 @@ fn settings_screenshots() {
         ("light", Appearance::Light, "appearance"),
         ("claude-dark", Appearance::Dark, "claude"),
         ("claude-light", Appearance::Light, "claude"),
+        ("themes-dark", Appearance::Dark, crate::themes::page::PAGE),
+        ("themes-light", Appearance::Light, crate::themes::page::PAGE),
     ];
+    let themes = tempfile::tempdir().unwrap();
+    std::fs::write(themes.path().join("nord.toml"), NORD).unwrap();
+    std::fs::write(
+        themes.path().join("paper.toml"),
+        "name = \"Paper\"\nappearance = \"light\"\n[colors]\npanel = \"#FFFDF8\"\n\
+         sage = \"#2F6B4F\"\nblue = \"#1F5FA8\"\nlavender = \"#7A3FA0\"\nsand = \"#8A5A00\"\n",
+    )
+    .unwrap();
+    let themes = crate::themes::Themes::scan(themes.path());
     for (name, appearance, section) in shots {
         let shot = snapshot.clone();
+        let themes = themes.clone();
         let image = render_offscreen(appearance, size(1200., 720.), move |window, cx| {
+            cx.set_global(themes);
             page::init(cx);
             cx.set_global(super::Settings {
                 snapshot: Some(shot),
@@ -532,4 +559,92 @@ fn the_terminal_font_is_picked_from_a_dropdown() {
         assert!(!ui.file().contains(missing), "{}", ui.file());
         assert!(!ui.shows("font-choice-0"));
     }
+}
+
+const NORD: &str = "name = \"Nord-ish\"\nappearance = \"dark\"\nauthor = \"Ana\"\n\
+                    [colors]\npanel = \"#2E3440\"\npanle = \"#000000\"\n\
+                    [syntax]\nkeyword = \"#81A1C1\"\n";
+
+/// Theme files (#811): picked on the Themes page, applied live with their
+/// syntax colours, re-applied when edited, copied and deleted.
+#[test]
+fn theme_files_apply_live_and_can_be_made_and_deleted() {
+    use coqo_ui::Rgb;
+
+    let mut ui = open_ui_with_themes("", &[("nord.toml", NORD)]);
+    let themes_dir = ui.config.with_file_name(crate::themes::DIR_NAME);
+    ui.wait_for("the system theme", |ui| {
+        ui.cx.read(|cx| cx.tokens().follows_system())
+    });
+    ui.frame(|window, cx| {
+        window.dispatch_action(
+            Box::new(page::OpenSettingsAt {
+                section: crate::themes::page::PAGE.into(),
+            }),
+            cx,
+        )
+    });
+    ui.wait_for("the nord row", |ui| ui.shows("theme-row-nord"));
+    assert!(ui.shows("theme-chosen-system"));
+    // Its unknown key is a problem on its row; shipped rows can't be deleted.
+    assert!(ui.shows("theme-problems-nord"));
+    assert!(ui.shows("theme-delete-nord"));
+    assert!(!ui.shows("theme-delete-dark"));
+
+    // Picking it applies its colours and its syntax colours, and saves it.
+    ui.click("theme-row-nord");
+    ui.wait_for("nord in use", |ui| {
+        ui.cx.read(|cx| cx.tokens().theme_id == "nord")
+    });
+    ui.cx.read(|cx| {
+        let t = cx.tokens();
+        assert_eq!(t.palette.panel, Rgb(0x2E3440));
+        assert_eq!(t.palette.text, coqo_ui::Palette::DARK.text);
+        assert_eq!(t.syntax.get("keyword"), Some(&Rgb(0x81A1C1)));
+        assert_eq!(t.theme_name.as_ref(), "Nord-ish");
+    });
+    ui.wait_for("the file to say nord", |ui| {
+        ui.file().contains("theme = \"nord\"")
+    });
+
+    // An edit to its file applies without a restart.
+    std::fs::write(
+        themes_dir.join("nord.toml"),
+        NORD.replace("#2E3440", "#3B4252"),
+    )
+    .unwrap();
+    ui.wait_for("the edited panel", |ui| {
+        ui.cx.executor().advance_clock(crate::themes::POLL);
+        ui.cx.read(|cx| cx.tokens().palette.panel == Rgb(0x3B4252))
+    });
+
+    // New theme: a copy of the one in use, in use at once.
+    ui.click("themes-new");
+    ui.wait_for("the copy in use", |ui| {
+        ui.cx.read(|cx| cx.tokens().theme_id == "nord-ish-copy")
+    });
+    let copy = themes_dir.join("nord-ish-copy.toml");
+    let text = std::fs::read_to_string(&copy).unwrap();
+    assert!(text.contains("name = \"Nord-ish copy\""), "{text}");
+    assert!(text.contains("panel = \"#3B4252\""), "{text}");
+    assert!(text.contains("keyword = \"#81A1C1\""), "{text}");
+    ui.cx
+        .read(|cx| assert_eq!(cx.tokens().palette.panel, Rgb(0x3B4252)));
+    ui.wait_for("its row", |ui| ui.shows("theme-chosen-nord-ish-copy"));
+
+    // Delete asks once more; deleting the theme in use goes back to System.
+    ui.click("theme-delete-nord-ish-copy");
+    assert!(copy.exists());
+    ui.click("theme-delete-nord-ish-copy");
+    assert!(!copy.exists());
+    ui.wait_for("the system theme again", |ui| {
+        ui.cx.read(|cx| cx.tokens().follows_system()) && !ui.file().contains("theme =")
+    });
+    assert!(!ui.shows("theme-row-nord-ish-copy"));
+
+    // A theme that isn't there is said so; Coqo uses System.
+    std::fs::write(&ui.config, "[appearance]\ntheme = \"gone\"\n").unwrap();
+    ui.wait_for("the note", |ui| ui.shows("themes-problems"));
+    ui.cx.read(|cx| assert!(cx.tokens().follows_system()));
+    assert!(ui.shows("theme-chosen-system"));
 }

@@ -8,6 +8,8 @@ The visual language from PLAN §14, as implemented in [`crates/ui/src/theme.rs`]
 
 `Appearance::System` (the default) follows the OS and switches live when the OS changes. `Dark` and `Light` force one palette. gpui-component's theme is mapped from the same tokens, so its widgets match.
 
+The tables below are the shipped zen themes. A user's theme file ([themes.md](themes.md)) sets any of these tokens by name and takes the rest from zen dark or zen light.
+
 ## Colours
 
 | Token | Dark | Light | Used for |

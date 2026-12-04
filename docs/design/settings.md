@@ -19,7 +19,7 @@ The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two 
 - Then one entry per section, 8 × 10 px padding, radius 10.
   - The chosen entry is `raised`, `text` and semibold.
   - The others are flat, in `text_muted`.
-- The order is the sections' own order: Appearance 10, Files 20, Questions and notes 25, Claude Code 30, Git 35, Updates 40, sections without an order after them by title. Pages of their own are placed by their order. Keyboard shortcuts is 900.
+- The order is the sections' own order: Appearance 10, Files 20, Questions and notes 25, Claude Code 30, Git 35, Updates 40, sections without an order after them by title. Pages of their own are placed by their order. Themes is 12, Keyboard shortcuts is 900.
 - At the bottom, in `text_xs` and `text_subtle`: "Workspace overrides are stored in `.coqo/settings.toml`", with the path in mono.
 
 **The main column** scrolls. From the top:
@@ -46,6 +46,8 @@ The tab is filled with `ground`, with 10 px padding and a 10 px gap. It has two 
 | enum | Segmented choice on a `ground` track (board 8's "Mode"). Each value is a segment, labelled with the value capitalised (`on-save` → "On save"). |
 | text | A multi-line field (4 to 12 rows, then it scrolls) under the row's title and description, full width, `ground` fill, radius 9. Enter inserts a newline. It saves like the single-line fields, and keeps inner newlines. |
 | string, integer, number, string list | A single-line field, 260 px, `ground` fill, radius 9. It saves 0.7 s after the typing pauses, or on submit. A value that doesn't parse ("Enter a whole number.") shows under the row and isn't saved. Lists are comma-separated. |
+
+The theme row (`appearance.theme`) is the exception: a raised button with the theme's name and a `›` opens the [Themes page](themes.md), where themes are picked and made.
 
 Every change applies at once (the theme switches live) and is written to the file through the daemon. The file keeps its comments and order.
 

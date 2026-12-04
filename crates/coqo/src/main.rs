@@ -33,6 +33,7 @@ mod shell;
 mod skeleton;
 mod skeleton_status;
 mod terminal;
+mod themes;
 mod threads;
 mod update;
 mod walkthrough;

@@ -50,7 +50,8 @@ use crate::workspace::KnownWorkspaces;
 /// The file's name in the config directory.
 pub const FILE_NAME: &str = "settings.toml";
 
-/// `appearance.theme`: `system`, `dark` or `light`.
+/// `appearance.theme`: `system`, `dark`, `light` or a theme file's id
+/// (`crate::themes`).
 pub const THEME: &str = "appearance.theme";
 /// `files.auto_reveal`: switching to a file tab reveals its file in the
 /// tree (expands its folders, selects and scrolls to its row) without moving
@@ -177,13 +178,26 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    /// The theme the user chose.
+    /// The appearance of the first frame: the zen theme the user chose,
+    /// else `System`. A theme file's theme applies once [`init`] ran.
     pub fn theme(&self) -> Appearance {
-        match self.value(THEME, None).as_ref().and_then(Value::as_str) {
-            Some("dark") => Appearance::Dark,
-            Some("light") => Appearance::Light,
+        match self.theme_id().as_str() {
+            "dark" => Appearance::Dark,
+            "light" => Appearance::Light,
             _ => Appearance::System,
         }
+    }
+
+    /// The theme the user chose: `system`, `dark`, `light` or a theme
+    /// file's id.
+    pub fn theme_id(&self) -> String {
+        self.value(THEME, None)
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(crate::themes::SYSTEM)
+            .to_owned()
     }
 
     /// Put `value` into the snapshot's user or workspace file, as the
@@ -368,16 +382,25 @@ pub fn init(cx: &mut App) {
         sync
     });
     cx.set_global(GlobalSync(sync));
+    crate::themes::init(cx);
     cx.observe_global::<Settings>(apply_theme).detach();
+    cx.observe_global::<crate::themes::Themes>(apply_theme)
+        .detach();
     apply_theme(cx);
 }
 
-/// Apply the chosen theme to every window, if it is not the one in use.
+/// Apply the chosen theme to every window, if it is not the one in use: a
+/// shipped or a theme file's, else (`system`, or a theme that is gone)
+/// zen following the OS.
 fn apply_theme(cx: &mut App) {
-    let choice = get(cx).theme();
-    if cx.tokens().choice == choice {
+    if let Some(theme) = crate::themes::lookup(&get(cx).theme_id(), cx) {
+        coqo_ui::theme::apply_theme(theme, cx);
         return;
     }
+    if cx.tokens().follows_system() {
+        return;
+    }
+    let choice = Appearance::System;
     let window = cx.windows().into_iter().next();
     let applied = window.is_some_and(|w| {
         w.update(cx, |_, window, cx| {

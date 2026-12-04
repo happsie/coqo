@@ -189,7 +189,7 @@ async fn the_workspace_file_overrides_the_users() {
 #[tokio::test]
 async fn invalid_values_are_reported_and_left_out() {
     let fx = Fixture::start(Some(
-        "[appearance]\ntheme = \"blue\"\n[files]\nauto_reveal = \"yes\"\nauto_reveel = true\n",
+        "[skeleton]\nmode = \"blue\"\n[files]\nauto_reveal = \"yes\"\nauto_reveel = true\n",
     ))
     .await;
     let got = fx.get().await;
@@ -202,13 +202,16 @@ async fn invalid_values_are_reported_and_left_out() {
     assert_eq!(
         messages,
         [
-            "`appearance.theme`: `blue` is not one of system, dark, light",
             "`files.auto_reveal`: expected true or false",
             "`files.auto_reveel` is not a known setting",
+            "`skeleton.mode`: `blue` is not one of always, auto, never",
         ]
     );
     assert!(got.user.values.is_empty());
-    assert_eq!(got.effective(workbench::THEME, None), Some(json!("system")));
+    assert_eq!(
+        got.effective(workbench::SKELETON_MODE, None),
+        Some(json!("auto"))
+    );
     fx.stop().await;
 }
 
@@ -307,13 +310,13 @@ async fn writes_are_checked_against_the_schema() {
         .unwrap_err();
     assert_eq!(unknown.code, UNKNOWN_SETTING);
     let wrong = fx
-        .set(workbench::THEME, Some(json!("blue")), false)
+        .set(workbench::SKELETON_MODE, Some(json!("blue")), false)
         .await
         .unwrap_err();
     assert_eq!(wrong.code, INVALID_SETTING);
     assert_eq!(
         wrong.message,
-        "`appearance.theme`: `blue` is not one of system, dark, light"
+        "`skeleton.mode`: `blue` is not one of always, auto, never"
     );
     let user_only = fx
         .set(workbench::THEME, Some(json!("dark")), true)
@@ -535,4 +538,21 @@ fn no_builtin_setting_key_is_a_table_of_another() {
     assert!(schema.field("intellisense.kotlin.enabled").is_some());
     assert!(schema.field("intellisense.kotlin.server").is_some());
     assert_eq!(schema.collisions(), Vec::<String>::new());
+}
+
+/// A theme is any theme file's id: the daemon doesn't know the UI's
+/// `themes/` folder, so it accepts any string (#811).
+#[tokio::test]
+async fn the_theme_is_any_theme_file_s_id() {
+    let fx = Fixture::start(Some("[appearance]\ntheme = \"nord-ish\"\n")).await;
+    let got = fx.get().await;
+    assert!(got.user.problems.is_empty(), "{:?}", got.user.problems);
+    assert_eq!(
+        got.effective(workbench::THEME, None),
+        Some(json!("nord-ish"))
+    );
+    fx.set(workbench::THEME, Some(json!("light")), false)
+        .await
+        .unwrap();
+    fx.stop().await;
 }

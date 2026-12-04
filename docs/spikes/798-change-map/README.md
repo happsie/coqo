@@ -1,6 +1,6 @@
 # Spike #798: the change map
 
-The findings and the decision are in [ADR 0052](../../adr/0052-change-map.md). The prototype is in the crates rather than here, because it renders inside Coqo:
+The findings and the decision are in [ADR 0053](../../adr/0052-change-map.md). The prototype is in the crates rather than here, because it renders inside Coqo:
 
 - the engine: `crates/symbols/src/changemap.rs`, with tests in `crates/symbols/tests/changemap.rs`;
 - the route: `symbols/changeMap` in `crates/coqod/src/change_map.rs`;

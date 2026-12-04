@@ -20,7 +20,8 @@ use coqo_kernel::{KernelError, Registries};
 /// Who registers the workbench's settings.
 pub const PROVIDER: &str = "coqo.workbench";
 
-/// `appearance.theme`: `system`, `dark` or `light`.
+/// `appearance.theme`: `system`, `dark`, `light`, or a theme file's id
+/// (the UI owns the `themes/` folder, so any string is accepted here).
 pub const THEME: &str = "appearance.theme";
 /// `files.auto_reveal`: switching to a file tab reveals it in the tree.
 pub const AUTO_REVEAL: &str = "files.auto_reveal";
@@ -103,14 +104,12 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
         SettingsSection::new("appearance".parse()?, "Appearance")
             .with_description("How Coqo looks.")
             .with_order(10),
-        [Setting::enumeration(
-            THEME.parse()?,
-            "Theme",
-            ["system", "dark", "light"],
-            "system",
-        )
-        .with_description("System follows your operating system's light or dark mode.")
-        .user_only()],
+        [Setting::string(THEME.parse()?, "Theme", "system")
+            .with_description(
+                "System follows your operating system's light or dark mode. More themes, \
+                 and your own, are on the Themes page.",
+            )
+            .user_only()],
     )?;
     cx.register_settings(
         SettingsSection::new("files".parse()?, "Files")
