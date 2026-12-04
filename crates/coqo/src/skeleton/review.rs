@@ -1057,14 +1057,21 @@ impl SkeletonReview {
     /// seen mark is a toggle. A mark cleared by hand stays cleared, whatever
     /// is on screen, until it is set by hand again.
     pub fn toggle_seen(&mut self, id: &str, cx: &mut Context<Self>) {
+        let seen = !self.is_seen(id);
+        self.set_seen(id, seen, cx);
+    }
+
+    /// Mark element `id` seen, or not seen yet, as the user's choice: the
+    /// outline's toggle and **Next unseen** on the element it leaves.
+    fn set_seen(&mut self, id: &str, seen: bool, cx: &mut Context<Self>) {
         let Some(s) = self.skeleton.clone() else {
             return;
         };
-        if !s.state.is_open() || !s.elements.iter().any(|e| e.id == id) {
+        if !s.state.is_open() || !s.elements.iter().any(|e| e.id == id) || self.is_seen(id) == seen
+        {
             return;
         }
         let id = id.to_owned();
-        let seen = !self.is_seen(&id);
         if seen {
             self.unmarked.remove(&id);
             self.reported.insert(id.clone());
@@ -1118,14 +1125,21 @@ impl SkeletonReview {
         .detach();
     }
 
-    /// Go to the next element not yet seen, after the current one in the
-    /// diff's order and around to the first (#752): its first row still to
-    /// be seen. Repeated, it walks through every unseen element. When this
-    /// compare mode has none, the other one is tried.
+    /// Mark the current element seen (the user is done with it) and go to
+    /// the next element not yet seen, after it in the diff's
+    /// order and around to the first (#752): its first row still to be
+    /// seen. Repeated, it walks through every unseen element and marks each
+    /// seen as it leaves it. When this compare mode has none, the other one
+    /// is tried.
     pub fn next_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.skeleton.clone() else {
             return;
         };
+        // Before, it only moved on, so the element left behind was ticked
+        // only if its lines had been on screen long enough.
+        if let Some(cur) = self.current.clone() {
+            self.set_seen(&cur, true, cx);
+        }
         // The first row still to be seen of each unseen element, in order.
         let mut firsts: Vec<(usize, usize)> = Vec::new();
         for (ix, row) in self.rows.rows.iter().enumerate() {
@@ -2556,23 +2570,10 @@ impl SkeletonReview {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let seen = s.elements.iter().filter(|e| self.is_seen(&e.id)).count();
-        let mut list = div()
-            .id("skeleton-outline")
-            .test_support()
-            .track_scroll(&self.outline_scroll)
-            .overflow_y_scroll()
-            // 300 px, but it gives way in a narrow tab so the code keeps
-            // some width (a fixed 300 px left them none).
-            .flex_shrink_1()
-            .min_w(px(140.))
-            .w(px(300.))
-            .h_full()
-            .p(px(12.))
-            .rounded(px(14.))
-            .bg(p.panel_raised.hsla())
-            .flex()
-            .flex_col()
-            .gap(px(2.));
+        // The rows keep their height and the panel scrolls: as the scroll
+        // container's own children they shrank in a short tab and painted
+        // over each other.
+        let mut list = div().flex_none().flex().flex_col().gap(px(2.));
         list = list.child(
             div()
                 .flex()
@@ -2662,7 +2663,24 @@ impl SkeletonReview {
             }
         }
         list = list.children(self.render_question_cards(cx));
-        list.into_any_element()
+        div()
+            .id("skeleton-outline")
+            .test_support()
+            .track_scroll(&self.outline_scroll)
+            .overflow_y_scroll()
+            // 300 px, but it gives way in a narrow tab so the code keeps
+            // some width (a fixed 300 px left them none).
+            .flex_shrink_1()
+            .min_w(px(140.))
+            .w(px(300.))
+            .h_full()
+            .p(px(12.))
+            .rounded(px(14.))
+            .bg(p.panel_raised.hsla())
+            .flex()
+            .flex_col()
+            .child(list)
+            .into_any_element()
     }
 
     fn render_outline_element(
