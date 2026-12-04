@@ -80,8 +80,8 @@ pub struct DaemonContext {
     /// The kernel registries, with the built-in features registered
     /// ([`builtins::registries`]) before services register their routes.
     pub registries: Registries,
-    /// The session tokens the daemon accepts. Services mint scoped tokens
-    /// here ([`Auth::mint_session`]) for `coqod mcp`.
+    /// The session tokens the daemon accepts. The agents service issues
+    /// one-time tokens here ([`Auth::issue_ticket`]) for `coqod mcp`.
     pub auth: Auth,
     /// Where ACP agents read and write files: set to the daemon's buffers
     /// once they exist ([`routes::router`]), since agent providers register

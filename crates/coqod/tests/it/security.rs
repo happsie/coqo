@@ -223,8 +223,8 @@ async fn a_symlinked_runtime_dir_is_refused() {
     );
 }
 
-/// A token minted for one agent session (what `coqod mcp` gets) is held to
-/// its scope. Runs the daemon in-process so the test can mint one.
+/// A one-time token for one agent session (what `coqod mcp` gets) is held
+/// to its scope. Runs the daemon in-process so the test can issue one.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_token_is_held_to_its_scope() {
     let env = Env::new();
@@ -241,7 +241,9 @@ async fn a_session_token_is_held_to_its_scope() {
         listener,
     ));
 
-    let scoped = auth.mint_session("ws-a", "session-1").unwrap();
+    let scoped = auth
+        .issue_ticket("ws-a", "session-1", coqod::auth::TICKET_TTL)
+        .unwrap();
     let mut config = config();
     config.token = Some(scoped.clone());
     let (client, _) = connect(&paths, config.clone()).await.unwrap();
@@ -256,8 +258,17 @@ async fn a_session_token_is_held_to_its_scope() {
     assert_eq!(e.rpc().map(|e| e.code), Some(codes::FORBIDDEN), "{e}");
     assert!(e.to_string().contains("ws-a"), "{e}");
 
-    // Revoked: new connections with it are refused.
-    assert!(auth.revoke(&scoped));
+    // Held by that connection: another one with it is refused.
+    let e = connect(&paths, config.clone()).await.unwrap_err();
+    assert!(
+        matches!(e, ConnectError::Protocol(ProtocolError::Unauthorized(_))),
+        "{e}"
+    );
+    // The session closes: its connection is cut, and the token stays dead.
+    assert_eq!(auth.revoke_session("ws-a", "session-1"), 1);
+    tokio::time::timeout(TIMEOUT, client.closed())
+        .await
+        .expect("the connection is cut");
     let e = connect(&paths, config).await.unwrap_err();
     assert!(
         matches!(e, ConnectError::Protocol(ProtocolError::Unauthorized(_))),

@@ -11,10 +11,10 @@
 //!    is read.
 //! 3. **Session tokens:** `coqo/hello` must carry a token [`Auth`] knows.
 //!    The daemon token (random, per daemon start, in `coqod.token`) grants
-//!    [`Scope::Daemon`]; tokens from [`Auth::mint_session`] grant one agent
-//!    session in one workspace, and one-time tokens from
-//!    [`Auth::issue_ticket`] grant the same to one connection at a time, for
-//!    `coqod mcp` (ADR 0012, ADR 0048).
+//!    [`Scope::Daemon`]; one-time tokens from [`Auth::issue_ticket`] grant
+//!    one agent session in one workspace to one connection at a time, for
+//!    `coqod mcp` (ADR 0012, ADR 0048). There are no reusable session
+//!    tokens.
 //!
 //! Closing an agent session ([`Auth::revoke_session`]) also closes the
 //! connections attached with its scope ([`Authenticator::revoked`]). A
@@ -87,7 +87,6 @@ pub struct Auth {
 
 struct Tokens {
     daemon: SessionToken,
-    sessions: Vec<(SessionToken, Scope)>,
     tickets: Vec<Ticket>,
     next_ticket: u64,
     /// Per agent session, what the connections admitted with its scope
@@ -125,7 +124,6 @@ impl std::fmt::Debug for Auth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let tokens = self.lock();
         f.debug_struct("Auth")
-            .field("sessions", &tokens.sessions.len())
             .field("tickets", &tokens.tickets.len())
             .finish_non_exhaustive()
     }
@@ -143,7 +141,7 @@ fn is_session(scope: &Scope, workspace: &str, session: &str) -> bool {
 }
 
 impl Auth {
-    /// A table with a fresh random daemon token and no session tokens.
+    /// A table with a fresh random daemon token and no one-time tokens.
     pub fn generate() -> io::Result<Self> {
         Ok(Self::with_daemon_token(generate_token()?))
     }
@@ -153,7 +151,6 @@ impl Auth {
         Self {
             inner: Arc::new(Mutex::new(Tokens {
                 daemon: token,
-                sessions: Vec::new(),
                 tickets: Vec::new(),
                 next_ticket: 0,
                 scopes: HashMap::new(),
@@ -179,29 +176,12 @@ impl Auth {
         self.lock().daemon.clone()
     }
 
-    /// Mint a reusable token for one agent session in one workspace, valid
-    /// until revoked. Never put it in an `argv` or in anything that may end
-    /// up in one: `coqod mcp` gets a one-time token from
-    /// [`Self::issue_ticket`] instead (ADR 0012). Calls through it get
-    /// [`Scope::Session`]: the router refuses them on every route that does
-    /// not open to session tokens, and keeps the rest to that workspace
-    /// ([`coqo_protocol::Access`]).
-    pub fn mint_session(
-        &self,
-        workspace: impl Into<String>,
-        session: impl Into<String>,
-    ) -> io::Result<SessionToken> {
-        let token = generate_token()?;
-        let scope = session_scope(workspace, session);
-        self.lock().sessions.push((token.clone(), scope));
-        Ok(token)
-    }
-
     /// Issue a **one-time** token for one agent session in one workspace:
-    /// what the agents service hands `coqod mcp` (ADR 0012). It grants the
-    /// same [`Scope::Session`] as [`Self::mint_session`], but only for the
-    /// first `coqo/hello` that presents it ([`Authenticator::admit`]), and
-    /// only within `ttl`. The connection keeps the scope until it closes or
+    /// what the agents service hands `coqod mcp` (ADR 0012). It grants
+    /// [`Scope::Session`] to the first `coqo/hello` that presents it
+    /// ([`Authenticator::admit`]) within `ttl`: the router refuses that
+    /// connection every route that does not open to session tokens, and
+    /// keeps the rest to that workspace ([`coqo_protocol::Access`]). The connection keeps the scope until it closes or
     /// the session is revoked. Once it closes, the token lets in one more
     /// connection within [`REARM_WINDOW`], unless the session was revoked:
     /// the agent restarted its MCP server (ADR 0048).
@@ -233,33 +213,20 @@ impl Auth {
         Ok(token)
     }
 
-    /// Stop accepting `token` for new connections. Connections already
-    /// attached with it keep their scope until they close. Returns whether
-    /// it was known.
-    pub fn revoke(&self, token: &SessionToken) -> bool {
-        let mut tokens = self.lock();
-        let before = tokens.sessions.len();
-        tokens.sessions.retain(|(t, _)| t != token);
-        tokens.sessions.len() != before
-    }
-
     /// End `session` in `workspace` (when the agent session closes): the
-    /// tokens and one-time tokens issued for it so far stop working for
-    /// good (held ones are not armed again), and the connections attached
-    /// with its scope so far are closed. Returns how many tokens there were.
+    /// one-time tokens issued for it so far stop working for good (held
+    /// ones are not armed again), and the connections attached with its
+    /// scope so far are closed. Returns how many tokens there were.
     ///
     /// It ends only what came before it: a session can be reopened, and the
     /// one-time tokens issued for it then let its bridge in as usual (#832).
     pub fn revoke_session(&self, workspace: &str, session: &str) -> usize {
         let mut tokens = self.lock();
-        let before = tokens.sessions.len() + tokens.tickets.len();
-        tokens
-            .sessions
-            .retain(|(_, scope)| !is_session(scope, workspace, session));
+        let before = tokens.tickets.len();
         tokens
             .tickets
             .retain(|t| !is_session(&t.scope, workspace, session));
-        let removed = before - tokens.sessions.len() - tokens.tickets.len();
+        let removed = before - tokens.tickets.len();
         // Under the same lock as admissions: a connection is either let in
         // before this, and closed by it, or after, with a token issued
         // after it.
@@ -300,12 +267,7 @@ impl Tokens {
         self.tickets.retain(|t| t.live(now));
         // `==` on tokens is constant-time; check every entry so the time
         // does not depend on which one matches either.
-        let mut scope = (*token == self.daemon).then_some(Scope::Daemon);
-        for (t, s) in &self.sessions {
-            if t == token && scope.is_none() {
-                scope = Some(s.clone());
-            }
-        }
+        let scope = (*token == self.daemon).then_some(Scope::Daemon);
         let mut ticket = None;
         for (i, t) in self.tickets.iter().enumerate() {
             if t.token == *token && t.armed(now) && scope.is_none() && ticket.is_none() {
@@ -546,19 +508,16 @@ mod tests {
     #[test]
     fn session_tokens_are_scoped_and_revocable() {
         let auth = Auth::generate().unwrap();
-        let a = auth.mint_session("ws-a", "s-1").unwrap();
-        let b = auth.mint_session("ws-b", "s-2").unwrap();
+        let a = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
+        let b = auth.issue_ticket("ws-b", "s-2", TICKET_TTL).unwrap();
         let scope = auth.authenticate(Some(&a)).unwrap();
         assert!(scope.allows_workspace("ws-a"));
         assert!(!scope.allows_workspace("ws-b"));
         assert!(scope.require_daemon("daemon/shutdown").is_err());
-        assert!(auth.revoke(&a));
-        assert!(!auth.revoke(&a));
-        assert!(auth.authenticate(Some(&a)).is_err());
         assert_eq!(auth.revoke_session("ws-b", "s-2"), 1);
         assert!(auth.authenticate(Some(&b)).is_err());
         // The daemon token is not revocable this way.
-        assert!(!auth.revoke(&auth.daemon_token()));
+        assert_eq!(auth.revoke_session("ws-a", "s-1"), 0);
         assert!(auth.authenticate(Some(&auth.daemon_token())).is_ok());
     }
 
@@ -666,9 +625,8 @@ mod tests {
         let auth = Auth::generate().unwrap();
         let key = ("ws-a".to_owned(), "s-1".to_owned());
         let ticket = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
-        let reusable = auth.mint_session("ws-a", "s-1").unwrap();
         let bridge = connect(&auth, &ticket).unwrap();
-        let _not_a_bridge = connect(&auth, &reusable).unwrap();
+        let _not_a_bridge = connect(&auth, &auth.daemon_token()).unwrap();
         assert_eq!(auth.attachments().borrow().get(&key), Some(&1));
         drop(bridge);
         assert!(auth.attachments().borrow().is_empty());
@@ -679,10 +637,10 @@ mod tests {
         let auth = Auth::generate().unwrap();
         let mine = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
         let other = auth.issue_ticket("ws-a", "s-2", TICKET_TTL).unwrap();
-        let token = auth.mint_session("ws-a", "s-1").unwrap();
+        let also_mine = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
         assert_eq!(auth.revoke_session("ws-a", "s-1"), 2);
         assert!(auth.authenticate(Some(&mine)).is_err());
-        assert!(auth.authenticate(Some(&token)).is_err());
+        assert!(auth.authenticate(Some(&also_mine)).is_err());
         assert!(auth.authenticate(Some(&other)).is_ok());
     }
 
@@ -779,9 +737,10 @@ mod tests {
     #[test]
     fn debug_does_not_print_tokens() {
         let auth = Auth::generate().unwrap();
-        let _ = auth.mint_session("ws", "s").unwrap();
+        let ticket = auth.issue_ticket("ws", "s", TICKET_TTL).unwrap();
         let debug = format!("{auth:?}");
         assert!(!debug.contains(auth.daemon_token().expose()), "{debug}");
+        assert!(!debug.contains(ticket.expose()), "{debug}");
     }
 
     #[test]

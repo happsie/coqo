@@ -1520,7 +1520,9 @@ async fn a_session_token_stays_in_its_workspace() {
     let a = admin.request::<wsm::Open>(open(&dir_a)).await.unwrap();
     let b = admin.request::<wsm::Open>(open(&dir_b)).await.unwrap();
 
-    let token = auth.mint_session(a.id.0.clone(), "session-1").unwrap();
+    let token = auth
+        .issue_ticket(a.id.0.clone(), "session-1", crate::auth::TICKET_TTL)
+        .unwrap();
     let agent = connect_with_token(&svc, &auth, token).await;
 
     // Its own workspace works.

@@ -118,7 +118,10 @@ async fn the_ui_sets_checks_and_deletes_but_never_reads_back() {
 #[tokio::test]
 async fn a_session_token_reaches_no_secrets_route() {
     let fx = Fixture::new(Secrets::memory());
-    let token = fx.auth.mint_session("ws", "session").unwrap();
+    let token = fx
+        .auth
+        .issue_ticket("ws", "session", crate::auth::TICKET_TTL)
+        .unwrap();
     let agent = fx.connect(token).await;
     let set = agent
         .request::<sm::Set>(SetParams {

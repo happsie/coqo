@@ -24,7 +24,7 @@ PLAN §4.3 describes a per-user daemon (`coqod`) that the UI and CLI attach to, 
 
 The token is handled as a secret. `SessionToken` compares in constant time (`subtle`) and its `Debug` prints `<redacted>`. The server takes it out of the `Hello` before handlers see it, and it is never logged (a test checks the debug log). It is never passed in `argv`: child processes such as `coqod mcp` get a token in the environment (`COQO_SESSION_TOKEN`). (Refined by [ADR 0012](0012-editor-mcp-bridge.md): the Claude adapter puts an MCP server's environment on a command line, so `coqod mcp` gets a one-time token, and closing a session closes its connections.)
 
-*Scopes.* The daemon token grants `Scope::Daemon`. `Auth::mint_session(workspace, session)` mints a token for one agent session in one workspace (`Scope::Session`), for `coqod mcp` (PLAN §7.4, #69), and `revoke` / `revoke_session` retire it. Every request carries its connection's scope (`RequestContext::scope`).
+*Scopes.* The daemon token grants `Scope::Daemon`. A session token grants one agent session in one workspace (`Scope::Session`), for `coqod mcp` (PLAN §7.4, #69), and `revoke_session` retires it. These are the one-time tokens of ADR 0012 (`Auth::issue_ticket`); the reusable `Auth::mint_session` first planned here was removed (#836). Every request carries its connection's scope (`RequestContext::scope`).
 
 *Route policy (#153).* Session scopes are **denied by default, in the router**. Each method, notification and topic declares at registration who may call it, with an `Access` (`Router::method_with`, `notification_with`, `topic_with`), and the router checks it before the handler runs:
 

@@ -550,7 +550,7 @@ async fn a_session_token_reaches_only_its_own_workspace() {
     let token = daemon
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), a_session.0.clone())
+        .issue_ticket(a.id.0.clone(), a_session.0.clone(), crate::auth::TICKET_TTL)
         .unwrap();
     let agent = daemon.connect(token).await;
 
@@ -756,9 +756,9 @@ async fn a_session_token_manages_only_the_replicas_it_opened() {
     let token = daemon
         .ctx
         .auth
-        .mint_session(a.id.0.clone(), "session-1")
+        .issue_ticket(a.id.0.clone(), "session-1", crate::auth::TICKET_TTL)
         .unwrap();
-    let (agent, mut notes) = daemon.connect_with_notes(token.clone()).await;
+    let (agent, mut notes) = daemon.connect_with_notes(token).await;
     let ui = open_buffer(&admin, &a, "a.txt").await;
     let mine = open_buffer(&agent, &a, "a.txt").await;
     assert_eq!(ui.buffer, mine.buffer, "one buffer, two replicas");
@@ -823,6 +823,11 @@ async fn a_session_token_manages_only_the_replicas_it_opened() {
     assert_eq!(code(&result), Some(codes::FORBIDDEN), "{result:?}");
 
     // Another connection of the same session does not own them either.
+    let token = daemon
+        .ctx
+        .auth
+        .issue_ticket(a.id.0.clone(), "session-1", crate::auth::TICKET_TTL)
+        .unwrap();
     let other = daemon.connect(token).await;
     let result = reopen_buffer(&other, &a, "a.txt", Some(&mine.replica)).await;
     assert_eq!(code(&result), Some(codes::FORBIDDEN), "{result:?}");
@@ -895,7 +900,9 @@ async fn a_session_connections_replicas_are_released_when_it_closes() {
     next_change().await;
     let auth = &daemon.ctx.auth;
     for (session, revoke) in [("session-1", false), ("session-2", true)] {
-        let token = auth.mint_session(a.id.0.clone(), session).unwrap();
+        let token = auth
+            .issue_ticket(a.id.0.clone(), session, crate::auth::TICKET_TTL)
+            .unwrap();
         let agent = daemon.connect(token).await;
         let mine = open_buffer(&agent, &a, "a.txt").await;
         agent
