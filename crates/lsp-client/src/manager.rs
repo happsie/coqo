@@ -3223,6 +3223,34 @@ impl LspManager {
         true
     }
 
+    /// A hook's notice on the row of `server`'s instance for `root` (#819):
+    /// what keeps it from fully working, as the server's own notices are.
+    /// Like those, a new process of the server starts without it.
+    pub fn say_notice(&self, workspace: &str, server: &str, root: &Path, notice: String) {
+        let inst = self.instance_of(workspace, server, root);
+        if let Some(inst) = inst {
+            self.said_notice(&inst, Some(notice));
+        }
+    }
+
+    /// Take back a notice [`say_notice`](Self::say_notice) set, if the row
+    /// still shows it.
+    pub fn unsay_notice(&self, workspace: &str, server: &str, root: &Path, notice: &str) {
+        let Some(inst) = self.instance_of(workspace, server, root) else {
+            return;
+        };
+        if inst.status().notice.as_deref() == Some(notice) {
+            self.set_notice(&inst, None);
+        }
+    }
+
+    fn instance_of(&self, workspace: &str, server: &str, root: &Path) -> Option<Arc<Instance>> {
+        self.state()
+            .instances
+            .get(&(workspace.to_owned(), server.to_owned(), root.to_path_buf()))
+            .cloned()
+    }
+
     /// The process id of an instance, for tests.
     pub fn pid_of(&self, workspace: &str, server: &str, root: &Path) -> Option<u32> {
         self.state()
@@ -3936,6 +3964,18 @@ async fn drive(mgr: Arc<LspManager>, inst: Arc<Instance>) {
             inst.phase.send_replace(Phase::Down(why));
             return;
         }
+    }
+    // The hooks' work before the process starts (#819: the Kotlin class
+    // folders JDT LS's `.classpath` names, made again before its import).
+    if !mgr.config.hooks.is_empty() {
+        let hooks = mgr.config.hooks.clone();
+        let (ws, id, root) = (inst.key.0.clone(), def.id.clone(), inst.key.2.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            for hook in &hooks {
+                hook.starting(&ws, &id, &root);
+            }
+        })
+        .await;
     }
     // How this instance runs: its arguments may depend on its root (JDT
     // LS's `-data`, #465) and on the program found.

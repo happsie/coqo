@@ -379,6 +379,23 @@ COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
   (class files, `.classpath` entries, Kotlin declarations, compile
   arguments) and through the mock in `crates/lsp-client/tests/manager.rs`.
 
+`checklist_jvm_reactor` (`real_servers/jvm_reactor.rs`, #819) checks the
+classpath glue on a larger reactor it generates: 11 modules under nested
+aggregators, Java modules that use Kotlin ones, a module with Kotlin only in
+its tests, a Kotlin-only module, and a module whose Kotlin compile fails. It
+starts the project three times through `coqod`: cold, again, and after
+`mvn clean` (every `target/` removed, the `.classpath` entries kept). Each
+time no module may get a build path error from Coqo's class folders (read
+from JDT LS's log), Java that uses Kotlin must have no errors, and
+Java→Kotlin and Java→Java definitions must work. It uses the fixture's
+Maven wrapper and dependencies, so run `checklist_jvm_mixed` once first.
+
+```sh
+COQO_REAL_SERVERS=1 \
+COQO_SMOKE_DATA_DIR=<a folder to keep installed servers in, optional> \
+  nice -n 19 cargo test -p coqod --test real_servers checklist_jvm_reactor -- --ignored --nocapture --test-threads=1
+```
+
 ### Rust's checklist through the daemon (#623)
 
 `checklist_rust_analyzer` walks the same checklist as `checklist_jdtls`

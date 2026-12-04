@@ -34,6 +34,10 @@ use futures_util::StreamExt as _;
 
 const COQOD: &str = env!("CARGO_BIN_EXE_coqod");
 
+/// Mixed Java and Kotlin in a larger Maven reactor (#819).
+#[path = "real_servers/jvm_reactor.rs"]
+mod jvm_reactor;
+
 /// PHP on Intelephense (#624).
 #[path = "real_servers/php.rs"]
 mod php;

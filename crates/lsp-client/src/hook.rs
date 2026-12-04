@@ -70,6 +70,14 @@ pub trait RequestHook: Send + Sync + std::fmt::Debug + 'static {
         Box::pin(async move { result })
     }
 
+    /// `server`'s instance for project `root` of `workspace` is about to
+    /// start its process (a start, not a restart after a crash). Called on a
+    /// blocking thread before the process starts, so blocking work is fine:
+    /// what the server reads when it starts can be put right here (#819).
+    fn starting(&self, workspace: &str, server: &str, root: &Path) {
+        let _ = (workspace, server, root);
+    }
+
     /// `server`'s instance for project `root` of `workspace` said it is
     /// ready (its [`ReadySignal`](crate::registry::ReadySignal)). Called on
     /// the manager's event task: start long work on a task of its own.
