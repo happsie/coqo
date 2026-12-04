@@ -197,3 +197,93 @@ fn the_editor_lists_every_token_and_warns_on_weak_text() {
     assert_eq!(file::parse_full("2E3440"), Some(Rgb(0x2E3440)));
     assert_eq!(file::parse_full("#2E3"), None);
 }
+
+#[test]
+fn links_become_raw_files() {
+    use super::install::raw_url;
+    assert_eq!(
+        raw_url(" https://github.com/ana/themes/blob/main/dark/nord.toml?plain=1#L3 ").unwrap(),
+        "https://raw.githubusercontent.com/ana/themes/main/dark/nord.toml"
+    );
+    assert_eq!(
+        raw_url("https://github.com/ana/themes/raw/v1/nord.toml").unwrap(),
+        "https://raw.githubusercontent.com/ana/themes/v1/nord.toml"
+    );
+    assert_eq!(
+        raw_url("https://gist.github.com/ana/0123abcd#file-nord-toml").unwrap(),
+        "https://gist.github.com/ana/0123abcd/raw"
+    );
+    assert_eq!(
+        raw_url("https://gist.github.com/ana/0123abcd/raw/nord.toml").unwrap(),
+        "https://gist.github.com/ana/0123abcd/raw/nord.toml"
+    );
+    assert_eq!(
+        raw_url("https://raw.githubusercontent.com/ana/themes/main/nord.toml").unwrap(),
+        "https://raw.githubusercontent.com/ana/themes/main/nord.toml"
+    );
+    assert_eq!(
+        raw_url("https://example.com/t/nord.toml?v=2").unwrap(),
+        "https://example.com/t/nord.toml?v=2"
+    );
+    assert!(
+        raw_url("http://example.com/nord.toml")
+            .unwrap_err()
+            .contains("https")
+    );
+    assert!(
+        raw_url("https://github.com/ana/themes")
+            .unwrap_err()
+            .contains("file itself")
+    );
+    assert!(raw_url("nord.toml").is_err());
+    assert!(raw_url("https://").is_err());
+}
+
+#[test]
+fn an_installed_theme_remembers_its_link_and_updates_in_place() {
+    use super::install::{accept, save};
+    let dir = tempfile::tempdir().unwrap();
+    let link = "https://github.com/ana/themes/blob/main/nord.toml";
+    let text = "# Nord, by Ana\nname = \"Nord-ish\"\n[colors]\npanel = \"#2E3440\"\n";
+
+    assert!(
+        accept("[package]\nname2 = 1\n")
+            .unwrap_err()
+            .contains("no name")
+    );
+    assert!(
+        accept("not = = toml")
+            .unwrap_err()
+            .contains("isn't a Coqo theme")
+    );
+
+    let themes = Themes::scan(dir.path());
+    let id = save(&themes, link, text, None).unwrap();
+    assert_eq!(id, "nord-ish");
+    let themes = Themes::scan(dir.path());
+    let entry = themes.find("nord-ish").unwrap();
+    assert_eq!(entry.source.as_deref(), Some(link));
+    assert_eq!(entry.theme.palette.panel, Rgb(0x2E3440));
+    let written = std::fs::read_to_string(themes.path_of("nord-ish")).unwrap();
+    assert!(written.starts_with("# Nord, by Ana\n"), "{written}");
+
+    // The same link again updates it; another link gets a file of its own.
+    let newer = text.replace("#2E3440", "#3B4252");
+    assert_eq!(save(&themes, link, &newer, None).unwrap(), "nord-ish");
+    let other = save(&themes, "https://example.com/x/nord.toml", text, None).unwrap();
+    assert_eq!(other, "nord-ish-2");
+    let themes = Themes::scan(dir.path());
+    assert_eq!(
+        themes.find("nord-ish").unwrap().theme.palette.panel,
+        Rgb(0x3B4252)
+    );
+    // A file with no name is named after the link.
+    let id = save(
+        &themes,
+        "https://example.com/paper.toml",
+        "[colors]\nsage = \"#000000\"\n",
+        None,
+    )
+    .unwrap();
+    assert_eq!(id, "paper");
+}

@@ -22,4 +22,4 @@ Coqo shipped two hard-coded palettes, zen dark and zen light, and `appearance.th
 
 - `coqo_ui::theme` has a `Theme` (id, name, appearance, palette, syntax colours), token access by name (`Palette::TOKENS`, `get`, `set`) and `apply_theme`. `Tokens` carries the theme's id, name and syntax colours.
 - The Settings tab has a Themes page (order 12). The Appearance section's theme row shows the theme's name and opens that page.
-- Sharing a theme is sharing its file. Installing from a URL with `source` and updating it is #813; the visual editor is #812.
+- Sharing a theme is sharing its file. Installing one from a URL goes through the daemon's `themes/download` (its HTTPS client, `https` only, 256 KiB), so the UI needs no network stack. The file is saved as it is, with `source` set to the link, and Update fetches it again (#813). An installed theme isn't edited in place: Duplicate makes an editable copy (#812).

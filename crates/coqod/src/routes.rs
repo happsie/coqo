@@ -41,7 +41,7 @@ use crate::workspace::{self, WorkspaceService};
 use crate::{
     agents, alerts, code_hosts, file_ops, inbox, intellisense, langservers, lsp, lsp_tools,
     methods, path_moves, pr_create, pr_view, pr_walkthrough, pr_worktree, scratch, secrets,
-    terminal, updates,
+    terminal, themes, updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -50,6 +50,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = Router::new();
     let router = methods::register(router, ctx);
     let router = updates::register(router, ctx);
+    let router = themes::register(router, themes::ThemeDownloads::for_daemon());
     let router = secrets::register(router, ctx.secrets.clone());
     code_hosts::keep_git_hosts(&ctx.code_hosts, ctx.git_hosts.clone(), ctx.shutdown.clone());
     let router = code_hosts::register(router, ctx.code_hosts.clone(), ctx.shutdown.clone());

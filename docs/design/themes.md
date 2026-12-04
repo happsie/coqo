@@ -81,8 +81,16 @@ Each change is written to the file at once with `toml_edit`, so the file keeps i
 
 ![The Themes page, light](screenshots/themes-light.png)
 
-## Sharing
+## Sharing and installing
 
-A theme is shared as its file: commit it to a repository or paste it into a gist. Installing from such a URL (Coqo fetches the raw file and remembers the URL so it can update the theme) is #813.
+#813. A theme is shared as its file: commit it to a repository or paste it into a gist. **Share** on a theme's row copies its file to the clipboard (a shipped theme is spelled out as a file) and reads "Copied" until the next action.
+
+**Install from URL…** (raised, beside New theme) opens a field under the rows: a `ground` field (radius 9) with the placeholder "https://github.com/…/theme.toml, or a gist", the primary **Install** (Enter does the same) and **Cancel** in `text_xs` `text_subtle`. While it fetches, Install becomes a 12 px spinner and "Installing…". A failure shows under the field in `text_sm` `rose`, and nothing is saved.
+
+- **Links**: a GitHub file page (`github.com/<owner>/<repo>/blob/<ref>/<path>`, or `/raw/`) becomes `raw.githubusercontent.com/<owner>/<repo>/<ref>/<path>`. A gist page becomes the gist's `/raw`. Any other `https` URL is fetched as it is. `http`, a repository page and text that isn't a link are refused with a sentence that says so.
+- **Fetching**: the daemon's `themes/download` fetches it with the updater's HTTPS client: `https` only, redirects only to `https`, 256 KiB at most, UTF-8 text.
+- **Checking**: it must be TOML with a `name` or at least one colour. Unknown keys are problems on its row, as for any theme file.
+- **Saving**: the file is saved as it is, comments included, with `source` set to the link the user pasted. Its id is its name's slug (`nord-ish.toml`), else the link's file name, with `-2`, `-3` … if that's taken. A link that is already installed replaces that theme instead. The new theme becomes the theme in use.
+- An installed theme's row says "Installed from github.com" and has **Update**, which fetches its link again and replaces the file ("Updating…" while it runs; a failure shows in the problem banner). It has **Duplicate** instead of Edit, so local changes are never lost to an update.
 
 Screenshots come from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU).
