@@ -582,3 +582,49 @@ fn the_context_menu_renames_removes_and_opens_in_a_new_window() {
             == 1
     );
 }
+
+/// Dragging a button moves its project on the rail of every window, and
+/// `Ctrl/Cmd+1..9` follow; a project added later goes at the bottom (#193).
+#[test]
+fn dragging_a_button_reorders_every_rail() {
+    let fixture = Fixture::new(&ScriptedProvider::new());
+    let alpha = fixture.folder("alpha");
+    let beta = fixture.folder("beta-service");
+    fixture.open_in_daemon(&alpha);
+    fixture.open_in_daemon(&beta);
+    let mut ui = start_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for("the rail", |ui| {
+        ui.current_name(0).as_deref() == Some("demo-project") && ui.rail_buttons(0) == 3
+    });
+    let second = {
+        let opened = ui.cx.update(windows::open).expect("open a window");
+        ui.windows.push(opened);
+        ui.windows.len() - 1
+    };
+    ui.wait_for("the second rail", |ui| ui.rail_buttons(second) == 3);
+    assert_eq!(ui.rail_names(0), ["alpha", "beta-service", "demo-project"]);
+
+    // Alpha, dragged onto the last button, goes to the bottom.
+    ui.frame(0, |window, cx| {
+        window.drag_to(("workspace", 0usize), ("workspace", 2usize), cx)
+    });
+    let moved = ["beta-service", "demo-project", "alpha"];
+    assert_eq!(ui.rail_names(0), moved, "the rail moves at once");
+    assert_eq!(ui.cx.read(|cx| ui.rail(0).read(cx).drop_at()), None);
+    ui.wait_for("every rail to follow", |ui| ui.rail_names(second) == moved);
+    // The window kept its workspace: a move isn't a switch.
+    assert_eq!(ui.current_name(0).as_deref(), Some("demo-project"));
+
+    ui.press(0, &format!("{MOD}-1"));
+    ui.wait_for("beta", |ui| {
+        ui.current_name(0).as_deref() == Some("beta-service")
+    });
+
+    // A project opened later goes at the bottom.
+    fixture.open_in_daemon(&fixture.folder("gamma"));
+    ui.wait_for("gamma", |ui| ui.rail_buttons(0) == 4);
+    assert_eq!(
+        ui.rail_names(0),
+        ["beta-service", "demo-project", "alpha", "gamma"]
+    );
+}

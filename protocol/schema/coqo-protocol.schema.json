@@ -13780,6 +13780,22 @@
       ],
       "type": "object"
     },
+    "ReorderParams": {
+      "description": "Params of [`Reorder`].",
+      "properties": {
+        "ids": {
+          "description": "Workspaces in rail order, top to bottom: each gets its index as its\n[`WorkspaceInfo::rail_position`]. Workspaces left out keep theirs.",
+          "items": {
+            "$ref": "#/$defs/WorkspaceId"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
     "ReplaceFile": {
       "description": "A file to replace in.",
       "properties": {
@@ -22134,6 +22150,14 @@
           ],
           "description": "The project (repository) its first root belongs to; absent when the\nfirst root is in no git repository. Every worktree of a repository\nhas the same project, so the rail shows them as one (ADR 0028)."
         },
+        "railPosition": {
+          "description": "Where the user dragged it on the rail ([`Reorder`]): lower is\nhigher up. Absent until then; the rail puts those below, in the\norder they were created.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "roots": {
           "description": "Folder roots, in display order. Never empty.",
           "items": {
@@ -25238,6 +25262,17 @@
       },
       "result": {
         "$ref": "#/$defs/WorkspaceInfo"
+      }
+    },
+    "workspace/reorder": {
+      "description": "Set the workspace rail's order (every client follows the Changed events).",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ReorderParams"
+      },
+      "result": {
+        "type": "null"
       }
     },
     "workspace/setState": {

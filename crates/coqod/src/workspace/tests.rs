@@ -13,8 +13,8 @@ use coqo_protocol::methods::fs::{
     self as fsm, ChangesParams, EntryKind, FileTooLarge, PathParams, ReadParams,
 };
 use coqo_protocol::methods::workspace::{
-    self as wsm, AddRootParams, EventsParams, OpenParams, RemoveRootParams, RenameParams, RootId,
-    SetStateParams, WorkspaceEvent, WorkspaceInfo, WorkspaceParams,
+    self as wsm, AddRootParams, EventsParams, OpenParams, RemoveRootParams, RenameParams,
+    ReorderParams, RootId, SetStateParams, WorkspaceEvent, WorkspaceInfo, WorkspaceParams,
 };
 use coqo_protocol::{
     Client, ClientConfig, ErrorObject, Method, ProtocolError, Router, Server, ServerConfig,
@@ -251,6 +251,79 @@ async fn close_reopen_rename_and_remove() {
     assert!(h.call::<wsm::List>(()).await.workspaces.is_empty());
     // A removed workspace's folder gets a new workspace (and a new id).
     assert_ne!(h.open(folder.path()).await.id, ws.id);
+}
+
+/// The rail's order (#193): `workspace/reorder` numbers the workspaces it
+/// names, says so in a `Changed` event for each one that moved, and keeps
+/// it across a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn reorder_sets_the_rail_order_for_every_client() {
+    let folders: Vec<TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let data = {
+        let h = Harness::new().await;
+        let mut ws = Vec::new();
+        for folder in &folders {
+            ws.push(h.open(folder.path()).await);
+        }
+        assert!(ws.iter().all(|w| w.rail_position.is_none()));
+        let head = h.call::<wsm::List>(()).await.seq;
+        let mut sub = h
+            .client
+            .subscribe::<wsm::Events>(EventsParams::default(), Some(head))
+            .await
+            .unwrap();
+
+        let order = [ws[2].id.clone(), ws[0].id.clone(), ws[1].id.clone()];
+        h.call::<wsm::Reorder>(ReorderParams {
+            ids: order.to_vec(),
+        })
+        .await;
+        for (position, id) in (0i64..).zip(&order) {
+            match next(&mut sub).await.1 {
+                WorkspaceEvent::Changed { workspace } => {
+                    assert_eq!(&workspace.id, id);
+                    assert_eq!(workspace.rail_position, Some(position));
+                }
+                other => panic!("expected Changed, got {other:?}"),
+            }
+        }
+
+        // Only what moved is announced.
+        let swapped = [ws[2].id.clone(), ws[1].id.clone(), ws[0].id.clone()];
+        h.call::<wsm::Reorder>(ReorderParams {
+            ids: swapped.to_vec(),
+        })
+        .await;
+        for id in [&ws[1].id, &ws[0].id] {
+            match next(&mut sub).await.1 {
+                WorkspaceEvent::Changed { workspace } => assert_eq!(&workspace.id, id),
+                other => panic!("expected Changed, got {other:?}"),
+            }
+        }
+
+        // An unknown workspace fails the whole call: nothing moves.
+        let err = h
+            .fail::<wsm::Reorder>(ReorderParams {
+                ids: vec![ws[0].id.clone(), wsm::WorkspaceId("ws-nope".into())],
+            })
+            .await;
+        assert_eq!(err.code, codes::UNKNOWN_WORKSPACE);
+        let first = h.call::<wsm::Get>(id(&ws[0])).await;
+        assert_eq!(first.rail_position, Some(2));
+        h.data
+    };
+
+    // A new service on the same data directory, as after a daemon restart.
+    let svc = service(data.path());
+    let client = connect(&svc).await;
+    let mut list = client.request::<wsm::List>(()).await.unwrap().workspaces;
+    list.sort_by_key(|w| w.rail_position);
+    let paths: Vec<String> = list.iter().map(|w| w.roots[0].path.clone()).collect();
+    assert_eq!(
+        paths,
+        [2, 1, 0].map(|i| canonical(folders[i].path())),
+        "the order survives a restart"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -44,10 +44,12 @@ fn info_row(conn: &Connection, row: &rusqlite::Row<'_>) -> Result<WorkspaceInfo>
             .get::<_, Option<String>>(5)?
             .filter(|p| !p.is_empty())
             .map(|p| ProjectInfo::from_common_dir(&p)),
+        rail_position: row.get(6)?,
     })
 }
 
-const SELECT: &str = "SELECT id, name, created_at, last_opened_at, open, project FROM workspaces";
+const SELECT: &str =
+    "SELECT id, name, created_at, last_opened_at, open, project, rail_position FROM workspaces";
 
 pub(crate) fn get(conn: &Connection, id: &WorkspaceId) -> Result<Option<WorkspaceInfo>> {
     let mut stmt = conn.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
@@ -160,6 +162,15 @@ pub(crate) fn first_roots(conn: &Connection) -> Result<Vec<(String, String)>> {
     )?;
     stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect()
+}
+
+/// Set where the workspace sits on the rail (global migration 26).
+pub(crate) fn set_rail_position(conn: &Connection, id: &str, position: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE workspaces SET rail_position = ?2 WHERE id = ?1",
+        params![id, position],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn rename(conn: &Connection, id: &str, name: &str) -> Result<()> {

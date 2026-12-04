@@ -108,7 +108,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Provenance.** Which agent session last changed a file, when, and how sure Coqo is, recorded by the daemon per file (not per hunk). It sets the default target of "Send to agent" and the "made by Claude in ..." header. Keeping the user's search-replace and file-tree changes out of "turn" evidence is an open issue. Code: `crates/coqod/src/provenance/`. [ADR 0022](adr/0022-review-threads.md).
 
-**Rail (workspace rail).** The 52 px strip at the far left: one button per project with its initials, badges for waiting, failed and working agents, and the agents overview and bell at the bottom. Dragging to reorder is an open issue. UI: board 1. Code: `crates/coqo/src/shell/rail.rs`. [design](design/workbench.md).
+**Rail (workspace rail).** The 52 px strip at the far left: one button per project with its initials, badges for waiting, failed and working agents, and the agents overview and bell at the bottom. Drag a button to reorder the projects; the daemon keeps the order (`workspace/reorder`). UI: board 1. Code: `crates/coqo/src/shell/rail.rs`. [design](design/workbench.md).
 
 **Review thread.** A comment thread on code, pinned by anchor; one model for local diffs (backend `local`) and GitHub (backend `host`). Agent replies arrive through `reply_to_review`. Code: `crates/coqod/src/threads/`. [ADR 0022](adr/0022-review-threads.md).
 

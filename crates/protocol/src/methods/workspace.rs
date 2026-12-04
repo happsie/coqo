@@ -89,6 +89,11 @@ pub struct WorkspaceInfo {
     /// has the same project, so the rail shows them as one (ADR 0028).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectInfo>,
+    /// Where the user dragged it on the rail ([`Reorder`]): lower is
+    /// higher up. Absent until then; the rail puts those below, in the
+    /// order they were created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rail_position: Option<i64>,
 }
 
 /// The repository a workspace's first root is in, shared by all of its
@@ -202,6 +207,15 @@ pub struct RenameParams {
     pub id: WorkspaceId,
     /// The new display name (not empty).
     pub name: String,
+}
+
+/// Params of [`Reorder`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ReorderParams {
+    /// Workspaces in rail order, top to bottom: each gets its index as its
+    /// [`WorkspaceInfo::rail_position`]. Workspaces left out keep theirs.
+    pub ids: Vec<WorkspaceId>,
 }
 
 /// A workspace's persisted state document, e.g. `tabs`, `layout`,
@@ -347,6 +361,16 @@ impl Method for Rename {
     const NAME: &'static str = "workspace/rename";
     type Params = RenameParams;
     type Result = WorkspaceInfo;
+}
+
+/// `workspace/reorder`: set the rail order (every window's rail follows
+/// the `Changed` events). Unknown ids are an error, and nothing changes.
+#[derive(Debug)]
+pub enum Reorder {}
+impl Method for Reorder {
+    const NAME: &'static str = "workspace/reorder";
+    type Params = ReorderParams;
+    type Result = ();
 }
 
 /// `workspace/getState`: a workspace's persisted state document.

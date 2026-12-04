@@ -4596,6 +4596,12 @@ export type RenameParams4 = {
   workspace: WorkspaceId;
 };
 
+/** Params of [`Reorder`]. */
+export type ReorderParams = {
+  /** Workspaces in rail order, top to bottom: each gets its index as its [`WorkspaceInfo::rail_position`]. Workspaces left out keep theirs. */
+  ids: Array<WorkspaceId>;
+};
+
 /** A file to replace in. */
 export type ReplaceFile = {
   /** Only the matches at these places; omitted: every match in the file. A place where the current text no longer has a match (it changed since the search) is skipped. */
@@ -7201,6 +7207,8 @@ export type WorkspaceInfo = {
   open: boolean;
   /** The project (repository) its first root belongs to; absent when the first root is in no git repository. Every worktree of a repository has the same project, so the rail shows them as one (ADR 0028). */
   project?: ProjectInfo | null;
+  /** Where the user dragged it on the rail ([`Reorder`]): lower is higher up. Absent until then; the rail puts those below, in the order they were created. */
+  railPosition?: number | null;
   /** Folder roots, in display order. Never empty. */
   roots: Array<WorkspaceRoot>;
 };
@@ -7363,6 +7371,8 @@ export interface Requests {
   "workspace/removeRoot": { params: RemoveRootParams; result: WorkspaceInfo };
   /** Rename a workspace. (client→server) */
   "workspace/rename": { params: RenameParams; result: WorkspaceInfo };
+  /** Set the workspace rail's order (every client follows the Changed events). (client→server) */
+  "workspace/reorder": { params: ReorderParams; result: null };
   /** A workspace's persisted state document (tabs, layout, settings overrides). (client→server) */
   "workspace/getState": { params: WorkspaceParams; result: WorkspaceState };
   /** Set (or, with null, remove) one workspace state entry. (client→server) */
