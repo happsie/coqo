@@ -605,6 +605,32 @@ fn a_notification_carries_only_the_title_and_a_short_first_line() {
 }
 
 #[test]
+fn an_alert_raises_a_notification_while_the_window_is_in_the_background() {
+    let provider =
+        ScriptedProvider::new().turn([Step::Permission(ask()), Step::Stop(StopReason::EndTurn)]);
+    let fixture = Fixture::new(&provider);
+    let mut ui = open_ui(&fixture);
+    let ws = ui.workspace().unwrap();
+    let fake = Arc::new(FakeNotifier::default());
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, _| c.set_notifier_for_tests(fake.clone()));
+    });
+    coqo_ui::gpui::VisualTestContext::from_window(ui.window, &ui.cx).deactivate_window();
+    ui.cx.run_until_parked();
+    assert!(
+        !ui.frame(|window, _| window.is_window_active()),
+        "the window is in the background"
+    );
+
+    let id = fixture.start_session(&ws);
+    ui.alert(&id, |a| a.is_unread() && a.kind == AlertKind::NeedsYou);
+    let sent = fake.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1, "one OS notification for the new alert");
+    assert!(sent[0].0.title.starts_with("Permission requested"));
+}
+
+#[test]
 fn clicking_a_notification_opens_the_alerts_chat() {
     let provider =
         ScriptedProvider::new().turn([Step::Permission(ask()), Step::Stop(StopReason::EndTurn)]);

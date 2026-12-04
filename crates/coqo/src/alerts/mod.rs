@@ -100,6 +100,18 @@ pub fn init(cx: &mut App) -> Entity<AlertCenter> {
     center
 }
 
+/// Whether a Coqo window has the focus: each window's own active state.
+/// Not `cx.active_window()`: on macOS that is `NSApp.mainWindow`, which
+/// stays set while another app is in front, so no OS notification was ever
+/// raised there.
+fn any_window_focused(cx: &mut App) -> bool {
+    cx.windows().into_iter().any(|window| {
+        window
+            .update(cx, |_, window, _| window.is_window_active())
+            .unwrap_or(false)
+    })
+}
+
 impl AlertCenter {
     fn new(cx: &mut Context<Self>) -> Self {
         let feed = cx.new(|cx| {
@@ -199,7 +211,8 @@ impl AlertCenter {
         let new = before.is_none_or(|b| b.created_at != alert.created_at || !b.is_active());
         if new && alert.is_unread() {
             cx.emit(Raised(alert.clone()));
-            self.notify(&alert, cx.active_window().is_some(), cx);
+            let focused = any_window_focused(cx);
+            self.notify(&alert, focused, cx);
         }
         self.alerts.insert(alert.id, alert);
     }
