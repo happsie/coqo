@@ -19,6 +19,8 @@ Turning a language on (Settings → Intellisense, or the ⚡ bolt) is the consen
 
 Resolution stays ADR 0042's: the user's `lsp.<id>.command`, then the project's own copy (`node_modules/.bin`, `vendor/bin`; #487), then `PATH` (and a probe such as `rustup which`), then Coqo's managed copy. The page shows which one runs and labels it **Yours** (with its path), **In the project** (the window's workspace) or **Managed**. Remove only ever deletes Coqo's copies.
 
+**Unless it has expired** (#817). JetBrains' preview builds stop working on a date. An old kotlin-lsp, for example from Homebrew on `PATH`, prints "This build of kotlin-server has expired." on stderr and exits with code 7. Coqo never restarts a copy that says this. It remembers the program as expired until its file changes, and skips it to resolve the next copy, usually Coqo's managed one. If no other copy is found, Coqo installs its own copy the same way as for a missing server. The bolt tooltip and this page say which copy runs and why the other was skipped. A copy named by `lsp.<id>.command` is never replaced behind the user's back. Coqo's own install is not replaced either, since installing again would fetch the same build. Neither is run: the row says it has expired and what to do.
+
 ### Where
 
 Only under `<data>/language-servers/<id>/<version>/`: never system-wide, never on `PATH` or in `~/.local/bin`, never with sudo. `coqo_lsp_client::managed` owns the layout:
