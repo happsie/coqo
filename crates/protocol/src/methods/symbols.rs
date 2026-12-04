@@ -341,6 +341,129 @@ impl Method for ReferencesAt {
     type Result = ReferencesResult;
 }
 
+/// `symbols/changeMap`'s parameters: the work tree of `root` against
+/// `base`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeMapParams {
+    pub workspace: WorkspaceId,
+    pub root: RootId,
+    /// The revision the change is from; `HEAD` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+/// What a node of a change map is to the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChangeRole {
+    /// The change touched it.
+    Changed,
+    /// It calls or uses a changed symbol.
+    Caller,
+    /// A changed symbol calls or uses it.
+    Callee,
+}
+
+/// How sure an edge of a change map is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EdgeConfidence {
+    /// Followed through declared types and imports (Java, Kotlin).
+    Resolved,
+    /// The best-ranked definition (same file, import, package, or the only
+    /// one of that name).
+    Ranked,
+}
+
+/// A symbol on a change map.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeMapNode {
+    pub root: RootId,
+    pub path: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub container: Vec<String>,
+    pub kind: SymbolKind,
+    pub language: String,
+    /// Its name.
+    pub range: Range,
+    /// Its first and last line, 0-based, inclusive.
+    pub start_line: u32,
+    pub end_line: u32,
+    pub role: ChangeRole,
+    /// Lines the change added and removed in it.
+    #[serde(default)]
+    pub added: u32,
+    #[serde(default)]
+    pub removed: u32,
+    /// Callers left off the map.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_callers: u32,
+    /// It is a test (a test file or folder, or named like one): its
+    /// callees are not followed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test: bool,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// A call or use between two nodes, by their index in `nodes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeMapEdge {
+    pub from: u32,
+    pub to: u32,
+    pub confidence: EdgeConfidence,
+    /// Call or use sites.
+    pub sites: u32,
+}
+
+/// `symbols/changeMap`'s result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeMapResult {
+    /// The revision compared with, as given.
+    pub base: String,
+    pub nodes: Vec<ChangeMapNode>,
+    pub edges: Vec<ChangeMapEdge>,
+    /// Changed files.
+    pub files: u32,
+    /// Hunks inside no definition (imports, top-level lines).
+    #[serde(default)]
+    pub unmapped_hunks: u32,
+    /// Changed symbols left off the map.
+    #[serde(default)]
+    pub more_changed: u32,
+    /// Calls that only matched several definitions by name: left out.
+    #[serde(default)]
+    pub ambiguous_calls: u32,
+    /// The time budget ran out: callers may be missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// The index is still being built.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub indexing: bool,
+    /// Why there is no map (not a repository, too many files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+    /// How long it took.
+    pub elapsed_ms: u64,
+}
+
+/// `symbols/changeMap` (spike #798): the symbols the work tree changed
+/// against a revision, their callers and their callees, from the index.
+#[derive(Debug)]
+pub enum ChangeMap {}
+impl Method for ChangeMap {
+    const NAME: &'static str = "symbols/changeMap";
+    type Params = ChangeMapParams;
+    type Result = ChangeMapResult;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

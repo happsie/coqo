@@ -25,6 +25,7 @@ use coqo_ui::{
 
 use super::{
     blame_tab::{self, BlameTab},
+    change_map_tab,
     commit::{self, CommitTab},
     history_tab::{self, HistoryTab},
     log_tab::{self, LogTab},
@@ -46,6 +47,8 @@ coqo_ui::gpui::actions!(
         LineHistory,
         /// The log graph of the window's repository.
         ShowLog,
+        /// The change map of the window's repository (spike #798).
+        ShowChangeMap,
     ]
 );
 
@@ -108,6 +111,14 @@ pub struct OpenLog {
     pub root: RootId,
 }
 
+/// Open a root's change map (spike #798).
+#[derive(Clone, Debug, PartialEq, Eq, Action)]
+#[action(namespace = git, no_json)]
+pub struct OpenChangeMap {
+    pub workspace: WorkspaceId,
+    pub root: RootId,
+}
+
 /// The file tab's key context, where [`ToggleBlame`] works.
 pub const FILE_CONTEXT: &str = "FileEditor";
 
@@ -125,6 +136,9 @@ pub fn init(cx: &mut App) {
     coqo_ui::dock::register_tab_kind(cx, log_tab::KIND, |state, window, cx| {
         log_tab::restore(state, window, cx)
     });
+    coqo_ui::dock::register_tab_kind(cx, change_map_tab::KIND, |state, window, cx| {
+        change_map_tab::restore(state, window, cx)
+    });
     crate::commands::register(
         cx,
         [
@@ -135,6 +149,7 @@ pub fn init(cx: &mut App) {
             crate::commands::Command::new("git.line_history", "Line history", "Git", LineHistory)
                 .context(FILE_CONTEXT),
             crate::commands::Command::new("git.log", "Git log", "Git", ShowLog),
+            crate::commands::Command::new("git.change_map", "Change map", "Git", ShowChangeMap),
         ],
     );
 }
@@ -155,6 +170,27 @@ pub fn on_actions(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
             open_log(shell.dock(), action, window, cx)
         }),
     )
+    .on_action(cx.listener(|shell, action: &OpenChangeMap, window, cx| {
+        open_change_map(shell.dock(), action, window, cx)
+    }))
+    .on_action(cx.listener(|shell, _: &ShowChangeMap, window, cx| {
+        let model = GitModel::for_window(window, cx);
+        let action = {
+            let model = model.read(cx);
+            model.workspace().and_then(|w| {
+                w.roots
+                    .iter()
+                    .find(|r| model.root(r.id).is_some_and(|g| g.status.is_some()))
+                    .map(|r| OpenChangeMap {
+                        workspace: w.id.clone(),
+                        root: r.id,
+                    })
+            })
+        };
+        if let Some(action) = action {
+            open_change_map(shell.dock(), &action, window, cx);
+        }
+    }))
     .on_action(cx.listener(|shell, _: &ShowLog, window, cx| {
         // The window's first root that is a repository.
         let model = GitModel::for_window(window, cx);
@@ -184,6 +220,32 @@ pub fn open_log(dock: &Entity<Dock>, action: &OpenLog, window: &mut Window, cx: 
         return;
     }
     let tab = cx.new(|cx| LogTab::new(action.workspace.clone(), action.root, window, cx));
+    dock.update(cx, |dock, cx| dock.open_tab(AnyTab::new(tab), window, cx));
+}
+
+/// Show the root's change map, opening it if needed; an open one maps
+/// again.
+pub fn open_change_map(
+    dock: &Entity<Dock>,
+    action: &OpenChangeMap,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key = change_map_tab::key(&action.workspace, action.root);
+    if let Some(open) = dock.read(cx).find_tab(change_map_tab::KIND, &key, cx) {
+        if let Some(tab) = dock
+            .read(cx)
+            .tab(open)
+            .and_then(|t| t.downcast::<change_map_tab::ChangeMapTab>())
+        {
+            tab.update(cx, |tab, cx| tab.refresh(cx));
+        }
+        dock.update(cx, |dock, cx| dock.activate_tab(open, window, cx));
+        return;
+    }
+    let tab = cx.new(|cx| {
+        change_map_tab::ChangeMapTab::new(action.workspace.clone(), action.root, window, cx)
+    });
     dock.update(cx, |dock, cx| dock.open_tab(AnyTab::new(tab), window, cx));
 }
 

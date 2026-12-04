@@ -955,6 +955,67 @@ impl SymbolService {
         .map_err(|e| ErrorObject::internal(format!("symbols task failed: {e}")))
     }
 
+    /// The change map of `changed`'s hunks in `workspace` (spike #798):
+    /// see [`coqo_symbols::changemap`]. Changed files are read as callers
+    /// are: an open buffer's text, else the disk's. Also says whether the
+    /// index is still being built.
+    pub(crate) async fn change_map(
+        self: &Arc<Self>,
+        workspace: &WorkspaceId,
+        changed: Vec<(FileKey, Vec<coqo_symbols::changemap::Hunk>)>,
+        limits: coqo_symbols::changemap::MapLimits,
+    ) -> Result<(coqo_symbols::changemap::ChangeMap, bool), ErrorObject> {
+        let ws = self.index_of(workspace).await?;
+        let ready = *ws.ready.borrow() || ws.wait_ready(SEARCH_WAIT).await;
+        let listing = ws.lock().listing();
+        let overlay = self.overlay(workspace, &ws).await;
+        let snapshot = ws.lock().snapshot();
+        let mut open: HashMap<FileKey, String> = HashMap::new();
+        for (buffer, real, _) in self.buffers.open_buffers_in(workspace) {
+            if let (Some(k), Some(text)) = (key_of(&ws, &real), self.buffers.text(buffer)) {
+                open.insert(k, text);
+            }
+        }
+        let ws2 = Arc::clone(&ws);
+        tokio::task::spawn_blocking(move || {
+            let read = |k: &FileKey| -> Option<String> {
+                if let Some(t) = open.get(k) {
+                    return Some(t.clone());
+                }
+                let abs = join(ws2.root_path(k.root)?, &k.path);
+                let meta = std::fs::metadata(&abs).ok()?;
+                if meta.len() > MAX_FILE_BYTES {
+                    return None;
+                }
+                std::fs::read_to_string(abs).ok()
+            };
+            let files: Vec<coqo_symbols::changemap::ChangedFile> = changed
+                .into_iter()
+                .filter(|(k, _)| indexed_language(&k.path).is_some())
+                .filter_map(|(key, hunks)| {
+                    Some(coqo_symbols::changemap::ChangedFile {
+                        text: read(&key)?,
+                        key,
+                        hunks,
+                    })
+                })
+                .collect();
+            let map = coqo_symbols::changemap::change_map(
+                &files,
+                &listing,
+                &read,
+                nav::IndexFiles {
+                    snapshot: &snapshot,
+                    overlay: &overlay,
+                },
+                limits,
+            );
+            (map, !ready)
+        })
+        .await
+        .map_err(|e| ErrorObject::internal(format!("symbols task failed: {e}")))
+    }
+
     /// Whether `workspace` has a symbol index. For tests.
     #[cfg(test)]
     pub(crate) fn following(&self, workspace: &WorkspaceId) -> bool {

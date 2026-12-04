@@ -32,7 +32,7 @@
 //! **Access:** a session token may only create walkthroughs, for its own
 //! workspace and agent session; everything else takes the daemon token.
 
-mod coverage;
+pub(crate) mod coverage;
 mod git;
 mod moves;
 pub(crate) mod store;

@@ -11,6 +11,7 @@
 pub mod blame;
 pub mod blame_tab;
 pub mod blame_view;
+pub mod change_map_tab;
 pub mod chrome;
 pub mod commit;
 pub mod decorations;
@@ -87,6 +88,8 @@ pub fn init(cx: &mut App) {
     );
 }
 
+#[cfg(test)]
+mod change_map_tests;
 #[cfg(test)]
 mod draft_tests;
 #[cfg(test)]

@@ -227,7 +227,7 @@ pub(crate) fn identifier_node<'t>(doc: &'t Document, offset: usize) -> Option<No
     at(offset).or_else(|| offset.checked_sub(1).and_then(at))
 }
 
-fn describe(doc: &Document, lines: &LineStarts, node: Node<'_>) -> Identifier {
+pub(crate) fn describe(doc: &Document, lines: &LineStarts, node: Node<'_>) -> Identifier {
     let text = doc.text();
     let range = node.byte_range();
     let before = text[..range.start].trim_end();

@@ -1,0 +1,93 @@
+# 52. The change map: a code graph around a change, from the symbol index, for every language
+
+- **Status:** Proposed (spike #798). The engine is go; the view waits for a design board.
+- **Date:** 2026-12-04
+- **Issue:** #798. Builds on [ADR 0043](0043-workspace-symbol-index.md) (the symbol index and its navigation) and the coverage guard's hunks ([ADR 0020](0020-walkthroughs.md)).
+
+## Context
+
+Reading a change is easier with a map: what it changed, how those pieces call each other, what calls them (the blast radius) and what they now call. The maintainer asked how hard this is for **every** language Coqo ships, and to get something rendering inside Coqo.
+
+Outside Coqo, code-graph tools (MCP servers and PR bots) all use the same recipe:
+
+1. tree-sitter extracts definitions and call sites;
+2. a registry of names resolves each call in order: the file's imports, then the same file or module, then a name that's unique in the project, then fuzzy matching;
+3. every edge carries a confidence.
+
+Examples:
+- [code-review-graph](https://github.com/tirth8205/code-review-graph): PR blast radius, impact precision 0.55 on average in its own benchmark;
+- [Codebase-Memory](https://arxiv.org/abs/2603.27277): a 6-step cascade, with type passes for Go and C/C++ only;
+- [code-graph-mcp](https://github.com/danweinerdev/code-graph-mcp): Rust, edges tagged `resolved` or `heuristic`;
+- [stack-graphs](https://github.com/github/stack-graphs): GitHub's precise name binding, archived in Sep 2025.
+
+None publishes call-edge precision.
+
+Coqo's index already does most of that recipe: definitions for 8 languages, the ranking above, and a resolver for Java and Kotlin that uses imports and types (#574). So the spike adds no new indexer and no external tool. It is built in Rust in `coqo-symbols` and `coqod`.
+
+## Decision
+
+**A change map engine in `coqo-symbols`** (`changemap.rs`), over what the index already has.
+
+- **Changed symbols.**
+  - Each hunk maps to the innermost definitions its lines overlap: a method rather than its class, a field when only the field changed.
+  - Lines outside every definition, such as imports, are counted, not mapped.
+  - Each node gets only the added lines that fall inside it, so one new file doesn't credit its whole length to every function.
+- **Callees.** Every call or type use inside a changed callable is resolved with `nav::definition_in`, the same code as fallback go-to-definition. An edge is kept when:
+  - the resolver is certain (`resolved`: Java and Kotlin); or
+  - the best candidate ranks by the same file, an import, the package, an enclosing type, or is the only definition of that name (`ranked`).
+
+  A call that only matches several definitions by name is left out and counted, not guessed. **A call on a receiver of unknown type** (`items.map(…)`) needs the resolver, or `self`/`this` within the same file, because otherwise a library's `map` would link to the one workspace function named `map`. That one rule took a real Coqo commit (f80a92ce) from 187 nodes and 289 edges to 82 and 89, and removed nearly all the visible false callees.
+- **Callers.** For each changed symbol:
+  1. `nav::references_at` lists the references (the JVM ones are checked by the resolver);
+  2. each site is **checked back**: what `definition_in` ranks first at the site must be the changed symbol;
+  3. the caller is the innermost definition around the site.
+
+  A caller through an unknown receiver counts only when the name has one definition in the workspace. At most 8 callers per symbol are kept, the surest and busiest first, and the rest are counted (`+N callers`).
+- **Tests.** A test is a node like any other, but its callees are not followed. Tests are kept as callers: "which tests exercise this change" is a signal.
+- **Limits.** 40 changed symbols (the most changed first), 400 references read per symbol, and an 8 s budget in the daemon.
+
+**`symbols/changeMap`** (daemon token only): the work tree of a root against a revision (default `HEAD`), untracked files included.
+- The hunks come from `walkthroughs::coverage::scope_hunks`, and the files from the open buffers or the disk.
+- The result has nodes (role `changed`, `caller` or `callee`, `+added −removed`, `test`, `moreCallers`) and edges (confidence and site count), plus what was left out: `unmappedHunks`, `moreChanged`, `ambiguousCalls`, `truncated`.
+
+**A prototype view: the `change-map` tab** (the palette's **Change map**, Git category).
+- Three columns: callers, then the changed symbols grouped by file, then callees. That's a 1-hop layered layout, not a force-directed graph.
+- The sides are ordered by the mean height of what each node links to (one barycentre pass), and each card sits level with its links unless that would overlap the card above. The layout is deterministic, so it doesn't jump on refresh.
+- Links between two changed symbols arc out to the right of the middle column.
+- Hovering a card brings out its links and dims the rest; a click opens the symbol.
+- The header says how the map was made: "From the symbol index, no language server", how many calls were left out, and whether time ran out.
+
+## Measurements
+
+The engine runs in a release build (`cargo test --release -p coqo-symbols --test changemap -- --ignored --nocapture`, `COQO_MAP_REV=<commit>`). The tab runs in a debug build through the daemon (`change_map_screenshots`, `COQO_MAP_FOLDER=<folder>`).
+
+| Change | Map | Time |
+|---|---|---|
+| Shop fixture (3 changed symbols, 2 callers, 1 callee) | exact | 4 ms |
+| Coqo f80a92ce: 6 files, 31 changed symbols | 82 nodes, 89 edges, 563 calls left out | 1.7 s (release; reading the 1,273 files and building the index took a further 4.6 s on one thread) |
+| This spike's own work tree: 14 files, 184 changed symbols (40 shown) | 137 nodes, 180 edges, 458 calls left out, callers search timed out | 9.3 s (debug) |
+
+**Where the time goes:** the callers search. Each changed symbol scans every file's text for its name (`memchr`), then parses the files that match. Building the map for f80a92ce scanned 35,950 file texts for 31 symbols.
+
+**Precision, by hand, on f80a92ce:** no language server ran in this spike.
+- **Callees:** 28 of 30 were right. The 2 wrong ones were gpui's `Window` matched to a workspace struct `Window`, and a third-party method matched by unique name.
+- **Callers:** 13 of 21 were right. All 8 wrong ones were the same mistake: `Placement::…` in `third_party/` belongs to another `Placement` (gpui's), and Rust has no import facts in the index, so a type path's name can't be told apart from another crate's.
+- On this spike's own change, the same cause gave false callers of the new free function `layout` (other code calling a different `layout`), plus `Target` and `Window` pointing at the wrong same-name types.
+
+**Readability:** a change of a few dozen symbols reads well. A change made mostly of new files, like this spike, turns into a dense fan of links between the new file's own symbols. Those links need bundling per file, or the new file folded into one node.
+
+## Consequences and follow-ups
+
+- **Go for the engine.** Every language gets a useful map now, with no language server. The engine's misses come from one missing fact, not from the approach.
+- **Import facts for Rust, TypeScript/JavaScript, Go and PHP come first.** They're what Java and Kotlin already have, and the main source of both callee and caller errors. That's #574's adapter work, brought forward: one PR per language group.
+- **Call sites in the index** (question 1 of #798): store each definition's call-site names in the per-file pass. The callers search then reads only the files that call the name, instead of scanning every file per changed symbol, which removes the 8 s budget problem. The saved index format version goes up.
+- **Precision against a language server** (question 3 of #798) is not measured yet. The ground truth is rust-analyzer's and JDT LS's call hierarchies, with the ⚡ bolt on. The **hybrid** (question 4) follows from it: with the bolt on, ask the server for just the changed symbols' incoming and outgoing calls, and label the edges `lsp`.
+- **The view needs a design board** before it ships beyond a prototype (maintainer). Open points:
+  - bundling links per file and folding new files;
+  - grouping callers and callees by file or module;
+  - where it lives: beside the diff, in the walkthrough player (steps as nodes; uncovered symbols like the coverage guard's hunks), or in the skeleton (planned versus actual, as a visual drift guard);
+  - a PR scope (`base..head`) as well as the work tree.
+- **Considered and not taken:**
+  - **An external code-graph MCP server as a sidecar.** It would parse the repository a second time, keep a second index fresh, and push UI data through an agent-tool shape. The index already has the definitions, the ranking and the watcher.
+  - **stack-graphs.** It's more precise by design, but archived. Read it as a design, not a dependency.
+  - **A force-directed layout.** It moves on every refresh and turns into a hairball. The map is one hop around a known centre, which a layered layout shows directly.

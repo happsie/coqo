@@ -24,6 +24,7 @@
 // The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
 use coqo_workspace_hack as _;
 
+pub mod changemap;
 mod file;
 mod fuzzy;
 mod index;

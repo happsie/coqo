@@ -21,6 +21,7 @@ use anyhow::Result;
 use coqo_protocol::Router;
 
 use crate::buffers::{self, BufferConfig, BufferService};
+use crate::change_map;
 use crate::daemon::DaemonContext;
 use crate::editor::{self, EditorService};
 use crate::git::{self, GitService};
@@ -183,7 +184,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Arc::clone(&workspaces),
         Arc::clone(&buffers),
         Some(sessions.clone()),
-        Some(git_service),
+        Some(Arc::clone(&git_service)),
     )?;
     moves.follow(Arc::clone(&walkthrough_service) as Arc<dyn FollowsMoves>);
     // PR walkthroughs (#109): published in a PR's worktree, linked to it.
@@ -285,6 +286,11 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Arc::clone(&workspaces_for_symbols),
         Arc::clone(&buffers),
     )));
+    // The change map (spike #798): the diff's symbols, callers and callees.
+    let router = change_map::register(
+        router,
+        change_map::ChangeMaps::new(git_service, Arc::clone(&symbol_service)),
+    );
     let router = symbols::register(router, symbol_service);
     let router = buffers::register(router, buffers);
     // One set of terminals: the `terminal/*` routes and ACP agents' commands
