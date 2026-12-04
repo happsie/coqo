@@ -12,7 +12,7 @@
 use coqo_ui::{
     ActiveTokens as _, Rgb, gpui,
     gpui::{
-        AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _,
+        AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
         IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
         Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
     },
@@ -20,6 +20,7 @@ use coqo_ui::{
     widgets::{TestSupportExt as _, panel, primary, tooltip},
 };
 
+use super::editor::{EditorEvent, ThemeEditor};
 use super::{Entry, SYSTEM, Themes};
 use crate::commands::{self, Command};
 use crate::settings::Settings;
@@ -58,6 +59,8 @@ pub fn register(cx: &mut App) {
 pub struct ThemesPage {
     /// The theme whose Delete was clicked once.
     confirm_delete: Option<String>,
+    /// The open editor (#812), instead of the list.
+    editing: Option<Entity<ThemeEditor>>,
     /// Why the last action failed.
     error: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -77,6 +80,7 @@ impl ThemesPage {
         super::refresh(cx);
         Self {
             confirm_delete: None,
+            editing: None,
             error: None,
             _subscriptions: vec![
                 cx.observe_global::<Themes>(|_, cx| cx.notify()),
@@ -92,10 +96,50 @@ impl ThemesPage {
         cx.notify();
     }
 
-    fn create(&mut self, cx: &mut Context<Self>) {
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm_delete = None;
-        self.error = super::create_from_active(cx).err();
+        match super::create_from_active(cx) {
+            Ok(id) => self.edit(&id, window, cx),
+            Err(e) => self.error = Some(e),
+        }
         cx.notify();
+    }
+
+    /// A copy of theme `id` (shipped or installed), opened in the editor.
+    fn duplicate(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_delete = None;
+        match super::duplicate(id, cx) {
+            Ok(id) => self.edit(&id, window, cx),
+            Err(e) => self.error = Some(e),
+        }
+        cx.notify();
+    }
+
+    /// Open the editor on the user's theme `id`, and make it the theme in
+    /// use so the window previews it.
+    pub fn edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = super::get(cx).find(id).filter(|e| !e.is_shipped()) else {
+            return;
+        };
+        self.confirm_delete = None;
+        self.error = None;
+        super::choose(id, cx);
+        let editor = cx.new(|cx| ThemeEditor::new(&entry, window, cx));
+        self._subscriptions
+            .push(cx.subscribe(&editor, |this, _, event, cx| match event {
+                EditorEvent::Close => {
+                    this.editing = None;
+                    cx.notify();
+                }
+            }));
+        self.editing = Some(editor);
+        cx.notify();
+    }
+
+    /// The open editor.
+    #[cfg(test)]
+    pub fn editor(&self) -> Option<Entity<ThemeEditor>> {
+        self.editing.clone()
     }
 
     fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -179,6 +223,40 @@ impl ThemesPage {
                     this.delete(&id, cx);
                 }))
         });
+        // A user's own theme is edited; a shipped or installed one is
+        // copied first.
+        let editable = entry.is_some_and(|e| !e.is_shipped() && e.source.is_none());
+        let action = entry.map(|_| {
+            let id = id.to_owned();
+            let (label, tip) = if editable {
+                ("Edit", "Change its colours")
+            } else {
+                ("Duplicate", "Edit a copy of your own")
+            };
+            div()
+                .id(SharedString::from(format!(
+                    "theme-{}-{id}",
+                    label.to_lowercase()
+                )))
+                .test_support()
+                .px(px(8.))
+                .py(px(3.))
+                .rounded(px(8.))
+                .text_size(m.text_xs)
+                .cursor_pointer()
+                .text_color(p.text_muted.hsla())
+                .hover(|s| s.bg(p.surface_strong.hsla()))
+                .tooltip(move |_, cx| tooltip(tip, cx))
+                .child(label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if editable {
+                        this.edit(&id, window, cx);
+                    } else {
+                        this.duplicate(&id, window, cx);
+                    }
+                }))
+        });
         let issues = (!problems.is_empty()).then(|| {
             let count = problems.len();
             let text = problems.join("\n");
@@ -230,6 +308,7 @@ impl ThemesPage {
                     ),
             )
             .children(issues)
+            .children(action)
             .children(delete)
             .when(chosen, |d| {
                 d.child(
@@ -269,6 +348,16 @@ fn detail(entry: &Entry) -> String {
 
 impl Render for ThemesPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(editor) = self.editing.clone() {
+            let fill = cx.tokens().palette.panel;
+            return panel(fill, cx)
+                .id("settings-themes")
+                .test_support()
+                .size_full()
+                .p(px(18.))
+                .overflow_y_scroll()
+                .child(editor);
+        }
         let themes = super::get(cx);
         let chosen = crate::settings::get(cx).theme_id();
         let known = chosen == SYSTEM || themes.find(&chosen).is_some();
@@ -348,7 +437,7 @@ impl Render for ThemesPage {
         .id("themes-new")
         .test_support()
         .tooltip(|_, cx| tooltip("A copy of the theme in use, as a file of your own", cx))
-        .on_click(cx.listener(|this, _, _, cx| this.create(cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)));
 
         panel(p.panel, cx)
             .id("settings-themes")

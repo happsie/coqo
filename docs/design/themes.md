@@ -54,10 +54,30 @@ One `panel` card, 18 px padding, 12 px gap, scrolling. From the top:
    - **Preview**: 56 × 34, radius 8, a `border_strong` hairline, filled with the theme's own `panel`. Inside, 6 px in, a 26 × 4 bar in its `text` and four 7 px dots in its `sage`, `blue`, `lavender` and `sand`. System's preview is half zen dark's panel and half zen light's.
    - **Name** in `text`, semibold when chosen. Under it, in `text_xs` `text_subtle`: "Shipped · dark", "Custom · light · by Ana". System's line is "Zen dark or zen light, following your operating system".
    - **"n problems"** in `text_xs` `rose`, when the file has problems. Its tooltip lists them.
+   - **Edit** (the user's own themes) or **Duplicate** (shipped themes, and themes installed from a URL, which aren't edited in place), in `text_xs` `text_muted` with a `surface_strong` hover. Edit opens the editor; Duplicate copies the theme to "<name> copy" and opens the editor on the copy.
    - **Delete** in `text_xs` `text_subtle`, on the user's themes only. The first click turns it into "Delete?" in `rose`, and a second click deletes the file. Deleting the theme in use goes back to System.
    - The chosen row has a `surface_selected` fill and an 8 px `sage` dot at the end. Others get a `surface` fill on hover.
    - Clicking a row makes it the theme in use and saves it.
-4. **Footer**: **New theme** (the primary button) on the left, and the folder's path on the right in mono `text_xs` `text_subtle`. New theme copies the theme in use into "<name> copy" (`zen-dark-copy.toml`; "… copy 2" when that exists) and makes it the theme in use.
+4. **Footer**: **New theme** (the primary button) on the left, and the folder's path on the right in mono `text_xs` `text_subtle`. New theme copies the theme in use into "<name> copy" (`zen-dark-copy.toml`; "… copy 2" when that exists), makes it the theme in use and opens it in the editor.
+
+## The theme editor
+
+#812. It replaces the list on the Themes page (same `panel` card, scrolling). The theme being edited is the theme in use, so the whole window is the preview.
+
+![The theme editor, dark](screenshots/theme-editor-dark.png)
+
+From the top:
+
+1. **‹ All themes** in `text_sm` `text_muted` (`text` on hover) goes back to the list.
+2. **Header row**: the name in a 260 px `ground` field (15 px semibold), "Base" and a Dark / Light segmented choice, and the file's path on the right in mono `text_xs` `text_subtle`. Renaming writes `name`; the file keeps its name. The base writes `appearance`.
+3. **Groups**, each under a section label: Surfaces, Text, Accents, then Syntax (`keyword`, `type`, `function`, `string`, `number`, `constant`, `comment`, `operator`, `punctuation`, `property`, `variable`, `tag`, `attribute`). Rows sit in two columns (half the width each, at least 320 px), 10 × 6 px padding, radius 10, a `surface` fill on hover:
+   - a 22 px swatch, radius 6, `border_strong` hairline;
+   - the token's name in mono `text_sm` and what it colours in `text_xs` `text_subtle` ("Main tab area, editor", "if, fn, class");
+   - for a text colour under 4.5:1 on any background, its worst pair in `text_xs` `rose` ("4.3:1 on panel");
+   - **Reset** in `text_xs` `text_subtle`, when the file sets the colour: it removes the key, so the base's colour applies;
+   - the hex field, 124 px, `ground` fill, radius 9, mono `text_sm`. It applies as soon as it holds a full `#RRGGBB` (the `#` is optional); until then a rose hairline marks it.
+
+Each change is written to the file at once with `toml_edit`, so the file keeps its comments and layout, and the theme re-applies. A change to the file from elsewhere shows in every field that isn't being typed in.
 
 ![The Themes page, light](screenshots/themes-light.png)
 

@@ -458,6 +458,12 @@ impl SettingsPage {
         input
     }
 
+    /// The view of custom page `id`, once it was shown.
+    #[cfg(test)]
+    pub fn custom_page_view(&self, id: &str) -> Option<AnyView> {
+        self.pages.get(id).cloned()
+    }
+
     /// The text input made for `key` in the user's scope.
     #[cfg(test)]
     pub(super) fn input_for(&self, key: &str) -> Option<Entity<PromptInput>> {
@@ -601,7 +607,7 @@ fn switch(id: SharedString, on: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
 
 /// A segmented choice's frame: an inset track (board 8's "Mode"), on a
 /// card; [`segmented_on_ground`] off one.
-fn segmented(cx: &App) -> gpui::Div {
+pub(crate) fn segmented(cx: &App) -> gpui::Div {
     segmented_track(cx.tokens().palette.ground, cx)
 }
 
@@ -620,7 +626,12 @@ fn segmented_track(fill: coqo_ui::Rgb, _cx: &App) -> gpui::Div {
         .bg(p.hsla())
 }
 
-fn segment(id: SharedString, label: String, selected: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+pub(crate) fn segment(
+    id: SharedString,
+    label: String,
+    selected: bool,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
     let t = cx.tokens();
     let p = &t.palette;
     let base = div()

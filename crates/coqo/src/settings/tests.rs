@@ -482,6 +482,23 @@ fn settings_screenshots() {
         image.save(&path).expect("save png");
         println!("wrote {}", path.display());
     }
+    // The theme editor (#812) on Nord-ish, which it makes the theme in use.
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let themes = themes.clone();
+        let image = render_offscreen(appearance, size(1200., 900.), move |window, cx| {
+            cx.set_global(themes);
+            page::init(cx);
+            cx.new(|cx| {
+                let mut page = crate::themes::page::ThemesPage::new(window, cx);
+                page.edit("nord", window, cx);
+                page
+            })
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("coqo-theme-editor-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
 }
 
 #[test]
@@ -630,6 +647,9 @@ fn theme_files_apply_live_and_can_be_made_and_deleted() {
     assert!(text.contains("keyword = \"#81A1C1\""), "{text}");
     ui.cx
         .read(|cx| assert_eq!(cx.tokens().palette.panel, Rgb(0x3B4252)));
+    // It opens in the editor; back in the list, it is the chosen row.
+    ui.wait_for("its editor", |ui| ui.shows("theme-editor"));
+    ui.click("themes-back");
     ui.wait_for("its row", |ui| ui.shows("theme-chosen-nord-ish-copy"));
 
     // Delete asks once more; deleting the theme in use goes back to System.
@@ -647,4 +667,121 @@ fn theme_files_apply_live_and_can_be_made_and_deleted() {
     ui.wait_for("the note", |ui| ui.shows("themes-problems"));
     ui.cx.read(|cx| assert!(cx.tokens().follows_system()));
     assert!(ui.shows("theme-chosen-system"));
+}
+
+/// The theme editor (#812): every colour applies as it is typed and is
+/// saved to the file; Reset gives the base's colour back; weak text is
+/// flagged; shipped themes are duplicated before they are edited.
+#[test]
+fn the_theme_editor_applies_colours_live_and_saves_them() {
+    use coqo_ui::{Palette, Rgb};
+
+    use crate::themes::page::ThemesPage;
+
+    let mut ui = open_ui_with_themes("", &[("nord.toml", NORD)]);
+    let themes_dir = ui.config.with_file_name(crate::themes::DIR_NAME);
+    let nord = themes_dir.join("nord.toml");
+    ui.frame(|window, cx| {
+        window.dispatch_action(
+            Box::new(page::OpenSettingsAt {
+                section: crate::themes::page::PAGE.into(),
+            }),
+            cx,
+        )
+    });
+    ui.wait_for("the nord row", |ui| ui.shows("theme-row-nord"));
+    // Shipped themes are copied first; the user's own are edited.
+    assert!(ui.shows("theme-duplicate-dark"));
+    assert!(!ui.shows("theme-edit-dark"));
+    ui.click("theme-edit-nord");
+    ui.wait_for("the editor", |ui| ui.shows("theme-editor"));
+    ui.wait_for("nord in use", |ui| {
+        ui.cx.read(|cx| cx.tokens().theme_id == "nord")
+    });
+    let themes_page = ui
+        .page()
+        .and_then(|p| {
+            ui.cx
+                .read(|cx| p.read(cx).custom_page_view(crate::themes::page::PAGE))
+        })
+        .and_then(|v| v.downcast::<ThemesPage>().ok())
+        .expect("the themes page");
+    let editor = ui
+        .cx
+        .read(|cx| themes_page.read(cx).editor())
+        .expect("an editor");
+    assert_eq!(ui.cx.read(|cx| editor.read(cx).id().to_owned()), "nord");
+    let input = |ui: &mut Ui, id: &str| {
+        ui.cx
+            .read(|cx| editor.read(cx).input_for(id))
+            .unwrap_or_else(|| panic!("no field {id}"))
+    };
+    let shown = |ui: &mut Ui, id: &str| {
+        let field = input(ui, id);
+        ui.cx.read(|cx| field.read(cx).text(cx))
+    };
+    let type_in = |ui: &mut Ui, id: &str, text: &str| {
+        let field = input(ui, id);
+        ui.frame(|window, cx| field.update(cx, |i, cx| i.set_text(text.to_owned(), window, cx)));
+    };
+    // The fields show the theme: its own colour, the base's for the rest.
+    assert_eq!(shown(&mut ui, "colors.panel"), "#2E3440");
+
+    // A full colour applies at once and is saved; half a colour is not.
+    type_in(&mut ui, "colors.blue", "#12");
+    ui.cx.run_until_parked();
+    ui.cx
+        .read(|cx| assert_eq!(cx.tokens().palette.blue, Palette::DARK.blue));
+    type_in(&mut ui, "colors.blue", "#123456");
+    ui.wait_for("the new blue", |ui| {
+        ui.cx.read(|cx| cx.tokens().palette.blue == Rgb(0x123456))
+    });
+    let text = std::fs::read_to_string(&nord).unwrap();
+    assert!(text.contains("blue = \"#123456\""), "{text}");
+    assert!(text.contains("author = \"Ana\""), "{text}");
+
+    // Syntax colours too.
+    type_in(&mut ui, "syntax.string", "#ABCDEF");
+    ui.wait_for("the new string colour", |ui| {
+        ui.cx
+            .read(|cx| cx.tokens().syntax.get("string") == Some(&Rgb(0xABCDEF)))
+    });
+
+    // Weak text is flagged with its worst pair.
+    assert!(!ui.shows("theme-contrast-text"));
+    type_in(&mut ui, "colors.text", "#3A3B42");
+    ui.wait_for("the contrast warning", |ui| ui.shows("theme-contrast-text"));
+
+    // Reset removes the key: the base's colour is back, in the field too.
+    ui.click("theme-reset-colors.panel");
+    ui.wait_for("the base panel", |ui| {
+        ui.cx
+            .read(|cx| cx.tokens().palette.panel == Palette::DARK.panel)
+    });
+    assert!(!std::fs::read_to_string(&nord).unwrap().contains("panel ="));
+    assert_eq!(shown(&mut ui, "colors.panel"), Palette::DARK.panel.hex());
+
+    // Name and base.
+    let name = ui.cx.read(|cx| editor.read(cx).name_input());
+    ui.frame(|window, cx| name.update(cx, |i, cx| i.set_text("Nord at noon", window, cx)));
+    ui.click("theme-base-light");
+    ui.wait_for("the light base", |ui| {
+        ui.cx.read(|cx| {
+            cx.tokens().appearance == coqo_ui::Appearance::Light
+                && cx.tokens().theme_name == "Nord at noon"
+        })
+    });
+    let text = std::fs::read_to_string(&nord).unwrap();
+    assert!(text.contains("appearance = \"light\""), "{text}");
+    assert!(text.contains("name = \"Nord at noon\""), "{text}");
+
+    // Back to the list; Duplicate on a shipped theme opens a copy.
+    ui.click("themes-back");
+    ui.wait_for("the list", |ui| ui.shows("theme-row-nord"));
+    ui.click("theme-duplicate-light");
+    ui.wait_for("the copy's editor", |ui| ui.shows("theme-editor"));
+    ui.wait_for("the copy in use", |ui| {
+        ui.cx.read(|cx| cx.tokens().theme_id == "zen-light-copy")
+    });
+    assert!(themes_dir.join("zen-light-copy.toml").exists());
 }
