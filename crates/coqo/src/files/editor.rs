@@ -383,6 +383,11 @@ pub struct FileEditor {
     _flushing: Option<Task<()>>,
     _unhighlight: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    /// What follows the open session's editor and the global stores for it;
+    /// dropped with the session, so reopening doesn't add them twice.
+    _session_subscriptions: Vec<Subscription>,
+    /// Subscriptions refused in a row, for [`resume_delay`].
+    resume_failures: u32,
 }
 
 impl std::fmt::Debug for FileEditor {
@@ -393,6 +398,25 @@ impl std::fmt::Debug for FileEditor {
             .field("path", &self.path)
             .field("content", &self.content)
             .finish_non_exhaustive()
+    }
+}
+
+/// How long to wait before subscribing again after `failures` refusals in a
+/// row: a second, doubling, up to half a minute.
+fn resume_delay(failures: u32) -> Duration {
+    Duration::from_secs(1u64 << failures.min(5)).min(Duration::from_secs(30))
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::resume_delay;
+    use std::time::Duration;
+
+    #[test]
+    fn refused_subscriptions_back_off() {
+        let secs: Vec<u64> = (0..8).map(|n| resume_delay(n).as_secs()).collect();
+        assert_eq!(secs, [1, 2, 4, 8, 16, 30, 30, 30]);
+        assert!(resume_delay(u32::MAX) <= Duration::from_secs(30));
     }
 }
 
@@ -428,8 +452,7 @@ impl FileEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        // The file finder lists it first next time.
-        super::finder::RecentFiles::touch(&workspace, root, &path, cx);
+        // (Not "recently opened" here: restoring a layout builds tabs too.)
         let mut subscriptions = Vec::new();
         if let Some(daemon) = Daemon::global(cx) {
             subscriptions.push(
@@ -556,6 +579,8 @@ impl FileEditor {
             _flushing: None,
             _unhighlight: None,
             _subscriptions: subscriptions,
+            _session_subscriptions: Vec::new(),
+            resume_failures: 0,
         };
         this.open(window, cx);
         this.walkthroughs_changed(window, cx);
@@ -715,8 +740,8 @@ impl FileEditor {
                 cx.notify();
             }
         });
-        self._subscriptions.push(select);
-        self._subscriptions.push(follow);
+        self._session_subscriptions.push(select);
+        self._session_subscriptions.push(follow);
     }
 
     /// The text the preview renders: the buffer's, not the disk's.
@@ -1135,7 +1160,7 @@ impl FileEditor {
                     this.editor_edited(event, window, cx)
                 });
                 // Ctrl/Cmd+click (#451).
-                self._subscriptions.push(cx.subscribe_in(
+                self._session_subscriptions.push(cx.subscribe_in(
                     &editor,
                     window,
                     |this, _, e: &editor::NavigateRequested, window, cx| {
@@ -1146,7 +1171,7 @@ impl FileEditor {
                 self.follow_problems(&editor, window, cx);
                 // The server's outline once the file's language is turned on.
                 if let Some(bolt) = crate::intellisense::Bolt::global(cx) {
-                    self._subscriptions
+                    self._session_subscriptions
                         .push(cx.observe(&bolt, |this, _, cx| this.bolt_changed(cx)));
                 }
                 let markers = cx.subscribe_in(
@@ -1317,6 +1342,7 @@ impl FileEditor {
         if stream != self.stream {
             return;
         }
+        self.resume_failures = 0;
         if let Some(out) = self.session.as_ref().and_then(|s| s.replica.resend()) {
             Self::send(out, cx);
         }
@@ -1342,6 +1368,9 @@ impl FileEditor {
             }
             // The connection dropped: `reconnected` resyncs.
             Some(DaemonError::NotConnected) => {}
+            // The daemon refuses the subscription (and would again at once):
+            // try again later, further apart each time.
+            Some(DaemonError::Rpc(_)) => self.resume_later(stream, window, cx),
             // Fell behind, or the subscription ended: resume from our rev.
             _ => {
                 if Self::daemon(cx).is_some() {
@@ -1349,6 +1378,21 @@ impl FileEditor {
                 }
             }
         }
+    }
+
+    /// Resubscribe after a pause that grows with every refusal in a row.
+    fn resume_later(&mut self, stream: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let delay = resume_delay(self.resume_failures);
+        self.resume_failures = self.resume_failures.saturating_add(1);
+        self._changes = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update_in(cx, |this, window, cx| {
+                if this.stream == stream && Self::daemon(cx).is_some() {
+                    this.resume(window, cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Resubscribe from the last revision received.
@@ -1882,6 +1926,12 @@ impl FileEditor {
         };
         self.stream += 1;
         self._changes = None;
+        // What belonged to the editor that's gone: made again on reopening.
+        self._session_subscriptions.clear();
+        if self.blame.take().is_some() {
+            self.blame_wanted = true;
+        }
+        self.diagnostic_sets.clear();
         Self::close_buffer(
             session.replica.buffer(),
             session.replica.replica().clone(),

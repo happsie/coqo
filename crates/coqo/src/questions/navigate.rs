@@ -35,6 +35,7 @@ pub fn open_file(
     cx: &mut App,
 ) -> Option<Entity<FileEditor>> {
     let key = file_editor::key(workspace, root, path);
+    crate::files::finder::RecentFiles::touch(workspace, root, path, cx);
     if let Some(id) = dock.read(cx).find_tab(file_editor::KIND, &key, cx) {
         dock.update(cx, |dock, cx| dock.activate_tab(id, window, cx));
         return dock
