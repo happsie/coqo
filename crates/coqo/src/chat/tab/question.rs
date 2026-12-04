@@ -650,14 +650,24 @@ impl ChatTab {
                     outcome: PermissionOutcome::Answered { answers },
                     remember: false,
                 });
-            self.spawn_request(call, "Couldn't send the answer", cx);
+            self.spawn_request_or(
+                call,
+                "Couldn't send the answer",
+                move |this, _| this.unsend_question(id),
+                cx,
+            );
         } else {
             let text = answers_message(&request, &answers);
             let call = daemon.read(cx).request::<Prompt>(PromptParams {
                 session: self.session.clone(),
                 content: vec![ContentBlock::text(text)],
             });
-            self.spawn_request(call, "The answer wasn't sent", cx);
+            self.spawn_request_or(
+                call,
+                "The answer wasn't sent",
+                move |this, _| this.unsend_question(id),
+                cx,
+            );
         }
         if let Some(form) = self.questions.forms.get_mut(&id) {
             form.sent = true;
@@ -665,6 +675,14 @@ impl ChatTab {
         self.questions.focus_next = Some(QuestionFocus::Composer);
         self.remeasure_question(id);
         cx.notify();
+    }
+
+    /// Sending card `id`'s answer failed: let it be answered again.
+    fn unsend_question(&mut self, id: PermissionRequestId) {
+        if let Some(form) = self.questions.forms.get_mut(&id) {
+            form.sent = false;
+        }
+        self.remeasure_question(id);
     }
 
     /// Skip card `id`: the agent is told the user skipped (`declined`).
@@ -686,7 +704,12 @@ impl ChatTab {
                 outcome: PermissionOutcome::Declined,
                 remember: false,
             });
-        self.spawn_request(call, "Couldn't skip the question", cx);
+        self.spawn_request_or(
+            call,
+            "Couldn't skip the question",
+            move |this, _| this.unsend_question(id),
+            cx,
+        );
         if let Some(form) = self.questions.forms.get_mut(&id) {
             form.sent = true;
         }

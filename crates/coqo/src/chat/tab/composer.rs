@@ -290,15 +290,17 @@ fn submenu_side(left: f32, right: f32, window_w: f32, sub_w: f32) -> Side {
     }
 }
 
-/// How many section labels sit above row `ix` (inclusive) in `rows`.
+/// How many section headings sit above row `ix` (inclusive) in `rows`:
+/// the ones the submenu draws, a group's first row where the group has a
+/// name of its own (`section` differs from `title`).
 fn labels_through(rows: &[MenuRow], ix: usize) -> usize {
     let mut last = None;
     rows.iter()
         .take(ix + 1)
         .filter(|r| {
-            let new = last != Some(&r.section);
+            let heading = r.section != r.title && last != Some(&r.section);
             last = Some(&r.section);
-            new
+            heading
         })
         .count()
 }
@@ -627,7 +629,7 @@ async fn walk(
 
 impl ChatTab {
     /// The open workspace the session belongs to (or the current one).
-    fn workspace(&self, cx: &App) -> Option<WorkspaceInfo> {
+    pub(super) fn workspace(&self, cx: &App) -> Option<WorkspaceInfo> {
         let id = self.info.as_ref().and_then(|i| i.workspace.as_deref());
         let open = id.and_then(|id| {
             let known = KnownWorkspaces::global(cx)?;
@@ -1408,7 +1410,8 @@ impl ChatTab {
             (None, _) if !self.images.pending.is_empty() => return,
             (None, true) => Some(prompts.len() - 1),
             (None, false) => return,
-            (Some(ix), true) => Some(ix.saturating_sub(1)),
+            // The transcript may have been replaced by a shorter one.
+            (Some(ix), true) => Some(ix.min(prompts.len()).saturating_sub(1)),
             (Some(ix), false) => (ix + 1 < prompts.len()).then_some(ix + 1),
         };
         match next {
@@ -1485,6 +1488,8 @@ impl ChatTab {
             return;
         };
         self.sending = true;
+        self.dispatches += 1;
+        let dispatch = self.dispatches;
         let embed = self
             .provider()
             .and_then(|p| p.capabilities)
@@ -1539,8 +1544,16 @@ impl ChatTab {
                 return;
             };
             let result = request.await;
+            let accepted = result.is_ok();
             this.update(cx, |this, cx| {
-                this.sending = false;
+                if this.dispatches == dispatch {
+                    this.sending = false;
+                    // A turn that ended while the reply was on its way
+                    // found `sending` set and sent nothing: do it now.
+                    if std::mem::take(&mut this.drain_when_sent) && accepted {
+                        this.send_queued(cx);
+                    }
+                }
                 cx.notify();
             })
             .ok();
@@ -2751,6 +2764,35 @@ impl ChatTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(title: &str, section: &str) -> MenuRow {
+        MenuRow {
+            kind: RowKind::Mode("m".into()),
+            key: "k".into(),
+            title: title.into(),
+            section: section.into(),
+            name: "n".into(),
+            detail: None,
+            current: false,
+        }
+    }
+
+    #[test]
+    fn scrolling_counts_only_the_headings_the_submenu_draws() {
+        // Ungrouped values (section == title) have no heading.
+        let plain = [row("Model", "Model"), row("Model", "Model")];
+        assert_eq!(labels_through(&plain, 0), 0);
+        assert_eq!(labels_through(&plain, 1), 0);
+        // A named group's first row has one.
+        let grouped = [
+            row("Model", "Fast"),
+            row("Model", "Fast"),
+            row("Model", "Deep"),
+        ];
+        assert_eq!(labels_through(&grouped, 0), 1);
+        assert_eq!(labels_through(&grouped, 1), 1);
+        assert_eq!(labels_through(&grouped, 2), 2);
+    }
 
     #[test]
     fn a_submenu_opens_on_the_side_with_room() {

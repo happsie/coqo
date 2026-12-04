@@ -73,7 +73,6 @@ pub struct Findings {
     marked: Option<u64>,
     _store: Option<Subscription>,
     _unmark: Option<Task<()>>,
-    _pinning: Vec<Task<()>>,
 }
 
 impl ChatTab {
@@ -110,6 +109,16 @@ impl ChatTab {
             })
             .collect();
         if due.is_empty() {
+            return;
+        }
+        let own = self.info.as_ref().and_then(|i| i.workspace.as_deref());
+        if own.is_some_and(|own| self.workspace(cx).is_none_or(|w| w.id.0 != own)) {
+            // The session's workspace isn't open, so its files can't be
+            // listed (the index would be of another workspace): give up
+            // on these messages instead of walking again and again.
+            self.findings
+                .scanned
+                .extend(due.iter().map(|(_, seq)| *seq));
             return;
         }
         let Some(files) = self.finding_files() else {
@@ -211,7 +220,7 @@ impl ChatTab {
                 }
             }
         });
-        self.findings._pinning.push(task);
+        task.detach();
     }
 
     /// The open notes made from message `seq`.

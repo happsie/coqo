@@ -249,6 +249,11 @@ impl Shell {
                 if !window.is_window_active() {
                     this.window_deactivated(window, cx);
                 }
+                if window.is_window_active()
+                    && let Some(list) = crate::chat::list::ChatList::global(cx)
+                {
+                    list.update(cx, |l, cx| l.window_activated(window, cx));
+                }
                 ContextPublisher::schedule(this, cx);
             }),
             cx.observe(&workspaces, |_, _, cx| cx.notify()),

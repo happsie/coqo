@@ -55,6 +55,9 @@ impl ChatTab {
 
     /// A turn ended: send the first queued message, if the chat takes one.
     pub(super) fn send_queued(&mut self, cx: &mut Context<Self>) {
+        if self.sending && !self.queue.is_empty() && !self.transcript.running {
+            self.drain_when_sent = true;
+        }
         if self.queue.is_empty()
             || self.transcript.running
             || self.sending
