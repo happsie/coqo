@@ -1,58 +1,55 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The `skeleton` tab kind: the review of one skeleton (board 9). See the
-//! [module docs](super).
+//! The `skeleton` tab kind: the review of one skeleton (board 9, ADR 0054).
+//! See the [module docs](super).
 //!
 //! The tab follows `skeletons/changes` for its skeleton: a new revision
 //! replaces the one shown (pending comments went back with the last one),
 //! and the review state (answers, seen marks) refreshes in place.
 //!
-//! **Editing** (#279): a shape's stub is edited whole in a code editor in
-//! place of its rows (**Edit stub**, then **Save** or **Cancel**); a flow's
-//! steps are reworded, added, deleted and moved a line up or down from
-//! their ghost rows. Each change is one `skeletons/edit`, and the review
-//! re-renders from the revision it returns, the draft applied. The daemon
-//! keeps the draft and marks the element seen; **Revert to proposal** drops
-//! an element's edit. Answers are never touched.
+//! **The code** is the shared review surface of board 4: a [`DiffView`]
+//! over the revision's [`SkeletonDiffSource`], with a [`SkeletonOverlay`]
+//! for what is the skeleton's: the decisions' markers and cards, pending
+//! comments, the `TODO(skeleton):` tint, the files' state and their
+//! **Edit**. The view's file list is the outline and its "viewed" tick is
+//! the seen mark: the review hands it the daemon's seen marks
+//! ([`DiffView::set_external_viewed`]) and turns a tick into
+//! `skeletons/markSeen` or `skeletons/unmarkSeen`.
 //!
-//! **The stub diff is code** (#610): each stub file shows in a read-only
-//! [`CodeEditor`] (one file at a time, [`code`]), its text the unified diff
-//! with the flow's steps as lines of their own ([`super::doc`]). Steps,
-//! decisions, pending comments and the session's pinned questions are
-//! markers, and each opens in the editor's in-code card ([`card`]), as
-//! walkthrough steps and questions do in file tabs.
-
-// Accessors serve the tests and #279/#282.
+//! **Editing** (#279, ADR 0054): a file's **Edit** puts its proposed text,
+//! whole, in a code editor in place of the diff; **Save** is one
+//! `skeletons/edit`, and the review re-renders from the revision it
+//! returns, the draft applied. The daemon keeps the draft and marks the
+//! element seen; **Revert to proposal** drops it. Answers are never
+//! touched.
 
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
-    ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
 
-use coqo_protocol::methods::questions::QuestionId;
-
 use coqo_protocol::methods::{
     codes,
-    editor::LineRange,
-    git::LineKind,
+    editor::LineRange as ProtocolLines,
     skeletons::{
         self as skm, AnswerDecisionParams, ApproveSkeletonParams, Decision, EditSkeletonParams,
         MarkSeenParams, ReviewGaps, SendBackSkeletonParams, Skeleton, SkeletonChangeKind,
         SkeletonChangesParams, SkeletonComment, SkeletonConflicts, SkeletonId, SkeletonParams,
-        SkeletonState, StepEdit,
+        SkeletonState,
     },
 };
 use coqo_ui::{
     ActiveTokens as _,
+    diff::{DiffMode, LineRange, LineRef, Side},
     dock::{AnyTab, TabItem},
-    editor::{CodeEditor, OverlayAnchor},
+    editor::CodeEditor,
     gpui::{
-        AnyElement, App, AppContext as _, Context, ElementId, Entity, EntityId, FocusHandle,
-        Focusable as _, FontWeight, HighlightStyle, Hsla, InteractiveElement as _, IntoElement,
-        ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-        Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+        AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+        FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+        Task, Window, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
@@ -61,28 +58,26 @@ use coqo_ui::{
 
 use super::{
     OpenSkeletonChat,
-    doc::{self, Doc, DocKind},
-    model::{self, CommentAt, NewStepAt, PendingComment, RowKind, Rows, StepChange},
-    source::{Compare, SkeletonDiffSource, StubFile},
+    model::{self, CommentAt, PendingComment, Probe},
+    source::{Compare, Shown, SkeletonDiffSource, SkeletonFile, read_files},
 };
 use crate::{
     daemon::{Daemon, DaemonError, DaemonEvent},
+    diff::{DiffView, DiffViewEvent},
     files::glyph,
     questions::WorkspaceQuestions,
 };
 
 mod asked;
 mod card;
-mod code;
+pub mod overlay;
 
-pub use card::{Card, ReviewCard};
-#[cfg(test)]
-pub(crate) use code::Target;
+pub use overlay::SkeletonOverlay;
 
 /// The tab kind. Persisted: never change it.
 pub const KIND: &str = "skeleton";
 
-/// How long a row must have been on screen, with the tab focused, to count
+/// How long a line must have been on screen, with the tab focused, to count
 /// as seen: about a second per screenful (ADR 0035).
 pub const SEEN_AFTER: Duration = Duration::from_millis(1000);
 /// How often the seen tracker looks.
@@ -114,29 +109,11 @@ struct Composer {
     _events: Subscription,
 }
 
-/// The stub being edited, in place of its file's code.
-struct StubEdit {
-    file: usize,
+/// A file's proposed text being edited, in place of the diff.
+struct CodeEdit {
     element: String,
+    path: String,
     editor: Entity<CodeEditor>,
-}
-
-/// What the step field does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StepTarget {
-    /// Reword step `id`.
-    Reword(String),
-    /// Add a step at `index` of the flow's steps, after the file's line
-    /// `after` (1-based, as it is now).
-    Add { index: usize, after: u32 },
-}
-
-/// The field of a step being reworded or added.
-struct StepField {
-    element: String,
-    target: StepTarget,
-    input: Entity<PromptInput>,
-    _events: Subscription,
 }
 
 /// A request in flight from the footer.
@@ -146,25 +123,33 @@ pub enum Busy {
     SendingBack,
 }
 
+/// Where the diff is to go once it shows the files it was handed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reveal {
+    /// A line of a file.
+    Line(LineRef),
+    /// A file, from its header.
+    File(String),
+}
+
+impl Reveal {
+    fn path(&self) -> &str {
+        match self {
+            Reveal::Line(at) => &at.path,
+            Reveal::File(path) => path,
+        }
+    }
+}
+
 /// A revision (or an edit of the one shown) whose files are being read.
-/// It is shown together with them: the skeleton, its files and the rows
-/// built from both always change at once, so nothing (the rows, the
-/// outline, the seen marks) pairs one revision's elements with another's
-/// files (#680).
+/// It is shown together with them: the skeleton, its files and the probes
+/// built from both always change at once, so nothing pairs one revision's
+/// elements with another's files (#680).
 #[derive(Clone)]
 struct Loading {
     skeleton: Rc<Skeleton>,
     previous: Option<Rc<Skeleton>>,
     compare: Compare,
-}
-
-/// The syntax highlights of one side of a file, per line.
-type LineStyles = Vec<Vec<(Range<usize>, HighlightStyle)>>;
-
-#[derive(Default)]
-struct FileStyles {
-    old: LineStyles,
-    new: LineStyles,
 }
 
 /// The review of one skeleton.
@@ -174,43 +159,21 @@ pub struct SkeletonReview {
     /// is shown with.
     skeleton: Option<Rc<Skeleton>>,
     previous: Option<Rc<Skeleton>>,
-    files: Vec<StubFile>,
+    files: Rc<Vec<SkeletonFile>>,
+    compare: Compare,
     /// What replaces the revision shown once its files are read.
     loading: Option<Loading>,
-    styles: Vec<FileStyles>,
-    /// The syntax theme `styles` was computed with ([`coqo_ui::editor::highlight_theme_id`]).
-    styles_theme: usize,
-    compare: Compare,
-    rows: Rows,
-    /// Each file's text, from the rows (`None`: nothing to show as code).
-    docs: Vec<Option<Doc>>,
-    /// Each file's highlight styles, as byte ranges of its text.
-    doc_styles: Vec<Vec<(Range<usize>, HighlightStyle)>>,
-    /// The file shown (an index into `files`).
-    shown: usize,
-    /// Each file's editor, made when the file is first shown.
-    editors: Vec<Option<code::FileCode>>,
-    /// What the in-code card shows.
-    card: Option<Card>,
-    /// The card's view, made on first use.
-    card_view: Option<Entity<ReviewCard>>,
-    /// A pinned question's popover (the file tab's own), while it is open.
-    question: Option<(
-        QuestionId,
-        Entity<crate::questions::popover::QuestionPopover>,
-        Subscription,
-    )>,
-    /// Marker ids by what they mark, and the other way round: kept across
-    /// rebuilds, so an open card stays at its marker.
-    marker_ids: HashMap<String, u64>,
-    marker_targets: HashMap<u64, code::Target>,
-    /// Where the card was last put: (file, anchor, view).
-    overlay_at: Option<(usize, OverlayAnchor, EntityId)>,
+    /// What the diff's source serves.
+    shown: Rc<RefCell<Shown>>,
+    view: Entity<DiffView>,
+    overlay: Rc<SkeletonOverlay>,
+    /// What each element needs on screen to be seen.
+    probes: HashMap<String, Vec<Probe>>,
     comments: Vec<PendingComment>,
     next_comment: u64,
     composer: Option<Composer>,
     open_decision: Option<String>,
-    /// Open the first unanswered decision once the rows are in (a new
+    /// Open the first unanswered decision once the files are in (a new
     /// revision, board 9): its question shows without a click (#561).
     show_first_decision: bool,
     own_words: Option<Entity<PromptInput>>,
@@ -219,11 +182,7 @@ pub struct SkeletonReview {
     asked: Option<Entity<WorkspaceQuestions>>,
     /// The send-back field, while it is open.
     note: Option<Entity<PromptInput>>,
-    stub_edit: Option<StubEdit>,
-    step_field: Option<StepField>,
-    /// Steps the user reworded, moved or added here (ids): marked "edited
-    /// by you" while their flow is edited.
-    touched: HashSet<String>,
+    edit: Option<CodeEdit>,
     /// Bumped by each edit sent and each one applied: a `skeletons/get`
     /// started before is out of date.
     edit_seq: u64,
@@ -231,7 +190,7 @@ pub struct SkeletonReview {
     /// A request's failure, or the daemon's refusal to approve.
     notice: Option<String>,
     busy: Option<Busy>,
-    outline_scroll: ScrollHandle,
+    side_scroll: ScrollHandle,
     /// Time on screen, by probe key.
     seen_time: HashMap<String, Duration>,
     /// Elements reported seen (and maybe not yet in the daemon's copy).
@@ -240,13 +199,11 @@ pub struct SkeletonReview {
     /// unseen, whatever is on screen, until marked seen by hand again.
     unmarked: HashSet<String>,
     last_tick: Option<Instant>,
-    /// The element the outline shows as current.
+    /// The element the review is on: the shown file's.
     current: Option<String>,
-    /// Go to the next unseen row once loaded (after switching compare).
+    /// Go to the next unseen element once loaded (after switching compare).
     pending_unseen: bool,
-    /// A line to show once the editor is laid out (file, line), and whether
-    /// the card is to be scrolled into view with it.
-    reveal: Option<code::Reveal>,
+    reveal: Option<Reveal>,
     focus: FocusHandle,
     _load: Option<Task<()>>,
     /// Reading `loading`'s files.
@@ -272,26 +229,38 @@ impl SkeletonReview {
                 }),
             );
         }
+        let shown = Rc::new(RefCell::new(Shown::default()));
+        let overlay = Rc::new(SkeletonOverlay::new(cx.weak_entity()));
+        let view = {
+            let source = Rc::new(SkeletonDiffSource::new(shown.clone()));
+            let overlay = overlay.clone();
+            cx.new(|cx| {
+                let mut view = DiffView::new(source, None, window, cx);
+                view.add_overlay(overlay, cx);
+                view.set_external_viewed(HashSet::new(), cx);
+                // Unified, so a decision's card has the code's width.
+                view.set_mode(DiffMode::Unified, cx);
+                view
+            })
+        };
+        subscriptions.push(cx.subscribe_in(&view, window, |this, _, event, window, cx| {
+            this.view_event(event, window, cx)
+        }));
+        // The overlay draws from the review: the diff redraws with it.
+        subscriptions.push(cx.observe_self(|this, cx| {
+            this.view.update(cx, |_, cx| cx.notify());
+        }));
         let mut this = Self {
             id,
             skeleton: None,
             previous: None,
-            files: Vec::new(),
-            loading: None,
-            styles: Vec::new(),
-            styles_theme: 0,
+            files: Rc::default(),
             compare: Compare::WorkingTree,
-            rows: Rows::default(),
-            docs: Vec::new(),
-            doc_styles: Vec::new(),
-            shown: 0,
-            editors: Vec::new(),
-            card: None,
-            card_view: None,
-            question: None,
-            marker_ids: HashMap::new(),
-            marker_targets: HashMap::new(),
-            overlay_at: None,
+            loading: None,
+            shown,
+            view,
+            overlay,
+            probes: HashMap::new(),
             comments: Vec::new(),
             next_comment: 1,
             composer: None,
@@ -300,14 +269,12 @@ impl SkeletonReview {
             own_words: None,
             asked: None,
             note: None,
-            stub_edit: None,
-            step_field: None,
-            touched: HashSet::new(),
+            edit: None,
             edit_seq: 0,
             error: None,
             notice: None,
             busy: None,
-            outline_scroll: ScrollHandle::new(),
+            side_scroll: ScrollHandle::new(),
             seen_time: HashMap::new(),
             reported: HashSet::new(),
             unmarked: HashSet::new(),
@@ -334,18 +301,17 @@ impl SkeletonReview {
     // ---- reading ------------------------------------------------------------
 
     /// The revision shown, once loaded.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn skeleton(&self) -> Option<&Skeleton> {
         self.skeleton.as_deref()
     }
 
-    pub fn files(&self) -> &[StubFile] {
+    pub fn files(&self) -> &[SkeletonFile] {
         &self.files
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn rows(&self) -> &Rows {
-        &self.rows
+    /// The diff the code shows in.
+    pub fn view(&self) -> &Entity<DiffView> {
+        &self.view
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -353,12 +319,10 @@ impl SkeletonReview {
         self.compare
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn comments(&self) -> &[PendingComment] {
         &self.comments
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn shown_decision(&self) -> Option<&str> {
         self.open_decision.as_deref()
     }
@@ -373,23 +337,19 @@ impl SkeletonReview {
         self.composer.as_ref().map(|c| &c.input)
     }
 
+    /// Where the comment field is, while it is open.
+    pub fn composer_at(&self) -> Option<&CommentAt> {
+        self.composer.as_ref().map(|c| &c.at)
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn note_input(&self) -> Option<&Entity<PromptInput>> {
         self.note.as_ref()
     }
 
-    /// The stub editor, while a stub is being edited.
+    /// The code editor, while a file's proposed text is being edited.
     pub fn stub_editor(&self) -> Option<&Entity<CodeEditor>> {
-        self.stub_edit.as_ref().map(|e| &e.editor)
-    }
-
-    /// The step field, while a step is being reworded or added: its flow,
-    /// what it does and its input.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn step_field(&self) -> Option<(&str, &StepTarget, &Entity<PromptInput>)> {
-        self.step_field
-            .as_ref()
-            .map(|f| (f.element.as_str(), &f.target, &f.input))
+        self.edit.as_ref().map(|e| &e.editor)
     }
 
     /// Whether element `id` has the user's edit.
@@ -397,11 +357,6 @@ impl SkeletonReview {
         self.skeleton
             .as_ref()
             .is_some_and(|s| s.review.edited.iter().any(|e| e == id))
-    }
-
-    /// Whether step `id` shows "edited by you".
-    pub fn step_edited(&self, element: &str, step: &str) -> bool {
-        self.touched.contains(step) && self.is_edited(element)
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -414,33 +369,16 @@ impl SkeletonReview {
         self.busy
     }
 
-    /// The file shown (an index into [`Self::files`]).
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn shown_file(&self) -> usize {
-        self.shown
-    }
-
-    /// The element the review is on (the outline's selected row).
+    /// The element the review is on (the shown file's).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn current(&self) -> Option<&str> {
         self.current.as_deref()
     }
 
-    /// Each file's text, as the editor shows it.
+    /// What each element needs on screen to be seen.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn docs(&self) -> &[Option<Doc>] {
-        &self.docs
-    }
-
-    /// The shown file's editor, once made.
-    pub fn editor(&self) -> Option<&Entity<CodeEditor>> {
-        self.editors.get(self.shown)?.as_ref().map(|f| &f.editor)
-    }
-
-    /// What the in-code card shows.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn card(&self) -> Option<&Card> {
-        self.card.as_ref()
+    pub fn probes(&self) -> &HashMap<String, Vec<Probe>> {
+        &self.probes
     }
 
     /// Whether element `id` counts as seen here.
@@ -469,6 +407,12 @@ impl SkeletonReview {
         gaps
     }
 
+    /// Whether the revision is in the text form of an older Coqo: it can
+    /// only be sent back.
+    pub fn is_text_form(&self) -> bool {
+        self.skeleton.as_deref().is_some_and(model::is_text_form)
+    }
+
     /// Why Approve is disabled, or `None` when it is enabled.
     pub fn approve_blocked(&self) -> Option<String> {
         let s = self.skeleton.as_ref()?;
@@ -478,11 +422,12 @@ impl SkeletonReview {
         if self.busy.is_some() {
             return Some("Sending…".to_owned());
         }
+        if model::is_text_form(s) {
+            return Some("Written as text by an older Coqo: send it back for code".to_owned());
+        }
         model::reason(s, &self.gaps())
     }
 
-    /// The header's second line: "r1 · proposed by Claude in "Partial
-    /// refunds" · 3 files · 4 elements · …".
     /// The header's subtitle: the revision, who proposed it and where it
     /// stands. The counts are in the overview.
     fn subtitle(&self, cx: &App) -> String {
@@ -510,92 +455,26 @@ impl SkeletonReview {
         format!("r{} · {who} · {state}", s.revision)
     }
 
-    /// The counts of the overview: "3 files · 4 elements · 2 flow steps ·
-    /// 2 decisions".
+    /// The counts of the overview: "3 files · +40 −3 · 2 decisions" (and an
+    /// older revision's elements and steps).
     pub fn overview_counts(&self) -> String {
         let Some(s) = &self.skeleton else {
             return String::new();
         };
-        let mut parts = vec![
-            super::count(self.files.len(), "file", "files"),
-            super::count(s.elements.len(), "element", "elements"),
-        ];
+        let mut parts = vec![super::count(self.files.len(), "file", "files")];
+        if s.elements.len() != self.files.len() {
+            parts.push(super::count(s.elements.len(), "element", "elements"));
+        }
+        let (adds, dels) = self.files.iter().fold((0, 0), |(a, d), f| {
+            (a + f.diff.additions, d + f.diff.deletions)
+        });
+        parts.push(format!("+{adds} −{dels}"));
         let steps = super::step_count(s);
         if steps > 0 {
-            parts.push(super::count(steps, "flow step", "flow steps"));
+            parts.push(super::count(steps, "step", "steps"));
         }
         parts.push(super::count(s.decisions.len(), "decision", "decisions"));
         parts.join(" · ")
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn facts(&self, cx: &App) -> String {
-        let Some(s) = &self.skeleton else {
-            return String::new();
-        };
-        let agent = super::agent_name(s);
-        let chat = crate::chat::list::ChatList::global(cx)
-            .and_then(|l| l.read(cx).info(&s.created_by.session)?.title.clone());
-        let steps = super::step_count(s);
-        let mut facts = vec![format!("r{}", s.revision)];
-        if s.revision > 1 {
-            facts.push(format!(
-                "{agent}'s answer to your review of r{}",
-                s.revision - 1
-            ));
-            let changed = s.review.changed.len();
-            facts.push(format!(
-                "{} changed",
-                super::count(changed, "element", "elements")
-            ));
-        } else {
-            facts.push(match &chat {
-                Some(chat) => format!("proposed by {agent} in \"{chat}\""),
-                None => format!("proposed by {agent}"),
-            });
-        }
-        facts.push(super::count(self.files.len(), "file", "files"));
-        facts.push(super::count(s.elements.len(), "element", "elements"));
-        if steps > 0 {
-            facts.push(super::count(steps, "flow step", "flow steps"));
-        }
-        facts.push(super::count(s.decisions.len(), "decision", "decisions"));
-        facts.push(match s.state {
-            SkeletonState::Proposed => "nothing is written until you approve".to_owned(),
-            SkeletonState::Approved => "approved".to_owned(),
-            SkeletonState::ChangesRequested => "sent back".to_owned(),
-            SkeletonState::Superseded => "superseded by a newer revision".to_owned(),
-            SkeletonState::Abandoned => "abandoned".to_owned(),
-        });
-        facts.join(" · ")
-    }
-
-    /// The colours of the stub diff's syntax highlights, for tests.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn syntax_colors(&self) -> Vec<Hsla> {
-        let mut colors: Vec<Hsla> = Vec::new();
-        for side in self.styles.iter().flat_map(|f| [&f.old, &f.new]) {
-            for (_, style) in side.iter().flatten() {
-                if let Some(c) = style.color
-                    && !colors.contains(&c)
-                {
-                    colors.push(c);
-                }
-            }
-        }
-        colors
-    }
-
-    /// The rows that mark the open decision's range, for tests.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn marked_rows(&self) -> Vec<usize> {
-        self.rows
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.range.is_some())
-            .map(|(ix, _)| ix)
-            .collect()
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -615,11 +494,11 @@ impl SkeletonReview {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn reason_text(&self) -> String {
         self.approve_blocked()
-            .unwrap_or_else(|| "Every decision answered and every element seen".to_owned())
+            .unwrap_or_else(|| "Every decision answered and every file seen".to_owned())
     }
 
-    /// The footer's changes so far: "1 comment · 2 elements edited", or
-    /// "no changes yet".
+    /// The footer's changes so far: "1 comment · 2 files edited", or "no
+    /// changes yet".
     pub fn changes_text(&self) -> String {
         let comments = self.comments.len();
         let edited = self.skeleton.as_ref().map_or(0, |s| s.review.edited.len());
@@ -628,7 +507,7 @@ impl SkeletonReview {
             parts.push(super::count(comments, "comment", "comments"));
         }
         if edited > 0 {
-            parts.push(super::count(edited, "element edited", "elements edited"));
+            parts.push(super::count(edited, "file edited", "files edited"));
         }
         if parts.is_empty() {
             "no changes yet".to_owned()
@@ -638,13 +517,13 @@ impl SkeletonReview {
     }
 
     /// What Send back sends besides the answers: "2 comments, 1 edited
-    /// element".
+    /// file".
     fn sent_back_text(&self) -> String {
         let comments = self.comments.len();
         let edited = self.skeleton.as_ref().map_or(0, |s| s.review.edited.len());
         let mut parts = vec![super::count(comments, "comment", "comments")];
         if edited > 0 {
-            parts.push(super::count(edited, "edited element", "edited elements"));
+            parts.push(super::count(edited, "edited file", "edited files"));
         }
         parts.join(", ")
     }
@@ -656,22 +535,14 @@ impl SkeletonReview {
             return None;
         }
         let (lines, files) = model::size(&self.files);
-        let steps = super::step_count(s);
         Some(format!(
-            "A large skeleton: {} · {} · {} changed stub lines{}",
+            "A large skeleton: {} · {lines} changed lines",
             super::count(files, "file", "files"),
-            super::count(s.elements.len(), "element", "elements"),
-            lines,
-            if steps > 0 {
-                format!(" · {}", super::count(steps, "step", "steps"))
-            } else {
-                String::new()
-            }
         ))
     }
 
-    /// How the outline names element `e`: a shape by the first declaration
-    /// its stub adds or changes (removes, for a removed file), else as
+    /// How the review names element `e`: a file by the first declaration
+    /// it adds or changes (removes, for a removed file), else as
     /// [`element_label`](super::element_label) does.
     pub fn label(&self, e: &skm::Element) -> (String, &'static str) {
         let fallback = super::element_label(e);
@@ -681,7 +552,7 @@ impl SkeletonReview {
         let Some(f) = self.files.iter().find(|f| f.path == shape.path) else {
             return fallback;
         };
-        let changed = |kind: LineKind| {
+        let changed = |kind: coqo_protocol::methods::git::LineKind| {
             f.lines()
                 .iter()
                 .filter(|l| l.kind == kind)
@@ -689,6 +560,7 @@ impl SkeletonReview {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        use coqo_protocol::methods::git::LineKind;
         let found = super::declaration_in(&changed(LineKind::Added))
             .or_else(|| super::declaration_in(&changed(LineKind::Removed)));
         match found {
@@ -701,6 +573,25 @@ impl SkeletonReview {
     /// Whether the size banner shows.
     pub fn suggests_split(&self) -> bool {
         model::too_large(&self.files)
+    }
+
+    /// The ids of the elements of the file at `path`.
+    pub fn elements_at(&self, path: &str) -> Vec<String> {
+        let Some(s) = &self.skeleton else {
+            return Vec::new();
+        };
+        self.files
+            .iter()
+            .find(|f| f.path == path)
+            .map(|f| f.elements().map(|ix| s.elements[ix].id.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The file of element `id`.
+    fn file_of(&self, id: &str) -> Option<&SkeletonFile> {
+        let s = self.skeleton.as_ref()?;
+        let ix = s.elements.iter().position(|e| e.id == id)?;
+        self.files.get(model::file_of(&self.files, ix)?)
     }
 
     // ---- loading ------------------------------------------------------------
@@ -739,7 +630,7 @@ impl SkeletonReview {
     }
 
     /// `skeletons/get` (the latest revision, and the one before it), then
-    /// the stub files.
+    /// the files.
     pub fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
             return;
@@ -808,7 +699,7 @@ impl SkeletonReview {
                     if latest.skeleton.revision != s.revision || this.edit_seq != seq {
                         return;
                     }
-                    // Edited elsewhere: the stubs or steps are new.
+                    // Edited elsewhere: the proposed texts are new.
                     let reload = latest.skeleton.elements != s.elements;
                     let skeleton = Rc::new(s);
                     if reload {
@@ -818,8 +709,10 @@ impl SkeletonReview {
                         // seen) shows with them once they are read.
                         loading.skeleton = skeleton;
                     } else {
-                        this.skeleton = Some(skeleton);
-                        this.rebuild(cx);
+                        this.skeleton = Some(skeleton.clone());
+                        this.shown.borrow_mut().skeleton = Some(skeleton);
+                        this.sync_viewed(cx);
+                        cx.notify();
                     }
                 })
                 .ok();
@@ -861,12 +754,14 @@ impl SkeletonReview {
         })
     }
 
-    /// Read `next`'s files through the diff source, then show `next` with
-    /// them.
+    /// Read `next`'s files, then show `next` with them.
     fn load_files(&mut self, next: Loading, window: &mut Window, cx: &mut Context<Self>) {
-        let source =
-            SkeletonDiffSource::new(next.skeleton.clone(), next.previous.clone(), next.compare);
-        let load = source.stub_files(cx);
+        let load = read_files(
+            next.skeleton.clone(),
+            next.previous.clone(),
+            next.compare,
+            cx,
+        );
         self.loading = Some(next);
         self._files = Some(cx.spawn_in(window, async move |this, cx| {
             let files = load.await;
@@ -887,11 +782,11 @@ impl SkeletonReview {
         }));
     }
 
-    /// Show `next` with its files, and rebuild.
+    /// Show `next` with its files, and hand them to the diff.
     fn show(
         &mut self,
         next: Loading,
-        files: Vec<StubFile>,
+        files: Vec<SkeletonFile>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -908,87 +803,39 @@ impl SkeletonReview {
             self.own_words = None;
             self.note = None;
             self.notice = None;
-            self.stub_edit = None;
-            self.step_field = None;
-            self.touched.clear();
+            self.edit = None;
             self.seen_time.clear();
             self.reported.clear();
             self.unmarked.clear();
-            self.card = None;
-            self.question = None;
+            self.current = None;
         }
-        self.skeleton = Some(next.skeleton);
-        self.previous = next.previous;
+        self.skeleton = Some(next.skeleton.clone());
+        self.previous = next.previous.clone();
         self.compare = next.compare;
-        self.styles = files.iter().map(|f| file_styles(f, cx)).collect();
-        self.styles_theme = coqo_ui::editor::highlight_theme_id(cx);
-        let same = files.len() == self.files.len()
-            && files.iter().zip(&self.files).all(|(a, b)| a.path == b.path);
-        if !same {
-            // Other files: their editors go, and the first shows.
-            let shown = self.files.get(self.shown).map(|f| f.path.clone());
-            self.shown = shown
-                .and_then(|p| files.iter().position(|f| f.path == p))
-                .unwrap_or(0);
-            self.editors = (0..files.len()).map(|_| None).collect();
-            self.overlay_at = None;
+        self.files = Rc::new(files);
+        self.probes = model::probes(&next.skeleton, &self.files, self.compare);
+        *self.shown.borrow_mut() = Shown {
+            skeleton: Some(next.skeleton.clone()),
+            previous: next.previous,
+            compare: next.compare,
+            files: self.files.clone(),
+        };
+        self.overlay.set_open(next.skeleton.state.is_open());
+        self.view.update(cx, |v, cx| v.refresh(cx));
+        self.sync_viewed(cx);
+        if self.current.is_none() {
+            self.current = self
+                .files
+                .first()
+                .and_then(|f| f.elements().next())
+                .map(|ix| next.skeleton.elements[ix].id.clone());
         }
-        self.files = files;
-        self.rebuild(cx);
         self.show_first_decision(window, cx);
         if self.pending_unseen {
             self.pending_unseen = false;
             self.next_unseen(window, cx);
         }
-    }
-
-    fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let Some(s) = self.skeleton.clone() else {
-            return;
-        };
-        // Comments and the comment field are markers and the card, not
-        // rows: the files' text is the code and the steps only.
-        self.rows = model::rows(&model::Input {
-            skeleton: &s,
-            previous: self.previous.as_deref(),
-            compare: self.compare,
-            files: &self.files,
-            expanded: &HashSet::new(),
-            whole: true,
-            comments: &[],
-            composer: None,
-            open_decision: self.open_decision.as_deref(),
-            editing_stub: self.stub_edit.as_ref().map(|e| e.file),
-            new_step: self.new_step_at(&s),
-            questions: &self.pinned(cx),
-        });
-        self.docs = doc::docs(&self.rows, &self.files);
-        self.doc_styles = self
-            .docs
-            .iter()
-            .enumerate()
-            .map(|(fi, d)| self.doc_styles_of(fi, d.as_ref(), cx))
-            .collect();
-        if self.editors.len() != self.files.len() {
-            self.editors = (0..self.files.len()).map(|_| None).collect();
-        }
-        if self.shown >= self.files.len() {
-            self.shown = 0;
-        }
         cx.notify();
-    }
-
-    /// Where the step being added goes, as the rows take it.
-    fn new_step_at(&self, s: &Skeleton) -> Option<NewStepAt> {
-        let f = self.step_field.as_ref()?;
-        let StepTarget::Add { index, after } = f.target else {
-            return None;
-        };
-        Some(NewStepAt {
-            element: s.elements.iter().position(|e| e.id == f.element)?,
-            index,
-            after: after.saturating_sub(1),
-        })
     }
 
     /// Compare a later revision with the one before, or with the working
@@ -1001,8 +848,90 @@ impl SkeletonReview {
         {
             return;
         }
-        self.close_card(window, cx);
         self.load_files(Loading { compare, ..latest }, window, cx);
+        cx.notify();
+    }
+
+    // ---- the diff -----------------------------------------------------------
+
+    fn view_event(&mut self, event: &DiffViewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            DiffViewEvent::FileSelected(path) => {
+                if let Some(first) = self.elements_at(path).into_iter().next() {
+                    self.current = Some(first);
+                }
+                cx.notify();
+            }
+            DiffViewEvent::ViewedSet { path, viewed } => {
+                for id in self.elements_at(path) {
+                    self.set_seen(&id, *viewed, cx);
+                }
+                // A tick that did not take (a closed revision) goes back.
+                self.sync_viewed(cx);
+            }
+            DiffViewEvent::Loaded => {
+                self.apply_reveal(window, cx);
+                self.sync_viewed(cx);
+            }
+            DiffViewEvent::SelectionChanged(_) | DiffViewEvent::ViewedChanged => {}
+        }
+    }
+
+    /// Hand the seen marks to the diff: a file is seen once every element
+    /// of it is.
+    fn sync_viewed(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.skeleton.clone() else {
+            return;
+        };
+        let seen: HashSet<String> = self
+            .files
+            .iter()
+            .filter(|f| {
+                let mut elements = f.elements().peekable();
+                elements.peek().is_some() && elements.all(|ix| self.is_seen(&s.elements[ix].id))
+            })
+            .map(|f| f.path.clone())
+            .collect();
+        self.view
+            .update(cx, |v, cx| v.set_external_viewed(seen, cx));
+    }
+
+    /// Whether the diff shows the files handed to it, for `path`.
+    fn view_has(&self, path: &str, cx: &App) -> bool {
+        let Some(f) = self.files.iter().find(|f| f.path == path) else {
+            return false;
+        };
+        self.view.read(cx).file_diff(path) == Some(&f.diff)
+    }
+
+    /// Go to `to` once the diff shows the current files (at once if it
+    /// does).
+    fn reveal(&mut self, to: Reveal, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal = Some(to);
+        self.apply_reveal(window, cx);
+    }
+
+    fn apply_reveal(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(to) = self.reveal.clone() else {
+            return;
+        };
+        if !self.view_has(to.path(), cx) {
+            // A file the view defers loads when asked.
+            let path = to.path().to_owned();
+            if self.files.iter().any(|f| f.path == path) {
+                self.view.update(cx, |v, cx| {
+                    if v.file_diff(&path).is_none() && !v.is_requested(&path) {
+                        v.load_file(&path, cx)
+                    }
+                });
+            }
+            return;
+        }
+        self.reveal = None;
+        self.view.update(cx, |v, cx| match &to {
+            Reveal::Line(at) => v.scroll_to(at, cx),
+            Reveal::File(path) => v.select_file(path, cx),
+        });
         cx.notify();
     }
 
@@ -1045,6 +974,30 @@ impl SkeletonReview {
         self.check_seen(cx);
     }
 
+    /// The probe keys of what is on screen now: the shown file's header, and
+    /// its lines in view. Nothing while a file is being edited, or before
+    /// the diff shows the current files.
+    pub fn visible_probes(&self, cx: &App) -> Vec<String> {
+        if self.edit.is_some() {
+            return Vec::new();
+        }
+        let view = self.view.read(cx);
+        let Some(path) = view.selected_file() else {
+            return Vec::new();
+        };
+        if !self.view_has(path, cx) {
+            return Vec::new();
+        }
+        let mut out = vec![model::header_key(self.compare, path)];
+        out.extend(
+            view.visible_lines(cx)
+                .iter()
+                .filter(|l| l.path.as_ref() == path)
+                .map(|l| model::line_key(self.compare, l)),
+        );
+        out
+    }
+
     /// Report the elements whose every probe has been on screen long
     /// enough.
     fn check_seen(&mut self, cx: &mut Context<Self>) {
@@ -1057,11 +1010,13 @@ impl SkeletonReview {
             .map(|e| e.id.clone())
             .filter(|id| !self.is_seen(id) && !self.unmarked.contains(id))
             .filter(|id| {
-                self.rows.probes.get(id).is_some_and(|keys| {
-                    !keys.is_empty()
-                        && keys
-                            .iter()
-                            .all(|k| self.seen_time.get(k).is_some_and(|t| *t >= SEEN_AFTER))
+                self.probes.get(id).is_some_and(|probes| {
+                    !probes.is_empty()
+                        && probes.iter().all(|p| {
+                            self.seen_time
+                                .get(&p.key)
+                                .is_some_and(|t| *t >= SEEN_AFTER)
+                        })
                 })
             })
             .collect();
@@ -1069,6 +1024,7 @@ impl SkeletonReview {
             return;
         }
         self.reported.extend(newly.iter().cloned());
+        self.sync_viewed(cx);
         cx.notify();
         let Some(daemon) = Daemon::global(cx) else {
             return;
@@ -1085,6 +1041,7 @@ impl SkeletonReview {
                         this.reported.remove(id);
                     }
                     this.notice = Some(message(e));
+                    this.sync_viewed(cx);
                     cx.notify();
                 })
                 .ok();
@@ -1093,39 +1050,35 @@ impl SkeletonReview {
         .detach();
     }
 
-    /// Count the probe rows of `at`'s line (or step) as seen: the user
-    /// commented there.
+    /// Count what a comment at `at` is on as seen: the user commented there.
     fn touch(&mut self, at: &CommentAt, cx: &mut Context<Self>) {
-        let keys: Vec<String> = self
-            .rows
-            .rows
-            .iter()
-            .filter(|row| match (&row.kind, at) {
-                (RowKind::Line { file, line }, CommentAt::Line { path, line: n }) => self
-                    .files
-                    .get(*file)
-                    .is_some_and(|f| &f.path == path && f.lines()[*line].new_line == Some(*n)),
-                (RowKind::Ghost(g), CommentAt::Step { step, .. }) => &g.step == step,
-                _ => false,
-            })
-            .filter_map(|row| row.probe.clone())
-            .collect();
+        let keys: Vec<String> = match at.lines {
+            Some((a, b)) => (a..=b)
+                .map(|n| {
+                    model::line_key(
+                        self.compare,
+                        &LineRef::new(at.path.clone(), Side::New, n),
+                    )
+                })
+                .collect(),
+            None => vec![model::header_key(self.compare, &at.path)],
+        };
         for key in keys {
             self.seen_time.insert(key, SEEN_AFTER);
         }
         self.check_seen(cx);
     }
 
-    /// Mark element `id` seen, or not seen yet, by hand (#752): the outline's
-    /// seen mark is a toggle. A mark cleared by hand stays cleared, whatever
-    /// is on screen, until it is set by hand again.
+    /// Mark element `id` seen, or not seen yet, by hand (#752): the file
+    /// list's tick is a toggle. A mark cleared by hand stays cleared,
+    /// whatever is on screen, until it is set by hand again.
     pub fn toggle_seen(&mut self, id: &str, cx: &mut Context<Self>) {
         let seen = !self.is_seen(id);
         self.set_seen(id, seen, cx);
     }
 
     /// Mark element `id` seen, or not seen yet, as the user's choice: the
-    /// outline's toggle and **Next unseen** on the element it leaves.
+    /// tick and **Next unseen** on the element it leaves.
     fn set_seen(&mut self, id: &str, seen: bool, cx: &mut Context<Self>) {
         let Some(s) = self.skeleton.clone() else {
             return;
@@ -1142,12 +1095,13 @@ impl SkeletonReview {
             self.unmarked.insert(id.clone());
             self.reported.remove(&id);
             // Its lines count again from nothing, so Next unseen goes there.
-            if let Some(keys) = self.rows.probes.get(&id) {
-                for key in keys {
-                    self.seen_time.remove(key);
+            if let Some(probes) = self.probes.get(&id) {
+                for p in probes {
+                    self.seen_time.remove(&p.key);
                 }
             }
         }
+        self.sync_viewed(cx);
         cx.notify();
         let Some(daemon) = Daemon::global(cx) else {
             return;
@@ -1180,6 +1134,7 @@ impl SkeletonReview {
                         this.unmarked.remove(&id);
                     }
                     this.notice = Some(message(e));
+                    this.sync_viewed(cx);
                     cx.notify();
                 })
                 .ok();
@@ -1189,64 +1144,49 @@ impl SkeletonReview {
     }
 
     /// Mark the current element seen (the user is done with it) and go to
-    /// the next element not yet seen, after it in the diff's
-    /// order and around to the first (#752): its first row still to be
-    /// seen. Repeated, it walks through every unseen element and marks each
-    /// seen as it leaves it. When this compare mode has none, the other one
-    /// is tried.
+    /// the next element not yet seen, after it in the files' order and
+    /// around to the first (#752): its first changed line still to be seen.
+    /// Repeated, it walks through every unseen element and marks each seen
+    /// as it leaves it. When this compare mode has none, the other one is
+    /// tried.
     pub fn next_unseen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.skeleton.clone() else {
             return;
         };
-        // Before, it only moved on, so the element left behind was ticked
-        // only if its lines had been on screen long enough.
         if let Some(cur) = self.current.clone() {
             self.set_seen(&cur, true, cx);
         }
-        // The first row still to be seen of each unseen element, in order.
-        let mut firsts: Vec<(usize, usize)> = Vec::new();
-        for (ix, row) in self.rows.rows.iter().enumerate() {
-            let (Some(e), Some(key)) = (row.element, row.probe.as_ref()) else {
-                continue;
-            };
-            if self.is_seen(&s.elements[e].id)
-                || firsts.iter().any(|(_, f)| *f == e)
-                || self.seen_time.get(key).is_some_and(|t| *t >= SEEN_AFTER)
-                || !self
-                    .rows
-                    .probes
-                    .get(&s.elements[e].id)
-                    .is_some_and(|keys| keys.contains(key))
-            {
-                continue;
-            }
-            firsts.push((ix, e));
-        }
-        let current = self
+        let order: Vec<usize> = self.files.iter().flat_map(|f| f.elements()).collect();
+        let at = self
             .current
             .as_ref()
-            .and_then(|id| s.elements.iter().position(|e| &e.id == id));
-        // The one after the current element in that order, around to the
-        // first; for a current element that is seen, the first one below
-        // its first row.
-        let next = match current {
-            Some(cur) => match firsts.iter().position(|(_, e)| *e == cur) {
-                Some(at) => Some((at + 1) % firsts.len()),
-                None => {
-                    let from = self.rows.first.get(&s.elements[cur].id).copied();
-                    firsts
-                        .iter()
-                        .position(|(ix, _)| from.is_some_and(|from| *ix > from))
-                        .or((!firsts.is_empty()).then_some(0))
-                }
-            },
-            None => (!firsts.is_empty()).then_some(0),
-        };
-        let target = next.map(|at| firsts[at].0);
-        match target {
+            .and_then(|id| order.iter().position(|&ix| &s.elements[ix].id == id));
+        let n = order.len();
+        let next = (1..=n)
+            .map(|k| order[(at.map_or(n - 1, |a| a) + k) % n])
+            .find(|&ix| !self.is_seen(&s.elements[ix].id));
+        match next {
             Some(ix) => {
-                self.current = self.rows.rows[ix].element.map(|e| s.elements[e].id.clone());
-                self.go_to_row(ix, window, cx);
+                let id = s.elements[ix].id.clone();
+                let to = self
+                    .probes
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .find(|p| {
+                        p.line.is_some()
+                            && self
+                                .seen_time
+                                .get(&p.key)
+                                .is_none_or(|t| *t < SEEN_AFTER)
+                    })
+                    .and_then(|p| p.line.clone())
+                    .map(Reveal::Line)
+                    .or_else(|| self.file_of(&id).map(|f| Reveal::File(f.path.clone())));
+                self.current = Some(id);
+                if let Some(to) = to {
+                    self.reveal(to, window, cx);
+                }
                 cx.notify();
             }
             None if self.compare == Compare::Previous && !self.gaps().unseen.is_empty() => {
@@ -1257,54 +1197,27 @@ impl SkeletonReview {
         }
     }
 
-    // ---- navigation -----------------------------------------------------------
-
-    /// Show element `id` in the diff. Only navigates: it is seen once its
-    /// lines have been on screen.
+    /// Show element `id`'s file. Only navigates: it is seen once its lines
+    /// have been on screen.
     pub fn go_to_element(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.current = Some(id.to_owned());
-        if let Some(&ix) = self.rows.first.get(id) {
-            self.go_to_row(ix, window, cx);
+        if let Some(path) = self.file_of(id).map(|f| f.path.clone()) {
+            self.reveal(Reveal::File(path), window, cx);
         }
         cx.notify();
     }
 
-    /// Show step `id` in the diff, with its decision open if it has one.
-    pub fn go_to_step(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(&ix) = self.rows.steps.get(step) else {
-            return;
-        };
-        let row = &self.rows.rows[ix];
-        if let Some(e) = row.element
-            && let Some(s) = &self.skeleton
-        {
-            self.current = Some(s.elements[e].id.clone());
-        }
-        match row.decisions.first().cloned() {
-            Some(d) => self.open_decision(&d, window, cx),
-            None => {
-                if let RowKind::Ghost(g) = row.kind.clone() {
-                    let element = self
-                        .skeleton
-                        .as_ref()
-                        .map(|s| s.elements[g.element].id.clone())
-                        .unwrap_or_default();
-                    self.open_card(
-                        Card::Step {
-                            element,
-                            step: g.step,
-                            change: g.change,
-                        },
-                        window,
-                        cx,
-                    );
-                }
-                cx.notify();
-            }
-        }
+    // ---- decisions ------------------------------------------------------------
+
+    /// Where decision `id`'s card goes: (path, new-side line), the line
+    /// `None` under the file's header.
+    pub fn decision_place(&self, id: &str) -> Option<(String, Option<u32>)> {
+        let s = self.skeleton.as_ref()?;
+        let d = s.decisions.iter().find(|d| d.id == id)?;
+        model::decision_place(s, d, &self.files)
     }
 
-    /// Open decision `id`'s popover at its element, and show it.
+    /// Open decision `id`'s card at its line, and show it.
     pub fn open_decision(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.skeleton.clone() else {
             return;
@@ -1312,7 +1225,7 @@ impl SkeletonReview {
         let Some(d) = s.decisions.iter().find(|d| d.id == id) else {
             return;
         };
-        self.leave_card(window, cx);
+        self.finish_decision(false, window, cx);
         let text = d
             .answer
             .as_ref()
@@ -1340,10 +1253,12 @@ impl SkeletonReview {
         if let Some(first) = d.element_refs.first() {
             self.current = Some(first.clone());
         }
-        self.card = Some(Card::Decision(id.to_owned()));
-        self.rebuild(cx);
-        if let Some(&ix) = self.rows.decisions.get(id) {
-            self.show_row(ix, true);
+        if let Some((path, line)) = self.decision_place(id) {
+            let to = match line {
+                Some(n) => Reveal::Line(LineRef::new(path, Side::New, n)),
+                None => Reveal::File(path),
+            };
+            self.reveal(to, window, cx);
         }
         cx.notify();
     }
@@ -1360,29 +1275,22 @@ impl SkeletonReview {
         let (Some(id), Some(input)) = (self.open_decision.take(), self.own_words.take()) else {
             return;
         };
-        if matches!(&self.card, Some(Card::Decision(_))) {
-            self.card = None;
-        }
         let text = input.read(cx).text(cx).trim().to_owned();
-        let current = self
+        let decision = self
             .skeleton
             .as_ref()
-            .and_then(|s| s.decisions.iter().find(|d| d.id == id))
+            .and_then(|s| s.decisions.iter().find(|d| d.id == id));
+        let current = decision
             .and_then(|d| d.answer.as_ref())
             .filter(|a| a.option.is_none())
             .and_then(|a| a.text.clone())
             .unwrap_or_default();
-        let answered = !text.is_empty()
-            || self
-                .skeleton
-                .as_ref()
-                .and_then(|s| s.decisions.iter().find(|d| d.id == id))
-                .is_some_and(|d| d.answer.is_some());
+        let answered = !text.is_empty() || decision.is_some_and(|d| d.answer.is_some());
         if !text.is_empty() && text != current {
             self.answer(&id, None, Some(text), window, cx);
         }
         self.focus_tab_later(cx);
-        self.rebuild(cx);
+        cx.notify();
         // Answered: on to the next question still open (#561).
         if go_on
             && answered
@@ -1406,9 +1314,9 @@ impl SkeletonReview {
             .map(|d| d.id.clone())
     }
 
-    /// Once a revision's rows are in, show its first unanswered decision,
+    /// Once a revision's files are in, show its first unanswered decision,
     /// as board 9 opens with it: the agent's questions are where the user
-    /// reads, not behind a click in the outline (#561).
+    /// reads, not behind a click (#561).
     fn show_first_decision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.show_first_decision) || self.open_decision.is_some() {
             return;
@@ -1443,14 +1351,6 @@ impl SkeletonReview {
                 option,
                 text,
             });
-        if let Some(element) = s
-            .decisions
-            .iter()
-            .find(|d| d.id == id)
-            .and_then(|d| d.element_refs.first())
-        {
-            self.current = Some(element.clone());
-        }
         cx.spawn_in(window, async move |this, cx| {
             let result = answer.await;
             this.update_in(cx, |this, window, cx| match result {
@@ -1500,6 +1400,29 @@ impl SkeletonReview {
 
     // ---- comments -------------------------------------------------------------
 
+    /// The diff's "+" on lines: a comment on them. Lines of the proposed
+    /// text (the new side) take one; old lines alone comment on the file.
+    pub fn comment_on(&mut self, range: &LineRange, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.skeleton.as_ref().is_some_and(|s| s.state.is_open()) {
+            return;
+        }
+        let news: Vec<u32> = [range.start, range.end]
+            .iter()
+            .filter(|(side, _)| *side == Side::New)
+            .map(|(_, n)| *n)
+            .collect();
+        let lines = match news.as_slice() {
+            [a, b] => Some(((*a).min(*b), (*a).max(*b))),
+            [a] => Some((*a, *a)),
+            _ => None,
+        };
+        let at = CommentAt {
+            path: range.path.to_string(),
+            lines,
+        };
+        self.open_composer(at, None, window, cx);
+    }
+
     /// Open the comment field at `at` (editing comment `editing`).
     pub fn open_composer(
         &mut self,
@@ -1508,13 +1431,14 @@ impl SkeletonReview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_card(window, cx);
         let text = editing
             .and_then(|id| self.comments.iter().find(|c| c.id == id))
             .map(|c| c.text.clone())
             .unwrap_or_default();
+        let agent = self.skeleton.as_deref().map_or("the agent", super::agent_name);
         let input = cx.new(|cx| {
-            let mut input = PromptInput::new("Leave a comment for Claude", 2, 8, window, cx);
+            let mut input =
+                PromptInput::new(format!("Leave a comment for {agent}"), 2, 8, window, cx);
             input.set_text(text, window, cx);
             input
         });
@@ -1525,27 +1449,24 @@ impl SkeletonReview {
         });
         let focus = input.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        let place = self.place_of(&at);
+        let to = match at.lines {
+            Some((_, end)) => Reveal::Line(LineRef::new(at.path.clone(), Side::New, end)),
+            None => Reveal::File(at.path.clone()),
+        };
         self.composer = Some(Composer {
             at,
             input,
             editing,
             _events: events,
         });
-        self.card = Some(Card::Composer);
-        if let Some((file, line)) = place {
-            self.show_line(file, line, true);
-        }
-        self.rebuild(cx);
+        self.reveal(to, window, cx);
+        cx.notify();
     }
 
     pub fn close_composer(&mut self, cx: &mut Context<Self>) {
         self.composer = None;
-        if self.card == Some(Card::Composer) {
-            self.card = None;
-        }
         self.focus_tab_later(cx);
-        self.rebuild(cx);
+        cx.notify();
     }
 
     /// Keep the field's text as a pending comment.
@@ -1557,9 +1478,6 @@ impl SkeletonReview {
         if text.is_empty() {
             self.composer = Some(composer);
             return;
-        }
-        if self.card == Some(Card::Composer) {
-            self.card = None;
         }
         match composer.editing {
             Some(id) => {
@@ -1576,63 +1494,28 @@ impl SkeletonReview {
                 self.next_comment += 1;
             }
         }
-        self.rebuild(cx);
         self.touch(&composer.at, cx);
         self.focus_tab_later(cx);
+        cx.notify();
     }
 
     pub fn discard_comment(&mut self, id: u64, cx: &mut Context<Self>) {
         self.comments.retain(|c| c.id != id);
-        if self.card == Some(Card::Comment(id)) {
-            self.card = None;
-        }
-        self.rebuild(cx);
+        cx.notify();
     }
 
     /// The pending comments as `skeletons/sendBack` takes them.
     pub fn outgoing_comments(&self) -> Vec<SkeletonComment> {
-        let Some(s) = &self.skeleton else {
-            return Vec::new();
-        };
         self.comments
             .iter()
-            .map(|c| match &c.at {
-                CommentAt::Step { element, step } => SkeletonComment {
-                    element: Some(element.clone()),
-                    step: Some(step.clone()),
-                    lines: None,
-                    text: c.text.clone(),
-                },
-                CommentAt::Line { path, line } => {
-                    let file = self.files.iter().find(|f| &f.path == path);
-                    let element = file.and_then(|f| {
-                        f.shape.map(|ix| s.elements[ix].id.clone()).or_else(|| {
-                            f.flows
-                                .iter()
-                                .find(|&&ix| {
-                                    s.elements[ix].flow.as_ref().is_some_and(|fl| {
-                                        let span = fl
-                                            .anchor
-                                            .resolution
-                                            .and_then(|r| r.range)
-                                            .unwrap_or(fl.anchor.anchor.range);
-                                        crate::questions::span_lines(&span).contains(&(line - 1))
-                                    })
-                                })
-                                .or(f.flows.first())
-                                .map(|&ix| s.elements[ix].id.clone())
-                        })
-                    });
-                    SkeletonComment {
-                        element,
-                        step: None,
-                        lines: Some(LineRange {
-                            start: line - 1,
-                            end: line - 1,
-                        }),
-                        text: c.text.clone(),
-                    }
-                }
+            .map(|c| SkeletonComment {
+                element: self.elements_at(&c.at.path).into_iter().next(),
+                step: None,
+                lines: c.at.lines.map(|(a, b)| ProtocolLines {
+                    start: a.saturating_sub(1),
+                    end: b.saturating_sub(1),
+                }),
+                text: c.text.clone(),
             })
             .collect()
     }
@@ -1649,14 +1532,13 @@ impl SkeletonReview {
                 .is_some_and(|s| s.state == SkeletonState::Proposed)
     }
 
-    /// Send the user's edit of one element. The review re-renders from the
-    /// revision the daemon returns, the draft applied (and the element
-    /// seen).
+    /// Send the user's edit of one element (`None`: drop it). The review
+    /// re-renders from the revision the daemon returns, the draft applied
+    /// (and the element seen).
     fn send_edit(
         &mut self,
         element: &str,
         stub: Option<String>,
-        steps: Option<Vec<StepEdit>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1674,18 +1556,12 @@ impl SkeletonReview {
             revision: s.revision,
             element: element.to_owned(),
             stub,
-            steps,
+            steps: None,
         });
         self.edit_seq += 1;
         self.notice = None;
         self.current = Some(element.to_owned());
         let element = element.to_owned();
-        let before: HashSet<String> = s
-            .elements
-            .iter()
-            .filter_map(|e| e.flow.as_ref())
-            .flat_map(|f| f.steps.iter().map(|st| st.id.clone()))
-            .collect();
         self._edit = Some(cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
             this.update_in(cx, |this, window, cx| {
@@ -1697,38 +1573,9 @@ impl SkeletonReview {
                             return;
                         };
                         this.edit_seq += 1;
-                        // A step added here is the user's.
-                        if let Some(flow) = s
-                            .elements
-                            .iter()
-                            .find(|e| e.id == element)
-                            .and_then(|e| e.flow.as_ref())
-                        {
-                            this.touched.extend(
-                                flow.steps
-                                    .iter()
-                                    .filter(|st| !before.contains(&st.id))
-                                    .map(|st| st.id.clone()),
-                            );
-                        }
-                        if this
-                            .stub_edit
-                            .as_ref()
-                            .is_some_and(|e| e.element == element)
-                        {
-                            this.stub_edit = None;
+                        if this.edit.as_ref().is_some_and(|e| e.element == element) {
+                            this.edit = None;
                             this.focus_tab_later(cx);
-                        }
-                        if this
-                            .step_field
-                            .as_ref()
-                            .is_some_and(|f| f.element == element)
-                        {
-                            this.step_field = None;
-                            this.focus_tab_later(cx);
-                        }
-                        if this.card == Some(Card::NewStep) {
-                            this.card = None;
                         }
                         let skeleton = Rc::new(s);
                         this.load_files(Loading { skeleton, ..latest }, window, cx);
@@ -1744,25 +1591,13 @@ impl SkeletonReview {
 
     /// **Revert to proposal**: drop the user's edit of element `id`.
     pub fn revert(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(flow) = self
-            .skeleton
-            .as_ref()
-            .and_then(|s| s.elements.iter().find(|e| e.id == id))
-            .and_then(|e| e.flow.as_ref())
-        {
-            for st in &flow.steps {
-                self.touched.remove(&st.id);
-            }
+        if self.edit.as_ref().is_some_and(|e| e.element == id) {
+            self.edit = None;
         }
-        if self.stub_edit.as_ref().is_some_and(|e| e.element == id) {
-            self.stub_edit = None;
-        }
-        self.send_edit(id, None, None, window, cx);
+        self.send_edit(id, None, window, cx);
     }
 
-    // ---- editing a stub ---------------------------------------------------------
-
-    /// The stub of shape element `id` as the review has it (the draft
+    /// The proposed text of element `id` as the review has it (the draft
     /// applied): its new side.
     pub fn stub_text(&self, id: &str) -> Option<String> {
         let s = self.skeleton.as_ref()?;
@@ -1774,7 +1609,7 @@ impl SkeletonReview {
         if let Some(stub) = &shape.stub {
             return Some(stub.clone());
         }
-        // A move without a stub: the file it moves.
+        // A move without its own text: the file it moves.
         let f = self.files.iter().find(|f| f.shape == Some(ix))?;
         Some(
             f.lines()
@@ -1791,54 +1626,45 @@ impl SkeletonReview {
         )
     }
 
-    /// **Edit stub**: shape element `id`'s stub, whole, in a code editor in
-    /// place of its file's rows.
+    /// **Edit**: element `id`'s proposed text, whole, in a code editor in
+    /// place of the diff.
     pub fn start_stub_edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_edit() {
             return;
         }
-        let Some(s) = self.skeleton.clone() else {
-            return;
-        };
-        let Some(ix) = s.elements.iter().position(|e| e.id == id) else {
-            return;
-        };
-        let Some(file) = self.files.iter().position(|f| f.shape == Some(ix)) else {
+        let Some(path) = self.file_of(id).map(|f| f.path.clone()) else {
             return;
         };
         let Some(text) = self.stub_text(id) else {
             return;
         };
-        let language = coqo_ui::editor::language_for_path(&self.files[file].path);
+        let language = coqo_ui::editor::language_for_path(&path);
         let editor = cx.new(|cx| {
             let mut editor = CodeEditor::new(text, window, cx);
             editor.set_language(language, cx);
             editor
         });
         editor.update(cx, |e, cx| e.focus(window, cx));
-        self.leave_card(window, cx);
-        self.step_field = None;
-        self.stub_edit = Some(StubEdit {
-            file,
+        self.edit = Some(CodeEdit {
             element: id.to_owned(),
+            path,
             editor,
         });
         self.current = Some(id.to_owned());
-        self.show_file(file);
-        self.rebuild(cx);
+        cx.notify();
     }
 
-    /// **Cancel**: close the stub editor; nothing changes.
+    /// **Cancel**: close the editor; nothing changes.
     pub fn cancel_stub_edit(&mut self, cx: &mut Context<Self>) {
-        self.stub_edit = None;
+        self.edit = None;
         self.focus_tab_later(cx);
-        self.rebuild(cx);
+        cx.notify();
     }
 
-    /// **Save**: the editor's text is the stub. The proposal's own text
-    /// drops the edit (the daemon compares).
+    /// **Save**: the editor's text is the element's draft. The proposal's own
+    /// text drops the edit (the daemon compares).
     pub fn save_stub_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = &self.stub_edit else {
+        let Some(edit) = &self.edit else {
             return;
         };
         let text = edit.editor.read(cx).text(cx);
@@ -1847,359 +1673,7 @@ impl SkeletonReview {
             self.cancel_stub_edit(cx);
             return;
         }
-        self.send_edit(&element, Some(text), None, window, cx);
-    }
-
-    // ---- editing steps ------------------------------------------------------------
-
-    /// Flow element `id`'s steps as (id, text, the 1-based line of the file
-    /// as it is now that the step goes after).
-    pub fn step_lines(&self, id: &str) -> Vec<(String, String, u32)> {
-        self.skeleton
-            .as_ref()
-            .and_then(|s| s.elements.iter().find(|e| e.id == id))
-            .and_then(|e| e.flow.as_ref())
-            .map(|f| {
-                f.steps
-                    .iter()
-                    .map(|st| {
-                        (
-                            st.id.clone(),
-                            st.text.clone(),
-                            model::after_line(&st.after) + 1,
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// The lines of flow element `id`'s anchored code a step can go after
-    /// (1-based, of the file as it is now), leaving out lines the stub
-    /// removes (a step there would show at the line before).
-    pub fn anchor_lines(&self, id: &str) -> Vec<u32> {
-        let Some(s) = &self.skeleton else {
-            return Vec::new();
-        };
-        let Some(ix) = s.elements.iter().position(|e| e.id == id) else {
-            return Vec::new();
-        };
-        let Some(flow) = &s.elements[ix].flow else {
-            return Vec::new();
-        };
-        let span = flow
-            .anchor
-            .resolution
-            .and_then(|r| r.range)
-            .unwrap_or(flow.anchor.anchor.range);
-        let span = crate::questions::span_lines(&span);
-        let file = self.files.iter().find(|f| f.flows.contains(&ix));
-        // The daemon's range: from the anchor's first line to its last.
-        (span.start + 1..=span.end)
-            .filter(|&l| {
-                file.is_none_or(|f| {
-                    f.worktree_to_new
-                        .get((l - 1) as usize)
-                        .is_none_or(|n| n.is_some())
-                })
-            })
-            .collect()
-    }
-
-    /// The steps as they are, as `skeletons/edit` takes them: each keeps
-    /// its line.
-    fn step_edits(steps: &[(String, String, u32)]) -> Vec<StepEdit> {
-        steps
-            .iter()
-            .map(|(id, text, _)| StepEdit {
-                id: Some(id.clone()),
-                text: text.clone(),
-                after_line: None,
-            })
-            .collect()
-    }
-
-    /// Open the step field on flow element `element` (`target` says what it
-    /// does).
-    fn open_step_field(
-        &mut self,
-        element: &str,
-        target: StepTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.can_edit() {
-            return;
-        }
-        let card = match &target {
-            StepTarget::Reword(step) => Card::Step {
-                element: element.to_owned(),
-                step: step.clone(),
-                change: StepChange::Same,
-            },
-            StepTarget::Add { .. } => Card::NewStep,
-        };
-        // The step's card holds its field; any other card closes.
-        if self.card.as_ref() != Some(&card) || card == Card::NewStep {
-            self.leave_card(window, cx);
-        }
-        let text = match &target {
-            StepTarget::Reword(step) => self
-                .step_lines(element)
-                .into_iter()
-                .find(|(id, _, _)| id == step)
-                .map(|(_, text, _)| text)
-                .unwrap_or_default(),
-            StepTarget::Add { .. } => String::new(),
-        };
-        let input = cx.new(|cx| {
-            let mut input = PromptInput::new("What happens here, in one line", 1, 3, window, cx);
-            input.set_text(text, window, cx);
-            input
-        });
-        let events = cx.subscribe_in(&input, window, |this, _, event, window, cx| match event {
-            PromptInputEvent::Submit => this.save_step_field(window, cx),
-            PromptInputEvent::Cancel => this.close_step_field(cx),
-            _ => {}
-        });
-        let focus = input.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
-        self.stub_edit = None;
-        self.step_field = Some(StepField {
-            element: element.to_owned(),
-            target: target.clone(),
-            input,
-            _events: events,
-        });
-        self.current = Some(element.to_owned());
-        self.card = Some(card);
-        self.rebuild(cx);
-        let row = self
-            .rows
-            .rows
-            .iter()
-            .position(|r| match (&r.kind, &target) {
-                (RowKind::NewStep { .. }, StepTarget::Add { .. }) => true,
-                (RowKind::Ghost(g), StepTarget::Reword(step)) => &g.step == step && g.is_current(),
-                _ => false,
-            });
-        if let Some(ix) = row {
-            self.show_row(ix, true);
-        }
-    }
-
-    /// **Edit** on a step: reword it in place.
-    pub fn start_reword(
-        &mut self,
-        element: &str,
-        step: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_step_field(element, StepTarget::Reword(step.to_owned()), window, cx);
-    }
-
-    /// A new step at `index` of the flow's steps, after line `after` of the
-    /// file (1-based).
-    pub fn start_add_step(
-        &mut self,
-        element: &str,
-        index: usize,
-        after: u32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_step_field(element, StepTarget::Add { index, after }, window, cx);
-    }
-
-    /// "+ Add a step after it" on a step's card: after it, on its line.
-    pub fn add_step_after(
-        &mut self,
-        element: &str,
-        step: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let steps = self.step_lines(element);
-        let Some(k) = steps.iter().position(|(id, _, _)| id == step) else {
-            return;
-        };
-        let line = steps[k].2;
-        self.start_add_step(element, k + 1, line, window, cx);
-    }
-
-    /// "+ Step" on a line of the anchored code: a step after line `line`
-    /// (1-based), after the steps already at or above it.
-    pub fn add_step_after_line(
-        &mut self,
-        element: &str,
-        line: u32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let steps = self.step_lines(element);
-        let index = steps
-            .iter()
-            .rposition(|(_, _, l)| *l <= line)
-            .map_or(0, |k| k + 1);
-        self.start_add_step(element, index, line, window, cx);
-    }
-
-    pub fn close_step_field(&mut self, cx: &mut Context<Self>) {
-        self.step_field = None;
-        // A step's card stays (without the field); the new step's goes.
-        if self.card == Some(Card::NewStep) {
-            self.card = None;
-        }
-        self.focus_tab_later(cx);
-        self.rebuild(cx);
-    }
-
-    /// **Save** in the step field: the reworded or the added step.
-    pub fn save_step_field(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(field) = &self.step_field else {
-            return;
-        };
-        let text = field.input.read(cx).text(cx).trim().to_owned();
-        let element = field.element.clone();
-        let target = field.target.clone();
-        if text.is_empty() {
-            return;
-        }
-        let steps = self.step_lines(&element);
-        let mut edits = Self::step_edits(&steps);
-        match target {
-            StepTarget::Reword(step) => {
-                let Some(k) = steps.iter().position(|(id, _, _)| *id == step) else {
-                    return;
-                };
-                if steps[k].1 == text {
-                    self.close_step_field(cx);
-                    return;
-                }
-                edits[k].text = text;
-                self.touched.insert(step);
-            }
-            StepTarget::Add { index, after } => {
-                edits.insert(
-                    index.min(edits.len()),
-                    StepEdit {
-                        id: None,
-                        text,
-                        after_line: Some(after),
-                    },
-                );
-            }
-        }
-        self.send_edit(&element, None, Some(edits), window, cx);
-    }
-
-    /// **Delete** a step. A flow keeps one at least: the whole element goes
-    /// in a comment instead.
-    pub fn delete_step(
-        &mut self,
-        element: &str,
-        step: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let steps = self.step_lines(element);
-        if steps.len() < 2 {
-            return;
-        }
-        let edits: Vec<StepEdit> = Self::step_edits(&steps)
-            .into_iter()
-            .filter(|e| e.id.as_deref() != Some(step))
-            .collect();
-        if edits.len() == steps.len() {
-            return;
-        }
-        self.touched.remove(step);
-        self.send_edit(element, None, Some(edits), window, cx);
-    }
-
-    /// Where moving step `step` one place up or down takes it: (its new
-    /// index, the line it goes after). Past a step on the same line it
-    /// swaps with it; otherwise it goes to the next line of the anchored
-    /// code. `None` at either end of the code.
-    pub fn move_target(&self, element: &str, step: &str, down: bool) -> Option<(usize, u32)> {
-        let steps = self.step_lines(element);
-        let k = steps.iter().position(|(id, _, _)| id == step)?;
-        let line = steps[k].2;
-        // The other steps, with their places now.
-        let rest: Vec<(usize, u32)> = steps
-            .iter()
-            .enumerate()
-            .filter(|(j, _)| *j != k)
-            .map(|(j, (_, _, l))| (j, *l))
-            .collect();
-        if down {
-            if steps.get(k + 1).is_some_and(|(_, _, l)| *l == line) {
-                return Some((k + 1, line));
-            }
-            let to = self.anchor_lines(element).into_iter().find(|l| *l > line)?;
-            // Before the steps already after that line.
-            let index = rest
-                .iter()
-                .position(|(j, l)| *j > k && *l >= to)
-                .unwrap_or(rest.len());
-            Some((index, to))
-        } else {
-            if k > 0 && steps[k - 1].2 == line {
-                return Some((k - 1, line));
-            }
-            let to = self
-                .anchor_lines(element)
-                .into_iter()
-                .rev()
-                .find(|l| *l < line)?;
-            // After the steps already after that line.
-            let index = rest
-                .iter()
-                .rposition(|(j, l)| *j < k && *l <= to)
-                .map_or(0, |p| p + 1);
-            Some((index, to))
-        }
-    }
-
-    /// Move step `step` one place up or down ([`Self::move_target`]).
-    pub fn move_step(
-        &mut self,
-        element: &str,
-        step: &str,
-        down: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((index, line)) = self.move_target(element, step, down) else {
-            return;
-        };
-        let steps = self.step_lines(element);
-        let mut edits = Self::step_edits(&steps);
-        let Some(k) = edits.iter().position(|e| e.id.as_deref() == Some(step)) else {
-            return;
-        };
-        let mut moved = edits.remove(k);
-        moved.after_line = Some(line);
-        edits.insert(index.min(edits.len()), moved);
-        self.touched.insert(step.to_owned());
-        self.send_edit(element, None, Some(edits), window, cx);
-    }
-
-    /// The flow whose anchored code holds row `ix` (a code line), and the
-    /// line of the file as it is now (1-based): where "+ Step" adds one.
-    pub fn line_step_place(&self, ix: usize) -> Option<(String, u32)> {
-        let s = self.skeleton.as_ref()?;
-        let RowKind::Line { file, line } = self.rows.rows.get(ix)?.kind else {
-            return None;
-        };
-        let f = self.files.get(file)?;
-        let n = f.lines().get(line)?.new_line?;
-        let w = f.worktree_to_new.iter().position(|m| *m == Some(n))? as u32 + 1;
-        f.flows.iter().find_map(|&e| {
-            let id = &s.elements[e].id;
-            self.anchor_lines(id).contains(&w).then(|| (id.clone(), w))
-        })
+        self.send_edit(&element, Some(text), window, cx);
     }
 
     // ---- approve / send back ----------------------------------------------------
@@ -2255,9 +1729,10 @@ impl SkeletonReview {
 
     /// **Send back**: open the field for a note.
     pub fn start_send_back(&mut self, note: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self.skeleton.as_deref().map_or("the agent", super::agent_name);
         let input = cx.new(|cx| {
             let mut input = PromptInput::new(
-                "Anything else Claude should change (optional)",
+                format!("Anything else {agent} should change (optional)"),
                 2,
                 8,
                 window,
@@ -2329,6 +1804,15 @@ impl SkeletonReview {
             .ok();
         }));
     }
+
+    /// Show `s` in place of the revision shown, with the same files: what a
+    /// revision stored before ADR 0054 looks like, which the daemon can no
+    /// longer be made to store.
+    #[cfg(test)]
+    pub(crate) fn replace_skeleton(&mut self, s: Skeleton, cx: &mut Context<Self>) {
+        self.skeleton = Some(Rc::new(s));
+        cx.notify();
+    }
 }
 
 /// The words for `SKELETON_CONFLICT`: each file in the way and why (it
@@ -2360,7 +1844,7 @@ fn conflict_notice(err: &DaemonError) -> String {
         files.join("; ")
     };
     format!(
-        "Nothing was written, and the skeleton is still under review: {which}. If a file changed since the proposal, send it back so the stubs are redone against it."
+        "Nothing was written, and the skeleton is still under review: {which}. If a file changed since the proposal, send it back so the code is redone against it."
     )
 }
 
@@ -2368,50 +1852,6 @@ fn message(err: DaemonError) -> String {
     match err {
         DaemonError::NotConnected => "Not connected to coqod".to_owned(),
         err => err.to_string(),
-    }
-}
-
-/// The syntax highlights of both sides of `f`, per line.
-fn file_styles(f: &StubFile, cx: &App) -> FileStyles {
-    let Some(language) = coqo_ui::editor::language_for_path(&f.path) else {
-        return FileStyles::default();
-    };
-    let side = |pick: &dyn Fn(&coqo_protocol::methods::git::DiffLine) -> bool| -> LineStyles {
-        let lines: Vec<&str> = f
-            .lines()
-            .iter()
-            .filter(|l| pick(l))
-            .map(|l| l.text.as_str())
-            .collect();
-        let mut text = String::new();
-        let mut starts = Vec::with_capacity(lines.len());
-        for l in &lines {
-            starts.push(text.len());
-            text.push_str(l);
-            text.push('\n');
-        }
-        let spans = coqo_ui::editor::highlight_spans(language, &text, cx);
-        let mut out: LineStyles = vec![Vec::new(); lines.len()];
-        for (range, style) in spans {
-            let first = starts
-                .partition_point(|&s| s <= range.start)
-                .saturating_sub(1);
-            for (ix, &start) in starts.iter().enumerate().skip(first) {
-                let end = start + lines[ix].len();
-                if start >= range.end {
-                    break;
-                }
-                let (a, b) = (range.start.max(start), range.end.min(end));
-                if a < b {
-                    out[ix].push((a - start..b - start, style));
-                }
-            }
-        }
-        out
-    };
-    FileStyles {
-        old: side(&|l| l.old_line.is_some()),
-        new: side(&|l| l.new_line.is_some()),
     }
 }
 
@@ -2443,68 +1883,33 @@ fn short(text: &str, max: usize) -> String {
     }
 }
 
-/// The tag colour of a change.
-fn tag_color(change: skm::ShapeChange, cx: &App) -> Hsla {
+/// A small flat button: a hairline, `text_muted`.
+fn flat_button(cx: &App) -> coqo_ui::gpui::Div {
     let p = &cx.tokens().palette;
-    match change {
-        skm::ShapeChange::Add => p.green.hsla(),
-        skm::ShapeChange::Modify => p.sand.hsla(),
-        skm::ShapeChange::Remove => p.rose.hsla(),
-        skm::ShapeChange::Move => p.lavender.hsla(),
-    }
-}
-
-fn tag(text: impl Into<SharedString>, color: Hsla) -> impl IntoElement {
     div()
-        .flex_none()
-        .text_size(px(10.5))
-        .font_weight(FontWeight::BOLD)
-        .text_color(color)
-        .child(text.into())
+        .px(px(10.))
+        .py(px(3.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(p.border.hsla())
+        .text_size(px(11.5))
+        .text_color(p.text_muted.hsla())
+        .cursor_pointer()
 }
 
-/// The seen mark: a sage disc with a check, or a hollow ring.
-fn seen_mark(seen: bool, size: f32, cx: &App) -> AnyElement {
-    let p = &cx.tokens().palette;
-    if seen {
-        div()
-            .flex_none()
-            .size(px(size))
-            .rounded_full()
-            .bg(p.sage.hsla())
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon(Icon::Check, px(size * 0.62), p.panel.hsla()))
-            .into_any_element()
-    } else {
-        div()
-            .flex_none()
-            .size(px(size))
-            .rounded_full()
-            .border(px(1.5))
-            .border_color(p.text_subtle.hsla())
-            .into_any_element()
-    }
-}
-
-/// A step's number badge.
-fn badge(number: usize, color: Hsla, cx: &App) -> impl IntoElement {
+/// A decision mark: `◆` sand while unanswered, `✓` sage once answered.
+fn decision_mark(answered: bool, cx: &App) -> impl IntoElement {
     let p = &cx.tokens().palette;
     div()
         .flex_none()
-        .min_w(px(16.))
-        .h(px(16.))
-        .px(px(4.))
-        .rounded(px(5.))
-        .bg(color)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(10.))
+        .text_size(px(11.))
         .font_weight(FontWeight::BOLD)
-        .text_color(p.panel.hsla())
-        .child(number.to_string())
+        .text_color(if answered {
+            p.sage.hsla()
+        } else {
+            p.sand.hsla()
+        })
+        .child(if answered { "✓" } else { "◆" })
 }
 
 impl SkeletonReview {
@@ -2600,6 +2005,7 @@ impl SkeletonReview {
                             .mt(px(2.))
                             .text_size(px(12.))
                             .text_color(p.text_muted.hsla())
+                            .truncate()
                             .child(facts),
                     ),
             )
@@ -2610,74 +2016,52 @@ impl SkeletonReview {
             .into_any_element()
     }
 
-    /// What Claude intends and how big the change is, under the header: the
-    /// summary the agent proposed with, and the counts.
-    fn render_overview(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
+    fn render_banners(&self, s: &Skeleton, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = cx.tokens().palette.clone();
-        let summary = s.summary.trim().to_owned();
-        div()
-            .id("skeleton-overview")
-            .test_support()
-            .mx(px(12.))
-            .mb(px(10.))
-            .px(px(14.))
-            .py(px(10.))
-            .rounded(px(12.))
-            .bg(p.panel_raised.hsla())
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(section_label("Intent", cx).px_0())
+        let mut out = Vec::new();
+        let banner = |id: &'static str, color: coqo_ui::Rgb| {
+            div()
+                .id(id)
+                .test_support()
+                .mx(px(12.))
+                .mb(px(10.))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(14.))
+                .bg(color.alpha(0.08))
+                .border_1()
+                .border_color(color.alpha(0.3))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.))
+                .text_size(px(12.5))
+        };
+        if model::is_text_form(s) && s.state.is_open() {
+            out.push(
+                banner("skeleton-text-form", p.sand)
+                    .child(icon(Icon::CircleAlert, px(15.), p.sand.hsla()))
                     .child(
                         div()
-                            .id("skeleton-overview-counts")
-                            .test_support()
-                            .text_size(px(12.))
-                            .text_color(p.text_muted.hsla())
-                            .child(self.overview_counts()),
-                    ),
-            )
-            .child(
-                div()
-                    .id("skeleton-overview-summary")
-                    .test_support()
-                    .max_h(px(160.))
-                    .overflow_y_scroll()
-                    .text_size(px(13.5))
-                    .text_color(p.text.hsla())
-                    .child(coqo_ui::text::markdown("skeleton-overview-md", summary)),
-            )
-            .into_any_element()
-    }
-
-    fn render_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let t = cx.tokens();
-        let p = t.palette.clone();
-        let mut out = Vec::new();
+                            .flex_1()
+                            .min_w(px(240.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.sand.hsla())
+                                    .child("Written as text steps by an older Coqo"),
+                            )
+                            .child(div().text_color(p.text_muted.hsla()).child(format!(
+                                "It can't be approved. Send it back, and {} proposes it as code.",
+                                super::agent_name(s)
+                            ))),
+                    )
+                    .into_any_element(),
+            );
+        }
         if let Some(headline) = self.size_text() {
             out.push(
-                div()
-                    .id("skeleton-size")
-                    .test_support()
-                    .mx(px(12.))
-                    .mb(px(10.))
-                    .px(px(14.))
-                    .py(px(10.))
-                    .rounded(px(14.))
-                    .bg(p.sand.alpha(0.08))
-                    .border_1()
-                    .border_color(p.sand.alpha(0.3))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(10.))
-                    .text_size(px(12.5))
+                banner("skeleton-size", p.sand)
                     .child(icon(Icon::CircleAlert, px(15.), p.sand.hsla()))
                     .child(
                         div()
@@ -2732,84 +2116,45 @@ impl SkeletonReview {
         out
     }
 
-    // ---- outline ----------------------------------------------------------------
+    // ---- the side panel ---------------------------------------------------------
 
-    fn render_outline(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let seen = s.elements.iter().filter(|e| self.is_seen(&e.id)).count();
-        // The rows keep their height and the panel scrolls: as the scroll
-        // container's own children they shrank in a short tab and painted
-        // over each other.
+    /// Beside the code: the intent, the decisions, the agent's open
+    /// questions, and an older revision's steps.
+    fn render_side(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
+        let p = cx.tokens().palette.clone();
+        let summary = s.summary.trim().to_owned();
+        // The rows keep their height and the panel scrolls.
         let mut list = div().flex_none().flex().flex_col().gap(px(2.));
-        list = list.child(
-            div()
-                .flex()
-                .justify_between()
-                .items_center()
-                .px(px(8.))
-                .pb(px(6.))
-                .child(section_label(format!("Outline · r{}", s.revision), cx).px_0())
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(p.text_subtle.hsla())
-                        .child(format!("{seen} of {} seen", s.elements.len())),
-                ),
-        );
-        let mut folder_shown: Option<&str> = None;
-        for (fi, f) in self.files.iter().enumerate() {
-            let dir = super::folder(&f.path);
-            if folder_shown != Some(dir) && !dir.is_empty() {
-                list = list.child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(6.))
-                        .pb(px(2.))
-                        .font_family(m.font_mono.clone())
-                        .text_size(px(11.5))
-                        .text_color(p.text_subtle.hsla())
-                        .truncate()
-                        .child(dir.to_owned()),
-                );
-            }
-            folder_shown = Some(dir);
-            let name = super::file_name(&f.path).to_owned();
-            list = list.child(
+        list = list
+            .child(
                 div()
-                    .id(("skeleton-outline-file", fi))
-                    .test_support()
                     .flex()
-                    .items_center()
-                    .gap(px(8.))
+                    .items_baseline()
+                    .justify_between()
+                    .gap(px(12.))
+                    .px(px(8.))
+                    .pb(px(4.))
+                    .child(section_label("Intent", cx).px_0()),
+            )
+            .child(
+                div()
+                    .id("skeleton-overview-counts")
+                    .test_support()
+                    .px(px(8.))
+                    .text_size(px(11.5))
+                    .text_color(p.text_subtle.hsla())
+                    .child(self.overview_counts()),
+            )
+            .child(
+                div()
+                    .id("skeleton-overview-summary")
+                    .test_support()
                     .px(px(8.))
                     .pt(px(6.))
-                    .pb(px(2.))
-                    .rounded(px(8.))
-                    .text_size(px(12.5))
-                    .cursor_pointer()
-                    .when(fi == self.shown, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .hover(|d| d.bg(p.surface.hsla()))
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_file(fi, window, cx)),
-                    )
-                    .child(glyph::render(&name, cx))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .children(
-                        f.change
-                            .map(|c| tag(super::change_tag(c), tag_color(c, cx))),
-                    ),
+                    .text_size(px(13.))
+                    .text_color(p.text.hsla())
+                    .child(coqo_ui::text::markdown("skeleton-overview-md", summary)),
             );
-            for &ix in f.shape.iter().chain(&f.flows) {
-                list = list.child(self.render_outline_element(s, ix, cx));
-                if let Some(flow) = &s.elements[ix].flow {
-                    for (k, step) in flow.steps.iter().enumerate() {
-                        list = list
-                            .child(self.render_outline_step(s, ix, k, &step.id, &step.text, cx));
-                    }
-                }
-            }
-        }
         if !s.decisions.is_empty() {
             let answered = s.decisions.iter().filter(|d| d.answer.is_some()).count();
             list = list.child(
@@ -2823,26 +2168,29 @@ impl SkeletonReview {
                     .child(section_label("Decisions", cx).px_0())
                     .child(
                         div()
+                            .id("skeleton-decisions-count")
+                            .test_support()
                             .text_size(px(11.5))
                             .text_color(p.text_subtle.hsla())
                             .child(format!("{answered} of {} answered", s.decisions.len())),
                     ),
             );
             for (k, d) in s.decisions.iter().enumerate() {
-                list = list.child(self.render_decision_card(s, k, d, cx));
+                list = list.child(self.render_decision_row(s, k, d, cx));
             }
         }
         list = list.children(self.render_question_cards(cx));
+        if s.elements.iter().any(|e| e.flow.is_some()) {
+            list = list.child(self.render_text_steps(s, cx));
+        }
         div()
-            .id("skeleton-outline")
+            .id("skeleton-side")
             .test_support()
-            .track_scroll(&self.outline_scroll)
+            .track_scroll(&self.side_scroll)
             .overflow_y_scroll()
-            // 300 px, but it gives way in a narrow tab so the code keeps
-            // some width (a fixed 300 px left them none).
             .flex_shrink_1()
-            .min_w(px(140.))
-            .w(px(300.))
+            .min_w(px(160.))
+            .w(px(280.))
             .h_full()
             .p(px(12.))
             .rounded(px(14.))
@@ -2853,196 +2201,23 @@ impl SkeletonReview {
             .into_any_element()
     }
 
-    fn render_outline_element(
-        &self,
-        s: &Skeleton,
-        ix: usize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let e = &s.elements[ix];
-        let (label, glyph) = self.label(e);
-        let seen = self.is_seen(&e.id);
-        let changed = super::is_changed(s, &e.id);
-        let edited = self.is_edited(&e.id);
-        let current = self.current.as_deref() == Some(e.id.as_str());
-        let open = s
-            .decisions
-            .iter()
-            .filter(|d| d.element_refs.first() == Some(&e.id))
-            .map(|d| d.answer.is_some())
-            .collect::<Vec<_>>();
-        let id = e.id.clone();
-        // Details are in the tooltip: the role, the change, who edited it.
-        let mut tip = vec![e.role.clone()];
-        if let Some(sh) = &e.shape {
-            tip.push(super::change_tag(sh.change).to_lowercase());
-        }
-        if changed {
-            tip.push(format!("changed in r{}", s.revision));
-        }
-        if edited {
-            tip.push("edited by you".to_owned());
-        }
-        let tip = tip.join(" · ");
-        div()
-            .id(("skeleton-outline-element", ix))
-            .test_support()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .pl(px(22.))
-            .pr(px(8.))
-            .h(px(28.))
-            .rounded(px(10.))
-            .cursor_pointer()
-            .when(current, |d| {
-                d.bg(p.surface_selected.hsla())
-                    .border_1()
-                    .border_color(p.sage.alpha(0.45))
-            })
-            .when(changed && !current, |d| {
-                d.border_1().border_color(p.blue.alpha(0.45))
-            })
-            .hover(|d| d.bg(p.surface.hsla()))
-            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(14.))
-                    .font_family(m.font_mono.clone())
-                    .text_size(px(11.))
-                    .text_color(p.text_subtle.hsla())
-                    .child(glyph),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .font_family(m.font_mono.clone())
-                    .text_size(px(12.5))
-                    .truncate()
-                    .child(label),
-            )
-            .when(edited, |d| {
-                d.child(
-                    div()
-                        .id(("skeleton-outline-edited", ix))
-                        .test_support()
-                        .flex_none()
-                        .text_size(px(11.))
-                        .text_color(p.blue.hsla())
-                        .child("edited"),
-                )
-            })
-            .when(e.kind == skm::ElementKind::Shape && !open.is_empty(), |d| {
-                d.child(decision_mark(open.iter().all(|a| *a), cx))
-            })
-            .child({
-                let toggle = id.clone();
-                let tip = if seen {
-                    "Seen · mark as not seen yet"
-                } else {
-                    "Not seen yet · mark as seen"
-                };
-                div()
-                    .id(("skeleton-seen-mark", ix))
-                    .test_support()
-                    .p(px(2.))
-                    .rounded_full()
-                    .when(s.state.is_open(), |d| {
-                        d.cursor_pointer()
-                            .hover(|d| d.bg(p.surface_strong.hsla()))
-                            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_seen(&toggle, cx)
-                            }))
-                    })
-                    .child(seen_mark(seen, 16., cx))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| this.go_to_element(&id, window, cx)))
-            .into_any_element()
-    }
-
-    fn render_outline_step(
-        &self,
-        s: &Skeleton,
-        ix: usize,
-        k: usize,
-        step: &str,
-        text: &str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = cx.tokens().palette.clone();
-        // The step's decisions: those whose chip is on its ghost row.
-        let marks: Vec<bool> = self
-            .rows
-            .steps
-            .get(step)
-            .map(|&r| {
-                self.rows.rows[r]
-                    .decisions
-                    .iter()
-                    .filter_map(|d| s.decisions.iter().find(|x| &x.id == d))
-                    .map(|d| d.answer.is_some())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let step = step.to_owned();
-        div()
-            .id(SharedString::from(format!(
-                "skeleton-outline-step-{}-{k}",
-                s.elements[ix].id
-            )))
-            .test_support()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .pl(px(44.))
-            .pr(px(8.))
-            .h(px(26.))
-            .rounded(px(10.))
-            .cursor_pointer()
-            .hover(|d| d.bg(p.surface.hsla()))
-            .text_size(px(12.))
-            .text_color(p.text_muted.hsla())
-            .tooltip({
-                let full = text.to_owned();
-                move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx)
-            })
-            .child(badge(k + 1, indicator(&p), cx))
-            .child(div().flex_1().min_w_0().truncate().child(text.to_owned()))
-            .when(!marks.is_empty(), |d| {
-                d.child(decision_mark(marks.iter().all(|a| *a), cx))
-            })
-            .on_click(cx.listener(move |this, _, window, cx| this.go_to_step(&step, window, cx)))
-            .into_any_element()
-    }
-
-    fn render_decision_card(
+    /// A decision's one-line row: its mark, the question and the answer's
+    /// letter (or `open`); the rest in the tooltip.
+    fn render_decision_row(
         &self,
         s: &Skeleton,
         k: usize,
         d: &Decision,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let t = cx.tokens();
-        let p = t.palette.clone();
+        let p = cx.tokens().palette.clone();
         let answered = d.answer.is_some();
         let open = self.open_decision.as_deref() == Some(d.id.as_str());
         let place = d
             .element_refs
             .first()
             .and_then(|r| s.elements.iter().find(|e| &e.id == r))
-            .map(|e| {
-                let (label, _) = self.label(e);
-                match &e.flow {
-                    Some(f) if !f.steps.is_empty() => format!("{label} · step 1"),
-                    _ => label,
-                }
-            })
+            .map(|e| self.label(e).0)
             .unwrap_or_default();
         let id = d.id.clone();
         let card = div()
@@ -3050,7 +2225,7 @@ impl SkeletonReview {
             .test_support()
             .flex()
             .gap(px(10.))
-            .items_start()
+            .items_center()
             .px(px(10.))
             .py(px(6.))
             .rounded(px(10.))
@@ -3072,8 +2247,7 @@ impl SkeletonReview {
             d.question.trim(),
             answer_label(d).unwrap_or_else(|| "Not answered".to_owned())
         );
-        card.items_center()
-            .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
+        card.tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip.clone(), cx))
             .child(decision_mark(answered, cx))
             .child(
                 div()
@@ -3098,392 +2272,104 @@ impl SkeletonReview {
             .into_any_element()
     }
 
-    // ---- the stub diff ------------------------------------------------------------
-
-    fn render_file_header(&self, s: &Skeleton, fi: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// An older revision's text steps, read only: what it says, for the
+    /// user to answer with a send-back.
+    fn render_text_steps(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.tokens().palette.clone();
-        let f = &self.files[fi];
-        let name = super::file_name(&f.path).to_owned();
-        let steps: usize = f
-            .flows
-            .iter()
-            .filter_map(|&ix| s.elements[ix].flow.as_ref())
-            .map(|fl| fl.steps.len())
-            .sum();
-        let unseen = f
-            .shape
-            .iter()
-            .chain(&f.flows)
-            .any(|&ix| !self.is_seen(&s.elements[ix].id));
-        let against = match self.compare {
-            Compare::Previous => format!("r{} vs r{}", s.revision, s.revision.saturating_sub(1)),
-            Compare::WorkingTree => "stubs vs working tree".to_owned(),
-        };
-        let edit = self.render_stub_controls(s, fi, cx);
-        div()
-            .id(("skeleton-file", fi))
-            .test_support()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(10.))
-            .px(px(14.))
-            .py(px(10.))
-            .rounded_t(px(14.))
-            .bg(p.panel_raised.hsla())
-            .child(
+        let mut list = div().flex().flex_col().gap(px(2.)).child(
+            div()
+                .px(px(8.))
+                .pt(px(16.))
+                .pb(px(6.))
+                .child(section_label("Steps (older form)", cx).px_0()),
+        );
+        for (ix, e) in s.elements.iter().enumerate() {
+            let Some(flow) = &e.flow else {
+                continue;
+            };
+            let (label, _) = self.label(e);
+            list = list.child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(glyph::render(&name, cx))
-                    .child(f.path.clone()),
-            )
-            .children(
-                f.change
-                    .map(|c| tag(super::change_tag(c), tag_color(c, cx))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(4.))
+                    .px(px(8.))
+                    .pt(px(6.))
                     .text_size(px(12.))
-                    .when(f.diff.additions > 0, |d| {
-                        d.child(
-                            div()
-                                .text_color(p.green.hsla())
-                                .child(format!("+{}", f.diff.additions)),
-                        )
-                    })
-                    .when(f.diff.deletions > 0, |d| {
-                        d.child(
-                            div()
-                                .text_color(p.rose.hsla())
-                                .child(format!("−{}", f.diff.deletions)),
-                        )
-                    })
-                    .when(steps > 0, |d| {
-                        d.child(div().text_color(p.text_muted.hsla()).child(format!(
-                            "· {}",
-                            super::count(steps, "flow step", "flow steps")
-                        )))
-                    }),
-            )
-            .child(div().flex_1())
-            .when(unseen && s.state.is_open(), |d| {
-                d.child(
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(label),
+            );
+            for (k, step) in flow.steps.iter().enumerate() {
+                let full = step.text.clone();
+                list = list.child(
                     div()
+                        .id(SharedString::from(format!("skeleton-text-step-{ix}-{k}")))
+                        .test_support()
                         .flex()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .h(px(24.))
                         .items_center()
-                        .gap(px(6.))
                         .text_size(px(12.))
                         .text_color(p.text_muted.hsla())
-                        .child(seen_mark(false, 12., cx))
-                        .child("Not seen yet"),
-                )
-            })
-            .children(edit)
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.text_subtle.hsla())
-                    .child(against),
-            )
-            .children(f.error.clone().map(|e| {
-                div()
-                    .w_full()
-                    .text_size(px(12.))
-                    .text_color(p.rose.hsla())
-                    .child(format!("The file could not be read: {e}"))
-            }))
-            .into_any_element()
-    }
-
-    fn render_moved(
-        &self,
-        s: &Skeleton,
-        fi: usize,
-        decisions: Vec<String>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let f = &self.files[fi];
-        let name = super::file_name(&f.path).to_owned();
-        let label = f
-            .shape
-            .map(|ix| self.label(&s.elements[ix]).0)
-            .unwrap_or_default();
-        div()
-            .id(("skeleton-file", fi))
-            .test_support()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(10.))
-            .px(px(14.))
-            .py(px(10.))
-            .rounded(px(14.))
-            .bg(p.panel_raised.hsla())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(glyph::render(&name, cx))
-                    .child(name),
-            )
-            .child(tag("MOVED", p.lavender.hsla()))
-            .child(
-                div()
-                    .font_family(m.font_mono.clone())
-                    .text_size(px(12.))
-                    .text_color(p.text_muted.hsla())
-                    .child(format!(
-                        "{} → {}",
-                        f.orig_path.clone().unwrap_or_default(),
-                        f.path
-                    )),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(p.text_subtle.hsla())
-                    .child(format!("{label}, unchanged")),
-            )
-            .child(div().flex_1())
-            .children(decisions.iter().map(|d| self.render_chip(s, d, cx)))
-            .children(self.render_stub_controls(s, fi, cx))
-            .into_any_element()
-    }
-
-    /// A file header's editing controls: **Edit stub** on a shape's file,
-    /// and once the stub or a flow in the file is edited, "edited by you"
-    /// and **Revert to proposal**.
-    fn render_stub_controls(
-        &self,
-        s: &Skeleton,
-        fi: usize,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let f = &self.files[fi];
-        let editable = self.can_edit();
-        let mut out = Vec::new();
-        for &flow in &f.flows {
-            if self.is_edited(&s.elements[flow].id) {
-                out.push(self.edited_mark(("skeleton-edited", flow), cx));
-                if editable {
-                    out.push(self.revert_button(s, flow, cx));
-                }
+                        .tooltip(move |_, cx| coqo_ui::widgets::tooltip(full.clone(), cx))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(p.text_subtle.hsla())
+                                .child(format!("{}.", k + 1)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(step.text.clone())),
+                );
             }
         }
-        let Some(ix) = f.shape else {
-            return out;
-        };
-        let id = s.elements[ix].id.clone();
-        if self.is_edited(&id) {
-            out.push(self.edited_mark(("skeleton-edited", ix), cx));
-            if editable {
-                out.push(self.revert_button(s, ix, cx));
-            }
-        }
-        let editing = self.stub_edit.as_ref().is_some_and(|e| e.file == fi);
-        if editable && !editing && f.change != Some(skm::ShapeChange::Remove) {
-            out.push(
-                raised(div(), cx)
-                    .id(("skeleton-stub-edit", ix))
-                    .test_support()
-                    .flex_none()
-                    .px(px(10.))
-                    .py(px(3.))
-                    .rounded(px(8.))
-                    .text_size(px(11.5))
-                    .cursor_pointer()
-                    .child("Edit stub")
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.start_stub_edit(&id, window, cx)
-                        }),
-                    )
-                    .into_any_element(),
-            );
-        }
-        out
+        list.into_any_element()
     }
 
-    fn render_chip(&self, s: &Skeleton, id: &str, cx: &mut Context<Self>) -> AnyElement {
+    // ---- the code -----------------------------------------------------------------
+
+    /// A file's editor: the whole proposed text, with **Cancel** and
+    /// **Save**, in place of the diff.
+    fn render_editor(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.tokens().palette.clone();
-        let Some((k, d)) = s.decisions.iter().enumerate().find(|(_, d)| d.id == id) else {
+        let Some(edit) = &self.edit else {
             return div().into_any_element();
         };
-        let (label, fg, bg) = match answer_label(d) {
-            Some(a) => (
-                format!("✓ {}", short(&a, 40)),
-                p.sage.hsla(),
-                p.sage.alpha(0.16),
-            ),
-            None => (
-                "◆ Decision · not answered".to_owned(),
-                p.sand.hsla(),
-                p.sand.alpha(0.16),
-            ),
-        };
-        let id = id.to_owned();
-        div()
-            .id(("skeleton-chip", k))
-            .test_support()
-            .flex_none()
-            .px(px(10.))
-            .py(px(2.))
-            .rounded(px(9.))
-            .bg(bg)
-            .text_color(fg)
-            .font_family(cx.tokens().metrics.font_ui.clone())
-            .text_size(px(11.5))
-            .line_height(px(18.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .cursor_pointer()
-            .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if this.open_decision.as_deref() == Some(id.as_str()) {
-                    this.close_decision(window, cx);
-                } else {
-                    this.open_decision(&id, window, cx);
-                }
-            }))
-            .into_any_element()
-    }
-
-    /// "edited by you", in 11 px `text_subtle`.
-    fn edited_mark(&self, id: impl Into<ElementId>, cx: &App) -> AnyElement {
-        div()
-            .id(id.into())
-            .test_support()
-            .flex_none()
-            .text_size(px(11.))
-            .text_color(cx.tokens().palette.text_subtle.hsla())
-            .child("edited by you")
-            .into_any_element()
-    }
-
-    /// **Revert to proposal** on element `ix`: a flat button.
-    fn revert_button(&self, s: &Skeleton, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let id = s.elements[ix].id.clone();
-        let muted = cx.tokens().palette.text_muted.hsla();
-        flat_button(cx)
-            .id(("skeleton-revert", ix))
-            .test_support()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(icon(Icon::Undo, px(12.), muted))
-            .child("Revert to proposal")
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.revert(&id, window, cx)
-            }))
-            .into_any_element()
-    }
-
-    /// The one-line field of a step being reworded or added, with **Cancel**
-    /// and **Save**.
-    fn render_step_input(&self, adding: bool, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let Some(field) = &self.step_field else {
-            return div().into_any_element();
-        };
-        div()
-            .id("skeleton-step-field")
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .py(px(4.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(10.))
-                    .py(px(4.))
-                    .rounded(px(9.))
-                    .bg(p.panel.hsla())
-                    .border_1()
-                    .border_color(p.blue.alpha(0.6))
-                    .font_family(m.font_ui.clone())
-                    .text_size(px(12.5))
-                    .child(field.input.clone()),
-            )
-            .child(
-                flat_button(cx)
-                    .id("skeleton-step-cancel")
-                    .test_support()
-                    .child("Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| this.close_step_field(cx))),
-            )
-            .child(
-                primary(div(), cx)
-                    .id("skeleton-step-save")
-                    .test_support()
-                    .px(px(12.))
-                    .py(px(4.))
-                    .rounded(px(8.))
-                    .text_size(px(11.5))
-                    .cursor_pointer()
-                    .child(if adding { "Add step" } else { "Save" })
-                    .on_click(cx.listener(|this, _, window, cx| this.save_step_field(window, cx))),
-            )
-            .into_any_element()
-    }
-
-    /// The stub editor: the whole stub, with **Cancel** and **Save**.
-    fn render_stub_editor(&self, body_bg: Hsla, cx: &mut Context<Self>) -> AnyElement {
-        let p = cx.tokens().palette.clone();
-        let Some(edit) = &self.stub_edit else {
-            return div().into_any_element();
-        };
-        // It takes the pane, in place of the file's code.
+        let name = super::file_name(&edit.path).to_owned();
         div()
             .id("skeleton-stub-editor")
             .test_support()
             .flex_1()
-            .min_h_0()
-            .bg(body_bg)
-            .px(px(12.))
-            .py(px(10.))
+            .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .rounded(px(10.))
-                    .bg(p.panel.hsla())
-                    .border_1()
-                    .border_color(p.blue.alpha(0.6))
-                    .overflow_hidden()
-                    .py(px(8.))
-                    .child(edit.editor.clone()),
-            )
+            .rounded(px(14.))
+            .overflow_hidden()
+            .bg(p.panel.hsla())
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(10.))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .bg(p.panel_raised.hsla())
+                    .child(glyph::render(&name, cx))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(edit.path.clone()),
+                    )
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(12.))
                             .text_color(p.text_subtle.hsla())
-                            .child(
-                                "Your stub replaces the proposal's. Nothing is written until you approve.",
-                            ),
+                            .child("Your text replaces the proposal's. Nothing is written until you approve."),
                     )
                     .child(
                         flat_button(cx)
@@ -3507,45 +2393,57 @@ impl SkeletonReview {
                             ),
                     ),
             )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .m(px(12.))
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(p.blue.alpha(0.6))
+                    .overflow_hidden()
+                    .py(px(8.))
+                    .child(edit.editor.clone()),
+            )
             .into_any_element()
     }
 
     // ---- footer ------------------------------------------------------------------
 
     fn render_footer(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let p = t.palette.clone();
+        let p = cx.tokens().palette.clone();
         let blocked = self.approve_blocked();
         let open = s.state == SkeletonState::Proposed;
+        let agent = super::agent_name(s);
         let summary: SharedString = match s.state {
             SkeletonState::Proposed if blocked.is_none() => {
-                "Approving writes the stubs, with your edits, to the working tree.".into()
+                "Approving writes this code, with your edits, to the working tree.".into()
             }
-            SkeletonState::Proposed => {
-                let changes = self.changes_text();
-                format!(
-                    "Your changes so far: {changes}. Sending back gives them to {} with your answers, and {} proposes r{}.",
-                    super::agent_name(s),
-                    super::agent_name(s),
-                    s.revision + 1
-                )
-                .into()
-            }
-            SkeletonState::Approved => format!(
-                "Approved. The stubs are written, and {} is building from them.",
-                super::agent_name(s)
+            SkeletonState::Proposed => format!(
+                "Your changes so far: {}. Sending back gives them to {agent} with your answers, and {agent} proposes r{}.",
+                self.changes_text(),
+                s.revision + 1
             )
             .into(),
-            SkeletonState::ChangesRequested => format!(
-                "Sent back. {} is revising it; the next revision opens here.",
-                super::agent_name(s)
-            )
-            .into(),
+            SkeletonState::Approved => {
+                format!("Approved. The code is written, and {agent} is building from it.").into()
+            }
+            SkeletonState::ChangesRequested => {
+                format!("Sent back. {agent} is revising it; the next revision opens here.").into()
+            }
             SkeletonState::Superseded => "A newer revision replaced this one.".into(),
             SkeletonState::Abandoned => "This skeleton was abandoned.".into(),
         };
-        let reason = open.then(|| match &blocked {
-            Some(reason) => div()
+        let reason = open.then(|| {
+            let (text, color, glyph): (String, Hsla, Icon) = match &blocked {
+                Some(reason) => (reason.clone(), p.sand.hsla(), Icon::Lock),
+                None => (
+                    "Every decision answered and every file seen".to_owned(),
+                    p.sage.hsla(),
+                    Icon::Check,
+                ),
+            };
+            div()
                 .id("skeleton-reason")
                 .test_support()
                 .flex_none()
@@ -3553,23 +2451,23 @@ impl SkeletonReview {
                 .items_center()
                 .gap(px(8.))
                 .text_size(px(12.5))
-                .text_color(p.sand.hsla())
-                .child(icon(Icon::Lock, px(14.), p.sand.hsla()))
-                .child(reason.clone()),
-            None => div()
-                .id("skeleton-reason")
-                .test_support()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .text_size(px(12.5))
-                .text_color(p.sage.hsla())
-                .child(icon(Icon::Check, px(14.), p.sage.hsla()))
-                .child("Every decision answered and every element seen"),
+                .text_color(color)
+                .child(icon(glyph, px(14.), color))
+                .child(text)
         });
         let sending = self.busy == Some(Busy::SendingBack);
         let note = self.note.clone().filter(|_| open);
+        let button = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            raised(div(), cx)
+                .id(id)
+                .test_support()
+                .px(px(16.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .child(label)
+        };
         let mut footer = div()
             .id("skeleton-footer")
             .test_support()
@@ -3596,9 +2494,8 @@ impl SkeletonReview {
                             .text_size(px(12.5))
                             .text_color(p.text_muted.hsla())
                             .child(format!(
-                                "Send r{} back to {} with {} and your answers.",
+                                "Send r{} back to {agent} with {} and your answers.",
                                 s.revision,
-                                super::agent_name(s),
                                 self.sent_back_text()
                             )),
                     )
@@ -3635,22 +2532,19 @@ impl SkeletonReview {
                                     ),
                             )
                             .child(
-                                raised(div(), cx)
-                                    .id("skeleton-send-back-confirm")
-                                    .test_support()
-                                    .px(px(16.))
-                                    .py(px(8.))
-                                    .rounded(px(10.))
-                                    .text_size(px(12.5))
-                                    .cursor_pointer()
-                                    .child(if sending { "Sending…" } else { "Send back" })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.send_back(window, cx)
-                                    })),
+                                button(
+                                    "skeleton-send-back-confirm",
+                                    if sending { "Sending…" } else { "Send back" },
+                                    cx,
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.send_back(window, cx)),
+                                ),
                             ),
                     ),
             );
         }
+        let disabled = blocked.is_some();
         footer
             .child(
                 div()
@@ -3675,39 +2569,16 @@ impl SkeletonReview {
                     })
                     .children(reason)
                     .when(open && !self.gaps().unseen.is_empty(), |d| {
-                        d.child(
-                            raised(div(), cx)
-                                .id("skeleton-next-unseen")
-                                .test_support()
-                                .px(px(16.))
-                                .py(px(8.))
-                                .rounded(px(10.))
-                                .text_size(px(12.5))
-                                .cursor_pointer()
-                                .child("Next unseen")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.next_unseen(window, cx)),
-                                ),
-                        )
+                        d.child(button("skeleton-next-unseen", "Next unseen", cx).on_click(
+                            cx.listener(|this, _, window, cx| this.next_unseen(window, cx)),
+                        ))
                     })
                     .when(open && self.note.is_none(), |d| {
-                        d.child(
-                            raised(div(), cx)
-                                .id("skeleton-send-back")
-                                .test_support()
-                                .px(px(16.))
-                                .py(px(8.))
-                                .rounded(px(10.))
-                                .text_size(px(12.5))
-                                .cursor_pointer()
-                                .child("Send back")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_send_back("", window, cx)
-                                })),
-                        )
+                        d.child(button("skeleton-send-back", "Send back", cx).on_click(
+                            cx.listener(|this, _, window, cx| this.start_send_back("", window, cx)),
+                        ))
                     })
                     .when(open, |d| {
-                        let disabled = blocked.is_some();
                         d.child(
                             primary(div(), cx)
                                 .id("skeleton-approve")
@@ -3736,44 +2607,6 @@ impl SkeletonReview {
     }
 }
 
-/// A small flat button: a hairline, `text_muted`.
-/// The skeleton's indicator colour (step badges, the ghost rule and band):
-/// `blue` with its saturation raised, so it does not read as matte next to
-/// the muted palette. Same hue, still readable on both appearances.
-fn indicator(p: &coqo_ui::Palette) -> Hsla {
-    let mut c = p.blue.hsla();
-    c.s = (c.s.max(0.45) * 1.7).min(0.85);
-    c
-}
-
-fn flat_button(cx: &App) -> coqo_ui::gpui::Div {
-    let p = &cx.tokens().palette;
-    div()
-        .px(px(10.))
-        .py(px(3.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(p.border.hsla())
-        .text_size(px(11.5))
-        .text_color(p.text_muted.hsla())
-        .cursor_pointer()
-}
-
-/// A decision mark: `◆` sand while unanswered, `✓` sage once answered.
-fn decision_mark(answered: bool, cx: &App) -> impl IntoElement {
-    let p = &cx.tokens().palette;
-    div()
-        .flex_none()
-        .text_size(px(11.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(if answered {
-            p.sage.hsla()
-        } else {
-            p.sand.hsla()
-        })
-        .child(if answered { "✓" } else { "◆" })
-}
-
 impl coqo_ui::gpui::Focusable for SkeletonReview {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -3781,18 +2614,13 @@ impl coqo_ui::gpui::Focusable for SkeletonReview {
 }
 
 impl Render for SkeletonReview {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let root = div()
             .id("skeleton-review")
             .test_support()
             .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|this, _: &super::AddStepAfterLine, window, cx| {
-                    this.add_step_at_cursor(window, cx)
-                }),
-            )
             .size_full()
             .flex()
             .flex_col()
@@ -3814,33 +2642,33 @@ impl Render for SkeletonReview {
                     ),
             );
         };
-        // The highlights carry the theme's colours: recompute them when the
-        // appearance changes, or the old ones stay (light text on a light
-        // panel, after the switch to light).
-        let theme = coqo_ui::editor::highlight_theme_id(cx);
-        if theme != self.styles_theme && !self.files.is_empty() {
-            self.styles = self.files.iter().map(|f| file_styles(f, cx)).collect();
-            self.styles_theme = theme;
-            self.rebuild(cx);
-        }
         let header = self.render_header(&s, cx);
-        let overview = self.render_overview(&s, cx);
-        let banners = self.render_banners(cx);
-        let outline = self.render_outline(&s, cx);
-        let pane = self.render_pane(&s, window, cx);
+        let banners = self.render_banners(&s, cx);
+        let side = self.render_side(&s, cx);
+        let main = if self.edit.is_some() {
+            self.render_editor(cx)
+        } else {
+            div()
+                .id("skeleton-diff")
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(self.view.clone())
+                .into_any_element()
+        };
         let footer = self.render_footer(&s, cx);
         root.child(header)
-            .child(overview)
             .children(banners)
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .gap(px(10.))
+                    .gap(px(2.))
                     .px(px(12.))
-                    .child(outline)
-                    .child(pane),
+                    .child(side)
+                    .child(main),
             )
             .child(footer)
     }

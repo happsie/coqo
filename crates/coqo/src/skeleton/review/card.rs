@@ -1,93 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The review's in-code card (#610): what opens over the code at a marker,
-//! as a walkthrough step or a question does in a file tab.
-//!
-//! One card at a time, drawn by the shown file's editor
-//! ([`CodeEditor::set_overlay`](coqo_ui::editor::CodeEditor::set_overlay)):
-//!
-//! - **a decision** (board 9, the board-2 card): the `DECISION` badge,
-//!   "Needed to approve", the question, lettered options, "Or answer in your
-//!   own words", **Open in chat** and **Done**;
-//! - **a flow step**: its number and words, its decisions, and what can be
-//!   done to it (comment, reword, move, delete, add a step after it, revert
-//!   the flow);
-//! - **a pending comment**, with **Edit** and **Discard**, and the comment
-//!   field;
-//! - **the step being added**, its field where it will go.
-//!
-//! A pinned question opens the file tab's own question card instead.
-
-use coqo_ui::gpui::{Render, WeakEntity};
+//! What the review draws inside the diff (board 9, the board-2 card): the
+//! open decision's card under its line, pending comments and the comment
+//! field, and a file's actions in its header. [`super::SkeletonOverlay`]
+//! places them.
 
 use super::*;
 
-/// What the card shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Card {
-    /// A decision (by id).
-    Decision(String),
-    /// A flow step: its element, its id and which side of a change it is.
-    Step {
-        element: String,
-        step: String,
-        change: StepChange,
-    },
-    /// A pending comment (by id).
-    Comment(u64),
-    /// The comment field.
-    Composer,
-    /// The field of the step being added.
-    NewStep,
-    /// A question of the proposing session pinned to the code.
-    Question(QuestionId),
-}
-
-/// The card's view: it draws whatever the review's [`Card`] is.
-pub struct ReviewCard {
-    review: WeakEntity<SkeletonReview>,
-    _observe: Subscription,
-}
-
-impl ReviewCard {
-    pub fn new(review: &Entity<SkeletonReview>, cx: &mut Context<Self>) -> Self {
-        Self {
-            review: review.downgrade(),
-            _observe: cx.observe(review, |_, _, cx| cx.notify()),
-        }
-    }
-}
-
-impl Render for ReviewCard {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = self
-            .review
-            .update(cx, |review, cx| review.render_card(window, cx))
-            .ok()
-            .flatten();
-        div().children(card)
-    }
-}
-
 impl SkeletonReview {
-    /// The card's content.
-    fn render_card(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let s = self.skeleton.clone()?;
-        Some(match self.card.clone()? {
-            Card::Decision(id) => self.render_decision(&s, &id, cx),
-            Card::Step {
-                element,
-                step,
-                change,
-            } => self.render_step_card(&s, &element, &step, change, cx)?,
-            Card::Comment(id) => self.render_comment(id, cx),
-            Card::Composer => self.render_composer(cx),
-            Card::NewStep => self.render_new_step(&s, cx),
-            Card::Question(_) => return None,
-        })
-    }
-
-    /// A small round button with an icon, for the card's head.
+    /// A small round button with an icon, for the card's head: closes the
+    /// decision, the words typed answering it.
     fn card_close(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.tokens().palette.clone();
         div()
@@ -103,288 +25,89 @@ impl SkeletonReview {
             .hover(|d| d.bg(p.surface_strong.hsla()))
             .tooltip(|_, cx| coqo_ui::widgets::tooltip("Close", cx))
             .child(icon(Icon::X, px(13.), p.text_muted.hsla()))
-            .on_click(cx.listener(|this, _, window, cx| this.close_card(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.finish_decision(false, window, cx)))
             .into_any_element()
     }
 
-    /// A flow step's card.
-    fn render_step_card(
+    /// The shown file's actions, in its header: **Edit**, and for an edited
+    /// file **Revert to proposal**.
+    pub(super) fn render_file_actions(
         &self,
-        s: &Skeleton,
-        element: &str,
-        step: &str,
-        change: StepChange,
+        path: &str,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let ix = s.elements.iter().position(|e| e.id == element)?;
-        let e = &s.elements[ix];
-        // The step as this side of the compare has it.
-        let row = self.rows.rows.iter().position(|r| match &r.kind {
-            RowKind::Ghost(g) => g.element == ix && g.step == step && g.change == change,
-            _ => false,
-        })?;
-        let RowKind::Ghost(g) = self.rows.rows[row].kind.clone() else {
+        let s = self.skeleton.as_ref()?;
+        let f = self.files.iter().find(|f| f.path == path)?;
+        let ix = f.shape?;
+        let id = s.elements[ix].id.clone();
+        let edited = self.is_edited(&id);
+        let editable = self.can_edit() && f.change != Some(skm::ShapeChange::Remove);
+        if !editable && !edited {
             return None;
-        };
-        let current = g.is_current();
-        let total = e.flow.as_ref().map_or(0, |f| f.steps.len());
-        let vivid = indicator(&p);
-        let color = match change {
-            StepChange::Added => p.green.hsla(),
-            StepChange::Removed | StepChange::Old => p.rose.hsla(),
-            _ => vivid,
-        };
-        let (label, _) = self.label(e);
-        let r = s.revision;
-        let what = match change {
-            StepChange::Same => None,
-            StepChange::Added => Some(format!("Added in r{r}")),
-            StepChange::New => Some(format!("Reworded in r{r}")),
-            StepChange::Old => Some(format!("As r{} had it", r.saturating_sub(1))),
-            StepChange::Removed => Some(format!("Removed in r{r}")),
-        };
-        let rewording = current
-            && self.step_field.as_ref().is_some_and(|f| {
-                f.element == element && f.target == StepTarget::Reword(step.to_owned())
-            });
-        let edited = current && self.step_edited(element, step);
-        let editable = self.can_edit() && current;
-        let open = s.state.is_open();
-        let decisions = self.rows.rows[row].decisions.clone();
-        let text = if rewording {
-            self.render_step_input(false, cx)
-        } else {
+        }
+        let p = cx.tokens().palette.clone();
+        let revert = id.clone();
+        Some(
             div()
-                .id("skeleton-step-text")
-                .test_support()
-                .font_family(m.font_ui.clone())
-                .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
-                .line_height(px(22.))
-                .when(!current, |d| {
-                    d.text_color(p.text_muted.hsla()).line_through()
-                })
-                .child(g.text.clone())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.))
                 .when(edited, |d| {
                     d.child(
                         div()
-                            .id("skeleton-step-edited")
+                            .id("skeleton-edited")
                             .test_support()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(p.text_subtle.hsla())
+                            .text_size(px(11.5))
+                            .text_color(p.blue.hsla())
                             .child("edited by you"),
                     )
                 })
-                .into_any_element()
-        };
-        let mut actions = div().flex().flex_wrap().items_center().gap(px(6.));
-        if open && current && !rewording {
-            let at = CommentAt::Step {
-                element: element.to_owned(),
-                step: step.to_owned(),
-            };
-            actions = actions.child(
-                flat_button(cx)
-                    .id("skeleton-step-comment")
-                    .test_support()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(icon(Icon::MessageCircle, px(12.), p.text_muted.hsla()))
-                    .child("Comment")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_composer(at.clone(), None, window, cx)
-                    })),
-            );
-        }
-        if editable && !rewording {
-            for (down, name, glyph, tip) in [
-                (false, "skeleton-step-up", Icon::ArrowUp, "Move up"),
-                (true, "skeleton-step-down", Icon::ArrowDown, "Move down"),
-            ] {
-                if self.move_target(element, step, down).is_none() {
-                    continue;
-                }
-                let (element, step) = (element.to_owned(), step.to_owned());
-                actions = actions.child(
-                    div()
-                        .id(name)
-                        .test_support()
-                        .size(px(24.))
-                        .rounded(px(7.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|d| d.bg(p.surface_strong.hsla()))
-                        .tooltip(move |_, cx| coqo_ui::widgets::tooltip(tip, cx))
-                        .child(icon(glyph, px(13.), p.text_muted.hsla()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.move_step(&element, &step, down, window, cx)
-                        })),
-                );
-            }
-            let (e1, s1) = (element.to_owned(), step.to_owned());
-            actions = actions.child(
-                raised(div(), cx)
-                    .id("skeleton-step-edit")
-                    .test_support()
-                    .px(px(10.))
-                    .py(px(3.))
-                    .rounded(px(8.))
-                    .text_size(px(11.5))
-                    .cursor_pointer()
-                    .child("Edit")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_reword(&e1, &s1, window, cx)
-                    })),
-            );
-            if total > 1 {
-                let (e2, s2) = (element.to_owned(), step.to_owned());
-                actions = actions.child(
-                    flat_button(cx)
-                        .id("skeleton-step-delete")
-                        .test_support()
-                        .child("Delete")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.delete_step(&e2, &s2, window, cx)
-                        })),
-                );
-            }
-            let (e3, s3) = (element.to_owned(), step.to_owned());
-            actions = actions.child(
-                div()
-                    .id("skeleton-add-step")
-                    .test_support()
-                    .px(px(10.))
-                    .py(px(2.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_dashed()
-                    .border_color(p.blue.alpha(0.5))
-                    .text_size(px(11.5))
-                    .text_color(p.blue.hsla())
-                    .cursor_pointer()
-                    .child("+ Add a step after it")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.add_step_after(&e3, &s3, window, cx)
-                    })),
-            );
-        }
-        Some(
-            popover(cx)
-                .id("skeleton-step-card")
-                .test_support()
-                .rounded(px(18.))
-                .font_family(m.font_ui.clone())
-                .text_size(m.text_md)
-                .px(px(18.))
-                .py(px(14.))
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(badge(g.number, color, cx))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(p.text_muted.hsla())
-                                .child(format!("Step {} of {total} · {label}", g.number)),
-                        )
-                        .children(what.map(|w| {
-                            div()
-                                .flex_none()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(color)
-                                .child(w)
-                        }))
-                        .child(self.card_close(cx)),
-                )
-                .child(text)
-                .when(!decisions.is_empty(), |d| {
+                .when(edited && self.can_edit(), |d| {
                     d.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(px(6.))
-                            .children(decisions.iter().map(|id| self.render_chip(s, id, cx))),
+                        flat_button(cx)
+                            .id("skeleton-revert")
+                            .test_support()
+                            .child("Revert to proposal")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.revert(&revert, window, cx)
+                            })),
                     )
                 })
-                .child(actions)
+                .when(editable, |d| {
+                    d.child(
+                        flat_button(cx)
+                            .id("skeleton-edit")
+                            .test_support()
+                            .tooltip(|_, cx| {
+                                coqo_ui::widgets::tooltip("Edit the proposed code of this file", cx)
+                            })
+                            .child("Edit")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_stub_edit(&id, window, cx)
+                            })),
+                    )
+                })
                 .into_any_element(),
         )
     }
 
-    /// The step being added: its number and field.
-    fn render_new_step(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
-        let at = self.new_step_at(s);
-        let number = at.map_or(1, |n| n.index + 1);
-        let label = at
-            .map(|n| self.label(&s.elements[n.element]).0)
-            .unwrap_or_default();
-        let input = self.render_step_input(true, cx);
-        popover(cx)
-            .id("skeleton-new-step")
-            .test_support()
-            .rounded(px(18.))
-            .font_family(m.font_ui.clone())
-            .text_size(m.text_md)
-            .px(px(18.))
-            .py(px(14.))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(badge(number, p.blue.hsla(), cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(p.text_muted.hsla())
-                            .child(format!("A new step {number} · {label}")),
-                    ),
-            )
-            .child(input)
-            .into_any_element()
-    }
-
-    fn render_comment(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
+    /// A pending comment, with **Edit** and **Discard**.
+    pub(super) fn render_comment(&self, id: u64, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.tokens().palette.clone();
         let Some(c) = self.comments.iter().find(|c| c.id == id) else {
             return div().into_any_element();
         };
-        let place = match &c.at {
-            CommentAt::Line { line, .. } => format!("line {line}"),
-            CommentAt::Step { element, step } => {
-                let n = self
-                    .skeleton
-                    .as_ref()
-                    .and_then(|s| s.elements.iter().find(|e| &e.id == element))
-                    .and_then(|e| e.flow.as_ref())
-                    .and_then(|f| f.steps.iter().position(|s| &s.id == step))
-                    .map_or(0, |k| k + 1);
-                format!("step {n}")
-            }
+        let place = match c.at.lines {
+            Some((a, b)) if a == b => format!("line {a}"),
+            Some((a, b)) => format!("lines {a}–{b}"),
+            None => "the file".to_owned(),
         };
+        let agent = self
+            .skeleton
+            .as_deref()
+            .map_or("the agent", super::super::agent_name)
+            .to_owned();
         let at = c.at.clone();
         div()
             .child(
@@ -452,7 +175,7 @@ impl SkeletonReview {
                                     .flex_1()
                                     .text_size(px(12.))
                                     .text_color(p.text_subtle.hsla())
-                                    .child("Goes to Claude when you send the review back"),
+                                    .child(format!("Goes to {agent} when you send the review back")),
                             )
                             .child(
                                 raised(div(), cx)
@@ -490,7 +213,8 @@ impl SkeletonReview {
             .into_any_element()
     }
 
-    fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The comment field.
+    pub(super) fn render_composer(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.tokens().palette.clone();
         let Some(composer) = &self.composer else {
             return div().into_any_element();
@@ -564,7 +288,13 @@ impl SkeletonReview {
             .into_any_element()
     }
 
-    fn render_decision(&self, s: &Skeleton, id: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// A decision's card: the board-2 card.
+    pub(super) fn render_decision(
+        &self,
+        s: &Skeleton,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let Some(d) = s.decisions.iter().find(|d| d.id == id) else {
@@ -668,7 +398,8 @@ impl SkeletonReview {
                                         .text_size(px(12.))
                                         .text_color(p.text_subtle.hsla())
                                         .child("Needed to approve"),
-                                ),
+                                )
+                                .child(self.card_close(cx)),
                         )
                         .child(
                             div()

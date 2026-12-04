@@ -1,66 +1,52 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The skeleton review (PLAN §7.11, issue #278, ADR 0035, ADR 0036, design
+//! The skeleton review (PLAN §7.11, ADR 0035, ADR 0036, ADR 0054, design
 //! board 9).
 //!
 //! An agent proposes a skeleton before it writes a change
-//! (`propose_skeleton`, #274): shape elements (files with their stubs), flow
-//! elements (intent steps anchored in existing code) and the decisions that
-//! are the user's. The review is where approval comes to mean understanding
+//! (`propose_skeleton`): the code of the change with real declarations,
+//! `TODO(skeleton):` pseudo-code blocks and not-implemented placeholders for
+//! bodies, one element per file, and the decisions that are the user's
+//! (ADR 0054). The review is where approval comes to mean understanding
 //! (principle 9):
 //!
 //! - **The `skeleton` tab** ([`review::SkeletonReview`]): the header (title,
-//!   revision, counts, "plan mode · read-only", "n of m decisions · n of k
-//!   seen", and from r2 the "r2 vs r1" / "r2 vs working tree" control), the
-//!   300 px outline (files, then elements with their change tag, role and
-//!   seen mark, flow steps under their function, decision marks, then the
-//!   decision cards), the stub diff, and the footer with **Send back** and
-//!   **Approve and build**.
-//! - **The stub diff** comes from a [`source::SkeletonDiffSource`] (ADR
-//!   0021): the old side is each file as it is in the worktree (or the
-//!   previous revision's stub, comparing r2 with r1), the new side the
-//!   proposal. It never goes through file buffers, so nothing can be saved
-//!   early. Flow steps are ghost rows at their `after` anchors, never
-//!   written into a file ([`model`]). Each file shows in a read-only code
-//!   editor, the rows as its text ([`doc`], #610), so steps, decisions and
-//!   comments are markers with the in-code card, as in file tabs.
-//! - **Seen** (ADR 0035): an element is seen once every changed line of it
-//!   (its ghost rows, for a flow) has been on screen with the tab focused,
-//!   for about a second each, in any order and across visits. Opening it
-//!   from the outline only navigates. Commenting on a line counts for that
-//!   line. The review reports it with `skeletons/markSeen`.
-//! - **Decisions** are the board-2 card at their element (the editor's
-//!   in-code card, #610), marked "Needed to approve"; an option or the
-//!   user's own words go to `skeletons/answer`. The first unanswered one is
-//!   open when a revision opens (board 9), and **Done** on an answered one
-//!   opens the next, so the agent's questions show without a click in the
-//!   outline (#561). An open decision outlines every line it is about.
-//! - **The agent's questions pinned to code** (`ask_question`) of the
-//!   proposing session show in the review too (#561): a marker on every
-//!   line of their range when the file is in the review, with the file
-//!   tab's question card, a count in the header and a card each in the
-//!   outline.
-//! - **Review comments** on stub lines and steps stay pending in the tab
-//!   (a marker each, the card on a click) and go back with **Send back**.
+//!   revision, plan mode, the agent's open questions, and from r2 the "r2 vs
+//!   r1" / "r2 vs working tree" control), a side panel (the intent, the
+//!   decisions, the questions, and an older revision's text steps), the
+//!   code in the shared diff view, and the footer with **Next unseen**,
+//!   **Send back** and **Approve and build**.
+//! - **The code** is the review surface of board 4 ([`crate::diff::DiffView`],
+//!   ADR 0021) over a [`source::SkeletonDiffSource`]: each file as it is in
+//!   the worktree (or as r1 proposed it) against the proposal with the
+//!   user's draft applied. Its file list is the outline, and its "viewed"
+//!   tick is the seen mark ([`review::overlay`] draws the rest).
+//! - **Seen** (ADR 0035 Decision 9, ADR 0054): an element is seen once every
+//!   changed line of its file has been on screen with the tab focused, for
+//!   about a second each, in any order and across visits, or by the tick.
+//!   A removed or only moved file is seen by its header. Commenting on lines
+//!   counts them. The review reports it with `skeletons/markSeen`.
+//! - **Decisions** are the board-2 card under their `at` line (or the
+//!   element's first change), "Needed to approve"; an option or the user's
+//!   own words go to `skeletons/answer`. The first unanswered one is open
+//!   when a revision opens, and **Done** opens the next.
+//! - **Review comments** go on any lines of the proposed text and stay
+//!   pending in the tab until **Send back**.
+//! - **Editing is editing the code:** a file's **Edit** puts its proposed
+//!   text in a code editor; **Save** is one `skeletons/edit`, the daemon
+//!   keeps the draft and marks the element seen. **Revert to proposal**
+//!   drops it.
 //! - **Approve** is disabled with the reason beside it until every decision
 //!   is answered and every element seen. The daemon checks the same gate
-//!   (`SKELETON_NOT_REVIEWED`), and its refusal is shown if it ever comes.
-//! - **A large skeleton** (over [`SPLIT_LINES`] changed stub lines or
+//!   (`SKELETON_NOT_REVIEWED`). A revision in the text form of an older
+//!   Coqo can only be sent back.
+//! - **A large skeleton** (over [`SPLIT_LINES`] changed lines or
 //!   [`SPLIT_FILES`] files) gets a banner with its size and a suggestion to
 //!   send it back to be split. It never blocks Approve.
-//! - **Editing** (#279): **Edit stub** swaps a file's rows for a code
-//!   editor with the whole stub; a step is reworded, deleted, moved a line
-//!   up or down, or added after any line of its flow's code. Each change is
-//!   a `skeletons/edit`: the daemon keeps the draft (ADR 0035 Q6), marks the
-//!   element seen and lists it in `review.edited`, which the outline, the
-//!   diff and the footer show as "edited by you". **Revert to proposal**
-//!   drops an element's edit. Approve writes the draft; Send back carries it
-//!   as the outcome's `edits`. Answers stay.
 //!
 //! [`OpenSkeletonReview`] opens the review: the skeleton alert and the
-//! chat's skeleton card (#282) dispatch it.
+//! chat's skeleton card dispatch it.
 
-pub mod doc;
 pub mod model;
 pub mod review;
 pub mod source;
@@ -91,14 +77,8 @@ pub struct OpenSkeletonChat {
     pub session: String,
 }
 
-/// Add a flow step after the line with the cursor (the review's code
-/// editor's right-click menu).
-#[derive(Clone, Debug, PartialEq, Eq, Default, Action)]
-#[action(namespace = skeleton, no_json)]
-pub struct AddStepAfterLine;
-
-/// Changed stub lines above which the review suggests a split.
-pub const SPLIT_LINES: u32 = 300;
+/// Changed lines above which the review suggests a split (ADR 0054).
+pub const SPLIT_LINES: u32 = 400;
 /// Files above which the review suggests a split.
 pub const SPLIT_FILES: usize = 8;
 
@@ -177,7 +157,8 @@ pub fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-/// The flow steps of `s`, all elements together.
+/// The flow steps of `s`, all elements together: only a revision in the
+/// text form of an older Coqo has any.
 pub fn step_count(s: &Skeleton) -> usize {
     s.elements
         .iter()
@@ -212,9 +193,9 @@ pub fn folder(path: &str) -> &str {
 /// What the outline calls element `e`: its symbol and glyph (`ƒ` function,
 /// `C` class or type, `E` enum or constant, `T` tests).
 ///
-/// A flow is named by the symbol its anchor is in (or its anchored code's
-/// first line); a shape by the first declaration its stub adds, else its
-/// id.
+/// A file is named by the first declaration its proposed text has, else
+/// its id; an older revision's flow by the symbol its anchor is in (or its
+/// anchored code's first line).
 pub fn element_label(e: &Element) -> (String, &'static str) {
     match e.kind {
         ElementKind::Flow => {
@@ -261,7 +242,7 @@ fn is_test_path(path: &str) -> bool {
         || name.contains("spec.")
 }
 
-/// The first declaration a shape's stub has, as (name, glyph).
+/// The first declaration an element's proposed text has, as (name, glyph).
 fn first_declaration(shape: &Shape) -> Option<(String, &'static str)> {
     declaration_in(shape.stub.as_deref()?)
 }

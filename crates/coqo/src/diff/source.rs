@@ -111,6 +111,12 @@ pub trait DiffSource: 'static {
         "Review changes".into()
     }
 
+    /// What a "viewed" mark is called in the file list's count ("3 of 5
+    /// viewed"); a skeleton's files are "seen" (#851).
+    fn viewed_word(&self) -> &'static str {
+        "viewed"
+    }
+
     /// The changed files, in display order.
     fn files(&self, cx: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>>;
 

@@ -1,34 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The skeleton's stub diff as a [`DiffSource`] (ADR 0021, ADR 0035
-//! Decision 10).
+//! A skeleton revision's code as a [`DiffSource`] (ADR 0021, ADR 0054), for
+//! the review's [`DiffView`](crate::diff::DiffView).
 //!
 //! - **Old side:** each file as it is in the worktree (empty for a new
 //!   file; the move's source for a moved one), read with `fs/read`. When an
-//!   r2 is compared with r1 ([`Compare::Previous`]), a shape's old side is
-//!   its r1 stub instead.
-//! - **New side:** the proposal (the stub; nothing for a removed file; the
-//!   file unchanged for one that only has flow steps). It never goes through
-//!   file buffers, so nothing can be saved before approval.
-//! - **Flow steps** are not lines of either side: [`StubFile::worktree_to_new`]
-//!   maps their anchors (lines of the worktree file) to new-side lines, and
-//!   the review draws them as ghost rows there.
+//!   r2 is compared with r1 ([`Compare::Previous`]), a file's old side is
+//!   its r1 proposal instead.
+//! - **New side:** the proposed text with the user's draft applied (as
+//!   `skeletons/get` serves it); nothing for a removed file. It never goes
+//!   through file buffers, so nothing can be saved before approval.
+//! - A revision stored in the text form of an older Coqo (ADR 0051) may
+//!   have flow elements: their file shows unchanged, and the review lists
+//!   their steps beside the diff.
 //!
-//! `watch` follows `skeletons/changes` for the skeleton.
+//! The review reads the files once ([`read_files`]) and hands them to the
+//! source ([`Shown`]); the source serves them from memory and the review
+//! refreshes the view when they change, so `watch` is not used.
 
-// Accessors serve the tests.
-
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use coqo_protocol::methods::{
     fs,
     git::{DiffLine, FileChange, FileDiff, FileSide, Hunk, LineKind},
-    skeletons::{
-        self as skm, ElementKind, ShapeChange, Skeleton, SkeletonChangesParams, SkeletonId,
-    },
+    skeletons::{ElementKind, ShapeChange, Skeleton},
     workspace::{RootId, WorkspaceId},
 };
-use coqo_ui::gpui::{App, SharedString, Subscription, Window};
+use coqo_ui::gpui::{App, SharedString};
 use futures::future::BoxFuture;
 use similar::{ChangeTag, TextDiff};
 
@@ -47,48 +45,47 @@ pub enum Compare {
     Previous,
 }
 
-/// A file of the skeleton, with its stub diff.
+/// A file of the skeleton, with its diff.
 #[derive(Clone, Debug, PartialEq)]
-pub struct StubFile {
+pub struct SkeletonFile {
     pub root: RootId,
     /// The path on the new side (a move's destination).
     pub path: String,
     /// Where a moved file was.
     pub orig_path: Option<String>,
-    /// The shape's change; `None` for a file that only has flow steps.
+    /// The file's change; `None` for a file that only has an older
+    /// revision's flow steps.
     pub change: Option<ShapeChange>,
-    /// The shape element of the file (an index into the skeleton's
-    /// elements).
+    /// The element of the file (an index into the skeleton's elements).
     pub shape: Option<usize>,
-    /// The flow elements anchored in the file, in proposal order.
+    /// An older revision's flow elements anchored in the file, in proposal
+    /// order.
     pub flows: Vec<usize>,
     /// Old side against new, every line in one hunk.
     pub diff: FileDiff,
-    /// For each line of the worktree file (0-based), the new side's line
-    /// it is (1-based); `None` where the stub removes it.
-    pub worktree_to_new: Vec<Option<u32>>,
-    /// Changed stub lines against the worktree, whatever is compared: the
+    /// Changed lines against the worktree, whatever is compared: the
     /// skeleton's size.
-    pub stub_changes: u32,
+    pub changed_lines: u32,
     /// The old side could not be read.
     pub error: Option<String>,
 }
 
-impl StubFile {
+impl SkeletonFile {
     /// The lines, old against new.
     pub fn lines(&self) -> &[DiffLine] {
         self.diff.hunks.first().map_or(&[], |h| h.lines.as_slice())
     }
 
-    /// Whether the file changes at all (a move with nothing else, or flow
-    /// steps alone, does not).
+    /// Whether the file's text changes at all (a move with nothing else, or
+    /// an older revision's flow steps alone, does not).
     pub fn has_changes(&self) -> bool {
         self.diff.additions + self.diff.deletions > 0
     }
 
-    /// Whether the file is a move and nothing else.
-    pub fn moved_only(&self) -> bool {
-        self.change == Some(ShapeChange::Move) && !self.has_changes() && self.flows.is_empty()
+    /// The elements of the file (indices into the skeleton's elements):
+    /// its own, then any flows an older revision anchored in it.
+    pub fn elements(&self) -> impl Iterator<Item = usize> + '_ {
+        self.shape.iter().chain(&self.flows).copied()
     }
 }
 
@@ -125,8 +122,8 @@ pub fn needed(s: &Skeleton) -> Vec<(RootId, String)> {
     out
 }
 
-/// The new side of shape element `e` (by id) of `s`: its stub, the moved
-/// file for a move without one, nothing for a removal.
+/// The new side of element `ix` of `s`: its proposed text, the moved file
+/// for a move without one, nothing for a removal.
 fn new_text(s: &Skeleton, ix: usize, texts: &Texts) -> Option<String> {
     let shape = s.elements[ix].shape.as_ref()?;
     match shape.change {
@@ -147,14 +144,14 @@ fn worktree(texts: &Texts, root: RootId, path: &str) -> (Option<String>, Option<
     }
 }
 
-/// The stub files of `s`, in proposal order, compared as `compare` says
-/// (`prev` is the revision before, for [`Compare::Previous`]).
+/// The files of `s`, in proposal order, compared as `compare` says (`prev`
+/// is the revision before, for [`Compare::Previous`]).
 pub fn build(
     s: &Skeleton,
     prev: Option<&Skeleton>,
     compare: Compare,
     texts: &Texts,
-) -> Vec<StubFile> {
+) -> Vec<SkeletonFile> {
     // Files in the order their elements first name them.
     let mut keys: Vec<(RootId, String)> = Vec::new();
     let mut shapes: HashMap<(RootId, String), usize> = HashMap::new();
@@ -211,15 +208,13 @@ pub fn build(
             };
             let (lines, additions, deletions) =
                 line_diff(old.as_deref().unwrap_or(""), new.as_deref().unwrap_or(""));
-            let stub_changes = if compare == Compare::WorkingTree || shape.is_none() {
+            let changed_lines = if compare == Compare::WorkingTree || shape.is_none() {
                 additions + deletions
             } else {
                 let (_, a, d) =
                     line_diff(wt.as_deref().unwrap_or(""), new.as_deref().unwrap_or(""));
                 a + d
             };
-            let worktree_to_new =
-                line_map(wt.as_deref().unwrap_or(""), new.as_deref().unwrap_or(""));
             let diff = FileDiff {
                 path: path.clone(),
                 orig_path: orig_path.clone(),
@@ -243,7 +238,7 @@ pub fn build(
                 additions,
                 deletions,
             };
-            StubFile {
+            SkeletonFile {
                 root,
                 path,
                 orig_path,
@@ -251,8 +246,7 @@ pub fn build(
                 shape,
                 flows,
                 diff,
-                worktree_to_new,
-                stub_changes,
+                changed_lines,
                 error,
             }
         })
@@ -297,20 +291,6 @@ pub fn line_diff(old: &str, new: &str) -> (Vec<DiffLine>, u32, u32) {
     (lines, adds, dels)
 }
 
-/// For each line of `old` (0-based), the line of `new` (1-based) it is.
-pub fn line_map(old: &str, new: &str) -> Vec<Option<u32>> {
-    let (lines, _, _) = line_diff(old, new);
-    let mut map = Vec::new();
-    for l in lines {
-        match (l.old_line, l.new_line) {
-            (Some(_), Some(n)) => map.push(Some(n)),
-            (Some(_), None) => map.push(None),
-            _ => {}
-        }
-    }
-    map
-}
-
 fn message(err: DaemonError) -> SourceError {
     match err {
         DaemonError::NotConnected => "Not connected to coqod".to_owned(),
@@ -318,82 +298,83 @@ fn message(err: DaemonError) -> SourceError {
     }
 }
 
+/// What a [`SkeletonDiffSource`] serves: the revision shown, what it is
+/// compared with, and its files. The review keeps it and refreshes the view
+/// when it changes.
+#[derive(Clone, Debug, Default)]
+pub struct Shown {
+    pub skeleton: Option<Rc<Skeleton>>,
+    pub previous: Option<Rc<Skeleton>>,
+    pub compare: Compare,
+    pub files: Rc<Vec<SkeletonFile>>,
+}
+
 /// A revision of a skeleton as a diff. See the module docs.
 pub struct SkeletonDiffSource {
-    skeleton: Rc<Skeleton>,
-    previous: Option<Rc<Skeleton>>,
-    compare: Compare,
+    shown: Rc<RefCell<Shown>>,
 }
 
 impl std::fmt::Debug for SkeletonDiffSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = self.shown.borrow();
         f.debug_struct("SkeletonDiffSource")
-            .field("id", &self.skeleton.id)
-            .field("revision", &self.skeleton.revision)
-            .field("compare", &self.compare)
+            .field("id", &shown.skeleton.as_ref().map(|s| s.id.clone()))
+            .field("compare", &shown.compare)
             .finish_non_exhaustive()
     }
 }
 
 impl SkeletonDiffSource {
-    /// Revision `skeleton` against the worktree, or against `previous` with
-    /// [`Compare::Previous`].
-    pub fn new(skeleton: Rc<Skeleton>, previous: Option<Rc<Skeleton>>, compare: Compare) -> Self {
-        Self {
-            skeleton,
-            previous,
-            compare,
-        }
-    }
-
-    /// Read the worktree files and build the stub files.
-    pub fn stub_files(
-        &self,
-        cx: &mut App,
-    ) -> BoxFuture<'static, Result<Vec<StubFile>, SourceError>> {
-        let Some(daemon) = Daemon::global(cx) else {
-            return Box::pin(async { Err(message(DaemonError::NotConnected)) });
-        };
-        let workspace: WorkspaceId = self.skeleton.workspace.clone();
-        let reads: Vec<_> = needed(&self.skeleton)
-            .into_iter()
-            .chain(self.previous.as_deref().map(needed).unwrap_or_default())
-            .map(|(root, path)| {
-                let call = daemon.read(cx).request::<fs::ReadFile>(fs::ReadParams {
-                    workspace: workspace.clone(),
-                    root,
-                    path: path.clone(),
-                    max_bytes: Some(4 * 1024 * 1024),
-                });
-                (root, path, call)
-            })
-            .collect();
-        let (skeleton, previous, compare) = (
-            (*self.skeleton).clone(),
-            self.previous.as_deref().cloned(),
-            self.compare,
-        );
-        Box::pin(async move {
-            let mut texts = Texts::new();
-            for (root, path, call) in reads {
-                let text = match call.await {
-                    Ok(r) if r.binary => Err("a binary file".to_owned()),
-                    Ok(r) => Ok(r.text),
-                    Err(DaemonError::Rpc(e))
-                        if e.code == coqo_protocol::methods::codes::NOT_FOUND =>
-                    {
-                        Ok(None)
-                    }
-                    Err(e) => Err(message(e)),
-                };
-                texts.insert((root, path), text);
-            }
-            Ok(build(&skeleton, previous.as_ref(), compare, &texts))
-        })
+    /// A source serving whatever `shown` holds.
+    pub fn new(shown: Rc<RefCell<Shown>>) -> Self {
+        Self { shown }
     }
 }
 
-fn source_file(f: &StubFile) -> SourceFile {
+/// Read the worktree files revision `skeleton` needs (and `previous`), and
+/// build its files compared as `compare` says.
+pub fn read_files(
+    skeleton: Rc<Skeleton>,
+    previous: Option<Rc<Skeleton>>,
+    compare: Compare,
+    cx: &mut App,
+) -> BoxFuture<'static, Result<Vec<SkeletonFile>, SourceError>> {
+    let Some(daemon) = Daemon::global(cx) else {
+        return Box::pin(async { Err(message(DaemonError::NotConnected)) });
+    };
+    let workspace: WorkspaceId = skeleton.workspace.clone();
+    let reads: Vec<_> = needed(&skeleton)
+        .into_iter()
+        .chain(previous.as_deref().map(needed).unwrap_or_default())
+        .map(|(root, path)| {
+            let call = daemon.read(cx).request::<fs::ReadFile>(fs::ReadParams {
+                workspace: workspace.clone(),
+                root,
+                path: path.clone(),
+                max_bytes: Some(4 * 1024 * 1024),
+            });
+            (root, path, call)
+        })
+        .collect();
+    Box::pin(async move {
+        let mut texts = Texts::new();
+        for (root, path, call) in reads {
+            let text = match call.await {
+                Ok(r) if r.binary => Err("a binary file".to_owned()),
+                Ok(r) => Ok(r.text),
+                Err(DaemonError::Rpc(e)) if e.code == coqo_protocol::methods::codes::NOT_FOUND => {
+                    Ok(None)
+                }
+                Err(e) => Err(message(e)),
+            };
+            texts.insert((root, path), text);
+        }
+        Ok(build(&skeleton, previous.as_deref(), compare, &texts))
+    })
+}
+
+/// How the view lists `f`.
+pub fn source_file(f: &SkeletonFile) -> SourceFile {
     let change = match f.change {
         Some(ShapeChange::Add) => FileChange::Added,
         Some(ShapeChange::Remove) => FileChange::Deleted,
@@ -413,71 +394,55 @@ fn source_file(f: &StubFile) -> SourceFile {
 
 impl DiffSource for SkeletonDiffSource {
     fn identity(&self) -> String {
-        let compare = match self.compare {
-            Compare::WorkingTree => "worktree",
-            Compare::Previous => "previous",
-        };
-        format!(
-            "skeleton:{}:r{}:{compare}",
-            self.skeleton.id, self.skeleton.revision
-        )
+        let shown = self.shown.borrow();
+        match &shown.skeleton {
+            Some(s) => format!("skeleton:{}", s.id),
+            None => "skeleton".to_owned(),
+        }
+    }
+
+    fn title(&self) -> SharedString {
+        "Proposed code".into()
     }
 
     fn base_label(&self) -> SharedString {
-        match (self.compare, &self.previous) {
+        let shown = self.shown.borrow();
+        match (shown.compare, &shown.previous) {
             (Compare::Previous, Some(p)) => format!("r{}", p.revision).into(),
             _ => "working tree".into(),
         }
     }
 
     fn head_label(&self) -> SharedString {
-        format!("r{} stubs", self.skeleton.revision).into()
+        let shown = self.shown.borrow();
+        match &shown.skeleton {
+            Some(s) => format!("r{} proposal", s.revision).into(),
+            None => "proposal".into(),
+        }
     }
 
-    fn files(&self, cx: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>> {
-        let load = self.stub_files(cx);
-        Box::pin(async move { Ok(load.await?.iter().map(source_file).collect()) })
+    fn viewed_word(&self) -> &'static str {
+        "seen"
+    }
+
+    fn files(&self, _: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>> {
+        let files: Vec<SourceFile> = self.shown.borrow().files.iter().map(source_file).collect();
+        Box::pin(async move { Ok(files) })
     }
 
     fn file(
         &self,
         file: &SourceFile,
-        cx: &mut App,
+        _: &mut App,
     ) -> BoxFuture<'static, Result<FileDiff, SourceError>> {
-        let load = self.stub_files(cx);
         let path = file.path.clone();
-        Box::pin(async move {
-            load.await?
-                .into_iter()
-                .find(|f| f.path == path)
-                .map(|f| f.diff)
-                .ok_or_else(|| format!("{path} is not in the skeleton"))
-        })
-    }
-
-    fn watch(
-        &self,
-        changed: Rc<dyn Fn(&mut App)>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<Subscription> {
-        let daemon = Daemon::global(cx)?;
-        let subscribe = daemon
-            .read(cx)
-            .subscribe::<skm::Changes>(SkeletonChangesParams {
-                workspace: Some(self.skeleton.workspace.clone()),
-            });
-        let id: SkeletonId = self.skeleton.id.clone();
-        let task = window.spawn(cx, async move |cx| {
-            let Ok(mut events) = subscribe.await else {
-                return;
-            };
-            while let Some(Ok(change)) = events.next().await {
-                if change.summary.id == id && cx.update(|_, cx| changed(cx)).is_err() {
-                    return;
-                }
-            }
-        });
-        Some(Subscription::new(move || drop(task)))
+        let diff = self
+            .shown
+            .borrow()
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .map(|f| f.diff.clone());
+        Box::pin(async move { diff.ok_or_else(|| format!("{path} is not in the skeleton")) })
     }
 }

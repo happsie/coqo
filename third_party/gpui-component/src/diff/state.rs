@@ -956,6 +956,44 @@ impl DiffState {
         true
     }
 
+    // Coqo patch (#851): the source lines on screen, so a host can tell what
+    // the reader has had in view (the skeleton review's "seen").
+
+    /// The source lines of the rows inside the viewport, as of the last
+    /// layout: both sides of a row that shows both. Rows that show no source
+    /// line (headers, folds, notices) are left out. Empty before the first
+    /// layout.
+    pub fn visible_lines(&self) -> Vec<DiffLinePosition> {
+        let viewport = self.list.viewport_bounds();
+        let mut lines = Vec::new();
+        let mut ix = self.list.logical_scroll_top().item_ix;
+        while ix < self.rows.len() {
+            let Some(bounds) = self.list.bounds_for_item(ix) else {
+                break;
+            };
+            if bounds.top() >= viewport.bottom() {
+                break;
+            }
+            if bounds.bottom() > viewport.top()
+                && let Some(DisplayRow::Code {
+                    file,
+                    original,
+                    modified,
+                    ..
+                }) = self.rows.get(ix)
+            {
+                if let Some(o) = original {
+                    lines.push(self.position(*file, DiffSide::Original, *o));
+                }
+                if let Some(m) = modified {
+                    lines.push(self.position(*file, DiffSide::Modified, *m));
+                }
+            }
+            ix += 1;
+        }
+        lines
+    }
+
     /// The index of the pair that holds the source line at `position`.
     fn pair_ix(&self, file: usize, position: &DiffLinePosition) -> Option<usize> {
         let document = &self.files[file];
