@@ -101,6 +101,11 @@ A new release takes the three new files and their `mod` lines, then the edits of
      the word character just before it (`word_char_at`) before both checks; off any word it is a
      plain click, as before.
 
+10. **A Cmd/Ctrl+click starts no drag** (#1036). `on_mouse_down` set `selecting` before asking the
+    mode's `on_click`, and left it set when the click was taken as a navigation click: pointer
+    movement before the release then selected from the caret to the pointer.
+    - `src/input/base/state.rs`: `on_mouse_down` clears `selecting` when `on_click` took the click.
+
 Coqo code reaches these only through `coqo_ui::editor::CodeEditor`.
 
 ## Upgrading gpui-kit

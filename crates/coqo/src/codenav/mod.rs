@@ -16,6 +16,9 @@
 //!   ([`results`]). Workspace files open in their file tab; a file outside
 //!   the workspace (a JDK's sources) and a document only the server can
 //!   show (a class in a jar, `jdt://`) open read-only ([`readonly`]).
+//! - **On a declaration** (#1036): a definition asked on the symbol's own
+//!   declaration shows its usages instead, as IntelliJ does: the only one
+//!   opens at once, several open the picker.
 //! - **Speed:** nothing shows for the first 100 ms of a request; a slower
 //!   one shows a quiet "Finding…" chip. A newer request supersedes an older
 //!   one in the daemon (`LSP_CANCELLED`), and its late answer is dropped.

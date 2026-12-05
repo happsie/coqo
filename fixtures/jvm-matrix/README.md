@@ -35,7 +35,9 @@ Ctrl/Cmd+click on the character `@n` into the text; `def`,
 `decl`, `type`, `impl` and `refs` ask for that kind there. The last column
 lists, `;` between them, texts the screen must show afterwards (a tab and
 line, a read-only tab, a results panel's files). `>` clicks in the read-only
-tab the previous click opened.
+tab the previous click opened. A click on a declaration shows its usages
+(#1036): `picker=Some` and the files it lists, or the tab and line of the
+only one.
 
 ## Running it
 

@@ -13,3 +13,5 @@ click | app/src/main/kotlin/com/acme/shop/Cart.kt | .sorted@2 | read-only;sorted
 # other kinds
 impl | core/src/main/kotlin/com/acme/shop/PriceRule.kt | fun apply@5 | HalfOff.kt line 4
 refs | core/src/main/kotlin/com/acme/shop/Item.kt | val price@5 | Cart.ktx1
+# a click on a declaration goes to its only usage (#1036)
+click | core/src/main/kotlin/com/acme/shop/Item.kt | val price@5 | Cart.kt line;it.price
