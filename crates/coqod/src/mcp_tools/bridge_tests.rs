@@ -264,7 +264,8 @@ async fn core_tools_end_to_end() {
     let mut agent = Agent::start(h.connect(token).await, &a).await;
 
     // Exactly the editor-only tools (ADR 0014), plus the daemon's
-    // built-in lsp_* navigation tools (#451).
+    // built-in lsp_* navigation tools (#451) and mod_* tools for agents
+    // developing a mod (#960).
     let mut names = agent.names().await;
     names.sort();
     assert_eq!(
@@ -283,6 +284,9 @@ async fn core_tools_end_to_end() {
             "lsp_references",
             "lsp_type_hierarchy",
             "lsp_workspace_symbols",
+            "mod_check",
+            "mod_log",
+            "mod_restart",
             "propose_skeleton",
             "publish_walkthrough",
             "reply_to_review",

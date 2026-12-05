@@ -32,6 +32,7 @@
 
 pub mod api;
 mod conn;
+pub mod devtools;
 mod dispatch;
 mod git;
 mod host;

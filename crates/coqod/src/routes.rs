@@ -94,6 +94,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let workspaces =
         Arc::new(WorkspaceService::open(ctx.data.clone())?.with_trash(ctx.trash.clone()));
     let router = workspace::register(router, Arc::clone(&workspaces));
+    // Tools for agents developing a mod in their workspace (#960).
+    mods::devtools::register(&mcp_tool_service, mods, Arc::clone(&workspaces));
     // The daemon stopping frees every workspace's watcher at once (#859).
     {
         let (workspaces, shutdown) = (Arc::downgrade(&workspaces), ctx.shutdown.clone());

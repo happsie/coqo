@@ -624,6 +624,22 @@ This replaces the plan's `{ "list": [ { "row": … } ] }` shape with a `type` fi
 - The log opens a read-only tab (`mod-log`, state `{ mod }`), following `mods/log`.
 - **Proposed edits** open in a tab of kind `mod-proposal` (state `{ proposal }`): the shared `DiffView` with a `ProposalDiffSource`, titled "<Mod name>: <title>", with **Accept** and **Reject** in its header. A resolved or vanished proposal restores as a closed state, not as a diff.
 
+### Agents developing mods
+
+An agent in Coqo that builds a mod iterates on it the way it runs tests on code, through three built-in `coqo-editor` tools (#960). It can never install a mod, turn one on or off, remove one, grant consent, or read or set a mod's settings or secrets: those stay the user's, in Settings → Mods.
+
+- **`mod_check { path, tree? }`** (read-only): reads and checks `coqo-mod.toml` in a folder of the session's workspace with `coqo-mods`. It answers every problem (severity, field, message), the consent hash and its inputs (`api`, `run`, `permissions`, `tools`), and the contributions. With `tree`, it checks a view tree as coqod (its limits) and the UI (`modview::parse_tree`) would, and lists the parts that would be skipped, with where and why.
+- **`mod_log { id, lines? }`** (read-only): the last lines of the mod's log (default 200, at most the 2,000 kept), with its state.
+- **`mod_restart { id }`**: `mods/restart` (the manifest read again), then waits until the mod is no longer `starting`, at most 15 s, and answers its state, message, problems and the log lines since the restart.
+- **The line they never cross:** `mod_log` and `mod_restart` take only a **local** mod whose folder, symlinks resolved, is inside one of the calling session's workspace roots; `mod_check` only a folder there. Anything else is a tool error that says why. `mod_restart` doesn't start a mod that is off or `needs_consent`: it answers, as an error, that the user turns it on in Settings → Mods. A restart that finds `run`, `permissions` or `tools` changed leaves the mod in `needs_consent`, as for any mod, and says so.
+
+Details settled while building them (#960):
+
+- **Where they live.** `coqod::mods::devtools`, registered on `McpToolService` as built-in `DaemonTool`s (provider `coqod`), like the `lsp_*` tools, because `mods/*` takes the daemon token only. A call gets the session's workspace from `mcp/call`, whose session token is scoped to it.
+- **Paths.** `mod_check`'s `path` is relative to the workspace's first root or absolute, and may name `coqo-mod.toml` itself. Roots and paths are compared canonical, component by component, so `..` and a link pointing out are refused, and `~/ws2` is not inside `~/ws`.
+- **Answers** are text for the model plus a structured twin: `mod_check` → `{ folder, valid, problems, id?, name?, version?, consent?: { consentSha256, api, run, permissions, tools }, contributions?, tree?: { nodes, dropped, skipped: [{ path, reason }] } }`; `mod_log` → `{ id, state, message, total, lines }`; `mod_restart` → `{ id, state, message, problems, lines }`. Log lines are `mods/log`'s `ModLogLine`s; in the text each is `source[/level]: text`.
+- **A test pins the line:** the agent's tool list has exactly these three `mod_*` tools, and no tool's name, nor any `mod_*` tool's arguments, mention installing, enabling, disabling, removing, consent, grants, settings or secrets.
+
 ### The sample mod
 
 `examples/mods/git-glance/`, id `example.git-glance`, in **JavaScript for Node, one file, no dependencies**.

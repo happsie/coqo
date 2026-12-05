@@ -726,7 +726,7 @@ impl std::io::Write for Counter {
 
 /// Check a tree against the limits: its JSON's size, its nodes and its
 /// depth. `Err` says which, for the mod's log.
-fn check_tree(tree: &Value) -> Result<(), String> {
+pub(super) fn check_tree(tree: &Value) -> Result<(), String> {
     let mut counter = Counter {
         written: 0,
         max: MAX_TREE_BYTES,
