@@ -39,6 +39,14 @@ platforms = [
 # `test-support` on itself, so leaving these out doesn't split builds.
 # (tokio stays in, with `test-util`: it only adds the paused clock, which
 # does nothing unless a test calls `tokio::time::pause`.)
+#
+# `cargo hakari verify` is expected to fail here: it checks that the
+# workspace-hack covers every feature set the workspace builds, and the
+# excluded crates below are exactly the ones it deliberately doesn't cover
+# (it lists the vendored `third_party/gpui-base` and gpui-component, and the
+# crates GPUI's test features reach). CI runs `generate --diff` and
+# `manage-deps --dry-run` instead, which is the check that matters: that the
+# generated section and the dependency lines match this file.
 [final-excludes]
 third-party = [
     { name = "proptest" },
