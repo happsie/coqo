@@ -674,3 +674,24 @@ fn clicking_a_notification_opens_the_alerts_chat() {
     click();
     ui.wait_for("the chat tab", |ui| ui.chat_sessions() == [id.clone()]);
 }
+
+#[test]
+fn alert_edits_while_disconnected_are_not_applied_locally() {
+    use coqo_protocol::methods::alerts::AlertId;
+    let mut cx = TestAppContext::single();
+    let center = cx.new(AlertCenter::new);
+    center.update(&mut cx, |c, cx| {
+        c.set_for_tests(vec![alert_of(AlertKind::NeedsYou, None)], cx);
+        c.dismiss_all(cx);
+        assert_eq!(c.alerts().len(), 1, "no daemon: nothing is dismissed");
+        c.dismiss(AlertId(1), cx);
+        assert_eq!(c.alerts().len(), 1);
+        c.mark_read(vec![AlertId(1)], cx);
+        assert!(c.alerts()[0].is_unread(), "still unread");
+        c.set_do_not_disturb(true, cx);
+        assert!(
+            c.do_not_disturb() && c.dnd_unsent,
+            "kept to send on connect"
+        );
+    });
+}

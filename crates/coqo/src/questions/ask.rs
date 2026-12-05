@@ -217,11 +217,11 @@ impl AskPopover {
             cx.notify();
             return;
         }
-        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+        if !Daemon::global(cx).is_some_and(|d| d.read(cx).is_connected()) {
             self.error = Some("coqod isn't connected.".into());
             cx.notify();
             return;
-        };
+        }
         let anchors = vec![NewAnchor {
             root: self.root,
             path: self.path.clone(),
@@ -233,7 +233,7 @@ impl AskPopover {
         let workspace = self.workspace.clone();
         let target = self.target.clone();
         let new_chat = match &target {
-            AskTarget::New => Some(self.new_chat(&daemon, cx)),
+            AskTarget::New => Some(start_chat(&workspace, cx)),
             AskTarget::Session(_) => None,
         };
         let store = self.store.clone();
@@ -276,15 +276,6 @@ impl AskPopover {
             })
             .ok();
         }));
-    }
-
-    /// Start a chat in the workspace and list it ([`start_chat`]).
-    fn new_chat(
-        &self,
-        _daemon: &Entity<Daemon>,
-        cx: &mut Context<Self>,
-    ) -> Task<Result<SessionId, String>> {
-        start_chat(&self.workspace, cx)
     }
 
     fn render_targets(&self, cx: &mut Context<Self>) -> AnyElement {

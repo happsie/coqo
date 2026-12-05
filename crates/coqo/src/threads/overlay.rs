@@ -472,12 +472,10 @@ impl ReviewState {
         let store = self.store.read(cx);
         let target = match &self.send {
             Some(send) => send.target.clone(),
-            None => self
-                .send_choices(cx)
-                .0
-                .first()
-                .cloned()
-                .map_or(AskTarget::New, AskTarget::Session),
+            // Closed: the label is the preferred provider's. The default
+            // chat is worked out when the popover opens (the walk over
+            // every open chat's transcript is too much for each render).
+            None => AskTarget::New,
         };
         match target {
             AskTarget::Session(id) => store.agent_name(&id, cx),
@@ -511,6 +509,10 @@ impl ReviewState {
 
     /// Open the send popover (or close it).
     pub fn toggle_send(&mut self, cx: &mut Context<Self>) {
+        // Closing mid-send would drop (cancel) the send task.
+        if self.send.as_ref().is_some_and(|s| s.sending) {
+            return;
+        }
         if self.send.take().is_none() {
             let (sessions, origin) = self.send_choices(cx);
             self.open_send_with(sessions, origin, cx);
@@ -541,6 +543,11 @@ impl ReviewState {
     }
 
     pub fn close_send(&mut self, cx: &mut Context<Self>) {
+        // Closing mid-send would drop (cancel) the send task, so the review
+        // would not be tracked.
+        if self.send.as_ref().is_some_and(|s| s.sending) {
+            return;
+        }
         if self.send.take().is_some() {
             cx.notify();
         }

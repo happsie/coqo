@@ -339,6 +339,7 @@ impl WorkspaceQuestions {
         let waiting = q.waiting && q.status == QuestionStatus::Open && !was_waiting;
         let id = q.id;
         self.questions.insert(id, q);
+        prune_closed(&mut self.questions);
         cx.emit(QuestionsEvent::Changed);
         if waiting {
             cx.emit(QuestionsEvent::Waiting(id));
@@ -405,6 +406,26 @@ impl WorkspaceQuestions {
             .collect();
         items.sort_by(|a, b| a.key().cmp(&b.key()).then(a.id.cmp(&b.id)));
         items
+    }
+}
+
+/// The most closed questions kept, as many as the daemon lists (its
+/// `CLOSED_LIMIT`). Live events add closed ones all day, so the oldest go.
+const CLOSED_LIMIT: usize = 200;
+
+/// Drop the longest-closed questions beyond [`CLOSED_LIMIT`].
+fn prune_closed(questions: &mut HashMap<QuestionId, Question>) {
+    let mut closed: Vec<_> = questions
+        .values()
+        .filter(|q| q.status != QuestionStatus::Open)
+        .map(|q| (q.closed_at.unwrap_or(q.created_at), q.id))
+        .collect();
+    if closed.len() <= CLOSED_LIMIT {
+        return;
+    }
+    closed.sort_unstable_by_key(|k| std::cmp::Reverse(*k));
+    for (_, id) in closed.split_off(CLOSED_LIMIT) {
+        questions.remove(&id);
     }
 }
 

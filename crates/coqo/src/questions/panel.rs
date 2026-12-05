@@ -12,7 +12,7 @@
 //! Threads the user started (#229) are listed too; a filter shows all, the
 //! agents' questions only, or the user's threads only.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use coqo_protocol::methods::questions::{AnswerParams, Question, QuestionKind, QuestionStatus};
 use coqo_ui::{
@@ -20,8 +20,8 @@ use coqo_ui::{
     dock::Dock,
     gpui::{
         AnyElement, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-        ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-        WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+        ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+        Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
     },
     text::markdown,
     widgets::{Icon, TestSupportExt as _, icon, raised, status_dot, tab, tooltip},
@@ -70,6 +70,8 @@ pub struct QuestionsPane {
     expanded: HashSet<u64>,
     /// Questions the user has looked at; the rest are unread.
     seen: HashSet<u64>,
+    /// Why answering a card failed, by question.
+    errors: HashMap<u64, String>,
     _store: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -100,6 +102,7 @@ impl QuestionsPane {
             filter: Filter::All,
             expanded: HashSet::new(),
             seen: HashSet::new(),
+            errors: HashMap::new(),
             _store: None,
             _subscriptions: subscriptions,
         };
@@ -283,7 +286,8 @@ impl QuestionsPane {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some(store) = this.store.clone() {
-                                answer(
+                                this.errors.remove(&qid.0);
+                                let task = answer(
                                     &store,
                                     AnswerParams {
                                         id: qid,
@@ -291,13 +295,35 @@ impl QuestionsPane {
                                         text: None,
                                     },
                                     cx,
-                                )
+                                );
+                                cx.spawn(async move |this, cx| {
+                                    if let Err(e) = task.await {
+                                        this.update(cx, |this, cx| {
+                                            this.errors.insert(
+                                                qid.0,
+                                                format!("Couldn't send the answer: {e}"),
+                                            );
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }
+                                })
                                 .detach();
                             }
                         })),
                 );
             }
             card = card.child(row);
+            if let Some(e) = self.errors.get(&id) {
+                card = card.child(
+                    div()
+                        .id(("question-card-error", id as usize))
+                        .test_support()
+                        .text_size(m.text_sm)
+                        .text_color(p.rose.hsla())
+                        .child(SharedString::from(e.clone())),
+                );
+            }
         }
         card.into_any_element()
     }
