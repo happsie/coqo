@@ -437,6 +437,12 @@ fn check(roots: &Roots, args: &Map<String, Value>) -> ToolOutput {
     if !dir.is_dir() {
         return Err(format!("{} is not a folder", dir.display()));
     }
+    // The manifest itself must be in a root too: through a symlink out,
+    // its problems would name what is in another file (#1025).
+    let file = dir.join(manifest::FILE_NAME);
+    if std::fs::symlink_metadata(&file).is_ok() {
+        roots.resolve(&file)?;
+    }
     let checked = manifest::read(&dir);
     let problems = super::problems(&checked);
     let errors = checked.errors().count();
@@ -677,6 +683,36 @@ mod tests {
             std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
             let e = roots.resolve(&root.join("link")).unwrap_err();
             assert!(e.contains("outside this workspace"), "{e}");
+        }
+    }
+
+    /// A manifest that is a symlink out of the roots isn't read: its
+    /// problems would name what is in the file it points at (#1025).
+    #[cfg(unix)]
+    #[test]
+    fn mod_check_doesnt_follow_a_manifest_out_of_the_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ws");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(root.join("dev")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(
+            outside.join("credentials.toml"),
+            "[registry]\ntoken = \"x\"\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("credentials.toml"),
+            root.join("dev").join(manifest::FILE_NAME),
+        )
+        .unwrap();
+        let roots = Roots(vec![std::fs::canonicalize(&root).unwrap()]);
+        for path in ["dev", "dev/coqo-mod.toml"] {
+            let mut args = Map::new();
+            args.insert("path".into(), Value::String(path.into()));
+            let e = check(&roots, &args).unwrap_err();
+            assert!(e.contains("outside this workspace"), "{path}: {e}");
+            assert!(!e.contains("registry"), "{path}: {e}");
         }
     }
 

@@ -22,9 +22,15 @@
 //! [`checked_path`]): every path a write names must be relative (or, for
 //! `mod/writeFile`, absolute inside a root), have no `..`, no component in
 //! [`PROTECTED_NAMES`], and resolve, through symlinks, inside the root it
-//! names without leading into a protected folder. A refusal is
-//! `MOD_FORBIDDEN` with the reason. The routes' own root checks stay as a
-//! second line.
+//! names without leading into a protected folder, git's own folder
+//! whatever its name (`.bare`), or an in-tree `core.hooksPath`; the root's
+//! own path counts too ([`enclosing`]). Direct writes never name a harness
+//! file ([`HARNESS_FILES`](modapi::HARNESS_FILES)); proposals may (#1025).
+//! A refusal is `MOD_FORBIDDEN` with the reason. The routes' own root
+//! checks stay as a second line.
+//!
+//! - **Reads** that name a path never reach under `.claude` or a
+//!   `.claude.json` ([`reads`]), and `search/run` never searches there.
 //!
 //! - **`edits.propose`**: `mod/proposeEdit` and `mod/withdrawProposal`
 //!   ([`proposals`]): nothing is written unless the user accepts the edit
@@ -53,7 +59,7 @@ use coqo_protocol::modapi::{
     self, Allowed, AllowedKind, CloseQuestionParams, CloseQuestionResult, CreateQuestionParams,
     CreateQuestionResult, MAX_ALERT_KEY, MAX_MOD_ALERTS, MAX_MOD_RAISES_PER_MINUTE, ModAlertLink,
     ModForbidden, RaiseAlertParams, RaiseAlertResult, ResolveAlertParams, ResolveAlertResult,
-    WRITE_PERMISSIONS, WriteFileParams, WriteFileResult, protected_name,
+    WRITE_PERMISSIONS, WriteFileParams, WriteFileResult, harness_file, protected_name,
 };
 use coqo_protocol::modwire::{QuestionAnswered, QuestionAnsweredParams};
 use coqo_protocol::{ErrorObject, Method as _};
@@ -70,6 +76,7 @@ use crate::questions::{ModQuestions, QuestionService};
 use crate::workspace::WorkspaceService;
 
 pub mod proposals;
+pub mod reads;
 
 pub use proposals::{ALERT_SOURCE as PROPOSAL_ALERTS, register as register_proposals};
 
@@ -161,6 +168,15 @@ fn resolve(path: &Path) -> Result<PathBuf, io::Error> {
     }
 }
 
+/// What a path is checked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// A direct write: never a harness file ([`HARNESS_FILES`](modapi::HARNESS_FILES)).
+    Write,
+    /// A proposal the user reviews: harness files too.
+    Propose,
+}
+
 /// The real location of `rel`, a `/`-separated path relative to `base` (a
 /// folder of `root`, both canonical), if a mod may write there; else why
 /// not. With `whole_root`, `rel` may name the root itself (`""`, `.`).
@@ -174,6 +190,7 @@ pub fn checked_path(
     base: &Path,
     rel: &str,
     whole_root: bool,
+    intent: Intent,
 ) -> Result<PathBuf, String> {
     let s = shown(rel);
     if rel.contains('\0') {
@@ -191,6 +208,11 @@ pub fn checked_path(
                 let name = name.to_string_lossy();
                 if let Some(p) = protected_name(&name) {
                     return Err(format!("`{s}` is in `{p}`, which mods never write"));
+                }
+                if intent == Intent::Write
+                    && let Some(h) = harness_file(&name)
+                {
+                    return Err(steers(&s, h));
                 }
                 lexical.push(name.as_ref());
             }
@@ -213,14 +235,88 @@ pub fn checked_path(
         return Err(format!("`{s}` leads outside the workspace's root"));
     };
     for component in inside.components() {
-        if let Some(p) = protected_name(&component.as_os_str().to_string_lossy()) {
+        let name = component.as_os_str().to_string_lossy();
+        if let Some(p) = protected_name(&name) {
             return Err(format!("`{s}` leads into `{p}`, which mods never write"));
+        }
+        if intent == Intent::Write
+            && let Some(h) = harness_file(&name)
+        {
+            return Err(steers(&s, h));
         }
     }
     if inside.as_os_str().is_empty() && !whole_root {
         return Err(format!("`{s}` is the root itself"));
     }
+    // The root's own path: a root that is a protected folder or git's own,
+    // or is inside one.
+    if let Some(what) = enclosing(root, protected_name, true) {
+        return Err(format!(
+            "`{s}` is in the root {}, which is in {what}, which mods never write",
+            root.display()
+        ));
+    }
+    // Git's own folders by what they hold, not their name: a bare
+    // repository beside its worktrees (`.bare`), one kept anywhere in the
+    // tree.
+    for dir in real.ancestors().take_while(|d| *d != root) {
+        if coqo_git::is_git_dir(dir) {
+            return Err(format!(
+                "`{s}` is in git's own folder `{}`, which mods never write",
+                rel_of(root, dir)
+            ));
+        }
+    }
+    // The hooks `core.hooksPath` names, when they are in the tree.
+    if let Some(hooks) = hooks_of(&real)
+        && real.starts_with(&hooks)
+    {
+        return Err(format!(
+            "`{s}` is in the repository's hooks folder (`core.hooksPath`), which mods never write"
+        ));
+    }
     Ok(real)
+}
+
+/// Why a direct write of `s`, the harness file `h`, is refused.
+fn steers(s: &str, h: &str) -> String {
+    format!(
+        "`{s}` is `{h}`, which steers agents: a mod changes it only through a proposal the user accepts (`mod/proposeEdit`)"
+    )
+}
+
+/// What `path`, or a folder above it, is that a mod may not touch: a name
+/// `name_of` knows, or (with `git_dirs`) git's own folder; looked for from
+/// `path` up to the nearest folder that is a work tree's top (it holds a
+/// `.git`), above which is another project (a worktree Claude Code made
+/// under `.claude/worktrees/` is a work tree of its own).
+pub(crate) fn enclosing(
+    path: &Path,
+    name_of: fn(&str) -> Option<&'static str>,
+    git_dirs: bool,
+) -> Option<String> {
+    for dir in path.ancestors() {
+        if let Some(p) = dir.file_name().and_then(|n| name_of(&n.to_string_lossy())) {
+            return Some(format!("`{p}`"));
+        }
+        if git_dirs && coqo_git::is_git_dir(dir) {
+            return Some(format!("git's own folder `{}`", dir.display()));
+        }
+        if std::fs::symlink_metadata(dir.join(".git")).is_ok() {
+            break;
+        }
+    }
+    None
+}
+
+/// The real hooks folder `core.hooksPath` names for the repository `real`
+/// is in, if one is set.
+fn hooks_of(real: &Path) -> Option<PathBuf> {
+    let dir = real
+        .ancestors()
+        .find(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()))?;
+    let hooks = coqo_git::hooks_path(dir)?;
+    resolve(&hooks).ok()
 }
 
 /// Most entries [`protected_within`] looks at in one folder tree.
@@ -232,6 +328,14 @@ pub const MAX_CHECKED_ENTRIES: usize = 100_000;
 /// of more than [`MAX_CHECKED_ENTRIES`] entries is refused.
 pub fn protected_within(real: &Path, rel: &str) -> Result<(), String> {
     let s = shown(rel);
+    if let Some(hooks) = hooks_of(real)
+        && hooks != real
+        && hooks.starts_with(real)
+    {
+        return Err(format!(
+            "`{s}` has the repository's hooks folder (`core.hooksPath`) in it, which mods never write"
+        ));
+    }
     let mut queue = vec![real.to_path_buf()];
     let mut seen = 0usize;
     while let Some(dir) = queue.pop() {
@@ -251,13 +355,27 @@ pub fn protected_within(real: &Path, rel: &str) -> Result<(), String> {
                 ));
             }
             let path = entry.path();
-            if let Some(p) = protected_name(&entry.file_name().to_string_lossy()) {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if let Some(p) = protected_name(&name) {
                 let inside = rel_of(real, &path);
                 return Err(format!(
                     "`{s}` has `{inside}` in it, and mods never write `{p}`"
                 ));
             }
+            if let Some(h) = harness_file(&name) {
+                let inside = rel_of(real, &path);
+                return Err(format!(
+                    "`{s}` has `{inside}` in it: `{h}` steers agents, so a mod changes it only through a proposal the user accepts"
+                ));
+            }
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                if coqo_git::is_git_dir(&path) {
+                    let inside = rel_of(real, &path);
+                    return Err(format!(
+                        "`{s}` has `{inside}` in it, which is git's own folder, and mods never write it"
+                    ));
+                }
                 queue.push(path);
             }
         }
@@ -433,28 +551,43 @@ impl ModWrites {
         })
     }
 
+    /// The real top folder of the repository of root `root` of
+    /// `workspace`, which may be above the root.
+    async fn workdir(&self, workspace: &WorkspaceId, root: RootId) -> Result<PathBuf, ErrorObject> {
+        let workdir = self
+            .services()?
+            .git
+            .with_repo(workspace, root, |repo| Ok(repo.workdir().to_path_buf()))
+            .await?;
+        Ok(std::fs::canonicalize(&workdir).unwrap_or(workdir))
+    }
+
     /// Check what the router write `allowed` would change, before the call
     /// goes on: every path it names, and the options a mod may not use.
-    /// Anything but a router write passes.
+    /// A router read's paths are checked by [`check_read`](Self::check_read)
+    /// (#1025); topics and mod-only methods pass.
     pub async fn check(
         &self,
         allowed: &Allowed,
         params: Option<&Value>,
     ) -> Result<(), ErrorObject> {
-        if allowed.kind != AllowedKind::Method || !WRITE_PERMISSIONS.contains(&allowed.permission) {
+        if allowed.kind != AllowedKind::Method {
             return Ok(());
+        }
+        if !WRITE_PERMISSIONS.contains(&allowed.permission) {
+            return self.check_read(allowed, params).await;
         }
         let (name, permission) = (allowed.name, allowed.permission);
         let paths = |root: &Path, base: &Path, list: &[(&str, bool)]| {
             for (rel, whole_root) in list {
-                checked_path(root, base, rel, *whole_root)
+                checked_path(root, base, rel, *whole_root, Intent::Write)
                     .map_err(|reason| refused(name, permission, reason))?;
             }
             Ok::<(), ErrorObject>(())
         };
         // What a move, copy or delete takes along: nothing protected.
         let within = |root: PathBuf, rel: String| async move {
-            let real = checked_path(&root, &root, &rel, false)
+            let real = checked_path(&root, &root, &rel, false, Intent::Write)
                 .map_err(|reason| refused(name, permission, reason))?;
             tokio::task::spawn_blocking(move || protected_within(&real, &rel))
                 .await
@@ -502,14 +635,7 @@ impl ModWrites {
                 let root = self.root(&p.workspace, p.root).await?;
                 // Repository-relative paths: from the repository's folder,
                 // which may be above the root.
-                let workdir = self
-                    .services()?
-                    .git
-                    .with_repo(&p.workspace, p.root, |repo| {
-                        Ok(repo.workdir().to_path_buf())
-                    })
-                    .await?;
-                let workdir = std::fs::canonicalize(&workdir).unwrap_or(workdir);
+                let workdir = self.workdir(&p.workspace, p.root).await?;
                 let list: Vec<(&str, bool)> = p.paths.iter().map(|p| (p.as_str(), true)).collect();
                 paths(&root, &workdir, &list)
             }
@@ -620,7 +746,7 @@ impl ModWrites {
         } else {
             (real_roots.swap_remove(0), p.path.clone())
         };
-        let real = checked_path(&root, &root, &rel, false)
+        let real = checked_path(&root, &root, &rel, false, Intent::Write)
             .map_err(|reason| refused(name, permission, reason))?;
         let write = services
             .buffers
@@ -842,15 +968,21 @@ mod tests {
     #[test]
     fn paths_inside_the_root_pass() {
         let (_dir, root) = tree();
-        let ok = |rel: &str| checked_path(&root, &root, rel, false);
+        let ok = |rel: &str| checked_path(&root, &root, rel, false, Intent::Write);
         assert_eq!(ok("src/a.rs").unwrap(), root.join("src/a.rs"));
         assert_eq!(ok("./src//a.rs").unwrap(), root.join("src/a.rs"));
         assert_eq!(ok("new/deep/b.rs").unwrap(), root.join("new/deep/b.rs"));
         assert_eq!(ok(".github/ci.yml").unwrap(), root.join(".github/ci.yml"));
         assert_eq!(ok(".gitignore").unwrap(), root.join(".gitignore"));
         assert!(ok("").is_err(), "the root itself");
-        assert_eq!(checked_path(&root, &root, "", true).unwrap(), root);
-        assert_eq!(checked_path(&root, &root, ".", true).unwrap(), root);
+        assert_eq!(
+            checked_path(&root, &root, "", true, Intent::Write).unwrap(),
+            root
+        );
+        assert_eq!(
+            checked_path(&root, &root, ".", true, Intent::Write).unwrap(),
+            root
+        );
     }
 
     #[test]
@@ -870,7 +1002,7 @@ mod tests {
             ("a/.Claude/hooks.json", "`.claude`"),
             ("a\0b", "NUL"),
         ] {
-            let e = checked_path(&root, &root, rel, false).unwrap_err();
+            let e = checked_path(&root, &root, rel, false, Intent::Write).unwrap_err();
             assert!(e.contains(why), "{rel}: {e}");
         }
     }
@@ -891,11 +1023,11 @@ mod tests {
             ("git", "`.git`"),
             ("nowhere", "leads nowhere"),
         ] {
-            let e = checked_path(&root, &root, rel, false).unwrap_err();
+            let e = checked_path(&root, &root, rel, false, Intent::Write).unwrap_err();
             assert!(e.contains(why), "{rel}: {e}");
         }
         assert_eq!(
-            checked_path(&root, &root, "inside/a.rs", false).unwrap(),
+            checked_path(&root, &root, "inside/a.rs", false, Intent::Write).unwrap(),
             root.join("src/a.rs")
         );
     }
@@ -929,6 +1061,158 @@ mod tests {
         drop(dir);
     }
 
+    /// `git args` in `dir`, with no config from the machine.
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn refused(root: &Path, rel: &str, why: &str) {
+        let e = checked_path(root, root, rel, false, Intent::Write).unwrap_err();
+        assert!(e.contains(why), "{rel}: {e}");
+    }
+
+    /// The bare-repository-and-worktrees layout: `.git` is a file that
+    /// points at `./.bare`, a folder no name check knows (#1025).
+    #[test]
+    fn a_bare_repository_beside_its_worktrees_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        git(&proj, &["init", "-q", "--bare", ".bare"]);
+        std::fs::write(proj.join(".git"), "gitdir: ./.bare\n").unwrap();
+        git(
+            &proj,
+            &["worktree", "add", "-q", "--orphan", "-b", "main", "main"],
+        );
+        std::fs::write(proj.join("main/a.rs"), "a").unwrap();
+        let proj = std::fs::canonicalize(&proj).unwrap();
+        for rel in [
+            ".bare/hooks/pre-commit",
+            ".bare/config",
+            ".bare/worktrees/main/HEAD",
+            ".bare",
+        ] {
+            refused(&proj, rel, "git's own folder");
+        }
+        assert_eq!(
+            checked_path(&proj, &proj, "main/a.rs", false, Intent::Write).unwrap(),
+            proj.join("main/a.rs")
+        );
+        // The worktree as the root: its git dir is outside it anyway.
+        let main = proj.join("main");
+        assert!(checked_path(&main, &main, "a.rs", false, Intent::Write).is_ok());
+        // The bare repository itself as a root.
+        let bare = proj.join(".bare");
+        refused(&bare, "hooks/pre-commit", "git's own folder");
+        refused(&bare, "new.txt", "git's own folder");
+        // What a move or delete takes along: a bare repository inside.
+        let e = protected_within(&proj, "proj").unwrap_err();
+        assert!(e.contains(".bare") || e.contains(".git"), "{e}");
+        std::fs::create_dir_all(dir.path().join("store")).unwrap();
+        git(
+            &dir.path().join("store"),
+            &["init", "-q", "--bare", "repo.git"],
+        );
+        let store = std::fs::canonicalize(dir.path().join("store")).unwrap();
+        let e = protected_within(&store, "store").unwrap_err();
+        assert!(e.contains("repo.git"), "{e}");
+    }
+
+    /// `core.hooksPath` inside the tree (husky's `.husky/_`) runs on every
+    /// commit, so it is git's own too (#1025).
+    #[test]
+    fn an_in_tree_hooks_path_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join(".husky/_")).unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["config", "core.hooksPath", ".husky/_"]);
+        std::fs::write(root.join(".husky/_/pre-commit"), "#!/bin/sh\n").unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        refused(&root, ".husky/_/pre-commit", "hooks");
+        refused(&root, ".husky/_/post-checkout", "hooks");
+        refused(&root, ".husky/_", "hooks");
+        let e = protected_within(&root.join(".husky"), ".husky").unwrap_err();
+        assert!(e.contains("hooks"), "{e}");
+        assert!(checked_path(&root, &root, "src/a.rs", false, Intent::Write).is_ok());
+    }
+
+    /// A root that is itself a protected folder, or inside one (#1025).
+    #[test]
+    fn a_root_in_a_protected_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join(".claude/projects/x")).unwrap();
+        std::fs::write(home.join(".claude/settings.json"), "{}").unwrap();
+        let claude = std::fs::canonicalize(home.join(".claude")).unwrap();
+        refused(&claude, "settings.json", "`.claude`");
+        refused(&claude, "hooks/new.sh", "`.claude`");
+        let deep = std::fs::canonicalize(home.join(".claude/projects/x")).unwrap();
+        refused(&deep, "a.txt", "`.claude`");
+        let coqo = home.join("p/.coqo");
+        std::fs::create_dir_all(&coqo).unwrap();
+        refused(
+            &std::fs::canonicalize(&coqo).unwrap(),
+            "run.toml",
+            "`.coqo`",
+        );
+        // A worktree Claude Code made under `.claude/worktrees/` is a work
+        // tree of its own: what is above it doesn't count.
+        let wt = home.join("repo/.claude/worktrees/feature");
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        let wt = std::fs::canonicalize(&wt).unwrap();
+        assert!(checked_path(&wt, &wt, "src/a.rs", false, Intent::Write).is_ok());
+        let sub = wt.join("src");
+        assert!(checked_path(&sub, &sub, "a.rs", false, Intent::Write).is_ok());
+    }
+
+    /// Files that steer agents: never a direct write, a proposal is fine
+    /// (#1025).
+    #[test]
+    fn harness_files_need_a_proposal() {
+        let (_dir, root) = tree();
+        std::fs::write(root.join("CLAUDE.md"), "be nice").unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/AGENTS.md"), "a").unwrap();
+        for rel in [
+            "CLAUDE.md",
+            "claude.md",
+            "CLAUDE.local.md",
+            "docs/AGENTS.md",
+            "new/AGENTS.md",
+            ".mcp.json",
+            ".claude.json",
+        ] {
+            refused(&root, rel, "proposal");
+            assert!(
+                checked_path(&root, &root, rel, false, Intent::Propose).is_ok(),
+                "{rel}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join("CLAUDE.md"), root.join("notes.md")).unwrap();
+            refused(&root, "notes.md", "proposal");
+        }
+        // Moving, copying or deleting a folder with one in it.
+        let e = protected_within(&root.join("docs"), "docs").unwrap_err();
+        assert!(e.contains("AGENTS.md"), "{e}");
+    }
+
     #[test]
     fn raises_are_limited_per_minute_and_by_what_stands() {
         let start = Instant::now();
@@ -959,10 +1243,10 @@ mod tests {
         let (dir, root) = tree();
         // The repository's folder above a root that is a sub-folder.
         let repo = std::fs::canonicalize(dir.path()).unwrap();
-        assert!(checked_path(&root, &repo, "root/src/a.rs", true).is_ok());
-        let e = checked_path(&root, &repo, "outside/x", true).unwrap_err();
+        assert!(checked_path(&root, &repo, "root/src/a.rs", true, Intent::Write).is_ok());
+        let e = checked_path(&root, &repo, "outside/x", true, Intent::Write).unwrap_err();
         assert!(e.contains("outside"), "{e}");
-        let e = checked_path(&root, &repo, ".", true).unwrap_err();
+        let e = checked_path(&root, &repo, ".", true, Intent::Write).unwrap_err();
         assert!(e.contains("outside"), "{e}");
     }
 }

@@ -15,6 +15,7 @@ mod host;
 mod kept;
 mod limits;
 mod proposals;
+mod protected;
 mod sample;
 mod search;
 mod settings;

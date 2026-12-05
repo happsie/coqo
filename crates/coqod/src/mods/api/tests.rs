@@ -144,7 +144,7 @@ async fn no_other_git_or_fs_route_is_open_to_a_mod() {
 #[tokio::test]
 async fn every_router_write_has_a_path_check() {
     let writes = ModWrites::default();
-    let mut checked = 0;
+    let (mut checked, mut reads) = (0, 0);
     for allowed in ALLOWLIST {
         let write = modapi::WRITE_PERMISSIONS.contains(&allowed.permission);
         if allowed.kind != AllowedKind::Method {
@@ -159,6 +159,15 @@ async fn every_router_write_has_a_path_check() {
                 "{allowed:?}: {e:?}"
             );
             checked += 1;
+        } else if PATH_READS.contains(&allowed.name) {
+            // Reads that name a path have theirs checked too (#1025).
+            let e = result.unwrap_err();
+            assert_eq!(
+                e.code,
+                coqo_protocol::codes::INVALID_PARAMS,
+                "{allowed:?}: {e:?}"
+            );
+            reads += 1;
         } else {
             assert!(result.is_ok(), "{allowed:?}");
         }
@@ -167,7 +176,12 @@ async fn every_router_write_has_a_path_check() {
         checked, 8,
         "fs/create, rename, copy, delete, restore; git/stage, unstage, commit"
     );
+    assert_eq!(reads, PATH_READS.len());
 }
+
+/// The router reads that name a path in a root, checked by
+/// `ModWrites::check_read`.
+const PATH_READS: &[&str] = &["fs/list", "fs/stat", "fs/read", "git/diff", "git/blame"];
 
 #[test]
 fn initialize_lists_the_writes_the_grant_opens() {

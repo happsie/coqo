@@ -239,14 +239,24 @@ The params and results of each are in `coqo-mod.ts` (`ModRequests`,
 `ModTopics`); `initialize`'s `methods` lists the ones this Coqo lets this mod
 call, so a mod can check before it uses a newer one.
 
+**Reads** never reach the harness's own files: `fs/read`, `fs/list`,
+`fs/stat`, `git/diff` and `git/blame` refuse anything under a `.claude`
+folder or a `.claude.json`, whatever the root, and `search/run` skips them.
+
 **Writes** are checked before they run:
 
 - Paths are relative to the root the call names (`/`-separated). No
   absolute path (except `mod/writeFile` inside a root), no `..`, and
   nothing in a `.git`, `.coqo` or `.claude` folder (case, trailing dots and
   spaces ignored), or reached through a symlink that leads out of the root
-  or into one of those. A folder that holds one of them can't be renamed,
+  or into one of those. Nor in git's own folder whatever its name (a bare
+  repository's `.bare`), nor in the hooks folder `core.hooksPath` names, and
+  no write at all in a root that is or is inside a `.claude` or `.coqo`
+  folder or a git folder. A folder that holds one of them can't be renamed,
   copied or deleted as a whole.
+- Files that steer agents, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`,
+  `.mcp.json` and `.claude.json`, are never written directly: propose the
+  change (`mod/proposeEdit`) and the user accepts it.
 - `git/stage` and `git/unstage` take repository-relative paths (as
   `git/status` gives them), which must still be inside the root.
 - `mod/writeFile` goes through Coqo's buffers: an open editor shows the

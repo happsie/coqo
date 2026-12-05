@@ -26,7 +26,9 @@
 //! write names must stay inside the workspace's root after symlinks, with
 //! no `..` and no component in [`PROTECTED_NAMES`]; coqod checks that
 //! before any handler runs. `fs/delete` with `permanent` and `git/commit`
-//! with `amend` are refused.
+//! with `amend` are refused. Direct writes never name a file in
+//! [`HARNESS_FILES`] (a proposal may), and no read reaches under
+//! [`UNREADABLE_NAMES`] (#1025).
 
 use serde::{Deserialize, Serialize};
 
@@ -132,6 +134,44 @@ pub const PROTECTED_NAMES: &[&str] = &[".git", ".coqo", ".claude"];
 pub fn protected_name(component: &str) -> Option<&'static str> {
     let trimmed = component.trim_end_matches(['.', ' ']);
     PROTECTED_NAMES
+        .iter()
+        .find(|p| p.eq_ignore_ascii_case(trimmed))
+        .copied()
+}
+
+/// File names that steer agents (ADR 0055, #1025): Claude Code's and other
+/// harnesses' instructions (`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`)
+/// and MCP server configs (`.mcp.json`, and `.claude.json`, which holds a
+/// user's own in the home folder). A mod's direct writes never name one,
+/// anywhere in the tree; a mod changes them only through a proposal the
+/// user accepts (`mod/proposeEdit`). Compared as [`PROTECTED_NAMES`] are.
+pub const HARNESS_FILES: &[&str] = &[
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    "AGENTS.md",
+    ".mcp.json",
+    ".claude.json",
+];
+
+/// The harness file `component` is, if it is one ([`HARNESS_FILES`]).
+pub fn harness_file(component: &str) -> Option<&'static str> {
+    let trimmed = component.trim_end_matches(['.', ' ']);
+    HARNESS_FILES
+        .iter()
+        .find(|p| p.eq_ignore_ascii_case(trimmed))
+        .copied()
+}
+
+/// Names a mod may never read under, whatever its root (ADR 0055, #1025):
+/// the harness's own folder (`~/.claude`, with Claude Code's credentials,
+/// and `.claude/` in any project) and its config file (`~/.claude.json`).
+/// Compared as [`PROTECTED_NAMES`] are.
+pub const UNREADABLE_NAMES: &[&str] = &[".claude", ".claude.json"];
+
+/// The unreadable name `component` is, if it is one ([`UNREADABLE_NAMES`]).
+pub fn unreadable_name(component: &str) -> Option<&'static str> {
+    let trimmed = component.trim_end_matches(['.', ' ']);
+    UNREADABLE_NAMES
         .iter()
         .find(|p| p.eq_ignore_ascii_case(trimmed))
         .copied()
@@ -746,6 +786,29 @@ mod tests {
             "",
         ] {
             assert_eq!(protected_name(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn harness_files_and_unreadable_names_ignore_case_and_trailing_dots() {
+        for name in [
+            "CLAUDE.md",
+            "claude.md",
+            "AGENTS.md.",
+            ".MCP.json",
+            "CLAUDE.local.md",
+            ".claude.json",
+        ] {
+            assert!(harness_file(name).is_some(), "{name}");
+        }
+        for name in ["README.md", "claude", "mcp.json", "AGENTS", ".claude"] {
+            assert_eq!(harness_file(name), None, "{name}");
+        }
+        for name in [".claude", ".Claude.", ".claude.json", ".CLAUDE.JSON "] {
+            assert!(unreadable_name(name).is_some(), "{name}");
+        }
+        for name in ["claude", ".claude-notes", ".claude.json.bak", ".git"] {
+            assert_eq!(unreadable_name(name), None, "{name}");
         }
     }
 

@@ -421,11 +421,19 @@ impl Api {
         params: Option<Value>,
         answered: oneshot::Receiver<()>,
     ) -> Result<Value, ErrorObject> {
-        let p: SubscribeParams = parse(builtin::Subscribe::NAME, params)?;
+        let mut p: SubscribeParams = parse(builtin::Subscribe::NAME, params)?;
         if let Err(e) = check(&p.topic, session.conn.launch(), true) {
             session.refused(&p.topic, &e);
             return Err(e);
         }
+        // What the harness keeps is never searched (#1025).
+        p.params = match self.writes.topic_params(&p.topic, p.params).await {
+            Ok(params) => params,
+            Err(e) => {
+                session.refused(&p.topic, &e);
+                return Err(e);
+            }
+        };
         {
             let mut table = subs(&session.subs);
             if table.ended {
