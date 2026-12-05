@@ -1434,6 +1434,31 @@ fn a_server_still_loading_that_knows_the_answer_wins_over_the_index() {
     assert_eq!(ui.notice(), None);
 }
 
+/// A click on a row of the index's picker opens it (#595).
+#[test]
+fn a_click_on_an_index_candidate_opens_it() {
+    let mut ui = open_ui();
+    // No server: the index answers, with two candidates.
+    ui.cx
+        .update(|cx| super::fallback::set_fallback(Rc::new(Fixed(vec![0, 2])), cx));
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, rat(CART, "total") + 2);
+    ui.navigate(&cart, NavKind::Definition);
+    let nav = ui.navigator();
+    ui.wait_for("the approximate picker", |ui| {
+        ui.cx.read(|cx| {
+            nav.read(cx)
+                .picker()
+                .is_some_and(|p| p.read(cx).is_approximate())
+        })
+    });
+    ui.frame(|window, cx| window.click(("nav-pick", 1usize), cx));
+    ui.wait_for("the second candidate", |ui| {
+        ui.cursor(&cart) == Some(Pos::new(2, 3))
+    });
+    assert!(ui.cx.read(|cx| nav.read(cx).picker().is_none()));
+}
+
 /// A ready server's empty answer says why when its server said so, and a
 /// server's error is shown, not swallowed (#516).
 #[test]
