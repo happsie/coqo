@@ -356,7 +356,8 @@ impl Mods {
                         let target = surface::ViewTarget::pane(&mod_id, &pane);
                         cx.new(|cx| surface::ModSurface::new(target, window, cx))
                             .into()
-                    }),
+                    })
+                    .from_mod(),
                 );
             }
             for id in c.commands.keys() {
