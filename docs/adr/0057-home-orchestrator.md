@@ -131,7 +131,7 @@ The orchestrator works with any ACP agent as parent or child, under the rules in
 - **The rules reach every agent** (#1057): each orchestrator tool's description carries its rule (`crates/coqod/src/orchestrator/{read,worktrees,wait,agents}.rs`, guarded by `each_tool_description_names_its_rule` in `orchestrator/tests/rules.rs`), and one paragraph of the `coqo-editor` server's MCP instructions (`INSTRUCTIONS` in `crates/mcp/src/server.rs`) sums them up.
 - **Any agent as parent or child:** `start_agent {provider?}` and `list_projects`' `providers` (#1058), described under *Asking before starting an agent*.
 - **Claude-only delivery:** the `coqo-orchestrate` skill in Coqo's plugin is Claude's richer copy of the rules and must not contradict the neutral ones. Terminal mode's need for `await_agent` is Claude's terminal mode's (`crates/coqod/src/terminal/agent.rs`).
-- **Tests:** the fake ACP agent's `mcp <server> <tool>` command asks for an MCP tool like Claude's adapter, or with no `_meta` under `FAKE_ACP_PLAIN=1`: a plain agent's request is asked (`coqos_own_tools_skip_the_card_only_when_the_provider_names_them`), Claude's isn't (`coqo_editor_tools_are_named_through_the_claude_hook`).
+- **Tests:** the fake ACP agent's `mcp <server> <tool>` command asks for an MCP tool like Claude's adapter, or with no `_meta` under `FAKE_ACP_PLAIN=1`: a plain agent's request is asked (`coqos_own_tools_skip_the_card_only_when_the_provider_names_them`), Claude's isn't (`coqo_editor_tools_are_named_through_the_claude_hook`). In a daemon with the real router, a plain parent in Home gets its own card, then the daemon's, starts a child on the same agent and gets its wake note (`orchestrator_plain` in coqod's `it` tests).
 
 ## Consequences
 
