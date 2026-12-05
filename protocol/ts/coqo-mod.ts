@@ -780,6 +780,9 @@ export type InitializeResult = {
   api: number;
 };
 
+/** Params of the [`Lifecycle`] topic. */
+export type LifecycleParams = Record<string, unknown>;
+
 /** What a diff line is. */
 export type LineKind = "context" | "added" | "removed";
 
@@ -2017,6 +2020,25 @@ export type WorkspaceInfo = {
   roots: Array<WorkspaceRoot>;
 };
 
+/** One event of the [`Lifecycle`] topic: what [`WorkspaceEvent`] says about a workspace appearing, changing and going, and nothing of its state. */
+export type WorkspaceLifecycle = {
+  type: "opened";
+  /** The workspace after the change. */
+  workspace: WorkspaceInfo;
+} | {
+  type: "closed";
+  /** The workspace after the change. */
+  workspace: WorkspaceInfo;
+} | {
+  type: "changed";
+  /** The workspace after the change. */
+  workspace: WorkspaceInfo;
+} | {
+  /** The removed workspace. */
+  id: WorkspaceId;
+  type: "removed";
+};
+
 /** Params naming one workspace. */
 export type WorkspaceParams = {
   /** The workspace. */
@@ -2181,6 +2203,8 @@ export interface ModRequests {
 
 /** Topics a mod may subscribe to (`coqo/subscribe`), with the permission each needs. */
 export interface ModTopics {
+  /** Workspaces opening, closing, changing and being removed, without their state (what a mod may follow). */
+  "workspace/lifecycle": { permission: "workspace.read"; params: LifecycleParams; event: WorkspaceLifecycle };
   /** Debounced file-system changes in an open workspace (live only). */
   "fs/changes": { permission: "workspace.read"; params: ChangesParams; event: FsChanges };
   /** Search a workspace: batches of files with matches as they are searched, then a summary; unsubscribe to cancel. */

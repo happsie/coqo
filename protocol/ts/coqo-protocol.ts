@@ -2943,6 +2943,9 @@ export type LanguagesChanged = {
   language?: string | null;
 };
 
+/** Params of the [`Lifecycle`] topic. */
+export type LifecycleParams = Record<string, unknown>;
+
 /** The file's line-ending convention, detected from its first line break.  The buffer text keeps line breaks exactly as they are on disk (mixed files round-trip unchanged); this tells the editor which break to insert. */
 export type LineEnding = "lf" | "crlf";
 
@@ -8055,6 +8058,25 @@ export type WorkspaceInfo = {
   roots: Array<WorkspaceRoot>;
 };
 
+/** One event of the [`Lifecycle`] topic: what [`WorkspaceEvent`] says about a workspace appearing, changing and going, and nothing of its state. */
+export type WorkspaceLifecycle = {
+  type: "opened";
+  /** The workspace after the change. */
+  workspace: WorkspaceInfo;
+} | {
+  type: "closed";
+  /** The workspace after the change. */
+  workspace: WorkspaceInfo;
+} | {
+  type: "changed";
+  /** The workspace after the change. */
+  workspace: WorkspaceInfo;
+} | {
+  /** The removed workspace. */
+  id: WorkspaceId;
+  type: "removed";
+};
+
 /** Params naming one workspace. */
 export type WorkspaceParams = {
   /** The workspace. */
@@ -8683,6 +8705,8 @@ export interface Notifications {
 export interface Topics {
   /** Workspace changes, from the persistent event log (resumable with since). */
   "workspace/events": { params: EventsParams; event: WorkspaceEvent };
+  /** Workspaces opening, closing, changing and being removed, without their state (what a mod may follow). */
+  "workspace/lifecycle": { params: LifecycleParams; event: WorkspaceLifecycle };
   /** Debounced file-system changes in an open workspace (live only). */
   "fs/changes": { params: ChangesParams; event: FsChanges };
   /** One session's persisted transcript (resumable with since; seqs per session). */

@@ -224,7 +224,7 @@ granted"). Its log says `Refused: …` once per method.
 
 | Permission | Shown as | Methods and topics |
 |---|---|---|
-| `workspace.read` | workspace files | `workspace/list`, `workspace/get`, `fs/list`, `fs/stat`, `fs/read`, `fs/find`, `symbols/search`; topics `fs/changes`, `search/run` |
+| `workspace.read` | workspace files | `workspace/list`, `workspace/get`, `fs/list`, `fs/stat`, `fs/read`, `fs/find`, `symbols/search`; topics `workspace/lifecycle`, `fs/changes`, `search/run` |
 | `git.read` | git | `git/status`, `git/untracked`, `git/diff`, `git/diffFiles`, `git/log`, `git/branches`, `git/blame`, `git/commitDetails`, `git/worktrees`; topic `git/changes` |
 | `agents.read` | agent chats | `sessions/list`, `sessions/get`; topic `sessions/changes` |
 | `editor.read` | open files and selection | `editor/getContext` |
@@ -359,7 +359,9 @@ method's own (`NOT_A_REPOSITORY` 1601, `NOT_FOUND` 1004, `GIT_FAILED` 1603,
 Requests are ordinary JSON-RPC: pick an id, send, wait for the answer with
 that id. Coqo answers in any order. Every workspace is visible to the mod
 (with `workspace.read`): `workspace/list` gives them, with `open` for the
-ones open now; `workspace/get { id }` gives one's roots. Methods name a
+ones open now; `workspace/get { id }` gives one's roots; the topic
+`workspace/lifecycle` tells of workspaces opening, closing, changing and
+being removed (see below). Methods name a
 `workspace` id and usually a `root` (a number from the workspace's
 `roots`).
 
@@ -367,10 +369,20 @@ Topics stream. `coqo/subscribe { topic: "git/changes", params: { workspace } }`
 answers `{ subscription }`, then `coqo/event { subscription, event }`
 notifications follow until you `coqo/unsubscribe` or Coqo ends it with
 `coqo/subscriptionEnded` (a closed workspace, a finished search). The
-topics: `fs/changes`, `git/changes`, `sessions/changes`, and `search/run`,
+topics: `workspace/lifecycle`, `fs/changes`, `git/changes`,
+`sessions/changes`, and `search/run`,
 whose subscription *is* the search: `files` events, then one `done` event
 with the summary, then the end. Starting another search means unsubscribing
 from the last.
+
+`workspace/lifecycle` takes `params: {}` and sends `{ type: "opened" |
+"closed" | "changed", workspace }` (a `WorkspaceInfo`, as `workspace/get`
+gives it) and `{ type: "removed", id }`, for every workspace. It is
+`workspace/events` without the state entries (a workspace's tabs and layout
+belong to the UI), which is why that topic is not open to mods. Subscribe
+before you call `workspace/list`, so a workspace opening in between is not
+missed, and follow each once. It starts live; pass `since` (an event's
+`seq`) to resume.
 
 Coqo sends a subscription's first event only after the answer that gave its
 id. But both can arrive together: see [Pitfalls](#pitfalls).
@@ -618,8 +630,9 @@ workspaces and follows each open one.
 is kept as such and drawn as an `empty` state. Each `git/changes` event for
 that root schedules a refresh 100 ms later. When Coqo ends the subscription
 (the workspace closed), the workspace is forgotten and its status item
-hidden. A workspace opened later is followed the first time one of the
-mod's views shows it.
+hidden. A workspace opened later is followed when `workspace/lifecycle`
+says `opened`, with no view open; the first view that shows one the mod
+hasn't heard of follows it too.
 
 **Drawing** (`renderWorkspace`) renders every open instance of that
 workspace and sets its status item with `workspace`, so each window counts
@@ -694,9 +707,10 @@ it:
 - **Status items vanish on restart.** Set them after every start, and per
   workspace with `workspace`.
 - **Never log settings.** A secret setting arrives in the same object.
-- **Workspaces opened later.** There is no topic for workspaces opening
-  yet (#1005); a mod learns of one when a view, a command or a tool call
-  names it.
+- **Workspaces opened later.** `workspace/list` is a snapshot. Subscribe to
+  `workspace/lifecycle` (before listing) to hear of a workspace opening,
+  closing or being removed; a view, command or tool call may also name one
+  you haven't heard of, so look it up with `workspace/get` then.
 - **One process for everything.** Key your state by workspace and by view
   instance, never by "the" workspace.
 - **Icons**: only the names above. `ticket`, say, draws nothing.

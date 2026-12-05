@@ -294,6 +294,52 @@ pub enum WorkspaceEvent {
     },
 }
 
+/// Params of the [`Lifecycle`] topic.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct LifecycleParams {}
+
+/// One event of the [`Lifecycle`] topic: what [`WorkspaceEvent`] says about a
+/// workspace appearing, changing and going, and nothing of its state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum WorkspaceLifecycle {
+    /// A workspace was opened (or created and opened).
+    Opened {
+        /// The workspace after the change.
+        workspace: WorkspaceInfo,
+    },
+    /// A workspace was closed.
+    Closed {
+        /// The workspace after the change.
+        workspace: WorkspaceInfo,
+    },
+    /// A workspace's name or roots changed.
+    Changed {
+        /// The workspace after the change.
+        workspace: WorkspaceInfo,
+    },
+    /// A workspace was removed (forgotten; its folders are untouched).
+    Removed {
+        /// The removed workspace.
+        id: WorkspaceId,
+    },
+}
+
+impl WorkspaceLifecycle {
+    /// The lifecycle half of `event`; `None` for a state entry changing.
+    pub fn from_event(event: WorkspaceEvent) -> Option<Self> {
+        Some(match event {
+            WorkspaceEvent::Opened { workspace } => Self::Opened { workspace },
+            WorkspaceEvent::Closed { workspace } => Self::Closed { workspace },
+            WorkspaceEvent::Changed { workspace } => Self::Changed { workspace },
+            WorkspaceEvent::Removed { id } => Self::Removed { id },
+            WorkspaceEvent::StateChanged { .. } => return None,
+        })
+    }
+}
+
 /// `workspace/open`: open (creating if needed) a workspace for a folder, or
 /// reopen one by id.
 #[derive(Debug)]
@@ -404,4 +450,17 @@ impl Topic for Events {
     const NAME: &'static str = "workspace/events";
     type Params = EventsParams;
     type Event = WorkspaceEvent;
+}
+
+/// `workspace/lifecycle`: workspaces opening, closing, being renamed or
+/// given other roots, and being removed, for every workspace. It is
+/// [`Events`] without the state entries (`StateChanged`), which belong to the
+/// UI (its tabs, layout and settings overrides) and which a mod must not see.
+/// Resumable with `since`, in [`Events`]' sequence.
+#[derive(Debug)]
+pub enum Lifecycle {}
+impl Topic for Lifecycle {
+    const NAME: &'static str = "workspace/lifecycle";
+    type Params = LifecycleParams;
+    type Event = WorkspaceLifecycle;
 }

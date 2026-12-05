@@ -437,3 +437,77 @@ async fn the_keychain_is_the_mods_own() {
     assert_eq!(d.only().await.state, ModState::Running);
     d.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mod_hears_workspaces_open_and_close_but_not_their_state() {
+    let env = Env::new();
+    let d = env.start().await;
+    let script = json!([
+        { "initialize": 1 },
+        { "call": {
+            "method": "coqo/subscribe",
+            "params": { "topic": "workspace/lifecycle", "params": {} },
+            "as": "life",
+        } },
+        { "call": {
+            "method": "coqo/subscribe",
+            "params": { "topic": "workspace/events", "params": {} },
+            "as": "events",
+        } },
+        { "serve": {} },
+    ]);
+    let dir = api_mod(&env, "follower", &["workspace.read"], &script);
+    turn_on(&d, &dir).await;
+    let got = answers(&d, "me.follower", &[("life", 1), ("events", 1)]).await;
+    assert!(
+        only(&got, "life")["result"]["subscription"].is_u64(),
+        "{got:?}"
+    );
+    // The raw feed carries the UI's state entries, so a mod can't have it.
+    assert_eq!(
+        error(&only(&got, "events")),
+        (
+            mcodes::MOD_FORBIDDEN,
+            json!({ "method": "workspace/events" })
+        )
+    );
+
+    // A workspace opens, gets a state entry, closes and is removed.
+    let folder = env.tmp.path().join("later");
+    std::fs::create_dir_all(&folder).unwrap();
+    let ws = open(&d, &folder).await;
+    d.client
+        .request::<wsm::SetState>(wsm::SetStateParams {
+            id: ws.id.clone(),
+            key: "ui.layout".into(),
+            value: json!({ "tabs": ["secret.rs"] }),
+        })
+        .await
+        .unwrap();
+    let id = wsm::WorkspaceParams { id: ws.id.clone() };
+    d.client.request::<wsm::Close>(id.clone()).await.unwrap();
+    d.client.request::<wsm::Remove>(id).await.unwrap();
+
+    let log = log_until(&d, "me.follower", |l| {
+        reported(l, "event ")
+            .iter()
+            .any(|e| e["event"]["type"] == "removed")
+    })
+    .await;
+    let events = reported(&log, "event ");
+    let kinds: Vec<&str> = events
+        .iter()
+        .map(|e| e["event"]["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds.first(), Some(&"opened"), "{kinds:?}");
+    assert!(kinds.contains(&"closed"), "{kinds:?}");
+    assert!(!kinds.contains(&"stateChanged"), "{kinds:?}");
+    let opened = events.iter().find(|e| e["event"]["type"] == "opened");
+    assert_eq!(
+        opened.unwrap()["event"]["workspace"]["id"],
+        json!(ws.id),
+        "{events:?}"
+    );
+    assert!(!log.iter().any(|l| l.text.contains("secret.rs")), "{log:?}");
+    d.stop().await;
+}

@@ -272,8 +272,12 @@ function initialize(params) {
 }
 
 async function start() {
-  // Every workspace open now. One opened later is followed when one of our
-  // views, or an agent's tool call, shows it.
+  // Subscribe first, then list: a workspace opening in between is in one or
+  // both, and `follow` takes it once. One opened later is followed when
+  // Coqo says so, with no view of ours open.
+  await subscribe("workspace/lifecycle", {}, (event) => {
+    if (event.type === "opened") follow(event.workspace.id).catch(() => {});
+  });
   const { workspaces: all } = await call("workspace/list", null);
   const open = all.filter((w) => w.open);
   await Promise.all(open.map((w) => follow(w.id).catch(() => {})));

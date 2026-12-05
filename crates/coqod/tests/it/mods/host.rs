@@ -121,6 +121,7 @@ async fn a_mod_runs_after_its_handshake_and_a_wrong_api_fails() {
                 "fs/stat",
                 "fs/read",
                 "fs/find",
+                "workspace/lifecycle",
                 "fs/changes",
                 "search/run",
                 "symbols/search",

@@ -165,6 +165,7 @@ pub const ALLOWLIST: &[Allowed] = &[
     Allowed::method::<fs::Stat>(WORKSPACE_READ),
     Allowed::method::<fs::ReadFile>(WORKSPACE_READ),
     Allowed::method::<fs::Find>(WORKSPACE_READ),
+    Allowed::topic::<workspace::Lifecycle>(WORKSPACE_READ),
     Allowed::topic::<fs::Changes>(WORKSPACE_READ),
     Allowed::topic::<search::Run>(WORKSPACE_READ),
     Allowed::method::<symbols::Search>(WORKSPACE_READ),

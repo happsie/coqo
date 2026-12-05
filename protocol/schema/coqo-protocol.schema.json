@@ -8604,6 +8604,10 @@
       },
       "type": "object"
     },
+    "LifecycleParams": {
+      "description": "Params of the [`Lifecycle`] topic.",
+      "type": "object"
+    },
     "LineEnding": {
       "description": "The file's line-ending convention, detected from its first line break.\n\nThe buffer text keeps line breaks exactly as they are on disk (mixed\nfiles round-trip unchanged); this tells the editor which break to insert.",
       "oneOf": [
@@ -24718,6 +24722,83 @@
       ],
       "type": "object"
     },
+    "WorkspaceLifecycle": {
+      "description": "One event of the [`Lifecycle`] topic: what [`WorkspaceEvent`] says about a\nworkspace appearing, changing and going, and nothing of its state.",
+      "oneOf": [
+        {
+          "description": "A workspace was opened (or created and opened).",
+          "properties": {
+            "type": {
+              "const": "opened",
+              "type": "string"
+            },
+            "workspace": {
+              "$ref": "#/$defs/WorkspaceInfo",
+              "description": "The workspace after the change."
+            }
+          },
+          "required": [
+            "type",
+            "workspace"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A workspace was closed.",
+          "properties": {
+            "type": {
+              "const": "closed",
+              "type": "string"
+            },
+            "workspace": {
+              "$ref": "#/$defs/WorkspaceInfo",
+              "description": "The workspace after the change."
+            }
+          },
+          "required": [
+            "type",
+            "workspace"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A workspace's name or roots changed.",
+          "properties": {
+            "type": {
+              "const": "changed",
+              "type": "string"
+            },
+            "workspace": {
+              "$ref": "#/$defs/WorkspaceInfo",
+              "description": "The workspace after the change."
+            }
+          },
+          "required": [
+            "type",
+            "workspace"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A workspace was removed (forgotten; its folders are untouched).",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/WorkspaceId",
+              "description": "The removed workspace."
+            },
+            "type": {
+              "const": "removed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "WorkspaceParams": {
       "description": "Params naming one workspace.",
       "properties": {
@@ -28058,6 +28139,17 @@
       },
       "result": {
         "$ref": "#/$defs/WorkspaceState"
+      }
+    },
+    "workspace/lifecycle": {
+      "description": "Workspaces opening, closing, changing and being removed, without their state (what a mod may follow).",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/WorkspaceLifecycle"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/LifecycleParams"
       }
     },
     "workspace/list": {
