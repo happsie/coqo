@@ -30,6 +30,7 @@
 //! Every call goes to the daemon (`threads/*`, `review/*`); the store takes
 //! in the thread each returns, and the feed brings the rest.
 
+pub mod body;
 pub mod card;
 pub mod overlay;
 

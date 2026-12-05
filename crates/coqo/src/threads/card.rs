@@ -12,18 +12,22 @@
 //!   comment's first line, cut short ([`first_line`]).
 //! - **Elements:** the gutter marker ([`marker`], [`marker_color`]), a
 //!   resolved thread folded to one line ([`resolved_row`]), the code an
-//!   outdated thread was written on ([`stale_code`]), and the cards' small
-//!   buttons ([`flat`], [`raised_button`]).
+//!   outdated thread was written on ([`stale_code`]), the cards' small
+//!   buttons ([`flat`], [`raised_button`], [`go_button`]), text fields
+//!   ([`field_box`]), avatars ([`avatar`]) and errors ([`error_line`]).
+//! - **The body** of a card, comments to footer, is one for both kinds of
+//!   thread: [`super::body`].
 
 use coqo_protocol::methods::{git::FileDiff, threads::ThreadLines};
 use coqo_ui::{
-    ActiveTokens as _,
+    ActiveTokens as _, Rgb,
     diff::Side,
     gpui::{
-        App, Div, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement,
-        ParentElement as _, SharedString, Stateful, Styled as _, div, px,
+        AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement as _,
+        IntoElement, ParentElement as _, SharedString, Stateful, Styled as _, div, px,
     },
-    widgets::{Icon, icon, raised},
+    input::PromptInput,
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, primary, raised},
 };
 
 /// Whether `diff` has line `line` (1-based) of `side`.
@@ -113,6 +117,91 @@ pub fn raised_button(
     )
     .id(id)
     .child(label.into())
+}
+
+/// The primary ("go") button, small.
+pub fn go_button(
+    id: ElementId,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    primary(
+        div()
+            .flex_none()
+            .px(px(14.))
+            .py(px(6.))
+            .rounded(px(9.))
+            .text_size(px(12.)),
+        cx,
+    )
+    .when(!enabled, |d| d.opacity(0.5))
+    .when(enabled, |d| d.cursor_pointer())
+    .id(id)
+    .child(label.into())
+}
+
+/// A failed write's error, on a card.
+pub fn error_line(id: ElementId, text: &str, cx: &App) -> AnyElement {
+    let p = &cx.tokens().palette;
+    div()
+        .id(id)
+        .test_support()
+        .px(px(14.))
+        .pb(px(8.))
+        .text_size(px(12.))
+        .text_color(p.rose.hsla())
+        .child(text.to_owned())
+        .into_any_element()
+}
+
+/// How a card's text fields look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldLook {
+    /// A hairline border: the local threads' fields.
+    Plain,
+    /// Full width, a stronger border and 12.5 px text: a pull request's.
+    Strong,
+}
+
+/// `input` in a card's field box.
+pub fn field_box(input: &Entity<PromptInput>, look: FieldLook, cx: &App) -> Div {
+    let p = &cx.tokens().palette;
+    let field = match look {
+        FieldLook::Plain => div()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.border.hsla())
+            .bg(p.panel.hsla())
+            .px(px(10.))
+            .py(px(6.)),
+        FieldLook::Strong => div()
+            .w_full()
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(10.))
+            .border_1()
+            .border_color(p.border_strong.hsla())
+            .bg(p.panel.hsla())
+            .text_size(px(12.5)),
+    };
+    field.child(input.clone())
+}
+
+/// An author's avatar: `letter` on a tint of `color`.
+pub fn avatar(letter: impl Into<SharedString>, color: Rgb) -> Div {
+    div()
+        .size(px(22.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.))
+        .bg(color.alpha(0.18))
+        .text_color(color.hsla())
+        .text_size(px(11.))
+        .font_weight(FontWeight::BOLD)
+        .child(letter.into())
 }
 
 /// A gutter marker's colour: sand while the thread has the user's pending
