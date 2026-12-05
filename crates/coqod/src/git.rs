@@ -51,9 +51,10 @@ use coqo_protocol::methods::git::{self as gm, GitChangeKind, GitChanges};
 use coqo_protocol::methods::workspace::{EventsParams, RootId, WorkspaceEvent, WorkspaceId};
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use futures_util::StreamExt as _;
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use notify::{EventKind, RecursiveMode};
 use tokio::sync::{Notify, watch};
 
+use crate::os_watch::{self, OsWatcher};
 use crate::workspace::WorkspaceService;
 use coqo_kernel::Registries;
 
@@ -1051,7 +1052,7 @@ fn worktrees_dir(d: &GitDirs) -> PathBuf {
 /// Watch the worktrees' folder again: it may have been made since the
 /// watch started (the first `git worktree add`), or removed and made again.
 /// Not from the watcher's callback, which runs on the watcher's own thread.
-fn rewatch_worktrees(dirs: &Mutex<Vec<GitDirs>>, watcher: &Mutex<Option<RecommendedWatcher>>) {
+fn rewatch_worktrees(dirs: &Mutex<Vec<GitDirs>>, watcher: &Mutex<Option<OsWatcher>>) {
     let folders: BTreeSet<PathBuf> = lock(dirs).iter().map(worktrees_dir).collect();
     let mut watcher = lock(watcher);
     let Some(w) = watcher.as_mut() else { return };
@@ -1067,7 +1068,7 @@ fn rewatch_worktrees(dirs: &Mutex<Vec<GitDirs>>, watcher: &Mutex<Option<Recommen
     }
 }
 
-fn watch_dirs(w: &mut impl notify::Watcher, d: &GitDirs) {
+fn watch_dirs(w: &mut dyn notify::Watcher, d: &GitDirs) {
     for (path, mode) in targets(d) {
         if path.exists()
             && let Err(e) = w.watch(&path, mode)
@@ -1081,7 +1082,7 @@ fn watch_dirs(w: &mut impl notify::Watcher, d: &GitDirs) {
 /// locked: `watch()` waits for notify's event thread, and that thread's
 /// callback locks `dirs` when an event for a watched path arrives
 /// (#655).
-fn watch_all(w: &mut impl notify::Watcher, dirs: &Mutex<Vec<GitDirs>>) {
+fn watch_all(w: &mut dyn notify::Watcher, dirs: &Mutex<Vec<GitDirs>>) {
     let known = lock(dirs).clone();
     for d in &known {
         watch_dirs(w, d);
@@ -1093,7 +1094,7 @@ fn watch_all(w: &mut impl notify::Watcher, dirs: &Mutex<Vec<GitDirs>>) {
 struct GitWatch {
     log: Arc<SeqLog<GitChanges>>,
     closed: watch::Sender<bool>,
-    _watcher: Arc<Mutex<Option<RecommendedWatcher>>>,
+    _watcher: Arc<Mutex<Option<OsWatcher>>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
@@ -1176,9 +1177,10 @@ impl GitWatch {
                     }
                 }
             };
-            match notify::recommended_watcher(cb) {
-                Ok(mut w) => {
-                    watch_all(&mut w, &dirs);
+            // Polling when the OS has no watcher left (#859).
+            match os_watch::start(cb, "git directories", None) {
+                Ok((mut w, _)) => {
+                    watch_all(w.as_mut(), &dirs);
                     Some(w)
                 }
                 Err(e) => {
@@ -1250,7 +1252,7 @@ impl GitWatch {
                     lock(&dirs).extend(found.iter().cloned());
                     if let Some(w) = lock(&watcher).as_mut() {
                         for d in &found {
-                            watch_dirs(w, d);
+                            watch_dirs(w.as_mut(), d);
                         }
                     }
                 }

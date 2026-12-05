@@ -50,6 +50,8 @@ mod watch;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -111,6 +113,9 @@ pub struct WorkspaceService {
     /// ask at once (the file index, the UI's `fs/changes`, `git/changes`,
     /// buffers) wait for one walk instead of each walking the tree (#608).
     starting: Mutex<HashMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Set when the daemon stops: no watcher starts after
+    /// [`Self::stop_watching`].
+    stopped: std::sync::atomic::AtomicBool,
     /// Watchers started so far (tests).
     #[cfg(test)]
     watchers_started: std::sync::atomic::AtomicUsize,
@@ -125,6 +130,56 @@ pub struct WorkspaceService {
     restores: Arc<Restores>,
     /// Each file index started, for what is built on it (the symbol index).
     indexes_started: tokio::sync::broadcast::Sender<(WorkspaceId, Arc<FileIndex>)>,
+    #[cfg(test)]
+    _alive: Alive,
+}
+
+/// What is alive (tests), by kind and folder: a stopped daemon must free
+/// its services and every workspace's file watcher, with the inotify
+/// instance each holds (#859).
+#[cfg(test)]
+static ALIVE: Mutex<BTreeMap<(&str, PathBuf), usize>> = Mutex::new(BTreeMap::new());
+
+/// Counts one `kind` at `path` in [`ALIVE`] while it lives.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct Alive(&'static str, PathBuf);
+
+#[cfg(test)]
+impl Alive {
+    /// A service on data folder `path`.
+    pub(crate) const SERVICE: &str = "service";
+    /// A watcher whose first root is `path`.
+    pub(crate) const WATCHER: &str = "watcher";
+
+    pub(crate) fn new(kind: &'static str, path: &Path) -> Self {
+        *ALIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((kind, path.to_owned()))
+            .or_default() += 1;
+        Self(kind, path.to_owned())
+    }
+
+    /// How many of `kind` at `path` are alive.
+    pub(crate) fn count(kind: &'static str, path: &Path) -> usize {
+        ALIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(kind, path.to_owned()))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+impl Drop for Alive {
+    fn drop(&mut self) {
+        let mut alive = ALIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = alive.get_mut(&(self.0, std::mem::take(&mut self.1))) {
+            *n -= 1;
+        }
+    }
 }
 
 fn now_ms() -> i64 {
@@ -188,6 +243,7 @@ impl WorkspaceService {
             head: tokio::sync::watch::channel(head).0,
             watchers: Mutex::default(),
             starting: Mutex::default(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             watchers_started: std::sync::atomic::AtomicUsize::new(0),
             indexes: Mutex::default(),
@@ -200,6 +256,8 @@ impl WorkspaceService {
                 dirs.root().join("undo"),
                 Restores::copies_by_default(),
             )),
+            #[cfg(test)]
+            _alive: Alive::new(Alive::SERVICE, dirs.root()),
             dirs,
         })
     }
@@ -337,6 +395,23 @@ impl WorkspaceService {
                     .map(|r| (r.id, PathBuf::from(&r.path)))
                     .collect(),
             );
+        }
+    }
+
+    /// Stop every watcher and file index for good: the daemon is stopping.
+    /// Each watcher holds an OS resource (an inotify instance on Linux, of
+    /// which a user has 128 by default), freed here rather than whenever the
+    /// last task holding the service ends, which in an in-process daemon's
+    /// runtime may be never (#859). Ending the watchers ends every
+    /// `fs/changes` feed, and with them the tasks that follow one.
+    pub(crate) fn stop_watching(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let watchers = std::mem::take(&mut *self.watchers());
+        drop(watchers);
+        let indexes = std::mem::take(&mut *self.indexes());
+        for index in indexes.into_values() {
+            index.stop();
         }
     }
 
@@ -1075,6 +1150,12 @@ impl WorkspaceService {
             Arc::clone(starting.entry(id.clone()).or_default())
         };
         let _starting = lock.lock().await;
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ErrorObject::new(
+                coqo_protocol::methods::codes::IO_ERROR,
+                "the daemon is stopping",
+            ));
+        }
         // Started while this caller waited.
         if let Some(w) = self.watchers().get(&id).cloned() {
             return Ok(w);

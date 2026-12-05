@@ -55,7 +55,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use coqo_lsp_client::registry::{self, InstallRecipe, Lookup, Resolution};
@@ -154,7 +154,10 @@ struct Inner {
     config: LangServersConfig,
     http: Result<Http, String>,
     settings: Option<Arc<SettingsService>>,
-    lsp: Mutex<Option<Arc<LspManager>>>,
+    /// Weak: the manager holds this service (as its install provider),
+    /// so a strong reference back would be an `Arc` cycle that keeps every
+    /// service alive after the daemon stops (#859).
+    lsp: Mutex<Weak<LspManager>>,
     /// For a workspace's roots, where its projects' own servers are.
     workspaces: Mutex<Option<Arc<WorkspaceService>>>,
     state: Mutex<State>,
@@ -213,7 +216,7 @@ impl LangServers {
                 config,
                 http,
                 settings,
-                lsp: Mutex::new(None),
+                lsp: Mutex::new(Weak::new()),
                 workspaces: Mutex::new(None),
                 state: Mutex::default(),
                 locks: Mutex::default(),
@@ -237,8 +240,8 @@ impl LangServers {
 
     /// Tell `manager` when a managed install changes, so its next start
     /// resolves the command again.
-    pub fn attach(&self, manager: Arc<LspManager>) {
-        *self.inner.lsp.lock().unwrap_or_else(|e| e.into_inner()) = Some(manager);
+    pub fn attach(&self, manager: &Arc<LspManager>) {
+        *self.inner.lsp.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(manager);
     }
 
     /// Look up workspaces' roots in `workspaces`, so a list for a workspace
@@ -277,7 +280,7 @@ impl LangServers {
             .lsp
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
+            .upgrade();
         if let Some(m) = lsp {
             m.forget_resolution(server);
         }
@@ -302,7 +305,7 @@ impl LangServers {
             .lsp
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
+            .upgrade();
         Lookup {
             user: self.user_command(id),
             path: self.inner.config.env.path.clone(),

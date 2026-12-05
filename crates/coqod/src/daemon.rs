@@ -590,4 +590,108 @@ mod tests {
         assert!(format!("{e:#}").starts_with("accept failed"), "{e:#}");
         assert!(!paths.socket().exists());
     }
+
+    /// A daemon that stopped frees its services, and with them each
+    /// workspace's file watchers. An `Arc` cycle among the services kept
+    /// them all, so every in-process daemon (the UI tests, one restarted in
+    /// the same process) held its watchers' inotify instances until the
+    /// process exited, and parallel test runs ran out of them (#859).
+    #[test]
+    fn a_stopped_daemon_frees_its_services_and_their_file_watchers() {
+        use coqo_protocol::daemon::{Shutdown, ShutdownParams};
+        use coqo_protocol::methods::{fs as fsm, git as gitm, workspace as wsm};
+        use futures_util::StreamExt as _;
+
+        use crate::workspace::Alive;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let root = project.canonicalize().unwrap();
+        let data = DataDirs::at(tmp.path().join("data"));
+        let data_root = data.root().to_owned();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let paths = DaemonPaths::at(tmp.path().join("run"));
+            let lock = acquire(&paths).unwrap();
+            let listener = bind(&paths).unwrap();
+            let policy = IdlePolicy {
+                stop_services_after: None,
+                exit_after: None,
+            };
+            let serving = tokio::spawn(serve_with(
+                paths.clone(),
+                data,
+                policy,
+                lock,
+                listener,
+                Trash::Folder(tmp.path().join("trash")),
+                tmp.path().join("config"),
+            ));
+            let (client, _) = connect(&paths, ClientConfig::new("coqod-tests", "test"))
+                .await
+                .unwrap();
+            let ws = client
+                .request::<wsm::Open>(wsm::OpenParams {
+                    path: Some(project.to_str().unwrap().to_owned()),
+                    ..wsm::OpenParams::default()
+                })
+                .await
+                .unwrap();
+            let mut changes = client
+                .subscribe::<fsm::Changes>(
+                    fsm::ChangesParams {
+                        workspace: ws.id.clone(),
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            let _git = client
+                .subscribe::<gitm::Changes>(gitm::ChangesParams { workspace: ws.id }, None)
+                .await
+                .unwrap();
+            // The watcher runs.
+            fs::write(project.join("new.txt"), "x").unwrap();
+            tokio::time::timeout(Duration::from_secs(10), changes.next())
+                .await
+                .expect("a batch of changes")
+                .expect("the feed is open")
+                .unwrap();
+            assert_eq!(Alive::count(Alive::SERVICE, &data_root), 1);
+            assert_eq!(Alive::count(Alive::WATCHER, &root), 1);
+
+            client
+                .request::<Shutdown>(ShutdownParams { force: true })
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(10), serving)
+                .await
+                .expect("the daemon stops")
+                .unwrap()
+                .unwrap();
+            // Stopping frees the watcher, though the runtime (a test daemon's,
+            // kept for the next one) still runs. Polled: it happens on
+            // another task.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Alive::count(Alive::WATCHER, &root) > 0 && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(
+                Alive::count(Alive::WATCHER, &root),
+                0,
+                "the watcher outlived the daemon"
+            );
+        });
+        drop(runtime);
+        assert_eq!(
+            Alive::count(Alive::SERVICE, &data_root),
+            0,
+            "the services outlived the daemon's runtime (an Arc cycle?)"
+        );
+    }
 }

@@ -210,6 +210,25 @@ impl Ui {
         });
     }
 
+    /// Wait until the bolt shows the server of `file` running. Format on
+    /// save and the hover's docs ask the server only then; turned on, it
+    /// first shows Installing while the daemon provides what the server
+    /// needs, which takes a while under load (#859).
+    fn wait_for_server(&mut self, file: &str) {
+        let (ws, _) = self.workspace().unwrap();
+        let name = file.rsplit('/').next().unwrap().to_owned();
+        self.wait_for("the file's server", |ui| {
+            ui.cx.read(|cx| {
+                crate::intellisense::language_for_file(cx, &ws, &name).is_some_and(|l| {
+                    matches!(
+                        l.state,
+                        ism::LanguageState::Ready | ism::LanguageState::Indexing
+                    )
+                })
+            })
+        });
+    }
+
     fn open(&mut self, path: &str) -> Entity<FileEditor> {
         let (workspace, root) = self.workspace().unwrap();
         let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
@@ -324,6 +343,7 @@ fn save_file_and_read(
     done: impl Fn(&str) -> bool,
 ) -> String {
     let path = ui.fixture.project.join(file);
+    ui.wait_for_server(file);
     // An edit, so the save has something to write.
     let editor = ui.cx.read(|cx| tab.read(cx).editor().cloned()).unwrap();
     ui.frame(|window, cx| {
@@ -426,6 +446,7 @@ fn hover_shows_the_message_the_docs_and_a_quick_fix_that_applies() {
     let cart = ui.open("src/main/kotlin/Cart.kt");
     let editor = editor_of(&mut ui, &cart);
     ui.wait_for("the squiggles", |ui| squiggled(ui, &editor).len() == 2);
+    ui.wait_for_server("src/main/kotlin/Cart.kt");
     let todo = CART.find("TODO").unwrap();
     ui.frame(|_, cx| editor.update(cx, |e, cx| e.show_hover(todo, cx)));
     ui.wait_for("the quick fix", |ui| {

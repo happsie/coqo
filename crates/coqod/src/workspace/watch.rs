@@ -5,7 +5,8 @@
 //! `notify` watches the roots: on Linux with one inotify watch per folder
 //! the ignore rules keep, so nothing inside an ignored folder is watched
 //! ([`dirs`], issue #308); on macOS and Windows with one recursive stream
-//! per root. Its callback only records changed paths in a bounded set and
+//! per root. When the OS has no watcher left, it polls the same watches
+//! instead ([`crate::os_watch`], #859). Its callback only records changed paths in a bounded set and
 //! wakes the debounce task, so a burst of events (a branch switch, a build)
 //! costs a hash insert each. Every debounce window the task turns the set into one
 //! [`FsChanges`] per root: paths made root-relative, deduplicated and sorted,
@@ -38,12 +39,13 @@ use coqo_protocol::methods::fs::FsChanges;
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
 use coqo_protocol::{ErrorObject, EventFeed, SeqLog};
 use futures_util::StreamExt;
+use notify::EventKind;
 use notify::event::{ModifyKind, RenameMode};
-use notify::{EventKind, RecommendedWatcher};
 use tokio::sync::{Notify, broadcast, watch};
 
 use self::dirs::Watches;
 use super::ignores::IgnoreCache;
+use crate::os_watch::{self, OsWatcher};
 use crate::path_moves::PathMove;
 
 /// Renames collected per window at most (more are dropped).
@@ -61,6 +63,12 @@ pub struct WatchConfig {
     pub max_paths: usize,
     /// Batches retained for subscribers that are catching up.
     pub retained_batches: usize,
+    /// Poll this often instead of asking the OS for notifications. `None`
+    /// asks the OS, and polls every [`POLL_INTERVAL`] only when it has no
+    /// watcher left (#859).
+    ///
+    /// [`POLL_INTERVAL`]: crate::os_watch::POLL_INTERVAL
+    pub poll: Option<Duration>,
 }
 
 impl Default for WatchConfig {
@@ -69,6 +77,7 @@ impl Default for WatchConfig {
             debounce: Duration::from_millis(100),
             max_paths: 10_000,
             retained_batches: 1024,
+            poll: None,
         }
     }
 }
@@ -188,7 +197,7 @@ impl Shared {
 }
 
 type RootList = Arc<Mutex<Vec<(RootId, PathBuf)>>>;
-type OsWatches = Arc<Mutex<Watches<RecommendedWatcher>>>;
+type OsWatches = Arc<Mutex<Watches<OsWatcher>>>;
 
 /// Watches one open workspace. Dropping it stops the watcher and ends every
 /// `fs/changes` subscription to it.
@@ -202,6 +211,8 @@ pub(crate) struct WorkspaceWatcher {
     shared: Arc<Shared>,
     closed: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
+    #[cfg(test)]
+    _alive: super::Alive,
 }
 
 impl Drop for WorkspaceWatcher {
@@ -219,6 +230,14 @@ impl WorkspaceWatcher {
         config: &WatchConfig,
         renames: RenameSink,
     ) -> notify::Result<Self> {
+        #[cfg(test)]
+        let alive = super::Alive::new(
+            super::Alive::WATCHER,
+            roots
+                .first()
+                .map(|(_, p)| p.as_path())
+                .unwrap_or(Path::new("")),
+        );
         let shared = Arc::new(Shared {
             pending: Mutex::default(),
             wake: Notify::new(),
@@ -226,7 +245,8 @@ impl WorkspaceWatcher {
             events: AtomicU64::new(0),
         });
         let cb = Arc::clone(&shared);
-        let watcher = notify::recommended_watcher(move |res| cb.record(res))?;
+        // Polling when the OS has no watcher left (#859).
+        let (watcher, _) = os_watch::start(move |res| cb.record(res), "a workspace", config.poll)?;
         let mut watches = Watches::new(watcher, dirs::PER_DIRECTORY);
         for (_, path) in &roots {
             watches.add_root(&roots, path, &ignores)?;
@@ -252,6 +272,8 @@ impl WorkspaceWatcher {
             shared,
             closed: watch::channel(false).0,
             task,
+            #[cfg(test)]
+            _alive: alive,
         })
     }
 
