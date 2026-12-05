@@ -96,7 +96,7 @@ What fails most:
 
 `permissions.coqo` gates Coqo's methods: reads are `workspace.read` (files, search, the workspaces), `git.read`, `agents.read` (chat sessions), `editor.read` (open files, selection) and `keychain` (the mod's own keys); writes are `edits.propose` (changes the user reviews), `workspace.write`, `git.write` (stage, commit), `questions.write` and `alerts.raise`. The guide's table lists every method under each. A mod that only talks to a web service needs none; name its hosts in `permissions.network` (shown to the user, not enforced). Prefer `edits.propose` to `workspace.write` when the user should see a change before it lands.
 
-`MOD_FORBIDDEN` (2809) means a grant is missing or a write path was refused (`.git`, `.coqo`, `.claude`, outside a root). Show its message in the view and tell the user which permission and why. Never work around it, for example by reading the workspace with `node:fs`: adding a permission is a manifest change the user consents to.
+`MOD_FORBIDDEN` (2809) means a grant is missing or a path was refused (`.git` or git's own folder, `.coqo`, `.claude`, outside a root; a direct write of `CLAUDE.md`, `AGENTS.md`, `.mcp.json` and the like, which only a proposal may change; a read under `.claude`). Show its message in the view and tell the user which permission and why. Never work around it, for example by reading the workspace with `node:fs`: adding a permission is a manifest change the user consents to.
 
 ## Settings and secrets
 
@@ -145,7 +145,7 @@ A public git repository with `coqo-mod.toml` at its root, or in a folder users n
 
 ## Rules every mod keeps
 
-- **The Claude policy**: never read Claude's credentials (`~/.claude`, Claude Code's keychain entries), never wrap or replace the `claude` binary, never proxy its traffic. Never write a `.claude` folder; Coqo refuses mod writes there.
+- **The Claude policy**: never read Claude's credentials (`~/.claude`, Claude Code's keychain entries), never wrap or replace the `claude` binary, never proxy its traffic. Never write a `.claude` folder; Coqo refuses mod writes there, and mod reads under `.claude` and `~/.claude.json`. Change `CLAUDE.md`, `AGENTS.md` or `.mcp.json` only through `mod/proposeEdit`.
 - Act only on the user's gesture, through the actions Coqo performs; never open things on your own.
 
 ## A worked example
