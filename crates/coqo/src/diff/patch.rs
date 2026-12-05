@@ -14,8 +14,8 @@ pub const HUNK_GAP: usize = 6;
 /// The unified patch of `diff`, with git's C-style path quoting and
 /// `\ No newline at end of file` markers.
 pub fn to_patch(diff: &FileDiff) -> String {
-    let a = coqo_git::quote_path(&format!("a/{}", diff.path));
-    let b = coqo_git::quote_path(&format!("b/{}", diff.path));
+    let a = quote(&format!("a/{}", diff.path));
+    let b = quote(&format!("b/{}", diff.path));
     let mut out = format!("diff --git {a} {b}\n");
     match (&diff.old, &diff.new) {
         (None, Some(new)) => out.push_str(&format!("new file mode {:o}\n", new.mode)),
@@ -83,6 +83,29 @@ fn range(start: u32, lines: u32) -> String {
     } else {
         format!("{start},{lines}")
     }
+}
+
+/// git's C-style quoting, for names git would quote.
+fn quote(name: &str) -> String {
+    let plain = name
+        .chars()
+        .all(|c| (c.is_ascii_graphic() && c != '"' && c != '\\') || c == ' ');
+    if plain {
+        return name.to_owned();
+    }
+    let mut q = String::from("\"");
+    for b in name.bytes() {
+        match b {
+            b'"' => q.push_str("\\\""),
+            b'\\' => q.push_str("\\\\"),
+            b'\t' => q.push_str("\\t"),
+            b'\n' => q.push_str("\\n"),
+            0x20..=0x7e => q.push(char::from(b)),
+            _ => q.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    q.push('"');
+    q
 }
 
 /// A run of changes a reviewer stages or unstages as one, grouped as
