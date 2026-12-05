@@ -11,9 +11,9 @@ use coqo_ui::{
     ActiveTokens as _, Rgb,
     gpui::{
         AnyElement, AnyWindowHandle, App, AppContext as _, BoxShadow, Context, Empty, Entity,
-        FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred,
-        div, hsla, point, prelude::FluentBuilder as _, px,
+        EntityId, FontWeight, Global, InteractiveElement as _, IntoElement, ParentElement as _,
+        Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+        deferred, div, hsla, point, prelude::FluentBuilder as _, px,
     },
     widgets::{Icon, TestSupportExt as _, icon, raised},
 };
@@ -40,6 +40,8 @@ pub struct BoltItem {
     part: Part,
     window: AnyWindowHandle,
     workspaces: Option<Entity<Workspaces>>,
+    /// The workspace this view holds in [`Bolt`].
+    watching: Option<WorkspaceId>,
     _observe: Vec<Subscription>,
 }
 
@@ -62,7 +64,10 @@ fn item(part: Part, window: &mut Window, cx: &mut App) -> AnyElement {
     }
     let workspaces = Workspaces::for_window(window, cx);
     let view = cx.new(|cx| {
-        let mut observe = vec![cx.observe(&bolt, |_, _, cx| cx.notify())];
+        let mut observe = vec![cx.observe(&bolt, |_, _, cx| cx.notify()), {
+            let id = cx.entity_id();
+            cx.on_release(move |this: &mut BoltItem, cx| this.release(id, cx))
+        }];
         if let Some(workspaces) = &workspaces {
             observe.push(
                 cx.subscribe(workspaces, |this: &mut BoltItem, _, event, cx| {
@@ -73,11 +78,12 @@ fn item(part: Part, window: &mut Window, cx: &mut App) -> AnyElement {
                 }),
             );
         }
-        let this = BoltItem {
+        let mut this = BoltItem {
             bolt,
             part,
             window: handle,
             workspaces,
+            watching: None,
             _observe: observe,
         };
         this.watch(cx);
@@ -110,9 +116,26 @@ impl BoltItem {
     }
 
     /// Follow the window's workspace's languages.
-    fn watch(&self, cx: &mut Context<Self>) {
-        if let Some(ws) = self.workspace(cx) {
-            self.bolt.update(cx, |b, cx| b.watch(ws, cx));
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        let ws = self.workspace(cx);
+        if ws == self.watching {
+            return;
+        }
+        let id = cx.entity_id();
+        let old = std::mem::replace(&mut self.watching, ws.clone());
+        self.bolt.update(cx, |b, cx| {
+            if let Some(ws) = ws {
+                b.watch(ws, id, cx);
+            }
+            if let Some(old) = old {
+                b.unwatch(&old, id, cx);
+            }
+        });
+    }
+
+    fn release(&mut self, id: EntityId, cx: &mut App) {
+        if let Some(ws) = self.watching.take() {
+            self.bolt.update(cx, |b, cx| b.unwatch(&ws, id, cx));
         }
     }
 }

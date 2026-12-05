@@ -69,6 +69,8 @@ pub struct AlertCenter {
     /// Sessions whose alerts are being marked read.
     marking: HashSet<SessionId>,
     notifier: Arc<dyn notify::Notifier>,
+    /// The OS notification of each unread alert; dropping one closes it.
+    shown: HashMap<AlertId, notify::Shown>,
     clicks: mpsc::UnboundedSender<AlertId>,
     _clicks: Task<()>,
     _feed: Entity<Resumable<AlertList, Alert>>,
@@ -131,6 +133,7 @@ impl AlertCenter {
                 }
                 Update::Event(event) => this.apply(event.event.clone(), cx),
             }
+            this.close_settled();
             cx.notify();
         })];
         let (clicks, mut clicked) = mpsc::unbounded();
@@ -151,6 +154,7 @@ impl AlertCenter {
             do_not_disturb: false,
             marking: HashSet::new(),
             notifier: notify::default_notifier(),
+            shown: HashMap::new(),
             clicks,
             _clicks: click_task,
             _feed: feed,
@@ -213,6 +217,7 @@ impl AlertCenter {
     fn apply(&mut self, alert: Alert, cx: &mut Context<Self>) {
         if alert.dismissed {
             self.alerts.remove(&alert.id);
+            self.close_settled();
             return;
         }
         let before = self.alerts.get(&alert.id);
@@ -223,23 +228,34 @@ impl AlertCenter {
             self.notify(&alert, focused, cx);
         }
         self.alerts.insert(alert.id, alert);
+        self.close_settled();
+    }
+
+    /// Close the OS notifications of alerts that aren't unread any more
+    /// (read, resolved, dismissed or gone).
+    fn close_settled(&mut self) {
+        let alerts = &self.alerts;
+        self.shown
+            .retain(|id, _| alerts.get(id).is_some_and(Alert::is_unread));
     }
 
     /// Raise an OS notification for the new `alert` if it should (see
     /// [`notify::should_notify`]). `focused`: a Coqo window has the focus.
-    fn notify(&self, alert: &Alert, focused: bool, cx: &App) {
+    fn notify(&mut self, alert: &Alert, focused: bool, cx: &App) {
         let enabled =
             crate::settings::get(cx).bool(crate::settings::ALERTS_SYSTEM_NOTIFICATIONS, None);
         if !notify::should_notify(alert, focused, enabled, self.do_not_disturb) {
             return;
         }
         let (clicks, id) = (self.clicks.clone(), alert.id);
-        self.notifier.notify(
+        let shown = self.notifier.notify(
             notify::Notice::of(alert),
             Box::new(move || {
                 clicks.unbounded_send(id).ok();
             }),
         );
+        // One per alert: a re-raised alert replaces (and closes) the old.
+        self.shown.insert(id, shown);
     }
 
     /// Use `notifier` for OS notifications, in tests.
@@ -296,6 +312,7 @@ impl AlertCenter {
                 a.read = true;
             }
         }
+        self.close_settled();
         cx.notify();
         self.send::<am::MarkRead>(
             MarkReadParams { ids, session: None },
@@ -341,6 +358,7 @@ impl AlertCenter {
             return;
         }
         if self.alerts.remove(&id).is_some() {
+            self.close_settled();
             cx.notify();
         }
         self.send::<am::Dismiss>(DismissParams { ids: vec![id] }, "dismiss the alert", cx);
@@ -352,6 +370,7 @@ impl AlertCenter {
             return;
         }
         self.alerts.clear();
+        self.close_settled();
         cx.notify();
         self.send::<am::DismissAll>(DismissAllParams::default(), "dismiss the alerts", cx);
     }

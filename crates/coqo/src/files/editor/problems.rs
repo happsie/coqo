@@ -85,7 +85,16 @@ impl FileEditor {
     ) {
         if let Some(problems) = Problems::global(cx) {
             let ws = self.workspace.clone();
-            problems.update(cx, |p, cx| p.watch(ws, cx));
+            let id = cx.entity_id();
+            problems.update(cx, |p, cx| p.watch(ws.clone(), id, cx));
+            // The last view to let go of a workspace stops its feed. Held
+            // for the editor's life, across the buffer closing and reopening.
+            if self._problems_hold.is_none() {
+                let held = problems.clone();
+                self._problems_hold = Some(cx.on_release(move |_, cx| {
+                    held.update(cx, |p, cx| p.unwatch(&ws, id, cx));
+                }));
+            }
             self._session_subscriptions
                 .push(cx.observe(&problems, |this, _, cx| this.sync_diagnostics(cx)));
         }

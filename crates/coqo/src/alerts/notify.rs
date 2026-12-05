@@ -46,11 +46,17 @@ impl Notice {
     }
 }
 
+/// A shown notification. Dropping it closes the notification, so the
+/// owner keeps one per unread alert and drops it when the alert is read or
+/// dismissed.
+pub type Shown = Box<dyn Send>;
+
 /// Sends OS notifications.
 pub trait Notifier: Send + Sync {
     /// Show `notice`; call `on_click` (from any thread) if the user clicks
-    /// it.
-    fn notify(&self, notice: Notice, on_click: Box<dyn FnOnce() + Send>);
+    /// it. The notification stays until the returned handle is dropped (or
+    /// the user closes it).
+    fn notify(&self, notice: Notice, on_click: Box<dyn FnOnce() + Send>) -> Shown;
 }
 
 /// Whether a new `alert` raises an OS notification: no Coqo window has the
@@ -68,7 +74,7 @@ pub fn default_notifier() -> Arc<dyn Notifier> {
     }
     #[cfg(not(test))]
     {
-        Arc::new(Desktop)
+        Arc::new(Desktop::new())
     }
 }
 
@@ -78,17 +84,104 @@ struct Silent;
 
 #[cfg(test)]
 impl Notifier for Silent {
-    fn notify(&self, _: Notice, _: Box<dyn FnOnce() + Send>) {}
+    fn notify(&self, _: Notice, _: Box<dyn FnOnce() + Send>) -> Shown {
+        Box::new(())
+    }
 }
+
+/// Most notifications a [`Desktop`] keeps open at once; showing one more
+/// closes the oldest. Each open one has a thread waiting for its click (the
+/// notification libraries only offer a blocking wait), so this bounds them.
+#[cfg(not(test))]
+const MAX_OPEN: usize = 8;
 
 /// The desktop's notification service, via `notify-rust`.
 #[cfg(not(test))]
-struct Desktop;
+struct Desktop {
+    open: std::sync::Mutex<std::collections::VecDeque<Arc<Slot>>>,
+}
+
+#[cfg(not(test))]
+impl Desktop {
+    fn new() -> Self {
+        Self {
+            open: std::sync::Mutex::new(std::collections::VecDeque::new()),
+        }
+    }
+}
+
+/// What a notification's thread and its [`Close`] guard share.
+#[cfg(not(test))]
+#[derive(Default)]
+struct Slot {
+    /// The notification was closed from our side.
+    closed: std::sync::atomic::AtomicBool,
+    /// The server's id for it, once shown (0 until then).
+    server_id: std::sync::atomic::AtomicU32,
+}
+
+#[cfg(not(test))]
+impl Slot {
+    /// Close the notification: replace it with one that expires at once,
+    /// which makes the server report it closed and ends the click wait.
+    fn close(&self) {
+        use std::sync::atomic::Ordering;
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let id = self.server_id.load(Ordering::SeqCst);
+        if id != 0 {
+            replace_with_expired(id);
+        }
+        // Not shown yet: the thread sees `closed` and closes it itself.
+    }
+}
+
+#[cfg(not(test))]
+fn replace_with_expired(id: u32) {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let mut n = notify_rust::Notification::new();
+        n.appname("Coqo")
+            .id(id)
+            .summary("")
+            .timeout(notify_rust::Timeout::Milliseconds(1))
+            .hint(notify_rust::Hint::Transient(true));
+        n.show().ok();
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let _ = id;
+}
+
+/// Closes the notification when dropped.
+#[cfg(not(test))]
+struct Close(Arc<Slot>);
+
+#[cfg(not(test))]
+impl Drop for Close {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
 
 #[cfg(not(test))]
 impl Notifier for Desktop {
-    fn notify(&self, notice: Notice, on_click: Box<dyn FnOnce() + Send>) {
-        // Showing and waiting for the click block, so one thread each.
+    fn notify(&self, notice: Notice, on_click: Box<dyn FnOnce() + Send>) -> Shown {
+        use std::sync::atomic::Ordering;
+        let slot = Arc::new(Slot::default());
+        {
+            let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            open.retain(|s| !s.closed.load(Ordering::SeqCst));
+            while open.len() >= MAX_OPEN {
+                if let Some(oldest) = open.pop_front() {
+                    oldest.close();
+                }
+            }
+            open.push_back(slot.clone());
+        }
+        let thread_slot = slot.clone();
+        // Showing (macOS) and waiting for the click block: a thread per
+        // open notification, ended when it is closed.
         let spawned = std::thread::Builder::new()
             .name("coqo-notification".into())
             .spawn(move || {
@@ -108,6 +201,9 @@ impl Notifier for Desktop {
                         }
                     });
                 }
+                if thread_slot.closed.load(Ordering::SeqCst) {
+                    return;
+                }
                 let mut n = notify_rust::Notification::new();
                 n.appname("Coqo").summary(&notice.title);
                 if let Some(summary) = &notice.summary {
@@ -120,16 +216,27 @@ impl Notifier for Desktop {
                         crate::windows::APP_ID.into(),
                     ));
                 match n.show() {
-                    Ok(handle) => handle.wait_for_action(move |action| {
-                        if action == "default" || action == "Open" {
-                            on_click();
+                    Ok(handle) => {
+                        #[cfg(all(unix, not(target_os = "macos")))]
+                        thread_slot.server_id.store(handle.id(), Ordering::SeqCst);
+                        // Closed while it was being shown.
+                        if thread_slot.closed.load(Ordering::SeqCst) {
+                            #[cfg(all(unix, not(target_os = "macos")))]
+                            handle.close();
+                            return;
                         }
-                    }),
+                        handle.wait_for_action(move |action| {
+                            if action == "default" || action == "Open" {
+                                on_click();
+                            }
+                        });
+                    }
                     Err(err) => eprintln!("coqo: couldn't show a notification: {err}"),
                 }
             });
         if let Err(err) = spawned {
             eprintln!("coqo: couldn't show a notification: {err}");
         }
+        Box::new(Close(slot))
     }
 }

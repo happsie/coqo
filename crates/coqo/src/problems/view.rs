@@ -13,9 +13,9 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, TabItem},
     gpui::{
-        AnyElement, AnyWindowHandle, App, AppContext as _, Context, Empty, Entity, FocusHandle,
-        Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+        AnyElement, AnyWindowHandle, App, AppContext as _, Context, Empty, Entity, EntityId,
+        FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
         prelude::FluentBuilder as _, px,
     },
     serde_json::Value,
@@ -50,6 +50,8 @@ struct StatusItem {
     problems: Entity<Problems>,
     window: AnyWindowHandle,
     workspaces: Option<Entity<Workspaces>>,
+    /// The workspace this view holds in [`Problems`].
+    watching: Option<WorkspaceId>,
     _observe: Vec<Subscription>,
 }
 
@@ -71,7 +73,10 @@ pub fn status_item(window: &mut Window, cx: &mut App) -> AnyElement {
     }
     let workspaces = Workspaces::for_window(window, cx);
     let view = cx.new(|cx| {
-        let mut observe = vec![cx.observe(&problems, |_, _, cx| cx.notify())];
+        let mut observe = vec![cx.observe(&problems, |_, _, cx| cx.notify()), {
+            let id = cx.entity_id();
+            cx.on_release(move |this: &mut StatusItem, cx| this.release(id, cx))
+        }];
         if let Some(workspaces) = &workspaces {
             observe.push(
                 cx.subscribe(workspaces, |this: &mut StatusItem, _, event, cx| {
@@ -82,10 +87,11 @@ pub fn status_item(window: &mut Window, cx: &mut App) -> AnyElement {
                 }),
             );
         }
-        let this = StatusItem {
+        let mut this = StatusItem {
             problems,
             window: handle,
             workspaces,
+            watching: None,
             _observe: observe,
         };
         this.watch(cx);
@@ -102,9 +108,27 @@ impl StatusItem {
         Some(self.workspaces.as_ref()?.read(cx).current()?.id.clone())
     }
 
-    fn watch(&self, cx: &mut Context<Self>) {
-        if let Some(ws) = self.workspace(cx) {
-            self.problems.update(cx, |p, cx| p.watch(ws, cx));
+    /// Follow the window's current workspace, and let go of the last one.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        let ws = self.workspace(cx);
+        if ws == self.watching {
+            return;
+        }
+        let id = cx.entity_id();
+        let old = std::mem::replace(&mut self.watching, ws.clone());
+        self.problems.update(cx, |p, cx| {
+            if let Some(ws) = ws {
+                p.watch(ws, id, cx);
+            }
+            if let Some(old) = old {
+                p.unwatch(&old, id, cx);
+            }
+        });
+    }
+
+    fn release(&mut self, id: EntityId, cx: &mut App) {
+        if let Some(ws) = self.watching.take() {
+            self.problems.update(cx, |p, cx| p.unwatch(&ws, id, cx));
         }
     }
 }

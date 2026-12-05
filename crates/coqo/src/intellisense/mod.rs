@@ -32,7 +32,9 @@ use coqo_protocol::methods::intellisense::{
 use coqo_protocol::methods::langservers::{self as lsm, ManagedServer};
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
-    gpui::{AnyWindowHandle, App, AppContext as _, Context, Entity, Global, Task, Window},
+    gpui::{
+        AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, Global, Task, Window,
+    },
     slots::{Slot, Slots},
 };
 use serde_json::json;
@@ -67,6 +69,9 @@ struct Entry {
 #[derive(Default)]
 pub struct Bolt {
     workspaces: HashMap<WorkspaceId, Entry>,
+    /// The views that follow each workspace; it is followed while any does.
+    /// Kept apart from `workspaces`: a reconnect rebuilds those.
+    holders: HashMap<WorkspaceId, HashSet<EntityId>>,
     /// Languages whose switch was flipped and not answered yet.
     pending: HashSet<(WorkspaceId, String)>,
     /// What `langservers/list` says about the servers (id to server): the
@@ -92,10 +97,16 @@ pub fn init(cx: &mut App) {
                 &daemon,
                 |this: &mut Bolt, _, event: &DaemonEvent, cx| {
                     if matches!(event, DaemonEvent::Connected) {
-                        let ids: Vec<WorkspaceId> = this.workspaces.keys().cloned().collect();
                         this.workspaces.clear();
-                        for id in ids {
-                            this.watch(id, cx);
+                        let held: Vec<(WorkspaceId, Vec<EntityId>)> = this
+                            .holders
+                            .iter()
+                            .map(|(ws, h)| (ws.clone(), h.iter().copied().collect()))
+                            .collect();
+                        for (ws, holders) in held {
+                            for holder in holders {
+                                this.watch(ws.clone(), holder, cx);
+                            }
                         }
                     }
                 },
@@ -329,9 +340,14 @@ impl Bolt {
         }
     }
 
-    /// Follow `workspace`'s languages (once): list them, and again on every
-    /// change.
-    pub fn watch(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+    /// `holder` (a view) follows `workspace`'s languages until it calls
+    /// [`unwatch`](Self::unwatch). They are followed once, however many
+    /// views hold them: listed, and again on every change.
+    pub fn watch(&mut self, workspace: WorkspaceId, holder: EntityId, cx: &mut Context<Self>) {
+        self.holders
+            .entry(workspace.clone())
+            .or_default()
+            .insert(holder);
         if self.workspaces.contains_key(&workspace) {
             return;
         }
@@ -406,6 +422,27 @@ impl Bolt {
             },
         );
         self.fetch(&workspace, cx);
+    }
+
+    /// `holder` no longer follows `workspace`; the last one to let go stops
+    /// its subscription and poll.
+    pub fn unwatch(&mut self, workspace: &WorkspaceId, holder: EntityId, cx: &mut Context<Self>) {
+        let Some(holders) = self.holders.get_mut(workspace) else {
+            return;
+        };
+        holders.remove(&holder);
+        if holders.is_empty() {
+            self.holders.remove(workspace);
+            if self.workspaces.remove(workspace).is_some() {
+                cx.notify();
+            }
+        }
+    }
+
+    /// Whether `workspace` is followed.
+    #[cfg(test)]
+    pub fn is_watching(&self, workspace: &WorkspaceId) -> bool {
+        self.holders.contains_key(workspace)
     }
 
     /// Ask the daemon for `workspace`'s languages.

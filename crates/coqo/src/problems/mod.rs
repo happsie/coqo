@@ -14,14 +14,14 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use coqo_protocol::methods::lsp::{
     self as lspm, Diagnostic, FileDiagnostics, LspEvent, Severity, Target,
 };
 use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
-    gpui::{App, AppContext as _, Context, Entity, Global, Subscription},
+    gpui::{App, AppContext as _, Context, Entity, EntityId, Global, Subscription},
     slots::{Slot, Slots},
 };
 
@@ -100,20 +100,37 @@ pub struct FileProblems {
 }
 
 impl FileProblems {
-    /// A sort key: workspace files by path first.
-    fn order(&self) -> (u8, String) {
-        match &self.target {
+    /// A sort key: workspace files by path first, then by server.
+    fn order(&self) -> Key {
+        let (kind, path) = match &self.target {
             Target::Workspace { root, path } => (0, format!("{}/{path}", root.0)),
             Target::External { path } => (1, path.clone()),
             Target::Virtual { name, .. } => (2, name.clone()),
+        };
+        (kind, path, self.server.clone())
+    }
+
+    fn counts(&self) -> Counts {
+        let mut counts = Counts::default();
+        for d in &self.diagnostics {
+            match Level::of(d) {
+                Level::Error => counts.errors += 1,
+                Level::Warning => counts.warnings += 1,
+                Level::Info => counts.info += 1,
+            }
         }
+        counts
     }
 }
 
-type Key = (String, Target);
+/// The order key of a file: see [`FileProblems::order`].
+type Key = (u8, String, String);
 
 struct Entry {
-    files: HashMap<Key, FileProblems>,
+    /// Kept in path order, so a push costs one insert, not a sort of all.
+    files: BTreeMap<Key, FileProblems>,
+    /// The counts of `files`, kept current by each push.
+    counts: Counts,
     /// The snapshot of `lsp/problems`, then `lsp/events` after it. Dropping
     /// it stops following; it resnapshots after a `RESUME_GAP`.
     _feed: Entity<Resumable<lspm::ProblemsResult, LspEvent>>,
@@ -124,6 +141,8 @@ struct Entry {
 #[derive(Default)]
 pub struct Problems {
     workspaces: HashMap<WorkspaceId, Entry>,
+    /// The views that follow each workspace; it is followed while any does.
+    holders: HashMap<WorkspaceId, HashSet<EntityId>>,
     /// The last [`FileProblems::generation`] given out.
     generation: u64,
 }
@@ -145,11 +164,17 @@ impl Problems {
         cx.try_global::<GlobalProblems>().map(|g| g.0.clone())
     }
 
-    /// Follow `workspace`'s diagnostics (once). It starts from the daemon's
+    /// `holder` (a view) follows `workspace`'s diagnostics, until it calls
+    /// [`unwatch`](Self::unwatch) (or is released: call it then). The
+    /// workspace is followed once, however many views hold it. It starts from the daemon's
     /// snapshot (`lsp/problems`), not from the start of the event log, which
     /// the daemon trims; it follows the log from there, and takes a fresh
     /// snapshot after a gap or a reconnect (see [`Resumable`]).
-    pub fn watch(&mut self, workspace: WorkspaceId, cx: &mut Context<Self>) {
+    pub fn watch(&mut self, workspace: WorkspaceId, holder: EntityId, cx: &mut Context<Self>) {
+        self.holders
+            .entry(workspace.clone())
+            .or_default()
+            .insert(holder);
         if self.workspaces.contains_key(&workspace) {
             return;
         }
@@ -177,11 +202,33 @@ impl Problems {
         self.workspaces.insert(
             workspace,
             Entry {
-                files: HashMap::new(),
+                files: BTreeMap::new(),
+                counts: Counts::default(),
                 _feed: feed,
                 _follow: follow,
             },
         );
+    }
+
+    /// `holder` no longer follows `workspace`; the last one to let go stops
+    /// the feed and frees its diagnostics.
+    pub fn unwatch(&mut self, workspace: &WorkspaceId, holder: EntityId, cx: &mut Context<Self>) {
+        let Some(holders) = self.holders.get_mut(workspace) else {
+            return;
+        };
+        holders.remove(&holder);
+        if holders.is_empty() {
+            self.holders.remove(workspace);
+            if self.workspaces.remove(workspace).is_some() {
+                cx.notify();
+            }
+        }
+    }
+
+    /// Whether `workspace` is followed.
+    #[cfg(test)]
+    pub fn is_watching(&self, workspace: &WorkspaceId) -> bool {
+        self.workspaces.contains_key(workspace)
     }
 
     /// A snapshot replaces everything known of `workspace`.
@@ -193,6 +240,7 @@ impl Problems {
     ) {
         if let Some(entry) = self.workspaces.get_mut(workspace) {
             entry.files.clear();
+            entry.counts = Counts::default();
         }
         for fd in files {
             self.received(workspace, fd, cx);
@@ -205,47 +253,45 @@ impl Problems {
             return;
         };
         self.generation += 1;
-        let key = (fd.server.clone(), fd.target.clone());
-        if fd.diagnostics.is_empty() {
-            entry.files.remove(&key);
+        let file = FileProblems {
+            target: fd.target,
+            uri: fd.uri,
+            server: fd.server,
+            rev: fd.rev,
+            generation: self.generation,
+            diagnostics: fd.diagnostics,
+        };
+        let key = file.order();
+        let old = if file.diagnostics.is_empty() {
+            entry.files.remove(&key)
         } else {
-            entry.files.insert(
-                key,
-                FileProblems {
-                    target: fd.target,
-                    uri: fd.uri,
-                    server: fd.server,
-                    rev: fd.rev,
-                    generation: self.generation,
-                    diagnostics: fd.diagnostics,
-                },
-            );
+            let new = file.counts();
+            entry.counts.errors += new.errors;
+            entry.counts.warnings += new.warnings;
+            entry.counts.info += new.info;
+            entry.files.insert(key, file)
+        };
+        if let Some(old) = old {
+            let old = old.counts();
+            entry.counts.errors -= old.errors;
+            entry.counts.warnings -= old.warnings;
+            entry.counts.info -= old.info;
         }
         cx.notify();
     }
 
     /// The files with problems, in path order.
     pub fn files(&self, workspace: &WorkspaceId) -> Vec<&FileProblems> {
-        let mut files: Vec<&FileProblems> = self
-            .workspaces
+        self.workspaces
             .get(workspace)
             .map(|e| e.files.values().collect())
-            .unwrap_or_default();
-        files.sort_by_key(|f| (f.order(), f.server.clone()));
-        files
+            .unwrap_or_default()
     }
 
     pub fn counts(&self, workspace: &WorkspaceId) -> Counts {
-        let mut counts = Counts::default();
-        for f in self.files(workspace) {
-            for d in &f.diagnostics {
-                match Level::of(d) {
-                    Level::Error => counts.errors += 1,
-                    Level::Warning => counts.warnings += 1,
-                    Level::Info => counts.info += 1,
-                }
-            }
-        }
-        counts
+        self.workspaces
+            .get(workspace)
+            .map(|e| e.counts)
+            .unwrap_or_default()
     }
 }

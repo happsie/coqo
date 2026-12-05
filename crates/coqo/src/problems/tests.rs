@@ -682,3 +682,107 @@ fn organize_imports_on_save_runs_before_format_and_is_skipped_without_one() {
     let got = save_file_and_read(&mut ui, &tab, file, |t| t.starts_with("import a.A"));
     assert_eq!(got, "import a.A\nimport b.B\n\nclass Imp {   \n}\n");
 }
+
+fn pushed(
+    path: &str,
+    server: &str,
+    severities: &[Option<coqo_protocol::methods::lsp::Severity>],
+) -> coqo_protocol::methods::lsp::FileDiagnostics {
+    use coqo_protocol::methods::lsp::{Diagnostic, FileDiagnostics, TextRange};
+    FileDiagnostics {
+        target: Target::Workspace {
+            root: RootId(1),
+            path: path.into(),
+        },
+        uri: format!("file:///{path}"),
+        server: server.into(),
+        rev: None,
+        diagnostics: severities
+            .iter()
+            .map(|severity| Diagnostic {
+                range: TextRange {
+                    start: Pos { line: 0, col: 0 },
+                    end: Pos { line: 0, col: 1 },
+                },
+                severity: *severity,
+                code: None,
+                source: None,
+                message: "m".into(),
+                tags: Vec::new(),
+                related: Vec::new(),
+                server: server.into(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn pushes_keep_the_files_in_path_order_and_the_counts_current() {
+    use coqo_protocol::methods::lsp::Severity;
+    let mut cx = TestAppContext::single();
+    let problems = cx.new(|_| Problems::default());
+    let ws = WorkspaceId("w".into());
+    cx.update(|cx| {
+        let holder = problems.entity_id();
+        problems.update(cx, |p, cx| {
+            p.watch(ws.clone(), holder, cx);
+            p.received(
+                &ws,
+                pushed("b.kt", "s", &[None, Some(Severity::Warning)]),
+                cx,
+            );
+            p.received(&ws, pushed("a.kt", "s", &[Some(Severity::Hint)]), cx);
+            p.received(&ws, pushed("a.kt", "other", &[None]), cx);
+        });
+        let p = problems.read(cx);
+        let order: Vec<_> = p
+            .files(&ws)
+            .iter()
+            .map(|f| (f.uri.clone(), f.server.clone()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("file:///a.kt".to_owned(), "other".to_owned()),
+                ("file:///a.kt".to_owned(), "s".to_owned()),
+                ("file:///b.kt".to_owned(), "s".to_owned()),
+            ]
+        );
+        let c = p.counts(&ws);
+        assert_eq!((c.errors, c.warnings, c.info), (2, 1, 1));
+
+        // A replaced set and a cleared one adjust the counts.
+        problems.update(cx, |p, cx| {
+            p.received(&ws, pushed("b.kt", "s", &[Some(Severity::Warning)]), cx);
+            p.received(&ws, pushed("a.kt", "other", &[]), cx);
+        });
+        let c = problems.read(cx).counts(&ws);
+        assert_eq!((c.errors, c.warnings, c.info), (0, 1, 1));
+        assert_eq!(problems.read(cx).files(&ws).len(), 2);
+    });
+}
+
+#[test]
+fn a_workspace_is_followed_until_its_last_view_lets_go() {
+    let mut cx = TestAppContext::single();
+    let problems = cx.new(|_| Problems::default());
+    let ws = WorkspaceId("w".into());
+    let other = WorkspaceId("x".into());
+    cx.update(|cx| {
+        let (one, two) = (cx.new(|_| ()).entity_id(), cx.new(|_| ()).entity_id());
+        problems.update(cx, |p, cx| {
+            p.watch(ws.clone(), one, cx);
+            p.watch(ws.clone(), two, cx);
+            p.watch(other.clone(), one, cx);
+        });
+        assert!(problems.read(cx).is_watching(&ws));
+        problems.update(cx, |p, cx| p.unwatch(&ws, one, cx));
+        assert!(
+            problems.read(cx).is_watching(&ws),
+            "one view still holds it"
+        );
+        problems.update(cx, |p, cx| p.unwatch(&ws, two, cx));
+        assert!(!problems.read(cx).is_watching(&ws), "the last let go");
+        assert!(problems.read(cx).is_watching(&other));
+    });
+}
