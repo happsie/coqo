@@ -802,6 +802,10 @@ impl ModQuestions for ModWrites {
         lock(&self.names).get(id).cloned()
     }
 
+    /// The mod's running process hears it, found by the mod's id: the
+    /// host registers a process before it reads anything the process sent
+    /// after its `initialize` answer, so a question asked first is answered
+    /// on it too (#1010). A mod that isn't running doesn't hear it.
     fn closed(&self, question: &Question) {
         let conn = lock(&self.conns)
             .get(&question.session.0)

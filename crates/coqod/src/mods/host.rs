@@ -12,7 +12,10 @@
 //!   `COQO_MOD_API`. Nothing else: no daemon token, no keys.
 //! - **Handshake:** `initialize`, answered within
 //!   [`HostConfig::initialize_timeout`] with the manifest's `api`; anything
-//!   else is `failed`, and the mod is stopped.
+//!   else is `failed`, and the mod is stopped. Nothing the mod sends after
+//!   its answer is read until the process is registered
+//!   ([`Host::connection`]) and the handler heard `connected`, so the
+//!   mod's first requests already find it by its id (#1010).
 //! - **Restarts:** the supervisor's [`RestartPolicy`] (on failure, 1 s
 //!   doubling to 30 s, at most 5 in a row, reset after 60 s of running);
 //!   after the last, `crashed`. A clean exit nobody asked for is `stopped`.
@@ -46,7 +49,7 @@ use coqo_protocol::modwire::{
     SettingsChangedParams, Shutdown, ShutdownParams,
 };
 use futures_util::future::{BoxFuture, join_all};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -288,7 +291,8 @@ impl Host {
     }
 
     /// The channel of mod `id`'s running process, once its handshake is
-    /// done; `None` while it starts, restarts, or is down.
+    /// done; `None` while it starts, restarts, or is down. Set before
+    /// anything the process sent after its `initialize` answer is handled.
     pub fn connection(&self, id: &str) -> Option<Arc<ModConn>> {
         self.started().get(id)?.shared.conn()
     }
@@ -534,10 +538,16 @@ struct Driver {
     max_restarts: Option<u32>,
 }
 
-/// A process's handshake: done (with the settings it was given), failed
-/// (why), or its process went away.
+/// A process's handshake: done (with the settings it was given, and what
+/// lets its channel read on), failed (why), or its process went away.
 enum Handshake {
-    Done(SettingsChangedParams),
+    /// Nothing the mod sent after its `initialize` answer is read until
+    /// `release` is sent (or dropped): the driver sends it once the process
+    /// is registered and the handler heard `connected` (#1010).
+    Done {
+        given: SettingsChangedParams,
+        release: oneshot::Sender<()>,
+    },
     Failed(String),
     Gone,
 }
@@ -704,7 +714,7 @@ impl Driver {
                         continue;
                     };
                     match result {
-                        Handshake::Done(given) => {
+                        Handshake::Done { given, release } => {
                             self.log.coqo(LogLevel::Info, "Running");
                             *self.shared.settings.lock().unwrap_or_else(|e| e.into_inner()) = Some(given);
                             self.shared.set_conn(Some(Arc::clone(&conn)));
@@ -725,6 +735,9 @@ impl Driver {
                             if let Some(conn) = self.shared.conn() {
                                 self.handler().connected(&conn);
                             }
+                            // Only now may what it sent after its answer be
+                            // read: a lookup by its id finds it.
+                            let _ = release.send(());
                         }
                         Handshake::Failed(why) => {
                             failed = true;
@@ -780,8 +793,9 @@ impl Driver {
 }
 
 /// `initialize` on a new process, with the mod's settings as they are now;
-/// the answer goes to the driver. The params are never logged: they may
-/// hold a secret.
+/// the answer goes to the driver. Once the mod answered, its channel reads
+/// nothing more until the driver released it ([`Handshake::Done`]). The
+/// params are never logged: they may hold a secret.
 async fn handshake(
     conn: Arc<ModConn>,
     mut params: InitializeParams,
@@ -796,8 +810,9 @@ async fn handshake(
     };
     params.settings = given.settings.clone();
     params.missing = given.missing.clone();
-    let result = match conn.call::<Initialize>(params, timeout).await {
-        Ok(answer) if answer.api == want => Handshake::Done(given),
+    let (release, hold) = oneshot::channel();
+    let result = match conn.call_holding::<Initialize>(params, timeout, hold).await {
+        Ok(answer) if answer.api == want => Handshake::Done { given, release },
         Ok(answer) => Handshake::Failed(format!(
             "it speaks mod API {}, but its manifest says {want}",
             answer.api
@@ -825,7 +840,120 @@ fn kill_group(pid: u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{OnceLock, Weak};
+
+    use serde_json::{Value, json};
+
     use super::*;
+    use crate::mods::ModChanges;
+
+    /// What [`Probe`] saw when the mod's first request came: whether the
+    /// handler had heard `connected` for its process, and whether the host
+    /// found the process by the mod's id.
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        connected: bool,
+        found: bool,
+    }
+
+    /// A handler that, on the mod's request, looks its process up by id as
+    /// `question/answered` and `edit/resolved` do.
+    #[derive(Debug, Default)]
+    struct Probe {
+        host: OnceLock<Weak<Host>>,
+        connected: Mutex<Vec<Arc<ModConn>>>,
+        seen: Mutex<Option<oneshot::Sender<Seen>>>,
+    }
+
+    impl ModHandler for Probe {
+        fn connected(&self, conn: &Arc<ModConn>) {
+            self.connected.lock().unwrap().push(Arc::clone(conn));
+        }
+
+        fn request(
+            &self,
+            conn: &Arc<ModConn>,
+            _method: String,
+            _params: Option<Value>,
+        ) -> BoxFuture<'static, Result<Value, coqo_protocol::ErrorObject>> {
+            let connected = self
+                .connected
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|c| Arc::ptr_eq(c, conn));
+            let found = self
+                .host
+                .get()
+                .and_then(Weak::upgrade)
+                .and_then(|host| host.connection(conn.id()))
+                .is_some_and(|c| Arc::ptr_eq(&c, conn));
+            if let Some(seen) = self.seen.lock().unwrap().take() {
+                let _ = seen.send(Seen { connected, found });
+            }
+            Box::pin(std::future::ready(Ok(json!({}))))
+        }
+    }
+
+    /// #1010: the request a mod sends right after its `initialize` answer
+    /// (in the same write) is handled once the host registered the process:
+    /// the handler heard `connected`, and a lookup by the mod's id finds it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_request_after_initialize_finds_the_process_by_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("mod");
+        std::fs::create_dir_all(&dir).unwrap();
+        // The answer and the first request in one write; then the answers
+        // to the probe and to `shutdown`.
+        std::fs::write(
+            dir.join("mod.sh"),
+            r#"IFS= read -r initialize
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"api":1}}' '{"jsonrpc":"2.0","id":1,"method":"probe"}'
+IFS= read -r probed
+IFS= read -r shutdown
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
+"#,
+        )
+        .unwrap();
+        let manifest = coqo_mods::manifest::parse(
+            r#"
+api = 1
+id = "me.probe"
+name = "Probe"
+version = "0.1.0"
+description = "Asks at once."
+run = ["sh", "mod.sh"]
+"#,
+        )
+        .manifest
+        .expect("a valid manifest");
+        let host = Host::new(ModChanges::new(), HostConfig::default());
+        let probe = Arc::new(Probe::default());
+        probe.host.set(Arc::downgrade(&host)).unwrap();
+        let (tx, seen) = oneshot::channel();
+        *probe.seen.lock().unwrap() = Some(tx);
+        host.set_handler(Arc::clone(&probe) as Arc<dyn ModHandler>);
+        host.start(ModLaunch {
+            id: "me.probe".into(),
+            dir,
+            data_dir: tmp.path().join("data"),
+            manifest: Arc::new(manifest),
+            granted: Vec::new(),
+            consent_sha256: "0".repeat(64),
+        });
+        let seen = tokio::time::timeout(Duration::from_secs(10), seen)
+            .await
+            .expect("the mod's request arrives")
+            .unwrap();
+        assert_eq!(
+            seen,
+            Seen {
+                connected: true,
+                found: true
+            }
+        );
+        host.stop("me.probe").await;
+    }
 
     #[test]
     fn the_defaults_are_the_adrs() {
