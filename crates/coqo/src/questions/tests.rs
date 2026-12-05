@@ -14,7 +14,7 @@ use coqo_client::connect;
 use coqo_protocol::{
     Client, ClientConfig,
     methods::{
-        agents::SessionUpdate,
+        agents::{self as agm, SessionUpdate},
         editor::LineRange,
         questions::{CreateParams, NewAnchor, NewOption, WatchParams},
     },

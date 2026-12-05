@@ -369,7 +369,7 @@ impl ReviewState {
             .iter()
             .find(|c| c.strength == ChangeStrength::Write)
             .or_else(|| self.changed_by.first())?;
-        let name = self.store.read(cx).provider_label(Some(&c.provider));
+        let name = self.store.read(cx).provider_label(Some(&c.provider), cx);
         Some(match c.title.as_deref().filter(|t| !t.is_empty()) {
             Some(title) => format!("made by {name} in \"{title}\""),
             None => format!("made by {name}"),
@@ -479,7 +479,7 @@ impl ReviewState {
         };
         match target {
             AskTarget::Session(id) => store.agent_name(&id, cx),
-            AskTarget::New => store.provider_label(Some(chat::PREFERRED_PROVIDER)),
+            AskTarget::New => store.provider_label(Some(chat::PREFERRED_PROVIDER), cx),
         }
     }
 

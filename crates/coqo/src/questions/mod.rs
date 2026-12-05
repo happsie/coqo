@@ -38,14 +38,13 @@ pub mod panel;
 pub mod popover;
 pub mod thread;
 
-use std::{
-    collections::HashMap,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashMap;
+
+use crate::providers::ProviderNames;
 
 pub use coqo_protocol::methods::questions::FindingLevel;
 use coqo_protocol::methods::{
-    agents::{self as agm, SessionId},
+    agents::SessionId,
     questions::{
         self as qm, AnchorStatus, AnswerParams, ChangesParams, ListParams, Question,
         QuestionAnchor, QuestionId, QuestionKind, QuestionList, QuestionParams, QuestionStatus,
@@ -148,10 +147,7 @@ pub struct WorkspaceQuestions {
     workspace: WorkspaceId,
     questions: HashMap<QuestionId, Question>,
     loaded: bool,
-    /// Provider names by id, for the popover's "Claude · …".
-    providers: HashMap<String, String>,
     _feed: Entity<Resumable<QuestionList, Question>>,
-    _providers: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -201,17 +197,20 @@ impl WorkspaceQuestions {
         };
         let feed =
             cx.new(|cx| Resumable::follow::<qm::List, qm::Changes>(list, |l| l.seq, topic, cx));
-        let subscriptions = vec![cx.subscribe(&feed, |this, _, update, cx| match update {
-            Update::Snapshot(list) => this.replace(list.questions.clone(), cx),
-            Update::Event(event) => this.received(event.event.clone(), cx),
-        })];
+        // The popover names the asking agent: redraw when the names arrive.
+        let names = ProviderNames::get_or_init(cx);
+        let subscriptions = vec![
+            cx.subscribe(&feed, |this, _, update, cx| match update {
+                Update::Snapshot(list) => this.replace(list.questions.clone(), cx),
+                Update::Event(event) => this.received(event.event.clone(), cx),
+            }),
+            cx.observe(&names, |_, _, cx| cx.notify()),
+        ];
         Self {
             workspace,
             questions: HashMap::new(),
             loaded: false,
-            providers: HashMap::new(),
             _feed: feed,
-            _providers: None,
             _subscriptions: subscriptions,
         }
     }
@@ -285,15 +284,7 @@ impl WorkspaceQuestions {
     /// The asking agent and session: "Claude · Volume discount".
     pub fn asker(&self, session: &SessionId, cx: &App) -> String {
         let info = ChatList::global(cx).and_then(|l| l.read(cx).info(session).cloned());
-        let provider = info
-            .as_ref()
-            .map(|i| {
-                self.providers
-                    .get(&i.provider)
-                    .cloned()
-                    .unwrap_or_else(|| i.provider.clone())
-            })
-            .unwrap_or_else(|| "Agent".to_owned());
+        let provider = crate::providers::name_of(info.as_ref().map(|i| i.provider.as_str()), cx);
         match info.and_then(|i| i.title) {
             Some(title) => format!("{provider} · {title}"),
             None => provider,
@@ -324,9 +315,6 @@ impl WorkspaceQuestions {
     fn replace(&mut self, questions: Vec<Question>, cx: &mut Context<Self>) {
         self.questions = questions.into_iter().map(|q| (q.id, q)).collect();
         self.loaded = true;
-        if self.providers.is_empty() {
-            self.load_providers(cx);
-        }
         cx.emit(QuestionsEvent::Changed);
         cx.notify();
     }
@@ -345,22 +333,6 @@ impl WorkspaceQuestions {
             cx.emit(QuestionsEvent::Waiting(id));
         }
         cx.notify();
-    }
-
-    fn load_providers(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Daemon::global(cx) else {
-            return;
-        };
-        let providers = daemon.read(cx).request::<agm::Providers>(());
-        self._providers = Some(cx.spawn(async move |this, cx| {
-            if let Ok(list) = providers.await {
-                this.update(cx, |this, cx| {
-                    this.providers = list.into_iter().map(|p| (p.id, p.name)).collect();
-                    cx.notify();
-                })
-                .ok();
-            }
-        }));
     }
 
     /// List `root`/`path`'s questions again (after `buffer/open`, so their
@@ -587,10 +559,7 @@ fn note_color(q: &Question, cx: &App) -> Rgb {
 
 /// "3 min ago" for Unix milliseconds.
 pub fn ago(ms: i64) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    let secs = (now - ms).max(0) / 1000;
+    let secs = (crate::alerts::now_ms() - ms).max(0) / 1000;
     match secs {
         0..60 => "just now".to_owned(),
         60..3600 => format!("{} min ago", secs / 60),
@@ -601,10 +570,7 @@ pub fn ago(ms: i64) -> String {
 
 /// "3m" for the pane's cards.
 pub fn ago_short(ms: i64) -> String {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    let secs = (now - ms).max(0) / 1000;
+    let secs = (crate::alerts::now_ms() - ms).max(0) / 1000;
     match secs {
         0..60 => "now".to_owned(),
         60..3600 => format!("{}m", secs / 60),

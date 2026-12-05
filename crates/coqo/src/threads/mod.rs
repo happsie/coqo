@@ -37,8 +37,10 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 
+use crate::providers::ProviderNames;
+
 use coqo_protocol::methods::{
-    agents::{self as agm, AgentState, SessionId, SessionInfo},
+    agents::{AgentState, SessionId, SessionInfo},
     threads::{
         self as tm, Author, ChangesParams, CommentId, CommentParams, CreateParams,
         EditCommentParams, ListParams, ReplyParams, ReviewParams, SendReviewParams, Thread,
@@ -193,13 +195,6 @@ pub struct SentReview {
     pub at: i64,
 }
 
-/// Now, Unix milliseconds.
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
 /// Whether a session is in a turn, as the chat list has it.
 pub fn in_turn(info: &SessionInfo) -> bool {
     !info.closed
@@ -240,8 +235,6 @@ pub struct WorkspaceThreads {
     loaded: bool,
     /// Reviews whose turn is still running.
     sent: Vec<SentReview>,
-    /// Provider names by id, for agents' replies.
-    providers: HashMap<String, String>,
     /// File tabs show resolved threads too (#258).
     show_resolved: bool,
     _feed: Entity<Resumable<ThreadList, ThreadEvent>>,
@@ -249,7 +242,6 @@ pub struct WorkspaceThreads {
     /// must not bring them back.
     deleted: HashSet<ThreadId>,
     _relist: Option<Task<()>>,
-    _providers: Option<Task<()>>,
     /// Follows the chat list while a review is out.
     _chats: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -313,45 +305,30 @@ impl WorkspaceThreads {
             threads: HashMap::new(),
             loaded: false,
             sent: Vec::new(),
-            providers: HashMap::new(),
             show_resolved: false,
             _feed: feed,
             deleted: HashSet::new(),
             _relist: None,
-            _providers: None,
             _chats: None,
             _subscriptions: subscriptions,
         };
-        this.load_providers(cx);
+        // Replies name their agent: redraw when the names arrive.
+        let names = ProviderNames::get_or_init(cx);
+        this._subscriptions
+            .push(cx.observe(&names, |_, _, cx| cx.notify()));
         this
-    }
-
-    fn load_providers(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Daemon::global(cx) else {
-            return;
-        };
-        let providers = daemon.read(cx).request::<agm::Providers>(());
-        self._providers = Some(cx.spawn(async move |this, cx| {
-            if let Ok(list) = providers.await {
-                this.update(cx, |this, cx| {
-                    this.providers = list.into_iter().map(|p| (p.id, p.name)).collect();
-                    cx.notify();
-                })
-                .ok();
-            }
-        }));
     }
 
     /// The name an agent session's replies show: its provider's ("Claude").
     pub fn agent_name(&self, session: &SessionId, cx: &App) -> String {
         let provider =
             ChatList::global(cx).and_then(|l| l.read(cx).info(session).map(|i| i.provider.clone()));
-        provider_name(provider.as_deref(), &self.providers)
+        crate::providers::name_of(provider.as_deref(), cx)
     }
 
     /// The name of `provider` ("Claude"), for the send button.
-    pub fn provider_label(&self, provider: Option<&str>) -> String {
-        provider_name(provider, &self.providers)
+    pub fn provider_label(&self, provider: Option<&str>, cx: &App) -> String {
+        crate::providers::name_of(provider, cx)
     }
 
     /// The review sent from `diff` whose turn still runs.
@@ -415,12 +392,10 @@ impl WorkspaceThreads {
                 threads: threads.into_iter().map(|t| (t.id, t)).collect(),
                 loaded: true,
                 sent: Vec::new(),
-                providers: [("claude-acp".to_owned(), "Claude".to_owned())].into(),
                 show_resolved: false,
                 _feed: feed,
                 deleted: HashSet::new(),
                 _relist: None,
-                _providers: None,
                 _chats: None,
                 _subscriptions: Vec::new(),
             }
@@ -544,23 +519,6 @@ impl WorkspaceThreads {
                     .ok();
             }
         }));
-    }
-}
-
-/// A provider's display name: from `names` (the daemon's), else its id
-/// capitalized, else "Agent".
-pub(crate) fn provider_name(provider: Option<&str>, names: &HashMap<String, String>) -> String {
-    let Some(provider) = provider else {
-        return "Agent".into();
-    };
-    if let Some(name) = names.get(provider) {
-        return name.clone();
-    }
-    let base = provider.strip_suffix("-acp").unwrap_or(provider);
-    let mut c = base.chars();
-    match c.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
-        None => "Agent".into(),
     }
 }
 
@@ -700,7 +658,7 @@ pub fn send_review(
         return Task::ready(Err(DaemonError::NotConnected));
     };
     let workspace = store.read(cx).workspace().clone();
-    let at = now_ms();
+    let at = crate::alerts::now_ms();
     let call = daemon.read(cx).request::<tm::SendReview>(SendReviewParams {
         workspace,
         diff: diff.clone(),
