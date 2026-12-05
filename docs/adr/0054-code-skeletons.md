@@ -89,11 +89,11 @@ There is no check that the code compiles, and none that each body has a `TODO(sk
 
 - **It is the shared diff view.** The review is board 4's review surface (`DiffView`, ADR 0021) over a `SkeletonDiffSource`: the files as they are against the proposed texts, with a skeleton overlay for decisions, comments and the pseudo-code tint, as the walkthrough player shows a change. There is one code-review renderer, not one per feature. The text-row renderer of #610/#656 is removed.
 - **Each element is a file of that diff**, read-only. Unchanged runs are folded. `TODO(skeleton):` blocks are tinted as pseudo-code, set apart from the real code.
-- **Seen** is every changed line of the element on screen for about a second, or the user's tick (ADR 0035 Decision 9, as amended by #752). The tick is the diff view's *viewed* checkbox in its file list, so there is one seen control. A removed file is seen by its header.
-- **Decisions** are in-code cards on their `at` line, as before. Approve waits for every answer and every element seen. The daemon enforces this.
-- **Comments** go on any line of the proposed text.
+- **Seen** is every changed line of the element on screen for about a second, or the user's tick (ADR 0035 Decision 9, as amended by #752). The tick is the diff view's *viewed* checkbox in its file list, so there is one seen control, and that file list is the outline. A removed or only moved file is seen by its header.
+- **Decisions** are in-code cards on their `at` line, or on the element's first change without one (under the header of a removed file), as before. Approve waits for every answer and every element seen. The daemon enforces this.
+- **Comments** go on any line of the proposed text, or on the whole file.
 - **Editing is editing the code.** A file can be switched to an editor on its proposed text, as the walkthrough player switches between editor and diff. The user's text is the element's draft, kept by the daemon (`skeletons/edit { element, stub }`), never written to a file before approval. The outcome's `edits` are unified diffs of the draft against the proposal.
-- **The side panel** keeps what is the skeleton's own: the intent, and the decisions with how many are answered.
+- **The side panel** keeps what is the skeleton's own: the intent, the decisions with how many are answered, and the proposing session's open questions.
 - **Size.** The review suggests a split above about **8 files or 400 changed lines**.
 - **Revisions.** A new revision shows each element against the one before it. Unchanged elements keep their seen mark, as ADR 0036 had.
 
