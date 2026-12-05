@@ -2903,6 +2903,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.resolve_mouse_position(event.position);
 
         if M::on_click(self, event, offset, window, cx) {
+            // Coqo patch (#1036): the click was taken (a Ctrl/Cmd+click on a
+            // word); it starts no drag, so pointer movement before the
+            // release must not select from the caret to the pointer.
+            self.selecting = false;
             return;
         }
 

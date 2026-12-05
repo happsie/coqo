@@ -27,7 +27,7 @@
 //!   registration for `**/*.conf`, and a `workspace/configuration` request.
 //!
 //! Scripted behaviour: hovering the word `slow` takes five seconds unless
-//! cancelled; the definition of `BROKEN` is an error; a change inserting `CRASH_NOW` makes it exit with code 3;
+//! cancelled; the definition of `BROKEN` is an error and `NOWHERE` has none; a change inserting `CRASH_NOW` makes it exit with code 3;
 //! a change inserting `READY_NOW` sends the `--on-ready-now` notifications.
 //! Test-only requests: `mock/documentText {uri}` → `{text, version}`,
 //! `mock/state` → `{config, init_options, cancelled, log, args}` (every
@@ -507,6 +507,9 @@ impl Mock {
                 if word == "BROKEN" {
                     self.send(&json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": "internal error: BROKEN"}}));
                     return None;
+                }
+                if word == "NOWHERE" {
+                    return Some(Value::Null);
                 }
                 let origin = self.range(&self.text_of(&uri)?, l, a, b);
                 if let Some(target) = self.defines.get(&word) {

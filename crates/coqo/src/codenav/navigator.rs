@@ -148,6 +148,9 @@ pub struct Navigator {
     busy: Option<NavKind>,
     /// A definition request is a peek, shown here.
     peek_at: Option<Point<Pixels>>,
+    /// The request in flight is for the usages of the declaration that was
+    /// asked for its definition (#1036).
+    usages: bool,
     overlay: Option<Overlay>,
     _request: Option<Task<()>>,
     _busy_timer: Option<Task<()>>,
@@ -235,6 +238,12 @@ fn useful_one(kind: NavKind, origin: &Origin, location: &Location) -> bool {
     kind == NavKind::References || !is_at(location, origin)
 }
 
+/// Whether `locations`, the answer to a definition asked at `origin`, say
+/// that `origin` is the definition itself.
+fn declares(kind: NavKind, origin: &Origin, locations: &[Location]) -> bool {
+    kind == NavKind::Definition && locations.iter().any(|l| is_at(l, origin))
+}
+
 /// `locations` worth going to: the symbol's own definition is no answer to
 /// "go to definition".
 fn useful(kind: NavKind, origin: &Origin, locations: Vec<Location>) -> Vec<Location> {
@@ -273,6 +282,7 @@ impl Navigator {
             _busy_timer: None,
             _notice_timer: None,
             last_source: None,
+            usages: false,
         });
         // A picker or a peek doesn't outlive the window's focus.
         nav.update(cx, |_, cx| {
@@ -346,7 +356,9 @@ impl Navigator {
         self.busy.is_some()
     }
 
-    /// Ask where `kind` of the symbol at `origin` is, and go there.
+    /// Ask where `kind` of the symbol at `origin` is, and go there. A
+    /// definition asked on the symbol's own declaration shows its usages
+    /// (#1036): the only one is gone to, several are picked from.
     pub fn go(
         &mut self,
         kind: NavKind,
@@ -354,6 +366,20 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ask(kind, origin, false, window, cx);
+    }
+
+    /// [`Self::go`]; `usages` when the references are those of the
+    /// declaration at `origin`, asked for its definition.
+    fn ask(
+        &mut self,
+        kind: NavKind,
+        origin: Origin,
+        usages: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.usages = usages;
         self.generation += 1;
         let generation = self.generation;
         self.overlay = None;
@@ -390,6 +416,9 @@ impl Navigator {
         }));
         let server = lang.map(|l| l.server);
         self._request = Some(cx.spawn_in(window, async move |this, cx| {
+            // A server answered a definition with the place asked at: this
+            // is the declaration.
+            let mut declared_here = false;
             let answer = match (route, request) {
                 // Running but not Ready (starting, or loading the project):
                 // the server often knows already. rust-analyzer answers
@@ -403,6 +432,7 @@ impl Navigator {
                         _ => None,
                     };
                     let early = early.and_then(|result| {
+                        declared_here |= declares(kind, &origin, &result.locations);
                         let locations = useful(kind, &origin, result.locations);
                         (!locations.is_empty()).then_some((locations, result.problems))
                     });
@@ -428,6 +458,7 @@ impl Navigator {
                 (Route::Server, None) => Answer::Superseded,
                 (Route::Server, Some(request)) => match request.await {
                     Ok(result) => {
+                        declared_here |= declares(kind, &origin, &result.locations);
                         let locations = useful(kind, &origin, result.locations);
                         // Nothing, from a server that failed or could not
                         // load the project (its bolt row says why): the
@@ -527,6 +558,21 @@ impl Navigator {
                 }
                 this._request = None;
                 this.busy = None;
+                // Its own declaration, and nowhere else to go: its usages.
+                let nowhere = match &answer {
+                    Answer::Server { locations, .. } => locations.is_empty(),
+                    Answer::Index { found, .. } => {
+                        declared_here |= found
+                            .as_ref()
+                            .is_some_and(|f| declares(kind, &origin, &f.locations));
+                        !has_answer(kind, &origin, found.as_ref())
+                    }
+                    Answer::Failed(_) | Answer::Superseded => false,
+                };
+                if declared_here && nowhere {
+                    this.ask(NavKind::References, origin, true, window, cx);
+                    return;
+                }
                 this.answered(kind, origin, answer, window, cx);
                 cx.notify();
             })
@@ -661,6 +707,30 @@ impl Navigator {
         if !locations.is_empty() {
             // The status bar says who answered, a jump included.
             self.last_source = Some((kind, source.clone()));
+        }
+        if kind == NavKind::References && self.usages {
+            // The declaration's usages: the declaration is not one.
+            let locations: Vec<_> = locations
+                .into_iter()
+                .filter(|l| !is_at(l, &origin))
+                .collect();
+            match locations.len() {
+                0 => self.show_notice(
+                    NavNotice {
+                        text: match &origin.word {
+                            Some(word) => format!("No usages of {word} found"),
+                            None => "No usages found".to_owned(),
+                        }
+                        .into(),
+                        bolt: false,
+                    },
+                    window,
+                    cx,
+                ),
+                1 => self.jump(&origin.workspace, &locations[0], Some(from), window, cx),
+                _ => self.show_picker(kind, origin, locations, approximate, source, window, cx),
+            }
+            return;
         }
         if kind == NavKind::References {
             let notice = self.notice().cloned();
@@ -1385,7 +1455,10 @@ impl Render for Navigator {
             }),
         };
         let Some(content) = content else {
-            return div().id("nav-overlay").into_any_element();
+            // Out of the workbench's column, as the overlay is: an empty
+            // child in it takes a gap, and the status bar would move when
+            // a notice shows and goes (#1036).
+            return div().id("nav-overlay").absolute().into_any_element();
         };
         deferred(
             div()
