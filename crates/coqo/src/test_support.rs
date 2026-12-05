@@ -459,11 +459,18 @@ impl AgentDaemon {
         provider: &ScriptedProvider,
         extra: impl FnOnce(Router, &AgentServices) -> Router,
     ) -> Self {
-        Self::serve_with(dir, provider, true, Some(Box::new(extra)))
+        Self::serve_with(dir, provider, true, Some(Box::new(extra)), false)
+    }
+
+    /// [`Self::start`], with a daemon that refuses every change to alerts
+    /// (mark read, dismiss, settings) but still lists them and feeds their
+    /// changes.
+    pub fn refusing_alert_edits(dir: &Path, provider: &ScriptedProvider) -> Self {
+        Self::serve_with(dir, provider, false, None, true)
     }
 
     fn serve(dir: &Path, provider: &ScriptedProvider, review: bool) -> Self {
-        Self::serve_with(dir, provider, review, None)
+        Self::serve_with(dir, provider, review, None, false)
     }
 
     fn serve_with(
@@ -471,6 +478,7 @@ impl AgentDaemon {
         provider: &ScriptedProvider,
         review: bool,
         extra: Option<ExtraRoutes<'_>>,
+        refuse_alert_edits: bool,
     ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -600,7 +608,11 @@ impl AgentDaemon {
         let router = coqod::skeletons::register(router, skeletons);
         let router = coqod::walkthroughs::register(router, walkthroughs);
         let router = coqod::buffers::register(router, buffers);
-        let router = coqod::alerts::register(router, alerts);
+        let router = if refuse_alert_edits {
+            refuse_alert_edits_on(coqod::alerts::register_reads(router, alerts))
+        } else {
+            coqod::alerts::register(router, alerts)
+        };
         let server = Server::new(router, ServerConfig::new("coqod", "test"));
         RuntimeDir::create(paths.runtime_dir()).unwrap();
         let listener = tokio::net::UnixListener::bind(paths.socket()).unwrap();
@@ -624,6 +636,25 @@ impl AgentDaemon {
             f(client).await
         })
     }
+}
+
+/// The alert edits, every one refused.
+fn refuse_alert_edits_on(router: Router) -> Router {
+    use coqo_protocol::{Access, ErrorObject, methods::alerts as am};
+    let refuse = || ErrorObject::internal("the daemon refuses this change");
+    router
+        .method_with::<am::MarkRead, _, _>(Access::daemon(), move |_, _| {
+            std::future::ready(Err(refuse()))
+        })
+        .method_with::<am::Dismiss, _, _>(Access::daemon(), move |_, _| {
+            std::future::ready(Err(refuse()))
+        })
+        .method_with::<am::DismissAll, _, _>(Access::daemon(), move |_, _| {
+            std::future::ready(Err(refuse()))
+        })
+        .method_with::<am::SetSettings, _, _>(Access::daemon(), move |_, _| {
+            std::future::ready(Err(refuse()))
+        })
 }
 
 /// Every diff and walkthrough shortcut letter, typed one key at a time into

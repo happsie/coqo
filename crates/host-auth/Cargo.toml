@@ -16,7 +16,6 @@ coqo-secrets = { path = "../secrets" }
 # (as coqo-updater does), with the OS's root certificates.
 http = "1"
 http-body-util = "0.1"
-hyper = { version = "1", default-features = false, features = ["client", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "tokio"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

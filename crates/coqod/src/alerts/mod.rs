@@ -712,17 +712,33 @@ pub fn open(
 
 /// Register `alerts/*` on `router`.
 pub fn register(router: Router, svc: Arc<AlertService>) -> Router {
+    register_edits(register_reads(router, Arc::clone(&svc)), svc)
+}
+
+/// The alert list, the settings read and the change feed.
+pub fn register_reads(router: Router, svc: Arc<AlertService>) -> Router {
     let list = Arc::clone(&svc);
-    let read = Arc::clone(&svc);
-    let dismiss = Arc::clone(&svc);
-    let dismiss_all = Arc::clone(&svc);
     let get_settings = Arc::clone(&svc);
-    let set_settings = Arc::clone(&svc);
     let changes = svc;
     router
         .method_with::<am::List, _, _>(Access::daemon(), move |_ctx, p| {
             std::future::ready(list.list(p))
         })
+        .method_with::<am::GetSettings, _, _>(Access::daemon(), move |_ctx, ()| {
+            std::future::ready(Ok(get_settings.get_settings()))
+        })
+        .topic_with::<am::Changes, _, _>(Access::daemon(), move |_ctx, p, since| {
+            std::future::ready(changes.changes(p, since))
+        })
+}
+
+/// What changes alerts: mark read, dismiss, dismiss all and the settings.
+pub fn register_edits(router: Router, svc: Arc<AlertService>) -> Router {
+    let read = Arc::clone(&svc);
+    let dismiss = Arc::clone(&svc);
+    let dismiss_all = Arc::clone(&svc);
+    let set_settings = svc;
+    router
         .method_with::<am::MarkRead, _, _>(Access::daemon(), move |_ctx, p| {
             std::future::ready(read.mark_read(p))
         })
@@ -732,13 +748,7 @@ pub fn register(router: Router, svc: Arc<AlertService>) -> Router {
         .method_with::<am::DismissAll, _, _>(Access::daemon(), move |_ctx, p| {
             std::future::ready(dismiss_all.dismiss_all(p))
         })
-        .method_with::<am::GetSettings, _, _>(Access::daemon(), move |_ctx, ()| {
-            std::future::ready(Ok(get_settings.get_settings()))
-        })
         .method_with::<am::SetSettings, _, _>(Access::daemon(), move |_ctx, p| {
             std::future::ready(set_settings.set_settings(p))
-        })
-        .topic_with::<am::Changes, _, _>(Access::daemon(), move |_ctx, p, since| {
-            std::future::ready(changes.changes(p, since))
         })
 }
