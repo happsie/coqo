@@ -42,14 +42,15 @@ use coqo_protocol::methods::{
 };
 use coqo_ui::{
     ActiveTokens as _,
+    collapse::{self, Fold, SharedCollapse},
     diff::{DiffMode, LineRange, LineRef, Side},
     dock::{AnyTab, TabItem},
     editor::CodeEditor,
     gpui::{
         AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-        Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-        div, prelude::FluentBuilder as _, px,
+        Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
+        ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+        Task, Window, div, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     serde_json::{Value, json},
@@ -86,6 +87,9 @@ pub const TICK: Duration = Duration::from_millis(200);
 const MAX_STEP: Duration = Duration::from_millis(500);
 /// Lines shown above a line the review goes to.
 const REVEAL_CONTEXT: usize = 2;
+/// The side panel folds on its own in a tab narrower than this (#769,
+/// #871): on a laptop screen the code and its decision cards need the room.
+const SIDE_FOLD_BELOW: Pixels = px(1200.);
 
 // ---- the tab ------------------------------------------------------------------
 
@@ -193,6 +197,8 @@ pub struct SkeletonReview {
     notice: Option<String>,
     busy: Option<Busy>,
     side_scroll: ScrollHandle,
+    /// Whether the side panel is folded away (#871).
+    side_fold: SharedCollapse,
     /// Time on screen, by probe key.
     seen_time: HashMap<String, Duration>,
     /// Elements reported seen (and maybe not yet in the daemon's copy).
@@ -279,6 +285,7 @@ impl SkeletonReview {
             notice: None,
             busy: None,
             side_scroll: ScrollHandle::new(),
+            side_fold: SharedCollapse::default(),
             seen_time: HashMap::new(),
             reported: HashSet::new(),
             unmarked: HashSet::new(),
@@ -1225,7 +1232,7 @@ impl SkeletonReview {
         let input = cx.new(|cx| {
             let mut input = PromptInput::new(
                 "e.g. B, and log a warning when it happens",
-                2,
+                1,
                 6,
                 window,
                 cx,
@@ -2117,7 +2124,53 @@ impl SkeletonReview {
 
     /// Beside the code: the intent, the decisions, the agent's open
     /// questions, and an older revision's steps.
+    /// Fold or unfold the side panel, as the user asked.
+    fn set_side_folded(&mut self, folded: bool, cx: &mut Context<Self>) {
+        let mut c = self.side_fold.get();
+        c.set(folded);
+        self.side_fold.set(c);
+        cx.notify();
+    }
+
+    /// The folded side panel: a slim strip with the button that unfolds it,
+    /// and how many decisions are answered.
+    fn render_side_folded(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let answered = s.decisions.iter().filter(|d| d.answer.is_some()).count();
+        div()
+            .id("skeleton-side-folded")
+            .test_support()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .p(px(6.))
+            .rounded(px(14.))
+            .bg(p.panel_raised.hsla())
+            .child(collapse::toggle(
+                "skeleton-side-unfold",
+                Fold::Side,
+                true,
+                cx.listener(|this, _, _, cx| this.set_side_folded(false, cx)),
+                cx,
+            ))
+            .when(!s.decisions.is_empty(), |strip| {
+                strip.child(
+                    div()
+                        .text_size(m.text_xs)
+                        .text_color(p.text_muted.hsla())
+                        .child(format!("{answered}/{}", s.decisions.len())),
+                )
+            })
+            .into_any_element()
+    }
+
     fn render_side(&self, s: &Skeleton, cx: &mut Context<Self>) -> AnyElement {
+        if self.side_fold.get().collapsed() {
+            return self.render_side_folded(s, cx);
+        }
         let p = cx.tokens().palette.clone();
         let summary = s.summary.trim().to_owned();
         // The rows keep their height and the panel scrolls.
@@ -2126,12 +2179,19 @@ impl SkeletonReview {
             .child(
                 div()
                     .flex()
-                    .items_baseline()
                     .justify_between()
                     .gap(px(12.))
+                    .items_center()
                     .px(px(8.))
                     .pb(px(4.))
-                    .child(section_label("Intent", cx).px_0()),
+                    .child(section_label("Intent", cx).px_0())
+                    .child(collapse::toggle(
+                        "skeleton-side-fold",
+                        Fold::Side,
+                        false,
+                        cx.listener(|this, _, _, cx| this.set_side_folded(true, cx)),
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -2618,6 +2678,12 @@ impl Render for SkeletonReview {
             .id("skeleton-review")
             .test_support()
             .track_focus(&self.focus)
+            .relative()
+            .child(collapse::probe(
+                self.side_fold.clone(),
+                cx.entity_id(),
+                |size| size.width < SIDE_FOLD_BELOW,
+            ))
             .size_full()
             .flex()
             .flex_col()

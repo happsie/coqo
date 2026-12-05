@@ -157,6 +157,15 @@ struct Ui {
 }
 
 fn open_ui(project: &Path, daemon: &AgentDaemon) -> Ui {
+    open_ui_sized(project, daemon, size(px(1600.), px(1100.)))
+}
+
+/// [`open_ui`] in a window of `window_size`.
+fn open_ui_sized(
+    project: &Path,
+    daemon: &AgentDaemon,
+    window_size: coqo_ui::gpui::Size<coqo_ui::gpui::Pixels>,
+) -> Ui {
     let cx = TestAppContext::single();
     cx.executor().allow_parking();
     let config_paths = daemon.paths.clone();
@@ -171,7 +180,7 @@ fn open_ui(project: &Path, daemon: &AgentDaemon) -> Ui {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::default(),
-                size: size(px(1600.), px(1100.)),
+                size: window_size,
             })),
             ..Default::default()
         };
@@ -392,6 +401,11 @@ fn fixture() -> (tempfile::TempDir, PathBuf, AgentDaemon) {
 /// A session of the fake agent in the UI's workspace.
 fn session(ui: &mut Ui, daemon: &AgentDaemon, project: &Path) -> SessionId {
     let ws = ui.workspace().unwrap();
+    session_in(ws, daemon, project)
+}
+
+/// A session of the fake agent in workspace `ws`.
+fn session_in(ws: WorkspaceId, daemon: &AgentDaemon, project: &Path) -> SessionId {
     let cwd = project.to_string_lossy().into_owned();
     daemon.with_client(async move |client| {
         client
@@ -411,8 +425,19 @@ fn session(ui: &mut Ui, daemon: &AgentDaemon, project: &Path) -> SessionId {
 
 /// The agent proposes `draft` (the next revision of the session's skeleton).
 fn propose(ui: &mut Ui, daemon: &AgentDaemon, session: &SessionId, draft: Value) -> SkeletonId {
+    let ws = ui.workspace().unwrap();
+    propose_in(ws, daemon, session, draft)
+}
+
+/// [`propose`] in workspace `ws`.
+fn propose_in(
+    ws: WorkspaceId,
+    daemon: &AgentDaemon,
+    session: &SessionId,
+    draft: Value,
+) -> SkeletonId {
     let params = CreateSkeletonParams {
-        workspace: ui.workspace().unwrap(),
+        workspace: ws,
         session: session.0.clone(),
         skeleton: draft,
     };
@@ -815,6 +840,45 @@ fn a_decision_opens_at_its_line_and_done_goes_on_to_the_next() {
     ui.wait_for("open again", |ui| ui.exists("skeleton-decision"));
     ui.click(("skeleton-decision-marker", 1usize));
     ui.wait_for("closed again", |ui| !ui.exists("skeleton-decision"));
+}
+
+#[test]
+fn a_decision_card_fits_the_diff_on_a_small_screen() {
+    // A 1440×900 laptop screen (#871): the side panel folds on its own, and
+    // a decision with four options (the most the skill asks for) shows its
+    // Done without a scroll.
+    let (_tmp, project, daemon) = fixture();
+    let mut ui = open_ui_sized(&project, &daemon, size(px(1440.), px(900.)));
+    let session = session(&mut ui, &daemon, &project);
+    let mut d = draft(POLICY);
+    d["decisions"][0]["question"] =
+        json!("Do pending refunds count against what is left to refund on the order?");
+    d["decisions"][0]["options"] = json!([
+        "Count pending and settled refunds",
+        "Settled refunds only",
+        "Pending ones only once they are older than a day",
+        "Ask the payment gateway each time",
+    ]);
+    let id = propose(&mut ui, &daemon, &session, d);
+    ui.open_review(&id);
+    ui.wait_for("d1's card", |ui| ui.exists("skeleton-decision-done"));
+    assert!(ui.exists("skeleton-side-folded"), "the side panel folds");
+    ui.frame(|window, _| {
+        let body = window.find("diff-body").bounds();
+        let done = window.find("skeleton-decision-done").bounds();
+        assert!(
+            body.contains(&done.origin) && body.contains(&done.bottom_right()),
+            "Done {done:?} is out of the diff body {body:?}"
+        );
+    });
+
+    // It unfolds by hand, and stays so while the window keeps its size.
+    ui.click("skeleton-side-unfold");
+    ui.wait_for("the side panel", |ui| ui.exists("skeleton-side"));
+    ui.pass(Duration::from_millis(400));
+    assert!(ui.exists("skeleton-side"));
+    ui.click("skeleton-side-fold");
+    ui.wait_for("folded again", |ui| ui.exists("skeleton-side-folded"));
 }
 
 /// Comment `text` on new-side lines `lines` of `path`, through the diff's
@@ -1368,4 +1432,113 @@ fn the_proposing_sessions_questions_show_beside_the_code() {
     });
     assert!(ui.exists("skeleton-questions-count"));
     assert!(ui.exists(("skeleton-question-card", 0usize)));
+}
+
+// ---- screenshots ----------------------------------------------------------------------
+
+/// Renders the review on a 1440×900 screen, its first decision open, offscreen
+/// to PNGs for `docs/design/screenshots/` (#871). Needs a GPU:
+/// `COQO_SHOT_DIR=<dir> cargo test -p coqo --bin coqo -- --ignored skeleton_screenshots`.
+#[test]
+#[ignore = "needs a GPU; run manually"]
+fn skeleton_screenshots() {
+    use std::sync::Arc;
+
+    use coqo_ui::{
+        CoqoAssets,
+        gpui::{AppContext as _, HeadlessAppContext, platform},
+    };
+
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let (_tmp, project, daemon) = fixture();
+        let mut cx = HeadlessAppContext::with_platform(
+            platform::current_platform(true).text_system(),
+            Arc::new(CoqoAssets),
+            platform::current_headless_renderer,
+        );
+        cx.allow_parking();
+        let paths = daemon.paths.clone();
+        let folder = project.clone();
+        let (handle, shell) = cx
+            .update(|cx| {
+                coqo_ui::init(appearance, cx);
+                let mut config = DaemonConfig::at(paths);
+                config.spawn = false;
+                daemon::init(config, cx);
+                workspace::init(Some(folder), cx);
+                crate::shell::init(cx);
+                coqo_ui::open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds {
+                            origin: Point::default(),
+                            size: size(px(1440.), px(900.)),
+                        })),
+                        focus: false,
+                        show: false,
+                        ..Default::default()
+                    },
+                    cx,
+                    |window, cx| {
+                        let store = Rc::new(MemoryLayoutStore::default());
+                        cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
+                    },
+                )
+            })
+            .expect("open window");
+        let settle = |cx: &mut HeadlessAppContext, done: &dyn Fn(&App) -> bool| {
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+                if cx.update(|cx| done(cx)) {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "timed out");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let ws = |cx: &App| Some(Workspaces::global(cx)?.read(cx).current()?.id.clone());
+        settle(&mut cx, &|cx| ws(cx).is_some());
+        let ws = cx.update(|cx| ws(cx)).unwrap();
+        let session = session_in(ws.clone(), &daemon, &project);
+        let mut d = draft(POLICY);
+        d["decisions"][0]["options"] = json!([
+            "Count pending and settled refunds",
+            "Settled refunds only",
+            "Ask the payment gateway each time",
+        ]);
+        let id = propose_in(ws, &daemon, &session, d);
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_action(Box::new(OpenSkeletonReview { id: id.0.clone() }), cx)
+        })
+        .unwrap();
+        let dock = cx.update(|cx| shell.read(cx).dock().clone());
+        let review = |cx: &App| {
+            let dock = dock.read(cx);
+            let tab = dock.find_tab(review::KIND, &review::key(&id), cx)?;
+            dock.tab(tab)?.downcast::<SkeletonReview>()
+        };
+        settle(&mut cx, &|cx| {
+            review(cx).is_some_and(|r| r.read(cx).shown_decision().is_some())
+        });
+        // The proposal's toast would cover the footer.
+        cx.update_window(handle, |_, window, cx| {
+            if window.try_find("alerts-toast-later").is_some() {
+                window.click("alerts-toast-later", cx);
+            }
+        })
+        .unwrap();
+        for _ in 0..20 {
+            settle(&mut cx, &|_| true);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let image = cx.capture_screenshot(handle).expect("screenshot");
+        let path = dir.join(format!("skeleton-review-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
 }

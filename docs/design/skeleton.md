@@ -29,6 +29,10 @@ The skeleton adds no tokens. Its code is drawn by the shared diff view (board 4,
 
 The review is a workbench tab, "Skeleton · <title>", with the `list-tree` icon in `blue`. It opens from the chat card, from the alert, and from the session panel. The tab is the `panel` card at the panel radius. Inside it, top to bottom: the header, banners, the side panel beside the code, and the footer.
 
+![The review on a 1440×900 screen: the side panel folded, a decision open at its line](screenshots/skeleton-review-dark.png)
+
+![The same in the light appearance](screenshots/skeleton-review-light.png)
+
 ### Header
 
 - **Left:** "Skeleton review · <title>" at 15 px semibold. Under it, at 12 px in `text_muted`: `r1 · proposed by Claude in "<chat>" · nothing is written until you approve`.
@@ -49,6 +53,8 @@ Under the header, each a card at radius 14 with a 8 % fill and a 30 % hairline o
 
 A 280 px `panel_raised` card, radius 14, left of the code. It scrolls on its own, and its rows keep their height.
 
+- **It folds** (#769, #871): the `panel-left-close` button beside `INTENT` folds it to a slim strip with the `panel-left-open` button and "answered/total" decisions. It folds on its own in a tab narrower than 1200 px, so on a 1440×900 screen the code and its decision cards get the room; a choice the user makes holds until the tab's width crosses that again.
+
 - **Intent:** the `INTENT` section label, the counts ("3 files · +40 −3 · 2 decisions", 11.5 px `text_subtle`), and the proposal's `summary` rendered as markdown at 13 px.
 - **Decisions:** a `DECISIONS` label with "n of m answered", then one 24 px line per decision, radius 10: the mark (`◆` `sand` while open, `✓` `sage` once answered), the question (ellipsised) and the answer's letter in `sage` or `open` in `sand`. The question in full, the file and the answer are in the tooltip. A click opens the decision's card at its line.
   - An unanswered row is `sand` 8 % with a `sand` 30 % hairline; an answered one is `surface`; the open one is `surface_selected` with a `sand` 50 % hairline.
@@ -62,7 +68,7 @@ The code is board 4's review surface, the shared diff view (`crate::diff::DiffVi
 - **The file list is the outline.** A row per file in proposal order, with the change letter and counts of every diff. Its **viewed** tick is the seen mark: "n of m seen" heads the list. A row's badge says `◆2` (`sand`) for decisions still open on the file, `edited` (`blue`) when the user edited it, and `r2` (`text_subtle`) for a file the revision changed.
 - **Pseudo-code is set apart.** The `TODO(skeleton):` blocks of the proposed text (the marked line comment and the line comments right under it, in `//`, `#` or `--`) have a `blue` 8 % tint over the add tint, so the reader tells intent from real code at a glance.
 - **A decision** is a `◆` in the gutter of its line (`sand`, `✓` `sage` once answered); the line is its `at` line of the proposed text, or the file's first change. A click on it opens its card under the line, and a second click closes it. While the card is open the line has a 3 px `sand` bar and outline over a `sand` 8 % fill (#529). A decision on a removed file sits under the file's header.
-- **The decision card** is the board-2 card: the `sand` DECISION badge, "Claude · skeleton r1 · <declaration>", "Needed to approve", a close button, the question and the element's role, lettered option cards, "Or answer in your own words" (with **Clear answer** once answered), **Open in chat**, "Your answer goes to Claude with the review", and **Done**. A click on an option answers; typing answers in the user's words. **Done** closes it and opens the next decision still open. The first unanswered decision is open when a revision opens.
+- **The decision card** is the board-2 card, kept compact so it fits a laptop screen's diff (#871): the `sand` DECISION badge, "Claude · skeleton r1 · <declaration>" (the element's role in its tooltip), "Needed to approve", a close button, the question, lettered option rows, "Or answer in your own words" with **Clear answer** once answered and **Open in chat** on the right, then the one-line field (it grows as the user writes) with **Done** beside it ("Your answer goes to Claude with the review" in its tooltip). A click on an option answers; typing answers in the user's words. **Done** closes it and opens the next decision still open. The first unanswered decision is open when a revision opens.
 - **Comments** go on any lines: the diff's `+` beside a line, or on a selection. A comment on lines of the proposed text sits under its last line, and the lines get a `sand` 8 % tint; old lines alone comment on the whole file, under its header. The card is the board-4 thread card: "You · lines 8–9", the `PENDING` pill, the text, "Goes to Claude when you send the review back", **Edit** and **Discard**.
 - **The file's header** has, on the right, "edited by you" (`blue`), a flat **Revert to proposal**, and a flat **Edit** (not on a removed file).
 
@@ -181,4 +187,4 @@ How it differs from board 9, and why:
 - **Questions** of the proposing session are cards in the side panel and open in their file; they are no longer drawn in the review's code.
 - **Comments** go on lines of the proposed text, or on the whole file; old lines alone comment on the file.
 - **The older text form** loads and shows its steps read only in the side panel, with a banner; it can be sent back but not approved (the daemon refuses too).
-- **Offscreen renders** of the review are not made yet; the board's screenshots of #278 and #610 are out of date.
+- **Offscreen renders:** `skeleton_screenshots` (ignored; needs a GPU) renders the review at 1440×900 with a decision open, in both appearances (#871).

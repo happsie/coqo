@@ -310,7 +310,7 @@ impl SkeletonReview {
         let context = element.map(|e| e.role.clone());
         let agent = super::super::agent_name(s);
         let selected = d.answer.as_ref().and_then(|a| a.option.clone());
-        let mut options = div().px(px(18.)).pt(px(14.)).flex().flex_col().gap(px(8.));
+        let mut options = div().px(px(14.)).pt(px(8.)).flex().flex_col().gap(px(5.));
         for (k, option) in d.options.iter().enumerate() {
             let chosen = selected.as_deref() == Some(option.as_str());
             let letter = char::from(b'A' + (k % 26) as u8).to_string();
@@ -321,10 +321,10 @@ impl SkeletonReview {
                     .test_support()
                     .flex()
                     .items_start()
-                    .gap(px(12.))
-                    .px(px(14.))
-                    .py(px(11.))
-                    .rounded(px(12.))
+                    .gap(px(10.))
+                    .px(px(12.))
+                    .py(px(5.))
+                    .rounded(px(10.))
                     .cursor_pointer()
                     .when(chosen, |d| {
                         d.bg(p.sand.alpha(0.08)).border_color(p.sand.hsla())
@@ -369,9 +369,9 @@ impl SkeletonReview {
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
-                                .gap(px(10.))
-                                .px(px(18.))
-                                .pt(px(16.))
+                                .gap(px(8.))
+                                .px(px(14.))
+                                .pt(px(12.))
                                 .child(
                                     div()
                                         .px(px(8.))
@@ -384,13 +384,24 @@ impl SkeletonReview {
                                         .child("DECISION"),
                                 )
                                 .child(
+                                    // What the element is for, in the
+                                    // tooltip: the card stays short (#871).
                                     div()
+                                        .id("skeleton-decision-place")
+                                        .test_support()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(px(12.))
                                         .text_color(p.text_muted.hsla())
                                         .child(format!(
                                             "{agent} · skeleton r{} · {place}",
                                             s.revision
-                                        )),
+                                        ))
+                                        .when_some(context, |d, role| {
+                                            d.tooltip(move |_, cx| {
+                                                coqo_ui::widgets::tooltip(role.clone(), cx)
+                                            })
+                                        }),
                                 )
                                 .child(div().flex_1())
                                 .child(
@@ -405,34 +416,27 @@ impl SkeletonReview {
                         )
                         .child(
                             div()
-                                .px(px(18.))
-                                .pt(px(10.))
+                                .px(px(14.))
+                                .pt(px(8.))
                                 .child(
                                     div()
                                         .id("skeleton-decision-question")
                                         .test_support()
-                                        .text_size(px(15.))
+                                        .text_size(px(14.))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .line_height(px(22.))
+                                        .line_height(px(20.))
                                         .child(d.question.clone()),
-                                )
-                                .children(context.map(|c| {
-                                    div()
-                                        .mt(px(6.))
-                                        .text_size(px(13.))
-                                        .text_color(p.text_muted.hsla())
-                                        .child(c)
-                                })),
+                                ),
                         )
                         .when(!d.options.is_empty(), |d| d.child(options))
                         .child(
                             div()
-                                .px(px(18.))
-                                .pt(px(12.))
-                                .pb(px(16.))
+                                .px(px(14.))
+                                .pt(px(10.))
+                                .pb(px(12.))
                                 .flex()
                                 .flex_col()
-                                .gap(px(10.))
+                                .gap(px(8.))
                                 .child(
                                     div()
                                         .flex()
@@ -445,6 +449,7 @@ impl SkeletonReview {
                                             "Or answer in your own words"
                                         })
                                         .child(div().flex_1())
+                                        .gap(px(12.))
                                         .when(d.answer.is_some(), |row| {
                                             row.child(
                                                 div()
@@ -459,26 +464,7 @@ impl SkeletonReview {
                                                         },
                                                     )),
                                             )
-                                        }),
-                                )
-                                .children(self.own_words.clone().map(|input| {
-                                    div()
-                                        .id("skeleton-own-words")
-                                        .test_support()
-                                        .px(px(12.))
-                                        .py(px(8.))
-                                        .rounded(px(12.))
-                                        .bg(p.panel.hsla())
-                                        .border_1()
-                                        .border_color(p.border.hsla())
-                                        .child(input)
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(10.))
+                                        })
                                         .child(link("skeleton-open-chat", "Open in chat").on_click(
                                             move |_, window, cx| {
                                                 window.dispatch_action(
@@ -488,25 +474,48 @@ impl SkeletonReview {
                                                     cx,
                                                 )
                                             },
-                                        ))
-                                        .child(
+                                        )),
+                                )
+                                // The field and Done on one row: the field
+                                // grows as the user writes (#871).
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_end()
+                                        .gap(px(8.))
+                                        .children(self.own_words.clone().map(|input| {
                                             div()
-                                                .text_size(px(12.))
-                                                .text_color(p.text_subtle.hsla())
-                                                .child(format!(
-                                                    "Your answer goes to {agent} with the review"
-                                                )),
-                                        )
-                                        .child(div().flex_1())
+                                                .id("skeleton-own-words")
+                                                .test_support()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .px(px(10.))
+                                                .py(px(6.))
+                                                .rounded(px(10.))
+                                                .bg(p.panel.hsla())
+                                                .border_1()
+                                                .border_color(p.border.hsla())
+                                                .child(input)
+                                        }))
+                                        .when(self.own_words.is_none(), |row| {
+                                            row.child(div().flex_1())
+                                        })
                                         .child(
                                             raised(div(), cx)
                                                 .id("skeleton-decision-done")
                                                 .test_support()
-                                                .px(px(18.))
-                                                .py(px(8.))
+                                                .flex_none()
+                                                .px(px(16.))
+                                                .py(px(6.))
                                                 .rounded(px(10.))
                                                 .text_size(px(12.5))
                                                 .cursor_pointer()
+                                                .tooltip(move |_, cx| {
+                                                    coqo_ui::widgets::tooltip(
+                                                        format!("Your answer goes to {agent} with the review"),
+                                                        cx,
+                                                    )
+                                                })
                                                 .child("Done")
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.close_decision(window, cx)
