@@ -9,7 +9,8 @@
 //! caller can't reach is answered like one that doesn't exist.
 
 use coqo_agents::model::{
-    AcceptanceCriterion, AgentState, AgentStatus, CriterionStatus, SessionId, SessionInfo,
+    AcceptanceCriterion, AgentState, AgentStatus, CriterionStatus, ProviderInfo, SessionId,
+    SessionInfo,
 };
 use coqo_protocol::methods::mcp::ToolInfo;
 use coqo_protocol::methods::skeletons::{SkeletonListParams, SkeletonSummary};
@@ -131,7 +132,15 @@ fn worktree_line(p: &Project, w: &Worktree) -> String {
     format!("- {}", parts.join(" · "))
 }
 
-fn list_projects(team: &Team) -> (String, Option<Value>) {
+/// An agent `start_agent` can be given as its `provider`.
+#[derive(Serialize)]
+struct ProviderOut {
+    id: String,
+    name: String,
+    available: bool,
+}
+
+fn list_projects(team: &Team, providers: &[ProviderInfo]) -> (String, Option<Value>) {
     let mut text = match team.projects.len() {
         0 => "No projects in reach.".to_owned(),
         1 => "1 project.".to_owned(),
@@ -181,7 +190,23 @@ fn list_projects(team: &Team) -> (String, Option<Value>) {
             worktrees,
         });
     }
-    (text, to_json(&json!({ "projects": to_json(&out) })))
+    let providers: Vec<ProviderOut> = providers
+        .iter()
+        .map(|p| ProviderOut {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            available: p.available,
+        })
+        .collect();
+    text.push_str("\n\nAgents `start_agent` can start (`provider`):");
+    for p in &providers {
+        let note = if p.available { "" } else { " (not set up)" };
+        text.push_str(&format!("\n- `{}` {}{note}", p.id, p.name));
+    }
+    (
+        text,
+        to_json(&json!({ "projects": to_json(&out), "providers": to_json(&providers) })),
+    )
 }
 
 impl OrchestratorTool for ListProjects {
@@ -209,7 +234,7 @@ impl OrchestratorTool for ListProjects {
                 changes: true,
             };
             let team = Team::gather(cx, &scope, &wanted).await?;
-            Ok(list_projects(&team))
+            Ok(list_projects(&team, &cx.sessions.providers()))
         })
     }
 }
