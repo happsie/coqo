@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Mixed Java and Kotlin in one Maven project (#83, ADR 0041's option B\*):
-//! JDT LS serves `.java` and kotlin-lsp `.kt` (routed per file by their
-//! document filters), and Coqo glues the two together.
+//! Mixed Java and Kotlin in one Maven or Gradle project (#83, ADR 0041's
+//! option B\*; Gradle: #1003, ADR 0058): JDT LS serves `.java` and
+//! kotlin-lsp `.kt` (routed per file by their document filters), and Coqo
+//! glues the two together.
 //!
 //! - **JDT LS sees Kotlin as classes.** JDT LS never reads the Kotlin
 //!   compiler's output in `target/classes` (it is its own output folder).
@@ -22,6 +23,19 @@
 //!   ([`repair`]), the folders a `.classpath` already names are made again
 //!   (`mvn clean` removes them with `target/`, and the entries stay). What
 //!   the glue can't do is said once on the Java row ([`NOT_VISIBLE`]).
+//! - **Gradle** (ADR 0058). The Kotlin Gradle plugin writes only Kotlin's
+//!   classes to `build/classes/kotlin/{main,test}`, so JDT LS reads them
+//!   there: no copy. Its Gradle import (Buildship) rebuilds the classpath
+//!   from Gradle's Eclipse model on every sync and keeps no `.classpath`
+//!   edit, so Coqo hands it an init script ([`GRADLE_INIT_SCRIPT`], through
+//!   `java.import.gradle.arguments`) that adds those folders to each Kotlin
+//!   JVM project's model. The script lives in Coqo's data folder: nothing
+//!   is written into the project or `~/.gradle`. A workspace an older Coqo
+//!   imported without it is imported again once
+//!   ([`java::fresh_gradle_import`]). The glue compiles with `gradlew`
+//!   (`compileKotlin`, every project, offline first) when JDT LS is ready
+//!   and a project was never compiled, and on save, then tells JDT LS which
+//!   class files changed.
 //! - **Compile on save.** Saving a `.kt` file while JDT LS runs compiles
 //!   its module and the modules it needs (`mvnw -q -o compile -pl <m> -am`,
 //!   `test-compile` for a test source), copies the Kotlin classes again and
@@ -60,7 +74,7 @@ use std::time::{Duration, Instant, SystemTime};
 use coqo_protocol::methods::lsp::{Location, NavResult, Pos, Target, TextRange};
 use coqo_protocol::methods::workspace::RootId;
 
-use super::{intellij, java, kotlin};
+use super::{intellij, java, jdk, kotlin};
 use crate::convert::{file_uri, target};
 use crate::hook::{HookFuture, NavRoute, RequestHook};
 use crate::manager::{DocRef, FileChange, LspManager};
@@ -196,8 +210,16 @@ pub fn kotlin_modules(root: &Path) -> Vec<PathBuf> {
 /// The Maven modules under `root` (folders with a `pom.xml`, `root`
 /// first) for which `keep` holds. Blocking.
 fn maven_modules(root: &Path, keep: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
-    fn walk(dir: &Path, depth: usize, keep: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
-        if dir.join("pom.xml").is_file() && keep(dir) {
+    modules_with(root, &|d| d.join("pom.xml").is_file(), keep)
+}
+
+type Test<'a> = &'a dyn Fn(&Path) -> bool;
+
+/// The folders under `root` (`root` first, six levels down) that are
+/// modules (`is_module`) for which `keep` holds. Blocking.
+fn modules_with(root: &Path, is_module: Test<'_>, keep: Test<'_>) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: usize, is_module: Test<'_>, keep: Test<'_>, out: &mut Vec<PathBuf>) {
+        if is_module(dir) && keep(dir) {
             out.push(dir.to_path_buf());
         }
         if depth == 0 {
@@ -218,15 +240,15 @@ fn maven_modules(root: &Path, keep: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
             .collect();
         dirs.sort();
         for d in dirs {
-            walk(&d, depth - 1, keep, out);
+            walk(&d, depth - 1, is_module, keep, out);
         }
     }
     let mut out = Vec::new();
-    walk(root, 6, keep, &mut out);
+    walk(root, 6, is_module, keep, &mut out);
     out
 }
 
-/// Whether Maven module `dir` has a Kotlin source under `src`.
+/// Whether module `dir` has a Kotlin source under `src`.
 fn has_kotlin(dir: &Path) -> bool {
     let src = dir.join("src");
     ["main/kotlin", "test/kotlin"]
@@ -551,6 +573,16 @@ pub fn maven_module(file: &Path, root: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// The Maven module or Gradle project of `file`: the nearest folder above
+/// it with a `pom.xml` or a Gradle build script, within `root`.
+pub fn build_module(file: &Path, root: &Path) -> Option<PathBuf> {
+    file.ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(root))
+        .find(|d| d.join("pom.xml").is_file() || is_gradle_project(d))
+        .map(Path::to_path_buf)
+}
+
 /// Whether `file` is a test source (`src/test/…`).
 fn is_test(file: &Path, module: &Path) -> bool {
     file.strip_prefix(module)
@@ -600,17 +632,43 @@ pub fn compile_args(modules: &[String], test: bool, online: bool) -> Vec<String>
     args
 }
 
-/// The JDK Maven builds with: `JAVA_HOME`, else the project JDK Coqo finds
-/// for kotlin-lsp's import.
-fn maven_java_home() -> Option<PathBuf> {
+/// The JDK Maven and Gradle build with: `JAVA_HOME`, else the project JDK
+/// Coqo finds for kotlin-lsp's import, the ones it installed under
+/// `data_dir` (#687) included: a JDK, with `javac`, as Gradle compiles the
+/// Java that Kotlin needs. Blocking.
+fn build_java_home(data_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("JAVA_HOME").filter(|h| !h.is_empty()) {
         return Some(PathBuf::from(home));
     }
-    intellij::project_jdk(None, &java::machine_jdks(&[], None)).map(|j| j.home)
+    intellij::project_jdk(None, &java::machine_jdks(&[], data_dir)).map(|j| j.home)
 }
 
-/// Run Maven in `root` with `args`: whether it worked, and its last lines.
-async fn run_maven(program: &Path, root: &Path, args: &[String]) -> (bool, String) {
+/// What a build runs with: `JAVA_HOME` ([`build_java_home`]) and, for
+/// Gradle, the JDKs Coqo installed as toolchains, as JDT LS's import has
+/// them ([`jdk::gradle_env`]). Blocking.
+fn build_env(data_dir: Option<&Path>, gradle: bool) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = build_java_home(data_dir)
+        .map(|h| ("JAVA_HOME".to_owned(), h.display().to_string()))
+        .into_iter()
+        .collect();
+    if gradle {
+        env.extend(jdk::gradle_env(
+            data_dir,
+            &jdk::in_use(data_dir),
+            std::env::var_os(jdk::JABBA_HOME).as_deref(),
+        ));
+    }
+    env
+}
+
+/// Run Maven or Gradle in `root` with `args` and `env`: whether it worked,
+/// and its last lines.
+async fn run_build(
+    program: &Path,
+    root: &Path,
+    args: &[String],
+    env: &[(String, String)],
+) -> (bool, String) {
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
         .current_dir(root)
@@ -618,9 +676,7 @@ async fn run_maven(program: &Path, root: &Path, args: &[String]) -> (bool, Strin
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    if let Some(home) = maven_java_home() {
-        cmd.env("JAVA_HOME", home);
-    }
+    cmd.envs(env.iter().map(|(k, v)| (k, v)));
     match tokio::time::timeout(COMPILE_TIMEOUT, cmd.output()).await {
         Ok(Ok(out)) => {
             let text = format!(
@@ -639,15 +695,18 @@ async fn run_maven(program: &Path, root: &Path, args: &[String]) -> (bool, Strin
 
 /// Compile `modules` of `root` (offline first, online if offline lacks
 /// something): whether it worked.
-async fn compile(root: &Path, modules: &[String], test: bool) -> bool {
+async fn compile(root: &Path, modules: &[String], test: bool, data_dir: Option<PathBuf>) -> bool {
     let Some(mvn) = maven(root) else {
         tracing::debug!(root = %root.display(), "no Maven to compile Kotlin with");
         return false;
     };
+    let env = tokio::task::spawn_blocking(move || build_env(data_dir.as_deref(), false))
+        .await
+        .unwrap_or_default();
     let t0 = Instant::now();
-    let (mut ok, mut said) = run_maven(&mvn, root, &compile_args(modules, test, false)).await;
+    let (mut ok, mut said) = run_build(&mvn, root, &compile_args(modules, test, false), &env).await;
     if said.contains("offline") {
-        (ok, said) = run_maven(&mvn, root, &compile_args(modules, test, true)).await;
+        (ok, said) = run_build(&mvn, root, &compile_args(modules, test, true), &env).await;
     }
     tracing::info!(
         root = %root.display(),
@@ -661,6 +720,275 @@ async fn compile(root: &Path, modules: &[String], test: bool) -> bool {
         tracing::info!(root = %root.display(), output = %said, "the Kotlin compile failed");
     }
     ok
+}
+
+// ---- Gradle (#1003) ------------------------------------------------------------------
+
+/// The Kotlin Gradle plugin's class folders of a project, and whether each
+/// is the tests'. It writes only Kotlin's classes there (`javac`'s go to
+/// `build/classes/java`), so JDT LS reads them where they are: no copy.
+pub const GRADLE_FOLDERS: [(&str, bool); 2] = [
+    ("build/classes/kotlin/main", false),
+    ("build/classes/kotlin/test", true),
+];
+
+/// The file name of [`GRADLE_INIT_SCRIPT`] in JDT LS's state folder.
+pub const GRADLE_INIT_SCRIPT_FILE: &str = "coqo-kotlin-classes.gradle";
+
+/// The init script JDT LS's Gradle import runs (`java.import.gradle.arguments`):
+/// each Kotlin JVM project's [`GRADLE_FOLDERS`] become libraries of its
+/// Eclipse classpath (main exported, so the projects that need it see it
+/// too; test with the `test` attribute). Buildship builds the classpath
+/// from that model on every import, so the entries survive a re-import,
+/// and nothing is written into the project or `~/.gradle`. Only JDT LS's
+/// import runs it: a build from the terminal never sees it.
+pub const GRADLE_INIT_SCRIPT: &str = r#"// Written by Coqo (#1003): JDT LS's Gradle import sees each Kotlin JVM
+// project's classes, so Java that uses Kotlin resolves. Only JDT LS's import
+// runs it; it changes no build.
+allprojects { p ->
+    p.plugins.withId('org.jetbrains.kotlin.jvm') {
+        p.apply plugin: 'eclipse'
+        p.eclipse.classpath.file.whenMerged { cp ->
+            [['build/classes/kotlin/main', false], ['build/classes/kotlin/test', true]].each { path, test ->
+                def dir = p.file(path)
+                dir.mkdirs()
+                def lib = new org.gradle.plugins.ide.eclipse.model.Library(cp.fileReference(dir))
+                if (test) {
+                    lib.entryAttributes['test'] = 'true'
+                } else {
+                    lib.exported = true
+                }
+                cp.entries.add(lib)
+            }
+        }
+    }
+}
+"#;
+
+/// [`GRADLE_INIT_SCRIPT`] in `folder`, written when it is not there or
+/// differs: its path. Blocking.
+pub fn gradle_init_script(folder: &Path) -> Result<PathBuf, String> {
+    let path = folder.join(GRADLE_INIT_SCRIPT_FILE);
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(GRADLE_INIT_SCRIPT) {
+        std::fs::create_dir_all(folder)
+            .and_then(|()| std::fs::write(&path, GRADLE_INIT_SCRIPT))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    Ok(path)
+}
+
+/// Whether `dir` has a Gradle build script.
+fn is_gradle_project(dir: &Path) -> bool {
+    ["build.gradle.kts", "build.gradle"]
+        .iter()
+        .any(|f| dir.join(f).is_file())
+}
+
+/// The Gradle projects under `root` (folders with a build script, `root`
+/// first) that have Kotlin sources. Blocking.
+pub fn gradle_kotlin_modules(root: &Path) -> Vec<PathBuf> {
+    modules_with(root, &is_gradle_project, &has_kotlin)
+}
+
+/// Whether Gradle `module` has Kotlin classes (it was compiled).
+fn gradle_compiled(module: &Path) -> bool {
+    GRADLE_FOLDERS
+        .iter()
+        .any(|(f, _)| !files_with_all(&module.join(f), "class").is_empty())
+}
+
+/// The class files of `modules`' [`GRADLE_FOLDERS`], with their
+/// modification time and length. Blocking.
+fn gradle_classes(modules: &[PathBuf]) -> Seen {
+    let mut out = Seen::new();
+    for m in modules {
+        for (f, _) in GRADLE_FOLDERS {
+            for class in files_with_all(&m.join(f), "class") {
+                if let Ok(meta) = std::fs::metadata(&class) {
+                    let at = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                    out.insert(class, (at, meta.len(), true));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What changed from `before` to `now`, as JDT LS hears it.
+fn class_changes(before: &Seen, now: &Seen) -> Vec<(PathBuf, FileChange)> {
+    let mut out: Vec<(PathBuf, FileChange)> = now
+        .iter()
+        .filter_map(|(p, stamp)| match before.get(p) {
+            None => Some((p.clone(), FileChange::Created)),
+            Some(old) if old != stamp => Some((p.clone(), FileChange::Changed)),
+            Some(_) => None,
+        })
+        .collect();
+    out.extend(
+        before
+            .keys()
+            .filter(|p| !now.contains_key(*p))
+            .map(|p| (p.clone(), FileChange::Deleted)),
+    );
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The Gradle to run in `root`: the project's wrapper, else `gradle` on
+/// `PATH`.
+fn gradle(root: &Path) -> Option<PathBuf> {
+    let wrapper = root.join(if cfg!(windows) {
+        "gradlew.bat"
+    } else {
+        "gradlew"
+    });
+    if wrapper.is_file() {
+        return Some(wrapper);
+    }
+    which::which("gradle").ok()
+}
+
+/// Gradle's arguments to compile the Kotlin of every project (tests too
+/// when `test`), offline unless `online`.
+///
+/// - Every project, by task name: Gradle's up-to-date checks skip the
+///   ones nothing changed in, and a project's path need not match its
+///   folder.
+/// - `--continue`: a project that fails (a Kotlin error mid-edit) doesn't
+///   stop the others.
+pub fn gradle_compile_args(test: bool, online: bool) -> Vec<String> {
+    let mut args: Vec<String> = vec!["-q".into(), "--console=plain".into(), "--continue".into()];
+    if !online {
+        args.push("--offline".into());
+    }
+    args.push("compileKotlin".into());
+    if test {
+        args.push("compileTestKotlin".into());
+    }
+    args
+}
+
+/// Compile the Kotlin of Gradle project `root` (offline first, online if
+/// offline lacks something): whether it worked.
+async fn compile_gradle(root: &Path, test: bool, data_dir: Option<PathBuf>) -> bool {
+    let Some(program) = gradle(root) else {
+        tracing::debug!(root = %root.display(), "no Gradle to compile Kotlin with");
+        return false;
+    };
+    let env = tokio::task::spawn_blocking(move || build_env(data_dir.as_deref(), true))
+        .await
+        .unwrap_or_default();
+    let t0 = Instant::now();
+    let (mut ok, mut said) =
+        run_build(&program, root, &gradle_compile_args(test, false), &env).await;
+    if said.contains("offline") {
+        (ok, said) = run_build(&program, root, &gradle_compile_args(test, true), &env).await;
+    }
+    tracing::info!(
+        root = %root.display(),
+        test,
+        ok,
+        took_ms = t0.elapsed().as_millis() as u64,
+        "Kotlin compile (Gradle) for JDT LS"
+    );
+    if !ok {
+        tracing::info!(root = %root.display(), output = %said, "the Kotlin compile failed");
+    }
+    ok
+}
+
+/// One pass of the glue over the Gradle `kotlin` projects of `root`: the
+/// class folders are made (`gradle clean` removes them) and announced; on
+/// the `first` pass, if a project was never compiled, every project is
+/// (tests included); else, after a save (`saved`), again; then JDT LS hears
+/// which class files changed since `seen` (on the first pass: since before
+/// the compile, what its import read).
+#[allow(clippy::too_many_arguments)]
+async fn gradle_pass(
+    mgr: &Arc<LspManager>,
+    workspace: &str,
+    root: &Path,
+    kotlin: &[PathBuf],
+    first: bool,
+    saved: bool,
+    test: bool,
+    seen: Seen,
+) -> Pass {
+    let (mods, r) = (kotlin.to_vec(), root.to_path_buf());
+    let (created, problems, never, before) = tokio::task::spawn_blocking(move || {
+        let mut created = Vec::new();
+        let mut problems = Vec::new();
+        for m in &mods {
+            for (f, _) in GRADLE_FOLDERS {
+                let dir = m.join(f);
+                if dir.is_dir() {
+                    continue;
+                }
+                match std::fs::create_dir_all(&dir) {
+                    Ok(()) => created.push((dir, FileChange::Created)),
+                    Err(e) => problems.push(format!("{}: can't create {f} ({e})", rel(m, &r))),
+                }
+            }
+        }
+        let never = first && mods.iter().any(|m| !gradle_compiled(m));
+        let before = if first { gradle_classes(&mods) } else { seen };
+        (created, problems, never, before)
+    })
+    .await
+    .unwrap_or_default();
+    mgr.notify_changed(workspace, java::ID, root, &created);
+    let mut changed = created.len();
+
+    let asked = if never {
+        compile_gradle(root, true, mgr.data_dir().map(Path::to_path_buf)).await;
+        true
+    } else if saved {
+        compile_gradle(root, test, mgr.data_dir().map(Path::to_path_buf)).await;
+        true
+    } else {
+        false
+    };
+
+    let (mods, r) = (kotlin.to_vec(), root.to_path_buf());
+    let (changes, now, shown) = tokio::task::spawn_blocking(move || {
+        let now = gradle_classes(&mods);
+        let changes = class_changes(&before, &now);
+        // (name, has Kotlin classes, has Kotlin sources)
+        let shown: Vec<(String, bool, bool)> = mods
+            .iter()
+            .map(|m| {
+                let sources = !files_with(&m.join("src"), "kt", 1).is_empty();
+                (rel(m, &r), gradle_compiled(m), sources)
+            })
+            .collect();
+        (changes, now, shown)
+    })
+    .await
+    .unwrap_or_default();
+    mgr.notify_changed(workspace, java::ID, root, &changes);
+    changed += changes.len();
+    for p in &problems {
+        tracing::warn!(root = %root.display(), problem = %p, "the Kotlin classes can't reach JDT LS");
+    }
+    // Every project is compiled, so one with Kotlin sources and still no
+    // Kotlin classes after it is one that failed.
+    let uncompiled = shown
+        .iter()
+        .filter(|(_, v, sources)| asked && !v && *sources)
+        .map(|(name, _, _)| name.clone())
+        .collect();
+    let visible = shown
+        .into_iter()
+        .filter(|(_, v, _)| *v)
+        .map(|(name, _, _)| name)
+        .collect();
+    Pass {
+        seen: now,
+        changed,
+        problems,
+        uncompiled,
+        visible,
+    }
 }
 
 // ---- names ------------------------------------------------------------------------------
@@ -957,7 +1285,7 @@ fn covers(roots: &[(RootId, PathBuf)], l: &Location, file: &Path, line: u32) -> 
 /// How long [`modules_of`] keeps a root's modules.
 const MODULES_FOR: Duration = Duration::from_secs(30);
 
-/// [`kotlin_modules`] of `root`, kept for [`MODULES_FOR`]: a request maps
+/// [`kotlin_modules`] and [`gradle_kotlin_modules`] of `root`, kept for [`MODULES_FOR`]: a request maps
 /// several results, and each needs them. Blocking.
 fn modules_of(root: &Path) -> Vec<PathBuf> {
     type Kept = HashMap<PathBuf, (Instant, Vec<PathBuf>)>;
@@ -968,7 +1296,8 @@ fn modules_of(root: &Path) -> Vec<PathBuf> {
     {
         return m.clone();
     }
-    let m = kotlin_modules(root);
+    let mut m = kotlin_modules(root);
+    m.extend(gradle_kotlin_modules(root));
     kept.lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(root.to_path_buf(), (Instant::now(), m.clone()));
@@ -980,7 +1309,11 @@ fn modules_of(root: &Path) -> Vec<PathBuf> {
 fn class_file(root: &Path, binary: &str) -> Option<(PathBuf, PathBuf)> {
     let rel = format!("{}.class", binary.replace('.', "/"));
     for module in modules_of(root) {
-        for folder in [KOTLIN_CLASSES, KOTLIN_TEST_CLASSES] {
+        let gradle = GRADLE_FOLDERS.iter().map(|(f, _)| *f);
+        for folder in [KOTLIN_CLASSES, KOTLIN_TEST_CLASSES]
+            .into_iter()
+            .chain(gradle)
+        {
             let p = module.join(folder).join(&rel);
             if p.is_file() {
                 return Some((p, module));
@@ -1175,10 +1508,10 @@ async fn glue_pass(
         } else {
             never
         };
-        compile(root, &pl, true).await;
+        compile(root, &pl, true, mgr.data_dir().map(Path::to_path_buf)).await;
         Some(pl)
     } else if !modules.is_empty() {
-        compile(root, modules, test).await;
+        compile(root, modules, test, mgr.data_dir().map(Path::to_path_buf)).await;
         Some(modules.to_vec())
     } else {
         None
@@ -1293,14 +1626,51 @@ impl Mixed {
                 };
                 let t0 = Instant::now();
                 let r = root.clone();
-                let kotlin = tokio::task::spawn_blocking(move || kotlin_modules(&r))
-                    .await
-                    .unwrap_or_default();
-                if !kotlin.is_empty() {
-                    let pass = glue_pass(
-                        &mgr, &workspace, &root, &kotlin, first, &modules, test, seen,
+                // A Maven project's glue, else a Gradle project's (#1003).
+                let (kotlin, gradle) = tokio::task::spawn_blocking(move || {
+                    let maven = kotlin_modules(&r);
+                    let gradle = if maven.is_empty() {
+                        gradle_kotlin_modules(&r)
+                    } else {
+                        Vec::new()
+                    };
+                    (maven, gradle)
+                })
+                .await
+                .unwrap_or_default();
+                let pass = if !kotlin.is_empty() {
+                    Some(
+                        glue_pass(
+                            &mgr,
+                            &workspace,
+                            &root,
+                            &kotlin,
+                            first,
+                            &modules,
+                            test,
+                            std::mem::take(&mut seen),
+                        )
+                        .await,
                     )
-                    .await;
+                } else if !gradle.is_empty() {
+                    let saved = !modules.is_empty();
+                    Some(
+                        gradle_pass(
+                            &mgr,
+                            &workspace,
+                            &root,
+                            &gradle,
+                            first,
+                            saved,
+                            test,
+                            std::mem::take(&mut seen),
+                        )
+                        .await,
+                    )
+                } else {
+                    None
+                };
+                if let Some(pass) = pass {
                     seen = pass.seen;
                     let (say, unsay) = {
                         let mut all = jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -1923,7 +2293,7 @@ impl RequestHook for Mixed {
         let Some(root) = Self::jdt_root(mgr, workspace, path) else {
             return;
         };
-        let Some(module) = maven_module(path, &root) else {
+        let Some(module) = build_module(path, &root) else {
             return;
         };
         let rel = module
@@ -2377,6 +2747,143 @@ mod tests {
         );
         // A class that isn't in Coqo's Kotlin folders (a library): unchanged.
         assert_eq!(class_to_source(&roots, &root, &jdt("Other"), "x"), None);
+    }
+
+    #[test]
+    fn gradle_projects_and_compile_arguments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            "include(\"app\", \"lib\")",
+        )
+        .unwrap();
+        let app = root.join("app");
+        std::fs::create_dir_all(app.join("src/main/kotlin/com/acme")).unwrap();
+        std::fs::write(app.join("build.gradle.kts"), "").unwrap();
+        let lib = root.join("lib");
+        std::fs::create_dir_all(lib.join("src/main/java")).unwrap();
+        std::fs::write(lib.join("build.gradle"), "").unwrap();
+        let file = app.join("src/main/kotlin/com/acme/A.kt");
+        std::fs::write(&file, "class A").unwrap();
+
+        assert_eq!(gradle_kotlin_modules(root), vec![app.clone()]);
+        assert!(kotlin_modules(root).is_empty(), "no Maven module");
+        assert_eq!(build_module(&file, root), Some(app.clone()));
+        assert_eq!(
+            build_module(&lib.join("src/main/java/B.java"), root),
+            Some(lib.clone())
+        );
+        assert!(!gradle_compiled(&app));
+
+        assert_eq!(
+            gradle_compile_args(false, false),
+            [
+                "-q",
+                "--console=plain",
+                "--continue",
+                "--offline",
+                "compileKotlin"
+            ]
+        );
+        assert_eq!(
+            gradle_compile_args(true, true),
+            [
+                "-q",
+                "--console=plain",
+                "--continue",
+                "compileKotlin",
+                "compileTestKotlin"
+            ]
+        );
+    }
+
+    #[test]
+    fn jdt_ls_hears_which_gradle_classes_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = tmp.path().to_path_buf();
+        let main = m.join("build/classes/kotlin/main/com/acme");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(main.join("A.class"), class_bytes("A.kt", true)).unwrap();
+        std::fs::write(main.join("Gone.class"), class_bytes("Gone.kt", true)).unwrap();
+        let before = gradle_classes(std::slice::from_ref(&m));
+        assert_eq!(before.len(), 2);
+        assert!(gradle_compiled(&m));
+        assert!(class_changes(&before, &before).is_empty());
+
+        std::fs::write(main.join("A.class"), class_bytes("A2.kt", true)).unwrap();
+        std::fs::remove_file(main.join("Gone.class")).unwrap();
+        let test = m.join("build/classes/kotlin/test/com/acme");
+        std::fs::create_dir_all(&test).unwrap();
+        std::fs::write(test.join("ATest.class"), class_bytes("ATest.kt", true)).unwrap();
+        let now = gradle_classes(std::slice::from_ref(&m));
+        assert_eq!(
+            class_changes(&before, &now),
+            vec![
+                (main.join("A.class"), FileChange::Changed),
+                (main.join("Gone.class"), FileChange::Deleted),
+                (test.join("ATest.class"), FileChange::Created),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_gradle_kotlin_class_maps_to_its_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        std::fs::write(root.join("settings.gradle.kts"), "include(\"app\")").unwrap();
+        let app = root.join("app");
+        let src = app.join("src/main/kotlin/com/acme");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(app.join("build.gradle.kts"), "").unwrap();
+        std::fs::write(
+            src.join("Cart.kt"),
+            "package com.acme\n\nclass Cart {\n    fun total() = 0\n}\n",
+        )
+        .unwrap();
+        let lib = app.join("build/classes/kotlin/main/com/acme");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("Cart.class"), class_bytes("Cart.kt", true)).unwrap();
+        let roots = vec![(RootId(1), root.clone())];
+        // What JDT LS answers for a Kotlin class in the init script's library.
+        let jdt = Location {
+            target: Target::Virtual {
+                scheme: "jdt".into(),
+                name: "Cart.class".into(),
+                binary_name: Some("com.acme.Cart".into()),
+                archive: Some("main".into()),
+                fetchable: true,
+            },
+            uri: "jdt://contents/main/com.acme/Cart.class".into(),
+            range: TextRange::default(),
+            selection: None,
+            origin: None,
+            server: "jdtls".into(),
+        };
+        let l = class_to_source(&roots, &root, &jdt, "total").expect("mapped");
+        match l.target {
+            Target::Workspace { path, .. } => {
+                assert_eq!(path, "app/src/main/kotlin/com/acme/Cart.kt");
+            }
+            t => panic!("{t:?}"),
+        }
+        assert_eq!((l.range.start.line, l.range.start.col), (3, 8));
+    }
+
+    #[test]
+    fn the_gradle_init_script_is_written_and_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("Application Support/jdtls");
+        let path = gradle_init_script(&folder).unwrap();
+        assert_eq!(path, folder.join(GRADLE_INIT_SCRIPT_FILE));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), GRADLE_INIT_SCRIPT);
+        std::fs::write(&path, "stale").unwrap();
+        gradle_init_script(&folder).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), GRADLE_INIT_SCRIPT);
+        // The script adds the folders the glue compiles into and reads.
+        for (f, _) in GRADLE_FOLDERS {
+            assert!(GRADLE_INIT_SCRIPT.contains(f), "{f}");
+        }
     }
 
     #[test]

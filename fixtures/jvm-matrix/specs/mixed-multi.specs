@@ -26,3 +26,5 @@ click | core/src/main/java/com/acme/shop/Money.java | plus(Money@1 | picker=Some
 click | core/src/main/java/com/acme/shop/Money.java | of(long@1 | picker=Some;Cart.kt;HalfOff.kt
 click | core/src/main/java/com/acme/shop/Money.java | record Money@8 | picker=Some;Item.kt;Checkout.java;PriceRule.java
 click | core/src/main/kotlin/com/acme/shop/Item.kt | discounted@1 | picker=Some;Cart.kt;Checkout.java
+# no false errors in Java that uses Kotlin (#1003)
+clean | app/src/main/java/com/acme/shop/Checkout.java

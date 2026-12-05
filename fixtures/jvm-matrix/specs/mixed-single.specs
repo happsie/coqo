@@ -24,3 +24,5 @@ refs | src/main/java/com/acme/shop/Money.java | plus(Money@1 | Cart.kt;Checkout.
 # a click on a declaration lists its usages, both languages' (#1036)
 click | src/main/java/com/acme/shop/Money.java | plus(Money@1 | picker=Some;Cart.kt;Checkout.java
 click | src/main/kotlin/com/acme/shop/Item.kt | discounted@1 | picker=Some;Cart.kt;Checkout.java
+# no false errors in Java that uses Kotlin (#1003)
+clean | src/main/java/com/acme/shop/Checkout.java

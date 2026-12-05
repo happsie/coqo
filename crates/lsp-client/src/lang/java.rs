@@ -209,6 +209,48 @@ pub fn project_state(data_dir: Option<&Path>, root: &Path) -> PathBuf {
     state_folder(data_dir).join(super::project_folder(root))
 }
 
+/// The file in a project's [`project_state`] naming the
+/// [`super::jvm::GRADLE_INIT_SCRIPT`] (its SHA-256) that JDT LS's workspace
+/// there was imported with.
+const GRADLE_IMPORT_MARK: &str = "gradle-init-script.sha256";
+
+/// Before JDT LS starts on Gradle project `root` (#1003): when its
+/// workspace in `state` was imported with another init script than this
+/// Coqo's (an older Coqo had none) and the project has Kotlin, the
+/// workspace goes, so JDT LS imports the project again, as the first time.
+/// JDT LS syncs a Gradle project it knows only when a build file changes,
+/// so it would never see the Kotlin classes. Whether it went. Blocking.
+pub fn fresh_gradle_import(state: &Path, root: &Path) -> bool {
+    use sha2::{Digest, Sha256};
+    let gradle = [
+        "settings.gradle.kts",
+        "settings.gradle",
+        "build.gradle.kts",
+        "build.gradle",
+    ]
+    .iter()
+    .any(|f| root.join(f).is_file());
+    if !gradle {
+        return false;
+    }
+    let mark = state.join(GRADLE_IMPORT_MARK);
+    let want = format!(
+        "{:x}",
+        Sha256::digest(super::jvm::GRADLE_INIT_SCRIPT.as_bytes())
+    );
+    if std::fs::read_to_string(&mark).ok().as_deref() == Some(want.as_str()) {
+        return false;
+    }
+    let workspace = state.join("workspace");
+    let wiped = workspace.is_dir()
+        && !super::jvm::gradle_kotlin_modules(root).is_empty()
+        && std::fs::remove_dir_all(&workspace).is_ok();
+    if std::fs::create_dir_all(state).is_ok() {
+        let _ = std::fs::write(&mark, want);
+    }
+    wiped
+}
+
 /// The preferences file passed as `java.settings.url`.
 pub fn prefs_file(data_dir: Option<&Path>) -> PathBuf {
     state_folder(data_dir).join(PREFS_FILE)
@@ -1016,6 +1058,9 @@ fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<La
         std::env::var_os(jdk::JABBA_HOME).as_deref(),
     );
     let state = project_state(cx.data_dir, cx.root);
+    if fresh_gradle_import(&state, cx.root) {
+        tracing::info!(root = %cx.root.display(), "JDT LS imports the Gradle project again, to see its Kotlin classes");
+    }
     let (data, configuration) = (state.join("workspace"), state.join("configuration"));
     for d in [&data, &configuration] {
         std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
@@ -1096,6 +1141,17 @@ fn launch(_def: &ServerDef, program: &Path, cx: &ConfigContext<'_>) -> Result<La
 /// in `initializationOptions.settings` (the Maven import starts before
 /// `didChangeConfiguration`).
 fn java_settings(cx: &ConfigContext<'_>, jdks: &[Jdk], java_home: Option<&Path>) -> Value {
+    // The Kotlin classes of a Gradle project, as libraries (#1003). Two
+    // list items, so a folder with a space ("Application Support") is one
+    // argument.
+    let gradle_args: Vec<String> = match super::jvm::gradle_init_script(&state_folder(cx.data_dir))
+    {
+        Ok(script) => vec!["--init-script".to_owned(), script.display().to_string()],
+        Err(e) => {
+            tracing::warn!(error = %e, "Java can't see Kotlin classes in Gradle projects");
+            Vec::new()
+        }
+    };
     json!({
         "settings": { "url": prefs_file(cx.data_dir).display().to_string() },
         "configuration": {
@@ -1104,7 +1160,7 @@ fn java_settings(cx: &ConfigContext<'_>, jdks: &[Jdk], java_home: Option<&Path>)
         },
         "import": {
             "maven": { "enabled": true },
-            "gradle": { "enabled": true },
+            "gradle": { "enabled": true, "arguments": gradle_args },
         },
         "imports": {
             "gradle": { "wrapper": { "checksums": trusted_wrappers(
@@ -1242,6 +1298,76 @@ mod jdk_tests {
     /// with the official ones Coqo checked (#621: spring-petclinic on Gradle
     /// 9.9.3, newer than JDT LS 1.63, imported nothing; #687: official
     /// ones pass with no prompt, an unknown one asks once).
+    #[test]
+    fn the_gradle_import_runs_coqos_init_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("Application Support/coqo");
+        let options = std::collections::BTreeMap::new();
+        let cx = ConfigContext {
+            root: Path::new("/w/shop"),
+            data_dir: Some(&data),
+            options: &options,
+        };
+        let script = state_folder(Some(&data)).join(super::super::jvm::GRADLE_INIT_SCRIPT_FILE);
+        let c = configured(&cx, &[], None);
+        // Two items: the space in the folder stays inside one argument.
+        assert_eq!(
+            c.section(Some("java.import.gradle.arguments")),
+            json!(["--init-script", script.display().to_string()])
+        );
+        assert_eq!(
+            c.init_options.unwrap()["settings"]["java"]["import"]["gradle"]["arguments"],
+            json!(["--init-script", script.display().to_string()])
+        );
+        assert_eq!(
+            std::fs::read_to_string(&script).unwrap(),
+            super::super::jvm::GRADLE_INIT_SCRIPT
+        );
+    }
+
+    #[test]
+    fn a_gradle_workspace_imported_without_the_script_is_imported_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("shop");
+        std::fs::create_dir_all(root.join("src/main/kotlin")).unwrap();
+        std::fs::write(root.join("src/main/kotlin/A.kt"), "class A").unwrap();
+        std::fs::write(root.join("build.gradle.kts"), "").unwrap();
+        let state = tmp.path().join("state");
+        let workspace = state.join("workspace");
+        std::fs::create_dir_all(workspace.join(".metadata")).unwrap();
+
+        // An older Coqo's workspace: it goes, once.
+        assert!(fresh_gradle_import(&state, &root));
+        assert!(!workspace.exists());
+        std::fs::create_dir_all(workspace.join(".metadata")).unwrap();
+        assert!(!fresh_gradle_import(&state, &root));
+        assert!(workspace.exists());
+
+        // Another script: again.
+        std::fs::write(state.join(GRADLE_IMPORT_MARK), "older").unwrap();
+        assert!(fresh_gradle_import(&state, &root));
+
+        // A Maven project's workspace stays.
+        let maven = tmp.path().join("maven");
+        std::fs::create_dir_all(maven.join("src/main/kotlin")).unwrap();
+        std::fs::write(maven.join("src/main/kotlin/A.kt"), "class A").unwrap();
+        std::fs::write(maven.join("pom.xml"), "<project/>").unwrap();
+        let kept = tmp.path().join("kept");
+        std::fs::create_dir_all(kept.join("workspace")).unwrap();
+        assert!(!fresh_gradle_import(&kept, &maven));
+        assert!(kept.join("workspace").exists());
+
+        // So does a Gradle project's without Kotlin; the mark is written.
+        let java = tmp.path().join("java");
+        std::fs::create_dir_all(java.join("src/main/java")).unwrap();
+        std::fs::write(java.join("settings.gradle"), "").unwrap();
+        let plain = tmp.path().join("plain");
+        std::fs::create_dir_all(plain.join("workspace")).unwrap();
+        assert!(!fresh_gradle_import(&plain, &java));
+        assert!(plain.join("workspace").exists());
+        assert!(plain.join(GRADLE_IMPORT_MARK).is_file());
+    }
+
     #[test]
     fn an_unknown_gradle_wrapper_asks_and_an_official_one_is_trusted() {
         let sum = "621008afc4f5d59357fcf06ffa644dd5aade5e091bdc363742710445f73cdaf8";

@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Writes the JVM click matrix's projects (#970): Java, Kotlin and mixed Maven
-projects, single- and multi-module, each with the Maven wrapper, and a copy of
-fixtures/checkout-service. Fresh each time: no `target/`, as a clone is.
+projects, single- and multi-module, each with the Maven wrapper; their Gradle
+twins (`<name>-gradle`, #1003: the same sources, Gradle's Kotlin DSL and
+wrapper); and a copy of fixtures/checkout-service. Fresh each time: no
+`target/` or `build/`, as a clone is.
 
-Usage: make.py <dest> [project...]   (all of them when none is named)"""
-import os, shutil, sys, textwrap
+Usage: make.py <dest> [project...]   (all of them when none is named)
+
+The Gradle wrapper is made once in <dest>/.gradle-wrapper with a Gradle on
+PATH (or $COQO_GRADLE), then by itself, so its jar is GRADLE's own."""
+import os, shutil, subprocess, sys, textwrap
 
 dest = sys.argv[1]
 only = set(sys.argv[2:])
 repo = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 KOTLIN = "2.3.21"
+GRADLE = "9.2.1"
 
 def w(root, path, text):
     p = os.path.join(root, path)
@@ -284,6 +290,70 @@ project("kotlin-single", KOTLIN_BUILD, STDLIB, KOTLIN_CORE, KOTLIN_APP, False)
 project("kotlin-multi", KOTLIN_BUILD, STDLIB, KOTLIN_CORE, KOTLIN_APP, True)
 project("mixed-single", MIXED_BUILD, STDLIB, MIXED_CORE, MIXED_APP, False)
 project("mixed-multi", MIXED_BUILD, STDLIB, MIXED_CORE, MIXED_APP, True)
+
+# ---- Gradle twins (#1003) ----
+
+def gradle_wrapper():
+    """<dest>/.gradle-wrapper: gradlew, gradlew.bat and gradle/wrapper/ of GRADLE."""
+    out = os.path.join(dest, ".gradle-wrapper")
+    props = os.path.join(out, "gradle/wrapper/gradle-wrapper.properties")
+    if os.path.isfile(props) and f"gradle-{GRADLE}-bin.zip" in open(props).read():
+        return out
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    w(out, "settings.gradle.kts", 'rootProject.name = "wrapper"\n')
+    gradle = os.environ.get("COQO_GRADLE") or shutil.which("gradle")
+    if not gradle:
+        sys.exit("make.py: the Gradle twins need Gradle once: on PATH, or COQO_GRADLE=<bin/gradle>")
+    args = ["wrapper", "--gradle-version", GRADLE, "--distribution-type", "bin", "-q"]
+    subprocess.run([gradle, *args], cwd=out, check=True)
+    # Again with the wrapper itself: the jar is then GRADLE's, whose checksum
+    # gradle.org publishes and Coqo trusts (#621).
+    subprocess.run([os.path.join(out, "gradlew"), *args], cwd=out, check=True)
+    return out
+
+GRADLE_LANG3 = 'implementation("org.apache.commons:commons-lang3:3.17.0")'
+
+def gradle_build(kind, deps=""):
+    plugin = "java" if kind == "java" else f'kotlin("jvm") version "{KOTLIN}"'
+    return (f"plugins {{ {plugin} }}\n"
+            "repositories { mavenCentral() }\n"
+            "java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }\n"
+            f"dependencies {{\n    {GRADLE_LANG3}\n{deps}}}\n")
+
+def gradle_project(name, kind, files_core, files_app, multi):
+    if only and name not in only:
+        return
+    root = os.path.join(dest, name)
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(root)
+    if multi:
+        w(root, "settings.gradle.kts", f'rootProject.name = "{name}"\ninclude("core", "app")\n')
+        if kind != "java":
+            w(root, "build.gradle.kts", f'plugins {{ kotlin("jvm") version "{KOTLIN}" apply false }}\n')
+        w(root, "core/build.gradle.kts", gradle_build(kind))
+        w(root, "app/build.gradle.kts", gradle_build(kind, '    implementation(project(":core"))\n'))
+        for p, t in files_core.items():
+            w(root, "core/" + p, t)
+        for p, t in files_app.items():
+            w(root, "app/" + p, t)
+    else:
+        w(root, "settings.gradle.kts", f'rootProject.name = "{name}"\n')
+        w(root, "build.gradle.kts", gradle_build(kind))
+        for p, t in {**files_core, **files_app}.items():
+            w(root, p, t)
+    wrap = gradle_wrapper()
+    for f in ("gradlew", "gradlew.bat"):
+        shutil.copy(os.path.join(wrap, f), root)
+    shutil.copytree(os.path.join(wrap, "gradle"), os.path.join(root, "gradle"))
+    os.system(f"git -C {root} init -q")
+
+gradle_project("java-single-gradle", "java", JAVA_CORE, JAVA_APP, False)
+gradle_project("java-multi-gradle", "java", JAVA_CORE, JAVA_APP, True)
+gradle_project("kotlin-single-gradle", "kotlin", KOTLIN_CORE, KOTLIN_APP, False)
+gradle_project("kotlin-multi-gradle", "kotlin", KOTLIN_CORE, KOTLIN_APP, True)
+gradle_project("mixed-single-gradle", "mixed", MIXED_CORE, MIXED_APP, False)
+gradle_project("mixed-multi-gradle", "mixed", MIXED_CORE, MIXED_APP, True)
 
 if not only or "checkout-service" in only:
     co = os.path.join(dest, "checkout-service")
