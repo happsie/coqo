@@ -1132,6 +1132,7 @@ mod unit_tests {
             ],
             suggested_rule: None,
             questions: Vec::new(),
+            detail: None,
         };
         assert_eq!(permission_option(&request, true).as_deref(), Some("once"));
         assert_eq!(permission_option(&request, false).as_deref(), Some("no"));

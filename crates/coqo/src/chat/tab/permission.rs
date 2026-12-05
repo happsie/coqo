@@ -19,6 +19,10 @@
 //! - **Rules panel:** the session panel lists the workspace's rules
 //!   (`agents/permissionRules`) with a delete button each
 //!   (`agents/deletePermissionRule`).
+//! - **Coqo's own cards** (`detail`, such as the orchestrator's "Start an
+//!   agent in `coqo · parser-split`", ADR 0057): the subject in mono, a
+//!   line of text, and a mono block collapsed to [`BODY_LINES`] lines with
+//!   "Show all".
 
 use std::collections::HashSet;
 
@@ -45,6 +49,9 @@ use crate::chat::{AllowPermission, RejectPermission, transcript::diffs_of};
 /// The tallest a plan gets in its approval card before it scrolls.
 const PLAN_MAX_HEIGHT: f32 = 360.;
 
+/// Lines of a card's `detail` body shown before "Show all".
+pub(super) const BODY_LINES: usize = 4;
+
 /// Where focus goes on the next frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FocusTarget {
@@ -66,6 +73,8 @@ pub(super) struct Permissions {
     /// Requests answered here whose resolution hasn't come back yet: a
     /// second click or Enter must not answer them again.
     pub answered: HashSet<PermissionRequestId>,
+    /// Requests whose `detail` body is shown whole.
+    pub expanded: HashSet<PermissionRequestId>,
     /// The workspace's rules, and which workspace they are of.
     pub rules: Vec<PermissionRule>,
     rules_of: Option<String>,
@@ -79,6 +88,7 @@ impl Permissions {
             focus_next: None,
             remember: HashSet::new(),
             answered: HashSet::new(),
+            expanded: HashSet::new(),
             rules: Vec::new(),
             rules_of: None,
         }
@@ -340,6 +350,18 @@ impl ChatTab {
     }
 
     fn ask_of(&self, request: &PermissionRequest) -> Ask {
+        // Coqo's own card: its title ends with the subject.
+        if let Some(subject) = request.detail.as_ref().and_then(|d| d.subject.clone()) {
+            let verb = request
+                .title
+                .strip_suffix(subject.as_str())
+                .map_or(request.title.as_str(), str::trim_end);
+            return Ask {
+                verb: verb.to_owned(),
+                subject: Some(subject),
+                command: None,
+            };
+        }
         let tc = request.tool_call.as_ref();
         let earlier = tc
             .and_then(|tc| self.transcript.tool(&tc.id))
@@ -491,6 +513,20 @@ impl ChatTab {
         if !pending {
             return card.into_any_element();
         }
+        if let Some(detail) = &request.detail {
+            if let Some(text) = &detail.text {
+                card = card.child(
+                    div()
+                        .id(("chat-permission-text", ix))
+                        .test_support()
+                        .text_color(p.text.hsla())
+                        .child(text.clone()),
+                );
+            }
+            if let Some(body) = &detail.body {
+                card = card.child(self.render_body(ix, request.id, body, cx));
+            }
+        }
         if let Some(command) = &ask.command {
             card = card.child(
                 div()
@@ -638,6 +674,61 @@ impl ChatTab {
                 }));
         }
         card.into_any_element()
+    }
+
+    /// A Coqo card's body (the prompt a new agent gets): mono on `panel`,
+    /// [`BODY_LINES`] lines until "Show all".
+    fn render_body(
+        &self,
+        ix: usize,
+        id: PermissionRequestId,
+        body: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let expanded = self.permissions.expanded.contains(&id);
+        let lines: Vec<&str> = body.lines().collect();
+        let long = lines.len() > BODY_LINES;
+        let shown = if long && !expanded {
+            lines[..BODY_LINES].join("\n")
+        } else {
+            body.to_owned()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id(("chat-permission-body", ix))
+                    .test_support()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(8.))
+                    .bg(p.panel.hsla())
+                    .font_family(m.font_mono.clone())
+                    .text_size(px(12.))
+                    .child(shown),
+            )
+            .when(long, |d| {
+                d.child(
+                    div()
+                        .id(("chat-permission-body-more", ix))
+                        .test_support()
+                        .text_size(m.text_sm)
+                        .text_color(p.blue.hsla())
+                        .cursor_pointer()
+                        .child(if expanded { "Show less" } else { "Show all" })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.permissions.expanded.remove(&id) {
+                                this.permissions.expanded.insert(id);
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+            .into_any_element()
     }
 
     /// The session panel's list of the workspace's rules, shown only

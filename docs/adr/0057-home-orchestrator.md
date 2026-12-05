@@ -57,9 +57,18 @@ One function decides it for every tool (`orchestrator::Scope::of`, #989). A proj
 
 ### Asking before starting an agent: one card
 
-`start_agent` asks the user in the **parent's** chat through a new `SessionManager::ask(session, PermissionAsk)`, which reuses the permission-card path: "Start an agent in `<project> · <branch>`: `<title>`" with the prompt shown. The options are **Allow once**, **Allow for this chat** (kept per parent by the orchestrator, not as a workspace rule) and **Deny**. `agents.max_children` (default 4) limits the children of one parent that are not `done` or ended. Over the limit the tool returns an error, not a queue.
+`start_agent` asks the user in the **parent's** chat through a new `SessionManager::ask(session, PermissionAsk, detail)`, which reuses the permission-card path: "Start an agent in `<project> · <branch>`: `<title>`" with the prompt shown. The options are **Allow once**, **Allow for this chat** (kept per parent by the orchestrator, not as a workspace rule) and **Deny**. `agents.max_children` (default 4) limits the children of one parent that are not `done` or ended. Over the limit the tool returns an error, not a queue.
 
-To avoid two cards, Coqo's permission rules answer the harness's own permission request for the orchestrator's read-only tools and for `start_agent` and `send_to_agent` with *allow* (`crates/agents/src/rules.rs`). The answer leaves no card and no trace in the transcript, because there was nothing to ask (`rules::ALWAYS_ALLOWED`, matched by the full name `mcp__coqo-editor__<tool>`; #989 lists the read-only tools, #991 adds its two). The daemon asks the real question itself, and it also asks when the harness's mode skips permission requests. `create_worktree` and `remove_worktree` keep the harness's normal permission request.
+How it is built (#991):
+
+- **The card is a permission request** recorded in the parent's transcript, so `needs_permission`, the alert and the OS notification are those of any agent request. No rule answers it and it can't be remembered. Dropping the ask (the call went away) takes the request back, and an ask outside a turn gives the session its state back once answered.
+- **Its body** is a protocol field, `PermissionRequest.detail` (`PermissionDetail { subject, text, body }`): the worktree in mono, the child's title, and the prompt collapsed to four lines with "Show all". The request's `title` stays the whole sentence in plain text, for alerts and lists.
+- **"Allow for this chat"** is kept in the daemon's memory, by parent session. A daemon restart forgets it, so the next start asks again.
+- **The worktree** is a path or `{project, branch}` (`project` is the id or the name from `list_projects`; no `branch` means the main worktree). It must be in scope and have a workspace open in Coqo; a worktree with none is refused with a pointer to `create_worktree`.
+- **The provider** is Claude Code when it is set up, else the first available one, as the UI's preferred provider, until `agents.default` (#642) lands.
+- **`send_to_agent` with `queue: true`** keeps the messages per child and sends them as one prompt when the child's `sessions/updates` reports `turn_ended`, not by polling. If another prompt wins that race, they wait for the next turn's end; if the child ends, they are dropped.
+
+To avoid two cards, Coqo's permission rules answer the harness's own permission request for the orchestrator's read-only tools and for `start_agent` and `send_to_agent` with *allow* (`crates/agents/src/rules.rs`). The answer leaves no card and no trace in the transcript, because there was nothing to ask (`rules::ALWAYS_ALLOWED`, matched by the full name `mcp__coqo-editor__<tool>`; #989 lists the read-only tools, and #991 added its two). The daemon asks the real question itself, and it also asks when the harness's mode skips permission requests. `create_worktree` and `remove_worktree` keep the harness's normal permission request.
 
 ### The daemon wakes the parent
 

@@ -1245,6 +1245,31 @@ pub struct PermissionRequest {
     /// Rules never answer it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<AgentQuestion>,
+    /// What the card shows besides its title, for a request Coqo itself
+    /// makes rather than the agent (`SessionManager::ask`), such as the
+    /// orchestrator's "Start an agent in `coqo · parser-split`" (ADR 0057).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<PermissionDetail>,
+}
+
+/// The body of a permission card Coqo asks with
+/// ([`PermissionRequest::detail`]). The request's `title` stays the whole
+/// question in plain text, for alerts and lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionDetail {
+    /// What the request is about, which `title` ends with: the card shows
+    /// it in mono (`coqo · parser-split`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// A line under the title, such as the new agent's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// A block shown in mono and collapsed to a few lines, such as the
+    /// prompt the new agent gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 impl PermissionRequest {

@@ -251,15 +251,15 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let router = skeletons::register(router, Arc::clone(&skeletons));
     // The orchestrator's tools (ADR 0057, epic #986): daemon tools scoped
     // by the caller's workspace, so they add no session routes.
-    orchestrator::register(
-        &mcp_tool_service,
-        &orchestrator::Orchestrator::new(
-            Arc::clone(&workspaces),
-            sessions.clone(),
-            Arc::clone(&git_service),
-            Arc::clone(&skeletons),
-        ),
+    // Bound, not a temporary, so other services can share it.
+    let orchestrator_cx = orchestrator::Orchestrator::new(
+        Arc::clone(&workspaces),
+        sessions.clone(),
+        Arc::clone(&git_service),
+        Arc::clone(&skeletons),
+        Arc::clone(&settings_service),
     );
+    orchestrator::register(&mcp_tool_service, &orchestrator_cx);
     let alert_service = alerts::open(ctx, sessions.clone(), Arc::clone(&questions), skeletons)?;
     let router = alerts::register(router, Arc::clone(&alert_service));
     questions

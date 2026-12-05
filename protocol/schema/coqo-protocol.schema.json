@@ -12104,6 +12104,33 @@
       ],
       "type": "object"
     },
+    "PermissionDetail": {
+      "description": "The body of a permission card Coqo asks with\n([`PermissionRequest::detail`]). The request's `title` stays the whole\nquestion in plain text, for alerts and lists.",
+      "properties": {
+        "body": {
+          "description": "A block shown in mono and collapsed to a few lines, such as the\nprompt the new agent gets.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject": {
+          "description": "What the request is about, which `title` ends with: the card shows\nit in mono (`coqo · parser-split`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "A line under the title, such as the new agent's title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "PermissionOption": {
       "description": "One answer to a permission request.",
       "properties": {
@@ -12225,6 +12252,17 @@
     "PermissionRequest": {
       "description": "The agent asks the user to allow something, usually a tool call.",
       "properties": {
+        "detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the card shows besides its title, for a request Coqo itself\nmakes rather than the agent (`SessionManager::ask`), such as the\norchestrator's \"Start an agent in `coqo · parser-split`\" (ADR 0057)."
+        },
         "id": {
           "$ref": "#/$defs/PermissionRequestId",
           "description": "Id within the session, for `sessions/respondPermission`."

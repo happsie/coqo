@@ -133,6 +133,7 @@ mod tests {
             options: vec![],
             suggested_rule: None,
             questions: Vec::new(),
+            detail: None,
         };
         for u in [
             SessionUpdate::Modes(SessionModes {

@@ -1168,6 +1168,7 @@ fn agents_screenshots() {
         options: ask().options,
         suggested_rule: None,
         questions: Vec::new(),
+        detail: None,
     };
     let welcome =
         away::WelcomeBack::build(now - 134 * MIN, now, Away::Closed, &sessions, &[], 12).unwrap();

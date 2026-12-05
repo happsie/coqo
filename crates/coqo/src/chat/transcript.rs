@@ -1220,6 +1220,7 @@ mod tests {
                     }],
                     suggested_rule: None,
                     questions: Vec::new(),
+                    detail: None,
                 }),
             ),
         ]);

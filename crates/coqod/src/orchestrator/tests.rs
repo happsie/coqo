@@ -5,30 +5,37 @@
 //! session's own token): a Home chat reaches every project, a project's
 //! chat its own project, a folder's chat its folder, and a child none of
 //! the tools; a session out of reach is answered as if it didn't exist.
+//! And the tools that start and steer agents (#991): one card per start in
+//! the caller's chat, the limit, and follow-ups to the caller's children.
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use coqo_agents::model::{
     self as agm, CreateSessionParams, CriterionEvidence, CriterionInput, CriterionStatus,
-    SessionId, SetCriteriaParams, SetStatusParams,
+    SessionId, SetCriteriaParams, SetStatusParams, StopReason,
 };
-use coqo_agents::testing::ScriptedProvider;
+use coqo_agents::testing::{ScriptedProvider, Step};
 use coqo_protocol::methods::mcp::{self as mcpm, CallParams, CallResult, ToolsParams};
 use coqo_protocol::methods::workspace::{self as wsm, WorkspaceInfo};
 use coqo_protocol::{Client, ClientConfig, Server, ServerConfig, SessionToken};
+use futures_util::StreamExt as _;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 
 use crate::daemon::DaemonContext;
 use crate::routes;
 
-const TOOLS: [&str; 5] = [
+const TOOLS: [&str; 7] = [
     "agent_status",
     "create_worktree",
     "list_agents",
     "list_projects",
     "remove_worktree",
+    "send_to_agent",
+    "start_agent",
 ];
 
 struct Harness {
@@ -36,6 +43,8 @@ struct Harness {
     ctx: DaemonContext,
     server: Server,
     ui: Client,
+    /// The fake agent every session runs.
+    agent: ScriptedProvider,
 }
 
 impl Harness {
@@ -45,7 +54,8 @@ impl Harness {
 
     async fn start_with(provider: ScriptedProvider) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = routes::tests::context_with(dir.path(), provider);
+        let agent = provider;
+        let ctx = routes::tests::context_with(dir.path(), agent.clone());
         let mut config = ServerConfig::new("coqod", "test");
         config.authenticator = Some(Arc::new(ctx.auth.clone()));
         let server = Server::new(routes::router(&ctx).unwrap(), config);
@@ -55,6 +65,7 @@ impl Harness {
             ctx,
             server,
             ui,
+            agent,
         }
     }
 
@@ -659,4 +670,350 @@ async fn remove_worktree_never_risks_work() {
         .unwrap();
     assert!(String::from_utf8_lossy(&branches.stdout).contains("clean"));
     gate.notify_waiters();
+}
+
+// ---- start_agent and send_to_agent (#991) ----------------------------------
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A session's head, the seq of its last update.
+async fn head(h: &Harness, session: &SessionId) -> u64 {
+    h.ui.request::<agm::Get>(agm::SessionParams {
+        session: session.clone(),
+    })
+    .await
+    .unwrap()
+    .head
+}
+
+async fn session_info(h: &Harness, session: &SessionId) -> agm::SessionInfo {
+    h.ui.request::<agm::Get>(agm::SessionParams {
+        session: session.clone(),
+    })
+    .await
+    .unwrap()
+    .info
+}
+
+/// `session`'s transcript after `since`, followed live.
+async fn updates(
+    h: &Harness,
+    session: &SessionId,
+    since: u64,
+) -> coqo_protocol::Subscription<agm::Updates> {
+    h.ui.subscribe::<agm::Updates>(
+        agm::SessionParams {
+            session: session.clone(),
+        },
+        Some(since),
+    )
+    .await
+    .unwrap()
+}
+
+/// Waits for the next card in `session`'s chat after `since`, and answers
+/// it with `option`. Returns the card.
+async fn answer(
+    h: &Harness,
+    session: &SessionId,
+    since: u64,
+    option: &str,
+) -> agm::PermissionRequest {
+    let mut updates = updates(h, session, since).await;
+    let request = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let update = updates.next().await.unwrap().unwrap();
+            if let agm::SessionUpdate::PermissionRequested(r) = update.event {
+                return r;
+            }
+        }
+    })
+    .await
+    .expect("no card");
+    h.ui.request::<agm::RespondPermission>(agm::RespondPermissionParams {
+        session: session.clone(),
+        request_id: request.id,
+        outcome: agm::PermissionOutcome::Selected {
+            option_id: option.into(),
+        },
+        remember: false,
+    })
+    .await
+    .unwrap();
+    request
+}
+
+/// The text of the first prompt in `session`'s transcript after `since`.
+async fn prompt_after(h: &Harness, session: &SessionId, since: u64) -> String {
+    let mut updates = updates(h, session, since).await;
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let update = updates.next().await.unwrap().unwrap();
+            if let agm::SessionUpdate::UserMessage { content, .. } = update.event {
+                return content
+                    .iter()
+                    .filter_map(|c| match c {
+                        agm::ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+        }
+    })
+    .await
+    .expect("no prompt")
+}
+
+fn started(v: &Value) -> SessionId {
+    SessionId(v["session"].as_str().expect("a session").to_owned())
+}
+
+/// A turn that runs until `release`.
+fn working(release: &Arc<Notify>) -> [Step; 2] {
+    [
+        Step::Wait(Arc::clone(release)),
+        Step::Stop(StopReason::EndTurn),
+    ]
+}
+
+#[tokio::test]
+async fn a_home_chat_starts_agents_after_one_card_and_up_to_the_limit() {
+    let t = team().await;
+    let home = &t.home.session;
+    let releases: Vec<Arc<Notify>> = (0..4).map(|_| Arc::new(Notify::new())).collect();
+    for r in &releases {
+        t.h.agent.push_turn(working(r));
+    }
+
+    // In alpha, by project and branch: one card, in the Home chat.
+    let since = head(&t.h, home).await;
+    let alpha_id = t.alpha.workspace.project.as_ref().unwrap().id.clone();
+    let (result, card) = tokio::join!(
+        t.home.call(
+            "start_agent",
+            json!({
+                "worktree": { "project": alpha_id, "branch": "feature" },
+                "prompt": "Move the lexer into src/lexer.rs.",
+                "title": "Split the lexer",
+            }),
+        ),
+        answer(&t.h, home, since, "allow_always"),
+    );
+    let result = result.unwrap();
+    assert!(!result.is_error, "{}", result.text);
+    assert_eq!(card.title, "Start an agent in alpha · feature");
+    let detail = card.detail.expect("the card's detail");
+    assert_eq!(detail.subject.as_deref(), Some("alpha · feature"));
+    assert_eq!(detail.text.as_deref(), Some("Split the lexer"));
+    assert_eq!(
+        detail.body.as_deref(),
+        Some("Move the lexer into src/lexer.rs.")
+    );
+    let names: Vec<&str> = card.options.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["Allow once", "Allow for this chat", "Deny"]);
+    let first = started(&result.structured.unwrap());
+    let info = session_info(&t.h, &first).await;
+    assert_eq!(info.parent.as_ref(), Some(home));
+    assert_eq!(info.workspace, Some(t.child.workspace.id.0.clone()));
+    assert_eq!(info.cwd, t.child.workspace.roots[0].path);
+    assert_eq!(info.title.as_deref(), Some("Split the lexer"));
+    let got = prompt_after(&t.h, &first, 0).await;
+    assert!(got.contains("Move the lexer into src/lexer.rs."), "{got}");
+
+    // In beta, by path: "Allow for this chat" asks nothing more, so the
+    // Home chat's transcript doesn't change.
+    let before = head(&t.h, home).await;
+    let beta_path = t.beta.workspace.roots[0].path.clone();
+    let (_, v) = t
+        .home
+        .ok(
+            "start_agent",
+            json!({ "worktree": beta_path, "prompt": "Fix the flaky test." }),
+        )
+        .await;
+    assert_eq!(head(&t.h, home).await, before, "no second card");
+    let second = started(&v);
+    let info = session_info(&t.h, &second).await;
+    assert_eq!(info.parent.as_ref(), Some(home));
+    assert_eq!(info.workspace, Some(t.beta.workspace.id.0.clone()));
+    assert_eq!(info.cwd, beta_path);
+    let got = prompt_after(&t.h, &second, 0).await;
+    assert!(got.contains("Fix the flaky test."), "{got}");
+
+    // The team's own child, these two and one more, in a worktree just
+    // made, make four: the fifth is refused, with no card.
+    let (_, made) = t
+        .home
+        .ok(
+            "create_worktree",
+            json!({ "project": "beta", "branch": "docs" }),
+        )
+        .await;
+    let (_, v) = t
+        .home
+        .ok(
+            "start_agent",
+            json!({ "worktree": { "project": "beta", "branch": "docs" }, "prompt": "Write the docs." }),
+        )
+        .await;
+    let info = session_info(&t.h, &started(&v)).await;
+    assert_eq!(info.workspace.as_deref(), made["workspace"].as_str());
+    let before = head(&t.h, home).await;
+    let refused = t
+        .home
+        .refused(
+            "start_agent",
+            json!({ "worktree": { "project": "beta" }, "prompt": "One too many." }),
+        )
+        .await;
+    assert!(refused.contains("agents.max_children"), "{refused}");
+    assert_eq!(head(&t.h, home).await, before, "no card over the limit");
+
+    // A child that is done no longer counts.
+    let mut changes =
+        t.h.ui
+            .subscribe::<agm::Changes>(agm::ChangesParams::default(), None)
+            .await
+            .unwrap();
+    releases[0].notify_one();
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            let info = changes.next().await.unwrap().unwrap().event;
+            if info.id == first && info.state == agm::AgentState::Done {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the first child is done");
+    t.home
+        .ok(
+            "start_agent",
+            json!({ "worktree": { "project": "beta" }, "prompt": "Now there is room." }),
+        )
+        .await;
+    for r in &releases {
+        r.notify_one();
+    }
+}
+
+#[tokio::test]
+async fn denying_the_card_starts_nothing_and_a_project_chat_reaches_its_own_project_only() {
+    let t = team().await;
+    let alpha = &t.alpha.session;
+    let since = head(&t.h, alpha).await;
+    let feature = t.child.workspace.roots[0].path.clone();
+    let (result, card) = tokio::join!(
+        t.alpha.call(
+            "start_agent",
+            json!({ "worktree": feature, "prompt": "Rename the module." }),
+        ),
+        answer(&t.h, alpha, since, "reject_once"),
+    );
+    assert_eq!(card.title, "Start an agent in alpha · feature");
+    let result = result.unwrap();
+    assert!(result.is_error);
+    assert!(result.text.contains("denied"), "{}", result.text);
+    let (_, v) = t.alpha.ok("list_agents", json!({ "mine": true })).await;
+    assert_eq!(v["agents"].as_array().unwrap().len(), 0, "no child: {v}");
+
+    // Beta is out of alpha's reach, like a project that doesn't exist.
+    let refused = t
+        .alpha
+        .refused(
+            "start_agent",
+            json!({ "worktree": { "project": "beta" }, "prompt": "Nope." }),
+        )
+        .await;
+    assert!(refused.contains("no project `beta`"), "{refused}");
+}
+
+#[tokio::test]
+async fn send_to_agent_reaches_only_the_callers_children_and_queues_during_a_turn() {
+    let t = team().await;
+    let child = &t.child.session;
+
+    // Someone else's session is refused like one that doesn't exist, and
+    // so is another chat's child.
+    let refused = t
+        .home
+        .refused(
+            "send_to_agent",
+            json!({ "session": t.alpha.session.0, "message": "Hi" }),
+        )
+        .await;
+    let missing = t
+        .home
+        .refused(
+            "send_to_agent",
+            json!({ "session": "nope", "message": "Hi" }),
+        )
+        .await;
+    assert_eq!(
+        refused.replace(&t.alpha.session.0, "X"),
+        missing.replace("nope", "X")
+    );
+    t.alpha
+        .refused(
+            "send_to_agent",
+            json!({ "session": child.0, "message": "Hi" }),
+        )
+        .await;
+
+    // To its own idle child: sent now.
+    let release = Arc::new(Notify::new());
+    t.h.agent.push_turn(working(&release));
+    let (_, v) = t
+        .home
+        .ok(
+            "send_to_agent",
+            json!({ "session": child.0, "message": "Start with the lexer." }),
+        )
+        .await;
+    assert_eq!(v["sent"], "now");
+    let got = prompt_after(&t.h, child, 0).await;
+    assert!(got.contains("Start with the lexer."), "{got}");
+
+    // While its turn runs: refused, unless queued; queued, it goes once
+    // the turn ends.
+    let busy = t
+        .home
+        .refused(
+            "send_to_agent",
+            json!({ "session": child.0, "message": "Then the parser." }),
+        )
+        .await;
+    assert!(busy.contains("queue: true"), "{busy}");
+    let since = head(&t.h, child).await;
+    let mut feed = updates(&t.h, child, since).await;
+    let (_, v) = t
+        .home
+        .ok(
+            "send_to_agent",
+            json!({ "session": child.0, "message": "Then the parser.", "queue": true }),
+        )
+        .await;
+    assert_eq!(v["sent"], "queued");
+    release.notify_one();
+    let mut ended = false;
+    let sent = tokio::time::timeout(TIMEOUT, async {
+        loop {
+            match feed.next().await.unwrap().unwrap().event {
+                agm::SessionUpdate::TurnEnded { .. } => ended = true,
+                agm::SessionUpdate::UserMessage { content, .. } => return content,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the queued message is sent");
+    assert!(ended, "sent once the turn ended");
+    assert!(
+        sent.iter().any(|c| matches!(
+            c,
+            agm::ContentBlock::Text { text } if text == "Then the parser."
+        )),
+        "{sent:?}"
+    );
 }
