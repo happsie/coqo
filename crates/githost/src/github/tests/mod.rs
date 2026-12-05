@@ -13,6 +13,7 @@ use super::*;
 use crate::RateLimitKind;
 use crate::auth::{GITHUB, StaticTokens};
 
+mod search;
 mod server;
 use server::{Req, Resp, Server};
 

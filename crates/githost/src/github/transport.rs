@@ -69,6 +69,8 @@ const LOW_QUOTA_FRACTION: u64 = 10;
 pub(crate) enum Bucket {
     Graphql,
     Rest,
+    /// The search API's own limit (30 a minute signed in, 10 anonymous).
+    Search,
 }
 
 /// A REST response.
@@ -185,6 +187,10 @@ struct Limits {
     /// Per bucket: fail fast until then (Unix ms), and why.
     graphql_block: Option<(i64, RateLimitKind)>,
     rest_block: Option<(i64, RateLimitKind)>,
+    /// The search bucket. Not part of [`RateLimitState`]: searching is
+    /// the user's own, and must not slow the inbox.
+    search: Option<Quota>,
+    search_block: Option<(i64, RateLimitKind)>,
     /// Secondary limits hit in a row.
     strikes: u32,
 }
@@ -194,6 +200,7 @@ impl Limits {
         match bucket {
             Bucket::Graphql => &mut self.graphql,
             Bucket::Rest => &mut self.rest,
+            Bucket::Search => &mut self.search,
         }
     }
 
@@ -201,6 +208,7 @@ impl Limits {
         match bucket {
             Bucket::Graphql => &mut self.graphql_block,
             Bucket::Rest => &mut self.rest_block,
+            Bucket::Search => &mut self.search_block,
         }
     }
 }
@@ -320,7 +328,13 @@ impl Transport {
             .map_err(|_| self.protocol(format!("not a URL: {url}")))?;
         let ok = match uri.scheme_str() {
             Some("https") => true,
-            Some("http") => self.allow_http,
+            // Plain http is for a fake host on this machine only.
+            Some("http") => {
+                self.allow_http
+                    && uri.host().is_some_and(|h| {
+                        h.starts_with("127.") || matches!(h, "localhost" | "[::1]")
+                    })
+            }
             _ => false,
         };
         if !ok || uri.host().is_none() {
@@ -395,6 +409,7 @@ impl Transport {
         let what = match bucket {
             Bucket::Graphql => "graphql",
             Bucket::Rest => "rest",
+            Bucket::Search => "search",
         };
         if quota.limit > 0 && quota.remaining * LOW_QUOTA_FRACTION < quota.limit {
             tracing::warn!(
@@ -452,15 +467,19 @@ impl Transport {
         url: &str,
         headers: &[(header::HeaderName, String)],
         body: Bytes,
-        token: &Secret,
+        token: Option<&Secret>,
     ) -> Result<(StatusCode, HeaderMap, Bytes)> {
         let mut uri = self.check_url(url)?;
         let origin = (
             uri.scheme_str().map(str::to_owned),
             uri.authority().cloned(),
         );
-        let auth = HeaderValue::from_str(&format!("bearer {}", token.expose()))
-            .map_err(|_| self.protocol("the token is not a valid header value"))?;
+        let auth = token
+            .map(|token| {
+                HeaderValue::from_str(&format!("bearer {}", token.expose()))
+                    .map_err(|_| self.protocol("the token is not a valid header value"))
+            })
+            .transpose()?;
         let mut method = method;
         let mut body = body;
         for _ in 0..=MAX_REDIRECTS {
@@ -468,8 +487,10 @@ impl Transport {
                 .method(method.clone())
                 .uri(uri.clone())
                 .header(header::USER_AGENT, self.user_agent.clone())
-                .header(header::AUTHORIZATION, auth.clone())
                 .header("x-github-api-version", "2022-11-28");
+            if let Some(auth) = &auth {
+                request = request.header(header::AUTHORIZATION, auth.clone());
+            }
             for (name, value) in headers {
                 request = request.header(name, value);
             }
@@ -547,7 +568,7 @@ impl Transport {
         url: &str,
         headers: &[(header::HeaderName, String)],
         body: Bytes,
-        token: &Secret,
+        token: Option<&Secret>,
     ) -> Result<(StatusCode, HeaderMap, Bytes)> {
         let mut attempt = 0;
         loop {
@@ -649,7 +670,14 @@ impl Transport {
             headers.push((header::IF_NONE_MATCH, c.etag.clone()));
         }
         let (status, response_headers, body) = self
-            .send_retrying(Some(what), Method::GET, url, &headers, Bytes::new(), &token)
+            .send_retrying(
+                Some(what),
+                Method::GET,
+                url,
+                &headers,
+                Bytes::new(),
+                Some(&token),
+            )
             .await?;
         self.record_headers(Bucket::Rest, &response_headers);
         if status == StatusCode::NOT_MODIFIED {
@@ -682,6 +710,52 @@ impl Transport {
         Ok(RestResponse { body, link })
     }
 
+    /// A `GET` on the search API, with the account's token when the host
+    /// has one and anonymously when it doesn't (or when it just refused
+    /// the token). The second value says which. Not cached: the search
+    /// API answers every request against its own, smaller limit.
+    pub(crate) async fn search_get(&self, url: &str, what: &str) -> Result<(Bytes, bool)> {
+        self.check_block(Bucket::Search)?;
+        let mut token = match self.token().await {
+            Ok(token) => Some(token),
+            Err(e) => {
+                tracing::debug!(host = %self.host, error = %e, "searching without a token");
+                None
+            }
+        };
+        let headers = [(header::ACCEPT, "application/vnd.github+json".to_owned())];
+        loop {
+            let (status, response_headers, body) = self
+                .send_retrying(
+                    Some(what),
+                    Method::GET,
+                    url,
+                    &headers,
+                    Bytes::new(),
+                    token.as_ref(),
+                )
+                .await?;
+            self.record_headers(Bucket::Search, &response_headers);
+            if status == StatusCode::UNAUTHORIZED && token.is_some() {
+                // A token the host refuses must not stop discovery.
+                self.tokens.rejected(GITHUB, &self.host).await;
+                token = None;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(self.status_error(
+                    Bucket::Search,
+                    status,
+                    &response_headers,
+                    &body,
+                    what,
+                ));
+            }
+            lock(&self.limits).strikes = 0;
+            return Ok((body, token.is_some()));
+        }
+    }
+
     /// A GraphQL request. Errors that stop the whole request (HTTP errors,
     /// a rate limit, errors without data) are an `Err`; per-field errors
     /// stay in the response for the caller.
@@ -704,7 +778,14 @@ impl Transport {
         // A mutation is never sent twice: the first may have gone through.
         let read = (!query.trim_start().starts_with("mutation")).then_some(operation);
         let (status, response_headers, body) = self
-            .send_retrying(read, Method::POST, url, &headers, Bytes::from(body), &token)
+            .send_retrying(
+                read,
+                Method::POST,
+                url,
+                &headers,
+                Bytes::from(body),
+                Some(&token),
+            )
             .await?;
         self.record_headers(Bucket::Graphql, &response_headers);
         if !status.is_success() {
