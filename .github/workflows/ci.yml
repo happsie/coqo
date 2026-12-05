@@ -179,8 +179,11 @@ jobs:
     name: fmt, clippy, test (${{ matrix.os }})
     needs: [changes, fmt, clippy, test]
     # Not when the run is cancelled (a PR superseded by a newer push): the
-    # needs then end cancelled or abandoned, and that is not a failure.
-    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' }}
+    # needs then end cancelled or abandoned, and that is not a failure. It
+    # runs, and passes, when there is no code to check: it is a required
+    # check, and a skipped matrix job reports under its unexpanded name
+    # (`(${{ matrix.os }})`), so a docs-only PR would wait for it forever.
+    if: ${{ !cancelled() }}
     strategy:
       matrix:
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","macos-latest"]') }}
@@ -195,7 +198,12 @@ jobs:
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           OS: ${{ matrix.os }}
+          CODE: ${{ needs.changes.outputs.code }}
         run: |
+          if [ "$CODE" != true ]; then
+            echo "No code changes: nothing to check."
+            exit 0
+          fi
           # name, conclusion, and whether it never got a runner (no runner,
           # no steps: GitHub's capacity, not the code).
           gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
