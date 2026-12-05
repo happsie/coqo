@@ -1487,14 +1487,44 @@ fn an_empty_answer_says_why_and_a_server_error_shows() {
         notice.starts_with("No definition found. The Gradle import of the project failed"),
         "{notice}"
     );
+    // A request the server fails: the row's reason first, then the server's
+    // error, cleaned (#694).
     let broken = ui.open("src/main/kotlin/Broken.kt");
     ui.put_cursor(&broken, "val x = BR".len());
     ui.navigate(&broken, NavKind::Definition);
     ui.wait_for("the error", |ui| {
-        ui.notice()
-            .is_some_and(|n| n.starts_with("Could not find the definition: kotlin-lsp: "))
+        ui.notice().is_some_and(|n| n.contains("BROKEN"))
     });
-    assert!(ui.notice().unwrap().contains("BROKEN"), "{:?}", ui.notice());
+    let notice = ui.notice().unwrap();
+    assert!(
+        notice.starts_with("No definition found. The Gradle import of the project failed"),
+        "{notice}"
+    );
+    assert!(
+        notice.ends_with("(kotlin-lsp: internal error: BROKEN)"),
+        "{notice}"
+    );
+}
+
+/// A Ready server with nothing to say that fails a request: its error,
+/// without the client's prefix or the JSON-RPC code (#694).
+#[test]
+fn a_server_error_reads_cleanly() {
+    let mut ui = open_ui();
+    write(
+        &ui.fixture.project,
+        "src/main/kotlin/Broken.kt",
+        "val x = BROKEN\n",
+    );
+    ui.start_server();
+    let broken = ui.open("src/main/kotlin/Broken.kt");
+    ui.put_cursor(&broken, "val x = BR".len());
+    ui.navigate(&broken, NavKind::Definition);
+    ui.wait_for("the error", |ui| ui.notice().is_some());
+    assert_eq!(
+        ui.notice().as_deref(),
+        Some("Could not find the definition: kotlin-lsp: internal error: BROKEN")
+    );
 }
 
 /// "Show language server log" opens the server's log read-only, and

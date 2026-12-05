@@ -27,7 +27,8 @@ This page covers code navigation (PLAN §7.1, #451): go to definition, declarati
 - **Nothing found:** a notice, never nothing (#516):
   - "No definition found";
   - "No definition found. <what the server says>" when the language's server runs but said what keeps it from working (its bolt row reads "problem" in `rose`; "The Gradle import of the project failed…", "rust-analyzer: Failed to load workspaces.");
-  - "Could not find the definition: <server>: <its error>" when the server failed or timed out and the symbol index found nothing either.
+  - "Could not find the definition: <server>: <its error>" when the server failed or timed out and the symbol index found nothing either. The error reads cleanly (#694): without "the server failed:", without its JSON-RPC code, and with `file:` URIs as paths relative to their root.
+  - When the language's bolt row has a reason (a project that doesn't load, a file its build tags leave out), it comes first: "No definition found. <the row's reason> (<server>: <its error>)".
 
 ## Peek
 
