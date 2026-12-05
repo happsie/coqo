@@ -100,6 +100,18 @@ pub struct FileProblems {
 }
 
 impl FileProblems {
+    /// This file's identity without its diagnostics.
+    pub(crate) fn clone_without_diagnostics(&self) -> Self {
+        Self {
+            target: self.target.clone(),
+            uri: self.uri.clone(),
+            server: self.server.clone(),
+            rev: self.rev,
+            generation: self.generation,
+            diagnostics: Vec::new(),
+        }
+    }
+
     /// A sort key: workspace files by path first, then by server.
     fn order(&self) -> Key {
         let (kind, path) = match &self.target {
