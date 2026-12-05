@@ -18,7 +18,7 @@ use coqo_agents::{
     AgentUpdate, ManagerOptions, PermissionAsk, ProviderError, SessionManager, SessionStore,
     StaticProviders,
     model::{
-        AgentState, AuthKind, AuthStatus, AvailableCommand, ConfigValue, ContentBlock,
+        AgentState, AuthKind, AuthStatus, AvailableCommand, ConfigValue, ContentBlock, McpToolRef,
         PermissionOption, PermissionOptionKind, PermissionOutcome, PlanEntry, PlanEntryStatus,
         ProviderAction, ProviderActionRun, ProviderCapabilities, ProviderStatus, RuleDecision,
         SessionConfigOption, SessionInfo, SetStatusParams, StatusProgress, StatusState, StopReason,
@@ -583,25 +583,27 @@ fn fixture_info() -> SessionInfo {
 
 #[test]
 fn the_session_panel_counts_the_coqo_tools_the_agent_used() {
-    let call = |id: &str, name: &str| {
+    // `mcp`: the provider says which `coqo-editor` tool it is, as Claude's
+    // hook does (#1051).
+    let call = |id: &str, name: &str, mcp: Option<&str>| {
         Step::Update(AgentUpdate::ToolCall(ToolCall {
             id: ToolCallId(id.into()),
             title: name.into(),
             name: Some(name.into()),
+            mcp: mcp.map(|tool| McpToolRef {
+                server: "coqo-editor".into(),
+                tool: tool.into(),
+            }),
             kind: ToolKind::Other,
             status: ToolCallStatus::Completed,
-            content: vec![],
-            locations: vec![],
-            raw_input: None,
-            raw_output: None,
             ..Default::default()
         }))
     };
     let provider = ScriptedProvider::new().turn([
-        call("t1", "mcp__coqo-editor__editor_context"),
-        call("t2", "Read"),
-        call("t3", "mcp__coqo-editor__set_status"),
-        call("t4", "mcp__coqo-editor__set_status"),
+        call("t1", "editor_context", Some("editor_context")),
+        call("t2", "Read", None),
+        call("t3", "set_status", Some("set_status")),
+        call("t4", "set_status", Some("set_status")),
         Step::Stop(StopReason::EndTurn),
     ]);
     let fixture = Fixture::new(provider);

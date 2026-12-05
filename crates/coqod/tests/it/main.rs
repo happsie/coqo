@@ -20,6 +20,7 @@ mod lsp;
 mod lsp_tools;
 mod mcp;
 mod mods;
+mod orchestrator_plain;
 mod provenance;
 mod security;
 mod spawn_race;

@@ -3265,6 +3265,24 @@
         }
       ]
     },
+    "McpToolRef": {
+      "description": "An MCP server's tool, such as `coqo-editor`'s `start_agent`.",
+      "properties": {
+        "server": {
+          "description": "The server's name, as Coqo configures it for the agent\n(`coqo-editor`).",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The tool's name on that server (`start_agent`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server",
+        "tool"
+      ],
+      "type": "object"
+    },
     "ModAlertLink": {
       "description": "Where opening a mod's alert goes.",
       "oneOf": [
@@ -5861,6 +5879,17 @@
             "null"
           ]
         },
+        "mcp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpToolRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The MCP server and tool the call is to (see [`ToolCall::mcp`])."
+        },
         "output": {
           "anyOf": [
             {
@@ -6046,7 +6075,7 @@
           "description": "Which kind of tool it is."
         },
         "name": {
-          "description": "The tool: its own name for `coqo-editor` tools (`ask_question`),\nelse the name the agent calls it by (`Read`,\n`mcp__github__get_issue`). Tool calls whose agent gives no name\ncount by their kind (`edit`).",
+          "description": "The tool: its own name for `coqo-editor` tools (`ask_question`),\nelse the name the agent calls it by (`Read`, or its own full name\nfor another server's tool), else `<server>/<tool>`. Tool calls\nwhose agent gives no name count by their kind (`edit`).",
           "type": "string"
         }
       },

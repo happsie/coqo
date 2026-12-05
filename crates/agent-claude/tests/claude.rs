@@ -497,3 +497,49 @@ async fn long_and_background_commands_and_subagents_come_through_the_claude_hook
     );
     manager.close(&id).await.unwrap();
 }
+
+/// #1051: Claude Code's `mcp__<server>__<tool>` names reach shared code as
+/// `ToolCall.mcp` through Claude's hook, so its own request for an
+/// orchestrator tool leaves no card (the daemon asks once, itself), and a
+/// `coqo-editor` tool counts as Coqo's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn coqo_editor_tools_are_named_through_the_claude_hook() {
+    let env = Env::new();
+    let manager = env.manager(true);
+    manager
+        .run_action(PROVIDER_ID, INSTALL_ACTION.into())
+        .await
+        .unwrap();
+    let id = manager.create(env.params()).await.unwrap().id;
+    let since = manager.snapshot(&id).unwrap().head;
+    let script = "mcp coqo-editor start_agent\ntool mcp__coqo-editor__set_status";
+    manager
+        .prompt(&id, vec![ContentBlock::text(script)])
+        .await
+        .unwrap();
+    let updates = turn(&manager, &id, since).await;
+    assert!(
+        !updates
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::PermissionRequested(_))),
+        "{updates:?}"
+    );
+    let calls = calls(&updates);
+    let start = &calls["mcp-0"];
+    assert_eq!(start.status, ToolCallStatus::Completed);
+    assert_eq!(
+        start.mcp,
+        Some(McpToolRef {
+            server: "coqo-editor".into(),
+            tool: "start_agent".into(),
+        })
+    );
+    let info = manager.snapshot(&id).unwrap().info;
+    assert!(
+        info.tool_use
+            .iter()
+            .any(|u| u.name == "set_status" && u.group == ToolGroup::Coqo),
+        "{:?}",
+        info.tool_use
+    );
+}

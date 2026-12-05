@@ -192,8 +192,8 @@ pub(crate) fn tool_call_update(u: &acp::ToolCallUpdate) -> m::ToolCallUpdate {
 }
 
 /// Adds to `update` what the agent's `_meta` on the tool call report `u`
-/// says, as its extensions read it: the call's parent and its display
-/// terminal's output. Plain ACP sends none of it.
+/// says, as its extensions read it: the call's parent, its display
+/// terminal's output and the MCP tool it is to. Plain ACP sends none of it.
 pub(crate) fn tool_call_meta(
     extensions: &dyn AcpExtensions,
     u: &acp::SessionUpdate,
@@ -204,6 +204,7 @@ pub(crate) fn tool_call_meta(
             let Some(meta) = tc.meta.as_ref() else { return };
             let facts = extensions.tool_call_meta(meta);
             call.parent = facts.parent;
+            call.mcp = facts.mcp;
             if facts.terminal || facts.output.is_some() {
                 let mut output = m::ToolOutput::default();
                 if let Some(change) = &facts.output {
@@ -216,6 +217,7 @@ pub(crate) fn tool_call_meta(
             let Some(meta) = tu.meta.as_ref() else { return };
             let facts = extensions.tool_call_meta(meta);
             update.parent = facts.parent;
+            update.mcp = facts.mcp;
             update.output = facts
                 .output
                 .or_else(|| facts.terminal.then(m::ToolOutputUpdate::default));

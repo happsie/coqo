@@ -25,9 +25,14 @@
 //!   `_meta.claudeCode.parentToolUseId`, the id of the Agent/Task call that
 //!   started it (Coqo asks for no child sessions). The subagent's text and
 //!   thinking are not sent; its report is the Agent call's result.
+//! - **MCP tools**: `_meta.claudeCode.toolName` is Claude Code's name for
+//!   the tool, `mcp__<server>__<tool>` for an MCP server's, which this
+//!   splits into the neutral `ToolCall.mcp` (#1051). The adapter sends the
+//!   `tool_call` before its permission request, whose tool call refers to
+//!   it by id.
 
 use coqo_acp_host::{AcpExtensions, ToolCallMeta};
-use coqo_agents::model::{ToolCallId, ToolExit, ToolOutputUpdate};
+use coqo_agents::model::{McpToolRef, ToolCallId, ToolExit, ToolOutputUpdate};
 use serde_json::{Map, Value, json};
 
 /// The Claude adapter's extensions.
@@ -43,8 +48,12 @@ impl AcpExtensions for ClaudeExtensions {
     }
 
     fn tool_call_meta(&self, meta: &Map<String, Value>) -> ToolCallMeta {
-        let parent = meta
-            .get("claudeCode")
+        let code = meta.get("claudeCode");
+        let mcp = code
+            .and_then(|c| c.get("toolName"))
+            .and_then(Value::as_str)
+            .and_then(mcp_tool);
+        let parent = code
             .and_then(|c| c.get("parentToolUseId"))
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
@@ -78,8 +87,20 @@ impl AcpExtensions for ClaudeExtensions {
             parent,
             terminal: meta.get("terminal_info").is_some_and(Value::is_object),
             output,
+            mcp,
         }
     }
+}
+
+/// Claude Code's name for an MCP server's tool, `mcp__<server>__<tool>`,
+/// split at the first `__` after the server (a mod's tool on `coqo-editor`
+/// keeps its own `__`: `mcp__coqo-editor__acme_x__deploys`).
+fn mcp_tool(name: &str) -> Option<McpToolRef> {
+    let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+    (!server.is_empty() && !tool.is_empty()).then(|| McpToolRef {
+        server: server.to_owned(),
+        tool: tool.to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -149,6 +170,36 @@ mod tests {
             read(json!({"claudeCode": {"parentToolUseId": ""}})).parent,
             None
         );
+    }
+
+    #[test]
+    fn splits_claude_codes_mcp_tool_names() {
+        let mcp = |name: &str| read(json!({"claudeCode": {"toolName": name}})).mcp;
+        let tool = |server: &str, tool: &str| {
+            Some(McpToolRef {
+                server: server.into(),
+                tool: tool.into(),
+            })
+        };
+        assert_eq!(
+            mcp("mcp__coqo-editor__start_agent"),
+            tool("coqo-editor", "start_agent")
+        );
+        assert_eq!(
+            mcp("mcp__coqo-editor__acme_x__list_projects"),
+            tool("coqo-editor", "acme_x__list_projects")
+        );
+        assert_eq!(mcp("mcp__github__get_issue"), tool("github", "get_issue"));
+        for name in [
+            "Read",
+            "Bash",
+            "mcp__",
+            "mcp__coqo-editor",
+            "mcp____x",
+            "mcp__s__",
+        ] {
+            assert_eq!(mcp(name), None, "{name}");
+        }
     }
 
     #[test]

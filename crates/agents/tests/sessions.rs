@@ -1163,14 +1163,19 @@ async fn remembered_rules_answer_matching_requests_and_survive_a_restart() {
     .await;
 }
 
-/// A permission request for the `coqo-editor` tool `tool`, as Claude Code
-/// sends it: the call names it, the request refers to the call.
+/// A permission request for the `coqo-editor` tool `tool`, as an agent
+/// whose provider says which MCP tool a call is to sends it (Claude Code's,
+/// #1051): the call says it, the request refers to the call.
 fn mcp_call(id: &str, tool: &str) -> [Step; 2] {
-    let name = format!("mcp__coqo-editor__{tool}");
+    let mcp = McpToolRef {
+        server: "coqo-editor".into(),
+        tool: tool.into(),
+    };
     let call = ToolCall {
         id: ToolCallId(id.into()),
         title: tool.into(),
-        name: Some(name),
+        name: Some(tool.into()),
+        mcp: Some(mcp),
         kind: ToolKind::Other,
         ..ToolCall::default()
     };
@@ -1241,6 +1246,35 @@ async fn the_orchestrators_read_only_tools_are_allowed_without_asking() {
         s.info.state == AgentState::NeedsPermission
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_that_doesnt_say_which_mcp_tool_it_calls_is_asked() {
+    // #1051: a plain ACP agent's request for `start_agent` names the tool
+    // only in its own words, so it is asked like any MCP tool (the daemon's
+    // own card comes after it).
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let db = tmp.path().join("coqo.db");
+    let store = SessionStore::open(&db).unwrap();
+    add_workspace(&db, &root);
+    let [Step::Update(AgentUpdate::ToolCall(mut call)), ask] = mcp_call("p1", "start_agent") else {
+        unreachable!()
+    };
+    call.mcp = None;
+    call.name = Some("coqo-editor__start_agent".into());
+    let provider = ScriptedProvider::new().turn([Step::Update(AgentUpdate::ToolCall(call)), ask]);
+    let d = daemon(store, &provider);
+    let client = d.connect().await;
+    let id = create_in(&client, &root).await;
+    prompt(&client, &id, "start one").await.unwrap();
+    let waiting = wait_for(&client, &id, |s| {
+        s.info.state == AgentState::NeedsPermission
+    })
+    .await;
+    assert_eq!(waiting.pending_permissions.len(), 1);
 }
 
 /// The options a daemon card offers in these tests.

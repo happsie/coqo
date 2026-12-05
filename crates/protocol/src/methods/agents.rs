@@ -608,6 +608,18 @@ impl ToolOutput {
     }
 }
 
+/// An MCP server's tool, such as `coqo-editor`'s `start_agent`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolRef {
+    /// The server's name, as Coqo configures it for the agent
+    /// (`coqo-editor`).
+    pub server: String,
+    /// The tool's name on that server (`start_agent`).
+    pub tool: String,
+}
+
 /// A tool call, as first reported.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -617,11 +629,16 @@ pub struct ToolCall {
     pub id: ToolCallId,
     /// Human-readable title, such as `Write pong.txt`.
     pub title: String,
-    /// The tool's name as the agent calls it, if the agent says (`Read`,
-    /// `mcp__coqo-editor__ask_question`). The Claude adapter sends it as
-    /// `_meta.claudeCode.toolName`. Tool-use stats count by it.
+    /// The tool's name as the agent calls it, if the agent says (`Read`;
+    /// an MCP tool in the agent's own naming). The Claude adapter sends it
+    /// as `_meta.claudeCode.toolName`. Tool-use stats count by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The MCP server and tool the call is to, when the agent's provider
+    /// says (its ACP extension reads the agent's own shape, #1051). Left
+    /// out otherwise: shared code never guesses it from a name or title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpToolRef>,
     /// Tool kind.
     #[serde(default)]
     pub kind: ToolKind,
@@ -684,6 +701,9 @@ pub struct ToolCallUpdate {
     /// Raw output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_output: Option<Value>,
+    /// The MCP server and tool the call is to (see [`ToolCall::mcp`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<McpToolRef>,
     /// The tool call this one runs under (see [`ToolCall::parent`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ToolCallId>,
@@ -1635,9 +1655,9 @@ pub enum ToolGroup {
 #[serde(rename_all = "camelCase")]
 pub struct ToolUse {
     /// The tool: its own name for `coqo-editor` tools (`ask_question`),
-    /// else the name the agent calls it by (`Read`,
-    /// `mcp__github__get_issue`). Tool calls whose agent gives no name
-    /// count by their kind (`edit`).
+    /// else the name the agent calls it by (`Read`, or its own full name
+    /// for another server's tool), else `<server>/<tool>`. Tool calls
+    /// whose agent gives no name count by their kind (`edit`).
     pub name: String,
     /// Which kind of tool it is.
     pub group: ToolGroup,
