@@ -471,10 +471,14 @@ fn the_base_dropdown_filters_the_remotes_branches() {
     ui.wait_for("the target", |ui| {
         ui.read(|f, _| matches!(f.target(), Some(Target::Ready(_))))
     });
+    let title_at = |ui: &mut Ui| ui.frame(|window, _| window.find("git-pr-title").bounds().origin);
+    let title = title_at(&mut ui);
     ui.click("git-pr-base");
     ui.wait_for("the remote's three branches", |ui| {
         ui.shows(("git-pr-base-option", 2usize))
     });
+    // It hangs over the form: the title field stays where it was (#889).
+    assert_eq!(title_at(&mut ui), title);
     assert!(
         ui.read(|f, _| f.base_filter()).is_some(),
         "the filter is open"

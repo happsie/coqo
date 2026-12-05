@@ -29,7 +29,7 @@ use coqo_ui::{
         StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
     },
     input::{PromptInput, PromptInputEvent},
-    popup::dropdown,
+    popup::{below, dropdown},
     widgets::{
         FluentBuilder as _, Glyph, Icon, TestSupportExt as _, glyph, icon, primary, raised,
         section_label, spinner,
@@ -1037,8 +1037,7 @@ impl Render for PrForm {
             .border_1()
             .border_color(p.border_strong.hsla())
             .child(header)
-            .child(route)
-            .children(picker)
+            .child(div().relative().child(route).children(picker.map(below)))
             .child(field(self.title.clone().into_any_element(), "title"))
             .child(field(self.body.clone().into_any_element(), "body"))
             .child(

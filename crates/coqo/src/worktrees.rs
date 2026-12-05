@@ -50,7 +50,7 @@ use coqo_protocol::methods::{
     },
     workspace::WorkspaceInfo,
 };
-use coqo_ui::popup::{dropdown, popup};
+use coqo_ui::popup::{below, dropdown, popup};
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
@@ -1532,8 +1532,7 @@ impl WorktreeSwitcher {
                     .text_color(p.text_subtle.hsla())
                     .child("Base"),
             )
-            .child(button)
-            .children(picker)
+            .child(div().relative().child(button).children(picker.map(below)))
             .into_any_element()
     }
 

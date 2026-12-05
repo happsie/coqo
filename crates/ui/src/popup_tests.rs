@@ -13,7 +13,7 @@ use gpui_kit::test::TestWindowExt as _;
 
 use crate::{
     Appearance,
-    popup::{dropdown, popup, room},
+    popup::{below, dropdown, popup, room},
 };
 
 /// A page that scrolls, with one popup opened over it.
@@ -175,19 +175,21 @@ impl Render for Pane {
             .track_scroll(&self.pane)
             .child(div().id("above").test_support().h(px(100.)).child("above"))
             .child(
-                dropdown("dropdown-card", cx).w(px(240.)).child(
-                    div()
-                        .id("dropdown-list")
-                        .test_support()
-                        .flex()
-                        .flex_col()
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.list)
-                        .children(rows),
-                ),
+                div().relative().w(px(240.)).h(px(28.)).child(below(
+                    dropdown("dropdown-card", cx).test_support().child(
+                        div()
+                            .id("dropdown-list")
+                            .test_support()
+                            .flex()
+                            .flex_col()
+                            .max_h(px(180.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.list)
+                            .children(rows),
+                    ),
+                )),
             )
-            .child(div().h(px(5000.)).child("below"))
+            .child(div().id("under").test_support().h(px(5000.)).child("under"))
     }
 }
 
@@ -231,4 +233,21 @@ fn the_wheel_over_a_dropdown_scrolls_its_list_and_not_the_pane() {
     // Beside it, the pane scrolls.
     wheel(&mut cx, window, "above", -200.);
     assert!(cx.read(|cx| pane.read(cx).pane.offset().y) < px(0.));
+}
+
+#[test]
+fn a_dropdown_hangs_over_what_follows_its_button() {
+    // #889: under its 28 px button, over the content after it, which stays
+    // where it was.
+    let (mut cx, window, _) = open_pane();
+    frame(&mut cx, window);
+    cx.update_window(window, |_, window, _| {
+        let card = window.find("dropdown-card").bounds();
+        let under = window.find("under").bounds();
+        assert_eq!(under.origin.y, px(128.), "nothing moved down");
+        assert_eq!(card.origin.y, px(132.), "4 px under the button");
+        assert_eq!(card.size.width, px(240.), "as wide as its anchor");
+        assert!(card.bottom() > under.origin.y, "over what follows");
+    })
+    .unwrap();
 }

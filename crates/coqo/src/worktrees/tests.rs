@@ -454,11 +454,16 @@ fn the_base_is_picked_from_a_dropdown_of_branches() {
     ui.click("worktree-new");
     assert_eq!(ui.form_base().as_deref(), Some("main"));
     assert!(!ui.shows("worktree-base-picker"));
+    let create_at =
+        |ui: &mut Ui| ui.frame(|window, _| window.find("worktree-create").bounds().origin);
+    let create = create_at(&mut ui);
     ui.click("worktree-base");
     // Every local branch, `release` among them once the model has it.
     ui.wait_for("the branches", |ui| {
         ui.shows(("worktree-base-item", 2usize))
     });
+    // It hangs over the form: Create stays where it was (#889).
+    assert_eq!(create_at(&mut ui), create);
 
     // A filter leaves only what matches (case ignored); text that is no
     // branch's name can be used as it is (a tag, a commit).

@@ -43,8 +43,8 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Global,
         InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
-        px,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+        deferred, div, px,
     },
     input::{PromptInput, PromptInputEvent},
     popup::popup,
@@ -978,11 +978,9 @@ impl ScratchEditor {
                 })),
             );
         }
-        div()
-            .absolute()
-            .top(px(30.))
-            .left(px(10.))
-            .child(card)
+        // Deferred: drawn over the editor, whatever it paints (#889).
+        deferred(div().absolute().top(px(30.)).left(px(10.)).child(card))
+            .with_priority(3)
             .into_any_element()
     }
 }
