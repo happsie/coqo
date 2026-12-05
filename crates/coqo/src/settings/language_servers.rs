@@ -188,9 +188,27 @@ pub struct LanguageServersPage {
 
 impl LanguageServersPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let workspace = crate::workspace::Workspaces::for_window(window, cx)
+        let workspaces = crate::workspace::Workspaces::for_window(window, cx);
+        let workspace = workspaces
+            .as_ref()
             .and_then(|w| w.read(cx).current().map(|i| i.id.clone()));
         let mut subscriptions = Vec::new();
+        // The window can switch workspace while the page is open: list
+        // again for the one it shows now.
+        if let Some(workspaces) = workspaces {
+            subscriptions.push(cx.subscribe(
+                &workspaces,
+                |this: &mut Self, workspaces, event, cx| {
+                    if *event == crate::workspace::WorkspacesEvent::CurrentChanged {
+                        let current = workspaces.read(cx).current().map(|i| i.id.clone());
+                        if current != this.workspace {
+                            this.workspace = current;
+                            this.fetch(cx);
+                        }
+                    }
+                },
+            ));
+        }
         if let Some(daemon) = Daemon::global(cx) {
             subscriptions.push(cx.subscribe(&daemon, |this: &mut Self, _, event, cx| {
                 if *event == DaemonEvent::Connected {
@@ -211,6 +229,12 @@ impl LanguageServersPage {
         page.follow(cx);
         page.fetch(cx);
         page
+    }
+
+    /// The workspace the page lists the servers in use for.
+    #[cfg(test)]
+    pub fn workspace(&self) -> Option<&WorkspaceId> {
+        self.workspace.as_ref()
     }
 
     /// The servers, as last fetched.
