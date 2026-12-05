@@ -27,6 +27,8 @@
 //! whose read-only text [`VirtualDocument`] fetches. Each location also keeps
 //! the server's own URI and the server's id, so cross-language stitching
 //! (mixed Java and Kotlin, #83) can map a binary target back to a source.
+//! Navigation goes on from such a document with [`NavigateOutside`], asked
+//! of the server that showed it (#949).
 //!
 //! **Stale requests.** A newer request of the same kind from the same
 //! connection supersedes an older one still in flight (the user moved on):
@@ -492,6 +494,44 @@ pub struct CallsResult {
 }
 
 // ---- documents read-only ------------------------------------------------------
+
+/// What a navigation request outside the workspace asks for
+/// ([`NavigateOutside`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum NavWhat {
+    /// Where it is defined.
+    Definition,
+    /// Where it is declared.
+    Declaration,
+    /// Its type's definition.
+    TypeDefinition,
+    /// Its implementations.
+    Implementation,
+    /// Every reference to it, its declaration included.
+    References,
+}
+
+/// Params of [`NavigateOutside`]: a position in a document a jump opened
+/// read-only, outside the workspace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct OutsideAtParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The server that showed the document ([`Location::server`]): it is
+    /// the one asked.
+    pub server: String,
+    /// The document ([`Location::uri`]): a `file://` URI outside the
+    /// workspace (a JDK's or a toolchain's sources), or a server's own
+    /// (`jdt://`).
+    pub uri: String,
+    /// The position.
+    pub at: Pos,
+    /// What to look for.
+    pub what: NavWhat,
+}
 
 /// Params of [`VirtualDocument`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1629,6 +1669,15 @@ method!(
     "lsp/outgoingCalls",
     HierarchyParams,
     CallsResult
+);
+method!(
+    /// `lsp/navigateOutside`: navigation from a document outside the
+    /// workspace (a library file or a server's virtual document a jump
+    /// opened read-only), asked of the server that showed it.
+    NavigateOutside,
+    "lsp/navigateOutside",
+    OutsideAtParams,
+    NavResult
 );
 method!(
     /// `lsp/virtualDocument`: the read-only text of a [`Target::Virtual`]

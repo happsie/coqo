@@ -199,6 +199,10 @@ async fn approximate(
     origin: &Origin,
     cx: &mut AsyncWindowContext,
 ) -> Option<fallback::Approximate> {
+    // The index knows the workspace, not a library's documents (#949).
+    if origin.outside.is_some() {
+        return None;
+    }
     let task = this
         .update(cx, |_, cx| fallback::fallback(cx).locate(kind, origin, cx))
         .ok()?;
@@ -360,7 +364,13 @@ impl Navigator {
         self.last_source = None;
         let (ws, file) = (origin.workspace.clone(), file_name(&origin.path));
         let lang = crate::intellisense::language_for_file(cx, &ws, &file);
-        let route = source::route(lang.as_ref());
+        // Outside the workspace (#949): the server that showed the
+        // document answers, and the index has nothing to say.
+        let route = if origin.outside.is_some() {
+            Route::Server
+        } else {
+            source::route(lang.as_ref())
+        };
         // A server that runs but isn't Ready is asked too, so a sleeping one
         // wakes; the index answers without waiting for it.
         let asks_server =
@@ -546,14 +556,7 @@ impl Navigator {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let from = Place {
-            doc: Doc::File {
-                workspace: origin.workspace.clone(),
-                root: origin.root,
-                path: origin.path.clone(),
-            },
-            at: origin.at,
-        };
+        let from = origin.place();
         let (locations, approximate, source) = match answer {
             Answer::Superseded => return,
             Answer::Failed(message) => {
@@ -751,17 +754,7 @@ impl Navigator {
         let sub = cx.subscribe_in(&card, window, |this, card, event, window, cx| {
             let (workspace, from) = {
                 let p = card.read(cx);
-                (
-                    p.origin.workspace.clone(),
-                    Place {
-                        doc: Doc::File {
-                            workspace: p.origin.workspace.clone(),
-                            root: p.origin.root,
-                            path: p.origin.path.clone(),
-                        },
-                        at: p.origin.at,
-                    },
-                )
+                (p.origin.workspace.clone(), p.origin.place())
             };
             match event {
                 PeekEvent::Open(location) => {
@@ -1005,12 +998,13 @@ impl Navigator {
 /// Whether `location` is where the request was made (a definition asked at
 /// the definition itself).
 fn is_at(location: &Location, origin: &Origin) -> bool {
-    let Target::Workspace { root, path } = &location.target else {
-        return false;
-    };
     let r = location.selection.unwrap_or(location.range);
-    *root == origin.root
-        && *path == origin.path
+    let same_doc = match (&origin.outside, &location.target) {
+        (Some(from), _) => location.uri == from.uri,
+        (None, Target::Workspace { root, path }) => *root == origin.root && *path == origin.path,
+        (None, _) => false,
+    };
+    same_doc
         && r.start.line == origin.at.line
         && r.start.col <= origin.at.col
         && origin.at.col <= r.end.col
@@ -1031,6 +1025,24 @@ fn request(
         rev: origin.rev,
     };
     let d = daemon.read(cx);
+    if let Some(from) = &origin.outside {
+        let what = match kind {
+            NavKind::Definition => lspm::NavWhat::Definition,
+            NavKind::Declaration => lspm::NavWhat::Declaration,
+            NavKind::TypeDefinition => lspm::NavWhat::TypeDefinition,
+            NavKind::Implementation => lspm::NavWhat::Implementation,
+            NavKind::References => lspm::NavWhat::References,
+        };
+        let fut: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> =
+            Box::pin(d.request::<lspm::NavigateOutside>(lspm::OutsideAtParams {
+                workspace: origin.workspace.clone(),
+                server: from.server.clone(),
+                uri: from.uri.clone(),
+                at: origin.at,
+                what,
+            }));
+        return fut;
+    }
     let fut: std::pin::Pin<Box<dyn std::future::Future<Output = _> + Send>> = match kind {
         NavKind::Definition => Box::pin(d.request::<lspm::Definition>(at)),
         NavKind::Declaration => Box::pin(d.request::<lspm::Declaration>(at)),
@@ -1408,14 +1420,7 @@ impl Picker {
     }
 
     fn origin_place(&self) -> Place {
-        Place {
-            doc: Doc::File {
-                workspace: self.origin.workspace.clone(),
-                root: self.origin.root,
-                path: self.origin.path.clone(),
-            },
-            at: self.origin.at,
-        }
+        self.origin.place()
     }
 
     #[cfg(test)]

@@ -10691,6 +10691,36 @@
       ],
       "type": "object"
     },
+    "NavWhat": {
+      "description": "What a navigation request outside the workspace asks for\n([`NavigateOutside`]).",
+      "oneOf": [
+        {
+          "const": "definition",
+          "description": "Where it is defined.",
+          "type": "string"
+        },
+        {
+          "const": "declaration",
+          "description": "Where it is declared.",
+          "type": "string"
+        },
+        {
+          "const": "typeDefinition",
+          "description": "Its type's definition.",
+          "type": "string"
+        },
+        {
+          "const": "implementation",
+          "description": "Its implementations.",
+          "type": "string"
+        },
+        {
+          "const": "references",
+          "description": "Every reference to it, its declaration included.",
+          "type": "string"
+        }
+      ]
+    },
     "Needs": {
       "description": "A server the user brings themselves: what to say, and where its docs\nare.",
       "properties": {
@@ -11082,6 +11112,39 @@
       "required": [
         "rev",
         "items"
+      ],
+      "type": "object"
+    },
+    "OutsideAtParams": {
+      "description": "Params of [`NavigateOutside`]: a position in a document a jump opened\nread-only, outside the workspace.",
+      "properties": {
+        "at": {
+          "$ref": "#/$defs/Pos",
+          "description": "The position."
+        },
+        "server": {
+          "description": "The server that showed the document ([`Location::server`]): it is\nthe one asked.",
+          "type": "string"
+        },
+        "uri": {
+          "description": "The document ([`Location::uri`]): a `file://` URI outside the\nworkspace (a JDK's or a toolchain's sources), or a server's own\n(`jdt://`).",
+          "type": "string"
+        },
+        "what": {
+          "$ref": "#/$defs/NavWhat",
+          "description": "What to look for."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "server",
+        "uri",
+        "at",
+        "what"
       ],
       "type": "object"
     },
@@ -24691,6 +24754,17 @@
       },
       "result": {
         "$ref": "#/$defs/InlayHintsResult"
+      }
+    },
+    "lsp/navigateOutside": {
+      "description": "Navigation from a document outside the workspace, asked of the server that showed it.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/OutsideAtParams"
+      },
+      "result": {
+        "$ref": "#/$defs/NavResult"
       }
     },
     "lsp/outgoingCalls": {

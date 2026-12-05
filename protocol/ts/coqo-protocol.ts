@@ -3584,6 +3584,9 @@ export type NavResult = {
   rev: number;
 };
 
+/** What a navigation request outside the workspace asks for ([`NavigateOutside`]). */
+export type NavWhat = "definition" | "declaration" | "typeDefinition" | "implementation" | "references";
+
 /** A server the user brings themselves: what to say, and where its docs are. */
 export type Needs = {
   /** "Needs JetBrains' IntelliJ server (your license)". */
@@ -3705,6 +3708,20 @@ export type OutlineResult = {
   language?: string | null;
   /** The revision the outline describes. */
   rev: number;
+};
+
+/** Params of [`NavigateOutside`]: a position in a document a jump opened read-only, outside the workspace. */
+export type OutsideAtParams = {
+  /** The position. */
+  at: Pos;
+  /** The server that showed the document ([`Location::server`]): it is the one asked. */
+  server: string;
+  /** The document ([`Location::uri`]): a `file://` URI outside the workspace (a JDK's or a toolchain's sources), or a server's own (`jdt://`). */
+  uri: string;
+  /** What to look for. */
+  what: NavWhat;
+  /** The workspace. */
+  workspace: WorkspaceId;
 };
 
 /** Params naming a path in a workspace. */
@@ -7799,6 +7816,8 @@ export interface Requests {
   "lsp/incomingCalls": { params: HierarchyParams; result: CallsResult };
   /** What a hierarchy item calls. (client→server) */
   "lsp/outgoingCalls": { params: HierarchyParams; result: CallsResult };
+  /** Navigation from a document outside the workspace, asked of the server that showed it. (client→server) */
+  "lsp/navigateOutside": { params: OutsideAtParams; result: NavResult };
   /** The read-only text of a virtual location (a class in a jar, decompiled sources). (client→server) */
   "lsp/virtualDocument": { params: VirtualDocumentParams; result: VirtualDocumentResult };
   /** What the servers say about the symbol at a position. (client→server) */

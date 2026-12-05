@@ -307,7 +307,9 @@ COQO_CLICK_AT='<text to click>@<chars into it>;…' \
 
 `COQO_CLICK_MOVING=1` moves the pointer with the modifier held instead.
 `COQO_CLICK_SETTLE=1` waits until the server has loaded the file's project
-before clicking. `COQO_CLICK_EARLY=1` clicks as soon as the server is loading the project
+before clicking. A click written `>text@n` clicks in the read-only tab the previous click
+opened (a library's sources, #949).
+`COQO_CLICK_EARLY=1` clicks as soon as the server is loading the project
 instead of waiting for *Ready* (ADR 0056); a test's timers don't run, so
 there a click the loading server leaves unanswered shows nothing rather
 than the index's answer after 3 s. `COQO_CLICK_LANG` takes any bolt

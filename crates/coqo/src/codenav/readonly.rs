@@ -10,6 +10,10 @@
 //!   says what it is and where it is from ("Source · from guava-33.jar",
 //!   or "Decompiled · from guava-33.jar" for a jar without sources).
 //!
+//! Ctrl/Cmd+click goes on from here (#949): the server that showed the
+//! document is asked (`lsp/navigateOutside`), through the navigator, so
+//! back and forward still work.
+//!
 //! Not restored with the layout: it is one jump's view.
 
 use coqo_protocol::methods::{
@@ -24,7 +28,7 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        Styled as _, Task, Window, div, px,
+        Styled as _, Subscription, Task, Window, div, px,
     },
     serde_json::Value,
     widgets::{Icon, TestSupportExt as _, icon},
@@ -61,6 +65,7 @@ pub struct ReadOnlyDoc {
     /// shows a jar's attached sources, and decompiles only without them).
     source: bool,
     _loading: Task<()>,
+    _navigate: Subscription,
 }
 
 /// Whether a class file's text is its source: JDT LS heads what it
@@ -185,8 +190,16 @@ impl ReadOnlyDoc {
         let editor = cx.new(|cx| {
             let mut editor = CodeEditor::new("", window, cx);
             editor.set_read_only(true, cx);
+            editor.set_navigation(true, cx);
             editor
         });
+        let navigate = cx.subscribe_in(
+            &editor,
+            window,
+            |this, _, e: &editor::NavigateRequested, window, cx| {
+                this.navigate_at(e.offset, window, cx);
+            },
+        );
         let load = load(&workspace, &location, cx);
         let loading = cx.spawn_in(window, async move |this, cx| {
             let loaded = load.await;
@@ -201,7 +214,31 @@ impl ReadOnlyDoc {
             pending: None,
             source: false,
             _loading: loading,
+            _navigate: navigate,
         }
+    }
+
+    /// A Ctrl/Cmd+click at `offset`: the definition, asked of the server
+    /// that showed the document.
+    fn navigate_at(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.body != Body::Text {
+            return;
+        }
+        let text = self.editor.read(cx).text(cx);
+        let at = pos_in(&text, offset);
+        let line = text.lines().nth(at.line as usize).unwrap_or("").to_owned();
+        let word = editor::word_at(&line, at.col as usize).map(|r| line[r].to_owned());
+        let origin = super::Origin {
+            workspace: self.workspace.clone(),
+            root: coqo_protocol::methods::workspace::RootId(0),
+            path: super::display_parts(&self.location).0,
+            at,
+            rev: None,
+            word,
+            line,
+            outside: Some(Box::new(self.location.clone())),
+        };
+        super::go(super::NavKind::Definition, origin, window, cx);
     }
 
     fn loaded(

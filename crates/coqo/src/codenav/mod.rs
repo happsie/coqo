@@ -143,6 +143,28 @@ pub struct Origin {
     pub word: Option<String>,
     /// The text of `at`'s line, for sources that count characters.
     pub line: String,
+    /// Asked from a document outside the workspace, opened read-only by a
+    /// jump (#949): the location that opened it. Then `root` and `path`
+    /// mean nothing, and the server that showed it answers alone.
+    pub outside: Option<Box<Location>>,
+}
+
+impl Origin {
+    /// Where the request was made, for the history.
+    pub fn place(&self) -> history::Place {
+        let doc = match &self.outside {
+            Some(location) => history::Doc::ReadOnly {
+                workspace: self.workspace.clone(),
+                location: location.clone(),
+            },
+            None => history::Doc::File {
+                workspace: self.workspace.clone(),
+                root: self.root,
+                path: self.path.clone(),
+            },
+        };
+        history::Place { doc, at: self.at }
+    }
 }
 
 /// The keys. VS Code's: F12 and its modifiers; back and forward on

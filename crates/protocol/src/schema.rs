@@ -489,6 +489,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         ),
         request::<lsp::IncomingCalls>(g, "client→server", "Who calls a hierarchy item."),
         request::<lsp::OutgoingCalls>(g, "client→server", "What a hierarchy item calls."),
+        request::<lsp::NavigateOutside>(
+            g,
+            "client→server",
+            "Navigation from a document outside the workspace, asked of the server that showed it.",
+        ),
         request::<lsp::VirtualDocument>(
             g,
             "client→server",
@@ -1794,6 +1799,7 @@ fn schema_covers_every_builtin_method() {
         lsp::PrepareCallHierarchy::NAME,
         lsp::IncomingCalls::NAME,
         lsp::OutgoingCalls::NAME,
+        lsp::NavigateOutside::NAME,
         lsp::VirtualDocument::NAME,
         lsp::HoverInfo::NAME,
         lsp::SignatureHelpInfo::NAME,
