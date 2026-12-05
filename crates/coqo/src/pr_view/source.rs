@@ -23,8 +23,7 @@ use coqo_ui::gpui::{App, SharedString};
 use futures::future::BoxFuture;
 
 use super::backend::Backend;
-use crate::diff::{DiffSource, SourceFile, patch::Fnv, source::SourceError};
-use crate::skeleton::source::line_diff;
+use crate::diff::{DiffSource, SourceFile, lines::line_diff, patch::Fnv, source::SourceError};
 
 /// The diff source of one change request. See the module docs.
 pub struct ChangeRequestDiffSource {

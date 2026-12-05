@@ -227,8 +227,9 @@ fn header(path: &str, new_file: Option<u32>) -> Vec<u8> {
     h.into_bytes()
 }
 
-/// git's C-style quoting, for names git would quote.
-fn quote(name: &str) -> String {
+/// git's C-style quoting, for names git would quote, as a patch header
+/// writes them.
+pub fn quote(name: &str) -> String {
     let plain = name
         .chars()
         .all(|c| c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ');

@@ -35,6 +35,7 @@
 
 pub mod anchor;
 pub mod large;
+pub mod lines;
 pub mod patch;
 pub mod source;
 pub mod viewed;

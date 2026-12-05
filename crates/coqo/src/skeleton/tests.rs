@@ -36,7 +36,7 @@ use coqo_ui::{
 use super::{
     model::{self, CommentAt},
     review::{self, SEEN_AFTER, SkeletonReview, TICK},
-    source::{self, Compare},
+    source::Compare,
     *,
 };
 use crate::{
@@ -511,26 +511,6 @@ fn element_labels_name_the_symbol() {
     assert_eq!(
         element_label(&element("#[test]\nfn caps() {}\n", "tests/caps.rs")).1,
         "T"
-    );
-}
-
-#[test]
-fn a_line_diff_numbers_both_sides() {
-    let (lines, adds, dels) = source::line_diff("a\nb\nc\n", "a\nB\nc\nd\n");
-    assert_eq!((adds, dels), (2, 1));
-    let kinds: Vec<_> = lines
-        .iter()
-        .map(|l| (l.kind, l.old_line, l.new_line))
-        .collect();
-    assert_eq!(
-        kinds,
-        [
-            (LineKind::Context, Some(1), Some(1)),
-            (LineKind::Removed, Some(2), None),
-            (LineKind::Added, None, Some(2)),
-            (LineKind::Context, Some(3), Some(3)),
-            (LineKind::Added, None, Some(4)),
-        ]
     );
 }
 
