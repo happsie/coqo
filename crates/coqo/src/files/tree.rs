@@ -187,10 +187,15 @@ struct Editing {
     input: Entity<PromptInput>,
     /// The request is in flight.
     busy: bool,
-    /// Renaming a copy just made, of this kind: its folder's listing may
-    /// not have it yet, so its row is shown before it does (#662).
-    copy: Option<EntryKind>,
     _events: Subscription,
+}
+
+/// A copy Duplicate just made, which its folder's listing may not have yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UnlistedCopy {
+    root: RootId,
+    path: String,
+    kind: EntryKind,
 }
 
 /// A delete waiting for the user.
@@ -271,6 +276,11 @@ pub struct FileTree {
     pending_select: Option<DirKey>,
     menu: Option<Menu>,
     editing: Option<Editing>,
+    /// Duplicate's copy, shown before its folder lists it: its name field
+    /// is in the window at once (#662), and the row stays when the field
+    /// ends without a rename (#901). Dropped when a current listing of
+    /// its folder lands.
+    unlisted_copy: Option<UnlistedCopy>,
     pending_delete: Option<PendingDelete>,
     /// The file or folder Copy remembered, for Paste.
     copied: Option<Target>,
@@ -454,6 +464,7 @@ impl FileTree {
             held: Vec::new(),
             menu: None,
             editing: None,
+            unlisted_copy: None,
             pending_delete: None,
             copied: None,
             op_error: None,
@@ -641,6 +652,7 @@ impl FileTree {
             self.pending_select = None;
             self.menu = None;
             self.editing = None;
+            self.unlisted_copy = None;
             self.pending_delete = None;
             self.op_error = None;
             self.history.update(cx, |h, _| h.clear());
@@ -751,6 +763,16 @@ impl FileTree {
             Err(err) => {
                 self.errors.insert(key.clone(), err.to_string());
             }
+        }
+        // A listing asked after the copy has it, or it's gone since; one
+        // asked before (another is coming) may not have it yet.
+        if !self.stale.contains(&key)
+            && self
+                .unlisted_copy
+                .as_ref()
+                .is_some_and(|c| c.root == key.0 && parent(&c.path) == key.1)
+        {
+            self.unlisted_copy = None;
         }
         if self.stale.remove(&key) {
             self.load(key, cx);
@@ -906,39 +928,36 @@ impl FileTree {
             });
         }
         let entries = self.dirs.get(&(root, dir.to_owned()));
-        // A copy being named before its folder's listing has it: its name
-        // field is in the window from the start, at the top of the folder
-        // like a new entry's, so the keys typed in it aren't lost (#662).
-        if let Some(Editing {
-            kind: EditKind::Rename { root: r, path },
-            copy: Some(kind),
-            ..
-        }) = &self.editing
-            && *r == root
-            && parent(path) == dir
-            && !entries.is_some_and(|e| e.iter().any(|e| e.name == base_name(path)))
-        {
-            rows.push(Row {
-                root,
-                path: path.clone(),
-                name: base_name(path).to_owned().into(),
-                kind: *kind,
-                depth,
-                ignored: false,
-                expanded: false,
-                loading: false,
-                editing: true,
-            });
-        }
-        let Some(entries) = entries else {
-            return;
-        };
         let renaming = match &self.editing {
             Some(Editing {
                 kind: EditKind::Rename { root: r, path },
                 ..
             }) if *r == root => Some(path.as_str()),
             _ => None,
+        };
+        // A copy just made that its folder's listing doesn't have yet: its
+        // name field is in the window from the start, at the top of the
+        // folder like a new entry's, so the keys typed in it aren't lost
+        // (#662); and it stays shown once the field ends (#901).
+        if let Some(copy) = &self.unlisted_copy
+            && copy.root == root
+            && parent(&copy.path) == dir
+            && !entries.is_some_and(|e| e.iter().any(|e| e.name == base_name(&copy.path)))
+        {
+            rows.push(Row {
+                root,
+                path: copy.path.clone(),
+                name: base_name(&copy.path).to_owned().into(),
+                kind: copy.kind,
+                depth,
+                ignored: false,
+                expanded: false,
+                loading: false,
+                editing: renaming == Some(copy.path.as_str()),
+            });
+        }
+        let Some(entries) = entries else {
+            return;
         };
         for entry in entries {
             let path = join(dir, &entry.name);
@@ -1287,7 +1306,6 @@ impl FileTree {
             kind: EditKind::Create { root, dir, kind },
             input,
             busy: false,
-            copy: None,
             _events: events,
         });
         self.rebuild(cx);
@@ -1301,19 +1319,6 @@ impl FileTree {
         &mut self,
         root: RootId,
         path: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.rename_in_row(root, path, None, window, cx);
-    }
-
-    /// [`start_rename`](Self::start_rename); `copy` is the kind of a copy
-    /// just made, which gets its row before its folder lists it.
-    fn rename_in_row(
-        &mut self,
-        root: RootId,
-        path: &str,
-        copy: Option<EntryKind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1332,7 +1337,6 @@ impl FileTree {
             },
             input,
             busy: false,
-            copy,
             _events: events,
         });
         self.rebuild(cx);
@@ -1576,6 +1580,13 @@ impl FileTree {
     ) {
         let entry = fs::EntryResult { path: to };
         self.op_error = None;
+        if self
+            .unlisted_copy
+            .as_ref()
+            .is_some_and(|c| c.root == root && c.path == from)
+        {
+            self.unlisted_copy = None; // its new name shows when listed
+        }
         self.rekey(root, from, &entry.path);
         self.relist((root, parent(from).to_owned()), cx);
         let to_dir = (root, parent(&entry.path).to_owned());
@@ -1613,6 +1624,13 @@ impl FileTree {
     #[cfg(test)]
     pub fn copied(&self) -> Option<&Target> {
         self.copied.as_ref()
+    }
+
+    /// The path of Duplicate's copy while its folder's listing doesn't
+    /// have it yet.
+    #[cfg(test)]
+    pub fn unlisted_copy(&self) -> Option<&str> {
+        self.unlisted_copy.as_ref().map(|c| c.path.as_str())
     }
 
     /// Copy `target` next to itself (`name copy.ext`) and start renaming
@@ -1705,9 +1723,16 @@ impl FileTree {
         self.relist(dir, cx);
         self.pending_select = Some((root, entry.path.clone()));
         window.focus(&self.focus, cx);
+        if rename {
+            self.unlisted_copy = Some(UnlistedCopy {
+                root,
+                path: entry.path.clone(),
+                kind: from.kind,
+            });
+        }
         self.rebuild(cx);
         if rename {
-            self.rename_in_row(root, &entry.path, Some(from.kind), window, cx);
+            self.start_rename(root, &entry.path, window, cx);
         }
     }
 
