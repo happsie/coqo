@@ -540,24 +540,12 @@ fn windows_show_their_own_workspaces_and_stay_in_sync() {
     });
     ui.open_folder(second, other.clone());
     // The first window's rail shows the second window's workspace as soon as
-    // the second window shows it.
-    let deadline = Instant::now() + TIMEOUT;
-    let mut shown_at = None;
-    let mut railed_at = None;
-    while shown_at.is_none() || railed_at.is_none() {
-        assert!(Instant::now() < deadline, "timed out");
-        ui.cx.run_until_parked();
-        if shown_at.is_none() && ui.current_name(second).as_deref() == Some("other-service") {
-            shown_at = Some(Instant::now());
-        }
-        if railed_at.is_none() && ui.rail_buttons(0) == 2 {
-            railed_at = Some(Instant::now());
-        }
-        std::thread::yield_now();
-    }
-    let (shown_at, railed_at) = (shown_at.unwrap(), railed_at.unwrap());
-    let lag = railed_at.saturating_duration_since(shown_at);
-    assert!(lag < Duration::from_millis(100), "the rail lagged {lag:?}");
+    // the second window shows it: in the same frame, not once the daemon's
+    // `workspace/events` notification brings it to the list (#510).
+    ui.wait_for("the second window's workspace", |ui| {
+        ui.current_name(second).as_deref() == Some("other-service")
+    });
+    assert_eq!(ui.rail_buttons(0), 2, "the first window's rail lags");
 
     // Each window lists its own folder.
     assert_eq!(ui.current_name(0).as_deref(), Some("demo-project"));
