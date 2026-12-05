@@ -40,7 +40,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Code host.** A GitHub (later GitLab, Gitea, Bitbucket) account the user signs in to; Settings → Code hosts lists them. Code: `crates/githost`, `crates/host-auth`. [ADR 0038](adr/0038-code-host-sign-in.md), [0039](adr/0039-githost.md).
 
-**Coqo plugin.** Coqo's own Claude Code plugin (`integrations/claude-code/coqo-plugin`) carrying the `coqo-walkthrough` and `coqo-skeleton` skills. Coqo loads it into its Claude sessions and installs nothing into the user's Claude setup. See *Harness*.
+**Coqo plugin.** Coqo's own Claude Code plugin (`integrations/claude-code/coqo-plugin`) carrying the `coqo-walkthrough`, `coqo-skeleton`, `coqo-mods` and `coqo-orchestrate` skills. Coqo loads it into its Claude sessions and installs nothing into the user's Claude setup. See *Harness*.
 
 **coqod.** The background daemon. It owns workspaces, buffers, agent sessions, terminals, git, the inbox poller and alerts; the UI and the `coqo` CLI are clients over a local socket. It keeps running when the window closes. The top bar's **coqod badge** shows connection state (an open issue adds Restart and Stop). Code: `crates/coqod`, `crates/client`, `crates/protocol`. [ADR 0003](adr/0003-coqo-protocol-v0.md), [0007](adr/0007-daemon-lifecycle.md).
 

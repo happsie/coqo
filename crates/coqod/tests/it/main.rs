@@ -13,6 +13,7 @@
 
 mod agent_terminals;
 mod home;
+mod home_real_claude;
 mod intellisense;
 mod lifecycle;
 mod lsp;

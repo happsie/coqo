@@ -3,8 +3,9 @@
 //! Coqo's Claude Code plugin (`integrations/claude-code/coqo-plugin`): the
 //! `coqo-walkthrough` skill and the `/coqo:walkthrough` command (PLAN §7.6,
 //! #98), the `coqo-skeleton` skill and the `/coqo:skeleton` command
-//! (PLAN §7.11, #281), and the `coqo-mods` skill for building Coqo mods
-//! (ADR 0055, #961).
+//! (PLAN §7.11, #281), the `coqo-mods` skill for building Coqo mods
+//! (ADR 0055, #961), and the `coqo-orchestrate` skill for starting and
+//! following agents in other worktrees (ADR 0057, #994).
 //!
 //! The plugin is compiled in. [`install`] writes it to
 //! `<data dir>/claude-plugins/coqo` (Coqo's own directory, replaced whole
@@ -31,6 +32,9 @@ pub const SKELETON_SKILL: &str = "coqo-skeleton";
 
 /// The skill that makes, changes and debugs Coqo mods.
 pub const MODS_SKILL: &str = "coqo-mods";
+
+/// The skill that starts and follows agents in other worktrees.
+pub const ORCHESTRATE_SKILL: &str = "coqo-orchestrate";
 
 /// The plugin's files: path inside the plugin, contents.
 pub const PLUGIN_FILES: &[(&str, &str)] = &[
@@ -70,6 +74,12 @@ pub const PLUGIN_FILES: &[(&str, &str)] = &[
         "skills/coqo-mods/references/ticket-mod.md",
         include_str!(
             "../../../integrations/claude-code/coqo-plugin/skills/coqo-mods/references/ticket-mod.md"
+        ),
+    ),
+    (
+        "skills/coqo-orchestrate/SKILL.md",
+        include_str!(
+            "../../../integrations/claude-code/coqo-plugin/skills/coqo-orchestrate/SKILL.md"
         ),
     ),
 ];
@@ -349,6 +359,77 @@ mod tests {
         assert!(command.contains(SKELETON_SKILL));
         assert!(command.contains("propose_skeleton"));
         assert!(command.contains("$ARGUMENTS"));
+    }
+
+    #[test]
+    fn the_orchestrate_skill_has_a_precise_trigger_and_adr_0057s_rules() {
+        let skill = file("skills/coqo-orchestrate/SKILL.md");
+        let fields = frontmatter(skill).expect("frontmatter");
+        assert_eq!(field(&fields, "name"), Some(ORCHESTRATE_SKILL));
+        assert!(kebab(ORCHESTRATE_SKILL));
+        let description = field(&fields, "description").unwrap();
+        assert!(description.len() <= 1024, "{} bytes", description.len());
+        for words in [
+            "start_agent",
+            "Home chat",
+            "parallel",
+            "worktrees or projects",
+            "Not for",
+            "subagents",
+        ] {
+            assert!(description.contains(words), "{words}: {description}");
+        }
+        // Every orchestrator tool the parent uses, by name (ADR 0057).
+        for tool in [
+            "`list_projects`",
+            "`create_worktree",
+            "`start_agent",
+            "`list_agents`",
+            "`agent_status",
+            "`send_to_agent",
+            "`await_agent",
+            "`remove_worktree",
+        ] {
+            assert!(skill.contains(tool), "the skill does not name {tool}");
+        }
+        // list_projects comes before anything is made.
+        assert!(skill.find("`list_projects`") < skill.find("`create_worktree"));
+        for rule in [
+            // Plan first, one worktree per task, a prompt that stands alone.
+            "Call `list_projects` first",
+            "One worktree per independent task",
+            "The child doesn't see this chat",
+            "Acceptance criteria",
+            "open its own pull request",
+            // Wake notes, not polling; await_agent only where no wake comes.
+            "Coqo wakes you",
+            "never poll",
+            "Never loop on `list_agents` or `agent_status`",
+            "only when Coqo can't wake you",
+            // The user's part stays the user's (PLAN §1, ADR 0057).
+            "Never answer a child's question",
+            "never approve its skeleton or accept its walkthrough",
+            "tell the user which child, what it asks and where",
+            // ADR 0057, "Pushing and merging children's branches".
+            "**only when the user asks**",
+            "permission for that merge, not for the next one",
+            "**Only a settled child.**",
+            "`done` or `idle`, its worktree is clean, and nothing in it waits for the user",
+            "**Never force.**",
+            "**Merge where no agent works**",
+            "**On conflicts, stop.**",
+            "which files conflict",
+            "`gh pr merge` without `--admin`",
+            "once the required checks pass",
+            // Progress in a few lines; clean up only after the merge.
+            "Report in a few lines",
+            "only once its work is merged",
+        ] {
+            assert!(skill.contains(rule), "the skill does not say: {rule}");
+        }
+        // Loaded when used: as tight as the walkthrough skill.
+        let words = skill.split_whitespace().count();
+        assert!(words <= 900, "{words} words");
     }
 
     #[test]

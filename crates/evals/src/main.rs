@@ -19,6 +19,7 @@
 // The shared dependency features of every Coqo crate (#739, .config/hakari.toml).
 use coqo_workspace_hack as _;
 
+mod home;
 mod scenarios;
 
 use std::collections::BTreeMap;
@@ -442,6 +443,9 @@ async fn run(
     scenario: &Scenario,
     reveals: &Arc<Mutex<Vec<(String, String)>>>,
 ) -> Result<Outcome> {
+    if let Some(home) = &scenario.home {
+        return home::run(client, daemon, scenario, home).await;
+    }
     let dir = daemon.root.join("work").join(scenario.name);
     copy_tree(
         &repo_root().join("evals/fixtures").join(scenario.fixture),

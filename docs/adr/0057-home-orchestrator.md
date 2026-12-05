@@ -119,6 +119,8 @@ Rules, written into the skill:
 
 The guide stays within its word budget and doesn't name the tools; the skill does.
 
+As built (#994): the skill is `skills/coqo-orchestrate/SKILL.md` in plugin 0.6.0, and also says to call `list_projects` first, to give each child its goal, scope, acceptance criteria and delivery (its own pull request), to use `await_agent` only where no wake note can come (a terminal-mode chat) or when the user asks to wait, and to remove a child's worktree only once its work is merged. Guide v11 points to it in one sentence ("For parallel tasks in other worktrees, use the coqo-orchestrate skill."). The `orchestrate-*` scenarios of `coqo-evals` ([docs/evals.md](../evals.md)) check it with a real Claude, and `home_real_claude` in coqod's `it` tests runs the whole loop, a child started, its file written, the parent woken ([docs/testing.md](../testing.md)).
+
 ## Consequences
 
 - One Home is enough to start with. Several Homes, such as one per client, would be a `kind` value and a setting later.
