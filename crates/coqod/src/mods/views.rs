@@ -837,6 +837,46 @@ mod tests {
     }
 
     #[test]
+    fn tables_badges_and_options_count_toward_the_nodes() {
+        // #1022: a 1000 × 1000 table is ~16 KB of JSON and a million cells.
+        let table = |rows: usize, columns: usize| {
+            json!({ "type": "table",
+                "columns": (0..columns).map(|c| json!({ "id": c.to_string() })).collect::<Vec<_>>(),
+                "rows": (0..rows).map(|_| json!({})).collect::<Vec<_>>() })
+        };
+        assert_eq!(
+            check_tree(&table(1_000, 1_000)),
+            Err("it has more than 5000 nodes".into())
+        );
+        // The table, its columns (32 at most are drawn), and per row the row
+        // and a cell per column.
+        let mut nodes = 0;
+        walk(&table(10, 3), 1, &mut nodes).unwrap();
+        assert_eq!(nodes, 1 + 3 + 10 * 4);
+        let mut nodes = 0;
+        walk(&table(10, 40), 1, &mut nodes).unwrap();
+        assert_eq!(nodes, 1 + 32 + 10 * 33);
+        // A row's badges (8 at most are drawn) and a select's options (200).
+        let badges: Vec<Value> = (0..20).map(|i| json!({ "text": i.to_string() })).collect();
+        let options: Vec<Value> = (0..1_000).map(|i| json!({ "value": i.to_string() })).collect();
+        let tree = json!({ "type": "stack", "children": [
+            { "type": "row", "title": "r", "badges": badges },
+            { "type": "select", "id": "s", "options": options } ] });
+        let mut nodes = 0;
+        walk(&tree, 1, &mut nodes).unwrap();
+        assert_eq!(nodes, 1 + 1 + 8 + 1 + 200);
+        // 1,000 rows of 8 badges are 9,000.
+        let rows: Vec<Value> = (0..1_000)
+            .map(|i| json!({ "type": "row", "title": i.to_string(),
+                "badges": (0..8).map(|b| json!({ "text": b.to_string() })).collect::<Vec<_>>() }))
+            .collect();
+        assert_eq!(
+            check_tree(&json!({ "type": "list", "children": rows })),
+            Err("it has more than 5000 nodes".into())
+        );
+    }
+
+    #[test]
     fn params_compare_whatever_their_key_order() {
         let a = json!({ "b": 1, "a": { "y": [1, { "q": 1, "p": 2 }], "x": null } });
         let b = json!({ "a": { "x": null, "y": [1, { "p": 2, "q": 1 }] }, "b": 1 });

@@ -855,6 +855,90 @@ mod tests {
         assert!(text.len() <= MAX_STRING_BYTES && text.len() > MAX_STRING_BYTES - 2);
     }
 
+    /// A table of `rows` empty rows and `columns` columns: ~16 bytes of JSON
+    /// per row and column.
+    fn empty_table(rows: usize, columns: usize) -> Value {
+        json!({ "type": "table",
+            "columns": (0..columns).map(|c| json!({ "id": c.to_string() })).collect::<Vec<_>>(),
+            "rows": (0..rows).map(|_| json!({})).collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn a_table_counts_its_rows_and_cells_and_keeps_32_columns() {
+        // #1022: 1000 × 1000 is ~16 KB of JSON and would be a million cells.
+        let tree = empty_table(1_000, 1_000);
+        assert!(serde_json::to_vec(&tree).unwrap().len() < 20_000);
+        let (parsed, skipped) = parse_tree(&tree);
+        let ViewNode::Table { columns, rows } = &parsed.node else {
+            panic!("{parsed:?}")
+        };
+        assert_eq!(columns.len(), 32);
+        // The table and its 32 headers, then rows of 1 + 32 cells while
+        // they fit in 5,000.
+        assert_eq!(rows.len(), (5_000 - 1 - 32) / 33);
+        assert!(parsed.count() <= MAX_NODES, "{}", parsed.count());
+        assert_eq!(parsed.count(), 1 + 32 + rows.len() * 33);
+        let reasons: Vec<_> = skipped.iter().map(|s| (s.path.as_str(), &*s.reason)).collect();
+        assert_eq!(
+            reasons,
+            [
+                ("/columns/32", "more than 32 columns"),
+                ("/rows/150", "more than 5000 nodes"),
+            ]
+        );
+
+        // A table that fits is kept whole, and counts the same way.
+        let (parsed, skipped) = parse_tree(&empty_table(10, 3));
+        assert!(skipped.is_empty(), "{skipped:?}");
+        assert_eq!(parsed.count(), 1 + 3 + 10 * 4);
+
+        // Past the budget, the nodes after a cut table are skipped too.
+        let tree = json!({ "type": "stack", "children": [
+            empty_table(1_000, 4), { "type": "text", "text": "after" } ] });
+        let (parsed, skipped) = parse_tree(&tree);
+        assert_eq!(parsed.children.len(), 1);
+        assert_eq!(skipped.len(), 1, "one reason for all the rest: {skipped:?}");
+    }
+
+    #[test]
+    fn badges_and_options_are_capped_and_counted() {
+        let badges: Vec<Value> = (0..20).map(|i| json!({ "text": i.to_string() })).collect();
+        let options: Vec<Value> = (0..1_000).map(|i| json!({ "value": i.to_string() })).collect();
+        let tree = json!({ "type": "stack", "children": [
+            { "type": "row", "title": "r", "badges": badges },
+            { "type": "select", "id": "s", "options": options } ] });
+        let (parsed, skipped) = parse_tree(&tree);
+        let ViewNode::Row { badges, .. } = &parsed.children[0].node else {
+            panic!()
+        };
+        assert_eq!(badges.len(), 8);
+        let ViewNode::Select { options, .. } = &parsed.children[1].node else {
+            panic!()
+        };
+        assert_eq!(options.len(), 200);
+        let reasons: Vec<_> = skipped.iter().map(|s| (s.path.as_str(), &*s.reason)).collect();
+        assert_eq!(
+            reasons,
+            [
+                ("/children/0/badges/8", "more than 8 badges"),
+                ("/children/1/options/200", "more than 200 options"),
+            ]
+        );
+        // The stack, the row and its 8 badges, the select and its 200 options.
+        assert_eq!(parsed.count(), 1 + 1 + 8 + 1 + 200);
+
+        // Badges and options count toward the 5,000: 1,000 rows of 8
+        // badges are 9,000.
+        let rows: Vec<Value> = (0..1_000)
+            .map(|i| json!({ "type": "row", "title": i.to_string(),
+                "badges": (0..8).map(|b| json!({ "text": b.to_string() })).collect::<Vec<_>>() }))
+            .collect();
+        let (parsed, skipped) = parse_tree(&json!({ "type": "list", "children": rows }));
+        assert!(parsed.count() <= MAX_NODES, "{}", parsed.count());
+        assert_eq!(parsed.children.len(), (MAX_NODES - 1) / 9);
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+    }
+
     #[test]
     fn a_tree_that_is_not_a_node_is_an_empty_view() {
         for tree in [json!(null), json!([1]), json!("x"), json!({})] {
@@ -903,7 +987,7 @@ mod tests {
         #[test]
         fn arbitrary_json_never_panics(tree in arbitrary_json()) {
             let (parsed, skipped) = parse_tree(&tree);
-            prop_assert!(parsed.count() <= MAX_NODES + 1);
+            prop_assert!(parsed.count() <= MAX_NODES);
             prop_assert!(skipped.len() <= MAX_SKIPPED);
         }
     }

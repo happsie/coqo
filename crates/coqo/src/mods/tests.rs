@@ -1274,6 +1274,46 @@ fn refused_actions_do_nothing_but_say_so() {
     }
 }
 
+/// #1022: a mod that answers a command with another command would keep
+/// itself "answering a gesture" for ever, and could act long after the
+/// click. The answer is refused, so the command runs once.
+#[test]
+fn a_command_answered_with_a_command_runs_once() {
+    let mut ui = Ui::open();
+    let mut script = notes_script();
+    script["commands"] = json!({ "jump": { "type": "command", "id": "jump" } });
+    // Each run of `jump` sets the status item to its count before it answers.
+    script["commandStatus"] = json!({ "jump": (1..=5)
+        .map(|n| vec![json!({ "item": "count", "text": format!("run {n}") })])
+        .collect::<Vec<_>>() });
+    let dir = ui.mod_folder(&script);
+    ui.install(&dir);
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Running)));
+    let before = ui.tab_count();
+    ui.in_window(|window, cx| actions::run_command(ID, "jump", window, cx));
+    ui.wait_until(|ui| {
+        let notice = ui.notice().expect("said over the workbench");
+        assert!(notice.starts_with("Notes: "), "{notice}");
+        assert!(notice.contains("answered with a command"), "{notice}");
+        assert_eq!(status_label(ui).as_deref(), Some("run 1"));
+    });
+    // Another command through the mod: whatever the window had sent before
+    // it, the mod has handled when it answers.
+    ui.fixture.daemon.with_client(async |client| {
+        client
+            .request::<mm::RunCommand>(mm::RunCommandParams {
+                mod_id: ID.into(),
+                command: "open".into(),
+                workspace: None,
+            })
+            .await
+            .unwrap();
+    });
+    ui.settle();
+    assert_eq!(status_label(&mut ui).as_deref(), Some("run 1"));
+    assert_eq!(ui.tab_count(), before, "nothing opened");
+}
+
 // ---- the log and Settings ------------------------------------------------------
 
 #[test]
