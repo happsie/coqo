@@ -44,3 +44,22 @@ background alone cannot do. Two additive changes, marked "Coqo patch (#529)":
   `bottom`) above the decoration's background. The overlay is `absolute inset_0` over the row, so a
   soft-wrapped row is covered whole. The caller draws one decoration per row and says which rows
   open and close the box.
+
+## The third patch (#851)
+
+The skeleton review counts an element as seen once every changed line of it has been on screen
+for about a second (ADR 0035 Decision 9, ADR 0054), and it draws the change in this diff body. The
+body's viewport is not readable from outside the crate. One additive method on `DiffState` in
+`src/diff/state.rs`, next to the #245 block and marked "Coqo patch (#851)":
+
+- `visible_lines() -> Vec<DiffLinePosition>`: the source lines of the rows inside the viewport, as
+  of the last layout (both sides of a row that shows both; headers, folds and notices left out).
+  It walks the list from `logical_scroll_top()` with `bounds_for_item(ix)` against
+  `viewport_bounds()`, which both `ListState`s (gpui-pre and gpui-fast) have.
+
+The same review puts cards under a file's header (a comment on the whole file), in a body whose
+header bar is hidden (Coqo draws its own). There the cards took the width of the horizontally
+scrolled strip, wider than the viewport when a line is long, and their buttons fell outside it. One
+change in `src/diff/mod.rs`, `render_file_header`, marked "Coqo patch (#851)": without the header
+bar, the file's cards take the viewport's width and cancel the strip's offset, as they already do
+inside the bar.

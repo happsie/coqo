@@ -40,8 +40,10 @@ use crate::{
 };
 
 const MAIN: &str = "fn main() {}\n";
+const MAIN_STUB: &str = "fn main() {\n    run(1);\n}\n\nfn run(_amount: u64) {}\n";
+const POLICY: &str = "pub struct RefundPolicy;\n";
 
-/// A skeleton of a flow, a new file and one decision.
+/// A skeleton of two files and one decision.
 fn draft(title: &str) -> Value {
     json!({
         "title": title,
@@ -49,18 +51,12 @@ fn draft(title: &str) -> Value {
         "elements": [{
             "id": "main",
             "role": "The entry point runs a refund",
-            "kind": "flow",
-            "flow": {
-                "anchor": { "path": "src/main.rs", "start_line": 1, "text": "fn main" },
-                "steps": [{ "id": "m1", "text": "Run a refund of 1", "after_line": 1 }],
-            },
+            "path": "src/main.rs", "change": "modify",
+            "edits": [{ "old_text": MAIN, "new_text": MAIN_STUB }],
         }, {
             "id": "policy",
             "role": "What is left to refund",
-            "kind": "shape",
-            "shape": { "path": "src/policy.rs", "change": "add", "steps": [
-                { "id": "p1", "text": "`RefundPolicy`: what can still be refunded" },
-            ] },
+            "path": "src/policy.rs", "change": "add", "content": POLICY,
         }],
         "decisions": [{
             "id": "d1",
@@ -326,9 +322,9 @@ fn the_card_shows_the_proposal_with_its_counts_and_review_opens_the_tab() {
     ui.review_it(&id, 1);
     ui.wait_for_card(&chat, 0, "r1 · Proposed · 1 of 1 decisions · 2 of 2 seen");
 
-    // Approved: the card says so; nothing is written (#753).
+    // Approved: the stubs are written, and the card says so.
     ui.approve(&id, 1);
-    ui.wait_for_card(&chat, 0, "r1 · Approved");
+    ui.wait_for_card(&chat, 0, "r1 · Approved · 2 files written");
     // Back in the chat (the review tab is in front).
     ui.chat(&session);
     ui.wait_for("no Review button", |ui| {
@@ -337,7 +333,10 @@ fn the_card_shows_the_proposal_with_its_counts_and_review_opens_the_tab() {
     ui.wait_for("the link to r1", |ui| {
         ui.exists(("chat-skeleton-open", entry))
     });
-    assert!(!ui.project.join("src/policy.rs").exists());
+    assert_eq!(
+        std::fs::read_to_string(ui.project.join("src/policy.rs")).unwrap(),
+        POLICY
+    );
 }
 
 #[test]

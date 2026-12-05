@@ -503,6 +503,48 @@ pub(crate) mod view {
         assert!(h.frame(|window, _| window.try_find(("diff-stage-hunk", 0usize)).is_none()));
     }
 
+    #[test]
+    fn an_owner_keeps_the_viewed_marks_when_it_asks_to() {
+        let mut h = open(
+            vec![
+                file_diff("a.rs", 30, &[(4, &["four"])], 10_000),
+                file_diff("b.rs", 30, &[(9, &["nine"])], 10_000),
+            ],
+            (1200., 800.),
+        );
+        let heard: Rc<RefCell<Vec<crate::diff::DiffViewEvent>>> = Rc::default();
+        let log = heard.clone();
+        let view = h.view.clone();
+        let _sub = h.cx.update(|cx| {
+            cx.subscribe(&view, move |_, e: &crate::diff::DiffViewEvent, _| {
+                log.borrow_mut().push(e.clone())
+            })
+        });
+        h.cx.update(|cx| {
+            view.update(cx, |v, cx| {
+                v.set_external_viewed(["b.rs".to_owned()].into_iter().collect(), cx)
+            })
+        });
+        h.settle();
+        assert_eq!(h.cx.read(|cx| view.read(cx).viewed_count()), (1, 2));
+        assert!(h.cx.read(|cx| view.read(cx).is_viewed("b.rs")));
+        // A tick shows at once and goes to the owner.
+        h.frame(|window, cx| window.click(("diff-viewed", 0usize), cx));
+        h.settle();
+        assert!(h.cx.read(|cx| view.read(cx).is_viewed("a.rs")));
+        assert_eq!(
+            heard.borrow().as_slice(),
+            [crate::diff::DiffViewEvent::ViewedSet {
+                path: "a.rs".into(),
+                viewed: true
+            }]
+        );
+        // The owner's marks win.
+        h.cx.update(|cx| view.update(cx, |v, cx| v.set_external_viewed(Default::default(), cx)));
+        h.settle();
+        assert_eq!(h.cx.read(|cx| view.read(cx).viewed_count()), (0, 2));
+    }
+
     /// An overlay like the ones #94 and #100 add.
     #[derive(Default)]
     struct Notes {

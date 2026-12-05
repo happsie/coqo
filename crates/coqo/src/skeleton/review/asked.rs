@@ -7,23 +7,16 @@
 //! its file is open and on screen, and the Questions pane only when the
 //! user looks there, so the review shows them itself:
 //!
-//! - **in the code**, a marker on every line a question is pinned to, when
-//!   that file is in the review, and the file tab's question card on a
-//!   click, to answer it right there (#610);
 //! - **in the header**, how many are open ("2 questions"), which goes to
 //!   the first;
-//! - **in the outline**, a card each under the decisions, which goes to
-//!   the question's row, or opens it in its file when it is pinned
-//!   elsewhere.
+//! - **in the side panel**, a card each under the decisions, which opens
+//!   the question in its file, where it is answered.
 
 use coqo_protocol::methods::questions::{Question, QuestionId};
 use coqo_protocol::methods::workspace::WorkspaceId;
 
 use super::*;
-use crate::questions::{
-    self as qs, OpenQuestion, anchor_line, location, primary_anchor, questions_for,
-};
-use crate::skeleton::model::Pinned;
+use crate::questions::{OpenQuestion, location, primary_anchor, questions_for};
 
 impl SkeletonReview {
     /// Follow `workspace`'s questions, so the review shows the proposing
@@ -36,7 +29,7 @@ impl SkeletonReview {
             return;
         };
         self._subscriptions
-            .push(cx.observe(&store, |this, _, cx| this.rebuild(cx)));
+            .push(cx.observe(&store, |_, _, cx| cx.notify()));
         self.asked = Some(store);
     }
 
@@ -55,30 +48,9 @@ impl SkeletonReview {
             .collect()
     }
 
-    /// Where each of them is pinned, for the rows.
-    pub(super) fn pinned(&self, cx: &App) -> Vec<Pinned> {
-        self.session_questions(cx)
-            .into_iter()
-            .filter_map(|q| {
-                let a = primary_anchor(q)?;
-                let lines = qs::span_lines(&a.resolution.range.unwrap_or(a.anchor.range));
-                Some(Pinned {
-                    id: q.id,
-                    root: a.anchor.root,
-                    path: a.anchor.path.clone(),
-                    line: anchor_line(a),
-                    end: lines.end.max(anchor_line(a) + 1),
-                })
-            })
-            .collect()
-    }
-
-    /// Show question `id`: its card in the review's code, else its file.
+    /// Show question `id` in its file, where it is answered.
     pub fn go_to_question(&mut self, id: QuestionId, window: &mut Window, cx: &mut Context<Self>) {
-        match self.rows.questions.get(&id).copied() {
-            Some(_) => self.open_card(Card::Question(id), window, cx),
-            None => window.dispatch_action(Box::new(OpenQuestion { id: id.0 }), cx),
-        }
+        window.dispatch_action(Box::new(OpenQuestion { id: id.0 }), cx);
     }
 
     /// The header's count, "2 questions", while any is open.
@@ -104,7 +76,7 @@ impl SkeletonReview {
         )
     }
 
-    /// The outline's "Questions" section, under the decisions.
+    /// The side panel's "Questions" section, under the decisions.
     pub(super) fn render_question_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open: Vec<(QuestionId, String, String)> = self
             .session_questions(cx)

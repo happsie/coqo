@@ -41,9 +41,9 @@ const ALL: &[StaticResource] = &[
         uri: skeletons::SCHEMA_URI,
         name: "skeleton.schema.json",
         title: "Skeleton schema",
-        description: "JSON Schema of a skeleton as propose_skeleton takes it: text steps \
-                      anchored to existing code (flow) or under a file added, removed or moved \
-                      (shape), and the decisions that are the user's.",
+        description: "JSON Schema of a skeleton as propose_skeleton takes it: code, one element \
+                      per file (a new file's content, or edits to an existing one), and the \
+                      decisions that are the user's.",
         mime_type: "application/schema+json",
         text: skeletons::SCHEMA_JSON,
     },

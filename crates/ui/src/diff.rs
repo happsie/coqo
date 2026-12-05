@@ -390,6 +390,17 @@ impl DiffViewer {
         }
     }
 
+    /// The source lines on screen, as of the last layout: both sides of a
+    /// row that shows both (#851). Empty before the body was first drawn.
+    pub fn visible_lines(&self, cx: &App) -> Vec<LineRef> {
+        self.state
+            .read(cx)
+            .visible_lines()
+            .iter()
+            .map(LineRef::from_kit)
+            .collect()
+    }
+
     /// Open the runs of `place` and scroll its top line to the top of the
     /// body, without opening any other fold. [`set_patches`](Self::set_patches)
     /// resets both; a host that refreshes a patch calls this with the

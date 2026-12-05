@@ -199,3 +199,42 @@ fn the_place_survives_a_new_patch_when_restored() {
     assert!(shown);
     assert_eq!(cx.read(|cx| viewer.place(cx)).opened, place.opened);
 }
+
+#[test]
+fn the_lines_on_screen_are_readable() {
+    let (mut cx, window, viewer) = open();
+    // Nothing drawn yet: nothing on screen.
+    assert!(cx.read(|cx| viewer.visible_lines(cx)).is_empty());
+    let mut text = String::from("--- a/f.rs\n+++ b/f.rs\n@@ -1,200 +1,200 @@\n");
+    // A change every fourth line, so nothing folds and the body is long.
+    for i in 1..=200 {
+        if i % 4 == 2 {
+            text.push_str(&format!("-old {i}\n+new {i}\n"));
+        } else {
+            text.push_str(&format!(" line {i}\n"));
+        }
+    }
+    let patch = Patch {
+        text,
+        language: None,
+    };
+    cx.update(|cx| viewer.set_patches(&[patch], cx).unwrap());
+    frame(&mut cx, window);
+    frame(&mut cx, window);
+    // The first change, both sides of it, and not the far one.
+    let shown = cx.read(|cx| viewer.visible_lines(cx));
+    assert!(
+        shown.contains(&LineRef::new("f.rs", Side::Old, 2)),
+        "{shown:?}"
+    );
+    assert!(shown.contains(&LineRef::new("f.rs", Side::New, 2)));
+    assert!(!shown.contains(&LineRef::new("f.rs", Side::New, 182)));
+    // Scrolled to the far change, it is on screen and the first is not.
+    let far = LineRef::new("f.rs", Side::New, 182);
+    cx.update(|cx| viewer.scroll_to(&far, cx));
+    frame(&mut cx, window);
+    frame(&mut cx, window);
+    let shown = cx.read(|cx| viewer.visible_lines(cx));
+    assert!(shown.contains(&far), "{shown:?}");
+    assert!(!shown.contains(&LineRef::new("f.rs", Side::New, 2)));
+}

@@ -493,9 +493,14 @@ impl AgentDaemon {
             Some(Arc::clone(&questions)),
         )
         .unwrap();
-        // Approving switches the session's mode (#275); it writes nothing
-        // (#753).
-        skeletons.on_resolved(coqod::skeletons::Approver::new(Some(manager.clone())));
+        // Approving writes the stubs (#275).
+        skeletons.on_resolved(coqod::skeletons::Approver::new(
+            Arc::clone(&workspaces),
+            Arc::clone(&buffers),
+            Some(manager.clone()),
+            None,
+            None,
+        ));
         // With `review`, the git service: for the review threads and the
         // walkthroughs' coverage (#264).
         let git = review.then(|| {

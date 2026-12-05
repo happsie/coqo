@@ -22,10 +22,6 @@
 //!   lines (gutter bar, band, a clickable diamond) and
 //!   [`CodeEditor::set_overlay`] draws a view over the code next to a marker,
 //!   for anchored questions (`markers`).
-//! - **A diff as text** (#610): [`CodeEditor::set_line_labels`] puts labels
-//!   (a diff's old and new numbers) in place of the line numbers,
-//!   [`CodeEditor::set_line_tints`] tints whole lines and
-//!   [`CodeEditor::set_text_styles`] styles ranges (`lines`).
 //! - **Problems and hover:** [`CodeEditor::set_diagnostics`] underlines
 //!   diagnostics and marks their lines; the hover card shows them with the
 //!   owner's docs and quick fixes ([`HoverRequested`],
@@ -54,7 +50,6 @@ use gpui_kit::component::RopeExt as _;
 
 mod diagnostics;
 mod hover;
-mod lines;
 mod markers;
 mod navigation;
 mod syntax;
@@ -89,7 +84,7 @@ pub fn language_for_path(path: &str) -> Option<&'static str> {
 /// The syntax highlights of `text` in `language` (a [`language_for_path`]
 /// id), with the active theme's colours: byte ranges of `text` and their
 /// styles. For code drawn as plain text rows rather than in an editor or
-/// the diff body.
+/// the diff body, such as the skeleton review's stub diff.
 pub fn highlight_spans(
     language: &str,
     text: &str,
@@ -229,8 +224,6 @@ pub struct CodeEditor {
     problems: diagnostics::Diagnostics,
     /// The hover card (#498).
     hover: hover::Hover,
-    /// Line labels, tints and text styles (a diff shown as text, #610).
-    lines: lines::Lines,
     _edits: Subscription,
 }
 
@@ -309,7 +302,6 @@ impl CodeEditor {
             words: Rc::default(),
             problems: Default::default(),
             hover: Default::default(),
-            lines: Default::default(),
             _edits: edits,
         }
     }
@@ -720,12 +712,10 @@ impl Render for CodeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Folds follow any change to the text, however it came about.
         self.sync_folds(cx);
-        let mut overlays = self.render_lines(cx);
-        overlays.extend(self.render_overlays(window, cx));
+        let mut overlays = self.render_overlays(window, cx);
         overlays.extend(self.render_hover(cx));
         let p = &cx.tokens().palette;
-        // Labels in place of the numbers take their room in the gap.
-        let gap = px(GUTTER_GAP) + self.lines.label_width().unwrap_or(px(0.));
+        let gap = px(GUTTER_GAP);
         let gutter = GutterStyle::default()
             .with_gap(gap)
             .with_line_number_color(p.text_subtle.hsla())

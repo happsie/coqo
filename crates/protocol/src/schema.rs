@@ -99,6 +99,7 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
     g.subschema_for::<walkthroughs::WalkthroughProblems>();
     g.subschema_for::<skeletons::SkeletonProblems>();
     g.subschema_for::<skeletons::ReviewGaps>();
+    g.subschema_for::<skeletons::SkeletonConflicts>();
     vec![
         request::<builtin::Hello>(
             g,
@@ -1105,12 +1106,12 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         request::<skeletons::Edit>(
             g,
             "client→server",
-            "The user edits an element's steps under review: kept as the revision's draft, never written to a file.",
+            "The user edits a stub or a flow's steps under review: kept as the revision's draft, never written before approval.",
         ),
         request::<skeletons::Approve>(
             g,
             "client→server",
-            "The user approves a reviewed skeleton: the session leaves plan mode before the agent hears of it; nothing is written, the agent builds from the approved steps.",
+            "The user approves a reviewed skeleton: the session leaves plan mode and the stubs are written, all or none, before the agent hears of it.",
         ),
         request::<skeletons::SendBack>(
             g,
@@ -1235,6 +1236,7 @@ fn error_codes() -> Value {
             "SKELETON_NOT_REVIEWED",
             methods::codes::SKELETON_NOT_REVIEWED,
         ),
+        ("SKELETON_CONFLICT", methods::codes::SKELETON_CONFLICT),
         ("SECRETS_UNAVAILABLE", methods::codes::SECRETS_UNAVAILABLE),
         ("SECRETS_LOCKED", methods::codes::SECRETS_LOCKED),
         ("INVALID_SECRET_KEY", methods::codes::INVALID_SECRET_KEY),
@@ -1568,14 +1570,23 @@ fn the_skeleton_schema_describes_the_draft() {
         assert!(required.contains(&json!(field)), "{field}");
     }
     let element = &schema["$defs"]["ElementDraft"];
-    assert!(element["properties"]["shape"].is_object(), "{element}");
-    assert!(element["properties"]["flow"].is_object(), "{element}");
+    for field in ["path", "change", "content", "edits"] {
+        assert!(
+            element["properties"][field].is_object(),
+            "{field}: {element}"
+        );
+    }
+    // A skeleton is code (ADR 0054): no text steps, no flows.
+    for field in ["kind", "shape", "flow", "steps", "stub"] {
+        assert!(element["properties"][field].is_null(), "{field}: {element}");
+    }
     assert_eq!(element["additionalProperties"], false);
     let decision = &schema["$defs"]["DecisionDraft"];
     assert!(
         decision["properties"]["element_refs"].is_object(),
         "{decision}"
     );
+    assert!(decision["properties"]["at"].is_object(), "{decision}");
     // The committed copy the bridge serves is this schema.
     let committed: Value = serde_json::from_str(skeletons::SCHEMA_JSON).unwrap();
     assert_eq!(

@@ -262,15 +262,7 @@ mod tests {
             .keys()
             .cloned()
             .collect();
-        for def in [
-            "ElementDraft",
-            "ShapeDraft",
-            "ShapeStepDraft",
-            "FlowDraft",
-            "FlowAnchorDraft",
-            "FlowStepDraft",
-            "DecisionDraft",
-        ] {
+        for def in ["ElementDraft", "CodeEditDraft", "DecisionDraft"] {
             let props = schema["$defs"][def]["properties"].as_object();
             fields.extend(props.unwrap_or_else(|| panic!("{def}")).keys().cloned());
         }
@@ -280,9 +272,7 @@ mod tests {
                 assert!(skill.contains(&f), "the skill does not name `{f}`");
             }
         }
-        for kind in [
-            "`shape`", "`flow`", "`add`", "`modify`", "`remove`", "`move`",
-        ] {
+        for kind in ["`add`", "`modify`", "`remove`", "`move`"] {
             assert!(skill.contains(kind), "{kind}");
         }
         assert!(skill.contains(coqo_protocol::methods::skeletons::SCHEMA_URI));
@@ -295,15 +285,17 @@ mod tests {
             "like a regression test for a fix, do not count as a second file",
             "Never leave work out",
             "Speed is never a reason",
-            // Flow steps are decisions, not wiring or details.
-            "Every step is something the user could disagree with",
-            "wiring, registration, docs edits or test lists",
-            "they are left out, or a new file's step",
-            // Text only (#753): no code, a detail for the longer reason.
-            "there is no code in it",
-            "Never put code in either",
-            "There is no `modify`",
-            "Coqo wrote nothing",
+            // A skeleton is code (ADR 0054): real declarations, pseudo-code
+            // where the logic goes, a placeholder that fails loudly.
+            "Declarations are real",
+            "starts with `TODO(skeleton):`",
+            "Never a silent default return",
+            "at the exact spot it goes",
+            "Write it to compile",
+            "A file has one element",
+            "Coqo wrote the skeleton",
+            // Pseudo-code says what the user could disagree with.
+            "what the user could disagree with",
             // Decisions gate Approve.
             "Approve waits until the user has answered every entry",
             "Never filler",

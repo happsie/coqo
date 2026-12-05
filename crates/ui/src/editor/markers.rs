@@ -24,9 +24,7 @@
 //!   [`AskClicked`] with the lines to ask about, and whether Alt (Option)
 //!   was held: the owner's second action there (a review comment, #311).
 //!   [`CodeEditor::set_ask_tip`] gives it a tooltip that says so (#248).
-//!   It hides on a marked line and while the overlay is open, unless
-//!   [`CodeEditor::set_ask_beside_markers`] is on (the skeleton review,
-//!   #752): then it shows there too, just left of the marker.
+//!   It hides on a marked line and while the overlay is open.
 //! - **The overlay** ([`CodeEditor::set_overlay`]): one view (the question
 //!   popover) drawn over the code, below the lines of a marker with a caret
 //!   pointing at them, or above them when it only fits there; or at the
@@ -203,9 +201,6 @@ pub(super) struct Overlays {
     frame: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Whether the ask button shows.
     ask: bool,
-    /// Whether it also shows on marked lines (beside the marker) and while
-    /// the overlay is open.
-    ask_beside_markers: bool,
     /// The ask button's tooltip.
     ask_tip: Option<SharedString>,
     /// The line under the mouse.
@@ -510,16 +505,6 @@ impl CodeEditor {
         }
     }
 
-    /// Show the ask button on marked lines too, just left of the marker,
-    /// and while the overlay is open: for an owner where every line can be
-    /// commented on, marked or not (the skeleton review, #752).
-    pub fn set_ask_beside_markers(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.overlays.ask_beside_markers != on {
-            self.overlays.ask_beside_markers = on;
-            cx.notify();
-        }
-    }
-
     /// The ask button's tooltip (none by default).
     pub fn set_ask_tip(&mut self, tip: Option<SharedString>, cx: &mut Context<Self>) {
         if self.overlays.ask_tip != tip {
@@ -803,16 +788,14 @@ impl CodeEditor {
         }
 
         // The ask button: on the hovered line, else (with the keyboard in
-        // the editor) the selection's first line; not over a diamond, but
-        // beside it when asked to (#752).
+        // the editor) the selection's first line; not over a diamond.
         let focused = gpui_kit::Focusable::focus_handle(self.state.read(cx), cx).is_focused(window);
         let selected = self.selected_lines(cx);
-        let beside = self.overlays.ask_beside_markers;
         let ask_line = self
             .overlays
             .hovered
             .or_else(|| focused.then_some(selected.start))
-            .filter(|_| self.overlays.ask && (beside || self.overlays.overlay.is_none()));
+            .filter(|_| self.overlays.ask && self.overlays.overlay.is_none());
         if let Some(line) = ask_line {
             let state = self.state.read(cx);
             let marked = placed.iter().any(|(_, _, top, _)| {
@@ -820,13 +803,9 @@ impl CodeEditor {
                     .line_top(line)
                     .is_some_and(|t| (dy + t - *top).abs() < px(1.))
             });
-            let left = if marked {
-                dx + gutter - px(2. * GUTTER_GAP)
-            } else {
-                dx + gutter - px(GUTTER_GAP)
-            };
+            let left = dx + gutter - px(GUTTER_GAP);
             if let Some(top) = state.line_top(line).map(|t| dy + t)
-                && (!marked || beside)
+                && !marked
                 && top >= px(0.)
                 && top < height
             {

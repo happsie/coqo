@@ -5,11 +5,11 @@ description: Propose the skeleton of a code change to Coqo with the coqo-editor 
 
 # Coqo skeleton
 
-A skeleton is the change's structure without its details: where the pieces go and the order things happen in. It is text only, steps of one line each: there is no code in it. The user reads it in place, answers its decisions, edits it and approves it; only then do you write the code. Approval means understanding, so keep it short, concrete and limited to what they could disagree with.
+A skeleton is the change as **code without its bodies**: real declarations, and pseudo-code in comment blocks where the logic will go. The user reads it as a diff in Coqo, answers its decisions, edits it and approves it; Coqo then writes it, and you fill in the bodies.
 
 ## In plan mode
 
-In plan mode, `propose_skeleton` **is** the plan approval. Call it there: it writes nothing. Do not write a plan file and do not call ExitPlanMode, before or after it. On approval Coqo takes the session out of plan mode itself, and you go straight on to building.
+In plan mode, `propose_skeleton` **is** the plan approval. Call it there; proposing writes nothing. Do not write a plan file and do not call ExitPlanMode, before or after it. On approval Coqo takes the session out of plan mode itself, and you go straight on to building.
 
 ## When
 
@@ -19,32 +19,35 @@ Propose before writing a change that touches more than one file, adds files or p
 
 Read the code the change touches until you know where each piece goes. Write no file before the user approves the skeleton.
 
-## 2. Steps: one line, with detail when needed
+## 2. What the code holds
 
-Every element has `steps`, each with an `id`, a one-line `text` and, if one line is not enough, a `detail`: short plain paragraphs the user opens under the step. Never put code in either: name things in backticks and say signatures in words.
+- **Declarations are real**, as they will be: types, fields, variants, signatures, implementations, modules, imports. A doc comment on each new public one.
+- **A new body is a pseudo-code block plus a placeholder.** The block starts with `TODO(skeleton):` and is the language's line comments. It says what the body does, in order: each branch or rule, each side effect, each error path and boundary. Then the language's not-implemented placeholder: `todo!()`, `TODO()`, `throw new UnsupportedOperationException("todo")`, `raise NotImplementedError`. Never a silent default return.
+- **Logic inside an existing body** is a `TODO(skeleton):` block at the exact spot it goes, between the existing statements, which stay as they are. If it will replace a statement, the block says so.
+- **A changed signature** changes its call sites for real. Where a new argument's value is not decided yet, use the placeholder, with a block saying what it will be.
+- **Tests** the change adds are declarations named after the acceptance criteria, each body a block and the placeholder.
+- Private helpers are yours to decide.
+- **Write it to compile.** Coqo does not check that it does.
 
-## 3. Shape: files added, removed or moved
+Pseudo-code says what the user could disagree with; not details ("loop over the items"), wiring or today's behaviour.
 
-One element of `kind` `shape` per file the change adds (`add`), deletes (`remove`) or moves (`move`, with `moved_from`), with its `path`, `change` and `steps`. A new file's steps are its public surface, one each: a type, a function and its signature, a test named after an acceptance criterion. A removed or moved file gets one step saying why. Private helpers are yours to decide. There is no `modify`: what changes in an existing file is a flow.
+## 3. Elements: one per file
 
-## 4. Flow: what changes in existing code
+Each element has an `id`, a one-line `role` (what the file is for in the change), a `path` and a `change`:
+- `add`: a new file, its whole code in `content`.
+- `modify`: an existing file, changed by `edits`. Each edit has an `old_text` that occurs exactly once in the file and its `new_text`; the edits apply in order, each to the file as the ones before left it. Quote enough lines to be unique.
+- `remove`: a file that goes; its `role` says why.
+- `move`: from `moved_from` to `path`, with `edits` if it changes too.
 
-For a change inside an existing file, a `flow` element. Its `anchor` is the existing code the change goes into, usually the function (`path`, `start_line`, `end_line` and a line of its `text`), and its `steps` are in the order the code runs, each with the `after_line` of the anchored code it goes after. A change in a second place is a second element. A new public name or a changed signature in an existing file is a step of its flow. Every step is something the user could disagree with:
-- a branch or a rule ("Reject if the code has expired");
-- an ordering constraint ("before the gateway call");
-- a side effect ("record the code on the order");
-- an error path ("unknown code: raise, do not ignore");
-- a boundary ("at exactly the threshold, the discount applies").
+A file has one element: put all its edits in it. A docs file is never an element.
 
-Details are not steps ("loop over the items"), nor are wiring, registration, docs edits or test lists: they are left out, or a new file's step. A docs file never gets a flow element. A step that keeps today's behaviour ("unchanged", "as it does now") is not a step. If a step would read the same in any implementation, drop it.
+## 4. Decisions: real choices only
 
-## 5. Decisions: real choices only
+Approve waits until the user has answered every entry in `decisions[]`, so each one must be worth that. A decision is a `question` with 2 to 4 concrete `options` and the `element_refs` it affects. `at` is the line of the first element's code it sits on, usually its `TODO(skeleton):` line. Ask only what changes the code and that you cannot settle yourself: a product rule, data you can't know, a public name, a trade-off. Never filler: no "Is this OK?", nothing the request already says, nothing that is yours to decide. Zero decisions is fine.
 
-Approve waits until the user has answered every entry in `decisions[]`, so each one must be worth that. A decision is a `question` with 2 to 4 concrete `options` and the `element_refs` it affects. Ask only what changes the code and that you cannot settle yourself: a product rule, data you can't know, a public name, a trade-off. Never filler: no "Is this OK?", nothing the request already says, nothing that is yours to decide. Zero decisions is fine.
+## 5. Propose and end your turn
 
-## 6. Propose and end your turn
-
-Call `propose_skeleton` once, with `title`, `summary` (two or three sentences: the approach), `elements` (each with an `id` and a one-line `role`), `decisions` and, if you set acceptance criteria, their ids in `criteria_refs`. Its schema is also the MCP resource `coqo://schemas/skeleton.json`. If it lists problems, nothing was proposed: fix them all and call it again. Otherwise it is up for review and the call returns at once: end your turn with a line saying so. The outcome comes as the user's next message.
-- **Approved:** Coqo wrote nothing. Write the code now as the approved steps say, with the user's answers and edits, keeping names, placement and order. If it needs another shape, propose a revision instead of drifting.
-- **Sent back:** the message has the user's comments and edits, and nothing was written. Call `propose_skeleton` again with a revision that starts from the user's edited steps, keeps their edits as they are, and applies every comment. Start its `summary` with what changed since the last revision ("Changed: …"). Do not write code.
-- **A skeleton of one step** is a question: ask it with `ask_question` instead.
+Call `propose_skeleton` once, with `title`, `summary` (two or three sentences: the approach), `elements`, `decisions` and, if you set acceptance criteria, their ids in `criteria_refs`. Its schema is also the MCP resource `coqo://schemas/skeleton.json`. If it lists problems, nothing was proposed: fix them all and call it again. Otherwise it is up for review and the call returns at once: end your turn with a line saying so. The outcome comes as the user's next message.
+- **Approved:** Coqo wrote the skeleton, with the user's edits, into the files it lists. Build on it: replace every `TODO(skeleton):` block and placeholder with the code, with the user's answers, and keep the approved declarations: names, signatures, placement and order. If it needs another declaration or file, propose a revision instead of drifting.
+- **Sent back:** the message has the user's comments and edits, and nothing was written. Call `propose_skeleton` again with a revision that starts from the user's edited code, keeps their edits as they are, and applies every comment. Start its `summary` with what changed since the last revision ("Changed: …"). Do not write code.
+- **A skeleton of one change** with nothing to show but a question: ask it with `ask_question` instead.

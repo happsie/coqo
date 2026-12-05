@@ -1304,7 +1304,19 @@ fn render_file_header(
     cx: &mut App,
 ) -> AnyElement {
     if !code.header_visible {
+        // Coqo patch (#851): without the header bar, the file's cards still
+        // keep to the viewport, as they do inside it (below).
+        let scrolled = code.state.read(cx);
+        let pin = -scrolled.horizontal_scroll().offset().x;
+        let viewport = scrolled.viewport().width;
         return div()
+            .map(|this| {
+                if viewport > px(0.) {
+                    this.w(viewport).ml(pin)
+                } else {
+                    this.w_full()
+                }
+            })
             .children(file_annotations(file, code, window, cx))
             .into_any_element();
     }

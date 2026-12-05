@@ -65,12 +65,22 @@ pub(crate) fn progress_label(s: &SkeletonSummary) -> String {
     }
 }
 
+/// "1 file written", "5 files written".
+pub(crate) fn written_label(n: u32) -> String {
+    if n == 1 {
+        "1 file written".to_owned()
+    } else {
+        format!("{n} files written")
+    }
+}
+
 /// The card's second line: the revision, its state, and what is left of
-/// the review.
+/// the review (or what the approval wrote).
 pub(crate) fn detail_label(s: &SkeletonSummary) -> String {
     let head = format!("r{} · {}", s.revision, state_label(s.state));
     match s.state {
         SkeletonState::Proposed => format!("{head} · {}", progress_label(s)),
+        SkeletonState::Approved => format!("{head} · {}", written_label(s.written)),
         _ => head,
     }
 }
