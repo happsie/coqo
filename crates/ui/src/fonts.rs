@@ -36,12 +36,7 @@ pub fn register(cx: &mut App) {
     }
 }
 
-// Not on macOS: these tests build GPUI's real platform, and
-// `MacPlatform::new` panics unless it runs on the process's main thread,
-// which libtest never gives a test. What they guard is the same everywhere
-// (the font files' glyph coverage) or Linux-only (GPUI's `m`-glyph rule for
-// a primary font), so the Linux run covers it (#774).
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use gpui_kit::{TextSystem, font};
 
@@ -49,9 +44,16 @@ mod tests {
 
     /// The platform's real text system (cosmic-text on Linux, Core Text on
     /// macOS), with the bundled fonts added.
+    ///
+    /// On macOS it is built on its own: `MacPlatform::new` panics unless it
+    /// runs on the process's main thread, and libtest runs every test on a
+    /// worker thread. Core Text itself is fine on any thread (#792).
     fn text_system() -> TextSystem {
-        let platform = gpui_kit::platform::current_platform(true);
-        let system = TextSystem::new(platform.text_system());
+        #[cfg(target_os = "macos")]
+        let platform_text = std::sync::Arc::new(gpui_apple::AppleTextSystem::new());
+        #[cfg(not(target_os = "macos"))]
+        let platform_text = gpui_kit::platform::current_platform(true).text_system();
+        let system = TextSystem::new(platform_text);
         let fonts = FONTS.iter().map(|bytes| Cow::Borrowed(*bytes)).collect();
         system.add_fonts(fonts).expect("bundled fonts load");
         system
