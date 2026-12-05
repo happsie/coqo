@@ -1,0 +1,15 @@
+# Kotlin -> Kotlin, in its module and across modules
+click | app/src/main/kotlin/com/acme/shop/Cart.kt | PriceRule =@2 | PriceRule.kt line 3
+click | app/src/main/kotlin/com/acme/shop/Cart.kt | = HalfOff@4 | HalfOff.kt line 3
+click | app/src/main/kotlin/com/acme/shop/Cart.kt | <Item>@2 | Item.kt line 3
+click | app/src/main/kotlin/com/acme/shop/Cart.kt | rule.apply@6 | PriceRule.kt line 4
+click | app/src/main/kotlin/com/acme/shop/Cart.kt | it.price@4 | Item.kt line 3
+click | app/src/main/kotlin/com/acme/shop/Cart.kt | toMoney@2 | Money.kt line 7
+# the word's last letter (#964)
+click | app/src/main/kotlin/com/acme/shop/Cart.kt | toMoney@6 | Money.kt line 7
+# the standard library
+click | app/src/main/kotlin/com/acme/shop/Cart.kt | mutableListOf@3 | read-only;mutableListOf
+click | app/src/main/kotlin/com/acme/shop/Cart.kt | .sorted@2 | read-only;sorted
+# other kinds
+impl | core/src/main/kotlin/com/acme/shop/PriceRule.kt | fun apply@5 | HalfOff.kt line 4
+refs | core/src/main/kotlin/com/acme/shop/Item.kt | val price@5 | Cart.ktx1

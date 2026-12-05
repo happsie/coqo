@@ -318,6 +318,25 @@ language (`rust`, `go`, `python` too).
 long first, which shows a server that keeps crashing (#825: on VS Code's own
 `src`, tsserver ran out of a 4 GB heap every 25 s).
 
+### The JVM click matrix (#970)
+
+`jvm_matrix_in_the_ui`, in the same file, turns several languages on at once
+and checks every click against where it must land. `fixtures/jvm-matrix/`
+holds six generated Maven projects (Java, Kotlin and mixed, single- and
+multi-module) plus a copy of `checkout-service`, and each one's clicks:
+Java ↔ Java, Kotlin ↔ Kotlin and Java ↔ Kotlin both ways, across modules,
+into a jar, the JDK and the Kotlin stdlib, implementations and references.
+
+```sh
+fixtures/jvm-matrix/run.sh mixed-multi java,kotlin   # one project
+fixtures/jvm-matrix/run-all.sh                       # all seven
+```
+
+Each run starts from a fresh data folder, so Coqo installs JDT LS,
+kotlin-lsp and a JDK itself; `COQO_MATRIX_DATA=<folder>` keeps them between
+runs. The `JVM matrix` workflow runs all seven on Linux and macOS, nightly
+and by hand. See `fixtures/jvm-matrix/README.md`.
+
 `ts_click_in_the_ui`, in the same file, needs no project. It writes a small
 TypeScript monorepo with a relative import, a `paths` alias, a workspace
 package, a `.tsx` component and a package's typings in `node_modules`. Then

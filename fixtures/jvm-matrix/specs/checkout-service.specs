@@ -1,0 +1,27 @@
+# Java -> Kotlin, across modules
+click | checkout-app/src/main/java/com/acme/checkout/CheckoutService.java | discounts.volumeDiscount@12 | DiscountService.kt line 18
+click | checkout-app/src/main/java/com/acme/checkout/CheckoutService.java | DiscountService discounts;@3 | DiscountService.kt line 13
+click | checkout-app/src/main/java/com/acme/checkout/CheckoutService.java | PaymentResult checkout@3 | PaymentResult.kt
+# Java -> Java, across modules
+click | checkout-app/src/main/java/com/acme/checkout/CheckoutService.java | orders.create@8 | OrderRepository.java line 17
+click | checkout-app/src/main/java/com/acme/checkout/CheckoutService.java | order.subtotal@8 | Order.java line 60
+click | checkout-app/src/main/java/com/acme/checkout/CheckoutService.java | payments.charge@10 | PaymentGateway.java line 7
+# a dependency's jar (Spring, slf4j)
+click | checkout-app/src/main/java/com/acme/checkout/CheckoutService.java | @Service@2 | read-only;Service
+click | checkout-app/src/main/java/com/acme/checkout/CheckoutService.java | LoggerFactory.getLogger@16 | read-only;getLogger
+# Kotlin -> Java, across modules
+click | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | order.subtotal@8 | Order.java line 60
+click | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | loyalty.isMember@9 | LoyaltyClient.java line 6
+click | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | order.customerId@8 | Order.java
+# Kotlin -> Kotlin, across modules
+click | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | it.discountFor@5 | DiscountRule.kt line 12
+click | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | subtotal.percent@11 | Money.kt line 14
+click | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | return roundToCents@8 | Money.kt line 11
+click | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | config.loyaltyPercent@9 | PricingConfig.kt line 14
+# a dependency's jar, and the Kotlin standard library
+click | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | @Service@2 | read-only;Service
+click | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | maxOfOrNull@3 | read-only;maxOfOrNull
+# other kinds, across modules and languages
+impl | checkout-core/src/main/java/com/acme/checkout/payment/PaymentGateway.java | charge(@1 | CardPaymentGateway.kt line 10
+impl | checkout-core/src/main/kotlin/com/acme/checkout/pricing/DiscountRule.kt | fun discountFor@5 | Rule
+refs | checkout-app/src/main/kotlin/com/acme/checkout/DiscountService.kt | fun volumeDiscount@5 | CheckoutService.javax1

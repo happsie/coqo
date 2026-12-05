@@ -1,0 +1,23 @@
+# Kotlin -> Java
+click | src/main/kotlin/com/acme/shop/Item.kt | price: Money@8 | Money.java line 3
+click | src/main/kotlin/com/acme/shop/Item.kt | rule.apply@6 | PriceRule.java line 4
+click | src/main/kotlin/com/acme/shop/HalfOff.kt | Money.of@7 | Money.java line 4
+click | src/main/kotlin/com/acme/shop/HalfOff.kt | price.cents@7 | Money.java line 3
+click | src/main/kotlin/com/acme/shop/Cart.kt | a.plus@3 | Money.java line 8
+# Kotlin -> Kotlin
+click | src/main/kotlin/com/acme/shop/Cart.kt | it.discounted@4 | Item.kt line 5
+click | src/main/kotlin/com/acme/shop/Cart.kt | HalfOff()@2 | HalfOff.kt line 3
+# Java -> Kotlin
+click | src/main/java/com/acme/shop/Checkout.java | Cart cart@1 | Cart.kt line 3
+click | src/main/java/com/acme/shop/Checkout.java | Item extra@1 | Item.kt line 3
+click | src/main/java/com/acme/shop/Checkout.java | getItems@1 | Cart.kt line 4
+click | src/main/java/com/acme/shop/Checkout.java | ItemKt.discounted@8 | Item.kt line 5
+click | src/main/java/com/acme/shop/Checkout.java | new HalfOff@5 | HalfOff.kt line 3
+click | src/main/java/com/acme/shop/Checkout.java | getPrice@1 | Item.kt line 3
+click | src/main/java/com/acme/shop/Checkout.java | cart.total@6 | Cart.kt line 6
+# Java -> Java
+click | src/main/java/com/acme/shop/Checkout.java | plus(first@1 | Money.java line 8
+# other kinds, across the languages
+impl | src/main/java/com/acme/shop/PriceRule.java | apply@1 | HalfOff.kt line 4
+refs | src/main/kotlin/com/acme/shop/Item.kt | discounted@1 | Cart.ktx1;Checkout.javax1
+refs | src/main/java/com/acme/shop/Money.java | plus(Money@1 | Cart.kt;Checkout.java
