@@ -63,3 +63,18 @@ Settings → Mods shows it on install (from a local folder), on the first switch
 
 ![The consent dialog, dark](screenshots/mods-settings-consent-dark.png)
 ![The consent dialog, light](screenshots/mods-settings-consent-light.png)
+
+## Browse
+
+Settings → Mods → **Browse** (#936; the page is in [settings.md](settings.md)) lists GitHub repositories with the topic `coqo-mods`, found through the daemon. It replaces the mod cards in the page until **Close**.
+
+- A search field ("Search mods on GitHub", 400 ms after the last keystroke), and **Close**.
+- One muted line above the results, always: "Mods are made by their authors. Coqo doesn't review them. Look at the code before you install one."
+- One compact row per repository on `surface`: the name in semibold, an **Archived** badge (sand), **Installed · a1b2c3d** (green), the description cut to one line, `★ 1.2k`, "pushed 3 days ago" (`text_xs`, `text_subtle`), **Open on GitHub** and **Install…** (primary). The row's tooltip has the description whole, the stars and the default branch.
+- **More** under the last row while there are more.
+- GitHub's search limit is a rose box, not an error: "GitHub's search limit was reached. Try again in 40 s." and, when no GitHub account is signed in, "Signing in to GitHub in Code hosts raises the limit." Empty: "No repositories with the coqo-mods topic match." A failed search shows its reason in a rose box.
+
+![Browse, dark](screenshots/mods-browse-dark.png)
+![Browse, light](screenshots/mods-browse-light.png)
+![Browse rate limited, dark](screenshots/mods-browse-limit-dark.png)
+![Browse rate limited, light](screenshots/mods-browse-limit-light.png)
