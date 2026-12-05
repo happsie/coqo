@@ -61,7 +61,7 @@ async fn a_git_mod_is_inspected_installed_pinned_and_removed() {
     let consent = plan.consent.clone().unwrap();
     assert_eq!(
         consent.folder,
-        store.join(&first[..12]).to_str().unwrap(),
+        store.join(&first).to_str().unwrap(),
         "it would run from its store folder"
     );
     assert!(!store.exists(), "inspect extracts nothing");
@@ -94,7 +94,7 @@ async fn a_git_mod_is_inspected_installed_pinned_and_removed() {
         }),
         "the UI's ref is what it tracks"
     );
-    let folder = store.join(&first[..12]);
+    let folder = store.join(&first);
     assert_eq!(
         std::fs::read_to_string(folder.join("main.js")).unwrap(),
         "console.log('notes');\n"
@@ -274,7 +274,7 @@ async fn an_update_and_a_roll_back_run_the_mod_from_their_folders() {
     let running = d.wait_state("me.scratchpad", ModState::Running).await;
     assert_eq!(
         running.consent.unwrap().folder,
-        store.join(&head[..12]).to_str().unwrap()
+        store.join(&head).to_str().unwrap()
     );
     assert_eq!(running.previous.unwrap().commit, first);
 
@@ -304,7 +304,7 @@ async fn an_update_and_a_roll_back_run_the_mod_from_their_folders() {
     assert_eq!(running.pin.unwrap().commit, first);
     assert_eq!(
         running.consent.unwrap().folder,
-        store.join(&first[..12]).to_str().unwrap()
+        store.join(&first).to_str().unwrap()
     );
     d.stop().await;
 }

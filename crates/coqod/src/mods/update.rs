@@ -7,15 +7,17 @@
 //! dialog after `mods/updatePlan` showed what changes.
 //!
 //! - **The plan** fetches the commit into the bare clone and reads its
-//!   manifest there (a roll back reads its store folder, which is kept); it
-//!   extracts and runs nothing. It diffs what the consent covers (`run`,
+//!   manifest there (a roll back reads it from the clone without fetching
+//!   when a branch or tag there has it); it extracts and runs nothing. The
+//!   commit must be on a branch or tag of the repository (#1024). It diffs what the consent covers (`run`,
 //!   permissions, tools) and what the mod adds, checks the repository's
 //!   identity on github.com, and carries the upstream check's warnings.
 //! - **Consent:** when the new manifest's consent hash isn't the one the
 //!   user agreed to, the update needs that hash, exactly as turning the mod
 //!   on does. A mod the user never agreed to is off and stays off; turning
 //!   it on asks.
-//! - **Applying** exports the commit into the store, moves the pin, keeps
+//! - **Applying** exports the commit into the store (a folder already
+//!   there is replaced, never reused), moves the pin, keeps
 //!   the old one as `previous` (with its consent hash, date and track),
 //!   restarts the mod on the new folder, and deletes the store folders
 //!   that are neither. A roll back is the same move to `previous`, so the
@@ -27,8 +29,8 @@
 use std::sync::Arc;
 
 use coqo_mods::lock::{GitPin, LockSource, LockedMod, Previous};
-use coqo_mods::manifest::{self, Checked, Manifest};
-use coqo_mods::store::{Resolved, display_name};
+use coqo_mods::manifest::{Checked, Manifest};
+use coqo_mods::store::{GitSpec, Resolved, display_name};
 use coqo_protocol::ErrorObject;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::mods::{
@@ -51,8 +53,8 @@ struct Target {
     /// What the mod tracks once there.
     track: String,
     checked: Checked,
-    /// To export before pinning; none when its store folder is there.
-    resolved: Option<Box<Resolved>>,
+    /// To export before pinning (#1024: a kept folder is never reused).
+    resolved: Box<Resolved>,
 }
 
 /// What a plan and an update both work out first.
@@ -73,6 +75,19 @@ struct Prepared {
     /// The new manifest's consent hash.
     hash: Option<String>,
     needs_consent: bool,
+}
+
+impl Target {
+    fn of(resolved: Resolved) -> Self {
+        Self {
+            commit: resolved.commit.clone(),
+            committed_at: resolved.committed_at.clone(),
+            subject: Some(resolved.subject.clone()),
+            track: resolved.track.clone(),
+            checked: resolved.checked.clone(),
+            resolved: Box::new(resolved),
+        }
+    }
 }
 
 fn is_full_commit(s: &str) -> bool {
@@ -393,7 +408,7 @@ impl Mods {
             self.check_repository(&pin).await?
         };
         let mut target = match entry.previous.as_ref().filter(|_| rollback) {
-            Some(previous) => self.previous_target(id, &pin, previous).await?,
+            Some(previous) => self.previous_target(&pin, previous).await?,
             None => {
                 // A newer tag the check offered becomes what the mod tracks.
                 let reference = finding
@@ -466,51 +481,40 @@ impl Mods {
             subdir: pin.subdir.clone(),
         };
         let resolved = git::resolve(&self.store, &source, Some(commit.to_owned())).await?;
-        Ok(Target {
-            commit: resolved.commit.clone(),
-            committed_at: resolved.committed_at.clone(),
-            subject: Some(resolved.subject.clone()),
-            track: resolved.track.clone(),
-            checked: resolved.checked.clone(),
-            resolved: Some(Box::new(resolved)),
-        })
+        Ok(Target::of(resolved))
     }
 
-    /// The previous pin, from its store folder and the clone, without
-    /// fetching; fetched again when the folder is gone.
+    /// The previous pin, read from the clone without fetching when the
+    /// clone has it on a branch or tag; else fetched and checked like an
+    /// update. Its kept store folder is never read: applying exports the
+    /// commit again (#1024).
     async fn previous_target(
         &self,
-        id: &str,
         pin: &GitPin,
         previous: &Previous,
     ) -> Result<Target, ErrorObject> {
         let track = previous.track.clone().unwrap_or_else(|| pin.track.clone());
-        let dir = self.store.mod_dir(id, &previous.commit);
         let store = Arc::clone(&self.store);
-        let (url, commit) = (pin.url.clone(), previous.commit.clone());
-        let read = tokio::task::spawn_blocking(move || {
-            dir.is_dir()
-                .then(|| (manifest::read(&dir), store.describe(&url, &commit).ok()))
-        })
-        .await
-        .map_err(joined_error)?;
-        if let Some((checked, described)) = read {
-            let committed_at = previous
-                .committed_at
-                .clone()
-                .or_else(|| described.as_ref().map(|d| d.0.clone()));
-            if let Some(committed_at) = committed_at {
-                return Ok(Target {
-                    commit: previous.commit.clone(),
-                    committed_at,
-                    subject: described.map(|d| d.1),
-                    track,
-                    checked,
-                    resolved: None,
-                });
-            }
+        let spec = GitSpec {
+            url: pin.url.clone(),
+            reference: Some(track.clone()),
+            subdir: pin.subdir.clone(),
+        };
+        let commit = previous.commit.clone();
+        let local =
+            tokio::task::spawn_blocking(move || match store.read_local(&spec, &commit)? {
+                Some(resolved) if store.on_a_branch_or_tag(&spec.url, &commit)? => {
+                    Ok(Some(resolved))
+                }
+                _ => Ok(None),
+            })
+            .await
+            .map_err(joined_error)?
+            .map_err(git::store_error)?;
+        match local {
+            Some(resolved) => Ok(Target::of(resolved)),
+            None => self.resolve_target(pin, track, &previous.commit).await,
         }
-        self.resolve_target(pin, track, &previous.commit).await
     }
 
     /// Move the pin of `id` to `commit` (the caller holds `installing`).
@@ -534,9 +538,7 @@ impl Mods {
                 ),
             ));
         }
-        if let Some(resolved) = &p.target.resolved {
-            git::export(&self.store, &id, resolved).await?;
-        }
+        git::export(&self.store, &id, &p.target.resolved).await?;
         let target = &p.target;
         let (info, old) = {
             let mut inner = self.inner.lock().await;
