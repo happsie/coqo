@@ -847,6 +847,29 @@
             "tab"
           ],
           "type": "object"
+        },
+        {
+          "description": "An edit a mod proposed (ADR 0055, `edits.propose`): its review.",
+          "properties": {
+            "kind": {
+              "const": "mod_proposal",
+              "type": "string"
+            },
+            "mod": {
+              "description": "The proposing mod's id.",
+              "type": "string"
+            },
+            "proposal": {
+              "$ref": "#/$defs/ProposalId",
+              "description": "The proposal."
+            }
+          },
+          "required": [
+            "kind",
+            "mod",
+            "proposal"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -10598,6 +10621,68 @@
       ],
       "type": "object"
     },
+    "ModProposal": {
+      "description": "A proposed edit.",
+      "properties": {
+        "files": {
+          "description": "Its files, in the mod's order.",
+          "items": {
+            "$ref": "#/$defs/ProposalFile"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "Its id."
+        },
+        "mod": {
+          "description": "The proposing mod's id.",
+          "type": "string"
+        },
+        "modName": {
+          "description": "The mod's name, as the daemon knows it (its id otherwise).",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProposalStatus",
+          "description": "Where it is."
+        },
+        "title": {
+          "description": "What it does, one line, in the mod's words.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace of its files."
+        }
+      },
+      "required": [
+        "id",
+        "mod",
+        "modName",
+        "workspace",
+        "title",
+        "status",
+        "files"
+      ],
+      "type": "object"
+    },
+    "ModProposals": {
+      "description": "Params of `mods/proposals`' event.",
+      "properties": {
+        "proposals": {
+          "description": "The open proposals, oldest first.",
+          "items": {
+            "$ref": "#/$defs/ModProposal"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "proposals"
+      ],
+      "type": "object"
+    },
     "ModRunChange": {
       "description": "The command a mod runs, before and after.",
       "properties": {
@@ -14001,6 +14086,130 @@
         }
       ]
     },
+    "ProposalDetail": {
+      "description": "Result of `mods/proposal` and `mods/resolveProposal`.",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ModProposal",
+          "description": "The proposal, its status and files."
+        },
+        "texts": {
+          "description": "Each file's texts, in the order of `proposal.files`, while it is\nopen; empty once it is resolved.",
+          "items": {
+            "$ref": "#/$defs/ProposalTexts"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "type": "object"
+    },
+    "ProposalFile": {
+      "description": "A file of a proposal.",
+      "properties": {
+        "changed": {
+          "description": "It changed since the proposal (or has unsaved edits in an editor):\nwhy a stale proposal wasn't written, or, in `mods/proposal`'s\nanswer for an open one, why accepting it now would be refused.",
+          "type": "boolean"
+        },
+        "create": {
+          "description": "The file doesn't exist yet: the proposal creates it.",
+          "type": "boolean"
+        },
+        "delete": {
+          "description": "The proposal deletes it.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "`/`-separated, relative to the root.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "Its root."
+        }
+      },
+      "required": [
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ProposalId": {
+      "description": "A proposal's id: `p-` and 16 hex digits, unique across daemon restarts.",
+      "type": "string"
+    },
+    "ProposalParams": {
+      "description": "Params of `mods/proposal`.",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal."
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "type": "object"
+    },
+    "ProposalStatus": {
+      "description": "Where a proposal is.",
+      "oneOf": [
+        {
+          "const": "open",
+          "description": "Waiting for the user.",
+          "type": "string"
+        },
+        {
+          "const": "accepted",
+          "description": "The user accepted it: every file was written.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "The user rejected it: nothing was written.",
+          "type": "string"
+        },
+        {
+          "const": "stale",
+          "description": "A file changed since the proposal (or had unsaved edits) when the\nuser accepted it: nothing was written.",
+          "type": "string"
+        },
+        {
+          "const": "withdrawn",
+          "description": "The mod withdrew it, or was turned off or removed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProposalTexts": {
+      "description": "A proposed file's text now and as proposed.",
+      "properties": {
+        "current": {
+          "description": "The text now (an open buffer's, unsaved edits included); absent\nfor a file that doesn't exist.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why the text now couldn't be read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposed": {
+          "description": "The proposed text; absent when the file is deleted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ProtocolVersion": {
       "description": "A protocol version: `major.minor`.",
       "properties": {
@@ -15808,6 +16017,24 @@
       "required": [
         "workspace",
         "handle"
+      ],
+      "type": "object"
+    },
+    "ResolveProposalParams": {
+      "description": "Params of `mods/resolveProposal`.",
+      "properties": {
+        "accept": {
+          "description": "Accept (write it) or reject (drop it).",
+          "type": "boolean"
+        },
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal."
+        }
+      },
+      "required": [
+        "proposal",
+        "accept"
       ],
       "type": "object"
     },
@@ -26450,6 +26677,28 @@
         "$ref": "#/$defs/IdParams"
       }
     },
+    "mods/proposal": {
+      "description": "One proposed edit: each file's text now and as proposed while it is open, or its outcome.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ProposalParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProposalDetail"
+      }
+    },
+    "mods/proposals": {
+      "description": "The edits mods proposed that wait for the user, the current list first, then the whole list after each change.",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/ModProposals"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ListParams8"
+      }
+    },
     "mods/remove": {
       "description": "Stop a mod, forget it, and delete its data unless kept.",
       "direction": "client→server",
@@ -26459,6 +26708,17 @@
       },
       "result": {
         "type": "null"
+      }
+    },
+    "mods/resolveProposal": {
+      "description": "Accept (write every file, or nothing when one changed since) or reject a proposed edit; the mod hears the outcome.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ResolveProposalParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProposalDetail"
       }
     },
     "mods/restart": {

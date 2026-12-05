@@ -315,6 +315,18 @@
         "$ref": "#/$defs/CreateQuestionResult"
       }
     },
+    "mod/proposeEdit": {
+      "description": "Propose new text for files (or their deletion) for the user to review; nothing is written unless they accept, and the outcome comes back as `edit/resolved`.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ProposeEditParams"
+      },
+      "permission": "edits.propose",
+      "result": {
+        "$ref": "#/$defs/ProposeEditResult"
+      }
+    },
     "mod/raiseAlert": {
       "description": "Raise an alert of the mod's own source, or replace the one under `key`.",
       "direction": "mod→coqod",
@@ -373,6 +385,18 @@
       "permission": "keychain",
       "result": {
         "$ref": "#/$defs/SecretSetResult"
+      }
+    },
+    "mod/withdrawProposal": {
+      "description": "Take back one of the mod's own open proposals.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/WithdrawProposalParams"
+      },
+      "permission": "edits.propose",
+      "result": {
+        "$ref": "#/$defs/WithdrawProposalResult"
       }
     },
     "mod/writeFile": {
@@ -2078,6 +2102,31 @@
         }
       ]
     },
+    "EditResolvedParams": {
+      "description": "Params of `edit/resolved`.",
+      "properties": {
+        "changed": {
+          "description": "For `stale`: the files (root-relative paths) that changed since the\nproposal or had unsaved edits, so nothing was written.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ProposalOutcome",
+          "description": "What became of it."
+        },
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal."
+        }
+      },
+      "required": [
+        "proposal",
+        "outcome"
+      ],
+      "type": "object"
+    },
     "EditorContext": {
       "description": "Result of [`GetContext`].",
       "properties": {
@@ -3619,6 +3668,109 @@
       "required": [
         "id",
         "name"
+      ],
+      "type": "object"
+    },
+    "ProposalId": {
+      "description": "A proposal's id: `p-` and 16 hex digits, unique across daemon restarts.",
+      "type": "string"
+    },
+    "ProposalOutcome": {
+      "description": "What became of a proposal.",
+      "oneOf": [
+        {
+          "const": "accepted",
+          "description": "The user accepted it: every file was written.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "The user rejected it: nothing was written.",
+          "type": "string"
+        },
+        {
+          "const": "stale",
+          "description": "A file changed since (or had unsaved edits) when the user accepted\nit: nothing was written.",
+          "type": "string"
+        },
+        {
+          "const": "withdrawn",
+          "description": "The mod withdrew it, or was turned off or removed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProposeEditParams": {
+      "description": "Params of `mod/proposeEdit`.",
+      "properties": {
+        "files": {
+          "description": "The files: 1 to 50, each named once.",
+          "items": {
+            "$ref": "#/$defs/ProposedFile"
+          },
+          "type": "array"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The root the files' paths are relative to; the workspace's first\nroot when absent."
+        },
+        "title": {
+          "description": "What it does and why, one line (at most 200 characters): the\nreview's title.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "title",
+        "files"
+      ],
+      "type": "object"
+    },
+    "ProposeEditResult": {
+      "description": "Result of `mod/proposeEdit`.",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal's id, as `open_proposal` and `edit/resolved` name it."
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "type": "object"
+    },
+    "ProposedFile": {
+      "description": "A file of a proposed edit: its whole new `text`, or `delete`.",
+      "properties": {
+        "delete": {
+          "description": "Delete the file (to the trash) instead.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "`/`-separated, relative to the root. No `..`, and no `.git`,\n`.coqo` or `.claude` in it.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The file's whole new text (creating it when it isn't there).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
       ],
       "type": "object"
     },
@@ -6785,6 +6937,32 @@
         "window",
         "updatedAtMs",
         "tabs"
+      ],
+      "type": "object"
+    },
+    "WithdrawProposalParams": {
+      "description": "Params of `mod/withdrawProposal`.",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal."
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "type": "object"
+    },
+    "WithdrawProposalResult": {
+      "description": "Result of `mod/withdrawProposal`.",
+      "properties": {
+        "withdrawn": {
+          "description": "Whether it was open (else it was resolved already, or Coqo doesn't\nknow it).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "withdrawn"
       ],
       "type": "object"
     },

@@ -531,6 +531,16 @@ export type Direction = "vertical" | "horizontal";
 /** How a graph line meets a row. */
 export type EdgeKind = "through" | "in" | "out";
 
+/** Params of `edit/resolved`. */
+export type EditResolvedParams = {
+  /** For `stale`: the files (root-relative paths) that changed since the proposal or had unsaved edits, so nothing was written. */
+  changed?: Array<string>;
+  /** What became of it. */
+  outcome: ProposalOutcome;
+  /** The proposal. */
+  proposal: ProposalId;
+};
+
 /** Result of [`GetContext`]. */
 export type EditorContext = {
   /** The windows that show it: the focused one first, then the most recently updated. Empty when no UI shows the workspace. */
@@ -1024,6 +1034,40 @@ export type ProjectInfo = {
   mainWorktree?: string | null;
   /** Display name: the main worktree's folder name (`coqo` for `~/code/coqo/.git`), or a bare repository's minus `.git`. */
   name: string;
+};
+
+/** A proposal's id: `p-` and 16 hex digits, unique across daemon restarts. */
+export type ProposalId = string;
+
+/** What became of a proposal. */
+export type ProposalOutcome = "accepted" | "rejected" | "stale" | "withdrawn";
+
+/** Params of `mod/proposeEdit`. */
+export type ProposeEditParams = {
+  /** The files: 1 to 50, each named once. */
+  files: Array<ProposedFile>;
+  /** The root the files' paths are relative to; the workspace's first root when absent. */
+  root?: RootId | null;
+  /** What it does and why, one line (at most 200 characters): the review's title. */
+  title: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of `mod/proposeEdit`. */
+export type ProposeEditResult = {
+  /** The proposal's id, as `open_proposal` and `edit/resolved` name it. */
+  proposal: ProposalId;
+};
+
+/** A file of a proposed edit: its whole new `text`, or `delete`. */
+export type ProposedFile = {
+  /** Delete the file (to the trash) instead. */
+  delete?: boolean;
+  /** `/`-separated, relative to the root. No `..`, and no `.git`, `.coqo` or `.claude` in it. */
+  path: string;
+  /** The file's whole new text (creating it when it isn't there). */
+  text?: string | null;
 };
 
 /** Where in the code a question is about, when the agent says so. No provider fills it yet; spike #340 explores pinning these questions to code like `ask_question` does. */
@@ -1922,6 +1966,18 @@ export type WindowState = {
   window: string;
 };
 
+/** Params of `mod/withdrawProposal`. */
+export type WithdrawProposalParams = {
+  /** The proposal. */
+  proposal: ProposalId;
+};
+
+/** Result of `mod/withdrawProposal`. */
+export type WithdrawProposalResult = {
+  /** Whether it was open (else it was resolved already, or Coqo doesn't know it). */
+  withdrawn: boolean;
+};
+
 /** Stable identifier of a workspace, e.g. `ws-3f2a9c1d0b7e4a65`. */
 export type WorkspaceId = string;
 
@@ -2077,6 +2133,10 @@ export interface ModRequests {
   "mod/secretSet": { permission: "keychain"; params: SecretSetParams; result: SecretSetResult };
   /** Delete the value stored under `name` in the keychain. */
   "mod/secretDelete": { permission: "keychain"; params: SecretNameParams; result: SecretDeleteResult };
+  /** Propose new text for files (or their deletion) for the user to review; nothing is written unless they accept, and the outcome comes back as `edit/resolved`. */
+  "mod/proposeEdit": { permission: "edits.propose"; params: ProposeEditParams; result: ProposeEditResult };
+  /** Take back one of the mod's own open proposals. */
+  "mod/withdrawProposal": { permission: "edits.propose"; params: WithdrawProposalParams; result: WithdrawProposalResult };
   /** Create an empty file or a folder in a workspace root (daemon token only). */
   "fs/create": { permission: "workspace.write"; params: CreateParams; result: EntryResult };
   /** Rename or move an entry within a workspace root; open buffers follow it (daemon token only). */

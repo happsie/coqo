@@ -18,7 +18,9 @@
 //! [`AllowedKind::Mod`]), which coqod serves itself: the keychain
 //! ([`SecretGet`], [`SecretSet`], [`SecretDelete`]), writing a file
 //! through the buffers ([`WriteFile`]), questions ([`CreateQuestion`],
-//! [`CloseQuestion`]) and alerts ([`RaiseAlert`], [`ResolveAlert`]).
+//! [`CloseQuestion`]), alerts ([`RaiseAlert`], [`ResolveAlert`]) and
+//! proposed edits the user reviews ([`ProposeEdit`],
+//! [`WithdrawProposal`]).
 //!
 //! **Writes** (#938) are each behind their own permission. Every path a
 //! write names must stay inside the workspace's root after symlinks, with
@@ -30,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::method::{Method, Topic};
 use crate::methods::alerts::AlertKind;
+use crate::methods::mods::ProposalId;
 use crate::methods::questions::{NewAnchor, NewOption, QuestionId, QuestionKind, Severity};
 use crate::methods::workspace::{RootId, WorkspaceId};
 use crate::methods::{agents, editor, fs, git, search, symbols, workspace};
@@ -142,6 +145,14 @@ pub const MAX_MOD_ALERTS: usize = 20;
 pub const MAX_MOD_RAISES_PER_MINUTE: usize = 10;
 /// Longest alert key, in bytes.
 pub const MAX_ALERT_KEY: usize = 256;
+/// Most proposed edits a mod may have open at once.
+pub const MAX_MOD_PROPOSALS: usize = 10;
+/// Most files in one proposed edit.
+pub const MAX_PROPOSAL_FILES: usize = 50;
+/// Most bytes of proposed text in one proposed edit.
+pub const MAX_PROPOSAL_BYTES: usize = 4 * 1024 * 1024;
+/// Longest proposal title, in characters.
+pub const MAX_PROPOSAL_TITLE: usize = 200;
 
 /// The mod API, api 1: every method and topic a mod may use, with the
 /// permission each needs (ADR 0055's permission table). Only additive
@@ -178,6 +189,9 @@ pub const ALLOWLIST: &[Allowed] = &[
     Allowed::own::<SecretGet>(KEYCHAIN),
     Allowed::own::<SecretSet>(KEYCHAIN),
     Allowed::own::<SecretDelete>(KEYCHAIN),
+    // edits.propose: nothing is written without the user
+    Allowed::own::<ProposeEdit>(EDITS_PROPOSE),
+    Allowed::own::<WithdrawProposal>(EDITS_PROPOSE),
     // workspace.write: deletes to the trash only, every path checked
     Allowed::method::<fs::Create>(WORKSPACE_WRITE),
     Allowed::method::<fs::Rename>(WORKSPACE_WRITE),
@@ -391,6 +405,96 @@ pub struct WriteFileResult {
     pub path: String,
     /// Whether an open buffer took the change (else the file was written).
     pub buffer: bool,
+}
+
+/// `mod/proposeEdit`, mod → coqod, with `edits.propose`: propose new text
+/// for one or more files of a workspace, or their deletion, for the user
+/// to review in Coqo's diff view. Nothing is written unless the user
+/// accepts; the mod hears what became of it as `edit/resolved`. Proposed
+/// in answer to a click (`view/event`, `command/run`), it opens when the
+/// mod answers with `open_proposal`; otherwise Coqo raises its own alert,
+/// which opens it. Every path is checked as `mod/writeFile`'s are. At most
+/// [`MAX_MOD_PROPOSALS`] open per mod (`MOD_BUSY`), [`MAX_PROPOSAL_FILES`]
+/// files and [`MAX_PROPOSAL_BYTES`] of text each.
+#[derive(Debug)]
+pub enum ProposeEdit {}
+impl Method for ProposeEdit {
+    const NAME: &'static str = "mod/proposeEdit";
+    type Params = ProposeEditParams;
+    type Result = ProposeEditResult;
+}
+
+/// Params of `mod/proposeEdit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProposeEditParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root the files' paths are relative to; the workspace's first
+    /// root when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<RootId>,
+    /// What it does and why, one line (at most 200 characters): the
+    /// review's title.
+    pub title: String,
+    /// The files: 1 to 50, each named once.
+    pub files: Vec<ProposedFile>,
+}
+
+/// A file of a proposed edit: its whole new `text`, or `delete`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedFile {
+    /// `/`-separated, relative to the root. No `..`, and no `.git`,
+    /// `.coqo` or `.claude` in it.
+    pub path: String,
+    /// The file's whole new text (creating it when it isn't there).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Delete the file (to the trash) instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete: bool,
+}
+
+/// Result of `mod/proposeEdit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ProposeEditResult {
+    /// The proposal's id, as `open_proposal` and `edit/resolved` name it.
+    pub proposal: ProposalId,
+}
+
+/// `mod/withdrawProposal`, mod → coqod, with `edits.propose`: take back
+/// one of the mod's own open proposals; the mod hears `edit/resolved`
+/// with `withdrawn`. Another mod's is `MOD_FORBIDDEN`.
+#[derive(Debug)]
+pub enum WithdrawProposal {}
+impl Method for WithdrawProposal {
+    const NAME: &'static str = "mod/withdrawProposal";
+    type Params = WithdrawProposalParams;
+    type Result = WithdrawProposalResult;
+}
+
+/// Params of `mod/withdrawProposal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WithdrawProposalParams {
+    /// The proposal.
+    pub proposal: ProposalId,
+}
+
+/// Result of `mod/withdrawProposal`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WithdrawProposalResult {
+    /// Whether it was open (else it was resolved already, or Coqo doesn't
+    /// know it).
+    pub withdrawn: bool,
 }
 
 /// `mod/createQuestion`, mod → coqod, with `questions.write`: pin a

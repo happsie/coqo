@@ -83,6 +83,26 @@ Issue #934. A mod's status item (`mod:<id>:<item>`, at `100 + order`, after Coqo
 ![A mod's status items at both ends of the status bar, dark](screenshots/mods-status-items-dark.png)
 ![The same, light](screenshots/mods-status-items-light.png)
 
+## Proposed edits
+
+Issue #939. An edit a mod proposes (`edits.propose`) opens in a `mod-proposal` tab (`crates/coqo/src/mods/proposal.rs`, icon `file-pen`): the shared diff view, old side the file as it is now, new side the proposal ("working tree → proposal"), titled "<Mod name>: <title>", with **Reject** (raised) and **Accept** (primary) at the right of the header card. A file that changed since the proposal has a `sand` "changed" badge in the file list, and the summary counts them. Nothing is written until **Accept**.
+
+![A proposal in review, dark](screenshots/mods-proposal-review-dark.png)
+![The same, light](screenshots/mods-proposal-review-light.png)
+
+Once resolved, the tab shows a centred closed state instead of the diff: the title (semibold), an icon, one line (full text in a tooltip) and, for a stale one, the files that changed (mono, `text_xs`, on `surface`).
+
+| State | Icon | Line |
+|---|---|---|
+| accepted | `check`, `sage` | "Accepted. Its change to 2 files is written." |
+| rejected | `x`, `text_subtle` | "Rejected. Nothing was written." |
+| stale | `circle-alert`, `sand` | "Nothing was written: a file changed since the proposal." and the files |
+| withdrawn | `undo`, `text_subtle` | "Tickets withdrew it. Nothing was written." |
+| gone | `circle-alert`, `text_subtle` | "This proposal is gone: Coqo restarted since it was made." |
+
+![A stale proposal, dark](screenshots/mods-proposal-stale-dark.png)
+![The same, light](screenshots/mods-proposal-stale-light.png)
+
 ## The consent dialog
 
 Settings → Mods shows it on install (from a local folder), on the first switch-on and from **Review** (`needs_consent`) (#929; the page itself is in [settings.md](settings.md)). A popup card, 560 px wide, over a 45 % black scrim that swallows the mouse; it scrolls when taller than the window.

@@ -26,6 +26,7 @@
 
 pub mod actions;
 pub mod log;
+pub mod proposal;
 pub mod status;
 pub mod surface;
 pub mod tab;
@@ -117,6 +118,9 @@ pub fn init(cx: &mut App) {
     });
     register_tab_kind(cx, log::KIND, |state, window, cx| {
         log::restore(state, window, cx)
+    });
+    register_tab_kind(cx, proposal::KIND, |state, window, cx| {
+        Some(proposal::restore(state, window, cx))
     });
     crate::shell::window_actions::register(cx, "mods", |el, cx| {
         el.on_action(cx.listener(|_, action: &RunModCommand, window, cx| {

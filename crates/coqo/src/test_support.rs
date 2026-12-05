@@ -300,6 +300,7 @@ pub struct ScriptedDaemon {
 
 impl ScriptedDaemon {
     /// Serve `providers`, as `(id, name, agent)`, with state under `dir`.
+    #[allow(dead_code)]
     pub fn start(dir: &Path, providers: &[(&str, &str, &ScriptedProvider)]) -> Self {
         Self::start_with(dir, providers, |router| router)
     }
@@ -309,6 +310,21 @@ impl ScriptedDaemon {
     pub fn start_with(
         dir: &Path,
         providers: &[(&str, &str, &ScriptedProvider)],
+        extra: impl FnOnce(Router) -> Router,
+    ) -> Self {
+        Self::start_inner(dir, providers, false, extra)
+    }
+
+    /// [`Self::start`], with the Home workspace the real daemon makes at
+    /// start-up (ADR 0057), in `<dir>/home`.
+    pub fn start_with_home(dir: &Path, providers: &[(&str, &str, &ScriptedProvider)]) -> Self {
+        Self::start_inner(dir, providers, true, |router| router)
+    }
+
+    fn start_inner(
+        dir: &Path,
+        providers: &[(&str, &str, &ScriptedProvider)],
+        home: bool,
         extra: impl FnOnce(Router) -> Router,
     ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -334,6 +350,9 @@ impl ScriptedDaemon {
         let manager =
             SessionManager::open(store, Arc::new(registry), ManagerOptions::default()).unwrap();
         let workspaces = Arc::new(coqod::workspace::WorkspaceService::open(data).unwrap());
+        if home {
+            workspaces.ensure_home(&dir.join("home")).unwrap();
+        }
         let router = coqod::workspace::register(Router::new(), workspaces);
         let router = extra(coqo_agents::rpc::register(router, manager));
         let server = Server::new(router, ServerConfig::new("coqod", "test"));

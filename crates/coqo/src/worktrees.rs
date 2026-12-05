@@ -895,11 +895,14 @@ impl Render for WorktreeSwitcher {
         let Some(current) = self.current(cx) else {
             return div().into_any_element();
         };
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        if current.home {
+            return render_home_header(&p, &m).into_any_element();
+        }
         let Some(project) = current.project.clone() else {
             return div().into_any_element();
         };
-        let t = cx.tokens();
-        let (p, m) = (t.palette.clone(), t.metrics.clone());
         let root = current
             .roots
             .first()
@@ -994,6 +997,35 @@ impl Render for WorktreeSwitcher {
             .child(slot)
             .into_any_element()
     }
+}
+
+/// The header of the Home window's sidebar: **Home** with a house glyph, in
+/// the place of a project's name and worktree switcher (Home has no
+/// worktrees; `design/home.md`).
+fn render_home_header(p: &coqo_ui::Palette, m: &coqo_ui::theme::Metrics) -> impl IntoElement {
+    div()
+        .id("home-header")
+        .test_support()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px(m.gap)
+        .pt(m.gap)
+        .pb(px(2.))
+        // Room for the sidebar's close button in the corner.
+        .pr(px(34.))
+        .child(
+            div()
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(m.text_sm)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text.hsla())
+                .child(icon(Icon::Home, px(14.), p.text_muted.hsla()))
+                .child("Home"),
+        )
 }
 
 impl WorktreeSwitcher {

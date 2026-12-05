@@ -25,6 +25,10 @@
 //! - **Right-click:** open in a new window, rename (the main worktree's
 //!   workspace), reveal the folder, or remove the project's workspaces from
 //!   the list (`workspace/remove`, which never touches their folders).
+//! - The **Home** button above the projects (ADR 0057, `design/home.md`)
+//!   shows the Home workspace in this window, or focuses the window that
+//!   shows it. It is not a project: not in `Ctrl/Cmd+1..9`, not draggable,
+//!   no context menu. Its badges count the Home chats only.
 //! - **+** opens a folder as a new workspace.
 //! - The **bell** shows the unread alerts (a `sand` count when one needs
 //!   you, `rose` when one failed) and opens the alert center
@@ -135,6 +139,13 @@ const REOPEN_GUARD: Duration = Duration::from_millis(250);
 /// The space between rail buttons, and above the first.
 const RAIL_GAP: coqo_ui::gpui::Pixels = px(12.);
 const RAIL_PAD: coqo_ui::gpui::Pixels = px(6.);
+
+/// The key of the Home button's badges and dot: no project's index.
+const HOME_IX: usize = usize::MAX;
+
+/// What the Home button and its hairline take above the first project:
+/// the button, then the gap, the hairline and the gap.
+const HOME_SEPARATOR: coqo_ui::gpui::Pixels = px(17.);
 
 /// A rail button being dragged (#193): the project's place on the rail
 /// when the drag started. It renders as the button under the pointer.
@@ -282,11 +293,28 @@ impl Rail {
             .unwrap_or_default();
         let current = self.workspaces.read(cx).current().cloned();
         for shown in current.into_iter().chain(Workspaces::shown(cx)) {
-            if !list.iter().any(|w| w.id == shown.id) {
+            if !shown.home && !list.iter().any(|w| w.id == shown.id) {
                 list.push(shown);
             }
         }
         RailProject::group(&list)
+    }
+
+    /// The Home workspace, once the daemon has listed it.
+    pub fn home(&self, cx: &App) -> Option<WorkspaceInfo> {
+        KnownWorkspaces::global(cx)?
+            .read(cx)
+            .all()
+            .iter()
+            .find(|w| w.home)
+            .cloned()
+    }
+
+    /// Show Home in this window, or focus the window that shows it.
+    pub fn show_home(&mut self, cx: &mut Context<Self>) {
+        if let Some(home) = self.home(cx) {
+            self.switch_to(home.id, cx);
+        }
     }
 
     /// Where the dragged button would land, while one is dragged.
@@ -302,7 +330,12 @@ impl Rail {
         let pitch = cx.tokens().metrics.rail_button + RAIL_GAP;
         let pos = e.event.position;
         let to = e.bounds.contains(&pos).then(|| {
-            let y = pos.y - e.bounds.top() - RAIL_PAD + RAIL_GAP / 2.;
+            let above = if self.home(cx).is_some() {
+                cx.tokens().metrics.rail_button + HOME_SEPARATOR
+            } else {
+                px(0.)
+            };
+            let y = pos.y - e.bounds.top() - RAIL_PAD - above + RAIL_GAP / 2.;
             ((y / pitch).floor().max(0.) as usize).min(len.saturating_sub(1))
         });
         let drag = Some((e.drag(cx).from, to));
@@ -520,6 +553,7 @@ impl Render for Rail {
             })
             .collect();
         let open_folder = self.workspaces.downgrade();
+        let home = self.render_home(current.as_ref(), cx);
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let muted = p.text_muted.hsla();
@@ -540,6 +574,7 @@ impl Render for Rail {
             .on_drop(
                 cx.listener(|this, dragged: &DraggedProject, _, cx| this.drop_project(dragged, cx)),
             )
+            .children(home)
             .children(buttons)
             .child(
                 rail_button("add-workspace", cx)
@@ -577,6 +612,80 @@ impl Render for Rail {
 }
 
 impl Rail {
+    /// The Home button and the hairline under it (`design/home.md`): lit
+    /// while the window shows Home, its tooltip lists the busy Home chats,
+    /// and its badges count the Home chats only.
+    fn render_home(
+        &self,
+        current: Option<&WorkspaceId>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let home = self.home(cx)?;
+        let activity = AgentActivity::global(cx)
+            .map(|a| a.read(cx).of(&home.id.0))
+            .unwrap_or_default();
+        let lit = current == Some(&home.id);
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let light = t.appearance == Appearance::Light;
+        let ids = vec![home.id];
+        let button = rail_button("rail-home", cx)
+            .cursor_pointer()
+            .hover(|s| s.bg(p.surface.hsla()))
+            .on_click(cx.listener(|this, _, _, cx| this.show_home(cx)))
+            .tooltip(move |_, cx| {
+                let sessions = AgentActivity::global(cx)
+                    .map(|a| {
+                        let a = a.read(cx);
+                        TooltipSession::list(crate::activity::busy_in_any(a.sessions(), &ids))
+                    })
+                    .unwrap_or_default();
+                cx.new(|_| RailTooltip {
+                    name: "Home".into(),
+                    key: None,
+                    sessions,
+                })
+                .into()
+            });
+        let button = if lit {
+            workspace_surface(button, true, &p, light).child(icon(
+                Icon::Home,
+                px(18.),
+                p.text.hsla(),
+            ))
+        } else {
+            button.child(icon(Icon::Home, px(18.), p.text_muted.hsla()))
+        };
+        // Badges sit beside the button, not in it (see `render_workspace`).
+        let slot = div()
+            .relative()
+            .size(m.rail_button)
+            .flex_none()
+            .child(button.test_support())
+            .children(Badge::of(activity).map(|badge| render_badge(HOME_IX, badge, &p, light)))
+            .children(Dot::of(activity).map(|dot| render_dot(HOME_IX, dot, &p)));
+        // The rail's gap is 12 px; the design asks for 8 px round the line.
+        let hairline = div()
+            .id("rail-home-separator")
+            .test_support()
+            .w(px(24.))
+            .h(px(1.))
+            .mt(px(-4.))
+            .mb(px(-4.))
+            .flex_none()
+            .bg(p.border.hsla());
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(RAIL_GAP)
+                .child(slot)
+                .child(hairline)
+                .into_any_element(),
+        )
+    }
+
     /// The agents overview button (board 6): lit in sage while the overview
     /// is on screen.
     fn render_agents(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1411,6 +1520,7 @@ mod screenshots {
             ("-menu", true, false),
             ("-worktrees", false, true),
             ("-worktrees-locked", false, true),
+            ("-home", false, false),
         ] {
             for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
                 let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
@@ -1424,6 +1534,14 @@ mod screenshots {
                         worktree(5, "feature/volume-discount"),
                         worktree(6, "fix-flaky-it"),
                     ];
+                    // Home: its own button, and the window shows it.
+                    let home = WorkspaceInfo {
+                        project: None,
+                        home: true,
+                        ..workspace(9, "Home")
+                    };
+                    let mut list = list;
+                    list.push(home.clone());
                     let known = KnownWorkspaces::global(cx).unwrap();
                     known.update(cx, |k, cx| k.set_for_tests(list.clone(), cx));
                     let activity = AgentActivity::global(cx).unwrap();
@@ -1436,6 +1554,11 @@ mod screenshots {
                                 session(4, AgentState::Error),
                                 session(5, AgentState::Working),
                                 session(6, AgentState::NeedsInput),
+                                SessionInfo {
+                                    workspace: Some(home.id.0.clone()),
+                                    title: Some("Split the parser".into()),
+                                    ..session(9, AgentState::Working)
+                                },
                                 // The main worktree's chat, its subagent
                                 // working in `.claude/worktrees` (#359).
                                 SessionInfo {
@@ -1456,7 +1579,11 @@ mod screenshots {
                     let store = Rc::new(MemoryLayoutStore::default());
                     cx.new(|cx| {
                         let shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
-                        let current = list[4].clone();
+                        let current = if suffix == "-home" {
+                            home.clone()
+                        } else {
+                            list[4].clone()
+                        };
                         shell
                             .workspaces()
                             .update(cx, |w, cx| w.set_current_for_tests(current.clone(), cx));

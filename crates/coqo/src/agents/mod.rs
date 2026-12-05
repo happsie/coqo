@@ -97,6 +97,41 @@ pub fn init(cx: &mut App) {
 /// ranks sessions the same way.
 pub use crate::activity::{Group, group, ordered, since};
 
+/// The order the overview lists `sorted` sessions in: each session that
+/// has an open parent follows it, indented (the `bool`), and the rest keep
+/// their place. The children of a closed parent stand alone (ADR 0057).
+pub fn nest(sorted: Vec<SessionInfo>) -> Vec<(SessionInfo, bool)> {
+    fn push(
+        ix: usize,
+        nested: bool,
+        sorted: &[SessionInfo],
+        out: &mut Vec<(SessionInfo, bool)>,
+        seen: &mut Vec<bool>,
+    ) {
+        if std::mem::replace(&mut seen[ix], true) {
+            return;
+        }
+        out.push((sorted[ix].clone(), nested));
+        for (child, info) in sorted.iter().enumerate() {
+            if info.parent.as_ref() == Some(&sorted[ix].id) {
+                push(child, true, sorted, out, seen);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(sorted.len());
+    let mut seen = vec![false; sorted.len()];
+    for (ix, info) in sorted.iter().enumerate() {
+        let parent_open = info
+            .parent
+            .as_ref()
+            .is_some_and(|p| sorted.iter().any(|s| &s.id == p));
+        if !parent_open {
+            push(ix, false, &sorted, &mut out, &mut seen);
+        }
+    }
+    out
+}
+
 // ---- what a row says -----------------------------------------------------------
 
 /// A session's title, or "New chat".
@@ -403,6 +438,35 @@ mod unit_tests {
             ]
         );
         assert_eq!(group(AgentState::Blocked), Group::NeedsYou);
+    }
+
+    #[test]
+    fn children_follow_their_open_parent_and_a_closed_parents_stand_alone() {
+        let child = |id: &str, parent: &str, since| {
+            let mut s = session(id, AgentState::Working, since);
+            s.parent = Some(SessionId(parent.into()));
+            s
+        };
+        let sorted = vec![
+            child("kid-1", "boss", 90),
+            session("other", AgentState::Working, 80),
+            session("boss", AgentState::Done, 70),
+            child("orphan", "gone", 60),
+            child("kid-2", "boss", 50),
+        ];
+        let listed: Vec<_> = super::nest(sorted)
+            .into_iter()
+            .map(|(s, nested)| (s.id.0, nested))
+            .collect();
+        let expected = [
+            ("other", false),
+            ("boss", false),
+            ("kid-1", true),
+            ("kid-2", true),
+            ("orphan", false),
+        ]
+        .map(|(id, nested)| (id.to_owned(), nested));
+        assert_eq!(listed, expected);
     }
 
     #[test]

@@ -1178,6 +1178,20 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             g,
             "What the running mods' status items show: the current set first, then each change, at most one per 50 ms.",
         ),
+        topic::<mods::Proposals>(
+            g,
+            "The edits mods proposed that wait for the user, the current list first, then the whole list after each change.",
+        ),
+        request::<mods::Proposal>(
+            g,
+            "client→server",
+            "One proposed edit: each file's text now and as proposed while it is open, or its outcome.",
+        ),
+        request::<mods::ResolveProposal>(
+            g,
+            "client→server",
+            "Accept (write every file, or nothing when one changed since) or reject a proposed edit; the mod hears the outcome.",
+        ),
         request::<settings::Get>(
             g,
             "client→server",
@@ -1705,6 +1719,16 @@ fn mod_api() -> (Vec<ModApiEntry>, Map<String, Value>) {
         "mod→coqod",
         "Delete the value stored under `name` in the keychain.",
     ));
+    all.push(request::<modapi::ProposeEdit>(
+        &mut g,
+        "mod→coqod",
+        "Propose new text for files (or their deletion) for the user to review; nothing is written unless they accept, and the outcome comes back as `edit/resolved`.",
+    ));
+    all.push(request::<modapi::WithdrawProposal>(
+        &mut g,
+        "mod→coqod",
+        "Take back one of the mod's own open proposals.",
+    ));
     all.push(request::<modapi::WriteFile>(
         &mut g,
         "mod→coqod",
@@ -1779,8 +1803,8 @@ fn mod_api() -> (Vec<ModApiEntry>, Map<String, Value>) {
 fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     use crate::modview::{ViewAction, ViewEvent, ViewNode};
     use crate::modwire::{
-        ActionResult, CommandRunParams, InitializeParams, InitializeResult, LogParams,
-        QuestionAnsweredParams, SettingsChangedParams, ShutdownParams, ShutdownResult,
+        ActionResult, CommandRunParams, EditResolvedParams, InitializeParams, InitializeResult,
+        LogParams, QuestionAnsweredParams, SettingsChangedParams, ShutdownParams, ShutdownResult,
         StatusSetParams, ToolCallParams, ToolCallResult, ViewCloseParams, ViewEventParams,
         ViewOpenParams, ViewRenderParams,
     };
@@ -1804,6 +1828,7 @@ fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     g.subschema_for::<ToolCallParams>();
     g.subschema_for::<ToolCallResult>();
     g.subschema_for::<StatusSetParams>();
+    g.subschema_for::<EditResolvedParams>();
     g.subschema_for::<crate::modapi::ModForbidden>();
     let mut defs = g.take_definitions(true);
     let (api, api_defs) = mod_api();
@@ -2181,6 +2206,8 @@ fn schema_covers_the_application_methods() {
         mods::UpdatePlan::NAME,
         mods::Update::NAME,
         mods::Rollback::NAME,
+        mods::Proposal::NAME,
+        mods::ResolveProposal::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }
@@ -2193,6 +2220,7 @@ fn schema_covers_the_application_methods() {
         mods::Log::NAME,
         mods::View::NAME,
         mods::StatusItems::NAME,
+        mods::Proposals::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");

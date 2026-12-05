@@ -64,7 +64,8 @@ impl Fixture {
         write(&project, "README.md", "# Demo\n");
         write(&project, "src/main.rs", "fn main() {}\n");
         let project = project.canonicalize().unwrap();
-        let daemon = ScriptedDaemon::start(tmp.path(), &[("fake", "Fake agent", provider)]);
+        let daemon =
+            ScriptedDaemon::start_with_home(tmp.path(), &[("fake", "Fake agent", provider)]);
         Self {
             tmp,
             project,
@@ -633,4 +634,113 @@ fn dragging_a_button_reorders_every_rail() {
         ui.rail_names(0),
         ["beta-service", "demo-project", "alpha", "gamma"]
     );
+}
+
+impl Ui {
+    /// The Home workspace, once the window's list has it.
+    fn home(&self, ix: usize) -> Option<coqo_protocol::methods::workspace::WorkspaceInfo> {
+        let rail = self.rail(ix);
+        self.cx.read(|cx| rail.read(cx).home(cx))
+    }
+}
+
+#[test]
+fn the_home_button_is_first_apart_and_shows_home() {
+    let release = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new()
+        .turn([Step::Wait(release.clone()), Step::Permission(ask())])
+        .turn([Step::Wait(release.clone()), Step::Permission(ask())]);
+    let fixture = Fixture::new(&provider);
+    let alpha = fixture.folder("alpha");
+    fixture.open_in_daemon(&alpha);
+    let mut ui = start_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for("the rail and Home", |ui| {
+        ui.current_name(0).as_deref() == Some("demo-project")
+            && ui.rail_buttons(0) == 2
+            && ui.home(0).is_some()
+            && ui.shows(0, "rail-home")
+    });
+    // Home is not a project: two buttons, in the order they were added.
+    assert_eq!(ui.rail_names(0), ["alpha", "demo-project"]);
+    ui.frame(0, |window, _| {
+        let home = window.find("rail-home").bounds();
+        let first = window.find(("workspace", 0usize)).bounds();
+        assert_eq!(
+            (home.size.width.as_f32(), home.size.height.as_f32()),
+            (42., 42.)
+        );
+        assert!(home.bottom() < first.top(), "Home is above the projects");
+        let line = window.find("rail-home-separator").bounds();
+        assert!(home.bottom() < line.top() && line.bottom() < first.top());
+        assert_eq!(line.size.width.as_f32(), 24.);
+        // 8 px round the hairline.
+        assert_eq!((line.top() - home.bottom()).as_f32(), 8.);
+        assert_eq!((first.top() - line.bottom()).as_f32(), 8.);
+    });
+    // Ctrl/Cmd+1 still goes to the first project.
+    ui.press(0, &format!("{MOD}-1"));
+    ui.wait_for("alpha", |ui| ui.current_name(0).as_deref() == Some("alpha"));
+
+    // A waiting session in a project does not badge Home; one in Home does.
+    let project = ui
+        .cx
+        .read(|cx| KnownWorkspaces::global(cx).unwrap().read(cx).all().to_vec())
+        .into_iter()
+        .find(|w| w.name == "demo-project")
+        .unwrap()
+        .id;
+    fixture.start_turn(&project, &fixture.project);
+    release.notify_one();
+    ui.wait_for("a waiting session in the project", |ui| {
+        ui.badge(&project).0 == Some(Badge::Waiting(1))
+    });
+    let home = ui.home(0).unwrap();
+    assert_eq!(ui.badge(&home.id), (None, None));
+    assert!(!ui.shows(0, ("workspace-badge-waiting", usize::MAX)));
+    let home_folder = PathBuf::from(&home.roots[0].path);
+    fixture.start_turn(&home.id, &home_folder);
+    release.notify_one();
+    ui.wait_for("the Home badge", |ui| {
+        ui.shows(0, ("workspace-badge-waiting", usize::MAX))
+    });
+    assert_eq!(ui.badge(&home.id).0, Some(Badge::Waiting(1)));
+
+    // A click shows Home in this window: its sidebar header, no switcher.
+    ui.click(0, "rail-home");
+    ui.wait_for("Home", |ui| {
+        ui.current(0).is_some_and(|(id, _)| id == home.id)
+    });
+    ui.wait_for("the Home header", |ui| ui.shows(0, "home-header"));
+    assert!(!ui.shows(0, "worktree-switcher"));
+    assert_eq!(ui.rail_names(0), ["alpha", "demo-project"]);
+    // Home has no context menu.
+    ui.right_click(0, "rail-home");
+    ui.cx.run_until_parked();
+    assert!(ui.cx.read(|cx| ui.rail(0).read(cx).menu().is_none()));
+}
+
+#[test]
+fn the_home_button_focuses_the_window_that_shows_home() {
+    let fixture = Fixture::new(&ScriptedProvider::new());
+    let mut ui = start_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for("Home on the rail", |ui| {
+        ui.home(0).is_some() && ui.shows(0, "rail-home")
+    });
+    let home = ui.home(0).unwrap();
+    ui.click(0, "rail-home");
+    ui.wait_for("Home", |ui| {
+        ui.current(0).is_some_and(|(id, _)| id == home.id)
+    });
+    let second = {
+        let opened = ui.cx.update(windows::open).expect("open a window");
+        ui.windows.push(opened);
+        ui.windows.len() - 1
+    };
+    ui.wait_for("Home in the second rail", |ui| {
+        ui.home(second).is_some() && ui.shows(second, "rail-home")
+    });
+    ui.click(second, "rail-home");
+    ui.cx.run_until_parked();
+    assert_eq!(ui.cx.read(|cx| cx.active_window()), Some(ui.window(0)));
+    assert_ne!(ui.current(second).map(|(id, _)| id), Some(home.id));
 }

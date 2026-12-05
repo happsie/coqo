@@ -6,12 +6,13 @@
 //! without their data, a broken lock, and session tokens refused. The mods
 //! run `coqod-fake-mod`; what the host does with them is in [`host`], what
 //! they may ask Coqo for in [`api`], what an agent developing one may do
-//! in [`devtools`], their tools for agents in [`tools`] and their status
-//! items in [`status`].
+//! in [`devtools`], their tools for agents in [`tools`], their status
+//! items in [`status`] and the edits they propose in [`proposals`].
 
 mod api;
 mod devtools;
 mod host;
+mod proposals;
 mod search;
 mod settings;
 mod status;
