@@ -1186,7 +1186,11 @@ impl IntellisenseService {
                     })
                     .flatten()
             })
-            .or_else(|| (picked && missing).then(|| missing_pick(lang, &server)));
+            // A pick being installed is on its way, not missing (#658).
+            .or_else(|| {
+                (picked && missing && state != LanguageState::Installing)
+                    .then(|| missing_pick(lang, &server))
+            });
         // Its copies that expired (#817): the one in use can't run, and the
         // row says so; one skipped for another is a note for the tooltip.
         let expired_note = info.and_then(|i| {

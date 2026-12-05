@@ -762,6 +762,106 @@ async fn switching_a_missing_language_on_installs_then_starts_it() {
     assert!(env.lsp.manager().is_enabled(&env.workspace.0, "gopls"));
 }
 
+/// An installer that waits for `release` before [`LinkInstaller`]'s install.
+#[derive(Debug)]
+struct GatedInstaller {
+    inner: LinkInstaller,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl ServerInstaller for GatedInstaller {
+    fn can_install(&self, def: &ServerDef) -> bool {
+        self.inner.can_install(def)
+    }
+
+    fn install(
+        &self,
+        def: Arc<ServerDef>,
+        progress: InstallProgress,
+    ) -> BoxFuture<Result<(), ErrorObject>> {
+        let release = Arc::clone(&self.release);
+        let install = self.inner.install(def, progress);
+        Box::pin(async move {
+            release.notified().await;
+            install.await
+        })
+    }
+}
+
+/// #658: while a server picked in Settings installs, its row says it is
+/// installing, not that it isn't installed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picked_server_being_installed_is_not_said_missing() {
+    let env = Env::new(None, None, Options::default()).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let installer = Arc::new(GatedInstaller {
+        inner: LinkInstaller {
+            bin: env.dir.path().join("bin"),
+        },
+        release: Arc::clone(&release),
+    });
+    let (dir, root, ws) = (
+        Arc::clone(&env.dir),
+        env.root.clone(),
+        env.workspace.clone(),
+    );
+    drop(env);
+    // PHP's two alternatives; the picked one, Intelephense, can be installed.
+    let mut registry = registry();
+    let php = |id: &str, command: &str| {
+        ServerDef::new(
+            id,
+            &format!("PHP ({id}, fake)"),
+            command,
+            vec![DocumentFilter::new("php", &["*.php"])],
+        )
+        .args(&["--name", id])
+    };
+    registry.add(php("phpactor", "coqod-fake-lsp-server"));
+    registry.add(
+        php("intelephense", "coqo-test-intelephense")
+            .install(recipe("coqo-test-intelephense"), None),
+    );
+    registry.declare_alternatives("php", &["phpactor", "intelephense"]);
+    let env = Env::start(
+        dir,
+        root,
+        Some(ws),
+        Options {
+            installer: Some(installer),
+            registry: Some(registry),
+            ..Options::default()
+        },
+    )
+    .await;
+    env.choose("php", "intelephense").await;
+    let row = env.row("php").await.unwrap();
+    assert_eq!(row.state, LanguageState::Missing);
+    assert!(
+        row.message
+            .as_deref()
+            .is_some_and(|m| m.contains("isn't installed")),
+        "{row:?}"
+    );
+    env.set("php", true).await;
+    let row = env
+        .wait_row("php", "installing", |r| {
+            r.state == LanguageState::Installing
+        })
+        .await;
+    assert!(
+        !row.message
+            .as_deref()
+            .is_some_and(|m| m.contains("isn't installed")),
+        "{row:?}"
+    );
+    release.notify_one();
+    env.wait_row("php", "installed and ready", |r| {
+        r.state == LanguageState::Ready
+    })
+    .await;
+}
+
 /// #473: turning a language on installs its missing companions too, and
 /// starts them. One that fails to install shows in the row's message and
 /// does not fail the language.
