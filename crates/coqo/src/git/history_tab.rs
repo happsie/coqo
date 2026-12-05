@@ -27,7 +27,7 @@ use coqo_ui::{
 use super::{
     blame::{age_short, now, short},
     history::{HistoryScope, OpenCommit},
-    log_tab::moved_notice,
+    log_tab::{is_my_root, moved_notice},
     model::{GitModel, GitModelEvent},
 };
 use crate::daemon::{Daemon, DaemonError};
@@ -149,9 +149,9 @@ impl HistoryTab {
             _git: None,
         };
         if this.rev.is_none() {
-            this._git = Some(cx.subscribe(&git, |this, _, event, cx| {
+            this._git = Some(cx.subscribe(&git, |this, git, event, cx| {
                 if let GitModelEvent::Changed { root, kinds } = event
-                    && *root == this.root
+                    && is_my_root(git.read(cx), &this.workspace, this.root, *root)
                     && this.scope != HistoryScope::NotCommitted
                     && (kinds.contains(&GitChangeKind::Head)
                         || kinds.contains(&GitChangeKind::Refs))
@@ -303,6 +303,28 @@ impl HistoryTab {
     #[cfg(test)]
     pub fn is_stale(&self) -> bool {
         self.moved
+    }
+
+    #[cfg(test)]
+    pub fn workspace(&self) -> &WorkspaceId {
+        &self.workspace
+    }
+
+    #[cfg(test)]
+    pub fn root(&self) -> RootId {
+        self.root
+    }
+
+    /// Whether a `HEAD` check is under way.
+    #[cfg(test)]
+    pub fn is_checking(&self) -> bool {
+        self._check.is_some()
+    }
+
+    /// Follow another workspace's changes from now on.
+    #[cfg(test)]
+    pub fn move_to_workspace(&mut self, workspace: WorkspaceId) {
+        self.workspace = workspace;
     }
 
     #[cfg(test)]

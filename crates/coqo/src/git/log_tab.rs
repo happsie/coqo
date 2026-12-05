@@ -127,6 +127,18 @@ fn lanes_of(row: &GraphRow) -> u32 {
 /// The line above a list that was read before `HEAD` moved, with a button
 /// to read it again. `id` names its elements (`<id>-moved`,
 /// `<id>-refresh`).
+/// Whether a change `model` reports of `root` is one of `workspace`'s `mine`.
+/// Root ids are only unique within a workspace, so a change in another
+/// workspace's root with the same id is not.
+pub(super) fn is_my_root(
+    model: &GitModel,
+    workspace: &WorkspaceId,
+    mine: RootId,
+    root: RootId,
+) -> bool {
+    root == mine && model.workspace().is_some_and(|w| w.id == *workspace)
+}
+
 pub fn moved_notice<T: 'static>(
     id: &'static str,
     text: &'static str,
@@ -223,9 +235,9 @@ impl LogTab {
                 _ => {}
             }),
             // The pages were read at one `HEAD`: say when it moves.
-            cx.subscribe(&git, |this, _, event, cx| {
+            cx.subscribe(&git, |this, git, event, cx| {
                 if let GitModelEvent::Changed { root, kinds } = event
-                    && *root == this.root
+                    && is_my_root(git.read(cx), &this.workspace, this.root, *root)
                     && (kinds.contains(&GitChangeKind::Head)
                         || kinds.contains(&GitChangeKind::Refs))
                 {
@@ -416,6 +428,28 @@ impl LogTab {
     #[cfg(test)]
     pub fn is_stale(&self) -> bool {
         self.moved
+    }
+
+    #[cfg(test)]
+    pub fn workspace(&self) -> &WorkspaceId {
+        &self.workspace
+    }
+
+    #[cfg(test)]
+    pub fn root(&self) -> RootId {
+        self.root
+    }
+
+    /// Whether a `HEAD` check is under way.
+    #[cfg(test)]
+    pub fn is_checking(&self) -> bool {
+        self._check.is_some()
+    }
+
+    /// Follow another workspace's changes from now on.
+    #[cfg(test)]
+    pub fn move_to_workspace(&mut self, workspace: WorkspaceId) {
+        self.workspace = workspace;
     }
 
     #[cfg(test)]

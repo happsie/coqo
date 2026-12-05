@@ -612,3 +612,37 @@ fn log_screenshots() {
         println!("wrote {}", path.display());
     }
 }
+
+#[test]
+fn a_change_in_another_workspaces_root_is_not_this_logs_head_moving() {
+    use crate::git::model::{GitModel, GitModelEvent};
+    use coqo_protocol::methods::{git::GitChangeKind, workspace::WorkspaceId};
+    let (tmp, repo, _) = scripted_repo();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    let log = ui.show_log();
+    let model = ui.frame(GitModel::for_window);
+    let (workspace, root) = ui.read(|cx| {
+        let t = log.read(cx);
+        (t.workspace().clone(), t.root())
+    });
+    let head_changed = |ui: &mut Ui| {
+        ui.frame(|_, cx| {
+            model.update(cx, |_, cx| {
+                cx.emit(GitModelEvent::Changed {
+                    root,
+                    kinds: vec![GitChangeKind::Head],
+                })
+            })
+        })
+    };
+
+    // Same root id, but the tab belongs to another workspace.
+    ui.frame(|_, cx| log.update(cx, |t, _| t.move_to_workspace(WorkspaceId("other".into()))));
+    head_changed(&mut ui);
+    assert!(!ui.read(|cx| log.read(cx).is_checking()), "not its root");
+
+    // The same change in its own workspace is checked.
+    ui.frame(|_, cx| log.update(cx, |t, _| t.move_to_workspace(workspace)));
+    head_changed(&mut ui);
+    assert!(ui.read(|cx| log.read(cx).is_checking()));
+}
