@@ -28,7 +28,8 @@
 //! `mods/runCommand`) are the [`ViewRouter`]'s ([`views`]); the host hands
 //! it what mods send through [`ModDispatch`]. What a running mod may ask
 //! Coqo for is the [`ModApi`]'s (#928): the allowlisted methods its grant
-//! opens.
+//! opens. Its writes (#938) are [`ModWrites`]'s, which also hears when a
+//! mod is turned off or removed ([`ModLifecycle`]).
 
 pub mod api;
 mod conn;
@@ -41,11 +42,12 @@ mod runtime;
 pub mod search;
 mod upstream;
 pub mod views;
+pub mod writes;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use coqo_mods::lock::{GitPin, Grant, Lock, LockSource, LockedMod};
@@ -70,6 +72,7 @@ pub use modlog::MAX_LOG_LINE_BYTES;
 pub use runtime::{LOG_LINES, ModLaunch, ModRuntime, RuntimeState, StubRuntime};
 pub use upstream::{LinkHost, Round, UpstreamConfig, check_for_updates_on, link_hosts};
 pub use views::ViewRouter;
+pub use writes::ModWrites;
 
 /// Change events kept for late subscribers (live only, so few).
 const CHANGE_LOG: usize = 16;
@@ -99,6 +102,15 @@ impl ModChanges {
     }
 }
 
+/// What else happens when the user turns a mod off or removes it: its
+/// alerts are resolved, and a removed mod's questions closed (#938).
+pub trait ModLifecycle: Send + Sync + std::fmt::Debug {
+    /// The user turned the mod `id` off.
+    fn turned_off(&self, id: &str) -> futures_util::future::BoxFuture<'static, ()>;
+    /// The user removed the mod `id`.
+    fn removed(&self, id: &str) -> futures_util::future::BoxFuture<'static, ()>;
+}
+
 /// The installed mods: the lock, their manifests, and which run.
 #[derive(Debug)]
 pub struct Mods {
@@ -120,6 +132,8 @@ pub struct Mods {
     upstream_config: std::sync::OnceLock<UpstreamConfig>,
     /// Completed timed rounds.
     rounds: tokio::sync::watch::Sender<Round>,
+    /// Told when a mod is turned off or removed.
+    lifecycle: OnceLock<Arc<dyn ModLifecycle>>,
 }
 
 #[derive(Debug)]
@@ -414,6 +428,7 @@ impl Mods {
             upstream: std::sync::Mutex::new(HashMap::new()),
             upstream_config: std::sync::OnceLock::new(),
             rounds: tokio::sync::watch::channel(Round::default()).0,
+            lifecycle: OnceLock::new(),
         };
         {
             let mut inner = mods.inner.try_lock().expect("not shared yet");
@@ -424,6 +439,14 @@ impl Mods {
             }
         }
         Arc::new(mods)
+    }
+
+    /// Tell `lifecycle` when a mod is turned off or removed. Set once, at
+    /// startup.
+    pub fn on_lifecycle(&self, lifecycle: Arc<dyn ModLifecycle>) {
+        if self.lifecycle.set(lifecycle).is_err() {
+            tracing::warn!(target: "mod", "the mods' lifecycle is set already");
+        }
     }
 
     fn lock_path(&self) -> PathBuf {
@@ -803,6 +826,9 @@ impl Mods {
             entry.enabled = false;
             self.save(&mut inner, next)?;
             self.reconcile(&mut inner, &id).await;
+            if let Some(lifecycle) = self.lifecycle.get() {
+                lifecycle.turned_off(&id).await;
+            }
             self.changes.notify();
             tracing::info!(target: "mod", id = %id, "mod turned off");
         }
@@ -831,6 +857,9 @@ impl Mods {
         self.save(&mut inner, next)?;
         inner.loaded.remove(&id);
         self.reconcile(&mut inner, &id).await;
+        if let Some(lifecycle) = self.lifecycle.get() {
+            lifecycle.removed(&id).await;
+        }
         // The id is a valid mod id (the lock checks it), so these stay
         // inside the data directory. Pinned folders are read-only.
         let warn = |what: &str, e: std::io::Error| {

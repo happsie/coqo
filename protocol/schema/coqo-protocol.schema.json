@@ -821,6 +821,32 @@
             "id"
           ],
           "type": "object"
+        },
+        {
+          "description": "One of a mod's own tabs (ADR 0055, `alerts.raise`): opened as the\nmod's `open_tab` action would open it.",
+          "properties": {
+            "kind": {
+              "const": "mod_tab",
+              "type": "string"
+            },
+            "mod": {
+              "description": "The mod's id.",
+              "type": "string"
+            },
+            "params": {
+              "description": "The tab's params, as the mod gave them."
+            },
+            "tab": {
+              "description": "The tab's id in the mod's manifest.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "mod",
+            "tab"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -11262,6 +11288,11 @@
           "const": "replace",
           "description": "Project search and replace (`search/replace`) by the user.",
           "type": "string"
+        },
+        {
+          "const": "mod",
+          "description": "A mod (`mod/writeFile`, ADR 0055); `id` is the mod's id.",
+          "type": "string"
         }
       ]
     },
@@ -13969,7 +14000,7 @@
         },
         "author": {
           "$ref": "#/$defs/QuestionAuthor",
-          "description": "Who asked: an agent, or the user ([`Ask`])."
+          "description": "Who asked: an agent, the user ([`Ask`]) or a mod."
         },
         "body": {
           "description": "The question or note, in markdown.",
@@ -13995,6 +14026,13 @@
         "kind": {
           "$ref": "#/$defs/QuestionKind",
           "description": "What kind of answer it wants (a thread the user started is a\n`clarification`)."
+        },
+        "modName": {
+          "description": "The name of the mod that asked, for a mod's question (its id when\nthe daemon doesn't know the mod's name).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "options": {
           "description": "The answers it offers, in order (empty for a clarification or a\nnote).",
@@ -14022,7 +14060,7 @@
         },
         "session": {
           "$ref": "#/$defs/SessionId",
-          "description": "The agent session that asked (or, for a thread the user started,\nthe session asked)."
+          "description": "The agent session that asked (or, for a thread the user started,\nthe session asked; for a mod's question, the mod's id)."
         },
         "severity": {
           "anyOf": [
@@ -14175,6 +14213,11 @@
         {
           "const": "user",
           "description": "The user asked an agent ([`Ask`]): a thread the agent answers in its\nsession.",
+          "type": "string"
+        },
+        {
+          "const": "mod",
+          "description": "A mod asked the user (`mod/createQuestion`, ADR 0055): the\nquestion's `session` is the mod's id and `modName` its name. The\nanswer goes back to the mod; no agent is prompted.",
           "type": "string"
         }
       ]

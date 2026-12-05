@@ -2133,7 +2133,7 @@ fn tint(change: &BufferChange, cx: &App) -> Option<Rgb> {
         return Some(p.sand);
     }
     match change.origin.kind {
-        OriginKind::Agent => Some(p.sage),
+        OriginKind::Agent | OriginKind::Mod => Some(p.sage),
         OriginKind::Disk => Some(p.peach),
         _ => None,
     }

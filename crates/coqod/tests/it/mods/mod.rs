@@ -13,6 +13,7 @@ mod devtools;
 mod host;
 mod search;
 mod views;
+mod writes;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

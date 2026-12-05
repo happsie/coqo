@@ -142,9 +142,7 @@ impl QuestionPopover {
     ) -> Self {
         let q = store.read(cx).get(id);
         let kind = q.map(|q| q.kind);
-        let thread_of = q
-            .filter(|q| !q.author.is_agent())
-            .map(|q| q.session.clone());
+        let thread_of = q.filter(|q| q.author.is_user()).map(|q| q.session.clone());
         let placeholder = match kind {
             _ if thread_of.is_some() => Some("Ask a follow-up question"),
             Some(QuestionKind::Decision) => Some("e.g. Option B, but keep the old name"),
@@ -507,8 +505,8 @@ impl QuestionPopover {
         let t = cx.tokens();
         let (p, m) = (&t.palette, &t.metrics);
         let store = self.store.read(cx);
-        let meta = if q.author.is_agent() {
-            format!("{} · {}", store.asker(&q.session, cx), ago(q.created_at))
+        let meta = if !q.author.is_user() {
+            format!("{} · {}", store.asker_of(q, cx), ago(q.created_at))
         } else {
             format!(
                 "You → {} · {}",

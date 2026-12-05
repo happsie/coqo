@@ -179,7 +179,8 @@ pub fn open_chat(
         return;
     };
     let question = questions_for(&workspace, cx).and_then(|store| store.read(cx).get(id).cloned());
-    let Some(question) = question else {
+    // A mod's question has no chat (#938).
+    let Some(question) = question.filter(|q| !q.author.is_mod()) else {
         return;
     };
     match question.origin {

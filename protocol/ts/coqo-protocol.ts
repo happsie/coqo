@@ -355,6 +355,14 @@ export type AlertTarget = {
   /** The change request. */
   id: ChangeRef;
   kind: "change_request";
+} | {
+  kind: "mod_tab";
+  /** The mod's id. */
+  mod: string;
+  /** The tab's params, as the mod gave them. */
+  params?: unknown;
+  /** The tab's id in the mod's manifest. */
+  tab: string;
 };
 
 /** Result of [`MarkRead`], [`Dismiss`] and [`DismissAll`]. */
@@ -3758,7 +3766,7 @@ export type Origin = {
 };
 
 /** Who made a change. */
-export type OriginKind = "client" | "agent" | "disk" | "format" | "revert" | "save" | "replace";
+export type OriginKind = "client" | "agent" | "disk" | "format" | "revert" | "save" | "replace" | "mod";
 
 /** A symbol and the symbols inside it. */
 export type OutlineItem = {
@@ -4635,7 +4643,7 @@ export type Question = {
   anchors: Array<QuestionAnchor>;
   /** The answer, once answered. */
   answer?: QuestionAnswer2 | null;
-  /** Who asked: an agent, or the user ([`Ask`]). */
+  /** Who asked: an agent, the user ([`Ask`]) or a mod. */
   author?: QuestionAuthor;
   /** The question or note, in markdown. */
   body: string;
@@ -4647,13 +4655,15 @@ export type Question = {
   id: QuestionId;
   /** What kind of answer it wants (a thread the user started is a `clarification`). */
   kind: QuestionKind;
+  /** The name of the mod that asked, for a mod's question (its id when the daemon doesn't know the mod's name). */
+  modName?: string | null;
   /** The answers it offers, in order (empty for a clarification or a note). */
   options?: Array<QuestionOption>;
   /** The chat message the note was made from, for a finding written as text; absent for what an agent pinned itself. */
   origin?: NoteOrigin | null;
   /** The `questions/changes` seq of this state. */
   seq: number;
-  /** The agent session that asked (or, for a thread the user started, the session asked). */
+  /** The agent session that asked (or, for a thread the user started, the session asked; for a mod's question, the mod's id). */
   session: SessionId;
   /** How important a note is (annotations only). */
   severity?: Severity | null;
@@ -4704,7 +4714,7 @@ export type QuestionAnswer2 = {
 };
 
 /** Who started a question. */
-export type QuestionAuthor = "agent" | "user";
+export type QuestionAuthor = "agent" | "user" | "mod";
 
 /** One option of an [`AgentQuestion`]. */
 export type QuestionChoice = {

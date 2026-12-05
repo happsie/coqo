@@ -100,7 +100,7 @@ pub struct FileLocation {
 }
 
 /// Where opening an alert takes the user, in the alert's workspace.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AlertTarget {
@@ -141,6 +141,18 @@ pub enum AlertTarget {
         /// The change request.
         id: ChangeRef,
     },
+    /// One of a mod's own tabs (ADR 0055, `alerts.raise`): opened as the
+    /// mod's `open_tab` action would open it.
+    ModTab {
+        /// The mod's id.
+        #[serde(rename = "mod")]
+        mod_id: String,
+        /// The tab's id in the mod's manifest.
+        tab: String,
+        /// The tab's params, as the mod gave them.
+        #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+        params: serde_json::Value,
+    },
 }
 
 impl AlertTarget {
@@ -150,7 +162,7 @@ impl AlertTarget {
             Self::Session { session }
             | Self::Question { session, .. }
             | Self::Skeleton { session, .. } => Some(session),
-            Self::File { .. } | Self::ChangeRequest { .. } => None,
+            Self::File { .. } | Self::ChangeRequest { .. } | Self::ModTab { .. } => None,
         }
     }
 }

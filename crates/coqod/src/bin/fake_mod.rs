@@ -38,9 +38,11 @@
 //! `call` reports what coqod tells it in `log` notifications at `info`,
 //! which the tests read on `mods/log`: `answer <as> {"result": …}` or
 //! `answer <as> {"error": …}` for each answer, `event <params>` for each
-//! `coqo/event`, `ended <params>` for each `coqo/subscriptionEnded`. While
-//! it waits for answers, and while it serves, it answers coqod's requests
-//! as `serve` does, and reports events the same way.
+//! `coqo/event`, `ended <params>` for each `coqo/subscriptionEnded`, and
+//! `notified <method> <params>` for any other notification (such as
+//! `question/answered`). While it waits for answers, and while it serves,
+//! it answers coqod's requests as `serve` does, and reports events the same
+//! way.
 //!
 //! Every process of a mod reads the script again, so a test changes what
 //! the next one does by writing the file.
@@ -162,7 +164,7 @@ fn handle(message: Value) -> std::io::Result<Option<Value>> {
         (Some("coqo/subscriptionEnded"), None) => {
             report(&format!("ended {}", message["params"]))?;
         }
-        (Some(_), None) => {}
+        (Some(method), None) => report(&format!("notified {method} {}", message["params"]))?,
         (None, _) => return Ok(Some(message)),
     }
     Ok(None)

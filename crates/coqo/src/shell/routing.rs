@@ -238,6 +238,9 @@ impl Shell {
                 }
                 self.open_change_request(id.clone(), window, cx);
             }
+            // A mod's own tab (#938): opened like the mod's `open_tab`
+            // action once there is a `ModTab` (#930, #969).
+            Some(AlertTarget::ModTab { .. }) => {}
             None => {
                 if let Some(session) = &alert.session {
                     chat_of(session, self, window, cx);

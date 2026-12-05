@@ -34,6 +34,7 @@ use std::sync::Arc;
 
 use coqo_agents::SessionManager;
 use coqo_protocol::ErrorObject;
+use coqo_protocol::methods::buffer::Origin;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::fs::{DeleteParams, RenameParams, RestoreParams};
 use coqo_protocol::methods::skeletons::{
@@ -419,7 +420,7 @@ impl Approver {
             Op::Write { real, text, .. } => {
                 let write = self
                     .buffers
-                    .write_whole(&ws.id, session, real.clone(), text.clone())
+                    .write_whole(&ws.id, &Origin::agent(session), real.clone(), text.clone())
                     .await?;
                 done.push(Done::Wrote {
                     real: real.clone(),
@@ -473,7 +474,12 @@ impl Approver {
                 if let Some(text) = text {
                     let write = self
                         .buffers
-                        .write_whole(&ws.id, session, to_real.clone(), text.clone())
+                        .write_whole(
+                            &ws.id,
+                            &Origin::agent(session),
+                            to_real.clone(),
+                            text.clone(),
+                        )
                         .await?;
                     done.push(Done::Wrote {
                         real: to_real.clone(),
@@ -529,7 +535,11 @@ impl Approver {
     async fn undo(&self, ws: &WorkspaceInfo, session: &str, done: Vec<Done>) {
         for d in done.into_iter().rev() {
             let result = match d {
-                Done::Wrote { real, write } => self.buffers.undo_whole(session, real, write).await,
+                Done::Wrote { real, write } => {
+                    self.buffers
+                        .undo_whole(&Origin::agent(session), real, write)
+                        .await
+                }
                 Done::Removed {
                     root,
                     rel,

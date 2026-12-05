@@ -115,6 +115,29 @@ impl Method for CommandRun {
     type Result = ActionResult;
 }
 
+/// `question/answered`, coqod → mod, with `questions.write`: the user
+/// answered or dismissed one of the mod's questions (`mod/createQuestion`).
+/// Sent to the running process only; a mod that isn't running then
+/// doesn't hear it.
+#[derive(Debug)]
+pub enum QuestionAnswered {}
+impl NotificationMethod for QuestionAnswered {
+    const NAME: &'static str = "question/answered";
+    type Params = QuestionAnsweredParams;
+}
+
+/// Params of `question/answered`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionAnsweredParams {
+    /// The question.
+    pub question: crate::methods::questions::QuestionId,
+    /// The user's answer; absent when they dismissed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<crate::methods::questions::QuestionAnswer>,
+}
+
 /// Where a view is shown: one of the manifest's `tabs` or `panes`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

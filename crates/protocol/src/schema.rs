@@ -1676,6 +1676,31 @@ fn mod_api() -> (Vec<ModApiEntry>, Map<String, Value>) {
         "mod→coqod",
         "Delete the value stored under `name` in the keychain.",
     ));
+    all.push(request::<modapi::WriteFile>(
+        &mut g,
+        "mod→coqod",
+        "Make `text` the whole of a workspace file, through its open buffer as a revertible change when it has one.",
+    ));
+    all.push(request::<modapi::CreateQuestion>(
+        &mut g,
+        "mod→coqod",
+        "Pin a question or note to code for the user; the answer comes back as `question/answered`.",
+    ));
+    all.push(request::<modapi::CloseQuestion>(
+        &mut g,
+        "mod→coqod",
+        "Close one of the mod's own open questions.",
+    ));
+    all.push(request::<modapi::RaiseAlert>(
+        &mut g,
+        "mod→coqod",
+        "Raise an alert of the mod's own source, or replace the one under `key`.",
+    ));
+    all.push(request::<modapi::ResolveAlert>(
+        &mut g,
+        "mod→coqod",
+        "Resolve the mod's alert under `key`.",
+    ));
     let defs = g.take_definitions(true);
     let mut picked = Vec::new();
     for allowed in modapi::ALLOWLIST {
@@ -1725,8 +1750,8 @@ fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     use crate::modview::{ViewAction, ViewEvent, ViewNode};
     use crate::modwire::{
         ActionResult, CommandRunParams, InitializeParams, InitializeResult, LogParams,
-        ShutdownParams, ShutdownResult, ViewCloseParams, ViewEventParams, ViewOpenParams,
-        ViewRenderParams,
+        QuestionAnsweredParams, ShutdownParams, ShutdownResult, ViewCloseParams, ViewEventParams,
+        ViewOpenParams, ViewRenderParams,
     };
     let mut g = SchemaSettings::draft2020_12().into_generator();
     g.subschema_for::<ViewNode>();
@@ -1743,6 +1768,7 @@ fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     g.subschema_for::<ViewEventParams>();
     g.subschema_for::<CommandRunParams>();
     g.subschema_for::<ActionResult>();
+    g.subschema_for::<QuestionAnsweredParams>();
     g.subschema_for::<crate::modapi::ModForbidden>();
     let mut defs = g.take_definitions(true);
     let (api, api_defs) = mod_api();

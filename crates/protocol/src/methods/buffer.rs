@@ -223,6 +223,8 @@ pub enum OriginKind {
     Save,
     /// Project search and replace (`search/replace`) by the user.
     Replace,
+    /// A mod (`mod/writeFile`, ADR 0055); `id` is the mod's id.
+    Mod,
 }
 
 /// Who made a change, with an id whose meaning depends on the kind.
@@ -250,6 +252,14 @@ impl Origin {
         Self {
             kind: OriginKind::Agent,
             id: Some(session.into()),
+        }
+    }
+
+    /// A change made by the mod `id` (`mod/writeFile`).
+    pub fn of_mod(id: impl Into<String>) -> Self {
+        Self {
+            kind: OriginKind::Mod,
+            id: Some(id.into()),
         }
     }
 

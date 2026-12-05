@@ -59,17 +59,22 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     // views, events and commands go through the view router (#927); the
     // handler is in place before the first mod starts.
     let views = mods::ViewRouter::new(&ctx.mod_host);
+    // Mods' writes (#938): served once the services below exist.
+    let mod_writes = Arc::new(mods::ModWrites::default());
     let mods = mods::Mods::open(ctx.data.root(), |changes| {
         let host = mods::Host::new(changes, ctx.mod_host.clone());
         host.set_handler(Arc::new(mods::ModDispatch::new(
             Arc::clone(&views),
             // What mods may ask for (#928): answered by this router, once
             // the daemon serves it.
-            Arc::new(mods::ModApi::new(
-                ctx.mod_api.clone(),
-                ctx.auth.daemon_token(),
-                ctx.secrets.clone(),
-            )),
+            Arc::new(
+                mods::ModApi::new(
+                    ctx.mod_api.clone(),
+                    ctx.auth.daemon_token(),
+                    ctx.secrets.clone(),
+                )
+                .with_writes(Arc::clone(&mod_writes)),
+            ),
         )));
         let stopping = Arc::clone(&host);
         ctx.exit_work.on_exit(
@@ -79,6 +84,16 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         host
     });
     views.attach(&mods, ctx.shutdown.clone());
+    mods.on_lifecycle(Arc::clone(&mod_writes) as Arc<dyn mods::ModLifecycle>);
+    {
+        // The installed mods' names, for their questions' cards.
+        let (mods, writes) = (Arc::clone(&mods), Arc::clone(&mod_writes));
+        tokio::spawn(async move {
+            for m in mods.list().await.mods {
+                writes.name_known(&m.id, &m.name);
+            }
+        });
+    }
     let router = mods::register(router, Arc::clone(&mods));
     let router = mods::views::register(router, views);
     // Browsing mods on GitHub (#936): with the signed-in account's token.
@@ -202,8 +217,17 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(Arc::clone(&moves)),
     ));
     let router = skeletons::register(router, Arc::clone(&skeletons));
-    let alert_service = alerts::open(ctx, sessions.clone(), questions, skeletons)?;
+    let alert_service = alerts::open(ctx, sessions.clone(), Arc::clone(&questions), skeletons)?;
     let router = alerts::register(router, Arc::clone(&alert_service));
+    questions
+        .mods_with(Arc::downgrade(&mod_writes) as std::sync::Weak<dyn questions::ModQuestions>);
+    mod_writes.set(mods::writes::WriteServices {
+        workspaces: Arc::clone(&workspaces),
+        buffers: Arc::clone(&buffers),
+        git: Arc::clone(&git_service),
+        questions,
+        alerts: Arc::clone(&alert_service),
+    });
     // The PR Inbox (#104): polls the code-host accounts, raises alerts.
     let inbox_service = inbox::open(
         ctx,

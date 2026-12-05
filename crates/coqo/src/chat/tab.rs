@@ -1470,7 +1470,7 @@ impl ChatTab {
         let place = questions::primary_anchor(q)
             .map(questions::location)
             .unwrap_or_default();
-        let user = !q.author.is_agent();
+        let user = q.author.is_user();
         let verb = if user {
             "about"
         } else if q.kind.is_question() {

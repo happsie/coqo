@@ -302,8 +302,17 @@ impl WorkspaceQuestions {
     pub fn open_count(&self) -> usize {
         self.open()
             .iter()
-            .filter(|q| q.kind.is_question() && q.author.is_agent())
+            .filter(|q| q.kind.is_question() && !q.author.is_user())
             .count()
+    }
+
+    /// Who asked `q`: the mod by its name for a mod's question (#938),
+    /// else the agent and session ([`Self::asker`]).
+    pub fn asker_of(&self, q: &Question, cx: &App) -> String {
+        if q.author.is_mod() {
+            return q.mod_name.clone().unwrap_or_else(|| q.session.0.clone());
+        }
+        self.asker(&q.session, cx)
     }
 
     /// The asking agent and session: "Claude · Volume discount".
@@ -390,7 +399,7 @@ impl WorkspaceQuestions {
             .into_iter()
             // Findings written as text are many and automatic: F8 keeps to
             // what an agent pinned on purpose.
-            .filter(|q| q.author.is_agent() && q.origin.is_none())
+            .filter(|q| !q.author.is_user() && q.origin.is_none())
             .map(|q| {
                 let anchor = primary_anchor(q);
                 NavItem {
@@ -521,7 +530,7 @@ pub fn location(a: &QuestionAnchor) -> String {
 
 /// The badge text of a question's kind.
 pub fn kind_label(q: &Question) -> &'static str {
-    if !q.author.is_agent() {
+    if q.author.is_user() {
         return "YOU ASKED";
     }
     match q.kind {
@@ -541,7 +550,7 @@ pub fn kind_label(q: &Question) -> &'static str {
 /// clarification blue, confirm sage).
 pub fn kind_color(q: &Question, cx: &App) -> Rgb {
     let p = &cx.tokens().palette;
-    if !q.author.is_agent() {
+    if q.author.is_user() {
         return p.blue;
     }
     match q.kind {
@@ -556,7 +565,7 @@ pub fn kind_color(q: &Question, cx: &App) -> Rgb {
 /// The colour of a question's markers: sand for a question that needs the
 /// user, blue for a note or a thread the user started, rose for a warning.
 pub fn marker_color(q: &Question, cx: &App) -> Rgb {
-    if !q.author.is_agent() {
+    if q.author.is_user() {
         cx.tokens().palette.blue
     } else if q.kind.is_question() {
         cx.tokens().palette.sand

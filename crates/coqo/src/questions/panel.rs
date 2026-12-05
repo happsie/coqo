@@ -54,8 +54,8 @@ impl Filter {
     fn keeps(self, q: &Question) -> bool {
         match self {
             Filter::All => true,
-            Filter::Agents => q.author.is_agent(),
-            Filter::Yours => !q.author.is_agent(),
+            Filter::Agents => !q.author.is_user(),
+            Filter::Yours => q.author.is_user(),
         }
     }
 }
