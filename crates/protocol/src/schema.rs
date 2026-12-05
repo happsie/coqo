@@ -198,6 +198,10 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             g,
             "Workspace changes, from the persistent event log (resumable with since).",
         ),
+        topic::<workspace::Lifecycle>(
+            g,
+            "Workspaces opening, closing, changing and being removed, without their state (what a mod may follow).",
+        ),
         request::<fs::ListDir>(g, "client→server", "List a directory in a workspace root."),
         request::<fs::Stat>(
             g,
@@ -2239,6 +2243,7 @@ fn schema_covers_the_application_methods() {
     }
     for name in [
         workspace::Events::NAME,
+        workspace::Lifecycle::NAME,
         fs::Changes::NAME,
         inbox::Changes::NAME,
         pr_worktree::Progress::NAME,

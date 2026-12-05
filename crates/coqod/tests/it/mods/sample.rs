@@ -286,6 +286,25 @@ async fn the_sample_mod_installs_pinned_and_works_end_to_end() {
         }
     }
 
+    // A workspace opened after the mod started, with no view of it open:
+    // the mod hears it open (`workspace/lifecycle`) and sets its item.
+    let late = Fixture::init(&env.tmp.path().join("late"));
+    late.write("a.txt", "a\n");
+    late.commit_all("Late");
+    late.write("a.txt", "changed\n");
+    let late_ws = open(&d, late.path()).await.id.0;
+    loop {
+        let Ok(next) = tokio::time::timeout(TIMEOUT, items.next()).await else {
+            panic!("no status item for the workspace opened later");
+        };
+        let now = next.expect("the subscription is open").unwrap().event.items;
+        if now.iter().any(|i| {
+            i.mod_id == ID && i.workspace.as_deref() == Some(&late_ws) && i.text == "1 changed"
+        }) {
+            break;
+        }
+    }
+
     // The tab: the changed files, each opening the file, with Stage.
     let mut tab = view(&d, "glance", ViewKind::Tab, &ws).await;
     let (instance, tree) = until_tree(&mut tab, |t| {

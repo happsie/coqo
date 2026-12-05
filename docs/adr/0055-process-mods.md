@@ -339,7 +339,7 @@ Applying exports the new commit into the store, moves the pin, keeps the old pin
 
 | Permission | Shown as | Methods (api 1) |
 |---|---|---|
-| `workspace.read` | workspace files | `workspace/list`, `workspace/get`, `fs/list`, `fs/stat`, `fs/read`, `fs/find`, `fs/changes` (topic), `search/run` (topic), `symbols/search` |
+| `workspace.read` | workspace files | `workspace/list`, `workspace/get`, `fs/list`, `fs/stat`, `fs/read`, `fs/find`, `fs/changes` (topic), `search/run` (topic), `symbols/search`, `workspace/lifecycle` (topic: workspaces opening, closing, changing, removed; `workspace/events` is not allowlisted, it carries the UI's state entries) |
 | `git.read` | git | `git/status`, `git/untracked`, `git/diff`, `git/diffFiles`, `git/log`, `git/branches`, `git/blame`, `git/commitDetails`, `git/worktrees`, `git/changes` (topic) |
 | `agents.read` | agent chats | `sessions/list`, `sessions/get`, `sessions/changes` (topic) |
 | `editor.read` | open files and selection | `editor/getContext` |

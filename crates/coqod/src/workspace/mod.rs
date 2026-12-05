@@ -988,6 +988,29 @@ impl WorkspaceService {
         events::subscribe(Arc::clone(self), p.workspace, since).await
     }
 
+    /// The `workspace/lifecycle` topic: [`events`](Self::events) for every
+    /// workspace, without the state entries.
+    pub async fn lifecycle(
+        self: &Arc<Self>,
+        since: Option<u64>,
+    ) -> Result<EventFeed<wsm::WorkspaceLifecycle>, ErrorObject> {
+        let feed = self.events(wsm::EventsParams::default(), since).await?;
+        let events = feed
+            .events
+            .filter_map(|item| async move {
+                match item {
+                    Ok(s) => wsm::WorkspaceLifecycle::from_event(s.event)
+                        .map(|event| Ok(coqo_protocol::Sequenced { seq: s.seq, event })),
+                    Err(e) => Some(Err(e)),
+                }
+            })
+            .boxed();
+        Ok(EventFeed {
+            head: feed.head,
+            events,
+        })
+    }
+
     // ---- fs/* ---------------------------------------------------------------
 
     /// Run an fs function on a workspace root, on a blocking thread.
@@ -1461,6 +1484,13 @@ pub fn register(router: Router, svc: Arc<WorkspaceService>) -> Router {
         let s = Arc::clone(&events);
         async move { s.events(p, since).await }
     });
+    // Every workspace, so the daemon's own clients (a mod's too) only.
+    let lifecycle = Arc::clone(&svc);
+    let router =
+        router.topic_with::<wsm::Lifecycle, _, _>(Access::daemon(), move |_ctx, _p, since| {
+            let s = Arc::clone(&lifecycle);
+            async move { s.lifecycle(since).await }
+        });
     router.topic_with::<fsm::Changes, _, _>(
         Access::workspace(|p| &p.workspace.0),
         move |_ctx, p, since| {
