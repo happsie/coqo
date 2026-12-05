@@ -4,13 +4,14 @@
 //! it never grows taller than the room the window has, its body scrolls
 //! inside it, and the wheel over it never reaches what is behind it (#597).
 //!
-//! Build the card with [`popup`], or with [`dropdown`] for one that opens in
-//! the layout under its button. The window's size comes from a global kept
+//! Build the card with [`popup`], or with [`dropdown`] for one that hangs
+//! under its button ([`below`]). The window's size comes from a global kept
 //! by [`track_window`], which [`crate::open_window`] calls for every window.
 
 use gpui_kit::{
-    App, AppContext as _, Div, ElementId, Entity, Global, InteractiveElement as _, Pixels, Size,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    App, AppContext as _, Deferred, Div, ElementId, Entity, Global, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Size, Stateful, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, deferred, div, px,
 };
 
 use crate::{theme::ActiveTokens as _, widgets::popover};
@@ -72,12 +73,11 @@ pub fn popup(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     }
 }
 
-/// A dropdown that opens in the layout under its button (a form's base
-/// picker) instead of floating over the window: a small raised card for a
-/// filter and a list. Like [`popup`], it swallows the mouse, so the wheel
-/// over it scrolls its own list and never the pane it sits in, even with
-/// the list at an end (#795). The list inside scrolls on its own
-/// (`.max_h(…)`, `.overflow_y_scroll()`).
+/// A dropdown's card (a form's base picker): a small raised card for a
+/// filter and a list, hung under its button with [`below`]. Like [`popup`],
+/// it swallows the mouse, so the wheel over it scrolls its own list and
+/// never the pane it sits in, even with the list at an end (#795). The list
+/// inside scrolls on its own (`.max_h(…)`, `.overflow_y_scroll()`).
 pub fn dropdown(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     let t = cx.tokens();
     let (p, m) = (&t.palette, &t.metrics);
@@ -93,3 +93,22 @@ pub fn dropdown(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .border_1()
         .border_color(p.border_strong.hsla())
 }
+
+/// Hang `card` under its button: over what follows, never moving it, and
+/// out of any scroll area the button is in (#889). The button's parent is
+/// the anchor: make it `.relative()`, as wide as the card should be.
+pub fn below(card: impl IntoElement) -> Deferred {
+    deferred(
+        div()
+            .absolute()
+            .top_full()
+            .left_0()
+            .right_0()
+            .mt(px(4.))
+            .child(card),
+    )
+    .with_priority(DROPDOWN_PRIORITY)
+}
+
+/// Above the popovers a dropdown may sit in (they use 3).
+const DROPDOWN_PRIORITY: usize = 4;
