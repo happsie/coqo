@@ -297,6 +297,7 @@ impl Ui {
                     title,
                     mode: None,
                     from: None,
+                    parent: None,
                 })
                 .await
                 .unwrap();
@@ -394,8 +395,16 @@ fn two_agents_work_in_two_worktrees_without_interference() {
     assert_eq!(ui.listed().len(), 3);
     // Three workspaces, one project on the rail.
     ui.wait_for("the rail to group them", |ui| {
-        ui.cx
-            .read(|cx| KnownWorkspaces::global(cx).unwrap().read(cx).all().len() == 3)
+        ui.cx.read(|cx| {
+            KnownWorkspaces::global(cx)
+                .unwrap()
+                .read(cx)
+                .all()
+                .iter()
+                .filter(|w| !w.home)
+                .count()
+                == 3
+        })
     });
     assert_eq!(ui.rail_names(), ["shop"]);
 
@@ -842,8 +851,13 @@ fn worktrees_an_agent_makes_appear_live_with_its_work() {
     // No workspace opened on it, and the window stayed where it was.
     assert_eq!(ui.current().unwrap().id, main.id);
     assert_eq!(
-        ui.cx
-            .read(|cx| KnownWorkspaces::global(cx).unwrap().read(cx).all().len()),
+        ui.cx.read(|cx| KnownWorkspaces::global(cx)
+            .unwrap()
+            .read(cx)
+            .all()
+            .iter()
+            .filter(|w| !w.home)
+            .count()),
         1
     );
 

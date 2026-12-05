@@ -158,6 +158,7 @@ impl Env {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         }
     }
 

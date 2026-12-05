@@ -115,6 +115,11 @@ pub const CORE_SOURCES: &[CoreSource] = &[
         description: "An agent finished its turn.",
     },
     CoreSource {
+        id: crate::mods::writes::PROPOSAL_ALERTS,
+        name: "Proposed changes",
+        description: "A mod proposed a change to your files and waits for your review.",
+    },
+    CoreSource {
         id: crate::inbox::notify::REVIEW_REQUESTED,
         name: "Review requests",
         description: "Someone asked you to review a pull request.",

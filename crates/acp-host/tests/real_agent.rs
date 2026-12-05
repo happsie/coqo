@@ -59,6 +59,7 @@ async fn a_real_agent_starts_a_session() {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap();
@@ -222,6 +223,7 @@ async fn a_real_agent_titles_and_resumes_after_a_restart() {
                 title: None,
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap();
@@ -289,6 +291,7 @@ async fn a_real_agent_that_lost_the_session_ends_it() {
                 title: None,
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap();
@@ -334,6 +337,7 @@ async fn real_session(manager: &SessionManager, cwd: &std::path::Path) -> Sessio
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()

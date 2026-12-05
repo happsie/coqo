@@ -480,7 +480,7 @@ The agent writes everything but the fields Coqo fills in (`id`, `revision`, `sta
 
 | Location | Contents |
 |---|---|
-| Daemon data (`~/Library/Application Support/Coqo`, `$XDG_DATA_HOME/coqo`) | `coqo.db` (workspaces and their projects, sessions, transcripts, **event log**, alerts, anchored questions and notes, skeletons, walkthroughs, review threads), per-workspace: `traces.db`, PR worktrees; `mods/` (the lock `installed.toml`, bare clones, pinned mod folders) and `mod-data/<id>/` ([ADR 0055](adr/0055-process-mods.md)) |
+| Daemon data (`~/Library/Application Support/Coqo`, `$XDG_DATA_HOME/coqo`) | `coqo.db` (workspaces and their projects, sessions, transcripts, **event log**, alerts, anchored questions and notes, skeletons, walkthroughs, review threads), per-workspace: `traces.db`, PR worktrees; `mods/` (the lock `installed.toml`, bare clones, pinned mod folders) and `mod-data/<id>/` ([ADR 0055](adr/0055-process-mods.md)); `home/`, the Home workspace's folder unless `home.folder` names another ([ADR 0057](adr/0057-home-orchestrator.md)) |
 | UI data (`<data dir>/ui/`) | Workbench layouts saved while `coqod` was unreachable, and a window's no-workspace layout; the daemon keeps each workspace's layout in its state (`ui.layout`, [ADR 0004](adr/0004-workbench-layout.md)) |
 | Config (`$COQO_CONFIG_DIR`, else `~/.config/coqo`, macOS equivalent) | `settings.toml` (the user's settings, checked against the settings schema the built-in features contribute; the daemon owns it, reloads it live and keeps its comments on writes, [ADR 0032](adr/0032-settings.md)), `keybindings.toml` (key overrides by command id, [ADR 0023](adr/0023-commands-and-keybindings.md)), themes |
 | OS keychain | API keys, GitHub token |

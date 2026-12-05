@@ -18,7 +18,10 @@
 //!   inside one of the workspace's roots. A rule is a glob over the
 //!   root-relative path (`src/**`, `docs/*.md`).
 //!
-//! Anything else (deletes, moves, fetches, MCP tools, …) is always asked.
+//! Anything else (deletes, moves, fetches, MCP tools, …) is always asked,
+//! except the `coqo-editor` tools in [`ALWAYS_ALLOWED`]: the orchestrator's
+//! read-only tools and the two that ask the user themselves (ADR 0057),
+//! which Coqo allows without asking.
 //! A reject rule wins over an allow rule. A rule answers with the matching
 //! option by kind (`allow_once`, else `allow_always`; `reject_once`, else
 //! `reject_always`), never by position, and asks if there is none.
@@ -29,7 +32,42 @@ use coqo_protocol::methods::agents::{
     PermissionOption, PermissionOptionKind, PermissionRule, PermissionRuleSpec, RuleDecision,
     ToolCall, ToolCallContent, ToolCallLocation, ToolCallUpdate, ToolKind,
 };
+use coqo_protocol::methods::mcp::EDITOR_SERVER;
 use serde_json::Value;
+
+/// `coqo-editor` tools whose permission requests Coqo answers with *allow*
+/// itself, by the harness's full tool name (`mcp__coqo-editor__<tool>`).
+/// The orchestrator's tools (ADR 0057): the read-only ones read what the
+/// user sees in Coqo anyway, and are limited to the caller's scope by the
+/// daemon. `start_agent` asks the user with a card of its own, so the
+/// harness's request would be a second card for the same start, and
+/// `send_to_agent` only reaches the caller's own children.
+/// Mods' tools can't take these names (theirs have a `__`).
+pub(crate) const ALWAYS_ALLOWED: &[&str] = &[
+    "list_projects",
+    "list_agents",
+    "agent_status",
+    "start_agent",
+    "send_to_agent",
+];
+
+/// Whether the call is to one of [`ALWAYS_ALLOWED`].
+pub(crate) fn always_allowed(facts: &ToolFacts) -> bool {
+    let Some(name) = facts.name.as_deref() else {
+        return false;
+    };
+    name.strip_prefix("mcp__")
+        .and_then(|rest| rest.strip_prefix(EDITOR_SERVER))
+        .and_then(|rest| rest.strip_prefix("__"))
+        .is_some_and(|tool| ALWAYS_ALLOWED.contains(&tool))
+}
+
+/// A tool call's name: its own, else an MCP-shaped title
+/// (`mcp__<server>__<tool>`), as the harness reports it.
+fn tool_name(name: Option<&str>, title: Option<&str>) -> Option<String> {
+    name.or_else(|| title.filter(|t| t.starts_with("mcp__")))
+        .map(str::to_owned)
+}
 
 /// Programs a rule never runs, whatever its pattern. A backstop, not the
 /// model: rules are an allowlist.
@@ -129,6 +167,8 @@ pub(crate) enum Command {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ToolFacts {
     pub kind: Option<ToolKind>,
+    /// The tool's name ([`tool_name`]).
+    pub name: Option<String>,
     pub command: Option<Command>,
     /// The raw input's working directory.
     pub cwd: Option<String>,
@@ -158,6 +198,7 @@ impl ToolFacts {
     pub fn of_call(call: &ToolCall) -> Self {
         let mut facts = Self {
             kind: Some(call.kind),
+            name: tool_name(call.name.as_deref(), Some(&call.title)),
             diff_paths: diff_paths(&call.content),
             location_paths: locations(&call.locations),
             ..Self::default()
@@ -179,6 +220,9 @@ impl ToolFacts {
     pub fn apply(&mut self, update: &ToolCallUpdate) {
         if let Some(kind) = update.kind {
             self.kind = Some(kind);
+        }
+        if self.name.is_none() {
+            self.name = tool_name(None, update.title.as_deref());
         }
         if let Some(content) = &update.content {
             self.diff_paths = diff_paths(content);
@@ -899,5 +943,41 @@ mod tests {
             ..ToolCallUpdate::default()
         });
         assert_eq!(e.paths(), ["/w/a.rs", "/w/b.rs"]);
+    }
+
+    #[test]
+    fn only_the_listed_coqo_editor_tools_are_always_allowed() {
+        let named = |name: Option<&str>, title: &str| {
+            ToolFacts::of_call(&ToolCall {
+                title: title.into(),
+                name: name.map(str::to_owned),
+                kind: ToolKind::Other,
+                ..Default::default()
+            })
+        };
+        for tool in ALWAYS_ALLOWED {
+            let full = format!("mcp__coqo-editor__{tool}");
+            assert!(always_allowed(&named(Some(&full), "List")), "{full}");
+            // Claude Code without the name in its meta: the title.
+            assert!(always_allowed(&named(None, &full)), "{full}");
+        }
+        for name in [
+            "mcp__coqo-editor__create_worktree",
+            "mcp__coqo-editor__list_projects_x",
+            "mcp__other__list_projects",
+            "mcp__coqo-editor-x__list_projects",
+            "list_projects",
+            "mcp__coqo-editor__acme_x__list_projects",
+        ] {
+            assert!(!always_allowed(&named(Some(name), name)), "{name}");
+        }
+        assert!(!always_allowed(&named(None, "Bash")));
+        // A title in an update names a call that had none.
+        let mut facts = named(None, "Tool");
+        facts.apply(&ToolCallUpdate {
+            title: Some("mcp__coqo-editor__agent_status".into()),
+            ..ToolCallUpdate::default()
+        });
+        assert!(always_allowed(&facts));
     }
 }

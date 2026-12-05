@@ -72,6 +72,7 @@ icons!(
     "variable",
     "type",
     "files",
+    "house",
     // Coqo's own filled shapes (not Lucide): the question marker in the
     // gutter and the caret of a popover anchored to code.
     "marker-diamond",

@@ -24,6 +24,11 @@
 //! nothing; `install` exports that commit read-only into the store and
 //! pins it in the lock ([`git`]).
 //!
+//! Updates and roll backs (#933) are always the user's: `mods/updatePlan`
+//! shows what moving the pin changes, `mods/update` and `mods/rollback`
+//! move it, with fresh consent when what the mod runs or may do changed
+//! ([`update`]).
+//!
 //! Views, events and commands (`mods/view`, `mods/event`,
 //! `mods/runCommand`) are the [`ViewRouter`]'s ([`views`]); the host hands
 //! it what mods send through [`ModDispatch`]. What a running mod may ask
@@ -50,6 +55,7 @@ pub mod search;
 pub mod settings;
 pub mod status;
 pub mod tools;
+mod update;
 mod upstream;
 pub mod views;
 pub mod writes;
@@ -178,20 +184,7 @@ impl Loaded {
     fn read(data: &Path, entry: &LockedMod) -> Self {
         let dir = mod_dir(data, entry);
         let mut checked = manifest::read(&dir);
-        // The id is what the lock, the grant and the mod's data are keyed
-        // by: a manifest that changed it is another mod.
-        if let Some(m) = &checked.manifest
-            && m.id != entry.id
-        {
-            checked.problems.push(Problem::error(
-                "id",
-                format!(
-                    "is `{}`, but this mod was installed as `{}`; a mod's id never changes",
-                    m.id, entry.id
-                ),
-            ));
-            checked.manifest = None;
-        }
+        keep_id(&mut checked, &entry.id);
         let manifest = checked.manifest.clone().map(Arc::new);
         let consent_sha256 = manifest.as_deref().map(coqo_mods::consent_sha256);
         Self {
@@ -200,6 +193,24 @@ impl Loaded {
             manifest,
             consent_sha256,
         }
+    }
+}
+
+/// A manifest whose id isn't `id` is an error: the id is what the lock,
+/// the grant and the mod's data are keyed by, so a manifest that changed it
+/// is another mod.
+fn keep_id(checked: &mut Checked, id: &str) {
+    if let Some(m) = &checked.manifest
+        && m.id != id
+    {
+        checked.problems.push(Problem::error(
+            "id",
+            format!(
+                "is `{}`, but this mod was installed as `{id}`; a mod's id never changes",
+                m.id
+            ),
+        ));
+        checked.manifest = None;
     }
 }
 
@@ -682,6 +693,11 @@ impl Mods {
             upstream: pin
                 .as_ref()
                 .and_then(|p| self.upstream_of(&entry.id, &p.commit)),
+            previous: pin.as_ref().and(entry.previous.as_ref()).map(|p| ModPin {
+                commit: p.commit.clone(),
+                committed_at: p.committed_at.clone().unwrap_or_default(),
+                subject: None,
+            }),
             pin,
             state,
             message,
@@ -1120,6 +1136,7 @@ pub fn register(router: Router, mods: Arc<Mods>) -> Router {
     let m = || Arc::clone(&mods);
     let (list, inspect, install, enable, disable, remove) = (m(), m(), m(), m(), m(), m());
     let (restart, log_lines, check, set_secret, clear_secret) = (m(), m(), m(), m(), m());
+    let (plan, update, rollback) = (m(), m(), m());
     router
         .method_with::<mm::List, _, _>(Access::daemon(), move |_, ListParams {}| {
             let mods = Arc::clone(&list);
@@ -1170,6 +1187,18 @@ pub fn register(router: Router, mods: Arc<Mods>) -> Router {
                 async move { mods.clear_secret_setting(p).await }
             },
         )
+        .method_with::<mm::UpdatePlan, _, _>(Access::daemon(), move |_, p: mm::UpdatePlanParams| {
+            let mods = Arc::clone(&plan);
+            async move { mods.update_plan(p).await }
+        })
+        .method_with::<mm::Update, _, _>(Access::daemon(), move |_, p: mm::UpdateParams| {
+            let mods = Arc::clone(&update);
+            async move { mods.update(p).await }
+        })
+        .method_with::<mm::Rollback, _, _>(Access::daemon(), move |_, p: mm::RollbackParams| {
+            let mods = Arc::clone(&rollback);
+            async move { mods.rollback(p).await }
+        })
         .topic_with::<mm::Changes, _, _>(Access::daemon(), move |_, _, _| {
             std::future::ready(log.subscribe(None))
         })

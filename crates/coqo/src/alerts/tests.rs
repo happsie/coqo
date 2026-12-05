@@ -104,6 +104,7 @@ impl Fixture {
                     title: Some("Run the tests".into()),
                     mode: None,
                     from: None,
+                    parent: None,
                 })
                 .await
                 .unwrap()
@@ -454,6 +455,7 @@ fn alert_screenshots() {
         open: true,
         project: None,
         rail_position: None,
+        home: false,
     };
     let now = super::now_ms();
     let alert = |id: u64, ws: i64, kind, title: &str, body: &str, mins: i64, read: bool| Alert {

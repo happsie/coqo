@@ -26,6 +26,9 @@ use crate::resume::{Resumable, Update};
 /// Every open agent session, kept current. See the module docs.
 pub struct AgentActivity {
     sessions: HashMap<SessionId, SessionInfo>,
+    /// The titles sessions had when last seen, closed ones too: "Started
+    /// by <parent>" names a parent that closed since (ADR 0057).
+    titles: HashMap<SessionId, String>,
     /// The sessions were listed: one that is not here is closed or gone.
     loaded: bool,
     _feed: Entity<Resumable<SessionList, SessionInfo>>,
@@ -101,6 +104,11 @@ impl AgentActivity {
             }
             match update {
                 Update::Snapshot(list) => {
+                    for s in &list.sessions {
+                        if let Some(title) = s.title.clone().filter(|t| !t.trim().is_empty()) {
+                            this.titles.insert(s.id.clone(), title);
+                        }
+                    }
                     this.sessions = list
                         .sessions
                         .iter()
@@ -116,6 +124,7 @@ impl AgentActivity {
         });
         Self {
             sessions: HashMap::new(),
+            titles: HashMap::new(),
             loaded: false,
             _feed: feed,
             _subscription: subscription,
@@ -144,6 +153,9 @@ impl AgentActivity {
     }
 
     fn apply(&mut self, info: SessionInfo, cx: &mut Context<Self>) {
+        if let Some(title) = info.title.clone().filter(|t| !t.trim().is_empty()) {
+            self.titles.insert(info.id.clone(), title);
+        }
         if info.closed {
             self.sessions.remove(&info.id);
             cx.emit(ActivityEvent::Closed(Box::new(info)));
@@ -173,6 +185,21 @@ impl AgentActivity {
     /// Every open session, in no order (the agents overview sorts them).
     pub fn sessions(&self) -> impl Iterator<Item = &SessionInfo> {
         self.sessions.values()
+    }
+
+    /// The open sessions a session started (their `parent` is it), in
+    /// [`ordered`] order: its team (ADR 0057).
+    pub fn children_of(&self, parent: &SessionId) -> Vec<&SessionInfo> {
+        ordered(
+            self.sessions
+                .values()
+                .filter(|s| s.parent.as_ref() == Some(parent)),
+        )
+    }
+
+    /// The title `session` had when last seen, open or closed.
+    pub fn title_of(&self, session: &SessionId) -> Option<&str> {
+        self.titles.get(session).map(String::as_str)
     }
 
     /// One open session's latest info.
@@ -318,6 +345,7 @@ mod tests {
             closed: false,
             created_at: 0,
             updated_at: 0,
+            parent: None,
         }
     }
 

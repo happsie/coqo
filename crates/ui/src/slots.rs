@@ -128,6 +128,9 @@ pub struct SidebarPane {
     /// An optional badge after the title, such as the Git tab's count of
     /// changed files.
     pub badge: Option<BadgeFn>,
+    /// Contributed by a mod. When the sidebar's tab strip runs out of room,
+    /// these move into the "More" list before Coqo's own panes do.
+    pub from_mod: bool,
 }
 
 impl SidebarPane {
@@ -143,7 +146,15 @@ impl SidebarPane {
             order,
             build: Rc::new(build),
             badge: None,
+            from_mod: false,
         }
+    }
+
+    /// Mark the pane as a mod's (see [`SidebarPane::from_mod`]).
+    #[must_use]
+    pub fn from_mod(mut self) -> Self {
+        self.from_mod = true;
+        self
     }
 
     /// Show `badge` after the title (see [`BadgeFn`]).

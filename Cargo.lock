@@ -1291,6 +1291,7 @@ dependencies = [
  "coqo-acp-host",
  "coqo-agents",
  "coqo-kernel",
+ "coqo-mods",
  "coqo-protocol",
  "coqo-workspace-hack",
  "futures-util",

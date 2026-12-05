@@ -26,6 +26,10 @@
 //! `MOD_FORBIDDEN` with the reason. The routes' own root checks stay as a
 //! second line.
 //!
+//! - **`edits.propose`**: `mod/proposeEdit` and `mod/withdrawProposal`
+//!   ([`proposals`]): nothing is written unless the user accepts the edit
+//!   in Coqo's diff view.
+//!
 //! The services are built after the mod host starts mods, so they are set
 //! once the daemon has them ([`ModWrites::set`]); a write before then is an
 //! internal error ("The daemon is starting").
@@ -65,6 +69,10 @@ use crate::git::GitService;
 use crate::questions::{ModQuestions, QuestionService};
 use crate::workspace::WorkspaceService;
 
+pub mod proposals;
+
+pub use proposals::{ALERT_SOURCE as PROPOSAL_ALERTS, register as register_proposals};
+
 /// How long a raise counts towards [`MAX_MOD_RAISES_PER_MINUTE`].
 const RAISE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -97,6 +105,8 @@ pub struct ModWrites {
     raises: Mutex<HashMap<String, VecDeque<Instant>>>,
     /// Raises are checked against the limits one at a time.
     raising: tokio::sync::Mutex<()>,
+    /// Proposed edits (`edits.propose`).
+    proposals: proposals::Proposals,
 }
 
 impl fmt::Debug for ModWrites {
@@ -540,6 +550,8 @@ impl ModWrites {
             modapi::CloseQuestion::NAME => self.close_question(conn, parse(name, params)).await,
             modapi::RaiseAlert::NAME => self.raise_alert(conn, parse(name, params)).await,
             modapi::ResolveAlert::NAME => self.resolve_alert(conn, parse(name, params)),
+            modapi::ProposeEdit::NAME => self.propose(conn, parse(name, params)).await,
+            modapi::WithdrawProposal::NAME => self.withdraw(conn, parse(name, params)),
             _ => return None,
         };
         Some(result)
@@ -766,11 +778,13 @@ impl ModWrites {
 impl ModLifecycle for ModWrites {
     fn turned_off(&self, id: &str) -> BoxFuture<'static, ()> {
         self.resolve_alerts(id);
+        self.withdraw_all(id);
         Box::pin(std::future::ready(()))
     }
 
     fn removed(&self, id: &str) -> BoxFuture<'static, ()> {
         self.resolve_alerts(id);
+        self.withdraw_all(id);
         self.withdraw_source(id);
         lock(&self.raises).remove(id);
         let questions = self.services.get().map(|s| Arc::clone(&s.questions));
@@ -788,6 +802,10 @@ impl ModQuestions for ModWrites {
         lock(&self.names).get(id).cloned()
     }
 
+    /// The mod's running process hears it, found by the mod's id: the
+    /// host registers a process before it reads anything the process sent
+    /// after its `initialize` answer, so a question asked first is answered
+    /// on it too (#1010). A mod that isn't running doesn't hear it.
     fn closed(&self, question: &Question) {
         let conn = lock(&self.conns)
             .get(&question.session.0)

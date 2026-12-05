@@ -1131,6 +1131,21 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Look at how far upstream is ahead of a git mod's pin (or every one's), now. Changes nothing installed.",
         ),
+        request::<mods::UpdatePlan>(
+            g,
+            "client→server",
+            "What updating a git mod to a commit (the upstream head by default) or rolling it back changes: the diffs, the repository check, warnings and the consent hash. Changes nothing installed.",
+        ),
+        request::<mods::Update>(
+            g,
+            "client→server",
+            "Pin a git mod to a commit the user reviewed, keeping the old pin for roll back; needs the consent hash when what it runs or may do changed.",
+        ),
+        request::<mods::Rollback>(
+            g,
+            "client→server",
+            "Swap a git mod's pin with its previous one; needs the consent hash only when that differs from the current grant.",
+        ),
         topic::<mods::Log>(
             g,
             "A mod's log lines: the last 2,000 kept first, then each new one.",
@@ -1162,6 +1177,20 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
         topic::<mods::StatusItems>(
             g,
             "What the running mods' status items show: the current set first, then each change, at most one per 50 ms.",
+        ),
+        topic::<mods::Proposals>(
+            g,
+            "The edits mods proposed that wait for the user, the current list first, then the whole list after each change.",
+        ),
+        request::<mods::Proposal>(
+            g,
+            "client→server",
+            "One proposed edit: each file's text now and as proposed while it is open, or its outcome.",
+        ),
+        request::<mods::ResolveProposal>(
+            g,
+            "client→server",
+            "Accept (write every file, or nothing when one changed since) or reject a proposed edit; the mod hears the outcome.",
         ),
         request::<settings::Get>(
             g,
@@ -1427,6 +1456,12 @@ fn canonical(v: Value) -> Value {
 
 // ---- TypeScript ------------------------------------------------------------
 
+/// `text` as the body of a one-line `/** … */` comment: on one line, and
+/// with no `*/` (a glob like `src/**/*.ts`) to end the comment early.
+fn ts_doc(text: &str) -> String {
+    text.replace('\n', " ").replace("*/", "*\\/")
+}
+
 fn ts_type(schema: &Value) -> String {
     let Some(obj) = schema.as_object() else {
         return if schema == &Value::Bool(false) {
@@ -1436,7 +1471,13 @@ fn ts_type(schema: &Value) -> String {
         };
     };
     if let Some(r) = obj.get("$ref").and_then(Value::as_str) {
-        return r.rsplit('/').next().unwrap_or("unknown").to_owned();
+        let name = r.rsplit('/').next().unwrap_or("unknown").to_owned();
+        // A reference with fields of its own: an internally tagged enum's
+        // newtype variant (`{ kind: "done" }` beside the struct's fields).
+        if obj.contains_key("properties") {
+            return format!("{name} & {}", ts_object(obj));
+        }
+        return name;
     }
     if let Some(c) = obj.get("const") {
         return c.to_string();
@@ -1502,7 +1543,7 @@ fn ts_object(obj: &Map<String, Value>) -> String {
     let mut out = String::from("{\n");
     for (name, prop) in props {
         if let Some(d) = prop.get("description").and_then(Value::as_str) {
-            let _ = writeln!(out, "  /** {} */", d.replace('\n', " "));
+            let _ = writeln!(out, "  /** {} */", ts_doc(d));
         }
         let opt = if required.contains(&name.as_str()) {
             ""
@@ -1549,7 +1590,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
     let defs = doc["$defs"].as_object().unwrap();
     for (name, schema) in defs {
         if let Some(d) = schema.get("description").and_then(Value::as_str) {
-            let _ = writeln!(out, "/** {} */", d.replace('\n', " "));
+            let _ = writeln!(out, "/** {} */", ts_doc(d));
         }
         let _ = writeln!(out, "export type {name} = {};\n", ts_type(schema));
     }
@@ -1561,7 +1602,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} ({}) */\n  \"{}\": {{ params: {}; result: {} }};",
-            e.doc,
+            ts_doc(e.doc),
             e.direction,
             e.name,
             ts_type(&e.params),
@@ -1575,7 +1616,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} ({}) */\n  \"{}\": {{ params: {} }};",
-            e.doc,
+            ts_doc(e.doc),
             e.direction,
             e.name,
             ts_type(&e.params)
@@ -1588,7 +1629,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} */\n  \"{}\": {{ params: {}; event: {} }};",
-            e.doc,
+            ts_doc(e.doc),
             e.name,
             ts_type(&e.params),
             ts_type(e.result.as_ref().unwrap())
@@ -1615,6 +1656,20 @@ fn repo_root() -> PathBuf {
 }
 
 fn check_or_bless(rel: &str, contents: &str) {
+    if rel.ends_with(".ts") {
+        // A doc comment ends where its line does: a `*/` inside one (a glob
+        // like `src/**/*.ts`) made the file invalid TypeScript.
+        for (n, line) in contents.lines().enumerate() {
+            if let Some(start) = line.find("/**") {
+                let body = &line[start + 3..];
+                assert!(
+                    body.find("*/") == Some(body.len() - 2),
+                    "{rel}:{}: a doc comment must end with its line: {line}",
+                    n + 1
+                );
+            }
+        }
+    }
     let path = repo_root().join(rel);
     if std::env::var_os("COQO_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1690,6 +1745,16 @@ fn mod_api() -> (Vec<ModApiEntry>, Map<String, Value>) {
         "mod→coqod",
         "Delete the value stored under `name` in the keychain.",
     ));
+    all.push(request::<modapi::ProposeEdit>(
+        &mut g,
+        "mod→coqod",
+        "Propose new text for files (or their deletion) for the user to review; nothing is written unless they accept, and the outcome comes back as `edit/resolved`.",
+    ));
+    all.push(request::<modapi::WithdrawProposal>(
+        &mut g,
+        "mod→coqod",
+        "Take back one of the mod's own open proposals.",
+    ));
     all.push(request::<modapi::WriteFile>(
         &mut g,
         "mod→coqod",
@@ -1764,8 +1829,8 @@ fn mod_api() -> (Vec<ModApiEntry>, Map<String, Value>) {
 fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     use crate::modview::{ViewAction, ViewEvent, ViewNode};
     use crate::modwire::{
-        ActionResult, CommandRunParams, InitializeParams, InitializeResult, LogParams,
-        QuestionAnsweredParams, SettingsChangedParams, ShutdownParams, ShutdownResult,
+        ActionResult, CommandRunParams, EditResolvedParams, InitializeParams, InitializeResult,
+        LogParams, QuestionAnsweredParams, SettingsChangedParams, ShutdownParams, ShutdownResult,
         StatusSetParams, ToolCallParams, ToolCallResult, ViewCloseParams, ViewEventParams,
         ViewOpenParams, ViewRenderParams,
     };
@@ -1789,6 +1854,7 @@ fn mod_schema() -> (Value, Map<String, Value>, Vec<ModApiEntry>) {
     g.subschema_for::<ToolCallParams>();
     g.subschema_for::<ToolCallResult>();
     g.subschema_for::<StatusSetParams>();
+    g.subschema_for::<EditResolvedParams>();
     g.subschema_for::<crate::modapi::ModForbidden>();
     let mut defs = g.take_definitions(true);
     let (api, api_defs) = mod_api();
@@ -1841,7 +1907,7 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
     );
     for (name, schema) in defs {
         if let Some(d) = schema.get("description").and_then(Value::as_str) {
-            let _ = writeln!(out, "/** {} */", d.replace('\n', " "));
+            let _ = writeln!(out, "/** {} */", ts_doc(d));
         }
         let _ = writeln!(out, "export type {name} = {};\n", ts_type(schema));
     }
@@ -1854,7 +1920,7 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} */\n  \"{}\": {{ permission: \"{}\"; params: {}; result: {} }};",
-            e.doc,
+            ts_doc(e.doc),
             e.name,
             a.permission,
             ts_type(&e.params),
@@ -1870,7 +1936,7 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} */\n  \"{}\": {{ permission: \"{}\"; params: {}; event: {} }};",
-            e.doc,
+            ts_doc(e.doc),
             e.name,
             a.permission,
             ts_type(&e.params),
@@ -2163,6 +2229,11 @@ fn schema_covers_the_application_methods() {
         mods::CheckUpdates::NAME,
         mods::SetSecretSetting::NAME,
         mods::ClearSecretSetting::NAME,
+        mods::UpdatePlan::NAME,
+        mods::Update::NAME,
+        mods::Rollback::NAME,
+        mods::Proposal::NAME,
+        mods::ResolveProposal::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }
@@ -2175,6 +2246,7 @@ fn schema_covers_the_application_methods() {
         mods::Log::NAME,
         mods::View::NAME,
         mods::StatusItems::NAME,
+        mods::Proposals::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "topic", "{name}");
         assert!(methods[name].get("event").is_some(), "{name} has no event");

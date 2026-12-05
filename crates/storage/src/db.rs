@@ -533,6 +533,23 @@ pub const GLOBAL_MIGRATIONS: &[Migration] = &[
             ALTER TABLE workspaces ADD COLUMN rail_position INTEGER;
         ",
     },
+    Migration {
+        version: 27,
+        name: "home workspace and session parents",
+        // Home (#987, ADR 0057). `workspaces.kind` is NULL for an ordinary
+        // workspace and `'home'` for the one Home workspace the daemon
+        // keeps (at most one: the unique index). `agent_sessions.parent`
+        // is the session that started this one (an orchestrator's child),
+        // NULL for a session the user started; indexed to list a parent's
+        // children.
+        sql: "
+            ALTER TABLE workspaces ADD COLUMN kind TEXT;
+            ALTER TABLE agent_sessions ADD COLUMN parent TEXT;
+            CREATE UNIQUE INDEX workspaces_home ON workspaces (kind) WHERE kind = 'home';
+            CREATE INDEX agent_sessions_parent ON agent_sessions (parent)
+                WHERE parent IS NOT NULL;
+        ",
+    },
 ];
 
 /// Schema of a per-workspace database, `workspaces/<id>/workspace.db`.

@@ -988,6 +988,7 @@ fn asking_about_selected_lines_pins_a_thread_with_the_agents_reply() {
                 title: Some("Cart work".into()),
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap()
@@ -1233,6 +1234,7 @@ fn an_asked_thread_tracks_its_lines_and_follows_the_streaming_reply() {
                 title: Some("Cart work".into()),
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap()
@@ -1501,6 +1503,7 @@ If the cap should hold for what they pay, subtract the bonus first and cap \
                             title: Some("Volume discount".into()),
                             mode: None,
                             from: None,
+                            parent: None,
                         })
                         .await
                         .unwrap()
@@ -1665,6 +1668,7 @@ fn review_chat(turns: &[&str]) -> ReviewChat {
                 title: Some("Cart review".into()),
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap()
@@ -2031,6 +2035,7 @@ I read the cart and found three things.\n\n\
                     title: Some("Review the cart".into()),
                     mode: None,
                     from: None,
+                    parent: None,
                 })
                 .await
                 .unwrap()

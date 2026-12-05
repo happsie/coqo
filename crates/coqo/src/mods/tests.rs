@@ -94,9 +94,14 @@ order = 5
 /// - `status`: the `status/set` params it sends after `initialize`;
 /// - `commandStatus`: by command id, a list of batches of `status/set`
 ///   params: the command's nth run sends the nth batch (the last one once
-///   past the end) before it answers.
+///   past the end) before it answers;
+/// - `propose`: `mod/proposeEdit`'s params, proposed once it is running
+///   (not for a click);
+/// - `propose_on`: by event id, the params it proposes on that event,
+///   then answers with `open_proposal` of what it got.
 ///
-/// It logs `got <method> <id>` for every message after `initialize`.
+/// It logs `got <method> <id>` for every message after `initialize`, and
+/// `proposed <answer>` for every proposal.
 #[test]
 fn fake_mod() {
     if !std::env::args().any(|a| a == MARKER) {
@@ -123,10 +128,27 @@ fn fake_mod() {
         send(json!({ "jsonrpc": "2.0", "method": "status/set", "params": params }));
     };
     let mut runs: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let propose = |params: &Value| {
+        send(
+            json!({ "jsonrpc": "2.0", "id": "propose", "method": "mod/proposeEdit",
+            "params": params }),
+        )
+    };
+    // The click a proposal answers, once coqod has answered it.
+    let mut waiting: Option<Value> = None;
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let message: Value = serde_json::from_str(&line).unwrap_or_default();
         let Some(method) = message["method"].as_str() else {
+            if message["id"] == "propose" {
+                log(format!("proposed {message}"));
+                if let Some(id) = waiting.take() {
+                    let action = json!({ "type": "open_proposal",
+                        "proposal": message["result"]["proposal"] });
+                    send(json!({ "jsonrpc": "2.0", "id": id,
+                        "result": { "action": action } }));
+                }
+            }
             continue;
         };
         let params = &message["params"];
@@ -146,6 +168,9 @@ fn fake_mod() {
                 for params in script["status"].as_array().into_iter().flatten() {
                     set_status(params);
                 }
+                if script["propose"].is_object() {
+                    propose(&script["propose"]);
+                }
             }
             "view/open" => {
                 let view = params["view"].as_str().unwrap_or_default();
@@ -162,6 +187,11 @@ fn fake_mod() {
             }
             "view/event" => {
                 let id = params["id"].as_str().unwrap_or("");
+                if script["propose_on"][id].is_object() {
+                    waiting = Some(message["id"].clone());
+                    propose(&script["propose_on"][id]);
+                    continue;
+                }
                 match script["fail"][id].as_str() {
                     Some(why) => send(json!({ "jsonrpc": "2.0", "id": message["id"],
                         "error": { "code": -32000, "message": why } })),
@@ -308,6 +338,21 @@ impl Ui {
         self.frame(|window, _| {
             window.try_find(scope.clone()).is_some() && window.within(scope).try_find(id).is_some()
         })
+    }
+
+    /// Show a mod's pane: from its tab, or from More when the sidebar has
+    /// no room for the tab (#1012).
+    fn open_pane(&mut self, pane: &str) {
+        let tab = format!("sidebar-{pane}");
+        self.wait_until(|ui| assert!(ui.shows(&tab) || ui.shows("sidebar-more")));
+        if self.shows(&tab) {
+            self.click(&tab);
+            return;
+        }
+        self.click("sidebar-more");
+        let item = format!("sidebar-more-{pane}");
+        self.wait_until(|ui| assert!(ui.shows(&item)));
+        self.click(&item);
     }
 
     fn click(&mut self, id: &str) {
@@ -473,9 +518,7 @@ impl Ui {
 
     /// Show the mod's pane and wait until it draws its tree.
     fn show_pane(&mut self) -> Entity<ModSurface> {
-        let pane = pane_id(ID, PANE);
-        self.wait_until(|ui| assert!(ui.shows(&format!("sidebar-{pane}"))));
-        self.click(&format!("sidebar-{pane}"));
+        self.open_pane(&pane_id(ID, PANE));
         self.wait_until(|ui| {
             let surface = ui.pane_surface().expect("the pane's view");
             assert_eq!(
@@ -606,6 +649,67 @@ fn a_pane_comes_and_goes_with_its_mod_and_a_click_opens_a_file_at_a_line() {
     });
 }
 
+// ---- the sample mod ---------------------------------------------------------
+
+/// The sample mod in this repository, `examples/mods/git-glance`.
+fn sample_mod() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/mods/git-glance")
+        .canonicalize()
+        .unwrap()
+}
+
+/// Whether `node` 18 or newer is on `PATH` to run the sample. Without it
+/// the test skips, except on CI, which has Node and must run it.
+fn sample_runs() -> bool {
+    let version = std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+    let major = version.as_deref().and_then(|v| {
+        v.trim_start_matches('v')
+            .split('.')
+            .next()
+            .and_then(|m| m.parse::<u32>().ok())
+    });
+    if major.is_some_and(|m| m >= 18) {
+        return true;
+    }
+    let why = format!("needs node 18 or newer on PATH, found {version:?}");
+    assert!(std::env::var_os("CI").is_none(), "CI must run it: {why}");
+    eprintln!("skipping the sample mod's UI test: {why}");
+    false
+}
+
+/// The sample, run by the real `node`: its pane in a window lists the
+/// project's commits, and a click on one opens that commit.
+#[test]
+fn the_sample_mods_pane_lists_the_commits_and_a_click_opens_one() {
+    if !sample_runs() {
+        return;
+    }
+    let mut ui = Ui::open();
+    let repo = coqo_git::testing::Fixture::init(&ui.fixture.project);
+    let oid = repo.commit_all("Demo project");
+    ui.install(&sample_mod());
+
+    let pane = pane_id("example.git-glance", "recent");
+    ui.open_pane(&pane);
+    let scope = "mod-pane-example.git-glance-recent";
+    ui.wait_until(|ui| assert!(ui.shows_in(scope, "mv-row-0.0.0")));
+
+    ui.click_in(scope, "mv-row-0.0.0");
+    ui.wait_until(|ui| {
+        let tab = ui.active_tab().expect("a tab");
+        let commit = tab
+            .downcast::<crate::git::commit::CommitTab>()
+            .expect("the commit's tab");
+        assert_eq!(ui.cx.read(|cx| commit.read(cx).oid().to_owned()), oid);
+    });
+}
+
 #[test]
 fn the_pane_follows_the_window_to_another_workspace() {
     let mut ui = Ui::open();
@@ -636,7 +740,7 @@ fn the_pane_follows_the_window_to_another_workspace() {
         id
     });
     // The window shows the pane again, subscribed for the new workspace.
-    ui.click(&format!("sidebar-{}", pane_id(ID, PANE)));
+    ui.open_pane(&pane_id(ID, PANE));
     ui.wait_until(|ui| {
         let surface = ui.pane_surface().expect("the pane");
         assert_eq!(
@@ -984,7 +1088,7 @@ fn a_status_item_shows_updates_hides_performs_its_click_and_goes_with_its_mod() 
             Mods::global(cx)
                 .unwrap()
                 .read(cx)
-                .status(ID, "count")
+                .status(ID, "count", None)
                 .and_then(|c| c.tone)
         })
     };
@@ -1021,6 +1125,105 @@ fn a_status_item_shows_updates_hides_performs_its_click_and_goes_with_its_mod() 
     // Off: the slot goes.
     ui.disable();
     ui.wait_until(|ui| assert!(!status_slots(ui).contains(&item)));
+}
+
+/// A status item set for a workspace shows only in windows on it, wins there
+/// over the global value, and `""` hides it there (#1000).
+#[test]
+fn a_status_item_set_for_a_workspace_shows_only_in_its_windows() {
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&notes_script());
+    ui.install(&dir);
+    ui.wait_until(|ui| assert!(status_slots(ui).contains(&super::status::item_id(ID, "count"))));
+    let (first, _) = ui.workspace().expect("a workspace");
+
+    // A second window on another folder.
+    let other = ui.fixture.folder("other-service");
+    let (second, second_shell) = ui.cx.update(|cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1440.), px(900.)),
+            })),
+            ..Default::default()
+        };
+        coqo_ui::open_window(options, cx, |window, cx| {
+            let store = Rc::new(MemoryLayoutStore::default());
+            cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
+        })
+        .expect("open the second window")
+    });
+    let workspaces = ui.cx.read(|cx| second_shell.read(cx).workspaces().clone());
+    ui.cx
+        .update(|cx| workspaces.update(cx, |w, cx| w.open_path(other, cx)));
+    let second_id = ui.wait_until(|ui| {
+        ui.cx
+            .read(|cx| workspaces.read(cx).current().map(|c| c.id.clone()))
+            .expect("the second window's workspace")
+    });
+    assert_ne!(first, second_id);
+
+    let label = |ui: &mut Ui, handle: AnyWindowHandle| -> Option<String> {
+        let id = name(&super::status::item_id(ID, "count"));
+        ui.cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find(id)
+                    .map(|e| e.label().unwrap_or_default().to_owned())
+            })
+            .unwrap()
+    };
+    let (w1, w2) = (ui.window, second);
+    let set = |ui: &mut Ui, items: Vec<(Option<&WorkspaceId>, &str)>| {
+        let items = items
+            .into_iter()
+            .map(
+                |(ws, text)| coqo_protocol::methods::mods::ModStatusContent {
+                    mod_id: ID.into(),
+                    item: "count".into(),
+                    text: text.into(),
+                    tone: None,
+                    icon: None,
+                    tooltip: None,
+                    on_click: None,
+                    workspace: ws.map(|w| w.0.clone()),
+                },
+            )
+            .collect();
+        ui.cx.update(|cx| {
+            Mods::global(cx)
+                .unwrap()
+                .update(cx, |m, cx| m.set_status(items, cx));
+        });
+    };
+
+    // Per workspace: each window its own; global: both.
+    set(
+        &mut ui,
+        vec![(Some(&first), "3 changed"), (Some(&second_id), "1 changed")],
+    );
+    ui.wait_until(|ui| {
+        assert_eq!(label(ui, w1).as_deref(), Some("3 changed"));
+        assert_eq!(label(ui, w2).as_deref(), Some("1 changed"));
+    });
+    set(&mut ui, vec![(None, "all"), (Some(&first), "3 changed")]);
+    ui.wait_until(|ui| {
+        assert_eq!(label(ui, w1).as_deref(), Some("3 changed"));
+        assert_eq!(label(ui, w2).as_deref(), Some("all"));
+    });
+    // `""` for a workspace hides it there only.
+    set(&mut ui, vec![(None, "all"), (Some(&first), "")]);
+    ui.wait_until(|ui| {
+        assert_eq!(label(ui, w1), None);
+        assert_eq!(label(ui, w2).as_deref(), Some("all"));
+    });
+    // Only one workspace's value: the other window shows nothing.
+    set(&mut ui, vec![(Some(&second_id), "1 changed")]);
+    ui.wait_until(|ui| {
+        assert_eq!(label(ui, w1), None);
+        assert_eq!(label(ui, w2).as_deref(), Some("1 changed"));
+    });
 }
 
 // ---- refusals ----------------------------------------------------------------
@@ -1157,6 +1360,8 @@ fn restart_in_the_settings_card_clears_crashed() {
 
 // ---- screenshots ---------------------------------------------------------------
 
+mod proposals;
+
 /// A mod's pane in the sidebar beside its tab, its status items, and a
 /// crashed mod's tab, in both themes. Needs a GPU: `COQO_SHOT_DIR=… cargo
 /// test -p coqo --bin coqo mods::tests::mod_screenshots -- --ignored`.
@@ -1183,6 +1388,7 @@ fn mod_screenshots() {
             path: format!("/home/me/code/{name}").to_lowercase(),
         }),
         pin: None,
+        previous: None,
         upstream: None,
         state,
         message: None,
@@ -1223,6 +1429,7 @@ fn mod_screenshots() {
         icon: Some(icon.into()),
         tooltip: Some(format!("{text}: open the board")),
         on_click: Some(json!({ "type": "open_tab", "tab": "board" })),
+        workspace: None,
     };
     let statuses = vec![
         status(
@@ -1363,5 +1570,224 @@ fn mod_screenshots() {
             image.save(&path).expect("save png");
             println!("wrote {}", path.display());
         }
+    }
+}
+
+/// The sample mod (`examples/mods/git-glance`) as it runs: its pane and its
+/// tab (after a search) beside its status item, and its card in Settings →
+/// Mods with its own settings open, in both themes. What is drawn is what
+/// the real mod sent a test daemon for a demo repository; the windows are
+/// drawn offscreen. Needs a GPU and Node:
+/// `COQO_SHOT_DIR=docs/mods/screenshots cargo test -p coqo --bin coqo
+/// mods::tests::sample_screenshots -- --ignored`.
+#[test]
+#[ignore = "needs a GPU"]
+fn sample_screenshots() {
+    use coqo_protocol::methods::mods::{ListParams, ModStatusContent, ViewParams, ViewUpdate};
+    use coqo_protocol::methods::workspace::{self as wsm, OpenParams};
+    use coqo_protocol::modview::ViewEventKind;
+    use coqo_protocol::modwire::{ViewEventParams, ViewKind};
+    use coqo_ui::test::render_offscreen;
+    use futures_util::StreamExt as _;
+
+    assert!(sample_runs(), "the screenshots need node");
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let fixture = Fixture::new();
+    let project = fixture.project.clone();
+    let repo = coqo_git::testing::Fixture::init(&project);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let commit = |message: &str, ago: u64, edit: &dyn Fn()| {
+        edit();
+        repo.git(&["add", "-A"]);
+        let date = format!("@{} +0000", now - ago);
+        let out = std::process::Command::new("git")
+            .args(["commit", "-q", "-m", message])
+            .current_dir(&project)
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let w = |path: &str, text: &str| write(&project, path, text);
+    commit("Start the demo project", 9 * 86400, &|| {});
+    commit("Greet by name", 6 * 86400, &|| {
+        w(
+            "src/main.rs",
+            "fn main() {\n\tlet name = std::env::args().nth(1);\n\tprintln!(\"hi {name:?}\");\n}\n",
+        );
+    });
+    commit("Read the greeting from the config", 3 * 86400, &|| {
+        w(
+            "src/config.rs",
+            "pub fn greeting() -> &'static str {\n\t\"hi\"\n}\n",
+        );
+    });
+    commit("Fix the pager's off-by-one", 26 * 3600, &|| {
+        w(
+            "src/lib.rs",
+            "pub fn f() {}\npub fn pages(n: usize) -> usize {\n\tn.div_ceil(20)\n}\n",
+        );
+    });
+    commit("Document the flags in the README", 2 * 3600, &|| {
+        w("README.md", "# Demo\n\nRun `demo <name>` to be greeted.\n");
+    });
+    repo.git(&["tag", "v0.2.0"]);
+    w(
+        "src/config.rs",
+        "pub fn greeting() -> &'static str {\n\t\"hello\"\n}\n",
+    );
+    w(
+        "src/lib.rs",
+        "pub fn f() {}\npub fn pages(n: usize) -> usize {\n\tn.div_ceil(25)\n}\n",
+    );
+    repo.git(&["add", "src/lib.rs"]);
+    w("CHANGELOG.md", "# Changelog\n\n- A friendlier greeting.\n");
+
+    let sample = sample_mod();
+    let (list, statuses, pane_tree, tab_tree) = fixture.daemon.with_client(async |client| {
+        let source = ModSource::Local(LocalSource {
+            path: sample.display().to_string(),
+        });
+        let plan = client
+            .request::<mm::Inspect>(InspectParams {
+                source: source.clone(),
+            })
+            .await
+            .unwrap();
+        client
+            .request::<mm::Install>(InstallParams {
+                source,
+                enable: true,
+                consent_sha256: Some(plan.consent.unwrap().consent_sha256),
+                commit: None,
+            })
+            .await
+            .unwrap();
+        let workspace = client
+            .request::<wsm::Open>(OpenParams {
+                path: Some(project.display().to_string()),
+                ..OpenParams::default()
+            })
+            .await
+            .unwrap();
+        let view = async |view: &str, kind| {
+            client
+                .subscribe::<mm::View>(
+                    ViewParams {
+                        mod_id: "example.git-glance".into(),
+                        view: view.into(),
+                        kind,
+                        workspace: workspace.id.0.clone(),
+                        params: Value::Null,
+                    },
+                    None,
+                )
+                .await
+                .unwrap()
+        };
+        let until = async |sub: &mut coqo_protocol::Subscription<mm::View>,
+                           done: &dyn Fn(&Value) -> bool|
+               -> ViewUpdate {
+            loop {
+                let update = sub.next().await.unwrap().unwrap().event;
+                if update.tree.as_ref().is_some_and(done) {
+                    return update;
+                }
+            }
+        };
+        let mut pane = view("recent", ViewKind::Pane).await;
+        let pane_tree = until(&mut pane, &|t| t.to_string().contains("Start the demo")).await;
+        let mut tab = view("glance", ViewKind::Tab).await;
+        let first = until(&mut tab, &|t| t.to_string().contains("CHANGELOG.md")).await;
+        client
+            .request::<mm::Event>(ViewEventParams {
+                instance: first.instance,
+                id: "search".into(),
+                kind: ViewEventKind::Click,
+                value: None,
+                values: [("query".to_owned(), "greeting".to_owned())].into(),
+            })
+            .await
+            .unwrap();
+        let tab_tree = until(&mut tab, &|t| t.to_string().contains(" in 2 files")).await;
+        let mut items = client
+            .subscribe::<mm::StatusItems>(ListParams {}, None)
+            .await
+            .unwrap();
+        let statuses: Vec<ModStatusContent> = loop {
+            let now = items.next().await.unwrap().unwrap().event.items;
+            if now.iter().any(|s| s.text == "3 changed") {
+                break now;
+            }
+        };
+        let list = client.request::<mm::List>(ListParams {}).await.unwrap();
+        // The offscreen window has no workspace: show the project's value
+        // there as if it were global.
+        let statuses = statuses
+            .into_iter()
+            .filter(|s| s.workspace.as_deref() == Some(workspace.id.0.as_str()))
+            .map(|s| ModStatusContent {
+                workspace: None,
+                ..s
+            })
+            .collect::<Vec<_>>();
+        (list, statuses, pane_tree, tab_tree)
+    });
+
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let (mods, statuses) = (list.mods.clone(), statuses.clone());
+        let (pane_tree, tab_tree) = (pane_tree.clone(), tab_tree.clone());
+        let image = render_offscreen(appearance, size(1440., 900.), move |window, cx| {
+            crate::shell::init(cx);
+            let m = Mods::global(cx).unwrap();
+            m.update(cx, |m, cx| {
+                m.set_list(mods, cx);
+                m.set_status(statuses, cx);
+            });
+            let store = Rc::new(MemoryLayoutStore::default());
+            let shell = cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx));
+            let pane = shell
+                .update(cx, |s, cx| {
+                    s.show_pane("mod:example.git-glance:recent", window, cx)
+                })
+                .and_then(|v| v.downcast::<ModSurface>().ok())
+                .expect("the sample's pane");
+            pane.update(cx, |s, cx| s.set_update_for_tests(pane_tree, window, cx));
+            let dock = shell.read(cx).dock().clone();
+            let glance = tab::new("example.git-glance", "glance", Value::Null, window, cx);
+            let surface = glance
+                .downcast::<ModTab>()
+                .unwrap()
+                .read(cx)
+                .surface()
+                .clone();
+            surface.update(cx, |s, cx| s.set_update_for_tests(tab_tree, window, cx));
+            dock.update(cx, |d, cx| d.open_tab(glance, window, cx));
+            shell
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("git-glance-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+
+        let list = list.clone();
+        let image = render_offscreen(appearance, size(900., 640.), move |window, cx| {
+            cx.new(|cx| {
+                let mut page = crate::settings::mods::ModsPage::new(window, cx);
+                page.set_list_for_tests(list);
+                page.open_settings("example.git-glance", window, cx);
+                page
+            })
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("git-glance-settings-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
     }
 }

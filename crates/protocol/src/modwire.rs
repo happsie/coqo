@@ -166,7 +166,7 @@ impl Method for ToolCall {
 }
 
 /// `status/set`, mod → coqod: what one of the manifest's `status_items`
-/// shows, in every window. `text: ""` hides it. A status item shows
+/// shows, in every window or, with `workspace`, only in that workspace's windows. `text: ""` hides it. A status item shows
 /// nothing until it is set, and is cleared when the mod's process goes.
 #[derive(Debug)]
 pub enum StatusSet {}
@@ -203,6 +203,47 @@ pub struct QuestionAnsweredParams {
     /// The user's answer; absent when they dismissed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<crate::methods::questions::QuestionAnswer>,
+}
+
+/// `edit/resolved`, coqod → mod, with `edits.propose`: one of the mod's
+/// proposals (`mod/proposeEdit`) is no longer open. Sent to the running
+/// process only; a mod that isn't running then doesn't hear it.
+#[derive(Debug)]
+pub enum EditResolved {}
+impl NotificationMethod for EditResolved {
+    const NAME: &'static str = "edit/resolved";
+    type Params = EditResolvedParams;
+}
+
+/// Params of `edit/resolved`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct EditResolvedParams {
+    /// The proposal.
+    pub proposal: crate::methods::mods::ProposalId,
+    /// What became of it.
+    pub outcome: ProposalOutcome,
+    /// For `stale`: the files (root-relative paths) that changed since the
+    /// proposal or had unsaved edits, so nothing was written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
+}
+
+/// What became of a proposal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalOutcome {
+    /// The user accepted it: every file was written.
+    Accepted,
+    /// The user rejected it: nothing was written.
+    Rejected,
+    /// A file changed since (or had unsaved edits) when the user accepted
+    /// it: nothing was written.
+    Stale,
+    /// The mod withdrew it, or was turned off or removed.
+    Withdrawn,
 }
 
 /// Where a view is shown: one of the manifest's `tabs` or `panes`.
@@ -360,6 +401,12 @@ pub struct StatusSetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schemars(with = "Option<crate::modview::ViewAction>"))]
     pub on_click: Option<Value>,
+    /// The workspace id (as `initialize` and `mods/view` give it) this is
+    /// for: only windows on that workspace show it, and it wins there over
+    /// the item's global value; `text: ""` hides the item there. Without
+    /// it the value is global. A workspace's values go when it closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 /// Params of `initialize`. coqod never logs them: `settings` may hold a

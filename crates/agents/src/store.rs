@@ -103,7 +103,7 @@ fn parse_state(s: &str) -> AgentState {
 const SELECT: &str = "SELECT id, provider, workspace, cwd, title, state, state_reason, mode, \
                       closed, created_at, updated_at, provider_session, change_seq, \
                       state_since, status, criteria, tool_use, title_source, \
-                      skeleton_mode FROM agent_sessions";
+                      skeleton_mode, parent FROM agent_sessions";
 
 /// A stored status; one that no longer parses is dropped (it is only a
 /// hint), not an error.
@@ -163,6 +163,7 @@ fn session_row(row: &Row<'_>) -> rusqlite::Result<(StoredSession, u64)> {
                 closed: row.get(8)?,
                 created_at: row.get(9)?,
                 updated_at: row.get(10)?,
+                parent: row.get::<_, Option<String>>(19)?.map(SessionId),
             },
             provider_session: row.get(11)?,
             title_source,
@@ -207,9 +208,9 @@ impl SessionStore {
                 "INSERT INTO agent_sessions (id, provider, workspace, cwd, title, state,
                      state_reason, mode, closed, provider_session, created_at, updated_at,
                      change_seq, state_since, status, criteria, tool_use, title_source,
-                     skeleton_mode)
+                     skeleton_mode, parent)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                     ?16, ?17, ?18, ?19)
+                     ?16, ?17, ?18, ?19, ?20)
                  ON CONFLICT (id) DO UPDATE SET
                      title = excluded.title, state = excluded.state,
                      state_reason = excluded.state_reason, mode = excluded.mode,
@@ -240,6 +241,7 @@ impl SessionStore {
                 tool_use,
                 session.title_source.map(TitleSource::as_str),
                 i.skeleton_mode.map(SkeletonMode::as_str),
+                i.parent.as_ref().map(|p| p.0.as_str()),
             ])?;
         Ok(())
     }
@@ -537,6 +539,7 @@ mod tests {
                 closed: false,
                 created_at: 1,
                 updated_at,
+                parent: None,
             },
             provider_session: Some("p-1".into()),
             title_source: None,
@@ -610,6 +613,48 @@ mod tests {
             vec![(2, SessionUpdate::Closed)]
         );
         assert_eq!(store.updates_since(&a.info.id, 0, 1).unwrap(), vec![(1, u)]);
+    }
+
+    /// A child's parent (ADR 0057) is stored with it, and is still there
+    /// when the store opens again, as after a daemon restart.
+    #[test]
+    fn a_sessions_parent_survives_reopening() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("coqo.db");
+        let mut child = session("child", Some("ws"), 10);
+        child.info.parent = Some(SessionId("home-chat".into()));
+        {
+            let store = SessionStore::open(&path).unwrap();
+            store
+                .save(&session("home-chat", Some("home"), 5), 1)
+                .unwrap();
+            store.save(&child, 2).unwrap();
+            // An update keeps it.
+            child.info.updated_at = 11;
+            store.save(&child, 3).unwrap();
+        }
+        let store = SessionStore::open(&path).unwrap();
+        assert_eq!(store.get(&child.info.id).unwrap(), Some(child.clone()));
+        let parents: Vec<_> = store
+            .list(None, false)
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.id.0, i.parent.map(|p| p.0)))
+            .collect();
+        assert_eq!(
+            parents,
+            [
+                ("child".to_owned(), Some("home-chat".to_owned())),
+                ("home-chat".to_owned(), None)
+            ]
+        );
+        let changed: Vec<_> = store
+            .changes_since(2, None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|(_, i)| i.parent)
+            .collect();
+        assert_eq!(changed, [Some(SessionId("home-chat".into()))]);
     }
 
     #[test]

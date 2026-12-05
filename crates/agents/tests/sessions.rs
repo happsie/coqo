@@ -148,6 +148,7 @@ async fn create(client: &Client) -> SessionInfo {
             title: Some("Test".into()),
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()
@@ -834,6 +835,7 @@ async fn a_provider_that_cannot_start_fails_create() {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap_err();
@@ -861,6 +863,7 @@ async fn a_provider_that_cannot_start_fails_create() {
                 title: None,
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap_err();
@@ -962,6 +965,7 @@ async fn create_in(client: &Client, root: &std::path::Path) -> SessionId {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()
@@ -1157,6 +1161,190 @@ async fn remembered_rules_answer_matching_requests_and_survive_a_restart() {
         s.info.state == AgentState::NeedsPermission
     })
     .await;
+}
+
+/// A permission request for the `coqo-editor` tool `tool`, as Claude Code
+/// sends it: the call names it, the request refers to the call.
+fn mcp_call(id: &str, tool: &str) -> [Step; 2] {
+    let name = format!("mcp__coqo-editor__{tool}");
+    let call = ToolCall {
+        id: ToolCallId(id.into()),
+        title: tool.into(),
+        name: Some(name),
+        kind: ToolKind::Other,
+        ..ToolCall::default()
+    };
+    let mut ask = ask(tool);
+    ask.tool_call = Some(ToolCallUpdate {
+        id: ToolCallId(id.into()),
+        ..ToolCallUpdate::default()
+    });
+    [
+        Step::Update(AgentUpdate::ToolCall(call)),
+        Step::Permission(ask),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_orchestrators_read_only_tools_are_allowed_without_asking() {
+    // ADR 0057: reading the team never asks, and neither does the harness
+    // for the two tools that ask the user themselves (#991); every other
+    // MCP tool does.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let db = tmp.path().join("coqo.db");
+    let store = SessionStore::open(&db).unwrap();
+    add_workspace(&db, &root);
+    let stop = || Step::Stop(StopReason::EndTurn);
+    let mut read = Vec::new();
+    let tools = [
+        "list_projects",
+        "list_agents",
+        "agent_status",
+        "start_agent",
+        "send_to_agent",
+    ];
+    for (i, tool) in tools.into_iter().enumerate() {
+        read.extend(mcp_call(&format!("r{i}"), tool));
+    }
+    read.push(stop());
+    let provider = ScriptedProvider::new().turn(read).turn(
+        mcp_call("w1", "create_worktree")
+            .into_iter()
+            .chain([stop()]),
+    );
+    let d = daemon(store, &provider);
+    let client = d.connect().await;
+    let id = create_in(&client, &root).await;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+
+    prompt(&client, &id, "who is working?").await.unwrap();
+    let events = until(&mut sub, turn_ended).await;
+    assert!(
+        !events.iter().any(|e| matches!(
+            e.event,
+            SessionUpdate::PermissionRequested(_)
+                | SessionUpdate::State {
+                    state: AgentState::NeedsPermission,
+                    ..
+                }
+        )),
+        "no card and no needs_permission: {:?}",
+        events.iter().map(|e| kind(&e.event)).collect::<Vec<_>>()
+    );
+    assert_eq!(provider.outcomes(), vec![allow_once(); tools.len()]);
+
+    prompt(&client, &id, "make a worktree").await.unwrap();
+    wait_for(&client, &id, |s| {
+        s.info.state == AgentState::NeedsPermission
+    })
+    .await;
+}
+
+/// The options a daemon card offers in these tests.
+fn daemon_ask() -> PermissionAsk {
+    let option = |id: &str, kind| PermissionOption {
+        id: id.into(),
+        name: id.into(),
+        kind,
+    };
+    PermissionAsk {
+        title: "Start an agent in app · main".into(),
+        tool_call: None,
+        options: vec![
+            option("allow_once", PermissionOptionKind::AllowOnce),
+            option("reject_once", PermissionOptionKind::RejectOnce),
+        ],
+        questions: Vec::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_asks_in_a_chat_like_an_agent_does() {
+    // ADR 0057 (#991): `SessionManager::ask` shows a permission card in the
+    // chat, the session waits, and the answer comes back to the daemon.
+    let provider = ScriptedProvider::new();
+    let d = daemon(SessionStore::open_in_memory().unwrap(), &provider);
+    let client = d.connect().await;
+    let id = create(&client).await.id;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+    let detail = PermissionDetail {
+        subject: Some("app · main".into()),
+        text: Some("Split the parser".into()),
+        body: Some("Move the lexer into its own module.".into()),
+    };
+
+    let manager = d.manager.clone();
+    let (asked_id, asked_detail) = (id.clone(), detail.clone());
+    let asking = tokio::spawn(async move {
+        manager
+            .ask(&asked_id, daemon_ask(), Some(asked_detail))
+            .await
+    });
+    let events = until(&mut sub, |u| {
+        matches!(u, SessionUpdate::PermissionRequested(_))
+    })
+    .await;
+    let Some(SessionUpdate::PermissionRequested(request)) = events.last().map(|e| &e.event) else {
+        panic!("no card: {events:?}");
+    };
+    assert_eq!(request.title, "Start an agent in app · main");
+    assert_eq!(request.detail.as_ref(), Some(&detail));
+    assert_eq!(request.suggested_rule, None, "never remembered as a rule");
+    let waiting = wait_for(&client, &id, |s| {
+        s.info.state == AgentState::NeedsPermission
+    })
+    .await;
+    assert_eq!(waiting.pending_permissions.len(), 1);
+    client
+        .request::<RespondPermission>(RespondPermissionParams {
+            session: id.clone(),
+            request_id: request.id,
+            outcome: PermissionOutcome::Selected {
+                option_id: "allow_once".into(),
+            },
+            remember: false,
+        })
+        .await
+        .unwrap();
+    let outcome = tokio::time::timeout(TIMEOUT, asking)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        outcome,
+        PermissionOutcome::Selected {
+            option_id: "allow_once".into()
+        }
+    );
+    // Outside a turn, the session is back where it was, not `working`.
+    assert_eq!(snapshot(&client, &id).await.info.state, AgentState::Idle);
+    assert!(provider.outcomes().is_empty(), "the agent was never asked");
+
+    // Taken back when the asker gives up: the card closes, the wait ends.
+    let manager = d.manager.clone();
+    let asked_id = id.clone();
+    let asking = tokio::spawn(async move { manager.ask(&asked_id, daemon_ask(), None).await });
+    until(&mut sub, |u| {
+        matches!(u, SessionUpdate::PermissionRequested(_))
+    })
+    .await;
+    asking.abort();
+    until(&mut sub, |u| {
+        matches!(
+            u,
+            SessionUpdate::PermissionResolved {
+                outcome: PermissionOutcome::Cancelled,
+                ..
+            }
+        )
+    })
+    .await;
+    let after = wait_for(&client, &id, |s| s.info.state == AgentState::Idle).await;
+    assert!(after.pending_permissions.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1724,6 +1912,7 @@ async fn titles_come_from_the_first_prompt_the_agent_and_the_user() {
                 title: None,
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap();
@@ -1964,6 +2153,7 @@ async fn a_new_chat_and_a_fork_carry_the_transcript_as_context() {
             session: source.clone(),
             through,
         }),
+        parent: None,
     };
     let prompts = |p: &ScriptedProvider| -> Vec<Vec<ContentBlock>> {
         p.calls()
@@ -2070,6 +2260,77 @@ async fn retry_sends_the_last_prompt_again() {
             Call::Prompt(vec![text("Fix it")])
         ]
     );
+}
+
+/// A session started by another (a Home chat's child, ADR 0057) records
+/// that parent: `sessions/create`, `list`, `get` and `changes` carry it,
+/// and it is still there after a daemon restart. An unknown parent is
+/// refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_childs_parent_is_kept_across_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("coqo.db");
+    let child_params = |parent: &SessionId| CreateSessionParams {
+        provider: "fake".into(),
+        cwd: "/work/app-feature".into(),
+        workspace: Some("ws-2".into()),
+        title: Some("Split the parser".into()),
+        mode: None,
+        from: None,
+        parent: Some(parent.clone()),
+    };
+    let (parent, child) = {
+        let d = daemon(SessionStore::open(&db).unwrap(), &ScriptedProvider::new());
+        let client = d.connect().await;
+        let parent = create(&client).await;
+        assert_eq!(parent.parent, None);
+        let mut changes = client
+            .subscribe::<Changes>(ChangesParams::default(), None)
+            .await
+            .unwrap();
+        let child = client
+            .request::<Create>(child_params(&parent.id))
+            .await
+            .unwrap();
+        assert_eq!(child.parent.as_ref(), Some(&parent.id));
+        assert_eq!(
+            next_change(&mut changes, &child.id).await.parent.as_ref(),
+            Some(&parent.id)
+        );
+        assert_eq!(
+            snapshot(&client, &child.id).await.info.parent.as_ref(),
+            Some(&parent.id)
+        );
+
+        let unknown = client
+            .request::<Create>(child_params(&SessionId("no-such-session".into())))
+            .await
+            .unwrap_err();
+        assert_eq!(app_error(unknown), app_codes::UNKNOWN_SESSION);
+        (parent.id, child.id)
+    };
+
+    let d = daemon(SessionStore::open(&db).unwrap(), &ScriptedProvider::new());
+    let client = d.connect().await;
+    let list = client
+        .request::<List>(ListSessionsParams::default())
+        .await
+        .unwrap();
+    // Both may have been updated in the same millisecond: compare as a set.
+    let parents: std::collections::BTreeMap<_, _> = list
+        .sessions
+        .iter()
+        .map(|s| (s.id.0.clone(), s.parent.clone()))
+        .collect();
+    assert_eq!(
+        parents,
+        [
+            (child.0.clone(), Some(parent.clone())),
+            (parent.0.clone(), None)
+        ]
+        .into()
+    );
+    assert_eq!(snapshot(&client, &child).await.info.parent, Some(parent));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2519,6 +2780,7 @@ mod skeleton_mode {
                 title: None,
                 mode: Some("default".into()),
                 from: None,
+                parent: None,
             })
             .await
             .unwrap();
@@ -3092,6 +3354,7 @@ async fn a_chat_started_from_another_sends_its_context_with_the_users_first_prom
                 session: old.clone(),
                 through: None,
             }),
+            parent: None,
         })
         .await
         .unwrap()

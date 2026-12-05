@@ -193,10 +193,9 @@ fn initialize_lists_the_writes_the_grant_opens() {
         methods(&launch(&[Permission::AlertsRaise])),
         ["mod/raiseAlert", "mod/resolveAlert"]
     );
-    // edits.propose is a known permission whose methods come with #939.
     assert_eq!(
         methods(&launch(&[Permission::EditsPropose])),
-        Vec::<String>::new()
+        ["mod/proposeEdit", "mod/withdrawProposal"]
     );
 }
 

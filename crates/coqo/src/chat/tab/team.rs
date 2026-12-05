@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The session panel's team card and the child's "Started by" line (ADR
+//! 0057, `docs/design/home.md`).
+//!
+//! A session that started others (their `SessionInfo::parent` is it) shows
+//! them in the **TEAM** card under its status card, grouped by project. A
+//! row has the child's state dot, title and how long it has been in its
+//! state; its branch and status line; its criteria and skeleton stage. A
+//! waiting row is tinted sand and says what it waits for. A click opens
+//! the child's chat in its own workspace ([`Shell::open_agent`]).
+//!
+//! The child's status card says "Started by <parent>" above its state
+//! pill, a link to the parent's chat.
+
+use std::collections::HashMap;
+
+use coqo_protocol::methods::{
+    agents::{AgentState, CriterionStatus, SessionId, SessionInfo},
+    skeletons::SkeletonState,
+    workspace::WorkspaceId,
+};
+use coqo_ui::{
+    ActiveTokens as _,
+    gpui::{
+        AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement as _,
+        ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+        div, prelude::FluentBuilder as _, px,
+    },
+    widgets::{TestSupportExt as _, section_label},
+};
+
+use super::ChatTab;
+use crate::{
+    activity::{AgentActivity, since},
+    agents::{AgentTarget, elapsed, title},
+    chat::state_color,
+    shell::Shell,
+    skeleton_status::{WorkspaceSkeletons, skeletons_for},
+    walkthrough::marks::{WorkspaceWalkthroughs, walkthroughs_for},
+    workspace::KnownWorkspaces,
+};
+
+/// What the card follows beyond the session list: the skeletons and
+/// walkthroughs of the workspaces the children work in.
+#[derive(Default)]
+pub(super) struct Team {
+    stores: HashMap<WorkspaceId, Stores>,
+    subscriptions: Vec<Subscription>,
+}
+
+struct Stores {
+    skeletons: Option<Entity<WorkspaceSkeletons>>,
+    walkthroughs: Option<Entity<WorkspaceWalkthroughs>>,
+}
+
+/// The stage a child is at, from its newest skeleton and whether it
+/// published a walkthrough: `Skeleton` while the skeleton is proposed or
+/// sent back, `Build` once it is approved, `Walkthrough` when the child
+/// is done and published one. Nothing when it has no skeleton.
+pub(crate) fn stage(
+    skeleton: Option<SkeletonState>,
+    walkthrough: bool,
+    state: AgentState,
+) -> Option<&'static str> {
+    if walkthrough && state == AgentState::Done {
+        return Some("Walkthrough");
+    }
+    match skeleton? {
+        SkeletonState::Proposed | SkeletonState::ChangesRequested => Some("Skeleton"),
+        SkeletonState::Approved => Some("Build"),
+        SkeletonState::Superseded | SkeletonState::Abandoned => None,
+    }
+}
+
+/// Open `session`'s chat in `workspace`: the window switches there, or
+/// the window that shows it is focused.
+pub(crate) fn open_chat(
+    workspace: Option<String>,
+    session: SessionId,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let handle = window.window_handle();
+    window.defer(cx, move |window, cx| {
+        let Some(shell) = Shell::of_window(handle, cx) else {
+            return;
+        };
+        shell.update(cx, |shell, cx| {
+            shell.open_agent(
+                workspace.map(WorkspaceId),
+                AgentTarget::Chat(session),
+                window,
+                cx,
+            );
+        });
+    });
+}
+
+impl ChatTab {
+    /// The open sessions this one started, most urgent first.
+    pub(crate) fn team(&self, cx: &App) -> Vec<SessionInfo> {
+        AgentActivity::global(cx)
+            .map(|a| {
+                a.read(cx)
+                    .children_of(&self.session)
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Follow the skeletons and walkthroughs of the children's workspaces.
+    pub(super) fn sync_team(&mut self, cx: &mut Context<Self>) {
+        for child in self.team(cx) {
+            let Some(id) = child.workspace.map(WorkspaceId) else {
+                continue;
+            };
+            if self.team.stores.contains_key(&id) {
+                continue;
+            }
+            let skeletons = skeletons_for(&id, cx);
+            if let Some(store) = &skeletons {
+                self.team
+                    .subscriptions
+                    .push(cx.observe(store, |_, _, cx| cx.notify()));
+            }
+            let walkthroughs = walkthroughs_for(&id, cx);
+            if let Some(store) = &walkthroughs {
+                self.team
+                    .subscriptions
+                    .push(cx.observe(store, |_, _, cx| cx.notify()));
+            }
+            self.team.stores.insert(
+                id,
+                Stores {
+                    skeletons,
+                    walkthroughs,
+                },
+            );
+        }
+    }
+
+    /// The child's stage (see [`stage`]).
+    fn stage_of(&self, child: &SessionInfo, cx: &App) -> Option<&'static str> {
+        let stores = self
+            .team
+            .stores
+            .get(&WorkspaceId(child.workspace.clone()?))?;
+        let skeleton = stores
+            .skeletons
+            .as_ref()
+            .and_then(|s| s.read(cx).latest_of(&child.id).map(|s| s.state));
+        let walkthrough = stores
+            .walkthroughs
+            .as_ref()
+            .is_some_and(|w| w.read(cx).latest_of(&child.id).is_some());
+        stage(skeleton, walkthrough, child.state)
+    }
+
+    /// The TEAM card, when the session has children.
+    pub(super) fn render_team(&self, cx: &App) -> Option<AnyElement> {
+        let team = self.team(cx);
+        if team.is_empty() {
+            return None;
+        }
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        let now = (self.clock)();
+        let known = KnownWorkspaces::global(cx);
+        // The project's name, and the worktree's (its branch's, as the rail
+        // shows it).
+        let place = |child: &SessionInfo| -> (String, String) {
+            let info = child
+                .workspace
+                .as_ref()
+                .and_then(|w| known.as_ref()?.read(cx).get(&WorkspaceId(w.clone())));
+            match info {
+                Some(w) => (
+                    w.project
+                        .as_ref()
+                        .map_or_else(|| w.name.clone(), |p| p.name.clone()),
+                    w.name.clone(),
+                ),
+                None => (String::new(), String::new()),
+            }
+        };
+        // Projects in the order their most urgent child comes.
+        type Group<'a> = (String, Vec<(usize, &'a SessionInfo, String)>);
+        let mut groups: Vec<Group> = Vec::new();
+        for (ix, child) in team.iter().enumerate() {
+            let (project, branch) = place(child);
+            match groups.iter_mut().find(|(name, _)| *name == project) {
+                Some((_, rows)) => rows.push((ix, child, branch)),
+                None => groups.push((project, vec![(ix, child, branch)])),
+            }
+        }
+        let mut card = div()
+            .id("chat-team")
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(px(14.))
+            .bg(p.panel_raised.hsla())
+            .text_size(m.text_sm)
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(section_label("Team", cx))
+                    .child(
+                        div()
+                            .id("chat-team-count")
+                            .test_support()
+                            .px_2()
+                            .py_1()
+                            .text_size(m.text_label)
+                            .text_color(p.text_subtle.hsla())
+                            .child(team.len().to_string()),
+                    ),
+            );
+        for (gix, (project, rows)) in groups.into_iter().enumerate() {
+            card = card.child(
+                div()
+                    .id(("chat-team-project", gix))
+                    .test_support()
+                    .px_2()
+                    .pt(px(4.))
+                    .text_size(m.text_label)
+                    .text_color(p.text_subtle.hsla())
+                    .child(project),
+            );
+            for (ix, child, branch) in rows {
+                card = card.child(self.render_team_row(ix, child, &branch, now, cx));
+            }
+        }
+        Some(card.into_any_element())
+    }
+
+    fn render_team_row(
+        &self,
+        ix: usize,
+        child: &SessionInfo,
+        branch: &str,
+        now: i64,
+        cx: &App,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        let waiting = child.state.needs_attention();
+        let status = child.status.as_ref().map(|s| match s.progress {
+            Some(pr) => format!("{} · {} of {}", s.text, pr.current, pr.total),
+            None => s.text.clone(),
+        });
+        let mut facts: Vec<String> = [Some(branch.to_owned()).filter(|b| !b.is_empty()), status]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !child.criteria.is_empty() {
+            let met = child
+                .criteria
+                .iter()
+                .filter(|c| c.status == CriterionStatus::Met)
+                .count();
+            facts.push(format!("criteria {met}/{}", child.criteria.len()));
+        }
+        facts.extend(self.stage_of(child, cx).map(str::to_owned));
+        let reason = waiting.then(|| {
+            let reason = child.state_reason.clone().filter(|r| !r.is_empty());
+            match (child.state, reason) {
+                (AgentState::NeedsInput, Some(r)) => format!("Asks: {r}"),
+                (AgentState::NeedsInput, None) => "Waiting for your answer".to_owned(),
+                (AgentState::NeedsPermission, Some(r)) => format!("Asks to: {r}"),
+                (AgentState::NeedsPermission, None) => "Waiting for your permission".to_owned(),
+                (_, Some(r)) => r,
+                (_, None) => "Needs your help to go on".to_owned(),
+            }
+        });
+        let (workspace, session) = (child.workspace.clone(), child.id.clone());
+        div()
+            .id(("chat-team-row", ix))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .px_2()
+            .py(px(6.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .when(waiting, |d| d.bg(p.panel_raised.mix(p.sand, 0.12).hsla()))
+            .hover(|d| d.bg(p.surface.hsla()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(state_color(child.state, p).hsla()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text.hsla())
+                            .child(title(child)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(m.text_label)
+                            .text_color(p.text_subtle.hsla())
+                            .child(elapsed(now - since(child))),
+                    ),
+            )
+            .when(!facts.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id(("chat-team-facts", ix))
+                        .test_support()
+                        .truncate()
+                        .pl(px(16.))
+                        .text_size(m.text_label)
+                        .text_color(p.text_muted.hsla())
+                        .child(facts.join(" · ")),
+                )
+            })
+            .when_some(reason, |d, reason| {
+                d.child(
+                    div()
+                        .id(("chat-team-reason", ix))
+                        .test_support()
+                        .truncate()
+                        .pl(px(16.))
+                        .text_size(m.text_label)
+                        .text_color(p.sand.mix(p.text, 0.45).hsla())
+                        .child(reason),
+                )
+            })
+            .on_click(move |_, window, cx| {
+                open_chat(workspace.clone(), session.clone(), window, cx);
+            })
+            .into_any_element()
+    }
+
+    /// "Started by <parent>" for the status card, when a session started
+    /// this one. The parent's title opens its chat while it is open.
+    pub(super) fn render_started_by(&self, cx: &App) -> Option<AnyElement> {
+        let parent = self.latest_info(cx)?.parent.clone()?;
+        let activity = AgentActivity::global(cx)?;
+        let activity = activity.read(cx);
+        let open = activity.info(&parent);
+        let name = match open {
+            Some(info) => title(info),
+            None => activity
+                .title_of(&parent)
+                .map_or_else(|| "a closed chat".to_owned(), str::to_owned),
+        };
+        let workspace = open.and_then(|i| i.workspace.clone());
+        let is_open = open.is_some();
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        Some(
+            div()
+                .id("chat-started-by")
+                .test_support()
+                .flex()
+                .gap(px(4.))
+                .px_1()
+                .text_size(m.text_label)
+                .text_color(p.text_subtle.hsla())
+                .child("Started by")
+                .child(
+                    div()
+                        .id("chat-started-by-link")
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
+                        .when(is_open, |d| {
+                            d.cursor_pointer()
+                                .text_color(p.blue.hsla())
+                                .hover(|d| d.underline())
+                                .on_click(move |_, window, cx| {
+                                    open_chat(workspace.clone(), parent.clone(), window, cx);
+                                })
+                        })
+                        .child(name),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stage_follows_the_skeleton_and_the_walkthrough() {
+        let busy = AgentState::Working;
+        assert_eq!(stage(None, false, busy), None);
+        assert_eq!(
+            stage(Some(SkeletonState::Proposed), false, busy),
+            Some("Skeleton")
+        );
+        assert_eq!(
+            stage(Some(SkeletonState::Approved), true, busy),
+            Some("Build")
+        );
+        assert_eq!(
+            stage(Some(SkeletonState::Approved), true, AgentState::Done),
+            Some("Walkthrough")
+        );
+        assert_eq!(stage(Some(SkeletonState::Abandoned), false, busy), None);
+    }
+}

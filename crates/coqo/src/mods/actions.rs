@@ -11,7 +11,8 @@
 //! - `open_url`: `https` and `http` only;
 //! - `open_tab` and `command`: the same mod's own only;
 //! - `open_settings`: Settings → Mods, at the mod's card;
-//! - `open_proposal`: not yet (#939); logged, and nothing happens.
+//! - `open_proposal`: one of the same mod's own proposed edits, in its
+//!   review tab (`super::proposal`, #939).
 //!
 //! A refused action does nothing but log and say so over the workbench.
 //! A mod can't act on its own: everything here answers a click or a
@@ -20,7 +21,7 @@
 use std::path::{Component, Path};
 
 use coqo_protocol::methods::editor::{Position, Range};
-use coqo_protocol::methods::mods::{self as mm, RunCommandParams};
+use coqo_protocol::methods::mods::{self as mm, ProposalId, RunCommandParams};
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceRoot};
 use coqo_protocol::modview::ViewAction;
 use coqo_protocol::modwire::ActionResult;
@@ -93,7 +94,7 @@ pub fn perform_value(action: Value, origin: &Origin, window: &mut Window, cx: &m
 }
 
 /// Log why `origin`'s action did nothing, and say so over the workbench.
-fn refuse(origin: &Origin, why: &str, window: &mut Window, cx: &mut App) {
+pub(super) fn refuse(origin: &Origin, why: &str, window: &mut Window, cx: &mut App) {
     eprintln!("coqo: mod {}: refused an action: {why}", origin.mod_id);
     let text = format!("{}: {why}", name_of(&origin.mod_id, cx));
     if let Some(nav) = Navigator::for_window(window, cx) {
@@ -187,11 +188,8 @@ fn try_perform(
             Ok(())
         }
         ViewAction::OpenProposal { proposal } => {
-            // Proposed edits open in the shared diff view with #939.
-            eprintln!(
-                "coqo: mod {}: open_proposal ({proposal}) isn't supported yet",
-                origin.mod_id
-            );
+            // Whose it is, the daemon knows: checked once it answers.
+            super::proposal::open_own(origin.clone(), ProposalId(proposal), window, cx);
             Ok(())
         }
     }

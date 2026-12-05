@@ -36,7 +36,10 @@
 //!   in a tight loop instead, `i` from 0;
 //! - `view/event` and `command/run`: answer `{ action }` (`action`, or
 //!   none); never with `silent: true`; exit with code 1 when the event's
-//!   `id` or the command is `exitOn`;
+//!   `id` or the command is `exitOn`. With `propose` (`mod/proposeEdit`'s
+//!   params), it first proposes that edit, reports the answer as
+//!   `answer propose <outcome>`, and answers with the action
+//!   `open_proposal` for it;
 //! - `shutdown`: answers `{}`.
 //!
 //! `tools` logs `got <method> <params>` like `views`, then answers
@@ -145,6 +148,8 @@ struct Views {
     silent: bool,
     #[serde(default)]
     exit_on: Option<String>,
+    #[serde(default)]
+    propose: Option<Value>,
 }
 
 fn main() -> ExitCode {
@@ -351,8 +356,9 @@ fn run() -> Result<ExitCode, String> {
                 std::thread::park();
             },
             Step::Views(views) => {
-                for line in stdin.by_ref() {
-                    serve_views(&views, &line.map_err(io)?).map_err(io)?;
+                while let Some(line) = stdin.next() {
+                    serve_views(&views, &line.map_err(io)?, &mut stdin, &mut next_id)
+                        .map_err(io)?;
                 }
                 return Ok(ExitCode::SUCCESS);
             }
@@ -381,8 +387,44 @@ fn render(instance: &Value, tree: &Value, title: Option<&String>) -> std::io::Re
     send(&json!({ "jsonrpc": "2.0", "method": "view/render", "params": params }))
 }
 
+/// Send `method` with `params` and wait for its answer, handling what
+/// else comes meanwhile as `serve` does; report the outcome as `answer
+/// <label> <outcome>` and return it.
+fn call_and_wait(
+    method: &str,
+    params: &Value,
+    label: &str,
+    stdin: &mut impl Iterator<Item = std::io::Result<String>>,
+    next_id: &mut i64,
+) -> std::io::Result<Value> {
+    let id = *next_id;
+    *next_id += 1;
+    send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+    for line in stdin.by_ref() {
+        let message: Value = serde_json::from_str(&line?).unwrap_or_default();
+        let Some(answer) = handle(message)? else {
+            continue;
+        };
+        if answer["id"].as_i64() != Some(id) {
+            continue;
+        }
+        let outcome = match answer.get("error") {
+            Some(error) => json!({ "error": error }),
+            None => json!({ "result": answer["result"] }),
+        };
+        report(&format!("answer {label} {outcome}"))?;
+        return Ok(outcome);
+    }
+    Ok(Value::Null)
+}
+
 /// One message read by a `views` step.
-fn serve_views(views: &Views, line: &str) -> std::io::Result<()> {
+fn serve_views(
+    views: &Views,
+    line: &str,
+    stdin: &mut impl Iterator<Item = std::io::Result<String>>,
+    next_id: &mut i64,
+) -> std::io::Result<()> {
     let message: Value = serde_json::from_str(line).unwrap_or_default();
     let Some(method) = message["method"].as_str() else {
         return Ok(());
@@ -423,6 +465,13 @@ fn serve_views(views: &Views, line: &str) -> std::io::Result<()> {
             let what = params["id"].as_str().or(params["command"].as_str());
             if what.is_some() && what == views.exit_on.as_deref() {
                 std::process::exit(1);
+            }
+            if let Some(propose) = &views.propose {
+                let outcome = call_and_wait("mod/proposeEdit", propose, "propose", stdin, next_id)?;
+                let proposal = &outcome["result"]["proposal"];
+                return answer(
+                    json!({ "action": { "type": "open_proposal", "proposal": proposal } }),
+                );
             }
             if !views.silent {
                 let result = views

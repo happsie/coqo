@@ -95,6 +95,7 @@ async fn status_items_show_what_the_mod_sets_until_it_stops() {
             icon: Some("file-text".into()),
             tooltip: Some("3 notes in this workspace".into()),
             on_click: Some(json!({ "type": "command", "id": "open" })),
+            workspace: None,
         }]
     );
 
@@ -154,5 +155,82 @@ async fn status_items_show_what_the_mod_sets_until_it_stops() {
         Some(coqo_protocol::codes::FORBIDDEN),
         "{err}"
     );
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_items_set_for_a_workspace_are_that_workspaces_until_it_closes() {
+    use coqo_protocol::methods::workspace::{self as wsm, WorkspaceParams};
+
+    let env = Env::new();
+    let mut ids = Vec::new();
+    let d = env.start().await;
+    for name in ["a", "b", "c"] {
+        let dir = env.tmp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        ids.push(open(&d, &dir).await.id);
+    }
+    let [a, b, c] = [&ids[0], &ids[1], &ids[2]];
+    let mut items = Items::follow(&d).await;
+
+    // A global value, one for A and B, and C's set and then hidden.
+    let script = tools_script(vec![
+        set(json!({ "item": "count", "text": "all" })),
+        set(json!({ "item": "count", "text": "a-3", "workspace": a.0 })),
+        set(json!({ "item": "count", "text": "b-5", "workspace": b.0 })),
+        set(json!({ "item": "count", "text": "c-1", "workspace": c.0 })),
+        set(json!({ "item": "count", "text": "", "workspace": c.0 })),
+    ]);
+    super::host::turn_on(&d, &tools_mod(&env, &script)).await;
+    let by_workspace = |items: &[ModStatusContent]| -> Vec<(Option<String>, String)> {
+        let mut v: Vec<_> = items
+            .iter()
+            .map(|i| (i.workspace.clone(), i.text.clone()))
+            .collect();
+        v.sort();
+        v
+    };
+    let expect = |rows: &[(
+        Option<&coqo_protocol::methods::workspace::WorkspaceId>,
+        &str,
+    )]| {
+        let mut v: Vec<_> = rows
+            .iter()
+            .map(|(w, t)| (w.map(|w| w.0.clone()), (*t).to_owned()))
+            .collect();
+        v.sort();
+        v
+    };
+    // C's `""` is kept as an entry that hides the item in C.
+    let now = items
+        .until(|i| i.len() == 4 && i.iter().any(|x| x.text.is_empty()))
+        .await;
+    assert_eq!(
+        by_workspace(now),
+        expect(&[
+            (None, "all"),
+            (Some(a), "a-3"),
+            (Some(b), "b-5"),
+            (Some(c), "")
+        ])
+    );
+
+    // B's value goes with B; the rest stays.
+    d.client
+        .request::<wsm::Close>(WorkspaceParams { id: b.clone() })
+        .await
+        .unwrap();
+    let now = items.until(|i| i.len() == 3).await;
+    assert_eq!(
+        by_workspace(now),
+        expect(&[(None, "all"), (Some(a), "a-3"), (Some(c), "")])
+    );
+    // So do the values of a removed workspace.
+    d.client
+        .request::<wsm::Remove>(WorkspaceParams { id: a.clone() })
+        .await
+        .unwrap();
+    let now = items.until(|i| i.len() == 2).await;
+    assert_eq!(by_workspace(now), expect(&[(None, "all"), (Some(c), "")]));
     d.stop().await;
 }

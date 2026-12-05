@@ -26,6 +26,7 @@
 
 pub mod actions;
 pub mod log;
+pub mod proposal;
 pub mod status;
 pub mod surface;
 pub mod tab;
@@ -118,6 +119,9 @@ pub fn init(cx: &mut App) {
     register_tab_kind(cx, log::KIND, |state, window, cx| {
         log::restore(state, window, cx)
     });
+    register_tab_kind(cx, proposal::KIND, |state, window, cx| {
+        Some(proposal::restore(state, window, cx))
+    });
     crate::shell::window_actions::register(cx, "mods", |el, cx| {
         el.on_action(cx.listener(|_, action: &RunModCommand, window, cx| {
             if action.mod_id.is_empty() {
@@ -160,7 +164,9 @@ pub struct Mods {
     /// What is registered now, by mod.
     registered: HashMap<String, Contributed>,
     /// What the running mods' status items show, by (mod, item).
-    status: HashMap<(String, String), ModStatusContent>,
+    /// An entry with a `workspace` is that workspace's; one with an empty
+    /// text hides the item there.
+    status: HashMap<(String, String, Option<String>), ModStatusContent>,
     _fetch: Option<Task<()>>,
     _follow: Option<Task<()>>,
     _status: Option<Task<()>>,
@@ -246,9 +252,23 @@ impl Mods {
         }));
     }
 
-    /// What item `item` of mod `mod_id` shows; `None` when nothing.
-    pub fn status(&self, mod_id: &str, item: &str) -> Option<&ModStatusContent> {
-        self.status.get(&(mod_id.to_owned(), item.to_owned()))
+    /// What item `item` of mod `mod_id` shows in a window on `workspace`
+    /// (`None`: no workspace); `None` when nothing. The workspace's own
+    /// value wins over the global one, and an empty one hides the item.
+    pub fn status(
+        &self,
+        mod_id: &str,
+        item: &str,
+        workspace: Option<&str>,
+    ) -> Option<&ModStatusContent> {
+        let get = |ws: Option<&str>| {
+            self.status
+                .get(&(mod_id.to_owned(), item.to_owned(), ws.map(str::to_owned)))
+        };
+        workspace
+            .and_then(|ws| get(Some(ws)))
+            .or_else(|| get(None))
+            .filter(|c| !c.text.is_empty())
     }
 
     /// Follow `mods/statusItems`: each event is the whole set.
@@ -280,7 +300,7 @@ impl Mods {
     pub fn set_status(&mut self, items: Vec<ModStatusContent>, cx: &mut Context<Self>) {
         let status: HashMap<_, _> = items
             .into_iter()
-            .map(|i| ((i.mod_id.clone(), i.item.clone()), i))
+            .map(|i| ((i.mod_id.clone(), i.item.clone(), i.workspace.clone()), i))
             .collect();
         if status == self.status {
             return;
@@ -336,7 +356,8 @@ impl Mods {
                         let target = surface::ViewTarget::pane(&mod_id, &pane);
                         cx.new(|cx| surface::ModSurface::new(target, window, cx))
                             .into()
-                    }),
+                    })
+                    .from_mod(),
                 );
             }
             for id in c.commands.keys() {

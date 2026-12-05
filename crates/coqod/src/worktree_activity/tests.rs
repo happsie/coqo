@@ -170,6 +170,7 @@ impl Harness {
                 title: Some("Volume discount".into()),
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap()

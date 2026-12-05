@@ -16,10 +16,15 @@
 //! - a line that isn't a JSON-RPC message (a stray `console.log`) goes to
 //!   the log as `stdout` and is dropped;
 //! - a late answer to a request that timed out is dropped.
+//!
+//! The host's `initialize` holds the channel once answered
+//! ([`ModConn::call_holding`]): nothing the mod wrote after its answer is
+//! read until the host has registered the process, so what the mod asks
+//! first is handled with the process already found by its id (#1010).
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -143,8 +148,16 @@ pub(crate) fn human(d: Duration) -> String {
     }
 }
 
+/// A request waiting for its answer.
+struct Waiting {
+    answer: oneshot::Sender<Result<Value, ErrorObject>>,
+    /// Once the answer is delivered, nothing more is read from the mod
+    /// until this resolves ([`ModConn::call_holding`]).
+    hold: Option<oneshot::Receiver<()>>,
+}
+
 /// Requests waiting for their answer; `None` once the channel closed.
-type Pending = Option<HashMap<i64, oneshot::Sender<Result<Value, ErrorObject>>>>;
+type Pending = Option<HashMap<i64, Waiting>>;
 
 /// One mod process's JSON-RPC channel. Cheap to share as `Arc`.
 pub struct ModConn {
@@ -162,6 +175,29 @@ pub struct ModConn {
     /// Set by a handler while it takes a request ([`Self::after_answer`]):
     /// fired once the answer is written.
     answered: Mutex<Option<oneshot::Sender<()>>>,
+    /// Requests for a user's gesture (`view/event`, `command/run`) waiting
+    /// for the mod's answer ([`Self::answering_gesture`]).
+    gestures: AtomicUsize,
+}
+
+/// The requests that carry a user's gesture to the mod: what it does
+/// while it answers one, it does for the user.
+const GESTURES: &[&str] = &["view/event", "command/run"];
+
+/// Counts one gesture request while it waits for its answer.
+struct Gesture<'a>(&'a AtomicUsize);
+
+impl<'a> Gesture<'a> {
+    fn enter(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::AcqRel);
+        Self(count)
+    }
+}
+
+impl Drop for Gesture<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl fmt::Debug for ModConn {
@@ -196,6 +232,7 @@ impl ModConn {
             closed: CancellationToken::new(),
             close_stdin: CancellationToken::new(),
             answered: Mutex::new(None),
+            gestures: AtomicUsize::new(0),
         });
         tokio::spawn(write_lines(io.stdin, rx, conn.close_stdin.clone()));
         tokio::spawn(read_lines(Arc::clone(&conn), io.stdout, wiring));
@@ -244,6 +281,13 @@ impl ModConn {
         self.closed.cancelled().await;
     }
 
+    /// Whether the mod is answering a user's gesture now: a `view/event`
+    /// or `command/run` waits for its answer. What it asks for meanwhile
+    /// (a proposed edit) is for the user who clicked.
+    pub fn answering_gesture(&self) -> bool {
+        self.gestures.load(Ordering::Acquire) > 0
+    }
+
     /// Send a request and wait up to `timeout` for its answer.
     pub async fn request(
         &self,
@@ -251,6 +295,21 @@ impl ModConn {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, CallError> {
+        self.request_holding(method, params, timeout, None).await
+    }
+
+    /// [`Self::request`]; with `hold`, nothing the mod sends after the
+    /// answer is read until `hold` resolves (sent or dropped).
+    async fn request_holding(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        hold: Option<oneshot::Receiver<()>>,
+    ) -> Result<Value, CallError> {
+        let _gesture = GESTURES
+            .contains(&method)
+            .then(|| Gesture::enter(&self.gestures));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {
@@ -258,7 +317,7 @@ impl ModConn {
             let Some(pending) = pending.as_mut() else {
                 return Err(CallError::Closed);
             };
-            pending.insert(id, tx);
+            pending.insert(id, Waiting { answer: tx, hold });
         }
         let sent = self.send(&Message::Request(Request {
             id: Id::Number(id),
@@ -286,9 +345,32 @@ impl ModConn {
         params: M::Params,
         timeout: Duration,
     ) -> Result<M::Result, CallError> {
+        self.call_with::<M>(params, timeout, None).await
+    }
+
+    /// [`Self::call`], and once the answer is in, read nothing more from
+    /// the mod until `hold` resolves (sent or dropped): the handshake's
+    /// `initialize`, so the host registers the process before anything the
+    /// mod sends after its answer is handled. If the call fails, nothing is
+    /// held.
+    pub(crate) async fn call_holding<M: Method>(
+        &self,
+        params: M::Params,
+        timeout: Duration,
+        hold: oneshot::Receiver<()>,
+    ) -> Result<M::Result, CallError> {
+        self.call_with::<M>(params, timeout, Some(hold)).await
+    }
+
+    async fn call_with<M: Method>(
+        &self,
+        params: M::Params,
+        timeout: Duration,
+        hold: Option<oneshot::Receiver<()>>,
+    ) -> Result<M::Result, CallError> {
         let params =
             serde_json::to_value(params).map_err(|e| CallError::BadResult(e.to_string()))?;
-        let result = self.request(M::NAME, params, timeout).await?;
+        let result = self.request_holding(M::NAME, params, timeout, hold).await?;
         serde_json::from_value(result).map_err(|e| CallError::BadResult(e.to_string()))
     }
 
@@ -346,15 +428,20 @@ impl ModConn {
         self.closed.cancel();
     }
 
-    /// One line from the mod. `Err` is a protocol violation.
-    fn receive(self: &Arc<Self>, line: &[u8], wiring: &Wiring) -> Result<(), String> {
+    /// One line from the mod: `Ok(Some(hold))` when nothing more may be
+    /// read until `hold` resolves; `Err` is a protocol violation.
+    fn receive(
+        self: &Arc<Self>,
+        line: &[u8],
+        wiring: &Wiring,
+    ) -> Result<Option<oneshot::Receiver<()>>, String> {
         let message = serde_json::from_slice::<Value>(line)
             .ok()
             .and_then(|v| serde_json::from_value::<Message>(v).ok());
         let Some(message) = message else {
             let text = String::from_utf8_lossy(line);
             wiring.log.push(ModLogSource::Stdout, None, &text);
-            return Ok(());
+            return Ok(None);
         };
         match message {
             Message::Response(Response { id, outcome }) => {
@@ -367,8 +454,11 @@ impl ModConn {
                 };
                 let waiting = self.pending().as_mut().and_then(|p| p.remove(&sent));
                 match waiting {
-                    Some(tx) => {
-                        let _ = tx.send(outcome);
+                    Some(Waiting { answer, hold }) => {
+                        // A call that gave up meanwhile holds nothing.
+                        if answer.send(outcome).is_ok() {
+                            return Ok(hold);
+                        }
                     }
                     // Answered after its call gave up, or twice: dropped.
                     None => {
@@ -414,7 +504,7 @@ impl ModConn {
                 });
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -492,7 +582,15 @@ async fn read_lines(conn: Arc<ModConn>, stdout: ChildStdout, wiring: Wiring) {
             Ok(Line::End) => break,
             Ok(Line::TooLong) => Some("it wrote a line over 4 MiB on stdout".to_owned()),
             Ok(Line::Text) if buf.iter().all(u8::is_ascii_whitespace) => None,
-            Ok(Line::Text) => conn.receive(&buf, &wiring).err(),
+            Ok(Line::Text) => match conn.receive(&buf, &wiring) {
+                Ok(Some(hold)) => {
+                    // Released, or dropped by a host that moved on.
+                    let _ = hold.await;
+                    None
+                }
+                Ok(None) => None,
+                Err(why) => Some(why),
+            },
             Err(e) => {
                 tracing::debug!(target: "mod", id = %conn.id(), error = %e, "reading stdout failed");
                 break;

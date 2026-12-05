@@ -32,7 +32,7 @@ use coqo_ui::{
 
 use super::{
     AgentTarget, Confirm, Detail, Group, KEY_CONTEXT, KIND, SelectNext, SelectPrev,
-    WAITING_FOR_SKELETON, badge, criteria_line, detail, group, meta, ordered, questions_of,
+    WAITING_FOR_SKELETON, badge, criteria_line, detail, group, meta, nest, ordered, questions_of,
     target_of, title, walkthrough_line, workspace_name,
 };
 use crate::{
@@ -308,16 +308,31 @@ impl AgentsTab {
         cx.notify();
     }
 
-    /// The sessions as listed, top to bottom.
+    /// The sessions as listed, top to bottom: children follow their parent.
     pub fn rows(&self, cx: &App) -> Vec<SessionInfo> {
+        self.nested_rows(cx).into_iter().map(|(s, _)| s).collect()
+    }
+
+    /// [`Self::rows`], with whether each is indented under its parent.
+    fn nested_rows(&self, cx: &App) -> Vec<(SessionInfo, bool)> {
         AgentActivity::global(cx)
             .map(|a| {
-                ordered(a.read(cx).sessions())
-                    .into_iter()
-                    .cloned()
-                    .collect()
+                nest(
+                    ordered(a.read(cx).sessions())
+                        .into_iter()
+                        .cloned()
+                        .collect(),
+                )
             })
             .unwrap_or_default()
+    }
+
+    /// Whether row `ix` is listed under its parent (a test hook).
+    #[cfg(test)]
+    pub fn is_nested(&self, session: &SessionId, cx: &App) -> bool {
+        self.nested_rows(cx)
+            .into_iter()
+            .any(|(s, nested)| &s.id == session && nested)
     }
 
     /// The selected session.
@@ -663,6 +678,7 @@ impl AgentsTab {
         &self,
         ix: usize,
         info: &SessionInfo,
+        nested: bool,
         now: i64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -845,6 +861,19 @@ impl AgentsTab {
         );
 
         let row = info.clone();
+        // A child whose parent is closed stands alone and says who started it.
+        let meta = match &info.parent {
+            Some(parent) if !nested => {
+                let by = AgentActivity::global(cx)
+                    .and_then(|a| a.read(cx).title_of(parent).map(str::to_owned))
+                    .unwrap_or_else(|| "a closed chat".to_owned());
+                format!(
+                    "{} · Started by {by}",
+                    meta(info, &self.provider(&info.provider), now)
+                )
+            }
+            _ => meta(info, &self.provider(&info.provider), now),
+        };
         div()
             .id(("agents-row", ix))
             .test_support()
@@ -955,7 +984,7 @@ impl AgentsTab {
                     .flex_none()
                     .text_size(px(12.))
                     .text_color(p.text_muted.hsla())
-                    .child(meta(info, &self.provider(&info.provider), now)),
+                    .child(meta),
             )
             .child(actions)
             .into_any_element()
@@ -986,10 +1015,28 @@ impl Render for AgentsTab {
         let now = now_ms();
         let rows = self.rows(cx);
         let facts = self.facts(&rows, now);
-        let cards: Vec<AnyElement> = rows
+        let nested = self.nested_rows(cx);
+        let guide = cx.tokens().palette.surface_strong;
+        let cards: Vec<AnyElement> = nested
             .iter()
             .enumerate()
-            .map(|(ix, info)| self.render_row(ix, info, now, cx))
+            .map(|(ix, (info, nested))| {
+                let row = self.render_row(ix, info, *nested, now, cx);
+                if !*nested {
+                    return row;
+                }
+                // Indented 16 px, with a hairline guide down its left.
+                div()
+                    .id(("agents-child", ix))
+                    .test_support()
+                    .flex()
+                    .ml(px(16.))
+                    .border_l_1()
+                    .border_color(guide.hsla())
+                    .pl(px(10.))
+                    .child(div().flex_1().min_w_0().child(row))
+                    .into_any_element()
+            })
             .collect();
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
@@ -1085,6 +1132,7 @@ mod unit_tests {
             ],
             suggested_rule: None,
             questions: Vec::new(),
+            detail: None,
         };
         assert_eq!(permission_option(&request, true).as_deref(), Some("once"));
         assert_eq!(permission_option(&request, false).as_deref(), Some("no"));

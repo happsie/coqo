@@ -416,6 +416,7 @@ fn session_in(ws: WorkspaceId, daemon: &AgentDaemon, project: &Path) -> SessionI
                 title: Some("Partial refunds".into()),
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap()

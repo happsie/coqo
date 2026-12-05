@@ -4,7 +4,9 @@
 //! integration"): what the mod last set with `status/set`, from
 //! `mods/statusItems`, drawn like Coqo's own items: one compact line, an
 //! optional icon, the text in its tone, the details in the tooltip. An
-//! item the mod hasn't set (or set to `""`) draws nothing. A click performs
+//! item the mod hasn't set (or set to `""`) draws nothing. A value set
+//! for a workspace (#1000) shows only in windows on it and wins there over
+//! the global one. A click performs
 //! its `onClick` in this window, through the same rules as a view's
 //! actions ([`actions`](super::actions)).
 
@@ -55,8 +57,14 @@ fn colour(tone: Option<Tone>, p: &Palette) -> Option<Rgb> {
 
 /// Draw item `item` of mod `mod_id` as it was last set.
 pub fn render(mod_id: &str, item: &str, window: &mut Window, cx: &mut App) -> AnyElement {
-    let Some(content) = Mods::global(cx).and_then(|m| m.read(cx).status(mod_id, item).cloned())
-    else {
+    // This window's workspace: its own value wins over the global one.
+    let workspace =
+        Workspaces::for_window(window, cx).and_then(|w| w.read(cx).current().map(|c| c.id.clone()));
+    let Some(content) = Mods::global(cx).and_then(|m| {
+        m.read(cx)
+            .status(mod_id, item, workspace.as_ref().map(|w| w.0.as_str()))
+            .cloned()
+    }) else {
         return Empty.into_any_element();
     };
     let p = cx.tokens().palette.clone();
@@ -71,8 +79,7 @@ pub fn render(mod_id: &str, item: &str, window: &mut Window, cx: &mut App) -> An
     let click = content.on_click.clone();
     let origin = Origin {
         mod_id: mod_id.to_owned(),
-        workspace: Workspaces::for_window(window, cx)
-            .and_then(|w| w.read(cx).current().map(|c| c.id.clone())),
+        workspace,
     };
     div()
         .id(SharedString::from(item_id(mod_id, item)))

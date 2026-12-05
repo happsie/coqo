@@ -26,6 +26,7 @@ tracing = "0.1"
 coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+coqo-mods = { path = "../mods" }
 coqo-protocol = { path = "../protocol" }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tempfile = "3"

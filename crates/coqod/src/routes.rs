@@ -40,8 +40,8 @@ use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
     agents, alerts, code_hosts, file_ops, inbox, intellisense, langservers, lsp, lsp_tools,
-    methods, mods, path_moves, pr_create, pr_view, pr_walkthrough, pr_worktree, scratch, secrets,
-    terminal, themes, updates,
+    methods, mods, orchestrator, path_moves, pr_create, pr_view, pr_walkthrough, pr_worktree,
+    scratch, secrets, terminal, themes, updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -77,6 +77,13 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         ctx.shutdown.clone(),
     );
     let router = settings::register(router, Arc::clone(&settings_service));
+    // Home (ADR 0057): there before the first client asks for the list.
+    crate::home::keep(
+        &workspaces,
+        &settings_service,
+        ctx.data.clone(),
+        ctx.shutdown.clone(),
+    );
     // Mods (ADR 0055): the lock and the installed mods' manifests (#924),
     // run by the mod host (#926). The daemon stops them as it exits. Their
     // views, events and commands go through the view router (#927); the
@@ -90,6 +97,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let mcp_tool_service = McpToolService::new();
     let mod_tools = mods::ModTools::new(&mcp_tool_service, ctx.mod_host.tool_timeout);
     let status_items = mods::StatusItems::new();
+    // A closed workspace's status values go with it (#1000).
+    status_items.follow_closings(workspaces.closings(), ctx.shutdown.clone());
     // Mods' writes (#938): served once the services below exist.
     let mod_writes = Arc::new(mods::ModWrites::default());
     let source: Arc<dyn mods::ModSettingsSource> = Arc::new(Arc::clone(&mod_settings));
@@ -138,6 +147,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         });
     }
     let router = mods::register(router, Arc::clone(&mods));
+    // Mods' proposed edits (#939): reviewed and resolved by the user.
+    let router = mods::writes::register_proposals(router, Arc::clone(&mod_writes));
     let router = mods::views::register(router, views);
     let router = mods::status::register(router, status_items);
     // Browsing mods on GitHub (#936): with the signed-in account's token.
@@ -238,6 +249,17 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(Arc::clone(&moves)),
     ));
     let router = skeletons::register(router, Arc::clone(&skeletons));
+    // The orchestrator's tools (ADR 0057, epic #986): daemon tools scoped
+    // by the caller's workspace, so they add no session routes.
+    // Bound, not a temporary, so other services can share it.
+    let orchestrator_cx = orchestrator::Orchestrator::new(
+        Arc::clone(&workspaces),
+        sessions.clone(),
+        Arc::clone(&git_service),
+        Arc::clone(&skeletons),
+        Arc::clone(&settings_service),
+    );
+    orchestrator::register(&mcp_tool_service, &orchestrator_cx);
     let alert_service = alerts::open(ctx, sessions.clone(), Arc::clone(&questions), skeletons)?;
     let router = alerts::register(router, Arc::clone(&alert_service));
     questions

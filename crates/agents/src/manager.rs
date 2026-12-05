@@ -42,12 +42,13 @@ use coqo_kernel::BoxFuture;
 use coqo_protocol::methods::agents::{
     AgentQuestionKind, AgentState, AgentStatus, AgentTools, ChatCommandParams, ChatCommandResult,
     ConfigValue, ContentBlock, CreateSessionParams, CriterionAuthor, EDITOR_TOOLS_SERVER,
-    EditorTools, ImageResult, ListSessionsParams, ModeChange, PermissionOptionKind,
-    PermissionOutcome, PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId,
-    PromptResult, PromptSource, ProviderInfo, QuestionAnswer, RunActionParams, SessionId,
-    SessionInfo, SessionList, SessionOrigin, SessionSnapshot, SessionUpdate, SetCriteriaParams,
-    SetStatusParams, SkippedSession, StartFrom, StatusProgress, StopReason, ToolCallUpdate,
-    ToolKind, WorktreeActivity, current_mode, mode_change,
+    EditorTools, ImageResult, ListSessionsParams, ModeChange, PermissionDetail,
+    PermissionOptionKind, PermissionOutcome, PermissionRequest, PermissionRequestId,
+    PermissionRule, PermissionRuleId, PromptResult, PromptSource, ProviderInfo, QuestionAnswer,
+    RuleDecision, RunActionParams, SessionId, SessionInfo, SessionList, SessionOrigin,
+    SessionSnapshot, SessionUpdate, SetCriteriaParams, SetStatusParams, SkippedSession, StartFrom,
+    StatusProgress, StopReason, ToolCallUpdate, ToolKind, WorktreeActivity, current_mode,
+    mode_change,
 };
 use coqo_protocol::methods::questions::Question;
 use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};
@@ -66,7 +67,7 @@ use crate::provider::{
     WorkspaceContext,
 };
 use crate::registry::ProviderRegistry;
-use crate::rules::{self, Subject};
+use crate::rules::{self, Subject, ToolFacts};
 use crate::state::{self, Event, Tracked};
 use crate::store::{SessionStore, StoredSession, TitleSource};
 use crate::title;
@@ -439,14 +440,7 @@ impl Inner {
         tool_call: Option<&ToolCallUpdate>,
     ) -> Option<(String, Subject)> {
         let workspace = st.info().workspace.clone()?;
-        let tool_call = tool_call?;
-        let mut facts = st
-            .fold
-            .tools
-            .get(&tool_call.id)
-            .cloned()
-            .unwrap_or_default();
-        facts.apply(tool_call);
+        let facts = tool_facts(st, tool_call?);
         let roots = match self.store.workspace_roots(&workspace) {
             Ok(roots) => rules::canonical_roots(roots),
             Err(e) => {
@@ -456,6 +450,30 @@ impl Inner {
         };
         let subject = Subject::of(&facts, &roots, Path::new(&st.info().cwd))?;
         Some((workspace, subject))
+    }
+
+    /// Shows `request` to the user and makes the session wait for the
+    /// answer (`needs_permission`, or `needs_input` for questions): the
+    /// returned receiver gets it when [`Self::resolve`] runs.
+    fn ask_user(
+        &self,
+        s: &Session,
+        st: &mut SessionState,
+        request: PermissionRequest,
+    ) -> Result<oneshot::Receiver<PermissionOutcome>> {
+        let id = request.id;
+        let (tx, rx) = oneshot::channel();
+        let result = self
+            .record(s, st, SessionUpdate::PermissionRequested(request))
+            .and_then(|_| {
+                st.waiters.insert(id, tx);
+                self.settle(s, st)
+            });
+        if let Err(e) = result {
+            st.waiters.remove(&id);
+            return Err(e);
+        }
+        Ok(rx)
     }
 
     /// Resolves every pending permission request as cancelled.
@@ -914,6 +932,21 @@ impl EventSink for Sink {
         if st.replaying || st.info().closed {
             return cancelled();
         }
+        // Tools Coqo always allows (`rules::ALWAYS_ALLOWED`) are answered
+        // without a card or a trace: the harness asked, but Coqo has
+        // nothing to ask the user. Never the agent's questions.
+        if ask.questions.is_empty()
+            && ask
+                .tool_call
+                .as_ref()
+                .is_some_and(|call| rules::always_allowed(&tool_facts(&st, call)))
+            && let Some(allow) = rules::option_for(RuleDecision::Allow, &ask.options)
+        {
+            let option_id = allow.id.clone();
+            return Box::pin(std::future::ready(PermissionOutcome::Selected {
+                option_id,
+            }));
+        }
         // Rules answer permissions, never the agent's questions.
         let subject = if ask.questions.is_empty() {
             inner.rule_subject(&st, ask.tool_call.as_ref())
@@ -927,6 +960,7 @@ impl EventSink for Sink {
             options: ask.options,
             suggested_rule: subject.as_ref().and_then(|(_, subject)| subject.suggest()),
             questions: ask.questions,
+            detail: None,
         };
         let id = request.id;
         // `always`: no file edit before a skeleton is approved. A plain
@@ -991,18 +1025,13 @@ impl EventSink for Sink {
             }
             return Box::pin(std::future::ready(outcome));
         }
-        let (tx, rx) = oneshot::channel();
-        let result = inner
-            .record(s, &mut st, SessionUpdate::PermissionRequested(request))
-            .and_then(|_| {
-                st.waiters.insert(id, tx);
-                inner.settle(s, &mut st)
-            });
-        if let Err(e) = result {
-            tracing::error!(session = %s.id, error = %e, "cannot record a permission request");
-            st.waiters.remove(&id);
-            return cancelled();
-        }
+        let rx = match inner.ask_user(s, &mut st, request) {
+            Ok(rx) => rx,
+            Err(e) => {
+                tracing::error!(session = %s.id, error = %e, "cannot record a permission request");
+                return cancelled();
+            }
+        };
         let answer = async move { rx.await.unwrap_or(PermissionOutcome::Cancelled) };
         let Some(withdrawn) = withdrawn else {
             return Box::pin(answer);
@@ -1031,6 +1060,41 @@ impl EventSink for Sink {
         }
         if let Err(e) = inner.report(s, &mut st, state, reason) {
             tracing::error!(session = %s.id, error = %e, "cannot record a state change");
+        }
+    }
+}
+
+/// A request [`SessionManager::ask`] waits on. Dropped, answered or not,
+/// it takes the request back if it still waits, and outside a turn gives
+/// the session back the state it had before the card.
+struct Asked {
+    inner: Weak<Inner>,
+    session: Arc<Session>,
+    id: PermissionRequestId,
+    /// The state before the request, when no turn ran.
+    before: Option<Tracked>,
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        inner.withdraw(&self.session, self.id);
+        let Some(before) = self.before.take() else {
+            return;
+        };
+        let s = &self.session;
+        let mut st = lock(&s.state);
+        // Settling made it `working`; nothing runs, so put it back.
+        let settled = st.turn.is_none()
+            && st.fold.pending.is_empty()
+            && st.info().state == AgentState::Working;
+        if inner.stopped.load(Ordering::SeqCst) || st.info().closed || !settled {
+            return;
+        }
+        if let Err(e) = inner.transition(s, &mut st, Event::Restored(before)) {
+            tracing::error!(session = %s.id, error = %e, "cannot restore the state after a question");
         }
     }
 }
@@ -1111,6 +1175,19 @@ fn check_answers(
         return Err(format!("question {:?} must be answered", q.id));
     }
     Ok(())
+}
+
+/// What the session knows of `tool_call`: the call as reported, updated by
+/// the request's own report of it.
+fn tool_facts(st: &SessionState, tool_call: &ToolCallUpdate) -> ToolFacts {
+    let mut facts = st
+        .fold
+        .tools
+        .get(&tool_call.id)
+        .cloned()
+        .unwrap_or_default();
+    facts.apply(tool_call);
+    facts
 }
 
 impl SessionManager {
@@ -1318,6 +1395,20 @@ impl SessionManager {
         Ok(SessionList { sessions, seq })
     }
 
+    /// One session's info, without folding its transcript: the live
+    /// session's, else as stored (closed ones too).
+    pub fn info(&self, id: &SessionId) -> Result<SessionInfo> {
+        let live = lock(&self.inner.sessions).get(id).cloned();
+        if let Some(s) = live {
+            return Ok(lock(&s.state).info().clone());
+        }
+        self.inner
+            .store
+            .get(id)?
+            .map(|stored| stored.info)
+            .ok_or_else(|| AgentError::UnknownSession(id.clone()))
+    }
+
     /// One session's folded state.
     pub fn snapshot(&self, id: &SessionId) -> Result<SessionSnapshot> {
         let s = self.inner.session(id)?;
@@ -1354,6 +1445,13 @@ impl SessionManager {
             return Err(AgentError::UnknownProvider(params.provider));
         }
         let origin = params.from.as_ref().map(|f| inner.origin(f)).transpose()?;
+        // The parent (ADR 0057) must be a session the daemon knows, open
+        // or not.
+        if let Some(parent) = &params.parent
+            && inner.store.get(parent)?.is_none()
+        {
+            return Err(AgentError::UnknownSession(parent.clone()));
+        }
         let ts = now();
         let title = params
             .title
@@ -1391,6 +1489,7 @@ impl SessionManager {
                 closed: false,
                 created_at: ts,
                 updated_at: ts,
+                parent: params.parent,
             },
             provider_session: None,
         };
@@ -1660,6 +1759,56 @@ impl SessionManager {
         };
         inner.resolve(&s, &mut st, request_id, outcome, remembered)?;
         inner.settle(&s, &mut st)
+    }
+
+    /// Asks the user in session `id`'s chat on the daemon's behalf, not
+    /// the agent's (ADR 0057: the orchestrator's "Start an agent in …").
+    /// It takes the agent's permission path: the card in the transcript,
+    /// `needs_permission`, the alert and the OS notification are those of
+    /// any permission request. No rule answers it and it can't be
+    /// remembered; `detail` fills the card's body.
+    ///
+    /// Resolves with the user's answer, or [`PermissionOutcome::Cancelled`]
+    /// when the turn is cancelled or ends, the session closes or the daemon
+    /// stops first. Dropping the future takes the request back, and a
+    /// request made outside a turn gives the session its state back once
+    /// it is answered.
+    pub async fn ask(
+        &self,
+        id: &SessionId,
+        ask: PermissionAsk,
+        detail: Option<PermissionDetail>,
+    ) -> Result<PermissionOutcome> {
+        let inner = &self.inner;
+        let s = inner.session(id)?;
+        let (rx, guard) = {
+            let mut st = lock(&s.state);
+            if inner.stopped.load(Ordering::SeqCst) {
+                return Ok(PermissionOutcome::Cancelled);
+            }
+            if st.info().closed {
+                return Err(AgentError::Closed(id.clone()));
+            }
+            let request = PermissionRequest {
+                id: PermissionRequestId(st.fold.last_permission + 1),
+                title: ask.title,
+                tool_call: ask.tool_call,
+                options: ask.options,
+                suggested_rule: None,
+                questions: ask.questions,
+                detail,
+            };
+            let guard = Asked {
+                inner: Arc::downgrade(inner),
+                session: Arc::clone(&s),
+                id: request.id,
+                before: st.turn.is_none().then(|| st.tracked()),
+            };
+            (inner.ask_user(&s, &mut st, request)?, guard)
+        };
+        let outcome = rx.await.unwrap_or(PermissionOutcome::Cancelled);
+        drop(guard);
+        Ok(outcome)
     }
 
     /// Sets the agent's status (`sessions/setStatus`, the `set_status` MCP

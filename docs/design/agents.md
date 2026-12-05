@@ -38,6 +38,7 @@ This doc covers one place to see every agent session in every workspace, and the
   - **Walkthrough** (raised) on a done session that published a walkthrough. It opens the session's newest walkthrough in the player at the first unread step (#100). The overview follows each workspace's walkthroughs (`walkthroughs/list` + `walkthroughs/changes`), so the button shows up as soon as one is published.
   - **Watch** for a working session, and **Open chat** for every other state (including a done session with no walkthrough), open the chat tab.
   - Two icon buttons show when the row is hovered or selected: **Stop** ■ cancels the running turn (`sessions/cancel`) and **Close** ✕ closes the session (`sessions/close`).
+- **Teams** (#993, [home.md](home.md)): a session's children are listed right under it, indented 16 px with a `surface_strong` hairline guide down their left, whatever their own state. A child whose parent is closed is listed on its own, in its group, and its right side adds "· Started by *<parent>*" (the parent's title as last seen). There is no collapsed form yet.
 - **Clicking a row** opens its chat.
 - **Keyboard:** ↑ and ↓ select a row, which gets a `blue` hairline. Enter takes the row's next step: it answers the question if one is waiting, opens a done session's walkthrough, and otherwise opens the chat.
 - **Other workspaces:** a session from another workspace first switches the window to that workspace. If another window already shows it, that window is focused instead. Opening a session also marks its alerts read.

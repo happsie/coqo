@@ -2,8 +2,9 @@
 
 //! Coqo's Claude Code plugin (`integrations/claude-code/coqo-plugin`): the
 //! `coqo-walkthrough` skill and the `/coqo:walkthrough` command (PLAN §7.6,
-//! #98), and the `coqo-skeleton` skill and the `/coqo:skeleton` command
-//! (PLAN §7.11, #281).
+//! #98), the `coqo-skeleton` skill and the `/coqo:skeleton` command
+//! (PLAN §7.11, #281), and the `coqo-mods` skill for building Coqo mods
+//! (ADR 0055, #961).
 //!
 //! The plugin is compiled in. [`install`] writes it to
 //! `<data dir>/claude-plugins/coqo` (Coqo's own directory, replaced whole
@@ -28,6 +29,9 @@ pub const WALKTHROUGH_SKILL: &str = "coqo-walkthrough";
 /// The skill that proposes a change's skeleton.
 pub const SKELETON_SKILL: &str = "coqo-skeleton";
 
+/// The skill that makes, changes and debugs Coqo mods.
+pub const MODS_SKILL: &str = "coqo-mods";
+
 /// The plugin's files: path inside the plugin, contents.
 pub const PLUGIN_FILES: &[(&str, &str)] = &[
     (
@@ -51,6 +55,22 @@ pub const PLUGIN_FILES: &[(&str, &str)] = &[
     (
         "commands/skeleton.md",
         include_str!("../../../integrations/claude-code/coqo-plugin/commands/skeleton.md"),
+    ),
+    (
+        "skills/coqo-mods/SKILL.md",
+        include_str!("../../../integrations/claude-code/coqo-plugin/skills/coqo-mods/SKILL.md"),
+    ),
+    (
+        "skills/coqo-mods/references/starter.js",
+        include_str!(
+            "../../../integrations/claude-code/coqo-plugin/skills/coqo-mods/references/starter.js"
+        ),
+    ),
+    (
+        "skills/coqo-mods/references/ticket-mod.md",
+        include_str!(
+            "../../../integrations/claude-code/coqo-plugin/skills/coqo-mods/references/ticket-mod.md"
+        ),
     ),
 ];
 
@@ -112,6 +132,9 @@ pub fn frontmatter(text: &str) -> Option<Vec<(String, String)>> {
     }
     Some(fields)
 }
+
+#[cfg(test)]
+mod mods_skill;
 
 #[cfg(test)]
 mod tests {

@@ -120,6 +120,7 @@ impl Fixture {
                     title: Some(title),
                     mode: None,
                     from: None,
+                    parent: None,
                 })
                 .await
                 .unwrap()
@@ -835,6 +836,148 @@ fn a_done_session_that_published_a_walkthrough_offers_it() {
     });
 }
 
+impl Fixture {
+    /// Start an idle session titled `title` in `ws`, started by `parent`
+    /// if there is one.
+    fn start_idle(&self, ws: &WorkspaceInfo, title: &str, parent: Option<&SessionId>) -> SessionId {
+        let cwd = ws.roots[0].path.clone();
+        let (ws, title, parent) = (ws.id.0.clone(), title.to_owned(), parent.cloned());
+        self.daemon.with_client(async move |client| {
+            client
+                .request::<agm::Create>(CreateSessionParams {
+                    provider: "fake".into(),
+                    cwd,
+                    workspace: Some(ws),
+                    title: Some(title),
+                    mode: None,
+                    from: None,
+                    parent,
+                })
+                .await
+                .unwrap()
+                .id
+        })
+    }
+}
+
+impl Ui {
+    /// The window's open chat tab of `session`.
+    fn chat(&mut self, session: &SessionId) -> Option<Entity<ChatTab>> {
+        let dock = self.cx.read(|cx| self.shell.read(cx).dock().clone());
+        self.cx.read(|cx| {
+            let dock = dock.read(cx);
+            dock.tree()
+                .tabs()
+                .into_iter()
+                .filter(|t| t.kind == chat::KIND)
+                .filter_map(|t| dock.tab(t.id)?.downcast::<ChatTab>())
+                .find(|t| t.read(cx).session() == session)
+        })
+    }
+
+    /// Open `session`'s chat, as a click on it elsewhere would.
+    fn open_chat(&mut self, workspace: &WorkspaceInfo, session: &SessionId) {
+        let shell = self.shell.clone();
+        let (workspace, session) = (workspace.id.clone(), session.clone());
+        self.frame(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.open_agent(
+                    Some(workspace),
+                    super::AgentTarget::Chat(session),
+                    window,
+                    cx,
+                );
+            });
+        });
+    }
+}
+
+#[test]
+fn a_team_shows_in_the_parents_panel_and_nests_in_the_overview() {
+    let fixture = Fixture::new(&ScriptedProvider::new());
+    let a = fixture.open_workspace(&fixture.a);
+    let b = fixture.open_workspace(&fixture.b);
+    let parent = fixture.start_idle(&a, "Release prep", None);
+    let in_a = fixture.start_idle(&a, "Bump the checkout version", Some(&parent));
+    let in_b = fixture.start_idle(&b, "Bump the storefront version", Some(&parent));
+    let alone = fixture.start_idle(&b, "Unrelated", None);
+    let mut ui = open_ui(&fixture, Rc::new(MemoryLastSeen::at(None)));
+    ui.wait_for("the sessions", |ui| {
+        ui.cx.read(|cx| {
+            crate::activity::AgentActivity::global(cx)
+                .is_some_and(|a| a.read(cx).sessions().count() == 4)
+        })
+    });
+
+    // The parent's panel: a team card with one group per project.
+    ui.open_chat(&a, &parent);
+    ui.wait_for("the team card", |ui| {
+        ui.shows(ElementId::Name("chat-team".into()))
+    });
+    assert!(!ui.shows(ElementId::Name("chat-started-by".into())));
+    assert!(ui.shows(("chat-team-project", 0usize)));
+    assert!(ui.shows(("chat-team-project", 1usize)));
+    assert!(!ui.shows(("chat-team-project", 2usize)));
+    assert!(ui.shows(("chat-team-row", 1usize)));
+    assert!(!ui.shows(("chat-team-row", 2usize)));
+    let tab = ui.chat(&parent).unwrap();
+    let team: Vec<SessionId> = ui
+        .cx
+        .read(|cx| tab.read(cx).team(cx).into_iter().map(|s| s.id).collect());
+    assert_eq!(team.len(), 2);
+    assert!(team.contains(&in_a) && team.contains(&in_b));
+
+    // A click on the row of the child in B opens its chat in B.
+    let row = team.iter().position(|id| id == &in_b).unwrap();
+    ui.click(("chat-team-row", row));
+    ui.wait_for("workspace B", |ui| {
+        ui.workspace().is_some_and(|w| w.id == b.id)
+    });
+    ui.wait_for("the child's chat", |ui| ui.chat_sessions().contains(&in_b));
+
+    // The child says who started it, and the link opens the parent.
+    ui.wait_for("Started by", |ui| {
+        ui.shows(ElementId::Name("chat-started-by".into()))
+    });
+    assert!(!ui.shows(ElementId::Name("chat-team".into())));
+    ui.click(ElementId::Name("chat-started-by-link".into()));
+    ui.wait_for("workspace A", |ui| {
+        ui.workspace().is_some_and(|w| w.id == a.id)
+    });
+    ui.wait_for("the parent's chat", |ui| {
+        ui.chat_sessions().contains(&parent)
+    });
+
+    // The overview lists the children under their parent, indented; the
+    // unrelated session keeps its place.
+    ui.cx.update(|cx| {
+        cx.update_window(ui.window, |_, window, cx| {
+            window.dispatch_action(Box::new(super::ShowAgents), cx);
+        })
+        .unwrap();
+    });
+    ui.wait_for("the overview", |ui| ui.overview().is_some());
+    let tab = ui.overview().unwrap();
+    ui.wait_for("the nested rows", |ui| {
+        let rows = ui.rows();
+        let at = rows.iter().position(|id| id == &parent);
+        rows.len() == 4
+            && at.is_some_and(|at| {
+                let kids: Vec<_> = rows[at + 1..].iter().take(2).cloned().collect();
+                kids.contains(&in_a) && kids.contains(&in_b)
+            })
+    });
+    ui.cx.read(|cx| {
+        let tab = tab.read(cx);
+        assert!(tab.is_nested(&in_a, cx) && tab.is_nested(&in_b, cx));
+        assert!(!tab.is_nested(&parent, cx) && !tab.is_nested(&alone, cx));
+    });
+    let rows = ui.rows();
+    let at = rows.iter().position(|id| id == &parent).unwrap();
+    assert!(ui.shows(("agents-child", at + 1)));
+    assert!(ui.shows(("agents-child", at + 2)));
+}
+
 fn info_of(cx: &App, tab: &Entity<AgentsTab>, id: &SessionId) -> SessionInfo {
     tab.read(cx)
         .rows(cx)
@@ -882,6 +1025,7 @@ fn agents_screenshots() {
         open: true,
         project: None,
         rail_position: None,
+        home: false,
     };
     let now = now_ms();
     let session = |id: &str, ws: i64, provider: &str, title: &str, state, mins: i64| SessionInfo {
@@ -904,6 +1048,7 @@ fn agents_screenshots() {
         closed: false,
         created_at: 0,
         updated_at: now - mins * MIN,
+        parent: None,
     };
     let criterion = |id: &str, status| AcceptanceCriterion {
         id: id.into(),
@@ -1023,6 +1168,7 @@ fn agents_screenshots() {
         options: ask().options,
         suggested_rule: None,
         questions: Vec::new(),
+        detail: None,
     };
     let welcome =
         away::WelcomeBack::build(now - 134 * MIN, now, Away::Closed, &sessions, &[], 12).unwrap();

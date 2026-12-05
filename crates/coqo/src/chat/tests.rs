@@ -2340,6 +2340,7 @@ fn chat_screenshots() {
         closed: false,
         created_at: at,
         updated_at: at,
+        parent: None,
     };
     let with_status = |mut i: SessionInfo, text: &str, progress: Option<(u64, u64)>| {
         i.status = Some(coqo_agents::model::AgentStatus {
@@ -2505,6 +2506,7 @@ fn chat_screenshots() {
             options: ask().options,
             suggested_rule: None,
             questions: Vec::new(),
+            detail: None,
         }),
         SessionUpdate::PermissionResolved {
             request_id: PermissionRequestId(1),
@@ -2546,6 +2548,7 @@ fn chat_screenshots() {
                 pattern: "tests/**".into(),
             }),
             questions: Vec::new(),
+            detail: None,
         }),
         SessionUpdate::State {
             state: AgentState::NeedsPermission,
@@ -2627,6 +2630,7 @@ fn chat_screenshots() {
                 ],
                 suggested_rule: None,
                 questions: Vec::new(),
+                detail: None,
             }));
             u.push(SessionUpdate::State {
                 state: AgentState::NeedsPermission,
@@ -2675,6 +2679,7 @@ fn chat_screenshots() {
                 options: Vec::new(),
                 suggested_rule: None,
                 questions: vec![threshold, tests],
+                detail: None,
             }));
             u.push(SessionUpdate::State {
                 state: AgentState::NeedsInput,
@@ -4286,6 +4291,92 @@ fn plan_approval() -> Step {
         ],
         questions: Vec::new(),
     })
+}
+
+/// The orchestrator's card (ADR 0057, #991): the daemon asks in the chat
+/// (`SessionManager::ask`) with the worktree as the subject, the new
+/// agent's title, and its prompt collapsed to four lines.
+#[test]
+fn a_card_the_daemon_asks_with_shows_its_title_text_and_prompt() {
+    use coqo_agents::model::PermissionDetail;
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Plan the release");
+    turns_ended(&mut ui, &chat);
+    let session = ui.listed()[0].id.clone();
+    let option = |id: &str, name: &str, kind| PermissionOption {
+        id: id.into(),
+        name: name.into(),
+        kind,
+    };
+    let ask = PermissionAsk {
+        title: "Start an agent in coqo · parser-split".into(),
+        tool_call: None,
+        options: vec![
+            option("allow_once", "Allow once", PermissionOptionKind::AllowOnce),
+            option(
+                "allow_always",
+                "Allow for this chat",
+                PermissionOptionKind::AllowAlways,
+            ),
+            option("reject_once", "Deny", PermissionOptionKind::RejectOnce),
+        ],
+        questions: Vec::new(),
+    };
+    let prompt: Vec<String> = (1..=6).map(|i| format!("{i}. Move part {i}")).collect();
+    let detail = PermissionDetail {
+        subject: Some("coqo · parser-split".into()),
+        text: Some("Split the parser".into()),
+        body: Some(prompt.join("\n")),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let manager = fixture.daemon.manager.clone();
+    fixture.daemon._runtime.spawn(async move {
+        let outcome = manager.ask(&session, ask, Some(detail)).await;
+        tx.send(outcome.unwrap()).unwrap();
+    });
+    ui.wait_for("the card", |ui| pending(ui, &chat).is_some());
+    let ix = pending(&mut ui, &chat).unwrap();
+    ui.wait_for("the needs-permission dot", |ui| {
+        ui.listed()[0].state == AgentState::NeedsPermission
+    });
+    let collapsed = ui.frame(|window, _| {
+        for id in [
+            "chat-permission-subject",
+            "chat-permission-text",
+            "chat-permission-body-more",
+        ] {
+            assert!(window.try_find((id, ix)).is_some(), "{id}");
+        }
+        window
+            .find(("chat-permission-body", ix))
+            .bounds()
+            .size
+            .height
+    });
+    ui.frame(|window, cx| window.click(("chat-permission-body-more", ix), cx));
+    ui.wait_for("the whole prompt", |ui| {
+        ui.frame(|window, _| {
+            window
+                .find(("chat-permission-body", ix))
+                .bounds()
+                .size
+                .height
+                > collapsed
+        })
+    });
+    let button = format!("chat-permission-{ix}-allow_always");
+    ui.frame(|window, cx| window.click(name(&button), cx));
+    ui.wait_for("the answer", |ui| pending(ui, &chat).is_none());
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        selected("allow_always")
+    );
+    assert!(
+        fixture.provider.outcomes().is_empty(),
+        "the agent wasn't asked"
+    );
 }
 
 #[test]

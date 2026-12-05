@@ -96,6 +96,23 @@ impl GitService {
         &self,
         p: gm::AddWorktreeParams,
     ) -> Result<gm::AddWorktreeResult, ErrorObject> {
+        self.add_worktree_with(p, true).await
+    }
+
+    /// [`Self::add_worktree`] that opens the new workspace in the
+    /// background (it doesn't become the most recently opened one).
+    pub async fn add_worktree_background(
+        &self,
+        p: gm::AddWorktreeParams,
+    ) -> Result<gm::AddWorktreeResult, ErrorObject> {
+        self.add_worktree_with(p, false).await
+    }
+
+    async fn add_worktree_with(
+        &self,
+        p: gm::AddWorktreeParams,
+        bump: bool,
+    ) -> Result<gm::AddWorktreeResult, ErrorObject> {
         let (branch, base, path) = (p.branch, p.base, p.path.map(PathBuf::from));
         let wt = self
             .with_repo(&p.workspace, p.root, move |repo| {
@@ -107,13 +124,15 @@ impl GitService {
             p.root,
             &[GitChangeKind::Refs, GitChangeKind::Worktrees],
         );
-        let workspace = self
-            .workspaces
-            .open_workspace(OpenParams {
-                path: Some(wt.path.to_string_lossy().into_owned()),
-                ..OpenParams::default()
-            })
-            .await?;
+        let open = OpenParams {
+            path: Some(wt.path.to_string_lossy().into_owned()),
+            ..OpenParams::default()
+        };
+        let workspace = if bump {
+            self.workspaces.open_workspace(open).await?
+        } else {
+            self.workspaces.open_workspace_background(open).await?
+        };
         Ok(gm::AddWorktreeResult {
             worktree: worktree(wt, Some(0)),
             workspace,

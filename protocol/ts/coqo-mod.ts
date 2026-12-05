@@ -531,6 +531,16 @@ export type Direction = "vertical" | "horizontal";
 /** How a graph line meets a row. */
 export type EdgeKind = "through" | "in" | "out";
 
+/** Params of `edit/resolved`. */
+export type EditResolvedParams = {
+  /** For `stale`: the files (root-relative paths) that changed since the proposal or had unsaved edits, so nothing was written. */
+  changed?: Array<string>;
+  /** What became of it. */
+  outcome: ProposalOutcome;
+  /** The proposal. */
+  proposal: ProposalId;
+};
+
 /** Result of [`GetContext`]. */
 export type EditorContext = {
   /** The windows that show it: the focused one first, then the most recently updated. Empty when no UI shows the workspace. */
@@ -952,6 +962,16 @@ export type PathParams = {
   workspace: WorkspaceId;
 };
 
+/** The body of a permission card Coqo asks with ([`PermissionRequest::detail`]). The request's `title` stays the whole question in plain text, for alerts and lists. */
+export type PermissionDetail = {
+  /** A block shown in mono and collapsed to a few lines, such as the prompt the new agent gets. */
+  body?: string | null;
+  /** What the request is about, which `title` ends with: the card shows it in mono (`coqo · parser-split`). */
+  subject?: string | null;
+  /** A line under the title, such as the new agent's title. */
+  text?: string | null;
+};
+
 /** One answer to a permission request. */
 export type PermissionOption = {
   /** Option id, passed back in the outcome. */
@@ -967,6 +987,8 @@ export type PermissionOptionKind = "allow_once" | "allow_always" | "reject_once"
 
 /** The agent asks the user to allow something, usually a tool call. */
 export type PermissionRequest = {
+  /** What the card shows besides its title, for a request Coqo itself makes rather than the agent (`SessionManager::ask`), such as the orchestrator's "Start an agent in `coqo · parser-split`" (ADR 0057). */
+  detail?: PermissionDetail | null;
   /** Id within the session, for `sessions/respondPermission`. */
   id: PermissionRequestId;
   /** The possible answers. */
@@ -1024,6 +1046,40 @@ export type ProjectInfo = {
   mainWorktree?: string | null;
   /** Display name: the main worktree's folder name (`coqo` for `~/code/coqo/.git`), or a bare repository's minus `.git`. */
   name: string;
+};
+
+/** A proposal's id: `p-` and 16 hex digits, unique across daemon restarts. */
+export type ProposalId = string;
+
+/** What became of a proposal. */
+export type ProposalOutcome = "accepted" | "rejected" | "stale" | "withdrawn";
+
+/** Params of `mod/proposeEdit`. */
+export type ProposeEditParams = {
+  /** The files: 1 to 50, each named once. */
+  files: Array<ProposedFile>;
+  /** The root the files' paths are relative to; the workspace's first root when absent. */
+  root?: RootId | null;
+  /** What it does and why, one line (at most 200 characters): the review's title. */
+  title: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of `mod/proposeEdit`. */
+export type ProposeEditResult = {
+  /** The proposal's id, as `open_proposal` and `edit/resolved` name it. */
+  proposal: ProposalId;
+};
+
+/** A file of a proposed edit: its whole new `text`, or `delete`. */
+export type ProposedFile = {
+  /** Delete the file (to the trash) instead. */
+  delete?: boolean;
+  /** `/`-separated, relative to the root. No `..`, and no `.git`, `.coqo` or `.claude` in it. */
+  path: string;
+  /** The file's whole new text (creating it when it isn't there). */
+  text?: string | null;
 };
 
 /** Where in the code a question is about, when the agent says so. No provider fills it yet; spike #340 explores pinning these questions to code like `ask_question` does. */
@@ -1199,7 +1255,9 @@ export type SearchEvent = {
   /** Each with its matches. */
   files: Array<FileMatches>;
   kind: "files";
-} | SearchSummary;
+} | SearchSummary & {
+  kind: "done";
+};
 
 /** One match. */
 export type SearchMatch = {
@@ -1223,7 +1281,7 @@ export type SearchParams = {
   kinds?: Array<SymbolKind> | null;
   /** How many to return, best first. Default [`DEFAULT_SEARCH_LIMIT`], at most [`MAX_SEARCH_LIMIT`]. */
   limit?: number | null;
-  /** Only files whose root-relative path matches this glob (`src/**/*.ts`); a pattern without `/` matches anywhere in the path (`*.kt`, `checkout`). Default: every file. */
+  /** Only files whose root-relative path matches this glob (`src/**\/*.ts`); a pattern without `/` matches anywhere in the path (`*.kt`, `checkout`). Default: every file. */
   path?: string | null;
   /** A fuzzy pattern over the name (`plcOrd`, `CheckoutService`), ignoring case; a matched character in the same case ranks a little higher. With a separator (`.`, `::`, `#`, `->`) the part before it matches the container: `Checkout.place`. Whitespace is ignored. */
   query: string;
@@ -1367,6 +1425,8 @@ export type SessionInfo = {
   id: SessionId;
   /** Current mode id, if the provider has modes. */
   mode?: string | null;
+  /** The session that started this one (`sessions/create`'s `parent`): a Home chat's child agent (ADR 0057). Absent for a session the user started. */
+  parent?: SessionId | null;
   /** Provider id. */
   provider: string;
   /** The session's own skeleton mode (`sessions/setSkeletonMode`); absent means the `skeleton.mode` setting applies. */
@@ -1542,6 +1602,8 @@ export type StatusSetParams = {
   tone?: Tone | null;
   /** Details shown on hover, at most 1,000 characters. */
   tooltip?: string | null;
+  /** The workspace id (as `initialize` and `mods/view` give it) this is for: only windows on that workspace show it, and it wins there over the item's global value; `text: ""` hides the item there. Without it the value is global. A workspace's values go when it closes. */
+  workspace?: string | null;
 };
 
 /** The state an agent claims with its status (`set_status`). */
@@ -1918,6 +1980,18 @@ export type WindowState = {
   window: string;
 };
 
+/** Params of `mod/withdrawProposal`. */
+export type WithdrawProposalParams = {
+  /** The proposal. */
+  proposal: ProposalId;
+};
+
+/** Result of `mod/withdrawProposal`. */
+export type WithdrawProposalResult = {
+  /** Whether it was open (else it was resolved already, or Coqo doesn't know it). */
+  withdrawn: boolean;
+};
+
 /** Stable identifier of a workspace, e.g. `ws-3f2a9c1d0b7e4a65`. */
 export type WorkspaceId = string;
 
@@ -1925,6 +1999,8 @@ export type WorkspaceId = string;
 export type WorkspaceInfo = {
   /** When the workspace was created, in Unix milliseconds. */
   createdAt: number;
+  /** Whether this is the Home workspace (ADR 0057): the one workspace, in the `home.folder` setting's folder, whose chats orchestrate agents across every project. It is never in a project and can't be removed. Left out when false. */
+  home?: boolean;
   /** Stable id. */
   id: WorkspaceId;
   /** When the workspace was last opened, in Unix milliseconds. */
@@ -2071,6 +2147,10 @@ export interface ModRequests {
   "mod/secretSet": { permission: "keychain"; params: SecretSetParams; result: SecretSetResult };
   /** Delete the value stored under `name` in the keychain. */
   "mod/secretDelete": { permission: "keychain"; params: SecretNameParams; result: SecretDeleteResult };
+  /** Propose new text for files (or their deletion) for the user to review; nothing is written unless they accept, and the outcome comes back as `edit/resolved`. */
+  "mod/proposeEdit": { permission: "edits.propose"; params: ProposeEditParams; result: ProposeEditResult };
+  /** Take back one of the mod's own open proposals. */
+  "mod/withdrawProposal": { permission: "edits.propose"; params: WithdrawProposalParams; result: WithdrawProposalResult };
   /** Create an empty file or a folder in a workspace root (daemon token only). */
   "fs/create": { permission: "workspace.write"; params: CreateParams; result: EntryResult };
   /** Rename or move an entry within a workspace root; open buffers follow it (daemon token only). */

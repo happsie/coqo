@@ -315,6 +315,18 @@
         "$ref": "#/$defs/CreateQuestionResult"
       }
     },
+    "mod/proposeEdit": {
+      "description": "Propose new text for files (or their deletion) for the user to review; nothing is written unless they accept, and the outcome comes back as `edit/resolved`.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ProposeEditParams"
+      },
+      "permission": "edits.propose",
+      "result": {
+        "$ref": "#/$defs/ProposeEditResult"
+      }
+    },
     "mod/raiseAlert": {
       "description": "Raise an alert of the mod's own source, or replace the one under `key`.",
       "direction": "mod→coqod",
@@ -373,6 +385,18 @@
       "permission": "keychain",
       "result": {
         "$ref": "#/$defs/SecretSetResult"
+      }
+    },
+    "mod/withdrawProposal": {
+      "description": "Take back one of the mod's own open proposals.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/WithdrawProposalParams"
+      },
+      "permission": "edits.propose",
+      "result": {
+        "$ref": "#/$defs/WithdrawProposalResult"
       }
     },
     "mod/writeFile": {
@@ -2078,6 +2102,31 @@
         }
       ]
     },
+    "EditResolvedParams": {
+      "description": "Params of `edit/resolved`.",
+      "properties": {
+        "changed": {
+          "description": "For `stale`: the files (root-relative paths) that changed since the\nproposal or had unsaved edits, so nothing was written.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ProposalOutcome",
+          "description": "What became of it."
+        },
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal."
+        }
+      },
+      "required": [
+        "proposal",
+        "outcome"
+      ],
+      "type": "object"
+    },
     "EditorContext": {
       "description": "Result of [`GetContext`].",
       "properties": {
@@ -3385,6 +3434,33 @@
       ],
       "type": "object"
     },
+    "PermissionDetail": {
+      "description": "The body of a permission card Coqo asks with\n([`PermissionRequest::detail`]). The request's `title` stays the whole\nquestion in plain text, for alerts and lists.",
+      "properties": {
+        "body": {
+          "description": "A block shown in mono and collapsed to a few lines, such as the\nprompt the new agent gets.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject": {
+          "description": "What the request is about, which `title` ends with: the card shows\nit in mono (`coqo · parser-split`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "A line under the title, such as the new agent's title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "PermissionOption": {
       "description": "One answer to a permission request.",
       "properties": {
@@ -3436,6 +3512,17 @@
     "PermissionRequest": {
       "description": "The agent asks the user to allow something, usually a tool call.",
       "properties": {
+        "detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the card shows besides its title, for a request Coqo itself\nmakes rather than the agent (`SessionManager::ask`), such as the\norchestrator's \"Start an agent in `coqo · parser-split`\" (ADR 0057)."
+        },
         "id": {
           "$ref": "#/$defs/PermissionRequestId",
           "description": "Id within the session, for `sessions/respondPermission`."
@@ -3619,6 +3706,109 @@
       "required": [
         "id",
         "name"
+      ],
+      "type": "object"
+    },
+    "ProposalId": {
+      "description": "A proposal's id: `p-` and 16 hex digits, unique across daemon restarts.",
+      "type": "string"
+    },
+    "ProposalOutcome": {
+      "description": "What became of a proposal.",
+      "oneOf": [
+        {
+          "const": "accepted",
+          "description": "The user accepted it: every file was written.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "The user rejected it: nothing was written.",
+          "type": "string"
+        },
+        {
+          "const": "stale",
+          "description": "A file changed since (or had unsaved edits) when the user accepted\nit: nothing was written.",
+          "type": "string"
+        },
+        {
+          "const": "withdrawn",
+          "description": "The mod withdrew it, or was turned off or removed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProposeEditParams": {
+      "description": "Params of `mod/proposeEdit`.",
+      "properties": {
+        "files": {
+          "description": "The files: 1 to 50, each named once.",
+          "items": {
+            "$ref": "#/$defs/ProposedFile"
+          },
+          "type": "array"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The root the files' paths are relative to; the workspace's first\nroot when absent."
+        },
+        "title": {
+          "description": "What it does and why, one line (at most 200 characters): the\nreview's title.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "title",
+        "files"
+      ],
+      "type": "object"
+    },
+    "ProposeEditResult": {
+      "description": "Result of `mod/proposeEdit`.",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal's id, as `open_proposal` and `edit/resolved` name it."
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "type": "object"
+    },
+    "ProposedFile": {
+      "description": "A file of a proposed edit: its whole new `text`, or `delete`.",
+      "properties": {
+        "delete": {
+          "description": "Delete the file (to the trash) instead.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "`/`-separated, relative to the root. No `..`, and no `.git`,\n`.coqo` or `.claude` in it.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The file's whole new text (creating it when it isn't there).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
       ],
       "type": "object"
     },
@@ -4591,6 +4781,17 @@
             "null"
           ]
         },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that started this one (`sessions/create`'s `parent`):\na Home chat's child agent (ADR 0057). Absent for a session the\nuser started."
+        },
         "provider": {
           "description": "Provider id.",
           "type": "string"
@@ -5139,6 +5340,13 @@
         },
         "tooltip": {
           "description": "Details shown on hover, at most 1,000 characters.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "The workspace id (as `initialize` and `mods/view` give it) this is\nfor: only windows on that workspace show it, and it wins there over\nthe item's global value; `text: \"\"` hides the item there. Without\nit the value is global. A workspace's values go when it closes.",
           "type": [
             "string",
             "null"
@@ -6770,6 +6978,32 @@
       ],
       "type": "object"
     },
+    "WithdrawProposalParams": {
+      "description": "Params of `mod/withdrawProposal`.",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal."
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "type": "object"
+    },
+    "WithdrawProposalResult": {
+      "description": "Result of `mod/withdrawProposal`.",
+      "properties": {
+        "withdrawn": {
+          "description": "Whether it was open (else it was resolved already, or Coqo doesn't\nknow it).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "withdrawn"
+      ],
+      "type": "object"
+    },
     "WorkspaceId": {
       "description": "Stable identifier of a workspace, e.g. `ws-3f2a9c1d0b7e4a65`.",
       "type": "string"
@@ -6781,6 +7015,10 @@
           "description": "When the workspace was created, in Unix milliseconds.",
           "format": "int64",
           "type": "integer"
+        },
+        "home": {
+          "description": "Whether this is the Home workspace (ADR 0057): the one workspace,\nin the `home.folder` setting's folder, whose chats orchestrate\nagents across every project. It is never in a project and can't be\nremoved. Left out when false.",
+          "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/WorkspaceId",

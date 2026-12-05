@@ -522,6 +522,7 @@ async fn a_review_goes_to_the_agent_and_its_replies_land_in_the_threads() {
             title: Some("Circle area".into()),
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()
@@ -768,6 +769,7 @@ async fn set_status_reaches_the_session_and_the_ui() {
         title: Some("Fix the tests".into()),
         mode: None,
         from: None,
+        parent: None,
     };
     let session = ui.request::<agm::Create>(create()).await.unwrap().id;
     let other = ui.request::<agm::Create>(create()).await.unwrap().id;
@@ -902,6 +904,7 @@ async fn acceptance_criteria_reach_the_session_and_the_ui() {
         title: Some("Volume discount".into()),
         mode: None,
         from: None,
+        parent: None,
     };
     let session = ui.request::<agm::Create>(create()).await.unwrap().id;
     let other = ui.request::<agm::Create>(create()).await.unwrap().id;
@@ -1047,6 +1050,7 @@ async fn publish_walkthrough_end_to_end() {
         title: Some("Circle area".into()),
         mode: None,
         from: None,
+        parent: None,
     };
     let session = ui.request::<agm::Create>(create()).await.unwrap().id;
     let other = ui.request::<agm::Create>(create()).await.unwrap().id;
@@ -1202,6 +1206,7 @@ async fn publish_walkthrough_lists_uncovered_hunks() {
             title: Some("Perimeter".into()),
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()
@@ -1332,6 +1337,7 @@ async fn propose_a_skeleton_end_to_end() {
             title: Some("Shapes".into()),
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()
@@ -1523,6 +1529,7 @@ async fn never_leaves_the_skeleton_tools_out_of_the_list() {
         title: None,
         mode: None,
         from: None,
+        parent: None,
     };
     let session = ui.request::<agm::Create>(create()).await.unwrap().id;
     let set = |mode: Option<SkeletonMode>| {

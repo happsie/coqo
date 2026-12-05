@@ -9,7 +9,7 @@ How the workbench window (design board 1) is arranged and how code adds to it. T
 - **Top bar:** the brand ring and the current workspace's name ("Coqo · No workspace open" without one), then the `TopBarStart` slot, the command search (a click or `Ctrl K` opens the command palette under it, see [palette.md](palette.md)), and the `TopBarEnd` slot (the bolt and the `coqod` pill: a grey dot while connecting, a sage dot with a halo when connected, a rose dot with **Retry** when not connected, a grey dot with **Start coqod** after **Stop coqod**). A click on the connected pill opens a menu (a `coqo_ui::popup::popup`) with **Restart coqod** and **Stop coqod**.
 - **Workspace rail:** 52 px. One 42 px button per project (a repository with all its worktrees, or a folder in no repository) with its initials (the window's own lit in sage), then the dashed **+** that opens a folder. See [Workspace rail](#workspace-rail) below.
 - **Worktree switcher:** at the top of the sidebar, above the pane tabs, when the workspace is in a git repository. See [Worktree switcher](#worktree-switcher) below.
-- **Sidebar panel:** `panel_raised`, 250 px by default (wider, up to 300 px, when the tab strip needs it to show every title whole: the titles are measured), 180 to 520 px by dragging the gap to its right. A width the user dragged to is kept as it is, and the titles shorten with an ellipsis in it. A tab strip switches between registered panes; the CHATS list of the workspace's agent sessions stays at the bottom ([chat.md](chat.md)).
+- **Sidebar panel:** `panel_raised`, 250 px by default (wider, up to 340 px, when the tab strip needs it to show every one of Coqo's own titles whole: the titles are measured), 180 to 520 px by dragging the gap to its right. A width the user dragged to is kept as it is. Titles never shorten: the panes that do not fit the strip (mod panes first, from the end; the active pane always keeps its tab) move into a **More** dropdown at its end, which floats over the content, each item with its full title in a tooltip, and widening the sidebar brings them back out (#1012). A tab strip switches between registered panes; the CHATS list of the workspace's agent sessions stays at the bottom ([chat.md](chat.md)).
 - **Main tab area (the dock):** tab groups in splits. Each group is its own floating `panel` with a tab strip and a split button; groups are 10 px (`gap`) apart.
 - **Status bar:** the `StatusBarStart` and `StatusBarEnd` slots.
 
@@ -60,6 +60,10 @@ The UI attaches to `coqod` on start (`crates/coqo/src/daemon.rs`), spawning it i
 Boards 1 and 6; `crates/coqo/src/shell/rail.rs`.
 
 ![The rail with four projects: checkout-service (three worktrees, two waiting and one working), one working, one done, one failed](screenshots/rail-dark.png)
+
+- **Home:** above the projects, apart from them by a hairline, a house button shows the Home workspace (the orchestrator chats). It is not a project: not in `Ctrl/Cmd+1..9`, not draggable, no context menu. See [home.md](home.md).
+
+![The Home window: the house button lit, the sidebar headed Home](screenshots/rail-home-dark.png)
 
 - **Projects ([ADR 0028](../adr/0028-worktrees-and-projects.md)):** one button per repository, however many worktrees of it have a workspace; worktrees are grouped by the repository's git common directory (`WorkspaceInfo.project`), so ones made outside Coqo join too. A folder in no repository is a project of its own. The button is named after the main worktree's workspace (so renaming it renames the button), else the repository's folder.
 - **Order:** every project, in the order its first workspace was added, so a button and its `Ctrl/Cmd+1..9` stay put while you switch (most-recently-opened order would reshuffle the rail on every switch). A new project goes at the bottom, next to **+**.

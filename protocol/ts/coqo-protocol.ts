@@ -363,6 +363,12 @@ export type AlertTarget = {
   params?: unknown;
   /** The tab's id in the mod's manifest. */
   tab: string;
+} | {
+  kind: "mod_proposal";
+  /** The proposing mod's id. */
+  mod: string;
+  /** The proposal. */
+  proposal: ProposalId;
 };
 
 /** Result of [`MarkRead`], [`Dismiss`] and [`DismissAll`]. */
@@ -1371,6 +1377,8 @@ export type CreateSessionParams = {
   from?: StartFrom | null;
   /** Initial mode id, if the provider has modes. */
   mode?: string | null;
+  /** The session starting this one, which becomes its parent ([`SessionInfo::parent`], ADR 0057). Stored with the session. */
+  parent?: SessionId | null;
   /** Provider id, from `agents/providers`. */
   provider: string;
   /** Title. */
@@ -3229,7 +3237,9 @@ export type LspEvent = {
   /** The text. */
   text: string;
   type: "message";
-} | FileDiagnostics;
+} | FileDiagnostics & {
+  type: "diagnostics";
+};
 
 /** One server of the Language servers page. */
 export type ManagedServer = {
@@ -3407,6 +3417,14 @@ export type ModContributions = {
   tabs?: Array<ModTab>;
 };
 
+/** What an update adds to Coqo and takes away (no consent needed). */
+export type ModContributionsDiff = {
+  /** Tabs, panes, commands and status items the new manifest adds. */
+  added?: ModContributions;
+  /** Those it no longer has. */
+  removed?: ModContributions;
+};
+
 /** An installed mod. */
 export type ModInfo = {
   /** Who made it. */
@@ -3427,6 +3445,8 @@ export type ModInfo = {
   name: string;
   /** The commit it is pinned to; none for a local folder. */
   pin?: ModPin | null;
+  /** The pin before the last update, which `mods/rollback` goes back to; `committedAt` is empty when the lock doesn't say. */
+  previous?: ModPin | null;
   /** Its manifest's problems: errors (it is `failed`) and warnings. */
   problems?: Array<ModProblem>;
   /** Where it comes from. For git, `ref` is the branch or tag it tracks. */
@@ -3437,6 +3457,14 @@ export type ModInfo = {
   upstream?: ModUpstream | null;
   /** Its version, as the manifest says; empty when it can't be read. */
   version: string;
+};
+
+/** Items of a list added and removed. */
+export type ModListDiff = {
+  /** In the new manifest only. */
+  added?: Array<string>;
+  /** In the current manifest only. */
+  removed?: Array<string>;
 };
 
 /** One line of a mod's log (`mods/log`). */
@@ -3466,6 +3494,18 @@ export type ModPane = {
   order: number;
   /** Its title. */
   title: string;
+};
+
+/** Permissions added and removed by an update. */
+export type ModPermissionsDiff = {
+  /** What it asks Coqo for (permission ids). */
+  coqo?: ModListDiff;
+  /** Files it says it uses. */
+  files?: ModListDiff;
+  /** Network hosts it says it uses. */
+  network?: ModListDiff;
+  /** Programs it says it starts. */
+  processes?: ModListDiff;
 };
 
 /** A git mod's pin. */
@@ -3520,6 +3560,38 @@ export type ModProblem = {
 export type ModProblems = {
   /** Every problem, errors and warnings. */
   problems: Array<ModProblem>;
+};
+
+/** A proposed edit. */
+export type ModProposal = {
+  /** Its files, in the mod's order. */
+  files: Array<ProposalFile>;
+  /** Its id. */
+  id: ProposalId;
+  /** The proposing mod's id. */
+  mod: string;
+  /** The mod's name, as the daemon knows it (its id otherwise). */
+  modName: string;
+  /** Where it is. */
+  status: ProposalStatus;
+  /** What it does, one line, in the mod's words. */
+  title: string;
+  /** The workspace of its files. */
+  workspace: WorkspaceId;
+};
+
+/** Params of `mods/proposals`' event. */
+export type ModProposals = {
+  /** The open proposals, oldest first. */
+  proposals: Array<ModProposal>;
+};
+
+/** The command a mod runs, before and after. */
+export type ModRunChange = {
+  /** What it runs now. */
+  from: Array<string>;
+  /** What it would run. */
+  to: Array<string>;
 };
 
 /** One repository of `mods/search`. */
@@ -3627,12 +3699,14 @@ export type ModStatusContent = {
   mod: string;
   /** What a click does: an action of the view tree's, read by the UI. */
   onClick?: ViewAction | null;
-  /** One line, 1 to 60 characters. */
+  /** One line, 1 to 60 characters; empty only for a workspace's "hidden". */
   text: string;
   /** Its colour. */
   tone?: Tone | null;
   /** Details shown on hover. */
   tooltip?: string | null;
+  /** Set: for this workspace's windows only, and it wins there over the item's global value. An empty `text` then means "hidden in this workspace" (a global value exists, or may later). Unset: global. */
+  workspace?: string | null;
 };
 
 /** A mod's status bar item. */
@@ -3669,6 +3743,60 @@ export type ModTool = {
   inputSchema: unknown;
   /** Its name in the mod (`recent_deploys`). */
   name: string;
+};
+
+/** Tools for agents added, removed and changed by an update. */
+export type ModToolsDiff = {
+  /** New tools. */
+  added?: Array<ModTool>;
+  /** Tools whose description or input schema changed, as they would be. */
+  changed?: Array<ModTool>;
+  /** Tools it drops. */
+  removed?: Array<ModTool>;
+};
+
+/** Result of `mods/updatePlan`: what an update (or a roll back) changes. */
+export type ModUpdatePlan = {
+  /** Commits from `from` to `to` (in the mod's folder when it has one); none when `to` doesn't contain `from` (a roll back, history rewritten). */
+  commits?: number | null;
+  /** The host's compare page from `from` to `to`, when the host's kind is known. */
+  compareUrl?: string | null;
+  /** The new manifest's consent content and hash, for the dialog; none when it has errors. */
+  consent?: ModConsent | null;
+  /** Tabs, panes, commands and status items added and removed. */
+  contributionsDiff?: ModContributionsDiff;
+  /** The pin it has. */
+  from: ModPin;
+  /** The mod. */
+  id: string;
+  /** The new manifest's name; none when it has errors. */
+  name?: string | null;
+  /** What it runs or may do (the consent hash) differs from what the user agreed to: `mods/update` needs `consent.consentSha256`. False for a mod the user never agreed to (it is off; turning it on asks). */
+  needsConsent: boolean;
+  /** Permissions added and removed. */
+  permissionsDiff?: ModPermissionsDiff;
+  /** The new manifest's problems. With an error, the update is refused. */
+  problems?: Array<ModProblem>;
+  /** `a1b2c3d..9f8e7d6`, for a host without a compare page. */
+  range?: string | null;
+  /** Whether github.com still names the repository it was installed from. */
+  repositoryCheck: RepositoryCheck;
+  /** This is the plan of `mods/rollback`: `to` is the previous pin. */
+  rollback?: boolean;
+  /** The command it runs, when it changed. */
+  runChanged?: ModRunChange | null;
+  /** The commit it would be pinned to, with its date and subject. */
+  to: ModPin;
+  /** Tools for agents added, removed and changed. */
+  toolsDiff?: ModToolsDiff;
+  /** The branch or tag it would track: a newer tag replaces the one it tracked. */
+  track: string;
+  /** The version the manifest says now. */
+  versionFrom: string;
+  /** The version the new manifest says; none when it has errors. */
+  versionTo?: string | null;
+  /** Things to look at first: the installed tag moved, history rewritten, the repository couldn't be checked, a step back. */
+  warnings?: Array<string>;
 };
 
 /** What the upstream check found about a git mod's pin (#932). */
@@ -3915,6 +4043,16 @@ export type PendingSignIn = {
   verificationUri: string;
 };
 
+/** The body of a permission card Coqo asks with ([`PermissionRequest::detail`]). The request's `title` stays the whole question in plain text, for alerts and lists. */
+export type PermissionDetail = {
+  /** A block shown in mono and collapsed to a few lines, such as the prompt the new agent gets. */
+  body?: string | null;
+  /** What the request is about, which `title` ends with: the card shows it in mono (`coqo · parser-split`). */
+  subject?: string | null;
+  /** A line under the title, such as the new agent's title. */
+  text?: string | null;
+};
+
 /** One answer to a permission request. */
 export type PermissionOption = {
   /** Option id, passed back in the outcome. */
@@ -3945,6 +4083,8 @@ export type PermissionOutcome = {
 
 /** The agent asks the user to allow something, usually a tool call. */
 export type PermissionRequest = {
+  /** What the card shows besides its title, for a request Coqo itself makes rather than the agent (`SessionManager::ask`), such as the orchestrator's "Start an agent in `coqo · parser-split`" (ADR 0057). */
+  detail?: PermissionDetail | null;
   /** Id within the session, for `sessions/respondPermission`. */
   id: PermissionRequestId;
   /** The possible answers. */
@@ -4538,6 +4678,50 @@ export type PromptResult = {
 
 /** Where a prompt came from, when the user didn't type it in the chat. */
 export type PromptSource = "settings";
+
+/** Result of `mods/proposal` and `mods/resolveProposal`. */
+export type ProposalDetail = {
+  /** The proposal, its status and files. */
+  proposal: ModProposal;
+  /** Each file's texts, in the order of `proposal.files`, while it is open; empty once it is resolved. */
+  texts?: Array<ProposalTexts>;
+};
+
+/** A file of a proposal. */
+export type ProposalFile = {
+  /** It changed since the proposal (or has unsaved edits in an editor): why a stale proposal wasn't written, or, in `mods/proposal`'s answer for an open one, why accepting it now would be refused. */
+  changed?: boolean;
+  /** The file doesn't exist yet: the proposal creates it. */
+  create?: boolean;
+  /** The proposal deletes it. */
+  delete?: boolean;
+  /** `/`-separated, relative to the root. */
+  path: string;
+  /** Its root. */
+  root: RootId;
+};
+
+/** A proposal's id: `p-` and 16 hex digits, unique across daemon restarts. */
+export type ProposalId = string;
+
+/** Params of `mods/proposal`. */
+export type ProposalParams = {
+  /** The proposal. */
+  proposal: ProposalId;
+};
+
+/** Where a proposal is. */
+export type ProposalStatus = "open" | "accepted" | "rejected" | "stale" | "withdrawn";
+
+/** A proposed file's text now and as proposed. */
+export type ProposalTexts = {
+  /** The text now (an open buffer's, unsaved edits included); absent for a file that doesn't exist. */
+  current?: string | null;
+  /** Why the text now couldn't be read. */
+  error?: string | null;
+  /** The proposed text; absent when the file is deleted. */
+  proposed?: string | null;
+};
 
 /** A protocol version: `major.minor`. */
 export type ProtocolVersion = {
@@ -5161,6 +5345,9 @@ export type RepoRef = {
   provider: string;
 };
 
+/** Whether a github.com repository is still the one a mod was installed from (ADR 0055, "Repository identity"). */
+export type RepositoryCheck = "same" | "unchecked" | "none";
+
 /** Params of [`Resize`]. */
 export type ResizeParams = {
   id: TerminalId;
@@ -5173,6 +5360,14 @@ export type ResolveParams = {
   handle: string;
   /** The workspace. */
   workspace: WorkspaceId;
+};
+
+/** Params of `mods/resolveProposal`. */
+export type ResolveProposalParams = {
+  /** Accept (write it) or reject (drop it). */
+  accept: boolean;
+  /** The proposal. */
+  proposal: ProposalId;
 };
 
 /** Params of `sessions/respondPermission`. */
@@ -5323,6 +5518,14 @@ export type Risk = {
 
 /** How bad it would be if a risk came true. */
 export type RiskSeverity = "low" | "med" | "high";
+
+/** Params of `mods/rollback`. */
+export type RollbackParams = {
+  /** The roll back plan's consent hash, when it said `needsConsent`. */
+  consentSha256?: string | null;
+  /** The mod. */
+  id: string;
+};
 
 /** An update that was rolled back. */
 export type RolledBack = {
@@ -5502,7 +5705,9 @@ export type SearchEvent = {
   /** Each with its matches. */
   files: Array<FileMatches>;
   kind: "files";
-} | SearchSummary;
+} | SearchSummary & {
+  kind: "done";
+};
 
 /** One match. */
 export type SearchMatch = {
@@ -5526,7 +5731,7 @@ export type SearchParams = {
   kinds?: Array<SymbolKind> | null;
   /** How many to return, best first. Default [`DEFAULT_SEARCH_LIMIT`], at most [`MAX_SEARCH_LIMIT`]. */
   limit?: number | null;
-  /** Only files whose root-relative path matches this glob (`src/**/*.ts`); a pattern without `/` matches anywhere in the path (`*.kt`, `checkout`). Default: every file. */
+  /** Only files whose root-relative path matches this glob (`src/**\/*.ts`); a pattern without `/` matches anywhere in the path (`*.kt`, `checkout`). Default: every file. */
   path?: string | null;
   /** A fuzzy pattern over the name (`plcOrd`, `CheckoutService`), ignoring case; a matched character in the same case ranks a little higher. With a separator (`.`, `::`, `#`, `->`) the part before it matches the container: `Checkout.place`. Whitespace is ignored. */
   query: string;
@@ -5847,6 +6052,8 @@ export type SessionInfo = {
   id: SessionId;
   /** Current mode id, if the provider has modes. */
   mode?: string | null;
+  /** The session that started this one (`sessions/create`'s `parent`): a Home chat's child agent (ADR 0057). Absent for a session the user started. */
+  parent?: SessionId | null;
   /** Provider id. */
   provider: string;
   /** The session's own skeleton mode (`sessions/setSkeletonMode`); absent means the `skeleton.mode` setting applies. */
@@ -5961,7 +6168,11 @@ export type SessionUpdate = {
   /** The chunk. */
   content: ContentBlock;
   update: "agent_thought_chunk";
-} | ToolCall | ToolCallUpdate | {
+} | ToolCall & {
+  update: "tool_call";
+} | ToolCallUpdate & {
+  update: "tool_call_update";
+} | {
   /** Every entry. */
   entries: Array<PlanEntry>;
   update: "plan";
@@ -5969,7 +6180,9 @@ export type SessionUpdate = {
   /** Every command. */
   commands: Array<AvailableCommand>;
   update: "available_commands";
-} | SessionModes | {
+} | SessionModes & {
+  update: "modes";
+} | {
   /** The new mode's id. */
   modeId: string;
   update: "current_mode";
@@ -5977,7 +6190,13 @@ export type SessionUpdate = {
   /** Every option, in the agent's order. */
   configOptions: Array<SessionConfigOption>;
   update: "config_options";
-} | Usage | AuthStatus | PermissionRequest | {
+} | Usage & {
+  update: "usage";
+} | AuthStatus & {
+  update: "auth_status";
+} | PermissionRequest & {
+  update: "permission_requested";
+} | {
   /** The workspace rule that answered it without asking. It follows its `permission_requested` at once; the state stays `working`. */
   byRule?: PermissionRule | null;
   /** The answer. */
@@ -6005,7 +6224,13 @@ export type SessionUpdate = {
   /** Turn number. */
   turn: number;
   update: "turn_ended";
-} | Question | WalkthroughSummary | SkeletonSummary | {
+} | Question & {
+  update: "question";
+} | WalkthroughSummary & {
+  update: "walkthrough";
+} | SkeletonSummary & {
+  update: "skeleton";
+} | {
   update: "closed";
 } | {
   update: "reopened";
@@ -6013,7 +6238,9 @@ export type SessionUpdate = {
   /** Why, from the agent. */
   reason: string;
   update: "ended";
-} | SessionOrigin;
+} | SessionOrigin & {
+  update: "started_from";
+};
 
 /** Params of `sessions/setConfigOption`. */
 export type SetConfigOptionParams = {
@@ -6878,7 +7105,9 @@ export type TermSize = {
 };
 
 /** An event of [`Output`]. */
-export type TerminalEvent = Frame | {
+export type TerminalEvent = Frame & {
+  type: "frame";
+} | {
   title: string;
   type: "title";
 } | {
@@ -7309,6 +7538,24 @@ export type UntrackedFiles = {
   files: Array<string>;
   /** There were more than [`UNTRACKED_LIST_CAP`]. */
   truncated?: boolean;
+};
+
+/** Params of `mods/update`. */
+export type UpdateParams = {
+  /** The commit the plan showed, 40 hex digits. */
+  commit: string;
+  /** The plan's consent hash, when it said `needsConsent`. */
+  consentSha256?: string | null;
+  /** The mod. */
+  id: string;
+};
+
+/** Params of `mods/updatePlan`. */
+export type UpdatePlanParams = {
+  /** The commit to go to, 40 hex digits; the upstream head (or the highest newer tag's commit) when none. */
+  commit?: string | null;
+  /** The mod. */
+  id: string;
 };
 
 /** Result of [`UpdateWorktree`]. */
@@ -7790,6 +8037,8 @@ export type WorkspaceId = string;
 export type WorkspaceInfo = {
   /** When the workspace was created, in Unix milliseconds. */
   createdAt: number;
+  /** Whether this is the Home workspace (ADR 0057): the one workspace, in the `home.folder` setting's folder, whose chats orchestrate agents across every project. It is never in a project and can't be removed. Left out when false. */
+  home?: boolean;
   /** Stable id. */
   id: WorkspaceId;
   /** When the workspace was last opened, in Unix milliseconds. */
@@ -8372,6 +8621,12 @@ export interface Requests {
   "mods/restart": { params: IdParams; result: ModInfo };
   /** Look at how far upstream is ahead of a git mod's pin (or every one's), now. Changes nothing installed. (client→server) */
   "mods/checkUpdates": { params: CheckUpdatesParams; result: ModsList };
+  /** What updating a git mod to a commit (the upstream head by default) or rolling it back changes: the diffs, the repository check, warnings and the consent hash. Changes nothing installed. (client→server) */
+  "mods/updatePlan": { params: UpdatePlanParams; result: ModUpdatePlan };
+  /** Pin a git mod to a commit the user reviewed, keeping the old pin for roll back; needs the consent hash when what it runs or may do changed. (client→server) */
+  "mods/update": { params: UpdateParams; result: ModInfo };
+  /** Swap a git mod's pin with its previous one; needs the consent hash only when that differs from the current grant. (client→server) */
+  "mods/rollback": { params: RollbackParams; result: ModInfo };
   /** A click, submit or change in a mod's view, for the mod; the answer may carry an action for the window. (client→server) */
   "mods/event": { params: ViewEventParams; result: ActionResult };
   /** Run a mod's palette command; the answer may carry an action for the window. (client→server) */
@@ -8380,6 +8635,10 @@ export interface Requests {
   "mods/setSecretSetting": { params: SecretSettingParams; result: SecretSettingResult };
   /** Remove a mod's secret setting from the OS keychain (daemon token only). (client→server) */
   "mods/clearSecretSetting": { params: SettingKeyParams; result: SecretSettingResult };
+  /** One proposed edit: each file's text now and as proposed while it is open, or its outcome. (client→server) */
+  "mods/proposal": { params: ProposalParams; result: ProposalDetail };
+  /** Accept (write every file, or nothing when one changed since) or reject a proposed edit; the mod hears the outcome. (client→server) */
+  "mods/resolveProposal": { params: ResolveProposalParams; result: ProposalDetail };
   /** The settings schema (sections and fields), the user's file and workspaces' files. (client→server) */
   "settings/get": { params: GetParams; result: GetResult };
   /** Write one setting to the user's or a workspace's settings.toml, keeping comments. (client→server) */
@@ -8472,6 +8731,8 @@ export interface Topics {
   "mods/view": { params: ViewParams; event: ViewUpdate };
   /** What the running mods' status items show: the current set first, then each change, at most one per 50 ms. */
   "mods/statusItems": { params: ListParams8; event: ModStatusItems };
+  /** The edits mods proposed that wait for the user, the current list first, then the whole list after each change. */
+  "mods/proposals": { params: ListParams8; event: ModProposals };
   /** The settings changed (a file, a write, the schema); get them again (live only). */
   "settings/changes": { params: ChangesParams9; event: SettingsChanged };
   /** An agent waits for its proposal: the revision now, then each change until it ends. */

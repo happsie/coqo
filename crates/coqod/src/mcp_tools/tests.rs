@@ -108,9 +108,12 @@ async fn daemon_tools_are_listed_called_and_announced() {
     let mut changes = svc.follow().unwrap().events;
     let ws = WorkspaceId("ws-a".into());
     let list = |svc: &crate::mcp_tools::McpToolService| {
-        svc.tools(&ToolsParams {
-            workspace: ws.clone(),
-        })
+        svc.tools(
+            &ToolsParams {
+                workspace: ws.clone(),
+            },
+            None,
+        )
         .tools
     };
     assert!(list(&svc).is_empty());
@@ -179,9 +182,12 @@ async fn a_providers_tools_are_replaced_at_once_and_removed() {
     svc.add_builtin(Arc::new(Builtin));
     let mut changes = svc.follow().unwrap().events;
     let names = |svc: &crate::mcp_tools::McpToolService| -> Vec<String> {
-        svc.tools(&ToolsParams {
-            workspace: WorkspaceId("ws-a".into()),
-        })
+        svc.tools(
+            &ToolsParams {
+                workspace: WorkspaceId("ws-a".into()),
+            },
+            None,
+        )
         .tools
         .into_iter()
         .map(|t| t.name)

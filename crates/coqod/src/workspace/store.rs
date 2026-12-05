@@ -45,11 +45,15 @@ fn info_row(conn: &Connection, row: &rusqlite::Row<'_>) -> Result<WorkspaceInfo>
             .filter(|p| !p.is_empty())
             .map(|p| ProjectInfo::from_common_dir(&p)),
         rail_position: row.get(6)?,
+        home: row.get::<_, Option<String>>(7)?.as_deref() == Some(HOME),
     })
 }
 
-const SELECT: &str =
-    "SELECT id, name, created_at, last_opened_at, open, project, rail_position FROM workspaces";
+/// `workspaces.kind` of the Home workspace (global migration 27, ADR 0057).
+const HOME: &str = "home";
+
+const SELECT: &str = "SELECT id, name, created_at, last_opened_at, open, project, rail_position, \
+                      kind FROM workspaces";
 
 pub(crate) fn get(conn: &Connection, id: &WorkspaceId) -> Result<Option<WorkspaceInfo>> {
     let mut stmt = conn.prepare_cached(&format!("{SELECT} WHERE id = ?1"))?;
@@ -61,13 +65,13 @@ pub(crate) fn list(conn: &Connection) -> Result<Vec<WorkspaceInfo>> {
     stmt.query_map([], |r| info_row(conn, r))?.collect()
 }
 
-/// The workspace whose first root is `path`.
+/// The workspace whose first root is `path`; Home first, if it is one.
 pub(crate) fn find_by_primary_path(conn: &Connection, path: &str) -> Result<Option<WorkspaceId>> {
     conn.prepare_cached(
-        "SELECT r.workspace FROM workspace_roots r
+        "SELECT r.workspace FROM workspace_roots r JOIN workspaces w ON w.id = r.workspace
          WHERE r.path = ?1 AND r.position =
              (SELECT min(position) FROM workspace_roots WHERE workspace = r.workspace)
-         ORDER BY r.workspace LIMIT 1",
+         ORDER BY w.kind IS NOT 'home', r.workspace LIMIT 1",
     )?
     .query_row([path], |r| r.get(0).map(WorkspaceId))
     .optional()
@@ -76,6 +80,33 @@ pub(crate) fn find_by_primary_path(conn: &Connection, path: &str) -> Result<Opti
 pub(crate) fn exists(conn: &Connection, id: &str) -> Result<bool> {
     conn.prepare_cached("SELECT 1 FROM workspaces WHERE id = ?1")?
         .exists([id])
+}
+
+/// The Home workspace, if there is one (at most one: a unique index).
+pub(crate) fn home(conn: &Connection) -> Result<Option<WorkspaceId>> {
+    conn.prepare_cached("SELECT id FROM workspaces WHERE kind = ?1")?
+        .query_row([HOME], |r| r.get(0).map(WorkspaceId))
+        .optional()
+}
+
+/// Make `id` the Home workspace.
+pub(crate) fn set_home(conn: &Connection, id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE workspaces SET kind = ?2 WHERE id = ?1",
+        params![id, HOME],
+    )?;
+    Ok(())
+}
+
+/// Create the Home workspace, closed and never opened: it neither opens a
+/// window nor comes first among the most recently opened.
+pub(crate) fn create_home(conn: &Connection, id: &str, name: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO workspaces (id, name, created_at, last_opened_at, open, kind)
+         VALUES (?1, ?2, ?3, 0, 0, ?4)",
+        params![id, name, now, HOME],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn create(conn: &Connection, id: &str, name: &str, now: i64) -> Result<()> {
@@ -135,6 +166,14 @@ pub(crate) fn remove_root(conn: &Connection, id: &str, root: RootId) -> Result<b
     )? > 0)
 }
 
+pub(crate) fn set_last_opened(conn: &Connection, id: &str, at: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE workspaces SET last_opened_at = ?2 WHERE id = ?1",
+        params![id, at],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn set_open(conn: &Connection, id: &str, open: bool, now: Option<i64>) -> Result<()> {
     match now {
         Some(now) => conn.execute(
@@ -159,11 +198,12 @@ pub(crate) fn set_project(conn: &Connection, id: &str, project: &str) -> Result<
     Ok(())
 }
 
-/// Every workspace's id and first root.
+/// Every workspace's id and first root, Home's left out: it is never in
+/// a project.
 pub(crate) fn first_roots(conn: &Connection) -> Result<Vec<(String, String)>> {
     let mut stmt = conn.prepare_cached(
-        "SELECT r.workspace, r.path FROM workspace_roots r
-         WHERE r.position =
+        "SELECT r.workspace, r.path FROM workspace_roots r JOIN workspaces w ON w.id = r.workspace
+         WHERE w.kind IS NOT 'home' AND r.position =
              (SELECT min(position) FROM workspace_roots WHERE workspace = r.workspace)",
     )?;
     stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?

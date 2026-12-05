@@ -78,10 +78,30 @@ The log tab (`mod-log`, "Notes log", `file-text`) is the mod's log, mono at `tex
 
 ### Status items
 
-Issue #934. A mod's status item (`mod:<id>:<item>`, at `100 + order`, after Coqo's own items at its end of the status bar) is drawn like Coqo's own: one line at the status bar's `text_xs`, an optional 12 px icon (the manifest's icon names; an unknown one draws none), the text at most 260 px wide and cut with an ellipsis, the tooltip (or the whole text) on hover. The tone colours the text and the icon: `ok` sage, `warn` sand, `error` rose, `info` blue, `muted` `text_subtle`; `default` keeps the status bar's `text_muted`. An item with an `onClick` has a pointer cursor and turns `text` on hover. An item the mod hasn't set draws nothing.
+Issue #934. A mod's status item (`mod:<id>:<item>`, at `100 + order`, after Coqo's own items at its end of the status bar) is drawn like Coqo's own: one line at the status bar's `text_xs`, an optional 12 px icon (the manifest's icon names; an unknown one draws none), the text at most 260 px wide and cut with an ellipsis, the tooltip (or the whole text) on hover. The tone colours the text and the icon: `ok` sage, `warn` sand, `error` rose, `info` blue, `muted` `text_subtle`; `default` keeps the status bar's `text_muted`. An item with an `onClick` has a pointer cursor and turns `text` on hover. An item the mod hasn't set draws nothing. Issue #1000: a mod can set an item for one workspace; a window shows its own workspace's value when there is one (else the global one), so two windows can show different text, and a workspace's `""` hides the item in its windows only.
 
 ![A mod's status items at both ends of the status bar, dark](screenshots/mods-status-items-dark.png)
 ![The same, light](screenshots/mods-status-items-light.png)
+
+## Proposed edits
+
+Issue #939. An edit a mod proposes (`edits.propose`) opens in a `mod-proposal` tab (`crates/coqo/src/mods/proposal.rs`, icon `file-pen`): the shared diff view, old side the file as it is now, new side the proposal ("working tree → proposal"), titled "<Mod name>: <title>", with **Reject** (raised) and **Accept** (primary) at the right of the header card. A file that changed since the proposal has a `sand` "changed" badge in the file list, and the summary counts them. Nothing is written until **Accept**.
+
+![A proposal in review, dark](screenshots/mods-proposal-review-dark.png)
+![The same, light](screenshots/mods-proposal-review-light.png)
+
+Once resolved, the tab shows a centred closed state instead of the diff: the title (semibold), an icon, one line (full text in a tooltip) and, for a stale one, the files that changed (mono, `text_xs`, on `surface`).
+
+| State | Icon | Line |
+|---|---|---|
+| accepted | `check`, `sage` | "Accepted. Its change to 2 files is written." |
+| rejected | `x`, `text_subtle` | "Rejected. Nothing was written." |
+| stale | `circle-alert`, `sand` | "Nothing was written: a file changed since the proposal." and the files |
+| withdrawn | `undo`, `text_subtle` | "Tickets withdrew it. Nothing was written." |
+| gone | `circle-alert`, `text_subtle` | "This proposal is gone: Coqo restarted since it was made." |
+
+![A stale proposal, dark](screenshots/mods-proposal-stale-dark.png)
+![The same, light](screenshots/mods-proposal-stale-light.png)
 
 ## The consent dialog
 
@@ -110,6 +130,22 @@ A mod's declared settings (#944, ADR 0055 "Mod settings") open under its card, f
 
 ![A Jira-like mod's settings with the host and token set, dark](screenshots/mods-own-settings-dark.png)
 ![The same, light](screenshots/mods-own-settings-light.png)
+
+## The update dialog
+
+**Update…** on a card that is behind upstream (after **Review changes**) and **Roll back to a1b2c3d** in the card's `⋯` menu open it (#933). The same popup card as the consent dialog, 580 px wide, scrolling when taller than the window.
+
+- Title "Update <name>?" or "Roll back <name>?", then the commit on `ground`: "To 9f8e7d6 · 4 Dec · <subject>" (the full SHA and subject in its tooltip), and under it "from a1b2c3d · 0.3.0 → 0.4.0 · 12 commits on main" (`text_xs`, `text_subtle`). "Same repository as when you installed it." when github.com confirmed it.
+- Warnings in sand with an alert icon: a moved tag, rewritten history, a commit that isn't a step forward, a repository GitHub didn't confirm.
+- **What it runs and may do**: one row per change, tinted by its sign: `+` (sage), `−` (rose, muted text), `~` (sand) in mono, then what it is (Runs, Permission, Network, Starts, Files, Tool for agents) and the item; a write permission's name is sand. "Unchanged: the same command, permissions and tools you agreed to." when nothing changed.
+- **Tabs, panes, commands and settings**: the same rows for what it adds and drops, a setting by its title.
+- **What you agree to**, only when consent is needed: the consent dialog's command, folder, sentence and chips for the new manifest.
+- **Review changes** (or the range and **Copy**) on the left; **Cancel** and the primary **Update**, **Update and agree**, **Roll back** or **Roll back and agree** on the right. A manifest with errors shows them in a rose box and has no primary button.
+
+![The update dialog with a permission change, dark](screenshots/mods-update-consent-dark.png)
+![The update dialog with a permission change, light](screenshots/mods-update-consent-light.png)
+![The update dialog without consent changes, dark](screenshots/mods-update-dark.png)
+![The update dialog without consent changes, light](screenshots/mods-update-light.png)
 
 ## Browse
 

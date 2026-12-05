@@ -847,6 +847,29 @@
             "tab"
           ],
           "type": "object"
+        },
+        {
+          "description": "An edit a mod proposed (ADR 0055, `edits.propose`): its review.",
+          "properties": {
+            "kind": {
+              "const": "mod_proposal",
+              "type": "string"
+            },
+            "mod": {
+              "description": "The proposing mod's id.",
+              "type": "string"
+            },
+            "proposal": {
+              "$ref": "#/$defs/ProposalId",
+              "description": "The proposal."
+            }
+          },
+          "required": [
+            "kind",
+            "mod",
+            "proposal"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -3916,6 +3939,17 @@
             "string",
             "null"
           ]
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session starting this one, which becomes its parent\n([`SessionInfo::parent`], ADR 0057). Stored with the session."
         },
         "provider": {
           "description": "Provider id, from `agents/providers`.",
@@ -10131,6 +10165,32 @@
       },
       "type": "object"
     },
+    "ModContributionsDiff": {
+      "description": "What an update adds to Coqo and takes away (no consent needed).",
+      "properties": {
+        "added": {
+          "$ref": "#/$defs/ModContributions",
+          "default": {
+            "commands": [],
+            "panes": [],
+            "statusItems": [],
+            "tabs": []
+          },
+          "description": "Tabs, panes, commands and status items the new manifest adds."
+        },
+        "removed": {
+          "$ref": "#/$defs/ModContributions",
+          "default": {
+            "commands": [],
+            "panes": [],
+            "statusItems": [],
+            "tabs": []
+          },
+          "description": "Those it no longer has."
+        }
+      },
+      "type": "object"
+    },
     "ModInfo": {
       "description": "An installed mod.",
       "properties": {
@@ -10202,6 +10262,17 @@
           ],
           "description": "The commit it is pinned to; none for a local folder."
         },
+        "previous": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModPin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The pin before the last update, which `mods/rollback` goes back to;\n`committedAt` is empty when the lock doesn't say."
+        },
         "problems": {
           "description": "Its manifest's problems: errors (it is `failed`) and warnings.",
           "items": {
@@ -10241,6 +10312,26 @@
         "source",
         "state"
       ],
+      "type": "object"
+    },
+    "ModListDiff": {
+      "description": "Items of a list added and removed.",
+      "properties": {
+        "added": {
+          "description": "In the new manifest only.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "description": "In the current manifest only.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "ModLogLine": {
@@ -10338,6 +10429,32 @@
         "title",
         "order"
       ],
+      "type": "object"
+    },
+    "ModPermissionsDiff": {
+      "description": "Permissions added and removed by an update.",
+      "properties": {
+        "coqo": {
+          "$ref": "#/$defs/ModListDiff",
+          "default": {},
+          "description": "What it asks Coqo for (permission ids)."
+        },
+        "files": {
+          "$ref": "#/$defs/ModListDiff",
+          "default": {},
+          "description": "Files it says it uses."
+        },
+        "network": {
+          "$ref": "#/$defs/ModListDiff",
+          "default": {},
+          "description": "Network hosts it says it uses."
+        },
+        "processes": {
+          "$ref": "#/$defs/ModListDiff",
+          "default": {},
+          "description": "Programs it says it starts."
+        }
+      },
       "type": "object"
     },
     "ModPin": {
@@ -10501,6 +10618,92 @@
       },
       "required": [
         "problems"
+      ],
+      "type": "object"
+    },
+    "ModProposal": {
+      "description": "A proposed edit.",
+      "properties": {
+        "files": {
+          "description": "Its files, in the mod's order.",
+          "items": {
+            "$ref": "#/$defs/ProposalFile"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "Its id."
+        },
+        "mod": {
+          "description": "The proposing mod's id.",
+          "type": "string"
+        },
+        "modName": {
+          "description": "The mod's name, as the daemon knows it (its id otherwise).",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProposalStatus",
+          "description": "Where it is."
+        },
+        "title": {
+          "description": "What it does, one line, in the mod's words.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace of its files."
+        }
+      },
+      "required": [
+        "id",
+        "mod",
+        "modName",
+        "workspace",
+        "title",
+        "status",
+        "files"
+      ],
+      "type": "object"
+    },
+    "ModProposals": {
+      "description": "Params of `mods/proposals`' event.",
+      "properties": {
+        "proposals": {
+          "description": "The open proposals, oldest first.",
+          "items": {
+            "$ref": "#/$defs/ModProposal"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "proposals"
+      ],
+      "type": "object"
+    },
+    "ModRunChange": {
+      "description": "The command a mod runs, before and after.",
+      "properties": {
+        "from": {
+          "description": "What it runs now.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "to": {
+          "description": "What it would run.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "from",
+        "to"
       ],
       "type": "object"
     },
@@ -10859,7 +11062,7 @@
           "description": "What a click does: an action of the view tree's, read by the UI."
         },
         "text": {
-          "description": "One line, 1 to 60 characters.",
+          "description": "One line, 1 to 60 characters; empty only for a workspace's \"hidden\".",
           "type": "string"
         },
         "tone": {
@@ -10875,6 +11078,13 @@
         },
         "tooltip": {
           "description": "Details shown on hover.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Set: for this workspace's windows only, and it wins there over the\nitem's global value. An empty `text` then means \"hidden in this\nworkspace\" (a global value exists, or may later). Unset: global.",
           "type": [
             "string",
             "null"
@@ -10973,6 +11183,186 @@
         "name",
         "description",
         "inputSchema"
+      ],
+      "type": "object"
+    },
+    "ModToolsDiff": {
+      "description": "Tools for agents added, removed and changed by an update.",
+      "properties": {
+        "added": {
+          "description": "New tools.",
+          "items": {
+            "$ref": "#/$defs/ModTool"
+          },
+          "type": "array"
+        },
+        "changed": {
+          "description": "Tools whose description or input schema changed, as they would be.",
+          "items": {
+            "$ref": "#/$defs/ModTool"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "description": "Tools it drops.",
+          "items": {
+            "$ref": "#/$defs/ModTool"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ModUpdatePlan": {
+      "description": "Result of `mods/updatePlan`: what an update (or a roll back) changes.",
+      "properties": {
+        "commits": {
+          "description": "Commits from `from` to `to` (in the mod's folder when it has one);\nnone when `to` doesn't contain `from` (a roll back, history\nrewritten).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "compareUrl": {
+          "description": "The host's compare page from `from` to `to`, when the host's kind is\nknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModConsent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The new manifest's consent content and hash, for the dialog; none\nwhen it has errors."
+        },
+        "contributionsDiff": {
+          "$ref": "#/$defs/ModContributionsDiff",
+          "default": {
+            "added": {
+              "commands": [],
+              "panes": [],
+              "statusItems": [],
+              "tabs": []
+            },
+            "removed": {
+              "commands": [],
+              "panes": [],
+              "statusItems": [],
+              "tabs": []
+            }
+          },
+          "description": "Tabs, panes, commands and status items added and removed."
+        },
+        "from": {
+          "$ref": "#/$defs/ModPin",
+          "description": "The pin it has."
+        },
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The new manifest's name; none when it has errors.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needsConsent": {
+          "description": "What it runs or may do (the consent hash) differs from what the user\nagreed to: `mods/update` needs `consent.consentSha256`. False for a\nmod the user never agreed to (it is off; turning it on asks).",
+          "type": "boolean"
+        },
+        "permissionsDiff": {
+          "$ref": "#/$defs/ModPermissionsDiff",
+          "default": {
+            "coqo": {},
+            "files": {},
+            "network": {},
+            "processes": {}
+          },
+          "description": "Permissions added and removed."
+        },
+        "problems": {
+          "description": "The new manifest's problems. With an error, the update is refused.",
+          "items": {
+            "$ref": "#/$defs/ModProblem"
+          },
+          "type": "array"
+        },
+        "range": {
+          "description": "`a1b2c3d..9f8e7d6`, for a host without a compare page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositoryCheck": {
+          "$ref": "#/$defs/RepositoryCheck",
+          "description": "Whether github.com still names the repository it was installed from."
+        },
+        "rollback": {
+          "description": "This is the plan of `mods/rollback`: `to` is the previous pin.",
+          "type": "boolean"
+        },
+        "runChanged": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModRunChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The command it runs, when it changed."
+        },
+        "to": {
+          "$ref": "#/$defs/ModPin",
+          "description": "The commit it would be pinned to, with its date and subject."
+        },
+        "toolsDiff": {
+          "$ref": "#/$defs/ModToolsDiff",
+          "default": {},
+          "description": "Tools for agents added, removed and changed."
+        },
+        "track": {
+          "description": "The branch or tag it would track: a newer tag replaces the one it\ntracked.",
+          "type": "string"
+        },
+        "versionFrom": {
+          "description": "The version the manifest says now.",
+          "type": "string"
+        },
+        "versionTo": {
+          "description": "The version the new manifest says; none when it has errors.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "description": "Things to look at first: the installed tag moved, history rewritten,\nthe repository couldn't be checked, a step back.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to",
+        "track",
+        "versionFrom",
+        "needsConsent",
+        "repositoryCheck"
       ],
       "type": "object"
     },
@@ -11714,6 +12104,33 @@
       ],
       "type": "object"
     },
+    "PermissionDetail": {
+      "description": "The body of a permission card Coqo asks with\n([`PermissionRequest::detail`]). The request's `title` stays the whole\nquestion in plain text, for alerts and lists.",
+      "properties": {
+        "body": {
+          "description": "A block shown in mono and collapsed to a few lines, such as the\nprompt the new agent gets.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subject": {
+          "description": "What the request is about, which `title` ends with: the card shows\nit in mono (`coqo · parser-split`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "A line under the title, such as the new agent's title.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "PermissionOption": {
       "description": "One answer to a permission request.",
       "properties": {
@@ -11835,6 +12252,17 @@
     "PermissionRequest": {
       "description": "The agent asks the user to allow something, usually a tool call.",
       "properties": {
+        "detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionDetail"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the card shows besides its title, for a request Coqo itself\nmakes rather than the agent (`SessionManager::ask`), such as the\norchestrator's \"Start an agent in `coqo · parser-split`\" (ADR 0057)."
+        },
         "id": {
           "$ref": "#/$defs/PermissionRequestId",
           "description": "Id within the session, for `sessions/respondPermission`."
@@ -13696,6 +14124,130 @@
         }
       ]
     },
+    "ProposalDetail": {
+      "description": "Result of `mods/proposal` and `mods/resolveProposal`.",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ModProposal",
+          "description": "The proposal, its status and files."
+        },
+        "texts": {
+          "description": "Each file's texts, in the order of `proposal.files`, while it is\nopen; empty once it is resolved.",
+          "items": {
+            "$ref": "#/$defs/ProposalTexts"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "type": "object"
+    },
+    "ProposalFile": {
+      "description": "A file of a proposal.",
+      "properties": {
+        "changed": {
+          "description": "It changed since the proposal (or has unsaved edits in an editor):\nwhy a stale proposal wasn't written, or, in `mods/proposal`'s\nanswer for an open one, why accepting it now would be refused.",
+          "type": "boolean"
+        },
+        "create": {
+          "description": "The file doesn't exist yet: the proposal creates it.",
+          "type": "boolean"
+        },
+        "delete": {
+          "description": "The proposal deletes it.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "`/`-separated, relative to the root.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "Its root."
+        }
+      },
+      "required": [
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
+    "ProposalId": {
+      "description": "A proposal's id: `p-` and 16 hex digits, unique across daemon restarts.",
+      "type": "string"
+    },
+    "ProposalParams": {
+      "description": "Params of `mods/proposal`.",
+      "properties": {
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal."
+        }
+      },
+      "required": [
+        "proposal"
+      ],
+      "type": "object"
+    },
+    "ProposalStatus": {
+      "description": "Where a proposal is.",
+      "oneOf": [
+        {
+          "const": "open",
+          "description": "Waiting for the user.",
+          "type": "string"
+        },
+        {
+          "const": "accepted",
+          "description": "The user accepted it: every file was written.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "The user rejected it: nothing was written.",
+          "type": "string"
+        },
+        {
+          "const": "stale",
+          "description": "A file changed since the proposal (or had unsaved edits) when the\nuser accepted it: nothing was written.",
+          "type": "string"
+        },
+        {
+          "const": "withdrawn",
+          "description": "The mod withdrew it, or was turned off or removed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProposalTexts": {
+      "description": "A proposed file's text now and as proposed.",
+      "properties": {
+        "current": {
+          "description": "The text now (an open buffer's, unsaved edits included); absent\nfor a file that doesn't exist.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why the text now couldn't be read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proposed": {
+          "description": "The proposed text; absent when the file is deleted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "ProtocolVersion": {
       "description": "A protocol version: `major.minor`.",
       "properties": {
@@ -15452,6 +16004,26 @@
       ],
       "type": "object"
     },
+    "RepositoryCheck": {
+      "description": "Whether a github.com repository is still the one a mod was installed\nfrom (ADR 0055, \"Repository identity\").",
+      "oneOf": [
+        {
+          "const": "same",
+          "description": "github.com gave the id recorded at install.",
+          "type": "string"
+        },
+        {
+          "const": "unchecked",
+          "description": "github.com didn't answer (a private repository, rate limits): not\nchecked.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Nothing to check: not a github.com repository, no id was recorded\nand none could be, or a roll back to a commit installed before.",
+          "type": "string"
+        }
+      ]
+    },
     "ResizeParams": {
       "description": "Params of [`Resize`].",
       "properties": {
@@ -15483,6 +16055,24 @@
       "required": [
         "workspace",
         "handle"
+      ],
+      "type": "object"
+    },
+    "ResolveProposalParams": {
+      "description": "Params of `mods/resolveProposal`.",
+      "properties": {
+        "accept": {
+          "description": "Accept (write it) or reject (drop it).",
+          "type": "boolean"
+        },
+        "proposal": {
+          "$ref": "#/$defs/ProposalId",
+          "description": "The proposal."
+        }
+      },
+      "required": [
+        "proposal",
+        "accept"
       ],
       "type": "object"
     },
@@ -15902,6 +16492,26 @@
           "type": "string"
         }
       ]
+    },
+    "RollbackParams": {
+      "description": "Params of `mods/rollback`.",
+      "properties": {
+        "consentSha256": {
+          "description": "The roll back plan's consent hash, when it said `needsConsent`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
     },
     "RolledBack": {
       "description": "An update that was rolled back.",
@@ -17430,6 +18040,17 @@
             "string",
             "null"
           ]
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that started this one (`sessions/create`'s `parent`):\na Home chat's child agent (ADR 0057). Absent for a session the\nuser started."
         },
         "provider": {
           "description": "Provider id.",
@@ -22427,6 +23048,51 @@
       ],
       "type": "object"
     },
+    "UpdateParams": {
+      "description": "Params of `mods/update`.",
+      "properties": {
+        "commit": {
+          "description": "The commit the plan showed, 40 hex digits.",
+          "type": "string"
+        },
+        "consentSha256": {
+          "description": "The plan's consent hash, when it said `needsConsent`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "commit"
+      ],
+      "type": "object"
+    },
+    "UpdatePlanParams": {
+      "description": "Params of `mods/updatePlan`.",
+      "properties": {
+        "commit": {
+          "description": "The commit to go to, 40 hex digits; the upstream head (or the\nhighest newer tag's commit) when none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "UpdateResult": {
       "description": "Result of [`UpdateWorktree`].",
       "properties": {
@@ -23993,6 +24659,10 @@
           "description": "When the workspace was created, in Unix milliseconds.",
           "format": "int64",
           "type": "integer"
+        },
+        "home": {
+          "description": "Whether this is the Home workspace (ADR 0057): the one workspace,\nin the `home.folder` setting's folder, whose chats orchestrate\nagents across every project. It is never in a project and can't be\nremoved. Left out when false.",
+          "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/WorkspaceId",
@@ -26045,6 +26715,28 @@
         "$ref": "#/$defs/IdParams"
       }
     },
+    "mods/proposal": {
+      "description": "One proposed edit: each file's text now and as proposed while it is open, or its outcome.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ProposalParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProposalDetail"
+      }
+    },
+    "mods/proposals": {
+      "description": "The edits mods proposed that wait for the user, the current list first, then the whole list after each change.",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/ModProposals"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/ListParams8"
+      }
+    },
     "mods/remove": {
       "description": "Stop a mod, forget it, and delete its data unless kept.",
       "direction": "client→server",
@@ -26056,12 +26748,34 @@
         "type": "null"
       }
     },
+    "mods/resolveProposal": {
+      "description": "Accept (write every file, or nothing when one changed since) or reject a proposed edit; the mod hears the outcome.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ResolveProposalParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ProposalDetail"
+      }
+    },
     "mods/restart": {
       "description": "Stop a mod and start it again, reading its manifest again; clears crashed.",
       "direction": "client→server",
       "kind": "request",
       "params": {
         "$ref": "#/$defs/IdParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModInfo"
+      }
+    },
+    "mods/rollback": {
+      "description": "Swap a git mod's pin with its previous one; needs the consent hash only when that differs from the current grant.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RollbackParams"
       },
       "result": {
         "$ref": "#/$defs/ModInfo"
@@ -26109,6 +26823,28 @@
       "kind": "topic",
       "params": {
         "$ref": "#/$defs/ListParams8"
+      }
+    },
+    "mods/update": {
+      "description": "Pin a git mod to a commit the user reviewed, keeping the old pin for roll back; needs the consent hash when what it runs or may do changed.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/UpdateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModInfo"
+      }
+    },
+    "mods/updatePlan": {
+      "description": "What updating a git mod to a commit (the upstream head by default) or rolling it back changes: the diffs, the repository check, warnings and the consent hash. Changes nothing installed.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/UpdatePlanParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModUpdatePlan"
       }
     },
     "mods/view": {

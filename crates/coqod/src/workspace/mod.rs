@@ -90,6 +90,8 @@ const MAX_STATE_VALUE: usize = 1024 * 1024;
 /// How long `fs/find` waits for an index that is still being built before
 /// it answers with what there is (and `indexing`).
 const FIND_WAIT: Duration = Duration::from_secs(2);
+/// The Home workspace's name (ADR 0057).
+const HOME_NAME: &str = "Home";
 
 /// A file in a workspace, resolved by [`WorkspaceService::resolve_file`].
 #[derive(Clone, Debug)]
@@ -131,6 +133,9 @@ pub struct WorkspaceService {
     restores: Arc<Restores>,
     /// Each file index started, for what is built on it (the symbol index).
     indexes_started: tokio::sync::broadcast::Sender<(WorkspaceId, Arc<FileIndex>)>,
+    /// Each workspace that closed or was removed, for what keeps per-workspace
+    /// state outside this service (mods' status values, #1000).
+    closings: tokio::sync::broadcast::Sender<WorkspaceId>,
     #[cfg(test)]
     _alive: Alive,
 }
@@ -253,6 +258,7 @@ impl WorkspaceService {
             trash: Trash::default(),
             renames: tokio::sync::broadcast::channel(RENAMES_SEEN).0,
             indexes_started: tokio::sync::broadcast::channel(RENAMES_SEEN).0,
+            closings: tokio::sync::broadcast::channel(RENAMES_SEEN).0,
             restores: Arc::new(Restores::new(
                 dirs.root().join("undo"),
                 Restores::copies_by_default(),
@@ -358,9 +364,13 @@ impl WorkspaceService {
         }
     }
 
-    /// Look again at which project `id` is in, from its first root.
+    /// Look again at which project `id` is in, from its first root. Home
+    /// is never in one (ADR 0057).
     fn refresh_project(conn: &rusqlite::Connection, id: &WorkspaceId) -> Result<(), ErrorObject> {
         let info = Self::load(conn, id)?;
+        if info.home {
+            return Ok(());
+        }
         if let Some(project) = info
             .roots
             .first()
@@ -518,6 +528,11 @@ impl WorkspaceService {
         }
     }
 
+    /// The workspaces that close or are removed from now on.
+    pub fn closings(&self) -> tokio::sync::broadcast::Receiver<WorkspaceId> {
+        self.closings.subscribe()
+    }
+
     /// The file indexes started from now on (a workspace opened, or its
     /// roots changed).
     pub(crate) fn indexes_started(
@@ -545,12 +560,103 @@ impl WorkspaceService {
         Ok((index, info))
     }
 
+    // ---- Home (ADR 0057) ----------------------------------------------------
+
+    /// Make sure the one Home workspace exists and its only root is
+    /// `folder`, which is created if missing. A new Home is closed and
+    /// never opened; when no Home exists yet, a workspace already on
+    /// `folder` becomes it. A Home elsewhere is re-pointed at `folder`: it
+    /// keeps its id, so its chats stay its own (a running one keeps its
+    /// working directory). Home is never in a project.
+    ///
+    /// Blocking: for start-up, before the daemon serves anyone. Later
+    /// changes go through [`Self::point_home`].
+    pub fn ensure_home(&self, folder: &Path) -> Result<WorkspaceInfo, ErrorObject> {
+        std::fs::create_dir_all(folder).map_err(|e| error::io(folder, &e))?;
+        let root = paths::canonical_dir(&folder.to_string_lossy())?;
+        let root_str = path_str(&root).to_owned();
+        self.change(|conn| {
+            let (home, existed) = match store::home(conn).map_err(error::storage)? {
+                Some(id) => (id, true),
+                None => {
+                    match store::find_by_primary_path(conn, &root_str).map_err(error::storage)? {
+                        Some(id) => {
+                            store::set_home(conn, &id.0).map_err(error::storage)?;
+                            store::rename(conn, &id.0, HOME_NAME).map_err(error::storage)?;
+                            (id, false)
+                        }
+                        None => {
+                            let mut id = new_id();
+                            while store::exists(conn, &id).map_err(error::storage)? {
+                                id = new_id();
+                            }
+                            store::create_home(conn, &id, HOME_NAME, now_ms())
+                                .map_err(error::storage)?;
+                            (WorkspaceId(id), false)
+                        }
+                    }
+                }
+            };
+            let info = Self::load(conn, &home)?;
+            let at_folder = matches!(info.roots.as_slice(), [only] if only.path == root_str);
+            if existed && at_folder && info.project.is_none() {
+                return Ok((info, vec![]));
+            }
+            if !at_folder {
+                for r in &info.roots {
+                    store::remove_root(conn, &home.0, r.id).map_err(error::storage)?;
+                }
+                store::add_root(conn, &home.0, &root_str, &folder_name(&root))
+                    .map_err(error::storage)?;
+            }
+            store::set_project(conn, &home.0, "").map_err(error::storage)?;
+            let info = Self::load(conn, &home)?;
+            let ev = WorkspaceEvent::Changed {
+                workspace: info.clone(),
+            };
+            Ok((info, vec![(home, ev)]))
+        })
+    }
+
+    /// [`Self::ensure_home`] from a running daemon (the `home.folder`
+    /// setting changed): an open Home's watcher and file index follow it
+    /// to the new folder.
+    pub async fn point_home(
+        self: &Arc<Self>,
+        folder: PathBuf,
+    ) -> Result<WorkspaceInfo, ErrorObject> {
+        let info = self.blocking(move |s| s.ensure_home(&folder)).await?;
+        self.refresh_watcher(&info);
+        self.refresh_index(&info);
+        Ok(info)
+    }
+
     // ---- workspace/* --------------------------------------------------------
 
     /// `workspace/open`.
     pub async fn open_workspace(
         self: &Arc<Self>,
         p: OpenParams,
+    ) -> Result<WorkspaceInfo, ErrorObject> {
+        self.open_stamped(p, true).await
+    }
+
+    /// Like [`Self::open_workspace`], but in the background: the workspace
+    /// is opened (and created if new) without becoming the most recently
+    /// opened one, so a project's rail button keeps showing the worktree
+    /// the user last opened. A new workspace counts as never opened; an
+    /// existing one keeps its `last_opened_at`.
+    pub async fn open_workspace_background(
+        self: &Arc<Self>,
+        p: OpenParams,
+    ) -> Result<WorkspaceInfo, ErrorObject> {
+        self.open_stamped(p, false).await
+    }
+
+    async fn open_stamped(
+        self: &Arc<Self>,
+        p: OpenParams,
+        bump: bool,
     ) -> Result<WorkspaceInfo, ErrorObject> {
         let name = p.name.as_deref().map(clean_name).transpose()?;
         let info = match (p.path, p.id) {
@@ -564,7 +670,7 @@ impl WorkspaceService {
                             .map_err(error::storage)?
                         {
                             Some(id) => {
-                                store::set_open(conn, &id.0, true, Some(now))
+                                store::set_open(conn, &id.0, true, bump.then_some(now))
                                     .map_err(error::storage)?;
                                 id
                             }
@@ -575,6 +681,9 @@ impl WorkspaceService {
                                 }
                                 let name = name.unwrap_or_else(|| folder_name(&root));
                                 store::create(conn, &id, &name, now).map_err(error::storage)?;
+                                if !bump {
+                                    store::set_last_opened(conn, &id, 0).map_err(error::storage)?;
+                                }
                                 store::add_root(conn, &id, &root_str, &folder_name(&root))
                                     .map_err(error::storage)?;
                                 WorkspaceId(id)
@@ -594,7 +703,7 @@ impl WorkspaceService {
                 self.blocking(move |s| {
                     s.change(|conn| {
                         Self::load(conn, &id)?;
-                        store::set_open(conn, &id.0, true, Some(now_ms()))
+                        store::set_open(conn, &id.0, true, bump.then(now_ms))
                             .map_err(error::storage)?;
                         if let Some(name) = &name {
                             store::rename(conn, &id.0, name).map_err(error::storage)?;
@@ -675,6 +784,7 @@ impl WorkspaceService {
             })
             .await?;
         self.stop_watcher(&info.id);
+        let _ = self.closings.send(info.id.clone());
         Ok(info)
     }
 
@@ -684,6 +794,15 @@ impl WorkspaceService {
         let existed = self
             .blocking(move |s| {
                 s.change(|conn| {
+                    if store::get(conn, &p.id)
+                        .map_err(error::storage)?
+                        .is_some_and(|w| w.home)
+                    {
+                        return Err(ErrorObject::invalid_params(
+                            "Home can't be removed from the list: Home chats run in it. \
+                             To move it, change its folder in Settings (home.folder).",
+                        ));
+                    }
                     if !store::remove(conn, &p.id.0).map_err(error::storage)? {
                         return Ok((false, vec![]));
                     }
@@ -693,6 +812,7 @@ impl WorkspaceService {
             })
             .await?;
         self.stop_watcher(&id);
+        let _ = self.closings.send(id.clone());
         if existed {
             // Daemon-side data only (annotations, local walkthroughs, …); the
             // workspace's folders are never touched.

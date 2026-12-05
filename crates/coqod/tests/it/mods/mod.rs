@@ -6,12 +6,14 @@
 //! without their data, a broken lock, and session tokens refused. The mods
 //! run `coqod-fake-mod`; what the host does with them is in [`host`], what
 //! they may ask Coqo for in [`api`], what an agent developing one may do
-//! in [`devtools`], their tools for agents in [`tools`] and their status
-//! items in [`status`].
+//! in [`devtools`], their tools for agents in [`tools`], their status
+//! items in [`status`] and the edits they propose in [`proposals`].
 
 mod api;
 mod devtools;
 mod host;
+mod proposals;
+mod sample;
 mod search;
 mod settings;
 mod status;
@@ -698,6 +700,12 @@ async fn session_tokens_are_forbidden() {
         ),
         (mm::Disable::NAME, id.clone()),
         (mm::Restart::NAME, id.clone()),
+        (mm::UpdatePlan::NAME, id.clone()),
+        (
+            mm::Update::NAME,
+            json!({ "id": "me.scratchpad", "commit": "0".repeat(40) }),
+        ),
+        (mm::Rollback::NAME, id.clone()),
         (mm::Remove::NAME, id),
         (
             mm::Event::NAME,

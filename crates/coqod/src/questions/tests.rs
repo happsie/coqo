@@ -555,6 +555,7 @@ async fn a_session_needs_input_while_its_question_is_open() {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap();
@@ -693,6 +694,7 @@ async fn a_thread_the_user_starts_prompts_the_session_with_the_code() {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap();

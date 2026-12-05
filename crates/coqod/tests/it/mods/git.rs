@@ -3,7 +3,8 @@
 //! Git mods through `mods/*` (#931, ADR 0055): inspected at a commit with
 //! nothing stored, installed and turned on with the consent hash at the
 //! commit the plan showed, pinned in the lock, run from a read-only store
-//! folder, and removed with their clone once no mod uses it. Every
+//! folder, updated and rolled back with consent where it changed (#933),
+//! and removed with their clone once no mod uses it. Every
 //! repository is a local bare one made here (`file://`); nothing touches
 //! the network.
 
@@ -200,5 +201,110 @@ async fn a_commit_without_a_valid_manifest_installs_nothing() {
     assert_eq!(code(&r), Some(mcodes::MOD_INVALID));
     assert!(!env.lock_path().exists());
     assert!(!env.data().join("mods").join("store").exists());
+    d.stop().await;
+}
+
+/// An update to a commit that asks for more needs the hash the plan gave;
+/// the mod then runs from the new folder, and a roll back brings the first
+/// folder back, asking again because what it may do differs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_and_a_roll_back_run_the_mod_from_their_folders() {
+    let env = Env::new();
+    let (work, url) = repository(&env);
+    work.write("script.json", RUNS);
+    let first = work.commit_all("Runnable");
+    let push =
+        |work: &Fixture| work.git(&["push", "-q", url.trim_start_matches("file://"), "main"]);
+    push(&work);
+    let d = env.start().await;
+    let plan = d
+        .client
+        .request::<mm::Inspect>(InspectParams {
+            source: git(&url, None),
+        })
+        .await
+        .unwrap();
+    d.client
+        .request::<mm::Install>(InstallParams {
+            source: plan.source,
+            enable: true,
+            consent_sha256: Some(plan.consent.unwrap().consent_sha256),
+            commit: Some(first.clone()),
+        })
+        .await
+        .unwrap();
+    d.wait_state("me.scratchpad", ModState::Running).await;
+    let store = env.data().join("mods").join("store").join("me.scratchpad");
+
+    work.write(
+        "coqo-mod.toml",
+        &MANIFEST.replace("[\"workspace.read\"]", "[\"workspace.read\", \"git.read\"]"),
+    );
+    let head = work.commit_all("Read git too");
+    push(&work);
+    let plan = d
+        .client
+        .request::<mm::UpdatePlan>(mm::UpdatePlanParams {
+            id: "me.scratchpad".into(),
+            commit: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        plan.to.commit, head,
+        "the upstream head, checked on the way"
+    );
+    assert_eq!(plan.to.subject.as_deref(), Some("Read git too"));
+    assert_eq!(plan.permissions_diff.coqo.added, ["git.read"]);
+    assert!(plan.needs_consent);
+    let update = |sha: Option<String>| {
+        d.client.request::<mm::Update>(mm::UpdateParams {
+            id: "me.scratchpad".into(),
+            commit: head.clone(),
+            consent_sha256: sha,
+        })
+    };
+    assert_eq!(
+        code(&update(None).await),
+        Some(mcodes::MOD_CONSENT_MISMATCH)
+    );
+    let sha = plan.consent.unwrap().consent_sha256;
+    let info = update(Some(sha)).await.unwrap();
+    assert_eq!(info.pin.unwrap().commit, head);
+    let running = d.wait_state("me.scratchpad", ModState::Running).await;
+    assert_eq!(
+        running.consent.unwrap().folder,
+        store.join(&head[..12]).to_str().unwrap()
+    );
+    assert_eq!(running.previous.unwrap().commit, first);
+
+    let back = d
+        .client
+        .request::<mm::UpdatePlan>(mm::UpdatePlanParams {
+            id: "me.scratchpad".into(),
+            commit: Some(first.clone()),
+        })
+        .await
+        .unwrap();
+    assert!(back.rollback && back.needs_consent);
+    let rollback = |sha: Option<String>| {
+        d.client.request::<mm::Rollback>(mm::RollbackParams {
+            id: "me.scratchpad".into(),
+            consent_sha256: sha,
+        })
+    };
+    assert_eq!(
+        code(&rollback(None).await),
+        Some(mcodes::MOD_CONSENT_MISMATCH)
+    );
+    rollback(Some(back.consent.unwrap().consent_sha256))
+        .await
+        .unwrap();
+    let running = d.wait_state("me.scratchpad", ModState::Running).await;
+    assert_eq!(running.pin.unwrap().commit, first);
+    assert_eq!(
+        running.consent.unwrap().folder,
+        store.join(&first[..12]).to_str().unwrap()
+    );
     d.stop().await;
 }
