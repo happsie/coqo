@@ -1,0 +1,50 @@
+# Mod views
+
+How a mod's view tree looks (ADR 0055, "The view tree"; issue #925). A mod sends a tree of 15 primitives and Coqo draws it natively, so it follows the theme, in both appearances, and a mod can't set a colour, a font or a size. The renderer is `crates/ui/src/modview/` (`ModView`); the types and the lenient parser are `crates/protocol/src/modview.rs`. Mods draw on the surface they are in (a side menu pane, a tab on `ground`), so none of the primitives paints a card of its own except `code`, `input`, `select` and `button`.
+
+![Every primitive, dark](screenshots/mods-dark.png)
+![Every primitive, light](screenshots/mods-light.png)
+
+The root is a column with 10 px padding and an 8 px gap, in `text_md`, `text`, and it scrolls. The rules, as everywhere in the app:
+
+- **One line, tooltip for the rest.** Headings, section titles, row titles, details, table cells, button labels and select values are one line with an ellipsis, and their full text is in the tooltip.
+- **No key hints** in anything Coqo draws.
+- **Strings are text.** Nothing is interpreted as markup except `markdown`. A string over 64 KiB is cut.
+- **Tones** (`default`, `muted`, `ok`, `warn`, `error`, `info`) are `text`, `text_muted`, `sage`, `sand`, `rose` and `blue`. A badge's fill is `surface` mixed 16 % with the tone (`default` is `surface_strong`, `muted` is `surface` with `text_subtle`).
+- **Icons** are named by their kebab-case Lucide name and drawn from `Icon`; a name Coqo doesn't bundle draws nothing, and the rest of the node still draws.
+
+## Primitives
+
+| Primitive | Looks like |
+|---|---|
+| `stack` | A column (`vertical`, the default) or a row (`horizontal`, children centred on the cross axis). `gap` is 0, 4 or 8 px (`none`, `small`, `normal`). Full width, no padding. |
+| `section` | A header like the sidebar's groups: a 26 px row with a chevron (`chevron-down` open, `chevron-right` folded, `text_subtle`), the title in capitals, `text_label`, semibold, `text_subtle`, and the section's `actions` (buttons) at the right. Hover is a `surface` row. Clicking the header folds it; `collapsed` is the first state. The body is indented 4 px with an 8 px gap. |
+| `heading` | Level 1: 16 px semibold `text`. Level 2: 14 px. Level 3: `text_sm`, semibold, `text_muted`. |
+| `text` | `text_md`, in its tone, wrapping. `mono` is the mono font at `text_sm`. |
+| `markdown` | `coqo_ui::text::markdown_document`. Images are replaced by their alt text before drawing (a mod's Markdown never loads from the network); a clicked link becomes an `open_url` action, and only `https://` and `http://` ones do. |
+| `code` | A `surface` block, radius 9, 10 × 8 px padding, mono at `text_sm`, no wrapping. With a `language` Coqo knows (its id or an extension), the editor's syntax colours. |
+| `badge` | A pill: 7 × 1 px padding, `text_label`, medium, at most 160 px, in its tone. |
+| `progress` | With a `value` (0 to 1, clamped), a 6 px bar: `surface_strong` track, `sage` fill. Without one, a `sand` spinner. The `label` is on the left, up to half the width, in `text_muted`. |
+| `list` | Rows with a 1 px gap. With none, the `empty` text, centred, `text_subtle`. |
+| `row` | 26 px, radius 9, 8 px left padding plus 13 px per level (the file tree's rows), `text_sm`. From the left: a 12 px chevron place (rows with `children` have the chevron; their siblings keep the place), the status (an 8 px dot in `ok` sage, `warn` sand, `error` rose, `info` blue, or a `sand` spinner for `running`), the icon (14 px, `text_subtle`), the title (`text`, takes the room), the detail (`text_xs`, `text_subtle`, up to 40 %), the badges, and the `actions`, which show while the row is hovered. A row with `onClick` or `children` is clickable and gets a `surface` hover; clicking toggles `children` and performs `onClick`. The tooltip is the title, the detail and the `description`, a line each. |
+| `table` | A header row (`text_label`, semibold, `text_subtle`, capitals, a `border` hairline under it) when a column has a `title`, then 26 px rows with equal-width columns, cells aligned `start`, `center` or `end`. A cell is one line of text or a badge. A row with `onClick` has the row hover. |
+| `empty` | Centred in the room it has, 24 px padding: the icon at 28 px in `text_subtle`, the title semibold, the text in `text_sm` `text_muted`, and the action button 6 px below. |
+| `button` | The settings page's button: 10 px radius, 12 × 4 px padding, `text_sm`, one line. `secondary` is `raised`, `primary` is the sage `primary` with `primary_text`, `danger` is `raised` with `rose` text and a 50 % `rose` border. An icon sits before the label. `disabled` is half opacity and does nothing. |
+| `input` | A `ground` field, 1 px `border`, radius 9, 10 × 5 px padding, `text_sm`, full width. Single line sends a `submit` on Enter. `multiline` is 3 to 8 rows and Enter adds a line. `secret` shows dots (`SecretInput`) and sends no `change` of its own. |
+| `select` | The same field with a `chevron-down`, showing the chosen option's label. It opens a `popup::dropdown` under it, 26 px rows with a sage check on the chosen one, closing on a click outside, and sends a `change` when the choice changes. With no `value` the first option is chosen. |
+
+## States the window keeps
+
+Typed text by input `id` (replaced only when a render's `value` differs from the previous render's), a select's choice (the same way), expanded rows by `key` (the title when a row has none), folded sections by `title`. State for a key a render doesn't mention is dropped.
+
+## Parts Coqo skips
+
+![A rough tree: a folded section, a disabled button and the footer, dark](screenshots/mods-states-dark.png)
+![The same, light](screenshots/mods-states-light.png)
+
+Inputs and an open select, dark and light:
+
+![Inputs and an open select, dark](screenshots/mods-select-dark.png)
+![Inputs and an open select, light](screenshots/mods-select-light.png)
+
+A node with an unknown `type`, or a field of the wrong type, isn't drawn; its siblings are. The view ends with a muted footer, `text_xs` `text_subtle`: "Coqo skipped 2 parts of this view", with each part's JSON pointer and reason in its tooltip (the first 20) and in the log. A button whose action has an unknown `type` is drawn disabled, with the reason in its tooltip. Limits are checked again: 5,000 nodes and 32 levels (the rest are skipped, with one reason).

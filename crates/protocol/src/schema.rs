@@ -1541,6 +1541,44 @@ fn schema_files_are_up_to_date() {
     check_or_bless("protocol/schema/walkthrough.schema.json", &walkthrough);
     let skeleton = serde_json::to_string_pretty(&skeleton_schema()).unwrap() + "\n";
     check_or_bless("protocol/schema/skeleton.schema.json", &skeleton);
+    let (mod_doc, mod_defs) = mod_schema();
+    let mod_json = serde_json::to_string_pretty(&mod_doc).unwrap() + "\n";
+    check_or_bless("protocol/schema/coqo-mod.schema.json", &mod_json);
+    check_or_bless("protocol/ts/coqo-mod.ts", &mod_typescript(&mod_defs));
+}
+
+/// The schema of what a mod sends and receives: the view tree, its actions
+/// and `view/event`'s payload (ADR 0055). #927 adds the stdio messages.
+fn mod_schema() -> (Value, Map<String, Value>) {
+    use crate::modview::{ViewAction, ViewEvent, ViewNode};
+    let mut g = SchemaSettings::draft2020_12().into_generator();
+    g.subschema_for::<ViewNode>();
+    g.subschema_for::<ViewAction>();
+    g.subschema_for::<ViewEvent>();
+    let defs = canonical(Value::Object(g.take_definitions(true)));
+    let defs = defs.as_object().unwrap().clone();
+    let doc = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$comment": "Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit.",
+        "title": "Coqo mod protocol",
+        "$defs": defs,
+    });
+    (doc, defs)
+}
+
+fn mod_typescript(defs: &Map<String, Value>) -> String {
+    let mut out = String::from(
+        "// SPDX-License-Identifier: Apache-2.0\n\
+         // Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`.\n\
+         // Do not edit. Types for mods: the view tree, its actions and `view/event`.\n\n",
+    );
+    for (name, schema) in defs {
+        if let Some(d) = schema.get("description").and_then(Value::as_str) {
+            let _ = writeln!(out, "/** {} */", d.replace('\n', " "));
+        }
+        let _ = writeln!(out, "export type {name} = {};\n", ts_type(schema));
+    }
+    out
 }
 
 /// The schema of what agents propose (`propose_skeleton`, served as the MCP

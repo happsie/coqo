@@ -1,0 +1,855 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`. Do not edit.",
+  "title": "Coqo mod protocol",
+  "$defs": {
+    "Align": {
+      "description": "A table column's alignment.",
+      "enum": [
+        "start",
+        "center",
+        "end"
+      ],
+      "type": "string"
+    },
+    "BadgeSpec": {
+      "description": "A small coloured pill's content: a row's badge or a table cell's badge.",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/$defs/Tone"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "ButtonStyle": {
+      "description": "How a `button` looks.",
+      "enum": [
+        "primary",
+        "secondary",
+        "danger"
+      ],
+      "type": "string"
+    },
+    "Cell": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/BadgeSpec"
+        }
+      ],
+      "description": "A table cell: plain text, or a badge."
+    },
+    "Column": {
+      "description": "One column of a `table`.",
+      "properties": {
+        "align": {
+          "$ref": "#/$defs/Align"
+        },
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "Direction": {
+      "description": "Which way a `stack` lays its children.",
+      "enum": [
+        "vertical",
+        "horizontal"
+      ],
+      "type": "string"
+    },
+    "Gap": {
+      "description": "The space between a `stack`'s children.",
+      "enum": [
+        "none",
+        "small",
+        "normal"
+      ],
+      "type": "string"
+    },
+    "RowStatus": {
+      "description": "A row's status, drawn as a dot (`running` is a spinner).",
+      "enum": [
+        "ok",
+        "warn",
+        "error",
+        "info",
+        "running"
+      ],
+      "type": "string"
+    },
+    "SelectOption": {
+      "description": "One choice of a `select`.",
+      "properties": {
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "type": "object"
+    },
+    "TableRow": {
+      "description": "One row of a `table`. `cells` maps a column's `id` to its cell.",
+      "properties": {
+        "cells": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Cell"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "onClick": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ViewAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Tone": {
+      "description": "How a node's text or badge is coloured. The theme decides what each means:\n`ok` is sage, `warn` sand, `error` rose and `info` blue.",
+      "enum": [
+        "default",
+        "muted",
+        "ok",
+        "warn",
+        "error",
+        "info"
+      ],
+      "type": "string"
+    },
+    "ViewAction": {
+      "description": "What a click does. The host performs it, in the window the click came\nfrom; a mod can't act on its own.",
+      "oneOf": [
+        {
+          "description": "Sends `view/event` to the mod with this id.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "event",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Opens a file of the view's workspace at a 1-based line.",
+          "properties": {
+            "column": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "line": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "path": {
+              "type": "string"
+            },
+            "type": {
+              "const": "open_file",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A working-tree diff of `path`, or a commit's diff.",
+          "properties": {
+            "commit": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "root": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "open_diff",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Opens an `https` or `http` URL in the browser.",
+          "properties": {
+            "type": {
+              "const": "open_url",
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "url"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Opens one of the mod's own tabs.",
+          "properties": {
+            "params": true,
+            "tab": {
+              "type": "string"
+            },
+            "type": {
+              "const": "open_tab",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "tab"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Opens one of the mod's own proposed edits for review.",
+          "properties": {
+            "proposal": {
+              "type": "string"
+            },
+            "type": {
+              "const": "open_proposal",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "proposal"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Runs one of the mod's own commands.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ViewEvent": {
+      "description": "`view/event`'s payload: what the user did in a view.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ViewEventKind"
+        },
+        "value": {
+          "description": "The input's or select's value, for `submit` and `change`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "values": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The current value of every `input` and `select` in the view, by id,\nfrom the window that sent the event.",
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ViewEventKind": {
+      "description": "What kind of gesture an event reports.",
+      "oneOf": [
+        {
+          "enum": [
+            "click"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "submit",
+          "description": "Enter in a single-line input.",
+          "type": "string"
+        },
+        {
+          "const": "change",
+          "description": "A select's value changed.",
+          "type": "string"
+        }
+      ]
+    },
+    "ViewNode": {
+      "description": "One node of a view tree.",
+      "oneOf": [
+        {
+          "description": "A column or a row of children.",
+          "properties": {
+            "children": {
+              "items": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "type": "array"
+            },
+            "direction": {
+              "$ref": "#/$defs/Direction"
+            },
+            "gap": {
+              "$ref": "#/$defs/Gap"
+            },
+            "type": {
+              "const": "stack",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A titled group that folds. `collapsed` is its initial state.",
+          "properties": {
+            "actions": {
+              "description": "Buttons in the section's header.",
+              "items": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "type": "array"
+            },
+            "children": {
+              "items": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "type": "array"
+            },
+            "collapsed": {
+              "type": "boolean"
+            },
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "const": "section",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A heading, level 1 to 3.",
+          "properties": {
+            "level": {
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "heading",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A paragraph, selectable.",
+          "properties": {
+            "mono": {
+              "type": "boolean"
+            },
+            "text": {
+              "type": "string"
+            },
+            "tone": {
+              "$ref": "#/$defs/Tone"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Markdown, with no remote images.",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "markdown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A code block with Coqo's syntax colours.",
+          "properties": {
+            "language": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "code",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A small pill.",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "tone": {
+              "$ref": "#/$defs/Tone"
+            },
+            "type": {
+              "const": "badge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A bar from 0 to 1; no `value` is indeterminate (a spinner).",
+          "properties": {
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "progress",
+              "type": "string"
+            },
+            "value": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A list of rows; `empty` is shown when there are none.",
+          "properties": {
+            "children": {
+              "items": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "type": "array"
+            },
+            "empty": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A one-line row. Rows with `children` are a tree.",
+          "properties": {
+            "actions": {
+              "description": "Buttons shown while the row is hovered.",
+              "items": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "type": "array"
+            },
+            "badges": {
+              "items": {
+                "$ref": "#/$defs/BadgeSpec"
+              },
+              "type": "array"
+            },
+            "children": {
+              "items": {
+                "$ref": "#/$defs/ViewNode"
+              },
+              "type": "array"
+            },
+            "description": {
+              "description": "Shown in the tooltip.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "detail": {
+              "description": "Right-aligned.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "expanded": {
+              "description": "Initial state of a row with `children`.",
+              "type": "boolean"
+            },
+            "icon": {
+              "description": "A kebab-case Lucide icon name; an unknown name draws nothing.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "key": {
+              "description": "Identifies the row across renders, for its expanded state.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "onClick": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ViewAction"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RowStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "type": {
+              "const": "row",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "title"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A table.",
+          "properties": {
+            "columns": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/Column"
+              },
+              "type": "array"
+            },
+            "rows": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/TableRow"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "table",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An empty state, centred. `action` is a button.",
+          "properties": {
+            "action": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ViewNode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "icon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "empty",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A button. With only an `id` and no `action` it sends an `event`.",
+          "properties": {
+            "action": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ViewAction"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "disabled": {
+              "type": "boolean"
+            },
+            "icon": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": "string"
+            },
+            "style": {
+              "$ref": "#/$defs/ButtonStyle"
+            },
+            "type": {
+              "const": "button",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "label"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A text field. The UI keeps what the user typed, by `id`, until a\nrender's `value` differs from the previous render's.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "multiline": {
+              "type": "boolean"
+            },
+            "placeholder": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "secret": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "input",
+              "type": "string"
+            },
+            "value": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A dropdown.",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "options": {
+              "default": [],
+              "items": {
+                "$ref": "#/$defs/SelectOption"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "select",
+              "type": "string"
+            },
+            "value": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  }
+}

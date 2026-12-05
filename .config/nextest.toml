@@ -22,6 +22,7 @@ filter = '''
 binary_id(coqo-anchors::perf)
 | binary_id(coqo-buffers::latency)
 | binary_id(coqo-storage::replay_budget)
+| (binary_id(coqo-ui) & test(=modview::tests::a_one_mebibyte_tree_parses_and_lays_out_in_one_frame))
 | (binary_id(coqo-lsp-client::manager) & test(=definition_adds_under_five_milliseconds_to_the_server))
 '''
 threads-required = "num-test-threads"

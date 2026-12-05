@@ -1579,14 +1579,17 @@ name = "coqo-ui"
 version = "0.4.2"
 dependencies = [
  "anyhow",
+ "coqo-protocol",
  "coqo-syntax",
  "coqo-workspace-hack",
  "gpui-kit",
  "gpui-pre-apple",
  "image",
  "lsp-types",
+ "proptest",
  "serde",
  "serde_json",
+ "tracing",
 ]
 
 [[package]]
@@ -1641,10 +1644,8 @@ dependencies = [
  "form_urlencoded",
  "futures",
  "futures-channel",
- "futures-core",
  "futures-io",
  "futures-lite",
- "futures-sink",
  "futures-task",
  "futures-util",
  "getrandom 0.4.3",
@@ -1692,7 +1693,6 @@ dependencies = [
  "similar",
  "slab",
  "smallvec",
- "socket2",
  "stable_deref_trait",
  "str_indices",
  "subtle",
