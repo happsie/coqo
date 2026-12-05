@@ -1585,6 +1585,7 @@ dependencies = [
  "coqo-syntax",
  "coqo-workspace-hack",
  "gpui-kit",
+ "gpui-pre-apple",
  "image",
  "lsp-types",
  "serde",
