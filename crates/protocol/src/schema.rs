@@ -1091,6 +1091,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Every installed mod: source, pin, state, problems, what it asks for and adds (daemon token only).",
         ),
+        request::<mods::Search>(
+            g,
+            "client→server",
+            "GitHub repositories with the topic coqo-mods matching a text, with the installed mod each is the source of. Discovery only (daemon token only).",
+        ),
         topic::<mods::Changes>(
             g,
             "The installed mods or a mod's state changed; list again (live only).",
@@ -2095,6 +2100,7 @@ fn schema_covers_the_application_methods() {
         pr_walkthrough::FindWalkthrough::NAME,
         pr_walkthrough::ImportWalkthrough::NAME,
         mods::List::NAME,
+        mods::Search::NAME,
         mods::Inspect::NAME,
         mods::Install::NAME,
         mods::Enable::NAME,

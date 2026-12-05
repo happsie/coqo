@@ -38,6 +38,7 @@ mod host;
 mod modlog;
 mod runtime;
 pub mod views;
+pub mod search;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -10,6 +10,7 @@
 mod api;
 mod host;
 mod views;
+mod search;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

@@ -49,6 +49,18 @@ impl Method for List {
     type Result = ModsList;
 }
 
+/// `mods/search`: the GitHub repositories with the topic `coqo-mods` that
+/// match the text, for Settings → Mods → Browse (ADR 0055, "Browsing mods
+/// on GitHub"). Discovery only: installing a result goes through
+/// `mods/inspect` and `mods/install` like any git source.
+#[derive(Debug)]
+pub enum Search {}
+impl Method for Search {
+    const NAME: &'static str = "mods/search";
+    type Params = SearchParams;
+    type Result = ModSearchResults;
+}
+
 /// `mods/changes`: `{ generation }` whenever the list or any mod's state
 /// changed; list again. Live only.
 #[derive(Debug)]
@@ -618,6 +630,83 @@ pub enum StatusSide {
     Start,
     /// The end (right).
     End,
+}
+
+/// Params of `mods/search`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SearchParams {
+    /// What the user typed; cut at 100 characters. GitHub qualifiers
+    /// (`user:acme`) are the user's to write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The page, from 1 (30 results a page). Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+}
+
+/// Result of `mods/search`. Rate limits are an answer, not an error.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModSearchResults {
+    /// The page's repositories, most stars first. Empty when rate limited.
+    pub results: Vec<ModSearchHit>,
+    /// How many repositories match in all (GitHub lists the first 1,000).
+    pub total: u64,
+    /// Whether the search used a signed-in GitHub account (else it was
+    /// anonymous, with a smaller limit).
+    pub authenticated: bool,
+    /// GitHub's search limit was reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limited: Option<ModSearchRateLimited>,
+}
+
+/// When GitHub's search limit lifts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModSearchRateLimited {
+    /// Milliseconds since the Unix epoch.
+    pub reset_at: i64,
+}
+
+/// One repository of `mods/search`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModSearchHit {
+    /// `owner/name`.
+    pub full_name: String,
+    /// Its description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Its stars.
+    pub stars: u64,
+    /// When it was last pushed to (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed_at: Option<String>,
+    /// Its page on GitHub.
+    pub html_url: String,
+    /// Its default branch.
+    pub default_branch: String,
+    /// Whether it is archived.
+    pub archived: bool,
+    /// The installed mod that comes from this repository, when one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<ModSearchInstalled>,
+}
+
+/// An installed mod a search result is the source of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModSearchInstalled {
+    /// The mod's id.
+    pub id: String,
+    /// The commit it is pinned to.
+    pub commit: String,
 }
 
 /// Params of `mods/inspect`.
