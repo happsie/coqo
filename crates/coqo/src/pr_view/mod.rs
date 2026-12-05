@@ -42,8 +42,14 @@ mod walkthrough_tests;
 
 use coqo_protocol::methods::prs::ChangeRef;
 use coqo_ui::{
+    ActiveTokens as _,
     dock::{AnyTab, Dock, Edge, TabTarget, register_tab_kind},
-    gpui::{Action, App, AppContext as _, Entity, Window},
+    gpui::{
+        Action, App, AppContext as _, Div, Entity, FontWeight, InteractiveElement as _,
+        ParentElement as _, SharedString, Stateful, Styled as _, Window, base::ObservedElement,
+        div, px,
+    },
+    widgets::{TestSupportExt as _, raised},
 };
 
 #[allow(unused_imports)]
@@ -146,4 +152,60 @@ pub fn author_letter(login: &str) -> String {
         .find(|c| c.is_alphanumeric())
         .map(|c| c.to_uppercase().collect())
         .unwrap_or_else(|| "?".to_owned())
+}
+
+// ---- the page's small controls --------------------------------------------------
+
+/// How a [`button`] looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ButtonKind {
+    /// Raised, with a semibold label: the panel's main action.
+    Go,
+    /// Raised.
+    Raised,
+    /// A bordered outline.
+    Quiet,
+}
+
+/// A button of the PR view's header and panels.
+pub(crate) fn button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    kind: ButtonKind,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let p = &cx.tokens().palette;
+    let base = div()
+        .px(px(12.))
+        .py(px(7.))
+        .rounded(px(10.))
+        .text_size(px(12.))
+        .cursor_pointer();
+    let base = match kind {
+        ButtonKind::Go => raised(base, cx)
+            .text_color(p.text.hsla())
+            .font_weight(FontWeight::SEMIBOLD),
+        ButtonKind::Raised => raised(base, cx).text_color(p.text.hsla()),
+        ButtonKind::Quiet => base
+            .border_1()
+            .border_color(p.border.hsla())
+            .text_color(p.text_muted.hsla()),
+    };
+    base.id(id).test_support().flex_none().child(label.into())
+}
+
+/// A text link.
+pub(crate) fn link(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
+    let p = &cx.tokens().palette;
+    div()
+        .id(id)
+        .test_support()
+        .text_color(p.blue.hsla())
+        .cursor_pointer()
+        .hover(|d| d.underline())
+        .child(label.into())
 }
