@@ -266,3 +266,24 @@ fn links_follow_the_providers_layout() {
     assert!(body.contains("`src/price.rs:2`"));
     assert!(!body.contains("](http"));
 }
+
+#[test]
+fn only_a_comment_the_viewer_wrote_counts_as_the_posted_walkthrough() {
+    let found = |marker: &str, author: Option<&str>, comment: &str| Found {
+        marker_id: marker.to_owned(),
+        comment: comment.to_owned(),
+        url: String::new(),
+        author: author.map(str::to_owned),
+        at: 0,
+        walkthrough: Err("unread".into()),
+    };
+    let comments = [
+        found("wt-1", Some("someone-else"), "squatted"),
+        found("wt-1", None, "unsigned"),
+        found("wt-2", Some("Me"), "other walkthrough"),
+        found("wt-1", Some("me"), "mine"),
+    ];
+    let mine = own_comment(&comments, "wt-1", "Me").expect("the viewer's comment");
+    assert_eq!(mine.comment, "mine");
+    assert!(own_comment(&comments[..2], "wt-1", "me").is_none());
+}

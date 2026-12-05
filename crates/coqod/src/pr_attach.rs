@@ -286,6 +286,17 @@ pub fn parse(body: &str) -> Result<Option<Walkthrough>, String> {
     Ok(Some(doc))
 }
 
+/// The comment of walkthrough `id` written by `viewer`, if it was posted.
+/// A comment with the same marker from another author is not it.
+fn own_comment<'a>(found: &'a [Found], id: &str, viewer: &str) -> Option<&'a Found> {
+    found.iter().find(|f| {
+        f.marker_id == id
+            && f.author
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(viewer))
+    })
+}
+
 /// One Coqo comment found on a change request.
 #[derive(Clone, Debug)]
 pub struct Found {
@@ -382,7 +393,13 @@ impl PrAttachments {
         let existing = comments(&self.prs, change).await?;
         // The marker names the walkthrough even when the data is not
         // readable any more: that comment is this one.
-        let already = existing.found.iter().find(|f| f.marker_id == w.id.0);
+        // Only one the signed-in user wrote counts: anyone can post a
+        // comment with the marker, and that one is not ours to edit.
+        let viewer = host
+            .viewer()
+            .await
+            .map_err(|e| crate::pr_view::error_object(&e).message)?;
+        let already = own_comment(&existing.found, &w.id.0, &viewer.login);
         if let Some(f) = already {
             if !caps.edit_comments {
                 return Err(format!(
