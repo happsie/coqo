@@ -7313,6 +7313,8 @@ export type ViewAction = {
   proposal: string;
   type: "open_proposal";
 } | {
+  type: "open_settings";
+} | {
   id: string;
   type: "command";
 };

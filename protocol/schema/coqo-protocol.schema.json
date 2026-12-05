@@ -22539,6 +22539,19 @@
           "type": "object"
         },
         {
+          "description": "Opens the mod's own place in Settings → Mods.",
+          "properties": {
+            "type": {
+              "const": "open_settings",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Runs one of the mod's own commands.",
           "properties": {
             "id": {

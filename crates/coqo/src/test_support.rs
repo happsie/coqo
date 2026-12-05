@@ -162,11 +162,17 @@ impl TestDaemon {
             stop_services_after: None,
             exit_after: None,
         };
+        // A crashing mod reaches `crashed` in milliseconds, not a minute.
+        let mut mod_host = coqod::mods::HostConfig {
+            github_api,
+            ..coqod::mods::HostConfig::default()
+        };
+        mod_host.restart.backoff = coqo_kernel::Backoff {
+            initial: Duration::from_millis(1),
+            max: Duration::from_millis(4),
+            multiplier: 2,
+        };
         let handle = runtime.spawn(async move {
-            let mod_host = coqod::mods::HostConfig {
-                github_api,
-                ..coqod::mods::HostConfig::default()
-            };
             coqod::daemon::serve_with_mod_host(
                 paths, data, policy, lock, listener, trash, config, mod_host,
             )

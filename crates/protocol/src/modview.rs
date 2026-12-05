@@ -203,19 +203,22 @@ pub enum ViewAction {
     },
     /// Opens one of the mod's own proposed edits for review.
     OpenProposal { proposal: String },
+    /// Opens the mod's own place in Settings → Mods.
+    OpenSettings,
     /// Runs one of the mod's own commands.
     Command { id: String },
 }
 
 /// The action types [`ViewAction`] knows, for a clear reason when one isn't,
 /// and for `initialize`'s `primitives`.
-pub const ACTION_TYPES: [&str; 7] = [
+pub const ACTION_TYPES: [&str; 8] = [
     "event",
     "open_file",
     "open_diff",
     "open_url",
     "open_tab",
     "open_proposal",
+    "open_settings",
     "command",
 ];
 
@@ -753,6 +756,7 @@ mod tests {
             { "type": "section", "title": "S", "collapsed": true, "actions": [
                 { "type": "button", "label": "A", "action": { "type": "open_proposal", "proposal": "p1" } },
                 { "type": "button", "label": "C", "action": { "type": "command", "id": "c" } },
+                { "type": "button", "label": "O", "action": { "type": "open_settings" } },
                 { "type": "button", "label": "E", "action": { "type": "event", "id": "e" } } ],
               "children": [] } ] });
         let strict: ViewNode = serde_json::from_value(tree.clone()).unwrap();
@@ -763,7 +767,15 @@ mod tests {
         assert!(skipped.is_empty(), "{skipped:?}");
         // The parser reads every node the strict type does.
         assert_eq!(parsed.children.len(), 13);
-        assert_eq!(parsed.count(), 21);
+        assert_eq!(parsed.count(), 22);
+        // An action without fields still ignores the ones it doesn't know.
+        assert_eq!(
+            serde_json::from_value::<ViewAction>(
+                json!({ "type": "open_settings", "section": "x" })
+            )
+            .unwrap(),
+            ViewAction::OpenSettings
+        );
     }
 
     #[test]

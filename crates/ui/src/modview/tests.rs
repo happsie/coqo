@@ -593,6 +593,21 @@ fn inputs_draw_and_submit_with_every_value_of_the_view() {
 }
 
 #[test]
+fn an_input_beside_a_select_is_as_tall_as_it() {
+    let mut h = open();
+    h.show(
+        json!({ "type": "stack", "direction": "horizontal", "children": [
+        { "type": "input", "id": "query", "placeholder": "Search" },
+        { "type": "select", "id": "env", "options": [ { "value": "dev" } ] },
+        { "type": "button", "id": "go", "label": "Go" } ] }),
+    );
+    let input = h.find("mv-input-0.0").bounds();
+    let select = h.find("mv-select-0.1").bounds();
+    assert_eq!(input.size.height, select.size.height);
+    assert_eq!(input.origin.y, select.origin.y);
+}
+
+#[test]
 fn a_select_lists_its_options_and_reports_a_change() {
     let mut h = open();
     h.show(stack(vec![
@@ -631,6 +646,7 @@ fn every_action_reaches_the_host() {
         json!({ "type": "open_url", "url": "https://example.com" }),
         json!({ "type": "open_tab", "tab": "dash", "params": { "deploy": 1 } }),
         json!({ "type": "open_proposal", "proposal": "p1" }),
+        json!({ "type": "open_settings" }),
         json!({ "type": "command", "id": "c" }),
     ];
     let mut h = open();
