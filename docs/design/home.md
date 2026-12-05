@@ -1,0 +1,61 @@
+# Home and the orchestrator
+
+This doc describes Home: a place above every project where chats start, follow and steer agents in worktrees across all of Coqo ([ADR 0057](../adr/0057-home-orchestrator.md), PLAN §7.9). It reuses the workbench (board 1), the chat's session panel and the agents overview (board 6). It adds no visual language of its own: every token below is from [tokens.md](tokens.md).
+
+## The Home button
+
+- **Place:** the top of the rail, above the first project, with an 8 px gap and a hairline (`border`, 24 px wide, centred) between it and the projects.
+- **Button:** 42 px with a 14 px radius, like a project button. It shows a 18 px house icon (`Icon::Home`) instead of initials, in `text_muted`, or in `text` when lit. It is lit with the sage gradient while the window shows Home, as a project button is for the window's own project.
+- **Tooltip:** "Home", then up to five busy Home chats with their status dot, title and status line, as a project's tooltip shows them.
+- **Badges:** as a project's, counting the Home chats only. A child is counted on its own project's button.
+- **Not a project:** it isn't counted in `Ctrl/Cmd+1..9`, can't be dragged, and has no context menu. Clicking it shows Home in this window, or focuses the window that shows it.
+
+## The Home window
+
+Home is an ordinary workspace, so the window is the workbench with the home folder's Files pane, terminals and the CHATS list. The sidebar's header reads **Home**, with a house glyph, where a project shows its name and worktree switcher. Home has no worktrees, so there is no switcher. **New chat** in Home starts an orchestrator.
+
+The first time Home is shown and has no chats, the empty dock shows one short text in `text_muted`: "Chats here can start and follow agents in any project's worktrees."
+
+## Asking to start an agent
+
+`start_agent` shows a permission card in the parent's transcript, in the same layout and colours as any permission request ([chat.md](chat.md#permissions)):
+
+- **Title:** "Start an agent in `coqo · parser-split`".
+- **Body:** the child's title in `text`, then the prompt in a collapsed code block (four lines, "Show all").
+- **Buttons:** **Allow once**, **Allow for this chat** and **Deny**.
+
+Over `agents.max_children`, no card is shown: the tool fails, and the agent says so in the chat.
+
+## Wake notes
+
+When a child is done or waiting, the daemon sends the parent a note. The parent's transcript shows it as a system row, not a user message, so it doesn't look as though the user typed it:
+
+- a 14 px state dot in the child's status colour;
+- the text "*Split the parser* · coqo · parser-split is done: 4 of 4 criteria met" in `text_muted`;
+- the child's title is a link that opens its chat.
+
+Several notes that arrive during one turn become one row per child.
+
+## The team card
+
+The parent's session panel shows the team card under the status card when the session has children:
+
+- **Header:** `TEAM` in the panel's section style, with a count ("3").
+- **Rows:** grouped by project, with the project name as a small `text_subtle` header.
+- **A row:** two lines, as the agents overview's rows:
+  - first line: the state dot, the child's title, and on the right how long it has been in its state;
+  - second line, in `text_muted`: `branch · status line`, then `criteria 2/4` and the skeleton stage (`Skeleton`, `Build` or `Walkthrough`) when there are any.
+- **Waiting rows:** a sand tint, as in the overview, with the reason ("Asks: which cache?").
+- **Clicking a row** opens the child's chat in its worktree's workspace (`Shell::open_agent`). The window switches workspace, or the window that shows it is focused. Going back is one click on Home, or on "Started by" in the child.
+
+## In the child
+
+The child's status card adds one line above the state pill: "Started by *Release prep*" in `text_subtle`, with the parent's title as a link that opens the parent's chat in Home.
+
+## In the agents overview
+
+Children are listed under their parent: the parent's row first, then its children indented 16 px with a hairline guide, and "3 agents started by *Release prep*" when the group is collapsed. Children whose parent is closed are listed on their own, as before, with "Started by *…*" in their meta line.
+
+## Light appearance
+
+Nothing is specific to light: every colour above is a token, and the house icon uses the text tokens.
