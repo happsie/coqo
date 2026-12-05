@@ -1269,15 +1269,17 @@ async fn checklist_vtsls() {
     ));
 }
 
-/// Without Node.js, TypeScript's row says what to install: before vtsls is
-/// installed (Coqo can't install it), and after (it can't run).
+/// Without Node.js, TypeScript still reaches Ready (#688): Coqo installs
+/// its own Node.js, before vtsls is installed (to install it) and after
+/// (to run it and its companions).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "real language servers; COQO_REAL_SERVERS=1 (see docs/testing.md)"]
 async fn checklist_vtsls_without_node() {
     if !enabled() {
         return;
     }
-    let budget = Duration::from_secs(120);
+    // Node.js's download is part of it.
+    let budget = Duration::from_secs(300);
     let mut checks = Checks::default();
     // A PATH with a shell and git, and no Node.js (a system one may be in
     // /usr/bin).
@@ -1322,16 +1324,9 @@ async fn checklist_vtsls_without_node() {
             .await
             .unwrap();
         let (settled, took, states) = settle(&client, &ws.id, "tsx", budget).await;
-        let says_node = settled
-            .message
-            .as_deref()
-            .is_some_and(|m| m.contains("Node"));
         checks.add(
-            &format!("without Node.js, {what}: the row says what to install"),
-            matches!(
-                settled.state,
-                LanguageState::Missing | LanguageState::Failed
-            ) && says_node,
+            &format!("without Node.js, {what}: Ready on Coqo's Node.js"),
+            settled.state == LanguageState::Ready,
             format!(
                 "{:?} after {:.1}s through {states:?}: {:?}",
                 settled.state,
