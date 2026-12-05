@@ -48,7 +48,7 @@ use crate::daemon::{Daemon, DaemonError, DaemonEvent, EventStream};
 
 /// How long to wait before subscribing again after a subscription failed
 /// on a live connection (e.g. this client lagged).
-const RESUBSCRIBE_DELAY: Duration = Duration::from_millis(100);
+pub const RESUBSCRIBE_DELAY: Duration = Duration::from_millis(100);
 
 /// What a [`Resumable`] emits, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +59,25 @@ pub enum Update<S, E> {
     /// An event after the snapshot (or after the last event), never
     /// delivered twice.
     Event(Sequenced<E>),
+}
+
+/// A [`Resumable`] stopped until the next connection: its snapshot or its
+/// subscription failed on a live connection. A subscription that ends with
+/// an error is taken again by itself and emits nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Failed {
+    /// What failed.
+    pub stage: Stage,
+    pub error: DaemonError,
+}
+
+/// What a [`Failed`] was doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Taking the snapshot.
+    Snapshot,
+    /// Subscribing.
+    Subscribe,
 }
 
 type SnapshotFn<S> = Box<dyn Fn(&Daemon) -> BoxFuture<'static, Result<(S, u64), DaemonError>>>;
@@ -87,6 +106,8 @@ impl<S, E> std::fmt::Debug for Resumable<S, E> {
 }
 
 impl<S: 'static, E: 'static> EventEmitter<Update<S, E>> for Resumable<S, E> {}
+
+impl<S: 'static, E: 'static> EventEmitter<Failed> for Resumable<S, E> {}
 
 /// How a subscription ended.
 enum Ended {
@@ -183,10 +204,15 @@ impl<S: Send + 'static, E: Send + 'static> Resumable<S, E> {
         }));
     }
 
-    fn failed(&mut self, what: &str, err: DaemonError, cx: &mut Context<Self>) {
+    fn failed(&mut self, stage: Stage, err: DaemonError, cx: &mut Context<Self>) {
         if err != DaemonError::NotConnected {
+            let what = match stage {
+                Stage::Snapshot => "take a snapshot",
+                Stage::Subscribe => "subscribe",
+            };
             eprintln!("coqo: couldn't {what}: {err}");
-            self.error = Some(err);
+            self.error = Some(err.clone());
+            cx.emit(Failed { stage, error: err });
             cx.notify();
         }
     }
@@ -218,7 +244,7 @@ impl<S: Send + 'static, E: Send + 'static> Resumable<S, E> {
                             seq
                         }
                         Err(err) => {
-                            this.update(cx, |this, cx| this.failed("take a snapshot", err, cx))
+                            this.update(cx, |this, cx| this.failed(Stage::Snapshot, err, cx))
                                 .ok();
                             return;
                         }
@@ -239,7 +265,7 @@ impl<S: Send + 'static, E: Send + 'static> Resumable<S, E> {
                     continue;
                 }
                 Err(err) => {
-                    this.update(cx, |this, cx| this.failed("subscribe", err, cx))
+                    this.update(cx, |this, cx| this.failed(Stage::Subscribe, err, cx))
                         .ok();
                     return;
                 }

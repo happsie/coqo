@@ -287,12 +287,6 @@ impl<E> EventStream<E> {
     pub async fn next(&mut self) -> Option<Result<E, DaemonError>> {
         self.rx.recv().await
     }
-
-    /// An event that has already arrived, without waiting: for draining a
-    /// burst (a replay) into one batch.
-    pub fn try_next(&mut self) -> Option<Result<E, DaemonError>> {
-        self.rx.try_recv().ok()
-    }
 }
 
 /// A server → client notification that is not a subscription event, such
@@ -347,7 +341,15 @@ pub struct Daemon {
     _connecting: Option<Task<()>>,
     _watching: Option<Task<()>>,
     _notifying: Option<Task<()>>,
+    /// Ends the live subscriptions with an error, by topic: see
+    /// [`Daemon::break_subscriptions`].
+    #[cfg(test)]
+    breakers: Arc<std::sync::Mutex<Vec<Breaker>>>,
 }
+
+/// A live subscription's topic and a call that ends it with an error.
+#[cfg(test)]
+type Breaker = (&'static str, Box<dyn Fn() -> bool + Send>);
 
 impl std::fmt::Debug for Daemon {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -408,6 +410,8 @@ impl Daemon {
             _connecting: None,
             _watching: None,
             _notifying: None,
+            #[cfg(test)]
+            breakers: Arc::default(),
         };
         coqo_ui::dismiss::on_window_deactivated(cx, |this: &mut Self, cx| this.close_menu(cx));
         this.connect(cx);
@@ -427,6 +431,23 @@ impl Daemon {
     /// Whether a connection is up.
     pub fn is_connected(&self) -> bool {
         self.client.is_some()
+    }
+
+    /// End every live subscription to `topic` with an error while the
+    /// connection stays up, as when this client lags behind or the server
+    /// ends a subscription. Returns how many it ended.
+    #[cfg(test)]
+    pub fn break_subscriptions(&self, topic: &str) -> usize {
+        let mut breakers = self.breakers.lock().unwrap_or_else(|e| e.into_inner());
+        let mut broken = 0;
+        breakers.retain(|(name, send)| {
+            if *name != topic {
+                return true;
+            }
+            broken += usize::from(send());
+            false
+        });
+        broken
     }
 
     /// Server → client notifications (not topic events), across reconnects.
@@ -796,6 +817,8 @@ impl Daemon {
         map: fn(Sequenced<T::Event>) -> E,
     ) -> impl Future<Output = Result<EventStream<E>, DaemonError>> + Send + 'static + use<T, E>
     {
+        #[cfg(test)]
+        let breakers = Arc::clone(&self.breakers);
         let call = self.client.clone().map(|client| {
             self.runtime().spawn(async move {
                 let started = timing::start();
@@ -803,6 +826,16 @@ impl Daemon {
                 timing::report(T::NAME, started);
                 let mut subscription = subscription?;
                 let (tx, rx) = mpsc::unbounded_channel();
+                #[cfg(test)]
+                {
+                    let tx = tx.clone();
+                    let send = move || {
+                        let err = DaemonError::Protocol("the subscription broke (test)".into());
+                        tx.send(Err(err)).is_ok()
+                    };
+                    let mut breakers = breakers.lock().unwrap_or_else(|e| e.into_inner());
+                    breakers.push((T::NAME, Box::new(send)));
+                }
                 tokio::spawn(async move {
                     loop {
                         tokio::select! {

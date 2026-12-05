@@ -1369,6 +1369,58 @@ fn a_restarted_ui_replays_the_transcript_and_follows_the_stream() {
     });
 }
 
+/// The connection's daemon ends every live subscription to `topic` with an
+/// error, as when this client lags; returns how many.
+fn break_subscriptions(ui: &mut Ui, topic: &str) -> usize {
+    ui.cx.read(|cx| {
+        crate::daemon::Daemon::global(cx)
+            .unwrap()
+            .read(cx)
+            .break_subscriptions(topic)
+    })
+}
+
+/// #879: a chat's updates that end with an error while the connection
+/// stays up are taken again from the last one applied, by the same path as
+/// every other daemon view (`Resumable`): the chat keeps streaming, nothing
+/// repeats, no error shows and no fresh snapshot is needed.
+#[test]
+fn a_chat_whose_updates_break_resubscribes_and_keeps_streaming() {
+    use crate::resume::RESUBSCRIBE_DELAY;
+    use coqo_protocol::{Topic as _, methods::agents::Updates};
+    let next = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new().turn([
+        chunk("Hello"),
+        Step::Wait(next.clone()),
+        chunk(", world"),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Say hello");
+    ui.wait_for("the first chunk", |ui| ui.agent_text(&chat) == "Hello");
+
+    assert_eq!(break_subscriptions(&mut ui, Updates::NAME), 1);
+    next.notify_one();
+    ui.wait_for("the rest of the reply", |ui| {
+        // The resubscribe waits a moment (the test clock is simulated).
+        ui.cx.executor().advance_clock(RESUBSCRIBE_DELAY);
+        ui.agent_text(&chat) == "Hello, world" && !running(ui, &chat)
+    });
+    assert!(!ui.shows("chat-error"), "no error shows");
+    let users = ui
+        .entries(&chat)
+        .iter()
+        .filter(|e| matches!(e, Entry::User { .. }))
+        .count();
+    assert_eq!(users, 1, "nothing was applied twice");
+    let snapshots = ui
+        .cx
+        .read(|cx| chat.read(cx).feed().unwrap().read(cx).snapshots());
+    assert_eq!(snapshots, 1, "resumed, not started over");
+}
+
 /// The CHATS list's error once a new chat fails with `provider`.
 fn new_chat_error(provider: ScriptedProvider) -> String {
     let fixture = Fixture::new(provider);

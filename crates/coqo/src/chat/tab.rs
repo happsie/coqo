@@ -5,10 +5,11 @@
 //! panel (state and the agent's status, the Coqo tools it used, plan,
 //! acceptance criteria, changed files) on the right.
 //!
-//! The tab attaches with `sessions/get` (info, title, provider) and
-//! `sessions/updates` from seq 0, so a restored tab replays the whole
-//! transcript and then follows the live stream. After a daemon reconnect it
-//! resubscribes from the last seq it applied; a `RESUME_GAP` starts over.
+//! The tab follows its session with a [`Resumable`]: `sessions/get` (info,
+//! title, provider), then `sessions/updates` from seq 0, so a restored tab
+//! replays the whole transcript and then follows the live stream. After a
+//! reconnect, or a subscription that ended with an error, it resubscribes
+//! from the last seq it applied; a `RESUME_GAP` starts over.
 //!
 //! The composer (mentions, slash commands, the provider and mode dropdowns,
 //! prompt history) is in [`composer`]; permission cards, their keys and the
@@ -34,7 +35,6 @@ pub(crate) use walkthroughs::{coverage_label, published_label};
 use std::collections::{HashMap, HashSet};
 
 use coqo_protocol::{
-    Sequenced, codes,
     methods::agents::{
         AgentState, AuthKind, AutoCompactAt, Cancel, ContentBlock, ContextLimit, EditorTools, Get,
         LimitSource, PermissionOptionKind, PermissionOutcome, PermissionRequest,
@@ -71,7 +71,11 @@ use super::{
     transcript::{Entry, NoticeKind, Transcript},
 };
 use crate::activity::AgentActivity;
-use crate::daemon::{Daemon, DaemonError, DaemonEvent, EventStream};
+use crate::daemon::{Daemon, DaemonError, DaemonEvent};
+use crate::resume::{Failed, Resumable, Stage, Update};
+
+/// The session's snapshot and its updates, across reconnects.
+type Feed = Resumable<SessionSnapshot, SessionUpdate>;
 
 /// Width of the reading column.
 const COLUMN: f32 = 760.;
@@ -141,7 +145,14 @@ pub struct ChatTab {
     clock: std::rc::Rc<dyn Fn() -> i64>,
     /// Redraws once a second while a tool call runs, for its elapsed time.
     ticker: Option<Task<()>>,
-    _updates: Option<Task<()>>,
+    /// Follows the session; replaced when the tab shows another session.
+    feed: Option<(Entity<Feed>, [Subscription; 2])>,
+    /// Updates the feed delivered, applied together once it pauses (a
+    /// replay arrives in a burst).
+    pending: Vec<(u64, SessionUpdate)>,
+    _flush: Option<Task<()>>,
+    /// Fetches the providers, and the info again after a reconnect.
+    _refresh: Option<Task<()>>,
     _index: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -193,12 +204,12 @@ impl ChatTab {
                 PromptInputEvent::PasteImage => this.paste_image(cx),
             },
         )];
-        let mut connected = false;
         if let Some(daemon) = Daemon::global(cx) {
-            connected = daemon.read(cx).is_connected();
+            // The feed resubscribes by itself; the providers and the info
+            // are fetched again.
             subscriptions.push(cx.subscribe(&daemon, |this, _, event, cx| match event {
-                DaemonEvent::Connected => this.attach(cx),
-                DaemonEvent::Disconnected => this._updates = None,
+                DaemonEvent::Connected => this.refresh(cx),
+                DaemonEvent::Disconnected => this._refresh = None,
             }));
         }
         if let Some(chats) = ChatList::global(cx) {
@@ -238,13 +249,14 @@ impl ChatTab {
             skeletons: None,
             clock: std::rc::Rc::new(crate::alerts::now_ms),
             ticker: None,
-            _updates: None,
+            feed: None,
+            pending: Vec::new(),
+            _flush: None,
+            _refresh: None,
             _index: None,
             _subscriptions: subscriptions,
         };
-        if connected {
-            this.attach(cx);
-        }
+        this.follow(cx);
         this
     }
 
@@ -300,65 +312,135 @@ impl ChatTab {
         }
     }
 
-    /// Fetch the session's info and follow its updates from the last seq
-    /// applied (0 the first time: the whole transcript).
-    fn attach(&mut self, cx: &mut Context<Self>) {
+    /// Follow [`Self::session`]: its snapshot, then its updates from seq 0
+    /// (the whole transcript), resuming across reconnects and errors.
+    pub(super) fn follow(&mut self, cx: &mut Context<Self>) {
+        use futures_util::{FutureExt as _, TryFutureExt as _};
+        let (get, updates) = (self.params(), self.params());
+        let feed = cx.new(|cx| {
+            Resumable::new(
+                move |daemon| {
+                    daemon
+                        .request::<Get>(get.clone())
+                        .map_ok(|snapshot| (snapshot, 0))
+                        .boxed()
+                },
+                move |daemon, since| {
+                    daemon
+                        .subscribe_since::<Updates>(updates.clone(), since)
+                        .boxed()
+                },
+                cx,
+            )
+        });
+        let subscriptions = [
+            cx.subscribe(&feed, |this, _, update: &Update<_, _>, cx| {
+                this.on_feed(update, cx)
+            }),
+            cx.subscribe(&feed, |this, _, failed: &Failed, cx| {
+                this.error = Some(match failed.stage {
+                    Stage::Snapshot => format!("Couldn't open this chat: {}", failed.error),
+                    Stage::Subscribe => format!("Lost this chat's updates: {}", failed.error),
+                });
+                cx.notify();
+            }),
+        ];
+        self.feed = Some((feed, subscriptions));
+        self.pending.clear();
+        self._flush = None;
+        self.load_providers(cx);
+    }
+
+    fn on_feed(&mut self, update: &Update<SessionSnapshot, SessionUpdate>, cx: &mut Context<Self>) {
+        match update {
+            Update::Snapshot(snapshot) => {
+                if self.transcript.head > 0 || !self.pending.is_empty() {
+                    // After a `RESUME_GAP` the daemon replays from the
+                    // start: start over.
+                    self.pending.clear();
+                    self.transcript = Transcript::default();
+                    self.expanded.clear();
+                    self.list.reset(0);
+                }
+                self.on_snapshot(snapshot.clone(), cx);
+            }
+            Update::Event(event) => {
+                self.pending.push((event.seq, event.event.clone()));
+                if self._flush.is_none() {
+                    // Runs once the feed has delivered what has arrived.
+                    self._flush = Some(cx.spawn(async move |this, cx| {
+                        this.update(cx, |this, cx| {
+                            this._flush = None;
+                            let batch = std::mem::take(&mut this.pending);
+                            this.apply(batch, cx);
+                        })
+                        .ok();
+                    }));
+                }
+            }
+        }
+    }
+
+    /// After a reconnect: the providers, and the session's info, again (the
+    /// feed resumes the updates).
+    fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(daemon) = Self::daemon(cx) else {
             return;
         };
-        let daemon = daemon.read(cx);
-        let get = daemon.request::<Get>(self.params());
-        let providers = daemon.request::<Providers>(());
-        let updates = daemon.subscribe_since::<Updates>(self.params(), self.transcript.head);
-        self._updates = Some(cx.spawn(async move |this, cx| {
-            match get.await {
-                Ok(snapshot) => {
-                    this.update(cx, |this, cx| this.on_snapshot(snapshot, cx))
-                        .ok();
-                }
-                Err(e) => {
-                    this.update(cx, |this, cx| {
-                        this.error = Some(format!("Couldn't open this chat: {e}"));
-                        cx.notify();
-                    })
+        let get = self
+            .info
+            .is_some()
+            .then(|| daemon.read(cx).request::<Get>(self.params()));
+        let providers = daemon.read(cx).request::<Providers>(());
+        self._refresh = Some(cx.spawn(async move |this, cx| {
+            if let Some(Ok(snapshot)) = match get {
+                Some(get) => Some(get.await),
+                None => None,
+            } {
+                this.update(cx, |this, cx| this.on_snapshot(snapshot, cx))
                     .ok();
-                    return;
-                }
             }
             if let Ok(providers) = providers.await {
-                this.update(cx, |this, cx| {
-                    let id = this.info.as_ref().map(|i| i.provider.clone());
-                    this.provider_name = providers
-                        .iter()
-                        .find(|p| Some(&p.id) == id.as_ref())
-                        .map(|p| p.name.clone());
-                    this.providers = providers;
-                    cx.notify();
-                })
-                .ok();
-            }
-            let mut stream = match updates.await {
-                Ok(stream) => stream,
-                Err(e) => {
-                    this.update(cx, |this, cx| this.on_stream_error(e, cx)).ok();
-                    return;
-                }
-            };
-            while let Some(first) = stream.next().await {
-                let (batch, failed) = drain(first, &mut stream);
-                let alive = this
-                    .update(cx, |this, cx| {
-                        this.apply(batch, cx);
-                        if let Some(e) = failed {
-                            this.on_stream_error(e, cx);
-                        }
-                    })
-                    .is_ok();
-                if !alive {
-                    break;
-                }
+                this.update(cx, |this, cx| this.set_providers(providers, cx))
+                    .ok();
             }
         }));
+    }
+
+    /// Fetch the providers (the dropdown, capabilities, the agent's name).
+    fn load_providers(&mut self, cx: &mut Context<Self>) {
+        let Some(daemon) = Self::daemon(cx) else {
+            return;
+        };
+        let providers = daemon.read(cx).request::<Providers>(());
+        self._refresh = Some(cx.spawn(async move |this, cx| {
+            if let Ok(providers) = providers.await {
+                this.update(cx, |this, cx| this.set_providers(providers, cx))
+                    .ok();
+            }
+        }));
+    }
+
+    fn set_providers(&mut self, providers: Vec<ProviderInfo>, cx: &mut Context<Self>) {
+        self.providers = providers;
+        self.name_provider();
+        cx.notify();
+    }
+
+    /// The session's provider's name, once both are known.
+    fn name_provider(&mut self) {
+        let Some(id) = self.info.as_ref().map(|i| &i.provider) else {
+            return;
+        };
+        if let Some(name) = self.providers.iter().find(|p| &p.id == id) {
+            self.provider_name = Some(name.name.clone());
+        }
+    }
+
+    /// The tab's feed, for tests.
+    #[cfg(test)]
+    pub fn feed(&self) -> Option<&Entity<Feed>> {
+        self.feed.as_ref().map(|(feed, _)| feed)
     }
 
     fn on_snapshot(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) {
@@ -377,22 +459,10 @@ impl ChatTab {
             t.commands = snapshot.available_commands;
         }
         self.info = Some(snapshot.info);
+        self.name_provider();
         self.follow_skeletons(cx);
         self.start_findings(snapshot.head, cx);
         self.ensure_rules(cx);
-        cx.notify();
-    }
-
-    fn on_stream_error(&mut self, error: DaemonError, cx: &mut Context<Self>) {
-        if error.code() == Some(codes::RESUME_GAP) {
-            // The daemon can't replay from our seq: start over.
-            self.transcript = Transcript::default();
-            self.expanded.clear();
-            self.list.reset(0);
-            self.attach(cx);
-        } else if !matches!(error, DaemonError::NotConnected) {
-            self.error = Some(format!("Lost this chat's updates: {error}"));
-        }
         cx.notify();
     }
 
@@ -572,25 +642,6 @@ impl ChatTab {
             .filter(|p| !p.is_empty())
             .unwrap_or(path)
     }
-}
-
-/// Collect a burst of events (a replay) into one batch. Stops at an error.
-fn drain(
-    first: Result<Sequenced<SessionUpdate>, DaemonError>,
-    stream: &mut EventStream<Sequenced<SessionUpdate>>,
-) -> (Vec<(u64, SessionUpdate)>, Option<DaemonError>) {
-    let mut batch = Vec::new();
-    let mut next = Some(first);
-    while let Some(item) = next.take() {
-        match item {
-            Ok(Sequenced { seq, event }) => batch.push((seq, event)),
-            Err(e) => return (batch, Some(e)),
-        }
-        if batch.len() < 512 {
-            next = stream.try_next();
-        }
-    }
-    (batch, None)
 }
 
 /// The review a user message sent from the diff view, if it is one (#95).
