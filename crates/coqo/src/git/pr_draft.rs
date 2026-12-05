@@ -14,10 +14,7 @@
 use coqo_protocol::methods::git::{self as gm, ChangedFile, DiffSide};
 use coqo_ui::gpui::AsyncApp;
 
-use super::draft::{
-    DraftRequest, MAX_DIFF_CHARS, MAX_DIFF_FILES, MAX_FILE_CHARS, MAX_LISTED_FILES, call, capped,
-    change_word, unified,
-};
+use super::draft::{DraftRequest, call, capped, collect_diffs, push_changes};
 
 /// The draft session's title.
 pub const SESSION_TITLE: &str = "Pull request description";
@@ -123,30 +120,7 @@ pub(super) async fn branch_prompt(
     .await
     .map_err(|e| format!("Couldn't read the branch's changes: {e}"))?
     .files;
-    let mut diffs = Vec::new();
-    let mut budget = MAX_DIFF_CHARS;
-    for file in files.iter().take(MAX_DIFF_FILES) {
-        if budget == 0 {
-            break;
-        }
-        let diff = call::<gm::Diff>(
-            gm::DiffParams {
-                workspace: request.workspace.clone(),
-                root: request.root,
-                path: file.path.clone(),
-                orig_path: file.orig_path.clone(),
-                base: base(),
-                head: head(),
-                context: None,
-            },
-            cx,
-        )
-        .await;
-        let Ok(diff) = diff else { continue };
-        let text = capped(&unified(&diff), MAX_FILE_CHARS.min(budget));
-        budget = budget.saturating_sub(text.len());
-        diffs.push(text);
-    }
+    let diffs = collect_diffs(request, &files, base(), head(), cx).await;
     Ok(prompt(
         &spec.base,
         &spec.instructions,
@@ -197,46 +171,8 @@ pub fn prompt(
             }
         }
     }
-    let (adds, dels) = files
-        .iter()
-        .fold((0, 0), |(a, d), f| (a + f.additions, d + f.deletions));
-    out.push_str(&format!(
-        "\nChanged files ({}, +{adds} −{dels}):\n",
-        files.len()
-    ));
-    for f in files.iter().take(MAX_LISTED_FILES) {
-        let path = match &f.orig_path {
-            Some(orig) => format!("{orig} → {}", f.path),
-            None => f.path.clone(),
-        };
-        out.push_str(&format!(
-            "- {path} ({}, +{} −{})\n",
-            change_word(f.change),
-            f.additions,
-            f.deletions
-        ));
-    }
-    if files.len() > MAX_LISTED_FILES {
-        out.push_str(&format!(
-            "- … and {} more\n",
-            files.len() - MAX_LISTED_FILES
-        ));
-    }
-    out.push_str(&format!("\nThe diff against `{base}`"));
-    if diffs.len() < files.len() {
-        out.push_str(&format!(
-            " (the first {} files; the rest left out for length)",
-            diffs.len()
-        ));
-    }
-    out.push_str(":\n\n```diff\n");
-    for d in diffs {
-        out.push_str(d);
-        if !d.ends_with('\n') {
-            out.push('\n');
-        }
-    }
-    out.push_str("```\n");
+    let diff_label = format!("The diff against `{base}`");
+    push_changes(&mut out, "Changed files", &diff_label, files, diffs);
     out
 }
 
@@ -307,6 +243,31 @@ mod tests {
         );
         assert!(text.contains("- src/price.rs (modified, +3 −1)"), "{text}");
         assert!(text.contains("```diff\n+let x = 5;\n```"), "{text}");
+    }
+
+    #[test]
+    fn a_long_branch_is_listed_and_cut_like_a_commit() {
+        let files: Vec<ChangedFile> = (0..201)
+            .map(|i| ChangedFile {
+                orig_path: None,
+                path: format!("src/f{i:03}.rs"),
+                change: FileChange::Added,
+                additions: 1,
+                deletions: 0,
+                binary: false,
+            })
+            .collect();
+        let text = prompt("main", "", &[], &files, &["+a".into()]);
+        assert!(
+            text.contains("\nChanged files (201, +201 −0):\n- src/f000.rs (added, +1 −0)\n"),
+            "{text}"
+        );
+        assert!(text.contains("- src/f199.rs (added, +1 −0)\n- … and 1 more\n"));
+        assert!(!text.contains("src/f200.rs"));
+        assert!(text.contains(
+            "\nThe diff against `main` (the first 1 files; the rest left out for length):\n\n\
+             ```diff\n+a\n```\n"
+        ));
     }
 
     #[test]

@@ -3,7 +3,10 @@
 //! File and line history (#438) against a real `coqod`, on the scripted
 //! repository of [`super`]: a rename, a merge and several authors.
 
-use coqo_ui::{gpui::Entity, test::TestWindowExt as _};
+use coqo_ui::{
+    gpui::{AppContext as _, Entity},
+    test::TestWindowExt as _,
+};
 
 use super::{Repo, Ui, offset_of, open_ui, scripted_repo};
 use crate::files::editor::FileEditor;
@@ -547,4 +550,74 @@ fn history_screenshots() {
         image.save(&path).expect("save png");
         println!("wrote {}", path.display());
     }
+}
+
+#[test]
+fn a_commit_made_while_a_file_history_is_open_does_not_shift_its_pages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = Repo::init(&tmp.path().join("long-repo"));
+    const COMMITS: usize = PAGE as usize + 50;
+    let mut stream = String::new();
+    for i in 0..COMMITS {
+        let data = format!("version {i}\n");
+        stream.push_str(&format!(
+            "commit refs/heads/main\nmark :{m}\ncommitter Ada <a@x> {t} +0000\ndata {len}\nChange {i}\n{from}M 100644 inline log.txt\ndata {dlen}\n{data}\n",
+            m = i + 1,
+            t = 1_700_000_000 + i * 60,
+            len = format!("Change {i}\n").len(),
+            from = if i == 0 { String::new() } else { format!("from :{}\n", i) },
+            dlen = data.len(),
+        ));
+    }
+    repo.try_git(&["fast-import", "--quiet"], Some(&stream))
+        .unwrap();
+    repo.git(&["reset", "-q", "--hard", "main"]);
+    let theirs = git_lines(&repo, &["log", "--follow", "--format=%H", "--", "log.txt"]);
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    let tab = ui.open_file("log.txt");
+    ui.wait_git();
+    ui.run_in_file(&tab, Box::new(FileHistory));
+    let history = ui.history_tab(HistoryScope::File);
+    // The file changes in a commit after the first page came: the next
+    // page goes on from where the first one started.
+    repo.write("log.txt", "meanwhile\n");
+    repo.commit_all("Meanwhile");
+    let last = ui.read(|cx| history.read(cx).commits().len()) - 1;
+    ui.read(|cx| history.read(cx).scroll_to(last));
+    ui.wait_for("the next page", |ui| {
+        ui.read(|cx| {
+            let h = history.read(cx);
+            !h.is_loading() && h.pages() == 2
+        })
+    });
+    assert_eq!(oids(&ui, &history), theirs);
+}
+
+#[test]
+fn a_history_of_lines_not_committed_yet_restores_as_one() {
+    let (tmp, repo, _) = scripted_repo();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    let (workspace, root) = ui.place();
+    let saved = ui.frame(|window, cx| {
+        let tab = cx.new(|cx| {
+            HistoryTab::new(
+                workspace.clone(),
+                root,
+                "src/app.rs".into(),
+                None,
+                HistoryScope::NotCommitted,
+                window,
+                cx,
+            )
+        });
+        coqo_ui::dock::TabItem::save(tab.read(cx), cx)
+    });
+    let restored = ui
+        .frame(|window, cx| history_tab::restore(&saved, window, cx))
+        .expect("restored");
+    let restored = restored.downcast::<HistoryTab>().expect("a history tab");
+    assert_eq!(
+        ui.read(|cx| restored.read(cx).scope().clone()),
+        HistoryScope::NotCommitted
+    );
 }

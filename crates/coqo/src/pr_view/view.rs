@@ -914,13 +914,9 @@ impl PrView {
                     )
                     .children(chip)
                     .children(web_url.map(|url| {
-                        flat(
-                            "pr-open-on-host".into(),
-                            open_on_label(&self.id.repo.provider),
-                            cx,
-                        )
-                        .test_support()
-                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        flat("pr-open-on-host", open_on_label(&self.id.repo.provider), cx)
+                            .test_support()
+                            .on_click(move |_, _, cx| cx.open_url(&url))
                     }))
                     .child(
                         raised_button("pr-open-walkthrough", "Open walkthrough", cx)

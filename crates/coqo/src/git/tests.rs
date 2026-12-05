@@ -33,7 +33,7 @@ use coqo_ui::{
 use super::{
     chrome::{ChromePart, GitChrome, NO_REPOSITORY},
     diff::{self, DiffTab},
-    model::{DiscardNotice, GitModel, RootGit},
+    model::{DiscardNotice, GitModel, GitModelEvent, RemoteOp, RootGit},
     pane::{GitPane, Group},
 };
 use crate::{
@@ -1179,6 +1179,43 @@ fn discard_files_and_untracked_ones_from_the_git_pane() {
     assert!(ui.cx.read(|cx| model.read(cx).error().is_none()));
 }
 
+/// The unstaged diff of `ui`'s root, as its source lists it.
+fn unstaged_files(ui: &mut Ui) -> Vec<String> {
+    let model = ui.model();
+    let (workspace, root) = ui.cx.read(|cx| {
+        let m = model.read(cx);
+        (m.workspace().unwrap().id.clone(), m.roots()[0].root)
+    });
+    let listed = Rc::new(std::cell::RefCell::new(None));
+    let slot = listed.clone();
+    ui.frame(|window, cx| {
+        let source = crate::diff::source::GitDiffSource::new(workspace, root, false, window, cx);
+        let files = crate::diff::DiffSource::files(&source, cx);
+        cx.spawn(async move |_| *slot.borrow_mut() = Some(files.await))
+            .detach();
+    });
+    ui.wait_for("the file list", |_| listed.borrow().is_some());
+    let files = listed.borrow_mut().take().unwrap().expect("listed");
+    files.into_iter().map(|f| f.path).collect()
+}
+
+#[test]
+fn the_unstaged_diff_lists_each_file_of_an_untracked_folder() {
+    let (tmp, repo) = fixture_repo();
+    repo.write("newdir/a.txt", "a\n");
+    repo.write("newdir/deeper/b.txt", "b\n");
+    repo.write("notes.txt", "n\n");
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.click("sidebar-git");
+    // The pane folds the folder into one row...
+    ui.wait_for("the rows", |ui| ui.rows(Group::Unstaged).len() == 2);
+    // ...the review lists its files, not the folder as a file of its own.
+    assert_eq!(
+        unstaged_files(&mut ui),
+        ["newdir/a.txt", "newdir/deeper/b.txt", "notes.txt"]
+    );
+}
+
 #[test]
 fn discard_a_hunk_and_a_line_from_the_review() {
     let (tmp, repo) = fixture_repo();
@@ -1350,6 +1387,36 @@ fn deleting_a_folder_asks_first_and_moves_it_to_the_trash() {
 }
 
 #[test]
+fn a_trashed_folder_comes_back_with_undo_like_a_discarded_file() {
+    let (mut ui, repo) = untracked_ui(&[("out", 3)]);
+    ui.wait_for("the folder", |ui| ui.rows(Group::Unstaged).len() == 1);
+    ui.click(("git-folder-trash", 0usize));
+    ui.frame(|_, _| ());
+    ui.click("git-folder-confirm-ok");
+    let out = repo.path().join("out");
+    ui.wait_for("the trash", |ui| {
+        !out.exists() && ui.rows(Group::Unstaged).is_empty()
+    });
+    // The same note as a discard, recorded in the file history.
+    let model = ui.model();
+    let notice = ui.cx.read(|cx| model.read(cx).notice().cloned()).unwrap();
+    assert_eq!(notice.text, "Moved “out” to the trash");
+    let history = ui.history();
+    let op = ui
+        .cx
+        .read(|cx| history.read(cx).next_undo().cloned())
+        .unwrap();
+    assert_eq!(op.describe(), "delete of “out”");
+    assert!(op.cannot_undo().is_none());
+    // Undo brings the folder back, files and all.
+    assert!(ui.shows("git-discard-undo"));
+    ui.click("git-discard-undo");
+    ui.wait_for("the folder back", |ui| ui.rows(Group::Unstaged).len() == 1);
+    assert_eq!(repo.read("out/f00002.o"), "x\n");
+    assert!(ui.cx.read(|cx| model.read(cx).error().is_none()));
+}
+
+#[test]
 fn staging_a_folder_stages_its_files() {
     let (mut ui, _repo) = untracked_ui(&[("out", 3)]);
     ui.wait_for("the folder", |ui| ui.rows(Group::Unstaged).len() == 1);
@@ -1357,4 +1424,95 @@ fn staging_a_folder_stages_its_files() {
     ui.wait_for("the staged files", |ui| {
         ui.rows(Group::Staged).len() == 3 && ui.rows(Group::Unstaged).is_empty()
     });
+}
+
+#[test]
+fn folder_failures_show_in_the_pane_and_a_failed_listing_folds() {
+    let (mut ui, _repo) = untracked_ui(&[("out", 3)]);
+    ui.wait_for("the folder", |ui| ui.rows(Group::Unstaged).len() == 1);
+    let (pane, model) = (ui.pane(), ui.model());
+    let root = ui.cx.read(|cx| pane.read(cx).root(cx).unwrap());
+    let error = |ui: &mut Ui| ui.cx.read(|cx| model.read(cx).error().map(str::to_owned));
+    // A listing the daemon refuses (a root it doesn't know, so no status
+    // change can close the folder first): the banner says so, and the
+    // folder doesn't stay open as if it were empty.
+    let unknown = RootId(root.0 + 100);
+    pane.update(&mut ui.cx, |p, cx| {
+        p.toggle_folder(unknown, "out/".into(), cx)
+    });
+    assert!(
+        ui.cx
+            .read(|cx| pane.read(cx).folders.is_expanded(unknown, "out/"))
+    );
+    ui.wait_for("the listing's failure", |ui| error(ui).is_some());
+    assert!(
+        error(&mut ui).unwrap().starts_with("Couldn't list out/: "),
+        "{error:?}",
+        error = error(&mut ui)
+    );
+    assert!(
+        !ui.cx
+            .read(|cx| pane.read(cx).folders.is_expanded(unknown, "out/"))
+    );
+    // So does an ignore that fails.
+    model.update(&mut ui.cx, |m, cx| m.dismiss_error(cx));
+    pane.update(&mut ui.cx, |p, cx| {
+        p.ignore_folder(root, "../escape/".into(), cx)
+    });
+    ui.wait_for("the ignore's failure", |ui| error(ui).is_some());
+    assert!(
+        error(&mut ui)
+            .unwrap()
+            .starts_with("Couldn't ignore the folder: ")
+    );
+}
+
+#[test]
+fn an_open_folder_follows_the_work_tree() {
+    let (mut ui, repo) = untracked_ui(&[("out", 3)]);
+    ui.wait_for("the folder", |ui| ui.rows(Group::Unstaged).len() == 1);
+    let pane = ui.pane();
+    let root = ui.cx.read(|cx| pane.read(cx).root(cx).unwrap());
+    let listed = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            pane.read(cx)
+                .folders
+                .listed(root, "out/")
+                .map(|l| l.files.len())
+        })
+    };
+    ui.click(("git-folder-row", 0usize));
+    ui.wait_for("the files", |ui| listed(ui) == Some(3));
+    // A build writes more files into it: the open list shows them.
+    repo.write("out/more-1.o", "x\n");
+    repo.write("out/more-2.o", "x\n");
+    ui.wait_for("the new files listed", |ui| listed(ui) == Some(5));
+    // Staged outside Coqo, it is no untracked folder any more: it closes.
+    repo.git(&["add", "out"]);
+    ui.wait_for("the folder closed", |ui| {
+        !ui.cx
+            .read(|cx| pane.read(cx).folders.is_expanded(root, "out/"))
+    });
+}
+
+#[test]
+fn a_quiet_fetch_that_worked_does_not_flash_an_old_notice() {
+    let (tmp, repo) = fixture_repo();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.wait_for("the branch", |ui| ui.branch_text() == "main");
+    let branch = ui.chrome(ChromePart::Branch);
+    let model = ui.cx.read(|cx| branch.read(cx).model().clone());
+    let root = ui.cx.read(|cx| model.read(cx).roots()[0].root);
+    let remote = |ok, quiet| GitModelEvent::Remote {
+        root,
+        op: RemoteOp::Fetch,
+        ok,
+        quiet,
+    };
+    // The automatic fetch that worked says nothing new.
+    model.update(&mut ui.cx, |_, cx| cx.emit(remote(true, true)));
+    assert!(!ui.cx.read(|cx| branch.read(cx).is_flashing()));
+    // One that failed, or one the user asked for, shows.
+    model.update(&mut ui.cx, |_, cx| cx.emit(remote(false, true)));
+    assert!(ui.cx.read(|cx| branch.read(cx).is_flashing()));
 }

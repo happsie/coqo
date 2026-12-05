@@ -124,6 +124,12 @@ impl GitChrome {
         cx.notify();
     }
 
+    /// Whether the last fetch, pull or push shows in the status bar now.
+    #[cfg(test)]
+    pub fn is_flashing(&self) -> bool {
+        self.flash_until.is_some()
+    }
+
     /// Whether the branch's menu is open.
     #[cfg(test)]
     pub fn is_menu_open(&self) -> bool {

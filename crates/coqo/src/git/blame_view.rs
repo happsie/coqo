@@ -249,11 +249,7 @@ impl BlameGutter {
                         .as_ref()
                         .map(|_| Err(BlameState::NoRepository));
                 };
-                let path = if status.repo.prefix.is_empty() {
-                    path.clone()
-                } else {
-                    format!("{}/{path}", status.repo.prefix)
-                };
+                let path = super::paths::repo_path(&status.repo.prefix, path);
                 match &status.head.oid {
                     // A branch with no commits yet: nothing is committed.
                     None => Some(Err(BlameState::NotCommitted)),

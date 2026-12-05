@@ -14,7 +14,10 @@ use coqo_ui::gpui::{App, Entity, SharedString, Subscription, Window};
 use futures::future::BoxFuture;
 
 use crate::daemon::{Daemon, DaemonError};
-use crate::git::model::{GitModel, GitModelEvent};
+use crate::git::{
+    model::{GitModel, GitModelEvent},
+    paths,
+};
 
 /// Context lines a source should fetch with: enough that every fold in a
 /// file of up to 20,000 lines can open (`git/diff` allows at most 10,000).
@@ -68,21 +71,12 @@ pub struct SourceVersions {
 impl SourceVersions {
     /// The root-relative path of the diff path `path`, if it is in the root.
     pub fn root_path(&self, path: &str) -> Option<String> {
-        if self.prefix.is_empty() {
-            return Some(path.to_owned());
-        }
-        path.strip_prefix(&self.prefix)
-            .and_then(|p| p.strip_prefix('/'))
-            .map(str::to_owned)
+        paths::root_path(&self.prefix, path)
     }
 
     /// The diff path of the root-relative path `path`.
     pub fn diff_path(&self, path: &str) -> String {
-        if self.prefix.is_empty() {
-            path.to_owned()
-        } else {
-            format!("{}/{path}", self.prefix)
-        }
+        paths::repo_path(&self.prefix, path)
     }
 }
 
@@ -222,11 +216,96 @@ impl GitDiffSource {
     }
 }
 
-fn message(err: DaemonError) -> SourceError {
+/// What a failed daemon request says in the view.
+pub fn message(err: DaemonError) -> SourceError {
     match err {
         DaemonError::NotConnected => "Not connected to coqod".to_owned(),
         err => err.to_string(),
     }
+}
+
+/// The changed files of `root` from `base` to `head`, as a git source
+/// lists them: `git/diffFiles`, plus, with `untracked`, the untracked files
+/// `git diff` leaves out (as the Git pane lists them with the changes).
+/// Untracked files come one by one from an uncollapsed `git/status`: a
+/// folder entry left there (a nested repository) is no file and is left
+/// out. Only the files in the root's folder `prefix` (`""`: all of them),
+/// named relative to it ([`paths::root_path`]), sorted by path.
+#[allow(clippy::too_many_arguments)]
+pub fn list_git_files(
+    workspace: &WorkspaceId,
+    root: RootId,
+    base: DiffSide,
+    head: DiffSide,
+    untracked: bool,
+    prefix: String,
+    cx: &App,
+) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>> {
+    let Some(daemon) = Daemon::global(cx) else {
+        return Box::pin(async { Err(message(DaemonError::NotConnected)) });
+    };
+    let daemon = daemon.read(cx);
+    let call = daemon.request::<gm::DiffFiles>(gm::DiffFilesParams {
+        workspace: workspace.clone(),
+        root,
+        base,
+        head,
+    });
+    let status = untracked.then(|| {
+        daemon.request::<gm::Status>(gm::StatusParams {
+            workspace: workspace.clone(),
+            root,
+            collapse_untracked: false,
+        })
+    });
+    Box::pin(async move {
+        let untracked: Vec<String> = match status {
+            Some(status) => status
+                .await
+                .map_err(message)?
+                .entries
+                .into_iter()
+                .filter(|e| e.unstaged == Some(FileChange::Untracked) && !e.path.ends_with('/'))
+                .map(|e| e.path)
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut files: Vec<SourceFile> = call
+            .await
+            .map_err(message)?
+            .files
+            .into_iter()
+            .filter_map(|f| {
+                Some(SourceFile {
+                    path: paths::root_path(&prefix, &f.path)?,
+                    change: f.change,
+                    orig_path: f.orig_path.and_then(|o| paths::root_path(&prefix, &o)),
+                    additions: f.additions,
+                    deletions: f.deletions,
+                    binary: f.binary,
+                    hash: None,
+                })
+            })
+            .collect();
+        for path in untracked
+            .iter()
+            .filter_map(|p| paths::root_path(&prefix, p))
+        {
+            if !files.iter().any(|f| f.path == path) {
+                files.push(SourceFile {
+                    path,
+                    change: FileChange::Untracked,
+                    orig_path: None,
+                    additions: 0,
+                    deletions: 0,
+                    binary: false,
+                    hash: None,
+                });
+            }
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(files)
+    })
 }
 
 impl DiffSource for GitDiffSource {
@@ -248,66 +327,17 @@ impl DiffSource for GitDiffSource {
     }
 
     fn files(&self, cx: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>> {
-        let Some(daemon) = Daemon::global(cx) else {
-            return Box::pin(async { Err(message(DaemonError::NotConnected)) });
-        };
         let (base, head) = self.sides();
-        let call = daemon
-            .read(cx)
-            .request::<gm::DiffFiles>(gm::DiffFilesParams {
-                workspace: self.workspace.clone(),
-                root: self.root,
-                base,
-                head,
-            });
-        // `git diff` leaves untracked files out; the Git pane lists them
-        // with the changes, and so does this view.
-        let untracked: Vec<String> = if self.staged {
-            Vec::new()
-        } else {
-            self.model
-                .read(cx)
-                .root(self.root)
-                .map(|r| {
-                    r.unstaged()
-                        .filter(|e| e.unstaged == Some(FileChange::Untracked))
-                        .map(|e| e.path.clone())
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        Box::pin(async move {
-            let mut files: Vec<SourceFile> = call
-                .await
-                .map_err(message)?
-                .files
-                .into_iter()
-                .map(|f| SourceFile {
-                    path: f.path,
-                    change: f.change,
-                    orig_path: f.orig_path,
-                    additions: f.additions,
-                    deletions: f.deletions,
-                    binary: f.binary,
-                    hash: None,
-                })
-                .collect();
-            for path in untracked {
-                if !files.iter().any(|f| f.path == path) {
-                    files.push(SourceFile {
-                        path,
-                        change: FileChange::Untracked,
-                        orig_path: None,
-                        additions: 0,
-                        deletions: 0,
-                        binary: false,
-                        hash: None,
-                    });
-                }
-            }
-            files.sort_by(|a, b| a.path.cmp(&b.path));
-            Ok(files)
-        })
+        // Named as git names them: the repository's paths.
+        list_git_files(
+            &self.workspace,
+            self.root,
+            base,
+            head,
+            !self.staged,
+            String::new(),
+            cx,
+        )
     }
 
     fn file(
@@ -333,13 +363,7 @@ impl DiffSource for GitDiffSource {
 
     fn versions(&self, cx: &App) -> Option<SourceVersions> {
         let (base, head) = self.sides();
-        let prefix = self
-            .model
-            .read(cx)
-            .root(self.root)
-            .and_then(|r| r.status.as_ref())
-            .map(|s| s.repo.prefix.clone())
-            .unwrap_or_default();
+        let prefix = self.model.read(cx).repo_prefix(self.root).to_owned();
         Some(SourceVersions {
             workspace: self.workspace.clone(),
             root: self.root,

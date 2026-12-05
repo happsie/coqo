@@ -403,14 +403,7 @@ impl GitPane {
         ) else {
             return Vec::new();
         };
-        let prefix = status.repo.prefix.clone();
-        let git_path = |rel: &str| {
-            if prefix.is_empty() {
-                rel.to_owned()
-            } else {
-                format!("{prefix}/{rel}")
-            }
-        };
+        let git_path = |rel: &str| super::paths::repo_path(&status.repo.prefix, rel);
         let dock = dock.read(cx);
         let mut names: Vec<String> = dock
             .tree()

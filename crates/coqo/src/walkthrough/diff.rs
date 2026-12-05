@@ -17,7 +17,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use coqo_protocol::methods::{
-    git::{self as gm, DiffSide, FileChange, FileDiff, GitChangeKind},
+    git::{self as gm, DiffSide, FileDiff, GitChangeKind},
     walkthroughs::{ScopeKind, Walkthrough},
     workspace::{RootId, WorkspaceId},
 };
@@ -38,17 +38,13 @@ use crate::{
     daemon::{Daemon, DaemonError},
     diff::{
         DiffOverlay, DiffSource, SourceFile,
-        source::{FULL_CONTEXT, SourceError},
+        source::{FULL_CONTEXT, SourceError, list_git_files, message},
     },
-    git::model::{GitModel, GitModelEvent},
+    git::{
+        model::{GitModel, GitModelEvent},
+        paths,
+    },
 };
-
-fn message(err: DaemonError) -> SourceError {
-    match err {
-        DaemonError::NotConnected => "Not connected to coqod".to_owned(),
-        err => err.to_string(),
-    }
-}
 
 /// A walkthrough's change. See the module docs.
 pub struct WalkthroughDiffSource {
@@ -115,33 +111,7 @@ impl WalkthroughDiffSource {
 impl WalkthroughDiffSource {
     /// The root's folder within its repository (`""` at the top).
     fn prefix(&self, cx: &App) -> String {
-        self.model
-            .read(cx)
-            .root(self.root)
-            .and_then(|r| r.status.as_ref())
-            .map(|s| s.repo.prefix.clone())
-            .unwrap_or_default()
-    }
-}
-
-/// The root-relative path of the repository-relative `path`, if it is in
-/// the root: walkthrough anchors are root-relative, so the diff names its
-/// files that way.
-fn root_relative(prefix: &str, path: &str) -> Option<String> {
-    if prefix.is_empty() {
-        return Some(path.to_owned());
-    }
-    path.strip_prefix(prefix)
-        .and_then(|p| p.strip_prefix('/'))
-        .map(str::to_owned)
-}
-
-/// The repository-relative path of the root-relative `path`.
-fn repo_relative(prefix: &str, path: &str) -> String {
-    if prefix.is_empty() {
-        path.to_owned()
-    } else {
-        format!("{prefix}/{path}")
+        self.model.read(cx).repo_prefix(self.root).to_owned()
     }
 }
 
@@ -159,73 +129,18 @@ impl DiffSource for WalkthroughDiffSource {
     }
 
     fn files(&self, cx: &mut App) -> BoxFuture<'static, Result<Vec<SourceFile>, SourceError>> {
-        let Some(daemon) = Daemon::global(cx) else {
-            return Box::pin(async { Err(message(DaemonError::NotConnected)) });
-        };
-        let prefix = self.prefix(cx);
-        let call = daemon
-            .read(cx)
-            .request::<gm::DiffFiles>(gm::DiffFilesParams {
-                workspace: self.workspace.clone(),
-                root: self.root,
-                base: self.base.clone(),
-                head: self.head.clone(),
-            });
-        // `git diff` leaves untracked files out; a change in the working
-        // tree includes the files it added.
-        let status = self.worktree.then(|| {
-            daemon.read(cx).request::<gm::Status>(gm::StatusParams {
-                workspace: self.workspace.clone(),
-                root: self.root,
-                collapse_untracked: false,
-            })
-        });
-        Box::pin(async move {
-            let untracked: Vec<String> = match status {
-                Some(status) => status
-                    .await
-                    .map_err(message)?
-                    .entries
-                    .into_iter()
-                    .filter(|e| e.unstaged == Some(FileChange::Untracked) && !e.path.ends_with('/'))
-                    .map(|e| e.path)
-                    .collect(),
-                None => Vec::new(),
-            };
-            let mut files: Vec<SourceFile> = call
-                .await
-                .map_err(message)?
-                .files
-                .into_iter()
-                .filter_map(|f| {
-                    // Only the root's files, named relative to it.
-                    Some(SourceFile {
-                        path: root_relative(&prefix, &f.path)?,
-                        change: f.change,
-                        orig_path: f.orig_path.and_then(|o| root_relative(&prefix, &o)),
-                        additions: f.additions,
-                        deletions: f.deletions,
-                        binary: f.binary,
-                        hash: None,
-                    })
-                })
-                .collect();
-            for path in untracked.iter().filter_map(|p| root_relative(&prefix, p)) {
-                if !files.iter().any(|f| f.path == path) {
-                    files.push(SourceFile {
-                        path,
-                        change: FileChange::Untracked,
-                        orig_path: None,
-                        additions: 0,
-                        deletions: 0,
-                        binary: false,
-                        hash: None,
-                    });
-                }
-            }
-            files.sort_by(|a, b| a.path.cmp(&b.path));
-            Ok(files)
-        })
+        // Walkthrough anchors are root-relative, so the diff names its
+        // files that way. A change in the working tree includes the files
+        // it added.
+        list_git_files(
+            &self.workspace,
+            self.root,
+            self.base.clone(),
+            self.head.clone(),
+            self.worktree,
+            self.prefix(cx),
+            cx,
+        )
     }
 
     fn file(
@@ -240,8 +155,11 @@ impl DiffSource for WalkthroughDiffSource {
         let call = daemon.read(cx).request::<gm::Diff>(gm::DiffParams {
             workspace: self.workspace.clone(),
             root: self.root,
-            path: repo_relative(&prefix, &file.path),
-            orig_path: file.orig_path.as_deref().map(|o| repo_relative(&prefix, o)),
+            path: paths::repo_path(&prefix, &file.path),
+            orig_path: file
+                .orig_path
+                .as_deref()
+                .map(|o| paths::repo_path(&prefix, o)),
             base: self.base.clone(),
             head: self.head.clone(),
             context: Some(FULL_CONTEXT),
@@ -249,10 +167,10 @@ impl DiffSource for WalkthroughDiffSource {
         Box::pin(async move {
             let mut diff = call.await.map_err(message)?;
             // Back to the root's names, as `files` lists them.
-            if let Some(path) = root_relative(&prefix, &diff.path) {
+            if let Some(path) = paths::root_path(&prefix, &diff.path) {
                 diff.path = path;
             }
-            diff.orig_path = diff.orig_path.and_then(|o| root_relative(&prefix, &o));
+            diff.orig_path = diff.orig_path.and_then(|o| paths::root_path(&prefix, &o));
             Ok(diff)
         })
     }
@@ -640,27 +558,5 @@ mod tests {
             second,
             [(Side::New, 3, true, false), (Side::New, 4, false, true)]
         );
-    }
-}
-
-#[cfg(test)]
-mod prefix_tests {
-    use super::{repo_relative, root_relative};
-
-    #[test]
-    fn paths_map_between_the_root_and_the_repository() {
-        assert_eq!(root_relative("", "a/b.rs").as_deref(), Some("a/b.rs"));
-        assert_eq!(
-            root_relative("services/api", "services/api/src/cart.rs").as_deref(),
-            Some("src/cart.rs")
-        );
-        // Outside the root, or a sibling folder sharing the name's start.
-        assert_eq!(root_relative("services/api", "services/web/x.rs"), None);
-        assert_eq!(root_relative("services/api", "services/api2/x.rs"), None);
-        assert_eq!(
-            repo_relative("services/api", "src/cart.rs"),
-            "services/api/src/cart.rs"
-        );
-        assert_eq!(repo_relative("", "src/cart.rs"), "src/cart.rs");
     }
 }

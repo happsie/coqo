@@ -195,6 +195,12 @@ impl PrForm {
         self.open.as_ref().map(|o| o.step)
     }
 
+    /// What the form says went wrong, under its fields.
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.open.as_ref().and_then(|o| o.error.as_deref())
+    }
+
     #[cfg(test)]
     pub fn note(&self) -> Option<&str> {
         self.note.as_deref()
@@ -323,6 +329,12 @@ impl PrForm {
         };
         self.drafter.update(cx, |d, cx| d.cancel(cx));
         self.load(base, cx);
+    }
+
+    /// Whether the agent is drafting the title and description.
+    #[cfg(test)]
+    pub fn is_drafting(&self, cx: &App) -> bool {
+        self.drafter.read(cx).is_drafting()
     }
 
     /// The base dropdown's filter, while it is open.

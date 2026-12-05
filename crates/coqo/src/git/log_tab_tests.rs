@@ -235,6 +235,31 @@ fn the_log_pages_in_as_it_scrolls() {
 }
 
 #[test]
+fn a_commit_made_while_the_log_is_open_does_not_shift_its_pages() {
+    const COMMITS: usize = PAGE as usize + 50;
+    let (tmp, repo) = long_repo(COMMITS);
+    let theirs: Vec<String> = repo
+        .git(&["log", "--format=%H"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    let log = ui.show_log();
+    // A commit after the first page came: the next page goes on from
+    // where the first one started, without repeating or skipping a row.
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "Meanwhile"]);
+    let last = ui.read(|cx| log.read(cx).commits().len()) - 1;
+    ui.read(|cx| log.read(cx).scroll_to(last));
+    ui.wait_for("the next page", |ui| {
+        ui.read(|cx| {
+            let l = log.read(cx);
+            !l.is_loading() && l.pages() == 2
+        })
+    });
+    assert_eq!(oids(&ui, &log), theirs);
+}
+
+#[test]
 fn the_search_finds_commits_by_message_author_and_path() {
     let (tmp, repo, script) = scripted_repo();
     let mut ui = open_ui(repo.path().to_owned(), tmp);

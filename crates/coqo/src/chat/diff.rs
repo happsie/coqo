@@ -3,7 +3,7 @@
 //! Line diffs of a tool call's proposed edits, for the inline preview and the
 //! `+n −m` counts.
 
-use similar::{ChangeTag, TextDiff};
+use similar::ChangeTag;
 
 /// Lines shown around each change.
 const CONTEXT: usize = 2;
@@ -45,7 +45,7 @@ pub struct DiffPreview {
 impl DiffPreview {
     /// Diff `old` (`None` for a new file) against `new`.
     pub fn new(path: &str, old: Option<&str>, new: &str) -> Self {
-        let diff = TextDiff::from_lines(old.unwrap_or(""), new);
+        let diff = crate::diff::lines::text_diff(old.unwrap_or(""), new);
         let (mut added, mut removed) = (0, 0);
         let mut lines = Vec::new();
         let mut total = 0;

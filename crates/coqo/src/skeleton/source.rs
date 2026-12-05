@@ -22,17 +22,20 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use coqo_protocol::methods::{
     fs,
-    git::{DiffLine, FileChange, FileDiff, FileSide, Hunk, LineKind},
+    git::{DiffLine, FileChange, FileDiff, FileSide, Hunk},
     skeletons::{ElementKind, ShapeChange, Skeleton},
     workspace::{RootId, WorkspaceId},
 };
 use coqo_ui::gpui::{App, SharedString};
 use futures::future::{BoxFuture, LocalBoxFuture};
-use similar::{ChangeTag, TextDiff};
 
 use crate::{
     daemon::{Daemon, DaemonError},
-    diff::{DiffSource, SourceFile, source::SourceError},
+    diff::{
+        DiffSource, SourceFile,
+        lines::line_diff,
+        source::{SourceError, message},
+    },
 };
 
 /// What the old side of a revision after the first shows.
@@ -245,51 +248,6 @@ pub fn build(
             }
         })
         .collect()
-}
-
-/// Every line of `old` against `new`, numbered, with the added and removed
-/// counts.
-pub fn line_diff(old: &str, new: &str) -> (Vec<DiffLine>, u32, u32) {
-    let diff = TextDiff::from_lines(old, new);
-    let (mut o, mut n, mut adds, mut dels) = (0u32, 0u32, 0u32, 0u32);
-    let mut lines = Vec::new();
-    for change in diff.iter_all_changes() {
-        let value = change.value();
-        let newline = value.ends_with('\n');
-        let text = value.trim_end_matches(['\n', '\r']).to_owned();
-        let (kind, old_line, new_line) = match change.tag() {
-            ChangeTag::Equal => {
-                o += 1;
-                n += 1;
-                (LineKind::Context, Some(o), Some(n))
-            }
-            ChangeTag::Delete => {
-                o += 1;
-                dels += 1;
-                (LineKind::Removed, Some(o), None)
-            }
-            ChangeTag::Insert => {
-                n += 1;
-                adds += 1;
-                (LineKind::Added, None, Some(n))
-            }
-        };
-        lines.push(DiffLine {
-            kind,
-            old_line,
-            new_line,
-            text,
-            newline,
-        });
-    }
-    (lines, adds, dels)
-}
-
-fn message(err: DaemonError) -> SourceError {
-    match err {
-        DaemonError::NotConnected => "Not connected to coqod".to_owned(),
-        err => err.to_string(),
-    }
 }
 
 /// What a [`SkeletonDiffSource`] serves: the revision shown, what it is

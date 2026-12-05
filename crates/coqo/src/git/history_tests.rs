@@ -24,11 +24,12 @@ use coqo_ui::{
 };
 
 use super::{
-    blame::{BlameCache, split_lines},
+    blame::{BlameCache, BlameKey, BlameOutcome, CommitCache, Details, split_lines},
     blame_tab::{self, BlameTab},
     blame_view::{BlameGutter, BlameState, LineBlame},
     commit::{self, CommitTab},
     history::{OpenCommit, ToggleBlame},
+    model::GitModel,
 };
 use crate::{
     daemon::{self, DaemonConfig},
@@ -401,6 +402,82 @@ fn an_untracked_file_is_all_not_committed_yet() {
         ui.read(|cx| gutter.read(cx).state().clone()),
         BlameState::NotCommitted
     ));
+}
+
+#[test]
+fn a_blame_that_failed_is_asked_again_on_the_next_change() {
+    let (tmp, repo, script) = scripted_repo();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    let tab = ui.open_file("src/app.rs");
+    ui.wait_git();
+    let (workspace, root) = ui.place();
+    // The blame of the file at HEAD failed (coqod dropped while it was
+    // asked for).
+    let key = BlameKey {
+        workspace,
+        root,
+        path: "src/app.rs".into(),
+        rev: script.last.clone(),
+    };
+    let failed = BlameOutcome::Failed("Not connected to coqod".into());
+    ui.cx.update(|cx| BlameCache::seed(key, failed, cx));
+    ui.toggle_blame(&tab);
+    let gutter = ui.gutter(&tab);
+    ui.wait_for("the failure", |ui| {
+        ui.read(|cx| matches!(gutter.read(cx).state(), BlameState::Failed(_)))
+    });
+    // The Git model's next change (a status read again after a reconnect,
+    // at the same HEAD) asks again.
+    let model = ui.frame(GitModel::for_window);
+    model.update(&mut ui.cx, |_, cx| cx.notify());
+    ui.wait_for("the blame", |ui| {
+        ui.read(|cx| matches!(gutter.read(cx).state(), BlameState::Ready(_)))
+    });
+}
+
+/// The details of commit `oid`, as the card and the commit tab get them.
+fn commit_details(
+    ui: &mut Ui,
+    workspace: &coqo_protocol::methods::workspace::WorkspaceId,
+    root: RootId,
+    oid: &str,
+) -> Details {
+    let got = Rc::new(std::cell::RefCell::new(None));
+    let slot = got.clone();
+    ui.cx.update(|cx| {
+        let pending = CommitCache::get(workspace, root, oid, cx);
+        cx.spawn(async move |_| *slot.borrow_mut() = Some(pending.await))
+            .detach();
+    });
+    ui.wait_for("the commit's details", |_| got.borrow().is_some());
+    got.borrow_mut().take().unwrap()
+}
+
+#[test]
+fn a_commits_branches_are_read_again_when_the_refs_move() {
+    let (tmp, repo, script) = scripted_repo();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.wait_git();
+    let (workspace, root) = ui.place();
+    let refs = |ui: &mut Ui| {
+        commit_details(ui, &workspace, root, &script.last)
+            .unwrap()
+            .refs
+            .clone()
+    };
+    assert!(!refs(&mut ui).contains(&"side".to_owned()));
+    // A branch made at the commit, outside Coqo.
+    repo.git(&["branch", "side", &script.last]);
+    let model = ui.frame(GitModel::for_window);
+    ui.wait_for("the new branch in the list", |ui| {
+        ui.read(|cx| {
+            model
+                .read(cx)
+                .root(root)
+                .is_some_and(|r| r.branches.iter().any(|b| b.name == "side"))
+        })
+    });
+    assert!(refs(&mut ui).contains(&"side".to_owned()));
 }
 
 #[test]

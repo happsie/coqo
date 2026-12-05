@@ -161,7 +161,7 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
                     }),
             )
             .child(
-                flat("pr-discard-cancel".into(), "Keep it", cx)
+                flat("pr-discard-cancel", "Keep it", cx)
                     .test_support()
                     .on_click(move |_, _, cx| {
                         keep.update(cx, |s, cx| s.keep_review(cx)).ok();
@@ -228,7 +228,7 @@ pub fn render_review(state: &Entity<PrThreadsState>, cx: &App) -> Option<AnyElem
             })
             .when(pending > 0 && !s.saving() && !s.confirming_discard(), |d| {
                 d.child(
-                    flat("pr-discard-review".into(), "Discard review", cx)
+                    flat("pr-discard-review", "Discard review", cx)
                         .test_support()
                         .on_click(move |_, _, cx| {
                             ask.update(cx, |s, cx| s.ask_discard(cx)).ok();
