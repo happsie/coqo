@@ -89,16 +89,15 @@ use super::ops::{self, FileEvent, FileEvents};
 use super::preview::{self, LinkTarget, PreviewMode};
 use crate::{
     daemon::{Daemon, DaemonError, DaemonEvent, EventStream, ServerNotification},
-    questions::{
-        self, AskAboutCode, QuestionsEvent, WorkspaceQuestions, ask::AskPopover,
-        popover::QuestionPopover,
-    },
+    questions::{self, AskAboutCode, QuestionsEvent, WorkspaceQuestions},
     workspace::{KnownWorkspaces, Workspaces, WorkspacesEvent},
 };
 use coqo_protocol::methods::questions::QuestionId;
 
 mod blame;
 pub mod nav;
+#[cfg(test)]
+mod overlay_tests;
 mod overlays;
 pub mod problems;
 mod steps;
@@ -221,17 +220,29 @@ pub struct HoldOpens;
 #[cfg(test)]
 impl coqo_ui::gpui::Global for HoldOpens {}
 
-/// The open buffer behind a text tab.
+/// The open buffer behind a text tab, and everything that belongs to its
+/// editor: dropped when the buffer closes, made afresh when it opens again
+/// (#902), so a reopened tab never follows the old editor or adds a second
+/// copy of anything.
 struct Session {
     replica: ClientReplica,
     editor: Entity<CodeEditor>,
     /// The breadcrumb bar and the outline panel (#194).
     crumbs: Entity<Breadcrumbs>,
     outline: Entity<OutlinePanel>,
-    _edits: Subscription,
-    _markers: Subscription,
-    _ask: Subscription,
-    _outline_toggle: Subscription,
+    /// The blame column (#437), following this editor.
+    blame: Option<Entity<crate::git::blame_view::BlameGutter>>,
+    /// The diagnostic sets given to this editor: server and generation
+    /// (#498).
+    diagnostic_sets: Vec<(String, u64)>,
+    /// The servers being asked about the hovered code (#498).
+    hover_request: Task<()>,
+    /// The lines each walkthrough step and review thread marker was placed
+    /// at in this editor: a marker follows edits while they still agree.
+    step_placed: std::collections::HashMap<u64, Range<u32>>,
+    thread_placed: std::collections::HashMap<u64, Range<u32>>,
+    /// What follows this editor and the global stores for it.
+    _subscriptions: Vec<Subscription>,
 }
 
 /// Markers per question: one per anchor, `question * MARKERS_PER_QUESTION +
@@ -265,8 +276,9 @@ pub struct StepMark {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepMarkerClicked(pub u64);
 
-/// The walkthrough player's popover, shown at a step's marker; also a
-/// review thread's card (#258) and composer (#311).
+/// Where a view in the step popover's slot goes: the walkthrough player's
+/// popover at a step's marker, a file tab's own step (#260), a review
+/// thread's card (#258) or its composer (#311).
 struct StepOverlay {
     view: AnyView,
     /// The marker it points at; else at `lines`, else at the top.
@@ -334,47 +346,36 @@ pub struct FileEditor {
     outline_ready: bool,
     /// The workspace's questions.
     questions: Option<Entity<WorkspaceQuestions>>,
-    /// The open question popover.
-    popover: Option<(Entity<QuestionPopover>, Subscription)>,
-    /// The open ask popover (#229).
-    ask: Option<(Entity<AskPopover>, Subscription)>,
+    /// What owns the editor's one overlay (#902): see `overlays`.
+    overlay: overlays::Overlay,
+    /// The walkthrough player's step popover (#100). Shown while
+    /// `Overlay::PlayerStep` owns the slot; a question's or the ask popover
+    /// covers it for a while, and it comes back when they close.
+    player_step: Option<StepOverlay>,
     /// A question to show once the file is open (and its markers placed).
     pending_question: Option<PendingQuestion>,
-    /// Walkthrough step markers, and the lines each was placed at.
+    /// Walkthrough step markers.
     step_marks: Vec<StepMark>,
-    step_placed: std::collections::HashMap<u64, Range<u32>>,
-    /// The walkthrough step popover.
-    step: Option<StepOverlay>,
     /// The workspace's walkthroughs (#260).
     walkthroughs: Option<Entity<crate::walkthrough::marks::WorkspaceWalkthroughs>>,
     /// A player's own tab: it sets the step markers (#100).
     walkthrough_host: bool,
-    /// The active walkthroughs' steps in this file, and the popover of one.
+    /// The active walkthroughs' steps in this file.
     file_steps: Vec<crate::walkthrough::marks::FileStep>,
-    file_step: Option<steps::FileStepPopover>,
-    /// The workspace's review threads (#258), this file's markers, the
-    /// lines each was placed at, the open card and its state.
+    /// The workspace's review threads (#258), this file's markers and the
+    /// state of the cards and composer.
     threads: Option<Entity<crate::threads::WorkspaceThreads>>,
     thread_marks: Vec<threads::ThreadMark>,
-    thread_placed: std::collections::HashMap<u64, Range<u32>>,
-    thread_card: Option<threads::OpenCard>,
     thread_review: Option<Entity<crate::threads::overlay::ReviewState>>,
-    /// The composer of a new review thread (#311), and a thread just added
-    /// there whose card opens once it is marked.
-    thread_composer: Option<threads::OpenComposer>,
+    /// A thread just added in this tab's composer (#311), whose card opens
+    /// once it is marked.
     card_pending: Option<coqo_protocol::methods::threads::ThreadId>,
-    /// The blame column (#437), and whether it was asked for before the
-    /// file opened.
-    blame: Option<Entity<crate::git::blame_view::BlameGutter>>,
+    /// The blame column was asked for and shows once the file is open.
     blame_wanted: bool,
     /// The outline panel is shown.
     outline_open: bool,
     /// A markdown file's mode: source, rendered or both (#596).
     preview: PreviewMode,
-    /// The diagnostic sets given to the editor: server and generation (#498).
-    diagnostic_sets: Vec<(String, u64)>,
-    /// The servers being asked about the hovered code (#498).
-    hover_request: Task<()>,
     _opening: Option<Task<()>>,
     _changes: Option<Task<()>>,
     _saving: Option<Task<()>>,
@@ -383,9 +384,6 @@ pub struct FileEditor {
     _flushing: Option<Task<()>>,
     _unhighlight: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
-    /// What follows the open session's editor and the global stores for it;
-    /// dropped with the session, so reopening doesn't add them twice.
-    _session_subscriptions: Vec<Subscription>,
     /// Lets go of the workspace's diagnostics when the editor is released.
     _problems_hold: Option<Subscription>,
     /// Subscriptions refused in a row, for [`resume_delay`].
@@ -550,29 +548,20 @@ impl FileEditor {
             outline_request: Task::ready(()),
             outline_ready: false,
             questions,
-            popover: None,
-            ask: None,
+            overlay: overlays::Overlay::None,
+            player_step: None,
             pending_question: None,
             step_marks: Vec::new(),
-            step_placed: std::collections::HashMap::new(),
-            step: None,
             walkthroughs,
             walkthrough_host: false,
             file_steps: Vec::new(),
-            file_step: None,
             threads,
             thread_marks: Vec::new(),
-            thread_placed: std::collections::HashMap::new(),
-            thread_card: None,
             thread_review: None,
-            thread_composer: None,
             card_pending: None,
-            blame: None,
             blame_wanted: false,
             outline_open: false,
             preview: PreviewMode::default(),
-            diagnostic_sets: Vec::new(),
-            hover_request: Task::ready(()),
             _opening: None,
             _changes: None,
             _saving: None,
@@ -581,7 +570,6 @@ impl FileEditor {
             _flushing: None,
             _unhighlight: None,
             _subscriptions: subscriptions,
-            _session_subscriptions: Vec::new(),
             _problems_hold: None,
             resume_failures: 0,
         };
@@ -728,13 +716,12 @@ impl FileEditor {
     /// Wire the preview: the toggle on the bar, and re-rendering with each
     /// edit of the buffer while it shows.
     fn follow_preview(
-        &mut self,
         crumbs: &Entity<Breadcrumbs>,
         editor: &Entity<CodeEditor>,
+        subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.sync_preview_toggle(cx);
         let select = cx.subscribe_in(crumbs, window, |this, _, PreviewSelected(mode), _, cx| {
             this.set_preview(*mode, cx)
         });
@@ -743,8 +730,8 @@ impl FileEditor {
                 cx.notify();
             }
         });
-        self._session_subscriptions.push(select);
-        self._session_subscriptions.push(follow);
+        subscriptions.push(select);
+        subscriptions.push(follow);
     }
 
     /// The text the preview renders: the buffer's, not the disk's.
@@ -879,6 +866,8 @@ impl FileEditor {
             self.notice = Some(Notice::Deleted);
         } else {
             self.close(cx);
+            // Its overlays were about the text that's gone.
+            self.reset_slot(cx);
             self.open_cancelled = self._opening.is_some();
             self.open_queued = false;
             self.resync_pending = false;
@@ -1159,11 +1148,14 @@ impl FileEditor {
                         }
                     });
                 });
-                let edits = cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
-                    this.editor_edited(event, window, cx)
-                });
+                let mut subscriptions =
+                    vec![
+                        cx.subscribe_in(&editor, window, |this, _, event, window, cx| {
+                            this.editor_edited(event, window, cx)
+                        }),
+                    ];
                 // Ctrl/Cmd+click (#451).
-                self._session_subscriptions.push(cx.subscribe_in(
+                subscriptions.push(cx.subscribe_in(
                     &editor,
                     window,
                     |this, _, e: &editor::NavigateRequested, window, cx| {
@@ -1171,13 +1163,12 @@ impl FileEditor {
                     },
                 ));
                 // Squiggles and the hover card (#498).
-                self.follow_problems(&editor, window, cx);
+                self.follow_problems(&editor, &mut subscriptions, window, cx);
                 // The server's outline once the file's language is turned on.
                 if let Some(bolt) = crate::intellisense::Bolt::global(cx) {
-                    self._session_subscriptions
-                        .push(cx.observe(&bolt, |this, _, cx| this.bolt_changed(cx)));
+                    subscriptions.push(cx.observe(&bolt, |this, _, cx| this.bolt_changed(cx)));
                 }
-                let markers = cx.subscribe_in(
+                subscriptions.push(cx.subscribe_in(
                     &editor,
                     window,
                     |this, _, clicked: &MarkerClicked, window, cx| {
@@ -1194,8 +1185,8 @@ impl FileEditor {
                         let id = QuestionId(clicked.0 / MARKERS_PER_QUESTION);
                         this.show_question(id, true, false, window, cx);
                     },
-                );
-                let ask = cx.subscribe_in(
+                ));
+                subscriptions.push(cx.subscribe_in(
                     &editor,
                     window,
                     |this, _, clicked: &AskClicked, window, cx| {
@@ -1205,14 +1196,15 @@ impl FileEditor {
                             this.ask_about(clicked.lines.clone(), window, cx);
                         }
                     },
-                );
+                ));
                 let crumbs = cx.new(|cx| Breadcrumbs::new(editor.clone(), self.path.clone(), cx));
                 let outline = cx.new(|cx| OutlinePanel::new(editor.clone(), window, cx));
-                let outline_toggle = cx.subscribe_in(
+                subscriptions.push(cx.subscribe_in(
                     &crumbs,
                     window,
                     |this, _, _: &OutlineToggled, window, cx| this.toggle_outline(window, cx),
-                );
+                ));
+                Self::follow_preview(&crumbs, &editor, &mut subscriptions, window, cx);
                 if self.questions.is_some() {
                     let tip = Self::ASK_TIP;
                     editor.update(cx, |editor, cx| {
@@ -1223,20 +1215,20 @@ impl FileEditor {
                 if self.focus.is_focused(window) {
                     editor.update(cx, |editor, cx| editor.focus(window, cx));
                 }
-                let crumbs_for_preview = crumbs.clone();
-                let editor_for_preview = editor.clone();
                 self.session = Some(Session {
                     replica: ClientReplica::new(&open),
                     editor,
                     crumbs,
                     outline,
-                    _edits: edits,
-                    _markers: markers,
-                    _ask: ask,
-                    _outline_toggle: outline_toggle,
+                    blame: None,
+                    diagnostic_sets: Vec::new(),
+                    hover_request: Task::ready(()),
+                    step_placed: std::collections::HashMap::new(),
+                    thread_placed: std::collections::HashMap::new(),
+                    _subscriptions: subscriptions,
                 });
                 self.sync_outline_toggle(cx);
-                self.follow_preview(&crumbs_for_preview, &editor_for_preview, window, cx);
+                self.sync_preview_toggle(cx);
                 self.content = Content::Text;
             }
             Some(session) => match session.replica.resync(&open) {
@@ -1277,9 +1269,8 @@ impl FileEditor {
             store.update(cx, |store, cx| store.relist_file(root, &path, cx));
         }
         self.show_pending_question(window, cx);
-        if self.popover.is_none() && self.ask.is_none() {
-            self.place_step(window, cx);
-        }
+        // A step, card or composer opened before the file was.
+        self.place_step(window, cx);
         self.show_blame(window, cx);
         // Resolve the walkthroughs' anchors against the open buffer.
         if let Some(store) = self.walkthroughs.clone()
@@ -1929,12 +1920,11 @@ impl FileEditor {
         };
         self.stream += 1;
         self._changes = None;
-        // What belonged to the editor that's gone: made again on reopening.
-        self._session_subscriptions.clear();
-        if self.blame.take().is_some() {
+        // The rest of what belonged to the editor goes with the session; a
+        // blame column shown comes back when the file opens again.
+        if session.blame.is_some() {
             self.blame_wanted = true;
         }
-        self.diagnostic_sets.clear();
         Self::close_buffer(
             session.replica.buffer(),
             session.replica.replica().clone(),
@@ -2269,7 +2259,7 @@ impl Render for FileEditor {
                         .pt(px(6.))
                         .flex()
                         .when(self.preview.shows_source(), |row| {
-                            row.children(self.blame.clone()).child(
+                            row.children(session.blame.clone()).child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
