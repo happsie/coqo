@@ -340,6 +340,21 @@ impl Ui {
         })
     }
 
+    /// Show a mod's pane: from its tab, or from More when the sidebar has
+    /// no room for the tab (#1012).
+    fn open_pane(&mut self, pane: &str) {
+        let tab = format!("sidebar-{pane}");
+        self.wait_until(|ui| assert!(ui.shows(&tab) || ui.shows("sidebar-more")));
+        if self.shows(&tab) {
+            self.click(&tab);
+            return;
+        }
+        self.click("sidebar-more");
+        let item = format!("sidebar-more-{pane}");
+        self.wait_until(|ui| assert!(ui.shows(&item)));
+        self.click(&item);
+    }
+
     fn click(&mut self, id: &str) {
         let id = name(id);
         self.frame(|window, cx| window.click(id, cx));
@@ -503,9 +518,7 @@ impl Ui {
 
     /// Show the mod's pane and wait until it draws its tree.
     fn show_pane(&mut self) -> Entity<ModSurface> {
-        let pane = pane_id(ID, PANE);
-        self.wait_until(|ui| assert!(ui.shows(&format!("sidebar-{pane}"))));
-        self.click(&format!("sidebar-{pane}"));
+        self.open_pane(&pane_id(ID, PANE));
         self.wait_until(|ui| {
             let surface = ui.pane_surface().expect("the pane's view");
             assert_eq!(
@@ -683,8 +696,7 @@ fn the_sample_mods_pane_lists_the_commits_and_a_click_opens_one() {
     ui.install(&sample_mod());
 
     let pane = pane_id("example.git-glance", "recent");
-    ui.wait_until(|ui| assert!(ui.shows(&format!("sidebar-{pane}"))));
-    ui.click(&format!("sidebar-{pane}"));
+    ui.open_pane(&pane);
     let scope = "mod-pane-example.git-glance-recent";
     ui.wait_until(|ui| assert!(ui.shows_in(scope, "mv-row-0.0.0")));
 
@@ -728,7 +740,7 @@ fn the_pane_follows_the_window_to_another_workspace() {
         id
     });
     // The window shows the pane again, subscribed for the new workspace.
-    ui.click(&format!("sidebar-{}", pane_id(ID, PANE)));
+    ui.open_pane(&pane_id(ID, PANE));
     ui.wait_until(|ui| {
         let surface = ui.pane_surface().expect("the pane");
         assert_eq!(

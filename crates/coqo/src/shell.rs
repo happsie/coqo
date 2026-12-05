@@ -77,6 +77,7 @@ use crate::{
     worktrees::{self, WorktreeSwitcher},
 };
 
+mod pane_strip;
 pub mod rail;
 mod routing;
 mod status_agents;
@@ -92,13 +93,15 @@ const SIDEBAR_MIN: Pixels = px(180.);
 const SIDEBAR_MAX: Pixels = px(520.);
 /// How wide the default sidebar grows to fit its tabs: the editor beside it
 /// keeps its room (the in-code cards need it, #587). A drag goes further.
-const SIDEBAR_AUTO_MAX: Pixels = px(300.);
+const SIDEBAR_AUTO_MAX: Pixels = px(340.);
 /// The sidebar tabs' side padding.
 const SIDEBAR_TAB_PAD: f32 = 8.;
 /// Below this window width the sidebar folds on its own (#769).
 pub const SIDEBAR_FOLD_BELOW: Pixels = px(1100.);
 /// The close button's width and the gap before it, in the tab strip.
 const SIDEBAR_CLOSE_BUTTON: f32 = 30.;
+/// The width the "More" button of the pane strip needs.
+const SIDEBAR_MORE_BUTTON: f32 = 66.;
 
 #[allow(unused_imports)]
 use coqo_ui::gpui; // The action derive spells its paths `gpui::…`.
@@ -223,6 +226,8 @@ pub struct Shell {
     local_key: SharedString,
     sidebar_width: Pixels,
     sidebar_pane: Option<SharedString>,
+    /// Whether the sidebar's "More" list of panes is open (#1012).
+    more_panes_open: bool,
     /// Whether the sidebar is folded, by choice or by the window's width.
     sidebar_fold: Collapse,
     /// Built pane views, with the builder that made them: a pane registered
@@ -420,6 +425,7 @@ impl Shell {
             ),
             sidebar_fold: Collapse::with_choice(sidebar.as_ref().and_then(|s| s.collapsed)),
             sidebar_pane: sidebar.and_then(|s| s.pane).map(Into::into),
+            more_panes_open: false,
             pane_views: HashMap::new(),
             pending_save: None,
             palette: None,
@@ -1272,37 +1278,70 @@ impl Shell {
             .filter(|id| panes.iter().any(|p| &p.id == id))
             .or_else(|| panes.first().map(|p| p.id.clone()));
 
+        // Coqo's own tabs keep their whole titles. What does not fit the
+        // sidebar's width goes into the "More" list at the strip's end, mod
+        // panes first; the active pane always keeps its tab (#1012).
+        let needs: Vec<_> = panes
+            .iter()
+            .map(|pane| pane_strip::Need {
+                width: pane_need(pane, window, cx).as_f32(),
+                from_mod: pane.from_mod,
+            })
+            .collect();
+        let active_ix = active
+            .as_ref()
+            .and_then(|id| panes.iter().position(|p| &p.id == id));
+        let avail = self.shown_sidebar_width(window, cx).as_f32()
+            - (m.gap * 2.).as_f32()
+            - SIDEBAR_CLOSE_BUTTON
+            - 2.
+            // Text widths are fractions of a pixel: a strip that fits to the pixel fits.
+            + 0.5;
+        let shown = pane_strip::split(&needs, active_ix, avail, 4., SIDEBAR_MORE_BUTTON);
+        let overflow: Vec<_> = panes
+            .iter()
+            .zip(&shown)
+            .filter(|(_, shown)| !**shown)
+            .map(|(pane, _)| pane.clone())
+            .collect();
+        if overflow.is_empty() {
+            self.more_panes_open = false;
+        }
+
         let mut strip = div().flex().gap_1().p(m.gap);
-        for pane in &panes {
+        for pane in panes
+            .iter()
+            .zip(&shown)
+            .filter(|(_, s)| **s)
+            .map(|(p, _)| p)
+        {
             let id = pane.id.clone();
             let selected = active.as_ref() == Some(&id);
             let badge = pane.badge.as_ref().and_then(|badge| badge(window, cx));
-            // When the sidebar is too narrow for every tab, the titles shrink
-            // with an ellipsis; the badges never do.
-            let title = div()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .child(pane.title.clone());
             strip = strip.child(
                 tab_frame(
                     ElementId::Name(format!("sidebar-{id}").into()),
                     selected,
                     cx,
                 )
-                .flex_shrink_1()
-                .min_w_0()
                 // Tighter than the dock's tabs: five of them fit a sidebar.
                 .px(px(SIDEBAR_TAB_PAD))
                 // The badge brings its own spacing, so one with nothing to
                 // show takes no room.
                 .gap_0()
-                .child(title)
+                .child(pane.title.clone())
                 .child(div().flex_none().children(badge))
                 .test_support()
                 .cursor_pointer()
+                .tooltip({
+                    let title = pane.title.clone();
+                    move |_, cx| tooltip(title.clone(), cx)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| this.select_pane(id.clone(), cx))),
             );
+        }
+        if !overflow.is_empty() {
+            strip = strip.child(self.more_panes(&overflow, cx));
         }
 
         // The close button sits in the sidebar's top-right corner: beside the
@@ -1355,6 +1394,76 @@ impl Shell {
 }
 
 impl Shell {
+    /// The "More" button at the end of the tab strip and, when it is open,
+    /// the list of the panes that did not fit, hung under it (#1012).
+    fn more_panes(
+        &self,
+        overflow: &[coqo_ui::slots::SidebarPane],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (t.palette.clone(), t.metrics.clone());
+        let open = self.more_panes_open;
+        let button = tab_frame("sidebar-more", open, cx)
+            .px(px(SIDEBAR_TAB_PAD))
+            .gap(px(2.))
+            .child("More")
+            .child(icon(Icon::ChevronDown, px(12.), p.text_muted.hsla()))
+            .test_support()
+            .cursor_pointer()
+            .tooltip(|_, cx| tooltip("More panes", cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.more_panes_open = !this.more_panes_open;
+                cx.notify();
+            }));
+        let mut anchor = div().relative().flex_none().child(button);
+        if open {
+            let rows = overflow.iter().map(|pane| {
+                let id = pane.id.clone();
+                let title = pane.title.clone();
+                div()
+                    .id(ElementId::Name(format!("sidebar-more-{id}").into()))
+                    .test_support()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(m.radius_control)
+                    .text_size(m.text_sm)
+                    .text_color(p.text.hsla())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.surface.hsla()))
+                    .tooltip({
+                        let title = title.clone();
+                        move |_, cx| tooltip(title.clone(), cx)
+                    })
+                    .child(title)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.more_panes_open = false;
+                        this.select_pane(id.clone(), cx);
+                        cx.notify();
+                    }))
+            });
+            let card = coqo_ui::popup::dropdown("sidebar-more-list", cx)
+                .test_support()
+                .min_w(px(160.))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    if this.more_panes_open {
+                        this.more_panes_open = false;
+                        cx.notify();
+                    }
+                }))
+                .children(rows);
+            // Right-aligned under the button, over the content below.
+            anchor = anchor.child(
+                deferred(div().absolute().top_full().right_0().mt(px(4.)).child(card))
+                    .with_priority(4),
+            );
+        }
+        anchor.into_any_element()
+    }
+
     /// The cross that closes the sidebar. The rail's sidebar button opens
     /// it again.
     /// In the `corner`, it is placed over the worktree switcher's header.
@@ -1383,28 +1492,41 @@ impl Shell {
 /// The width the sidebar's tab strip needs to show every title whole
 /// (titles are measured in the semibold the selected tab uses; a pane with
 /// a badge gets room for one), at most [`SIDEBAR_MAX`].
-fn sidebar_fit(window: &Window, cx: &App) -> Pixels {
+/// The width a pane's tab takes in the strip: its title in the semibold the
+/// selected tab uses, the padding and the 1 px border on each side, and room
+/// for a badge.
+fn pane_need(pane: &coqo_ui::slots::SidebarPane, window: &Window, cx: &App) -> Pixels {
     use coqo_ui::gpui::{FontWeight, TextRun};
+    let m = &cx.tokens().metrics;
+    let mut run: TextRun = window.text_style().to_run(pane.title.len());
+    run.font.weight = FontWeight::SEMIBOLD;
+    let line = window
+        .text_system()
+        .shape_line(pane.title.clone(), m.text_sm, &[run], None);
+    let mut need = line.width + px(2. * SIDEBAR_TAB_PAD + 2.);
+    if pane.badge.is_some() {
+        need += px(26.);
+    }
+    need
+}
+
+fn sidebar_fit(window: &Window, cx: &App) -> Pixels {
     let t = cx.tokens();
     let m = &t.metrics;
     let panes = SidebarPanes::all(cx);
-    let style = window.text_style();
     let mut need = px(0.);
-    for pane in &panes {
-        let mut run: TextRun = style.to_run(pane.title.len());
-        run.font.weight = FontWeight::SEMIBOLD;
-        let line = window
-            .text_system()
-            .shape_line(pane.title.clone(), m.text_sm, &[run], None);
-        // The padding and the 1 px border on each side.
-        need += line.width + px(2. * SIDEBAR_TAB_PAD + 2.);
-        if pane.badge.is_some() {
-            need += px(26.);
-        }
+    // Coqo's own panes; a mod's overflow into More instead of widening it.
+    for pane in panes.iter().filter(|p| !p.from_mod) {
+        need += pane_need(pane, window, cx);
     }
     // The strip's own gaps (4 px) and its padding, the close button and the
     // panel's border.
-    need += px(4.) * panes.len().saturating_sub(1) as f32
+    need += px(4.)
+        * panes
+            .iter()
+            .filter(|p| !p.from_mod)
+            .count()
+            .saturating_sub(1) as f32
         + m.gap * 2.
         + px(SIDEBAR_CLOSE_BUTTON)
         + px(2.);
@@ -1716,6 +1838,57 @@ mod screenshots {
                 image.save(&path).expect("save png");
                 println!("wrote {}", path.display());
             }
+        }
+    }
+
+    /// The pane strip with two mod panes in a narrow sidebar and More open
+    /// (#1012). `COQO_SHOT_DIR=<dir> cargo test -p coqo --bin coqo -- --ignored pane_strip_screenshots`.
+    #[test]
+    #[ignore = "needs a GPU; run manually"]
+    fn pane_strip_screenshots() {
+        use coqo_ui::{
+            gpui::{Context, IntoElement, Render, Window, div, px},
+            slots::{SidebarPane, SidebarPanes},
+        };
+        struct Empty;
+        impl Render for Empty {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        let dir = std::env::var_os("COQO_SHOT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+            let image = render_offscreen(appearance, size(1440., 900.), |window, cx| {
+                super::init(cx);
+                for (ix, (id, title)) in [
+                    ("mod:glance:recent", "Recent"),
+                    ("mod:glance:todo", "Todo list"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    SidebarPanes::register(
+                        cx,
+                        SidebarPane::new(id, title, 100 + ix as i32, |_, _, cx| {
+                            cx.new(|_| Empty).into()
+                        })
+                        .from_mod(),
+                    );
+                }
+                let store = Rc::new(MemoryLayoutStore::default());
+                cx.new(|cx| {
+                    let mut shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
+                    shell.sidebar_width = px(260.);
+                    shell.more_panes_open = true;
+                    shell
+                })
+            })
+            .expect("offscreen render");
+            let path = dir.join(format!("sidebar-pane-strip-{name}.png"));
+            image.save(&path).expect("save png");
+            println!("wrote {}", path.display());
         }
     }
 }

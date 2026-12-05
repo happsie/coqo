@@ -640,10 +640,10 @@ fn the_sidebar_opens_wide_enough_for_all_its_tabs() {
     h.frame(|_, _| ());
     let wide = h.bounds("sidebar").size.width;
     // The panes of the window already need more than 250 px; it grows to
-    // 300 px at most, and the extra tabs shrink with an ellipsis past it.
+    // 340 px at most, and the extra tabs wait in More past it.
     assert!(default > px(250.), "{default:?} fits the panes' tabs");
-    assert_eq!(wide, px(300.).min(wide.max(default)));
-    assert!(wide <= px(300.), "the default grows to 300 px at most");
+    assert_eq!(wide, px(340.).min(wide.max(default)));
+    assert!(wide <= px(340.), "the default grows to 340 px at most");
     let sidebar = h.bounds("sidebar");
     let ids = [
         "sidebar-git",
@@ -651,17 +651,20 @@ fn the_sidebar_opens_wide_enough_for_all_its_tabs() {
         "sidebar-long-1",
         "sidebar-long-2",
     ];
+    // The tabs that fit are whole and apart; the rest wait in More.
     let mut right = sidebar.left();
     for id in ids {
-        let tab = h.bounds(id);
+        let Some(tab) = h.frame(|window, _| window.try_find(id).map(|e| e.bounds())) else {
+            continue;
+        };
         assert!(
             tab.left() >= right && tab.right() <= sidebar.right(),
             "{id} {tab:?} overlaps its neighbour or leaves the sidebar {sidebar:?}"
         );
         right = tab.right();
     }
-    // A width the user chose is kept as it is, narrower tabs and all, and
-    // can go past the default's limit.
+    // A width the user chose is kept as it is, and can go past the default's
+    // limit.
     let from = h.bounds("sidebar-handle").center();
     h.drag(from, point(from.x + px(150.), from.y));
     assert_eq!(h.bounds("sidebar").size.width, wide + px(150.));
@@ -884,4 +887,88 @@ fn the_daemon_after_the_shell_fails_loudly() {
 fn the_shell_before_the_ui_fails_loudly() {
     let cx = TestAppContext::single();
     cx.update(super::init);
+}
+
+/// Sidebar panes with titles as long as the sidebar's tabs get.
+fn register_long_panes(h: &mut Harness, mods: &[(&str, &str)]) {
+    h.cx.update(|cx| {
+        for (ix, (id, title)) in mods.iter().enumerate() {
+            SidebarPanes::register(
+                cx,
+                SidebarPane::new(*id, *title, 100 + ix as i32, |_, _, cx| {
+                    cx.new(|_| EmptyPane).into()
+                })
+                .from_mod(),
+            );
+        }
+    });
+}
+
+#[test]
+fn a_narrow_sidebar_moves_mod_panes_into_more_and_keeps_core_titles_whole() {
+    let mut h = open(Appearance::Dark);
+    register_long_panes(
+        &mut h,
+        &[("mod:a:recent", "Recent"), ("mod:a:other", "Other things")],
+    );
+    // Drag the sidebar to its narrowest.
+    let from = h.bounds("sidebar-handle").center();
+    h.drag(from, point(px(20.), from.y));
+    h.frame(|_, _| ());
+    assert_eq!(h.bounds("sidebar").size.width, px(180.));
+    let sidebar = h.bounds("sidebar");
+    let core = ["files", "search", "questions", "git"];
+    let strip: Vec<_> = h.frame(|window, _| {
+        let tabs: Vec<_> = core
+            .iter()
+            .filter(|id| window.try_find(format!("sidebar-{id}")).is_some())
+            .copied()
+            .collect();
+        for id in &tabs {
+            // Tabs do not shrink: a visible one has its whole title, and is
+            // inside the sidebar.
+            let tab = window.find(format!("sidebar-{id}")).bounds();
+            assert!(
+                tab.right() <= sidebar.right(),
+                "{id} {tab:?} leaves {sidebar:?}"
+            );
+        }
+        // The active pane has its tab; mod panes wait in More.
+        assert!(tabs.contains(&"files"));
+        assert!(window.try_find("sidebar-mod:a:recent").is_none());
+        assert!(window.try_find("sidebar-more").is_some());
+        tabs
+    });
+    let content = h.bounds("sidebar-files-pane");
+
+    // More floats over the content: nothing under it moves, and it holds
+    // every pane that has no tab.
+    h.frame(|window, cx| window.click("sidebar-more", cx));
+    h.frame(|window, _| {
+        for id in core.iter().filter(|id| !strip.contains(id)) {
+            assert!(window.find(format!("sidebar-more-{id}")).visible(), "{id}");
+        }
+        assert!(window.find("sidebar-more-mod:a:recent").visible());
+        assert!(window.find("sidebar-more-mod:a:other").visible());
+        assert!(
+            window.find("sidebar-more-list").bounds().top()
+                >= window.find("sidebar-more").bounds().bottom()
+        );
+    });
+    assert_eq!(h.bounds("sidebar-files-pane"), content);
+
+    // Picking one gives it a tab, the active pane always being in the strip.
+    h.frame(|window, cx| window.click("sidebar-more-mod:a:recent", cx));
+    h.frame(|window, _| {
+        assert!(window.find("sidebar-mod:a:recent").visible());
+        assert!(window.try_find("sidebar-more-list").is_none());
+    });
+
+    // Widening the sidebar brings the panes back out of More.
+    let from = h.bounds("sidebar-handle").center();
+    h.drag(from, point(from.x + px(340.), from.y));
+    h.frame(|window, _| {
+        assert!(window.find("sidebar-git").visible());
+        assert!(window.find("sidebar-mod:a:recent").visible());
+    });
 }
