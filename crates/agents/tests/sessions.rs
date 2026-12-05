@@ -3329,6 +3329,81 @@ async fn a_chat_command_goes_to_the_workspaces_open_chats_of_the_provider() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn notes_about_a_parents_children_are_a_normal_turn() {
+    use coqo_protocol::methods::agents::ChildNote;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionStore::open(&tmp.path().join("coqo.db")).unwrap();
+    let provider = ScriptedProvider::new();
+    let d = daemon(store, &provider);
+    let notes_sent = Arc::new(AtomicUsize::new(0));
+    let notes: Arc<dyn coqo_agents::PromptNotes> = Arc::new(AlwaysNote(Arc::clone(&notes_sent)));
+    d.manager.add_prompt_notes(Arc::downgrade(&notes));
+    let client = d.connect().await;
+    let parent = create(&client).await.id;
+    set_status(
+        &client,
+        &parent,
+        "Waiting for the API key",
+        Some(StatusState::Blocked),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let note = ChildNote {
+        session: SessionId("child".into()),
+        title: "Split the parser".into(),
+        place: "coqo · parser-split".into(),
+        state: AgentState::Done,
+        text: "is done.".into(),
+    };
+    let from = PromptSource::Child {
+        notes: vec![note.clone()],
+    };
+    let mut sub = subscribe(&client, &parent, Some(0)).await;
+    let before = provider.calls().len();
+    d.manager
+        .prompt_from(
+            &parent,
+            vec![ContentBlock::text(note.prompt())],
+            Some(from.clone()),
+        )
+        .await
+        .unwrap();
+    until(&mut sub, turn_ended).await;
+
+    // The agent gets the services' notes, as for the user's prompt.
+    let prompts: Vec<_> = provider.calls()[before..]
+        .iter()
+        .filter(|c| matches!(c, Call::Prompt(_)))
+        .cloned()
+        .collect();
+    assert_eq!(
+        prompts,
+        [Call::Prompt(vec![text("A note"), text(&note.prompt())])]
+    );
+    assert_eq!(notes_sent.load(Ordering::SeqCst), 1);
+    assert!(
+        transcript(&client, &parent)
+            .await
+            .contains(&SessionUpdate::UserMessage {
+                content: vec![ContentBlock::text(note.prompt())],
+                from: Some(from),
+            })
+    );
+    // Its turn sets the state and the title as any; it isn't retried.
+    let snap = wait_for(&client, &parent, |s| !s.running).await;
+    assert_eq!(snap.info.state, AgentState::Done);
+    assert!(snap.info.title.is_some());
+    let e = client
+        .request::<Retry>(SessionParams { session: parent })
+        .await
+        .unwrap_err();
+    assert_eq!(e.rpc().unwrap().code, codes::INVALID_PARAMS);
+    drop(notes);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_started_from_another_sends_its_context_with_the_users_first_prompt() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("app");

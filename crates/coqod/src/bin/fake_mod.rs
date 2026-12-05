@@ -21,9 +21,10 @@
 //! | `{"serve": {}}` | Until stdin ends (then exit 0): answer `shutdown` with `{}`, never `initialize`, echo other requests' params |
 //! | `{"hang": {}}` | Sleep until killed, reading nothing |
 //! | `{"views": {…}}` | Until stdin ends (then exit 0): draw views and answer events and commands, below |
-//! | `{"call": {"method", "params"?, "as", "count"?}}` | Send `count` (default 1) requests, then wait for every answer, reporting each |
+//! | `{"call": {"method", "params"?, "as", "count"?, "pauseUntil"?}}` | Send `count` (default 1) requests, then wait for every answer, reporting each; with `pauseUntil`, report `sent <as>` and read nothing until that go-ahead first |
+//! | `{"pauseUntil": "/path.fifo"}` | Read nothing until the go-ahead: the FIFO there is opened for writing and closed (the test's) |
 //! | `{"settingsTo": "/path.jsonl"}` | Serve as `serve` does, appending each `settings/changed`'s params to the file as a line, then logging `settings/changed <n>`: the file's line count, across processes (never the values) |
-//! | `{"notify": {"method", "params"}}` | Send a notification (`status/set`) |
+//! | `{"notify": {"method", "params", "count"?}}` | Send a notification (`status/set`), `count` times (default 1) in a tight loop |
 //! | `{"tools": {…}}` | Until stdin ends (then exit 0): answer `tool/call`, below |
 //!
 //! `views` logs `got <method> <params>` (a `log` notification) for every
@@ -105,11 +106,16 @@ enum Step {
         label: String,
         #[serde(default = "one")]
         count: usize,
+        #[serde(default, rename = "pauseUntil")]
+        pause_until: Option<PathBuf>,
     },
+    PauseUntil(PathBuf),
     Notify {
         method: String,
         #[serde(default)]
         params: Value,
+        #[serde(default = "one")]
+        count: usize,
     },
     Tools(Box<Tools>),
 }
@@ -297,6 +303,7 @@ fn run() -> Result<ExitCode, String> {
                 params,
                 label,
                 count,
+                pause_until,
             } => {
                 let mut waiting = std::collections::HashSet::new();
                 for _ in 0..count {
@@ -309,6 +316,10 @@ fn run() -> Result<ExitCode, String> {
                     .map_err(io)?;
                     waiting.insert(next_id);
                     next_id += 1;
+                }
+                if let Some(fifo) = pause_until {
+                    report(&format!("sent {label}")).map_err(io)?;
+                    pause(&fifo)?;
                 }
                 while !waiting.is_empty() {
                     let Some(line) = stdin.next() else {
@@ -362,12 +373,17 @@ fn run() -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            Step::Notify { method, params } => send(&json!({
-                "jsonrpc": "2.0",
-                "method": method,
-                "params": params,
-            }))
-            .map_err(io)?,
+            Step::PauseUntil(fifo) => pause(&fifo)?,
+            Step::Notify {
+                method,
+                params,
+                count,
+            } => {
+                let line = json!({ "jsonrpc": "2.0", "method": method, "params": params });
+                for _ in 0..count {
+                    send(&line).map_err(io)?;
+                }
+            }
             Step::Tools(tools) => {
                 for line in stdin.by_ref() {
                     serve_tools(&tools, &line.map_err(io)?).map_err(io)?;
@@ -377,6 +393,15 @@ fn run() -> Result<ExitCode, String> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Read nothing until the go-ahead: opening the FIFO `fifo` for reading
+/// waits for the test to open it for writing, and the read ends when the
+/// test closes it.
+fn pause(fifo: &std::path::Path) -> Result<(), String> {
+    std::fs::read(fifo)
+        .map(drop)
+        .map_err(|e| format!("{}: {e}", fifo.display()))
 }
 
 fn render(instance: &Value, tree: &Value, title: Option<&String>) -> std::io::Result<()> {

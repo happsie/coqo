@@ -17,6 +17,13 @@
 //!   the log as `stdout` and is dropped;
 //! - a late answer to a request that timed out is dropped.
 //!
+//! On stdin, what waits for the mod to read is bounded in bytes
+//! ([`QueueLimits`]): past [`MAX_QUEUED_BYTES`] it stopped reading, which is
+//! a protocol violation too; a subscription's event that doesn't fit under
+//! [`EVENTS_QUEUED_BYTES`] isn't queued ([`ModConn::notify_event`]). A
+//! message counts until it is written, and one is always taken when
+//! nothing waits, so a single large answer never counts as a violation.
+//!
 //! The host's `initialize` holds the channel once answered
 //! ([`ModConn::call_holding`]): nothing the mod wrote after its answer is
 //! read until the host has registered the process, so what the mod asks
@@ -24,7 +31,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -86,6 +93,77 @@ pub trait ModHandler: Send + Sync + fmt::Debug {
     fn notification(&self, conn: &Arc<ModConn>, method: String, _params: Option<Value>) {
         tracing::debug!(target: "mod", id = %conn.id(), %method, "notification nobody handles");
     }
+}
+
+/// Most bytes Coqo may have waiting for a mod to read on its stdin. One
+/// more message past it is a protocol violation: the mod stopped reading,
+/// and is restarted as a crash. A message is always taken when nothing
+/// waits, so one large answer never counts as one.
+pub const MAX_QUEUED_BYTES: usize = 16 * 1024 * 1024;
+
+/// Most bytes that may be waiting for a mod before its subscriptions'
+/// events stop: a subscription whose next event doesn't fit ends as lagged
+/// (`coqo/subscriptionEnded` with `RESUME_GAP`), well before
+/// [`MAX_QUEUED_BYTES`].
+pub const EVENTS_QUEUED_BYTES: usize = 4 * 1024 * 1024;
+
+/// How much may wait for a mod to read on its stdin: [`MAX_QUEUED_BYTES`]
+/// and [`EVENTS_QUEUED_BYTES`] unless a test says otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QueueLimits {
+    /// Past this, the mod stopped reading: a protocol violation.
+    pub(crate) max: usize,
+    /// Past this, subscriptions' events aren't queued.
+    pub(crate) events: usize,
+}
+
+/// `16 MiB`, `64 KiB`, `100 bytes`: a size for people.
+pub(crate) fn human_bytes(n: usize) -> String {
+    const KIB: usize = 1024;
+    const MIB: usize = 1024 * 1024;
+    if n >= MIB && n.is_multiple_of(MIB) {
+        format!("{} MiB", n / MIB)
+    } else if n >= KIB && n.is_multiple_of(KIB) {
+        format!("{} KiB", n / KIB)
+    } else {
+        format!("{n} bytes")
+    }
+}
+
+/// What [`ModConn::notify_event`] did with an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Queued {
+    /// It waits to be written.
+    Sent,
+    /// Too much waits for the mod already: it isn't queued.
+    Behind,
+    /// The channel is closed.
+    Closed,
+}
+
+/// Which limit a message is held to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    /// [`QueueLimits::max`]; past it is a violation.
+    All,
+    /// [`QueueLimits::events`]; past it the event isn't queued.
+    Events,
+}
+
+/// What happens once a request's answer is written: who is told, and what
+/// is held until then ([`ModConn::after_answer`],
+/// [`ModConn::hold_until_answered`]).
+#[derive(Default)]
+struct AfterAnswer {
+    tell: Vec<oneshot::Sender<()>>,
+    hold: Vec<Box<dyn Send>>,
+}
+
+/// One line waiting to be written to the mod's stdin.
+struct Outgoing {
+    line: String,
+    /// For an answer: what follows its being written.
+    after: Option<AfterAnswer>,
 }
 
 /// Handles nothing: every request is `METHOD_NOT_FOUND`. The API's slot of
@@ -165,16 +243,25 @@ pub struct ModConn {
     instance: u32,
     /// The mod's log, for what Coqo says about this process.
     log: Arc<ModLog>,
-    out: mpsc::UnboundedSender<String>,
+    out: mpsc::UnboundedSender<Outgoing>,
+    /// Bytes queued for stdin and not yet written.
+    queued: Arc<AtomicUsize>,
+    limits: QueueLimits,
+    /// Set once the queue went over [`QueueLimits::max`]: nothing more is
+    /// queued, and the host kills the process.
+    overflowed: AtomicBool,
+    /// Where a violation found on stdin is reported.
+    violations: mpsc::UnboundedSender<(u32, String)>,
     pending: Mutex<Pending>,
     next_id: AtomicI64,
     /// Cancelled when stdout ended: the process is gone or going.
     closed: CancellationToken,
     /// Cancelled to close the mod's stdin.
     close_stdin: CancellationToken,
-    /// Set by a handler while it takes a request ([`Self::after_answer`]):
-    /// fired once the answer is written.
-    answered: Mutex<Option<oneshot::Sender<()>>>,
+    /// Filled by a handler while it takes a request
+    /// ([`Self::after_answer`], [`Self::hold_until_answered`]): done once
+    /// the answer is written.
+    answered: Mutex<AfterAnswer>,
     /// Requests for a user's gesture (`view/event`, `command/run`) waiting
     /// for the mod's answer ([`Self::answering_gesture`]).
     gestures: AtomicUsize,
@@ -216,6 +303,8 @@ pub(crate) struct Wiring {
     pub(crate) handler: Arc<dyn ModHandler>,
     /// A protocol violation: the instance and why.
     pub(crate) violations: mpsc::UnboundedSender<(u32, String)>,
+    /// How much may wait for the mod to read.
+    pub(crate) limits: QueueLimits,
 }
 
 impl ModConn {
@@ -227,14 +316,23 @@ impl ModConn {
             instance: io.instance,
             log: Arc::clone(&wiring.log),
             out,
+            queued: Arc::new(AtomicUsize::new(0)),
+            limits: wiring.limits,
+            overflowed: AtomicBool::new(false),
+            violations: wiring.violations.clone(),
             pending: Mutex::new(Some(HashMap::new())),
             next_id: AtomicI64::new(1),
             closed: CancellationToken::new(),
             close_stdin: CancellationToken::new(),
-            answered: Mutex::new(None),
+            answered: Mutex::new(AfterAnswer::default()),
             gestures: AtomicUsize::new(0),
         });
-        tokio::spawn(write_lines(io.stdin, rx, conn.close_stdin.clone()));
+        tokio::spawn(write_lines(
+            io.stdin,
+            rx,
+            Arc::clone(&conn.queued),
+            conn.close_stdin.clone(),
+        ));
         tokio::spawn(read_lines(Arc::clone(&conn), io.stdout, wiring));
         conn
     }
@@ -267,8 +365,23 @@ impl ModConn {
     /// follow the answer (a subscription's events) can wait for it.
     pub fn after_answer(&self) -> oneshot::Receiver<()> {
         let (tx, rx) = oneshot::channel();
-        *self.answered.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        self.answered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tell
+            .push(tx);
         rx
+    }
+
+    /// For a [`ModHandler::request`] to call before it returns: keeps
+    /// `held` (a slot of a limit) until the answer to that request is
+    /// written to the mod, or can't be.
+    pub fn hold_until_answered(&self, held: impl Send + 'static) {
+        self.answered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hold
+            .push(Box::new(held));
     }
 
     /// Whether the process is gone (its stdout ended).
@@ -408,17 +521,63 @@ impl ModConn {
         }
     }
 
+    /// A subscription's event, `coqo/event`: queued only while what waits
+    /// for the mod is under [`QueueLimits::events`].
+    pub(crate) fn notify_event(&self, method: &str, params: Value) -> Queued {
+        let message = Message::Notification(Notification {
+            method: method.to_owned(),
+            params: Some(params),
+        });
+        self.queue(&message, None, Room::Events)
+    }
+
+    /// How much may wait before events aren't queued.
+    pub(crate) fn events_limit(&self) -> usize {
+        self.limits.events
+    }
+
     fn send(&self, message: &Message) -> bool {
-        if self.close_stdin.is_cancelled() {
-            return false;
+        self.queue(message, None, Room::All) == Queued::Sent
+    }
+
+    /// Queue `message` for stdin, held to `room`'s limit.
+    fn queue(&self, message: &Message, after: Option<AfterAnswer>, room: Room) -> Queued {
+        if self.close_stdin.is_cancelled() || self.overflowed.load(Ordering::Acquire) {
+            return Queued::Closed;
         }
-        match serde_json::to_string(message) {
-            Ok(line) => self.out.send(line).is_ok(),
+        let line = match serde_json::to_string(message) {
+            Ok(line) => line,
             Err(e) => {
                 tracing::warn!(target: "mod", id = %self.id(), error = %e, "can't serialize a message");
-                false
+                return Queued::Closed;
             }
+        };
+        let len = line.len() + 1;
+        let limit = match room {
+            Room::All => self.limits.max,
+            Room::Events => self.limits.events,
+        };
+        let before = self.queued.fetch_add(len, Ordering::AcqRel);
+        // One message is always taken when nothing waits.
+        if before > 0 && before + len > limit {
+            self.queued.fetch_sub(len, Ordering::AcqRel);
+            if room == Room::Events {
+                return Queued::Behind;
+            }
+            if !self.overflowed.swap(true, Ordering::AcqRel) {
+                let why = format!(
+                    "it isn't reading its stdin: over {} from Coqo is waiting for it",
+                    human_bytes(limit)
+                );
+                let _ = self.violations.send((self.instance, why));
+            }
+            return Queued::Closed;
         }
+        if self.out.send(Outgoing { line, after }).is_err() {
+            self.queued.fetch_sub(len, Ordering::AcqRel);
+            return Queued::Closed;
+        }
+        Queued::Sent
     }
 
     /// Stdout ended: fail what is waiting, and refuse new requests.
@@ -486,21 +645,18 @@ impl ModConn {
                 let answer = wiring.handler.request(self, method, params);
                 // Requests are read one at a time, so this is the handler's
                 // for this request.
-                let answered = self
-                    .answered
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .take();
+                let after =
+                    std::mem::take(&mut *self.answered.lock().unwrap_or_else(|e| e.into_inner()));
                 let conn = Arc::clone(self);
                 tokio::spawn(async move {
                     let outcome = answer.await;
-                    conn.send(&Message::Response(Response {
+                    // What follows the answer is done once it is written
+                    // (or dropped with it).
+                    let response = Message::Response(Response {
                         id: Some(id),
                         outcome,
-                    }));
-                    if let Some(answered) = answered {
-                        let _ = answered.send(());
-                    }
+                    });
+                    conn.queue(&response, Some(after), Room::All);
                 });
             }
         }
@@ -510,21 +666,32 @@ impl ModConn {
 
 /// Write each message as one line until the channel or stdin closes; then
 /// drop stdin, which closes it.
+/// A line counts in `queued` until it is written.
 async fn write_lines(
     mut stdin: ChildStdin,
-    mut rx: mpsc::UnboundedReceiver<String>,
+    mut rx: mpsc::UnboundedReceiver<Outgoing>,
+    queued: Arc<AtomicUsize>,
     close: CancellationToken,
 ) {
     loop {
-        let line = tokio::select! {
+        let next = tokio::select! {
             biased;
-            line = rx.recv() => line,
+            next = rx.recv() => next,
             () = close.cancelled() => None,
         };
-        let Some(mut line) = line else { break };
+        let Some(Outgoing { mut line, after }) = next else {
+            break;
+        };
         line.push('\n');
         if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
             break;
+        }
+        queued.fetch_sub(line.len(), Ordering::AcqRel);
+        if let Some(after) = after {
+            for tell in after.tell {
+                let _ = tell.send(());
+            }
+            drop(after.hold);
         }
     }
 }
@@ -640,6 +807,13 @@ mod tests {
             (Line::Text, b"12345678".to_vec())
         );
         assert_eq!(lines(b"123456789\n", 8).await[0].0, Line::TooLong);
+    }
+
+    #[test]
+    fn sizes_for_people() {
+        assert_eq!(human_bytes(16 * 1024 * 1024), "16 MiB");
+        assert_eq!(human_bytes(256 * 1024), "256 KiB");
+        assert_eq!(human_bytes(1000), "1000 bytes");
     }
 
     #[test]

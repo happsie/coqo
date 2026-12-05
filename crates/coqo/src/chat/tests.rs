@@ -4379,6 +4379,87 @@ fn a_card_the_daemon_asks_with_shows_its_title_text_and_prompt() {
     );
 }
 
+/// The daemon's note about a child (ADR 0057, "The daemon wakes the
+/// parent") shows as a system row, not the user's words: the child's state
+/// dot, its title as a link that opens its chat, and what happened.
+#[test]
+fn a_note_about_a_child_is_a_system_row_that_opens_the_childs_chat() {
+    use coqo_agents::model::{ChildNote, CreateSessionParams, PromptSource, SessionId};
+    let fixture = Fixture::new(ScriptedProvider::new());
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Plan the release");
+    turns_ended(&mut ui, &chat);
+    let parent = ui.listed()[0].clone();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let manager = fixture.daemon.manager.clone();
+    fixture.daemon._runtime.spawn(async move {
+        let child = manager
+            .create(CreateSessionParams {
+                provider: "fake".into(),
+                cwd: parent.cwd.clone(),
+                workspace: parent.workspace.clone(),
+                title: Some("Split the parser".into()),
+                mode: None,
+                from: None,
+                parent: Some(parent.id.clone()),
+            })
+            .await
+            .unwrap();
+        let note = ChildNote {
+            session: child.id.clone(),
+            title: "Split the parser".into(),
+            place: "coqo · parser-split".into(),
+            state: AgentState::Done,
+            text: "is done: 4 of 4 criteria met.".into(),
+        };
+        manager
+            .prompt_from(
+                &parent.id,
+                vec![ContentBlock::text(note.prompt())],
+                Some(PromptSource::Child { notes: vec![note] }),
+            )
+            .await
+            .unwrap();
+        tx.send(child.id).unwrap();
+    });
+    let child: SessionId = rx.recv_timeout(TIMEOUT).unwrap();
+    ui.wait_for("the note", |ui| {
+        ui.entries(&chat)
+            .iter()
+            .any(|e| matches!(e, Entry::ChildNote(_)))
+    });
+    turns_ended(&mut ui, &chat);
+    let ix = ui.entry_index(&chat, |e| matches!(e, Entry::ChildNote(_)));
+    let users = ui
+        .entries(&chat)
+        .iter()
+        .filter(|e| matches!(e, Entry::User { .. }))
+        .count();
+    assert_eq!(users, 1, "only the user's own prompt is a bubble");
+    ui.wait_for("the child is known", |ui| {
+        ui.cx.read(|cx| {
+            crate::activity::AgentActivity::global(cx)
+                .is_some_and(|a| a.read(cx).info(&child).is_some())
+        })
+    });
+    ui.frame(|window, _| {
+        for id in [
+            "chat-child-note",
+            "chat-child-note-link",
+            "chat-child-note-text",
+        ] {
+            assert!(window.try_find((id, ix)).is_some(), "{id}");
+        }
+    });
+
+    ui.frame(|window, cx| window.click(("chat-child-note-link", ix), cx));
+    ui.wait_for("the child's chat", |ui| {
+        ui.shown_chat().as_deref() == Some(child.0.as_str())
+    });
+}
+
 #[test]
 fn a_plan_approval_shows_the_plan_and_is_answered_like_a_permission() {
     let provider = ScriptedProvider::new().turn([

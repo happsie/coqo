@@ -20,21 +20,21 @@
 //!
 //! [`SessionManager::ask`]: coqo_agents::SessionManager::ask
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use coqo_agents::model::{
     AgentState, CLAUDE_PROVIDER_ID, ContentBlock, CreateSessionParams, ListSessionsParams,
     PermissionDetail, PermissionOption, PermissionOptionKind, PermissionOutcome, ProviderInfo,
-    SessionId, SessionUpdate,
+    SessionId,
 };
 use coqo_agents::{AgentError, PermissionAsk, SessionManager};
 use coqo_protocol::methods::mcp::ToolInfo;
 use coqo_protocol::methods::workspace::WorkspaceInfo;
-use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
+use super::queue::{Queue, Sent};
 use super::team::{Project, Team, Wanted, Worktree};
 use super::{Orchestrator, OrchestratorTool, PROVIDER, ProjectKey, Scope, add};
 use crate::mcp_tools::{McpToolService, ToolFuture};
@@ -71,7 +71,7 @@ pub struct Children {
     /// count against the limit until the child exists.
     starting: Mutex<HashMap<SessionId, usize>>,
     /// Follow-ups waiting for a child's turn to end.
-    pub queue: Queue,
+    pub queue: Queue<String>,
 }
 
 impl Children {
@@ -121,148 +121,6 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// Messages waiting for a session's turn to end, sent as one prompt when
-/// it does. A session with an entry has a task following its updates for
-/// that `turn_ended`, so it needs no polling.
-#[derive(Clone, Debug, Default)]
-pub struct Queue {
-    waiting: Arc<Mutex<HashMap<SessionId, VecDeque<String>>>>,
-}
-
-/// What [`Queue::send`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sent {
-    /// Sent now: a turn started.
-    Now,
-    /// Queued until the running turn ends.
-    Queued,
-}
-
-impl Queue {
-    /// Send `message` to `session` now, or, when its turn runs (or other
-    /// messages already wait) and `queue` is set, when that turn ends.
-    /// Without `queue`, a running turn is [`AgentError::Busy`].
-    pub async fn send(
-        &self,
-        sessions: &SessionManager,
-        session: &SessionId,
-        message: String,
-        queue: bool,
-    ) -> Result<Sent, AgentError> {
-        {
-            let mut waiting = lock(&self.waiting);
-            if let Some(q) = waiting.get_mut(session) {
-                if !queue {
-                    return Err(AgentError::Busy(session.clone()));
-                }
-                q.push_back(message);
-                return Ok(Sent::Queued);
-            }
-        }
-        // Follow from here, so a turn that ends after the prompt is refused
-        // is seen.
-        let since = sessions.snapshot(session)?.head;
-        match sessions
-            .prompt(session, vec![ContentBlock::text(message.clone())])
-            .await
-        {
-            Ok(_) => Ok(Sent::Now),
-            Err(AgentError::Busy(_)) if queue => {
-                let mut waiting = lock(&self.waiting);
-                if let Some(q) = waiting.get_mut(session) {
-                    q.push_back(message);
-                } else {
-                    waiting.insert(session.clone(), VecDeque::from([message]));
-                    tokio::spawn(self.clone().drain(sessions.clone(), session.clone(), since));
-                }
-                Ok(Sent::Queued)
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Sends `session`'s messages each time one of its turns ends after
-    /// `since`, until none wait. Gives up on them if it ends.
-    async fn drain(self, sessions: SessionManager, session: SessionId, since: u64) {
-        // The feed catches up from the store when it falls behind; an error
-        // is the store's.
-        let mut feed = match sessions.updates(&session, Some(since)) {
-            Ok(feed) => feed,
-            Err(e) => {
-                self.give_up(&session, &e.message);
-                return;
-            }
-        };
-        while let Some(item) = feed.events.next().await {
-            let update = match item {
-                Ok(update) => update,
-                Err(e) => {
-                    self.give_up(&session, &e.message);
-                    return;
-                }
-            };
-            let done = match update.event {
-                SessionUpdate::Closed => {
-                    self.give_up(&session, "the agent ended");
-                    true
-                }
-                SessionUpdate::TurnEnded { .. } => self.send_waiting(&sessions, &session).await,
-                _ => false,
-            };
-            if done {
-                return;
-            }
-        }
-        self.give_up(&session, "its updates ended");
-    }
-
-    /// Sends what waits for `session` as one prompt. Returns whether the
-    /// queue is done: all sent with none left, or given up.
-    async fn send_waiting(&self, sessions: &SessionManager, session: &SessionId) -> bool {
-        let messages: Vec<String> = match lock(&self.waiting).get_mut(session) {
-            Some(q) => q.drain(..).collect(),
-            None => return true,
-        };
-        if messages.is_empty() {
-            lock(&self.waiting).remove(session);
-            return true;
-        }
-        let content = messages.iter().cloned().map(ContentBlock::text).collect();
-        match sessions.prompt(session, content).await {
-            Ok(_) => {
-                // Messages queued meanwhile wait for the turn just started.
-                let mut waiting = lock(&self.waiting);
-                if waiting.get(session).is_some_and(VecDeque::is_empty) {
-                    waiting.remove(session);
-                    return true;
-                }
-                false
-            }
-            // Someone else's prompt won the race: the next end, then.
-            Err(AgentError::Busy(_)) => {
-                let mut waiting = lock(&self.waiting);
-                let q = waiting.entry(session.clone()).or_default();
-                for m in messages.into_iter().rev() {
-                    q.push_front(m);
-                }
-                false
-            }
-            Err(e) => {
-                self.give_up(session, &e.to_string());
-                true
-            }
-        }
-    }
-
-    fn give_up(&self, session: &SessionId, why: &str) {
-        if let Some(q) = lock(&self.waiting).remove(session)
-            && !q.is_empty()
-        {
-            tracing::warn!(%session, dropped = q.len(), %why, "queued messages for an agent not sent");
-        }
-    }
-}
-
 fn schema(value: Value) -> Map<String, Value> {
     match value {
         Value::Object(o) => o,
@@ -307,7 +165,8 @@ fn canonical(path: &str) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
 }
 
-fn label(p: &Project, w: &Worktree) -> String {
+/// A worktree as the user reads it: `coqo · parser-split`.
+pub(super) fn label(p: &Project, w: &Worktree) -> String {
     let branch = w.branch.clone().or_else(|| {
         // A folder project is its folder; a detached worktree, its folder's
         // name.

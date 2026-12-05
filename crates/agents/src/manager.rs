@@ -1537,15 +1537,16 @@ impl SessionManager {
     /// chat (`from`). A command from Settings goes to the agent verbatim:
     /// no notes, and no earlier chat's context (that waits for the user's
     /// first prompt). It doesn't title the session, and when its turn ends
-    /// normally the session's state is what it was before.
-    async fn prompt_from(
+    /// normally the session's state is what it was before. Notes about a
+    /// parent's children ([`PromptSource::Child`]) are a normal turn.
+    pub async fn prompt_from(
         &self,
         id: &SessionId,
         content: Vec<ContentBlock>,
         from: Option<PromptSource>,
     ) -> Result<PromptResult> {
         let inner = &self.inner;
-        let command = from.is_some();
+        let command = matches!(from, Some(PromptSource::Settings));
         if content.is_empty() {
             return Err(AgentError::InvalidParams("empty prompt".into()));
         }

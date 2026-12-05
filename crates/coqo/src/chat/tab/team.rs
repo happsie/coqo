@@ -11,12 +11,14 @@
 //! the child's chat in its own workspace ([`Shell::open_agent`]).
 //!
 //! The child's status card says "Started by <parent>" above its state
-//! pill, a link to the parent's chat.
+//! pill, a link to the parent's chat. The parent's transcript shows each
+//! note the daemon sends it about a child as a system row that links to
+//! the child's chat.
 
 use std::collections::HashMap;
 
 use coqo_protocol::methods::{
-    agents::{AgentState, CriterionStatus, SessionId, SessionInfo},
+    agents::{AgentState, ChildNote, CriterionStatus, SessionId, SessionInfo},
     skeletons::SkeletonState,
     workspace::WorkspaceId,
 };
@@ -27,7 +29,7 @@ use coqo_ui::{
         ParentElement as _, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
         div, prelude::FluentBuilder as _, px,
     },
-    widgets::{TestSupportExt as _, section_label},
+    widgets::{TestSupportExt as _, section_label, tooltip},
 };
 
 use super::ChatTab;
@@ -388,6 +390,70 @@ impl ChatTab {
             .on_click(move |_, window, cx| {
                 open_chat(workspace.clone(), session.clone(), window, cx);
             })
+            .into_any_element()
+    }
+
+    /// A note the daemon sent this session about one of its children
+    /// (`docs/design/home.md`, "Wake notes"): a system row with the child's
+    /// state dot then, its title, which opens its chat while it is open,
+    /// and what happened, in `text_muted`.
+    pub(in crate::chat) fn render_child_note(
+        &self,
+        ix: usize,
+        note: &ChildNote,
+        cx: &App,
+    ) -> AnyElement {
+        let open = AgentActivity::global(cx)
+            .and_then(|a| a.read(cx).info(&note.session).map(|i| i.workspace.clone()));
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        let session = note.session.clone();
+        let rest = format!("· {} {}", note.place, note.text);
+        let tip = note.prompt();
+        div()
+            .id(("chat-child-note", ix))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(m.text_sm)
+            .text_color(p.text_muted.hsla())
+            .child(
+                div().flex_none().w(px(14.)).flex().justify_center().child(
+                    div()
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(state_color(note.state, p).hsla()),
+                ),
+            )
+            .child(
+                div()
+                    .id(("chat-child-note-link", ix))
+                    .test_support()
+                    .flex_none()
+                    .max_w(px(280.))
+                    .truncate()
+                    .text_color(p.text.hsla())
+                    .when_some(open, |d, workspace| {
+                        d.cursor_pointer()
+                            .text_color(p.blue.hsla())
+                            .hover(|d| d.underline())
+                            .on_click(move |_, window, cx| {
+                                open_chat(workspace.clone(), session.clone(), window, cx);
+                            })
+                    })
+                    .child(note.title.clone()),
+            )
+            .child(
+                div()
+                    .id(("chat-child-note-text", ix))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(rest)
+                    .tooltip(move |_, cx| tooltip(tip.clone(), cx)),
+            )
             .into_any_element()
     }
 
