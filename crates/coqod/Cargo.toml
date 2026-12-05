@@ -32,6 +32,13 @@ path = "src/bin/fake_lsp_server.rs"
 test = false
 doc = false
 
+# The scripted mod process the mod host's tests run (`tests/it/mods/`).
+[[bin]]
+name = "coqod-fake-mod"
+path = "src/bin/fake_mod.rs"
+test = false
+doc = false
+
 [dependencies]
 # Terminal emulation (grid, scrollback, escape sequences). Apache-2.0; the
 # crate Alacritty and Zed use.

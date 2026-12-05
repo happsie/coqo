@@ -18,6 +18,9 @@
 //!   on (with the consent hash the user saw) or off.
 //! - [`Remove`] (`mods/remove`): stop it and forget it, and delete its data
 //!   unless kept.
+//! - [`Restart`] (`mods/restart`): stop it and start it again, reading its
+//!   manifest again; clears `crashed`.
+//! - [`Log`] (`mods/log`): a mod's log lines, the last 2,000 first.
 //!
 //! Errors: [`MOD_UNKNOWN`](super::codes::MOD_UNKNOWN),
 //! [`MOD_INVALID`](super::codes::MOD_INVALID) (with [`ModProblems`] as
@@ -29,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::method::{Method, Topic};
+use crate::modwire::LogLevel;
 
 /// `mods/list`: every installed mod.
 #[derive(Debug)]
@@ -100,6 +104,66 @@ impl Method for Remove {
     const NAME: &'static str = "mods/remove";
     type Params = RemoveParams;
     type Result = ();
+}
+
+/// `mods/restart`: stop a mod and start it again. Its manifest is read
+/// again first (a local mod's may have changed), and a `crashed` or
+/// `failed` mod gets a fresh start. A mod that is off stays off.
+#[derive(Debug)]
+pub enum Restart {}
+impl Method for Restart {
+    const NAME: &'static str = "mods/restart";
+    type Params = IdParams;
+    type Result = ModInfo;
+}
+
+/// `mods/log`: a mod's log, the lines kept (the last 2,000) first, then
+/// each new one. Its stderr, what it wrote on stdout that isn't JSON-RPC,
+/// its `log` notifications and what Coqo says about it (started, exited,
+/// restarting). Kept while the daemon runs, across restarts.
+#[derive(Debug)]
+pub enum Log {}
+impl Topic for Log {
+    const NAME: &'static str = "mods/log";
+    type Params = IdParams;
+    type Event = ModLogLine;
+}
+
+/// One line of a mod's log (`mods/log`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModLogLine {
+    /// When, in milliseconds since the Unix epoch.
+    pub time_ms: u64,
+    /// Where it came from.
+    pub source: ModLogSource,
+    /// Its level: a `log` notification's, or Coqo's own. None for stderr
+    /// and stdout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<LogLevel>,
+    /// The text, at most 8 KiB.
+    pub text: String,
+    /// The line was longer than 8 KiB and was cut.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+/// Where a [`ModLogLine`] came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ModLogSource {
+    /// Coqo, about the mod: started, exited, restarting, a protocol
+    /// violation.
+    Coqo,
+    /// The mod's stderr.
+    Stderr,
+    /// A line the mod wrote on stdout that isn't a JSON-RPC message (a
+    /// stray `console.log`); shown as `stdout: …`.
+    Stdout,
+    /// The mod's `log` notification.
+    Mod,
 }
 
 /// Params of `mods/list` and `mods/changes`.
@@ -505,7 +569,7 @@ pub struct EnableParams {
     pub consent_sha256: String,
 }
 
-/// Params of `mods/disable`.
+/// Params of `mods/disable`, `mods/restart` and `mods/log`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]

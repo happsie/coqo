@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! What runs a mod's process: the [`ModRuntime`] the mod host (#926)
-//! implements. [`Mods`](super::Mods) decides which mods run (on, a valid
-//! manifest, a grant for its current consent hash) and tells the runtime to
-//! start and stop them; the runtime reports how each one is doing.
+//! What runs a mod's process: the [`ModRuntime`] the mod host
+//! ([`Host`](super::Host), #926) implements. [`Mods`](super::Mods) decides
+//! which mods run (on, a valid manifest, a grant for its current consent
+//! hash) and tells the runtime to start and stop them; the runtime reports
+//! how each one is doing.
 //!
-//! Until the host exists, [`StubRuntime`] starts nothing: a mod that is on
-//! stays `starting`.
+//! [`StubRuntime`] starts nothing: a mod that is on stays `starting`. Unit
+//! tests of [`Mods`](super::Mods) use it.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -14,7 +15,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use coqo_mods::{Manifest, Permission};
+use coqo_protocol::SeqLog;
+use coqo_protocol::methods::mods::ModLogLine;
 use futures_util::future::BoxFuture;
+
+/// Lines kept in a mod's log (`mods/log`).
+pub const LOG_LINES: usize = 2_000;
 
 /// Everything a runtime needs to start a mod.
 #[derive(Clone, Debug)]
@@ -65,10 +71,16 @@ pub trait ModRuntime: Send + Sync + fmt::Debug {
     /// How a started mod is doing; `None` when it wasn't started (or was
     /// stopped).
     fn state(&self, id: &str) -> Option<RuntimeState>;
+
+    /// The mod's log: its last [`LOG_LINES`] lines, kept across restarts.
+    /// A runtime that runs nothing has nothing to say.
+    fn log(&self, _id: &str) -> Arc<SeqLog<ModLogLine>> {
+        Arc::new(SeqLog::new(1))
+    }
 }
 
-/// The runtime until the mod host (#926) exists: it remembers what it was
-/// asked to start, runs nothing, and reports those mods as `starting`.
+/// A runtime that remembers what it was asked to start, runs nothing, and
+/// reports those mods as `starting`.
 #[derive(Debug, Default)]
 pub struct StubRuntime {
     started: Mutex<HashSet<String>>,
@@ -82,7 +94,7 @@ impl StubRuntime {
 
 impl ModRuntime for StubRuntime {
     fn start(&self, launch: ModLaunch) {
-        tracing::debug!(target: "mod", id = %launch.id, "no mod host yet: not started");
+        tracing::debug!(target: "mod", id = %launch.id, "stub runtime: not started");
         self.started().insert(launch.id);
     }
 

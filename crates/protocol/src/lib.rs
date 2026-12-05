@@ -67,6 +67,7 @@ pub mod message;
 pub mod method;
 pub mod methods;
 pub mod modview;
+pub mod modwire;
 pub mod secret;
 pub mod server;
 pub mod subscription;

@@ -330,6 +330,44 @@ pub async fn idle_monitor(activity: Activity, policy: IdlePolicy) {
     }
 }
 
+/// Work that must finish as the daemon exits, such as stopping mods'
+/// processes gracefully: it starts once the daemon's shutdown token is
+/// cancelled, and the daemon waits for it ([`Self::wait`]) before it exits.
+/// Not busy work: it never keeps an idle daemon alive.
+#[derive(Clone, Debug, Default)]
+pub struct ExitWork {
+    tasks: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+}
+
+impl ExitWork {
+    /// Run `work` once `shutdown` is cancelled.
+    pub fn on_exit(
+        &self,
+        shutdown: tokio_util::sync::CancellationToken,
+        work: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let task = tokio::spawn(async move {
+            shutdown.cancelled().await;
+            work.await;
+        });
+        self.tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(task);
+    }
+
+    /// Wait for the exit work, at most `limit`.
+    pub async fn wait(&self, limit: Duration) {
+        let tasks = std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        if tokio::time::timeout(limit, futures_util::future::join_all(tasks))
+            .await
+            .is_err()
+        {
+            tracing::warn!(?limit, "exit work didn't finish in time");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

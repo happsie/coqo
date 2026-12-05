@@ -7465,7 +7465,7 @@
       "type": "object"
     },
     "IdParams": {
-      "description": "Params of `mods/disable`.",
+      "description": "Params of `mods/disable`, `mods/restart` and `mods/log`.",
       "properties": {
         "id": {
           "description": "The mod.",
@@ -9171,6 +9171,31 @@
       ],
       "type": "object"
     },
+    "LogLevel": {
+      "description": "A log line's level.",
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "Something failed.",
+          "type": "string"
+        },
+        {
+          "const": "warn",
+          "description": "Something looks wrong.",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "What it is doing.",
+          "type": "string"
+        },
+        {
+          "const": "debug",
+          "description": "Details for the mod's author.",
+          "type": "string"
+        }
+      ]
+    },
     "LogParams": {
       "description": "Params of [`Log`].",
       "properties": {
@@ -10147,6 +10172,71 @@
         "state"
       ],
       "type": "object"
+    },
+    "ModLogLine": {
+      "description": "One line of a mod's log (`mods/log`).",
+      "properties": {
+        "cut": {
+          "description": "The line was longer than 8 KiB and was cut.",
+          "type": "boolean"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LogLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its level: a `log` notification's, or Coqo's own. None for stderr\nand stdout."
+        },
+        "source": {
+          "$ref": "#/$defs/ModLogSource",
+          "description": "Where it came from."
+        },
+        "text": {
+          "description": "The text, at most 8 KiB.",
+          "type": "string"
+        },
+        "timeMs": {
+          "description": "When, in milliseconds since the Unix epoch.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "timeMs",
+        "source",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ModLogSource": {
+      "description": "Where a [`ModLogLine`] came from.",
+      "oneOf": [
+        {
+          "const": "coqo",
+          "description": "Coqo, about the mod: started, exited, restarting, a protocol\nviolation.",
+          "type": "string"
+        },
+        {
+          "const": "stderr",
+          "description": "The mod's stderr.",
+          "type": "string"
+        },
+        {
+          "const": "stdout",
+          "description": "A line the mod wrote on stdout that isn't a JSON-RPC message (a\nstray `console.log`); shown as `stdout: …`.",
+          "type": "string"
+        },
+        {
+          "const": "mod",
+          "description": "The mod's `log` notification.",
+          "type": "string"
+        }
+      ]
     },
     "ModPane": {
       "description": "A mod's side menu pane.",
@@ -24889,6 +24979,17 @@
         "$ref": "#/$defs/ModsList"
       }
     },
+    "mods/log": {
+      "description": "A mod's log lines: the last 2,000 kept first, then each new one.",
+      "direction": "server→client",
+      "event": {
+        "$ref": "#/$defs/ModLogLine"
+      },
+      "kind": "topic",
+      "params": {
+        "$ref": "#/$defs/IdParams"
+      }
+    },
     "mods/remove": {
       "description": "Stop a mod, forget it, and delete its data unless kept.",
       "direction": "client→server",
@@ -24898,6 +24999,17 @@
       },
       "result": {
         "type": "null"
+      }
+    },
+    "mods/restart": {
+      "description": "Stop a mod and start it again, reading its manifest again; clears crashed.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/IdParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModInfo"
       }
     },
     "prs/checkout": {

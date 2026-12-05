@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Generated from crates/protocol by `COQO_BLESS=1 cargo test -p coqo-protocol schema`.
-// Do not edit. Types for mods: the view tree, its actions and `view/event`.
+// Do not edit. Types for mods: the view tree, its actions, `view/event`
+// and the stdio messages (`initialize`, `shutdown`, `log`).
 
 /** A table column's alignment. */
 export type Align = "start" | "center" | "end";
@@ -24,11 +25,60 @@ export type Column = {
   title?: string | null;
 };
 
+/** `initialize`'s `coqo`. */
+export type CoqoInfo = {
+  /** Coqo's version, `0.4.2`. */
+  version: string;
+};
+
 /** Which way a `stack` lays its children. */
 export type Direction = "vertical" | "horizontal";
 
 /** The space between a `stack`'s children. */
 export type Gap = "none" | "small" | "normal";
+
+/** Params of `initialize`. */
+export type InitializeParams = {
+  /** The mod API coqod speaks with this mod: its manifest's `api`. */
+  api: number;
+  /** Which Coqo it runs in. */
+  coqo: CoqoInfo;
+  /** The `coqo` permissions the user granted, by id (`workspace.read`). */
+  granted: Array<string>;
+  /** The protocol methods this Coqo lets a mod call (with their permission granted), for feature checks. */
+  methods: Array<string>;
+  /** The mod itself. */
+  mod: ModSelf;
+  /** The view tree primitives this Coqo draws, for feature checks. */
+  primitives: Array<string>;
+};
+
+/** Result of `initialize`. */
+export type InitializeResult = {
+  /** The mod API the mod speaks; must equal its manifest's `api`. */
+  api: number;
+};
+
+/** A log line's level. */
+export type LogLevel = "error" | "warn" | "info" | "debug";
+
+/** Params of `log`. */
+export type LogParams = {
+  /** How much it matters. */
+  level: LogLevel;
+  /** The line. Longer than 8 KiB is cut. */
+  message: string;
+};
+
+/** `initialize`'s `mod`: where the mod is. */
+export type ModSelf = {
+  /** Its own data folder, kept across updates (`COQO_MOD_DATA`). */
+  dataDir: string;
+  /** Its folder (also its working directory and `COQO_MOD_DIR`). */
+  dir: string;
+  /** Its id, as in its manifest. */
+  id: string;
+};
 
 /** A row's status, drawn as a dot (`running` is a spinner). */
 export type RowStatus = "ok" | "warn" | "error" | "info" | "running";
@@ -38,6 +88,12 @@ export type SelectOption = {
   label?: string | null;
   value: string;
 };
+
+/** Params of `shutdown`: none. */
+export type ShutdownParams = Record<string, unknown>;
+
+/** Result of `shutdown`: `{}`. */
+export type ShutdownResult = Record<string, unknown>;
 
 /** One row of a `table`. `cells` maps a column's `id` to its cell. */
 export type TableRow = {

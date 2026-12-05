@@ -455,6 +455,20 @@ mod → coqod:
 - **A mod's crash** sets every instance's state to `crashed` or `stopped`. When it comes back, coqod sends `view/open` again for every instance still subscribed.
 - **Actions from results.** `view/event` and `command/run` may answer with one action, which the UI performs in the window the click came from. A mod can't open, focus or change anything on its own, only in answer to the user's gesture.
 
+Details settled while building the host (#926):
+
+- **Where it lives.** `coqod::mods::Host` (`crates/coqod/src/mods/host.rs`) implements `ModRuntime`; `conn.rs` is one process's JSON-RPC channel (`ModConn`), `modlog.rs` the log. The stdio messages are `coqo_protocol::modwire` (`Initialize`, `Shutdown`, `Log`). The timings are `HostConfig`, the values above by default; in-process test daemons shorten them (`daemon::serve_with_mod_host`), so no test sleeps through a backoff.
+- **`run[0]` is resolved when the mod starts**, before anything is launched, so `mods/enable` already answers `failed` for a missing program. A path with a `/` is checked twice: lexically first (absolute, or `..` above the folder, is refused without touching the disk), then with symlinks resolved (a link inside pointing out is refused). The reasons: "`../tool` is outside the mod's folder", "`./main.js` was not found in the mod's folder", "`node` was not found". Managed runtimes are `HostConfig::managed`, empty until #688 fills it.
+- **The environment starts empty** (the kernel's `ChildSpec::env_clear`), so nothing of the daemon's leaks by default. `PATH` is the daemon's, which is the user's login-shell `PATH` adopted at start (#505), and `run[0]` is looked up on the same one.
+- **A failed handshake is for good**, for a restarted process too: the mod is `failed` and its group is stopped; it is not restarted. A process that exits before answering `initialize` is a crash and is restarted.
+- **Violations:** only a response to an id coqod never used is one. A late answer to a request that timed out is dropped. A line that is JSON but not a JSON-RPC message is treated like any non-JSON line (`stdout`). The process group gets `SIGKILL`, so the restart's cause shows as `signal 9`.
+- **`crashed`'s message** is "Crashed 6 times in a row; last: exit code 1", then the last 5 stderr lines (each cut at 200 bytes).
+- **`mods/log`** events are `{ timeMs, source, level?, text, cut? }`; `source` is `coqo`, `stderr`, `stdout` or `mod`. Coqo's own lines say what happened: `Starting …`, `Started (pid …)`, `Running`, `Exited (…)`, `Restarting in 2 s (restart 2 of 5)`, `Protocol violation: …`, `Stopping`, `Stopped`. The 2,000 lines are kept in memory for the daemon's life, across restarts and stops, not on disk. Without `since` the topic replays every kept line, then goes live; with `since` it resumes. Lines from stderr and stdout come through different pipes, so their order relative to each other is the order coqod read them.
+- **`mods/restart`** reads the manifest again, stops the mod and starts it when it may run. For a mod that is off it only reads the manifest.
+- **`shutdown` goes only to a process whose handshake finished.** One still starting just has its stdin closed and its group stopped.
+- **Daemon exit waits for the mods** (at most 6 s), through the daemon's `ExitWork`: work that starts when the daemon stops accepting clients and that it waits for before it exits. It is not busy work, so mods still never keep an idle daemon alive.
+- **For #927 and #928:** `ModHandler` (`Host::set_handler`) gets every request and notification a mod sends (except `log`), and hears `connected` after each handshake and `disconnected` when a process goes, so views can be opened again after a restart. It also lists `initialize`'s `methods` and `primitives`. `Host::connection(id)` is the running process's `ModConn`: `call::<M>`/`request` with a timeout, `notify`/`notify_typed`. `CallError::into_error` gives `MOD_NOT_RUNNING` and `MOD_TIMEOUT`.
+
 ### The view tree
 
 A tree is one node. Every node is an object with a `type`. Children are in `children`. Field names are camelCase. Unknown fields are ignored.

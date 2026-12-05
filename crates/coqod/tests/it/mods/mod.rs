@@ -3,9 +3,12 @@
 //! `mods/*` against an in-process daemon (#924, ADR 0055): local mods
 //! installed, listed, turned on with the right and a wrong consent hash, a
 //! changed manifest needing consent again, turned off, removed with and
-//! without their data, a broken lock, and session tokens refused. No mod
-//! process runs yet (the host is #926): a mod that is on stays `starting`.
+//! without their data, a broken lock, and session tokens refused. The mods
+//! run `coqod-fake-mod`; what the host does with them is in [`host`].
 
+mod host;
+
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -25,13 +28,20 @@ use tokio::task::JoinHandle;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The scripted mod process.
+const FAKE_MOD: &str = env!("CARGO_BIN_EXE_coqod-fake-mod");
+
+/// What the fake mod does unless a test says otherwise: answer
+/// `initialize` with api 1, then serve.
+const RUNS: &str = r#"[{ "initialize": 1 }, { "serve": {} }]"#;
+
 const MANIFEST: &str = r#"
 api = 1
 id = "me.scratchpad"
 name = "Scratchpad"
 version = "0.1.0"
 description = "Notes beside the code."
-run = ["node", "main.js"]
+run = ["coqod-fake-mod", "script.json"]
 
 [permissions]
 coqo = ["workspace.read"]
@@ -90,15 +100,22 @@ impl Env {
         self.data().join("mods").join("installed.toml")
     }
 
-    /// A mod folder `name` with `manifest`, canonical.
+    /// A mod folder `name` with `manifest`, canonical, whose fake mod
+    /// script ([`RUNS`]) answers `initialize` and serves.
     fn mod_folder(&self, name: &str, manifest: &str) -> PathBuf {
         let dir = self.tmp.path().join("mods").join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("coqo-mod.toml"), manifest).unwrap();
+        std::fs::write(dir.join("script.json"), RUNS).unwrap();
         std::fs::canonicalize(dir).unwrap()
     }
 
+    /// The daemon, running mods as [`test_host`] says.
     async fn start(&self) -> Daemon {
+        self.start_with(test_host()).await
+    }
+
+    async fn start_with(&self, mod_host: coqod::mods::HostConfig) -> Daemon {
         let paths = DaemonPaths::at(self.tmp.path().join("run"));
         let lock = coqod::daemon::acquire(&paths).unwrap();
         let auth = lock.auth().clone();
@@ -107,7 +124,7 @@ impl Env {
             stop_services_after: None,
             exit_after: None,
         };
-        let serving = tokio::spawn(coqod::daemon::serve_with(
+        let serving = tokio::spawn(coqod::daemon::serve_with_mod_host(
             paths.clone(),
             DataDirs::at(self.data()),
             policy,
@@ -115,6 +132,7 @@ impl Env {
             listener,
             coqod::workspace::Trash::Folder(self.tmp.path().join("trash")),
             self.tmp.path().join("config"),
+            mod_host,
         ));
         let (client, _) = connect(&paths, ClientConfig::new("coqod-mods-tests", "test"))
             .await
@@ -179,6 +197,37 @@ impl Daemon {
             .await
     }
 
+    /// Wait until `id` is in `state`, on `mods/changes`, and return it.
+    async fn wait_state(&self, id: &str, state: ModState) -> ModInfo {
+        let mut changes = self
+            .client
+            .subscribe::<mm::Changes>(ListParams {}, None)
+            .await
+            .unwrap();
+        loop {
+            let info = self.list().await.mods.into_iter().find(|m| m.id == id);
+            if let Some(info) = info.filter(|m| m.state == state) {
+                return info;
+            }
+            let Ok(next) = tokio::time::timeout(TIMEOUT, changes.next()).await else {
+                panic!("{id} never got to {state:?}: {:?}", self.list().await);
+            };
+            next.expect("the subscription is open").unwrap();
+        }
+    }
+
+    async fn restart(&self, id: &str) -> Result<ModInfo, ProtocolError> {
+        self.client
+            .request::<mm::Restart>(IdParams { id: id.into() })
+            .await
+    }
+
+    async fn disable(&self, id: &str) -> Result<ModInfo, ProtocolError> {
+        self.client
+            .request::<mm::Disable>(IdParams { id: id.into() })
+            .await
+    }
+
     async fn remove(&self, id: &str, keep_data: bool) -> Result<(), ProtocolError> {
         self.client
             .request::<mm::Remove>(RemoveParams {
@@ -187,6 +236,23 @@ impl Daemon {
             })
             .await
     }
+}
+
+/// The mod host for tests: `coqod-fake-mod` is on the `PATH`; the
+/// timings are the ADR's.
+fn test_host() -> coqod::mods::HostConfig {
+    let fake_dir = Path::new(FAKE_MOD).parent().unwrap().to_owned();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let dirs = std::iter::once(fake_dir).chain(std::env::split_paths(&inherited));
+    coqod::mods::HostConfig {
+        path: Some(std::env::join_paths(dirs).unwrap()),
+        ..coqod::mods::HostConfig::default()
+    }
+}
+
+/// `path` as the `PATH` value [`test_host`] gives mods.
+fn test_path() -> OsString {
+    test_host().path.unwrap()
 }
 
 fn local(dir: &Path) -> ModSource {
@@ -240,7 +306,7 @@ async fn a_local_mod_is_installed_listed_and_turned_on_and_off() {
     assert!(!plan.installed);
     assert_eq!(plan.problems, vec![]);
     let consent = plan.consent.clone().unwrap();
-    assert_eq!(consent.run, ["node", "main.js"]);
+    assert_eq!(consent.run, ["coqod-fake-mod", "script.json"]);
     assert_eq!(consent.folder, dir.to_str().unwrap());
     assert_eq!(consent.coqo, ["workspace.read"]);
     assert_eq!(consent.network, ["notes.example"]);
@@ -298,12 +364,16 @@ async fn a_local_mod_is_installed_listed_and_turned_on_and_off() {
         Some(mcodes::MOD_UNKNOWN)
     );
 
-    // The right hash: on, granted, and (with no host yet) starting.
+    // The right hash: on, granted, and running.
     let generation = next_change(&mut changes).await.generation;
     let on = d.enable("me.scratchpad", &hash).await.unwrap();
     assert!(next_change(&mut changes).await.generation > generation);
-    assert_eq!(on.state, ModState::Starting);
+    assert!(
+        matches!(on.state, ModState::Starting | ModState::Running),
+        "{on:?}"
+    );
     assert!(on.consent.as_ref().unwrap().granted);
+    let on = d.wait_state("me.scratchpad", ModState::Running).await;
     assert_eq!(d.only().await, on);
     let lock = std::fs::read_to_string(env.lock_path()).unwrap();
     assert!(
@@ -344,8 +414,8 @@ async fn a_changed_manifest_needs_consent_again() {
         .unwrap();
     let first = plan.consent.unwrap().consent_sha256;
     // Installed and turned on in one go, with the hash the dialog showed.
-    let info = d.install(&dir, true, Some(&first)).await.unwrap();
-    assert_eq!(info.state, ModState::Starting);
+    d.install(&dir, true, Some(&first)).await.unwrap();
+    d.wait_state("me.scratchpad", ModState::Running).await;
 
     // A new name and version need no fresh consent: across a restart it
     // starts again.
@@ -358,12 +428,11 @@ async fn a_changed_manifest_needs_consent_again() {
     .unwrap();
     d.stop().await;
     let d = env.start().await;
-    let info = d.only().await;
+    let info = d.wait_state("me.scratchpad", ModState::Running).await;
     assert_eq!(
         (info.name.as_str(), info.version.as_str()),
         ("Scratchpad 2", "0.2.0")
     );
-    assert_eq!(info.state, ModState::Starting);
     assert_eq!(hash_of(&info), first);
 
     // A new permission does: after a restart it is not started.
@@ -386,14 +455,14 @@ async fn a_changed_manifest_needs_consent_again() {
         code(&d.enable("me.scratchpad", &first).await),
         Some(mcodes::MOD_CONSENT_MISMATCH)
     );
-    let on = d.enable("me.scratchpad", &second).await.unwrap();
-    assert_eq!(on.state, ModState::Starting);
+    d.enable("me.scratchpad", &second).await.unwrap();
+    d.wait_state("me.scratchpad", ModState::Running).await;
 
     // Changed while it runs: turning it on with the hash the user last saw
     // reads the manifest again, refuses, and stops it.
     std::fs::write(
         dir.join("coqo-mod.toml"),
-        MANIFEST.replace("\"main.js\"", "\"other.js\""),
+        MANIFEST.replace("\"script.json\"", "\"other.json\""),
     )
     .unwrap();
     assert_eq!(
@@ -402,7 +471,7 @@ async fn a_changed_manifest_needs_consent_again() {
     );
     let info = d.only().await;
     assert_eq!(info.state, ModState::NeedsConsent);
-    assert_eq!(info.consent.unwrap().run, ["node", "other.js"]);
+    assert_eq!(info.consent.unwrap().run, ["coqod-fake-mod", "other.json"]);
 
     // A manifest broken by hand: failed, with its problems.
     std::fs::write(
@@ -571,9 +640,9 @@ async fn a_broken_lock_starts_nothing_and_is_reported() {
         .unwrap();
     std::fs::write(env.lock_path(), &good).unwrap();
     let info = d.only().await;
-    assert_eq!(info.state, ModState::Starting);
     assert!(info.consent.unwrap().granted);
     next_change(&mut changes).await;
+    d.wait_state("me.scratchpad", ModState::Running).await;
     d.stop().await;
 }
 
@@ -603,6 +672,7 @@ async fn session_tokens_are_forbidden() {
             json!({ "id": "me.scratchpad", "consentSha256": "x" }),
         ),
         (mm::Disable::NAME, id.clone()),
+        (mm::Restart::NAME, id.clone()),
         (mm::Remove::NAME, id),
     ] {
         let e = agent.request_raw(name, Some(params)).await.unwrap_err();
@@ -621,6 +691,21 @@ async fn session_tokens_are_forbidden() {
         Some(coqo_protocol::codes::FORBIDDEN),
         "{}: {e}",
         mm::Changes::NAME
+    );
+    let e = agent
+        .subscribe::<mm::Log>(
+            IdParams {
+                id: "me.scratchpad".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e.rpc().map(|e| e.code),
+        Some(coqo_protocol::codes::FORBIDDEN),
+        "{}: {e}",
+        mm::Log::NAME
     );
     // Nothing changed.
     assert_eq!(d.only().await.state, ModState::Off);
