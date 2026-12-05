@@ -1790,13 +1790,11 @@ fn undoing_a_copy_with_unsaved_edits_keeps_it_until_confirmed() {
     });
     ui.press("escape");
     assert!(matches!(ui.next_undo(), Some(FileOp::Copy { .. })));
-    // The name field may have been a placeholder row, shown before the
-    // folder's listing had the copy (#662); Escape takes it away. Open the
-    // copy once the listing has it (#904).
+    // The copy's row stays after Escape (#901), but at the top of its
+    // folder until the listing has it; `select_in_tree` walks the rows from
+    // `src`, so wait for the copy's listed place (#904).
     ui.wait_for("README copy.md listed", |ui| {
-        ui.rows()
-            .iter()
-            .any(|r| r.path == "README copy.md" && !r.editing)
+        ui.cx.read(|cx| tree.read(cx).unlisted_copy().is_none())
     });
     let copy = ui.open_file("README copy.md");
     ui.type_at(&copy, 0, "x");
@@ -2042,15 +2040,35 @@ fn a_copys_name_field_takes_keys_before_its_folder_is_listed() {
     ui.press("escape");
     ui.cx.run_until_parked();
     assert!(ui.cx.read(|cx| tree.read(cx).name_field().is_none()));
+    // The copy keeps its row, and the selection, before the listing comes:
+    // it vanished with the field until then (#901).
+    assert!(
+        ui.rows()
+            .iter()
+            .any(|r| r.path == "README copy.md" && !r.editing),
+        "{:?}",
+        ui.names()
+    );
+    assert_eq!(ui.selected_path().as_deref(), Some("README copy.md"));
+    assert_eq!(
+        ui.cx
+            .read(|cx| tree.read(cx).unlisted_copy().map(str::to_owned)),
+        Some("README copy.md".to_owned())
+    );
 
     // When the listing comes, the copy is a row like any other.
     ui.cx.update(|cx| cx.remove_global::<HoldListings>());
     ui.frame(|_, cx| tree.update(cx, |tree, cx| tree.release_listings(cx)));
     ui.wait_for("README copy.md listed", |ui| {
-        ui.rows()
-            .iter()
-            .any(|r| r.path == "README copy.md" && !r.editing)
+        ui.cx.read(|cx| tree.read(cx).unlisted_copy().is_none())
+            && ui
+                .rows()
+                .iter()
+                .filter(|r| r.path == "README copy.md" && !r.editing)
+                .count()
+                == 1
     });
+    assert_eq!(ui.selected_path().as_deref(), Some("README copy.md"));
 }
 
 /// Copy, paste and duplicate in the tree (issue #290), with a real daemon:
