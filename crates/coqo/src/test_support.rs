@@ -338,6 +338,33 @@ pub struct Fixture {
     pub daemon: TestDaemon,
 }
 
+/// Maven as installed by Coqo in the daemon's data folder `data`, so a
+/// Maven project's server (the mock Kotlin server of the codenav and
+/// problems tests, on a `pom.xml` project) starts without Coqo installing
+/// Maven first. Without it, on a machine with no `mvn` on `PATH`, every
+/// such test downloaded Maven from the internet before its server could
+/// start, and timed out when the download was slow or there was no
+/// network (#907). Tests never use the network. A folder with the runtime's
+/// marker is all the daemon looks for; nothing in these tests runs `mvn`.
+fn install_maven(data: &Path) {
+    use coqo_lsp_client::{lang::jdk, runtimes};
+    let version = runtimes::name_dir(data, jdk::MAVEN).join(jdk::MAVEN_VERSION);
+    let home = format!("apache-maven-{}", jdk::MAVEN_VERSION);
+    std::fs::create_dir_all(version.join(&home).join("bin")).unwrap();
+    runtimes::write_marker(
+        &version,
+        &runtimes::Marker {
+            release: jdk::MAVEN_VERSION.to_owned(),
+            home,
+        },
+    )
+    .unwrap();
+    assert!(
+        jdk::managed_maven(Some(data)).is_some(),
+        "the daemon finds the Maven installed for the tests"
+    );
+}
+
 /// Write `contents` to `root/path`, creating folders.
 pub fn write(root: &Path, path: &str, contents: impl AsRef<[u8]>) {
     let path = root.join(path);
@@ -373,7 +400,9 @@ impl Fixture {
             std::fs::create_dir_all(&config).unwrap();
             std::fs::write(config.join("settings.toml"), text).unwrap();
         }
-        let daemon = TestDaemon::start(tmp.path().join("run"), tmp.path().join("data"));
+        let data = tmp.path().join("data");
+        install_maven(&data);
+        let daemon = TestDaemon::start(tmp.path().join("run"), data);
         Self {
             tmp,
             project,

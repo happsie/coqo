@@ -103,6 +103,14 @@ tests) unless the test is about half-written files.
 - Nothing is shared between tests through global state: no fixed ports, no
   process-wide environment variables (`std::env::set_var` races every other
   test in the binary), no shared SQLite file.
+- Nothing from the network, and nothing that depends on what the machine
+  has installed. A language server's needs are the classic trap: on a
+  Maven project with no `mvn` on `PATH`, the daemon installs Maven from
+  the internet before the server starts, so a test passed where `mvn` is
+  installed (CI) and timed out elsewhere when the download was slow
+  (#907). `Fixture` gives its daemon Maven as already installed. To check
+  that a test binary is hermetic, run it with no network (Linux):
+  `unshare -rn sh -c 'ip link set lo up && <test binary>'`.
 - Release what you start. A daemon or watcher that outlives its test keeps an
   inotify instance, and enough of those make *other* tests' watchers fail
   (#313). `TempDir` and the test daemon must drop at the end of the test.
