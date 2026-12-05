@@ -88,7 +88,8 @@ impl Fold {
             SessionUpdate::ToolCallUpdate(u) => {
                 self.tools.entry(u.id.clone()).or_default().apply(u);
             }
-            // A command from Settings is not the user's prompt to retry.
+            // A command from Settings, or a note about a parent's children,
+            // is not the user's prompt to retry.
             SessionUpdate::UserMessage {
                 content,
                 from: None,

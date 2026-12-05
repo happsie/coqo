@@ -49,6 +49,7 @@ pub(crate) const ALWAYS_ALLOWED: &[&str] = &[
     "agent_status",
     "start_agent",
     "send_to_agent",
+    "await_agent",
 ];
 
 /// Whether the call is to one of [`ALWAYS_ALLOWED`].

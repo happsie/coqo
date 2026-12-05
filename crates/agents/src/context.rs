@@ -7,7 +7,7 @@
 
 use std::fmt::Write as _;
 
-use coqo_protocol::methods::agents::{ContentBlock, SessionUpdate};
+use coqo_protocol::methods::agents::{ContentBlock, PromptSource, SessionUpdate};
 
 /// At most this many characters of transcript, the newest kept.
 pub(crate) const MAX: usize = 60_000;
@@ -36,10 +36,21 @@ pub(crate) fn render(title: Option<&str>, updates: &[SessionUpdate]) -> Option<S
             }
             SessionUpdate::UserMessage {
                 content,
-                from: Some(_),
+                from: Some(PromptSource::Settings),
             } => {
                 flush(&mut reply, &mut parts);
                 parts.push(format!("[Command from Settings: {}]", blocks(content)));
+            }
+            SessionUpdate::UserMessage {
+                content,
+                from: Some(PromptSource::Child { .. }),
+            } => {
+                flush(&mut reply, &mut parts);
+                let notes: Vec<String> = content
+                    .iter()
+                    .map(|c| blocks(std::slice::from_ref(c)))
+                    .collect();
+                parts.push(format!("[Coqo, about started agents: {}]", notes.join(" ")));
             }
             SessionUpdate::AgentMessageChunk { content } => {
                 reply.push_str(&blocks(std::slice::from_ref(content)))

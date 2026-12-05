@@ -2478,6 +2478,39 @@
       ],
       "type": "object"
     },
+    "ChildNote": {
+      "description": "What the daemon tells a parent about one of its children\n([`PromptSource::Child`]): \"Agent *Split the parser* (coqo ·\nparser-split) is done: 4 of 4 criteria met.\"",
+      "properties": {
+        "place": {
+          "description": "Where it works: `project · branch`, or its workspace's name.",
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The child."
+        },
+        "state": {
+          "$ref": "#/$defs/AgentState",
+          "description": "Its state then."
+        },
+        "text": {
+          "description": "What happened, after the title and place: \"is done: 4 of 4\ncriteria met.\"",
+          "type": "string"
+        },
+        "title": {
+          "description": "Its title then.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "title",
+        "place",
+        "state",
+        "text"
+      ],
+      "type": "object"
+    },
     "CloneParams": {
       "description": "Params of [`CloneRepo`].",
       "properties": {
@@ -14156,6 +14189,31 @@
           "const": "settings",
           "description": "A provider action's chat command, pressed in Settings\n(`agents/chatCommand`). It is sent verbatim, with no notes or\ncontext; it doesn't title the chat and isn't what `sessions/retry`\nsends; and when its turn ends normally the session's state, reason\nand status are what they were before it.",
           "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The daemon wakes a parent with notes about its children (ADR 0057,\n\"The daemon wakes the parent\"): one text block per note\n([`ChildNote::prompt`]), in `notes`' order. Its turn is a normal\none: state, title and alerts as for the user's prompt. The chat\nshows a row per note instead of the user's words, and it isn't what\n`sessions/retry` sends.",
+          "properties": {
+            "child": {
+              "properties": {
+                "notes": {
+                  "description": "One note per child, oldest first.",
+                  "items": {
+                    "$ref": "#/$defs/ChildNote"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "notes"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "child"
+          ],
+          "type": "object"
         }
       ]
     },

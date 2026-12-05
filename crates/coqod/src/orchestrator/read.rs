@@ -51,14 +51,14 @@ fn to_json(value: &impl Serialize) -> Option<Value> {
 }
 
 /// A state's wire name (`needs_input`).
-fn state_name(state: AgentState) -> String {
+pub(super) fn state_name(state: AgentState) -> String {
     serde_json::to_value(state)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
-fn title_of(s: &SessionInfo) -> &str {
+pub(super) fn title_of(s: &SessionInfo) -> &str {
     s.title.as_deref().unwrap_or("(untitled)")
 }
 
@@ -445,7 +445,7 @@ fn skeleton(cx: &Orchestrator, s: &SessionInfo) -> Option<SkeletonOut> {
 
 /// Refused like an unknown session, so the caller learns nothing of
 /// sessions out of its reach.
-fn not_found(session: &str) -> String {
+pub(super) fn not_found(session: &str) -> String {
     format!("no open agent session `{session}` in your reach; `list_agents` lists them")
 }
 

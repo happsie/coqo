@@ -264,6 +264,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Arc::clone(&settings_service),
     );
     orchestrator::register(&mcp_tool_service, &orchestrator_cx);
+    // Parents hear when their children are done or waiting (#992).
+    orchestrator::wake::spawn(Arc::clone(&orchestrator_cx), ctx.shutdown.clone());
     let alert_service = alerts::open(ctx, sessions.clone(), Arc::clone(&questions), skeletons)?;
     let router = alerts::register(router, Arc::clone(&alert_service));
     questions
