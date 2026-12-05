@@ -375,8 +375,14 @@ impl Drop for Daemon {
 }
 
 /// Create the app's [`Daemon`], start connecting, and register the
-/// `daemon-status` top-bar pill. Call once after `coqo_ui::init`.
+/// `daemon-status` top-bar pill. Call once after `coqo_ui::init`, and before
+/// [`shell::init`](crate::shell::init): the stores it makes follow the daemon
+/// only if it is there.
 pub fn init(config: DaemonConfig, cx: &mut App) -> Entity<Daemon> {
+    debug_assert!(
+        !crate::shell::is_initialized(cx),
+        "daemon::init must come before shell::init"
+    );
     let daemon = cx.new(|cx| Daemon::new(config, cx));
     cx.set_global(GlobalDaemon(daemon.clone()));
     register_status_slot(cx);

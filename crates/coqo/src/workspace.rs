@@ -275,8 +275,14 @@ impl Global for WindowWorkspaces {}
 /// Create the app's [`KnownWorkspaces`] and bind the workspace keys. The
 /// first window opens `path` once the daemon is up, or, without one,
 /// restores the most recently opened workspace. Call after
-/// [`daemon::init`](crate::daemon::init).
+/// [`daemon::init`](crate::daemon::init), and before
+/// [`shell::init`](crate::shell::init): the chat list follows the workspaces
+/// only if they are there.
 pub fn init(path: Option<PathBuf>, cx: &mut App) -> Entity<KnownWorkspaces> {
+    debug_assert!(
+        !crate::shell::is_initialized(cx),
+        "workspace::init must come before shell::init"
+    );
     crate::commands::register(
         cx,
         [crate::commands::Command::new(

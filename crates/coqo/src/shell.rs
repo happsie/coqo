@@ -111,10 +111,86 @@ coqo_ui::gpui::actions!(
     ]
 );
 
-/// Register the built-in tab kinds, chrome items and sidebar panes. Call once
-/// after `coqo_ui::init`.
+/// What [`init`] sets up: each module's commands, keys, tab kinds, panes,
+/// slots and app-wide stores.
+///
+/// **The order does not matter**, and `tests::modules_set_up_the_same_in_any_order`
+/// keeps it so: run backwards, they register the same commands, the same
+/// winning key for every key and context, and the same slots and panes in
+/// the same places. A module that needs another's store at init makes it
+/// itself (`chat` makes the activity), and the registries sort by an order
+/// each item gives, not by who came first.
+///
+/// **What must come first is outside the list**: `coqo_ui::init`, then
+/// [`daemon::init`] and [`crate::workspace::init`], because the stores made
+/// here follow the daemon and the workspaces they find at creation, and
+/// would never follow ones made later. [`init`] and those two check it.
+const MODULES: &[Module] = &[
+    ("commands", crate::commands::init),
+    ("workbench", register_workbench_commands),
+    ("welcome", welcome::register),
+    ("slots", register_builtin_slots),
+    ("daemon-status", daemon::register_status_slot),
+    ("intellisense", crate::intellisense::init),
+    ("problems", crate::problems::init),
+    ("files", files::init),
+    ("chat", chat::init),
+    ("questions", questions::init),
+    ("activity", |cx| {
+        activity::init(cx);
+    }),
+    ("git", crate::git::init),
+    ("worktrees", worktrees::init),
+    ("search", crate::search::init),
+    ("codenav", crate::codenav::init),
+    ("alerts", |cx| {
+        alerts::init(cx);
+    }),
+    ("inbox", crate::inbox::init),
+    ("pr-view", crate::pr_view::init),
+    ("update", crate::update::init),
+    ("diff", crate::diff::init),
+    ("walkthrough", crate::walkthrough::init),
+    ("skeleton", crate::skeleton::init),
+    ("threads", crate::threads::init),
+    ("agents", agents::init),
+    ("settings", crate::settings::page::init),
+    // The terminal's own init needs a backend, which tests leave out.
+    ("terminal", |cx| {
+        window_actions::register(cx, "terminal", crate::terminal::window_actions)
+    }),
+];
+
+/// A module of [`MODULES`]: its name, and what sets it up.
+type Module = (&'static str, fn(&mut App));
+
+/// [`init`] ran: the daemon and the workspaces are too late now.
+struct Initialized;
+
+impl Global for Initialized {}
+
+/// Whether [`init`] ran. [`daemon::init`] and [`crate::workspace::init`]
+/// must come before it.
+pub fn is_initialized(cx: &App) -> bool {
+    cx.has_global::<Initialized>()
+}
+
+/// Register the built-in tab kinds, chrome items and sidebar panes
+/// ([`MODULES`]). Call once after `coqo_ui::init`, and after
+/// [`daemon::init`] and [`crate::workspace::init`] where there are a daemon
+/// and workspaces.
 pub fn init(cx: &mut App) {
-    crate::commands::init(cx);
+    assert!(
+        cx.has_global::<Slots>(),
+        "shell::init needs coqo_ui::init first"
+    );
+    for (_, init) in MODULES {
+        init(cx);
+    }
+    cx.set_global(Initialized);
+}
+
+fn register_workbench_commands(cx: &mut App) {
     crate::commands::register(
         cx,
         [crate::commands::Command::new(
@@ -124,31 +200,6 @@ pub fn init(cx: &mut App) {
             ToggleSidebar,
         )],
     );
-    welcome::register(cx);
-    register_builtin_slots(cx);
-    daemon::register_status_slot(cx);
-    crate::intellisense::init(cx);
-    crate::problems::init(cx);
-    files::init(cx);
-    chat::init(cx);
-    questions::init(cx);
-    activity::init(cx);
-    crate::git::init(cx);
-    worktrees::init(cx);
-    crate::search::init(cx);
-    crate::codenav::init(cx);
-    alerts::init(cx);
-    crate::inbox::init(cx);
-    crate::pr_view::init(cx);
-    crate::update::init(cx);
-    crate::diff::init(cx);
-    crate::walkthrough::init(cx);
-    crate::skeleton::init(cx);
-    crate::threads::init(cx);
-    agents::init(cx);
-    crate::settings::page::init(cx);
-    // The terminal's own init needs a backend, which tests leave out.
-    window_actions::register(cx, "terminal", crate::terminal::window_actions);
 }
 
 /// The drag payload of the sidebar's resize edge.
