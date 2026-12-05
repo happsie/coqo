@@ -9,6 +9,7 @@
 
 mod api;
 mod host;
+mod search;
 mod views;
 
 use std::ffi::OsString;

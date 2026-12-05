@@ -3506,6 +3506,52 @@ export type ModProblems = {
   problems: Array<ModProblem>;
 };
 
+/** One repository of `mods/search`. */
+export type ModSearchHit = {
+  /** Whether it is archived. */
+  archived: boolean;
+  /** Its default branch. */
+  defaultBranch: string;
+  /** Its description. */
+  description?: string | null;
+  /** `owner/name`. */
+  fullName: string;
+  /** Its page on GitHub. */
+  htmlUrl: string;
+  /** The installed mod that comes from this repository, when one does. */
+  installed?: ModSearchInstalled | null;
+  /** When it was last pushed to (RFC 3339). */
+  pushedAt?: string | null;
+  /** Its stars. */
+  stars: number;
+};
+
+/** An installed mod a search result is the source of. */
+export type ModSearchInstalled = {
+  /** The commit it is pinned to. */
+  commit: string;
+  /** The mod's id. */
+  id: string;
+};
+
+/** When GitHub's search limit lifts. */
+export type ModSearchRateLimited = {
+  /** Milliseconds since the Unix epoch. */
+  resetAt: number;
+};
+
+/** Result of `mods/search`. Rate limits are an answer, not an error. */
+export type ModSearchResults = {
+  /** Whether the search used a signed-in GitHub account (else it was anonymous, with a smaller limit). */
+  authenticated: boolean;
+  /** GitHub's search limit was reached. */
+  rateLimited?: ModSearchRateLimited | null;
+  /** The page's repositories, most stars first. Empty when rate limited. */
+  results: Array<ModSearchHit>;
+  /** How many repositories match in all (GitHub lists the first 1,000). */
+  total: number;
+};
+
 /** Where a mod comes from: `{ "git": { url, ref?, subdir? } }` or `{ "local": { path } }`. */
 export type ModSource = {
   git: GitSource;
@@ -5389,6 +5435,14 @@ export type SearchParams = {
   query: string;
   /** The workspace. It must be open. */
   workspace: WorkspaceId;
+};
+
+/** Params of `mods/search`. */
+export type SearchParams2 = {
+  /** The page, from 1 (30 results a page). Default 1. */
+  page?: number | null;
+  /** What the user typed; cut at 100 characters. GitHub qualifiers (`user:acme`) are the user's to write. */
+  text?: string | null;
 };
 
 /** What to search for. */
@@ -8176,6 +8230,8 @@ export interface Requests {
   "secrets/delete": { params: KeyParams; result: DeleteResult2 };
   /** Every installed mod: source, pin, state, problems, what it asks for and adds (daemon token only). (client→server) */
   "mods/list": { params: ListParams8; result: ModsList };
+  /** GitHub repositories with the topic coqo-mods matching a text, with the installed mod each is the source of. Discovery only (daemon token only). (client→server) */
+  "mods/search": { params: SearchParams2; result: ModSearchResults };
   /** What installing a mod source would do: its manifest, problems, permissions and consent hash. Runs nothing. (client→server) */
   "mods/inspect": { params: InspectParams; result: ModPlan };
   /** Install a mod (a local folder is recorded and run in place); turn it on when the consent hash matches. (client→server) */

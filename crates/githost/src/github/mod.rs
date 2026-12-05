@@ -30,7 +30,10 @@ use crate::{GitHost, GitHostError, Result, TokenSource};
 
 mod queries;
 mod raw;
+mod search;
 mod transport;
+
+pub use search::{RepoHit, RepoSearchPage, SEARCH_PAGE_SIZE, SEARCH_TEXT_LIMIT};
 
 #[cfg(test)]
 mod tests;
@@ -155,6 +158,23 @@ impl GitHub {
             tokens,
             user_agent,
             false,
+            Arc::new(crate::time::now_ms),
+        )
+    }
+
+    /// [`new`](Self::new), but plain `http` is allowed too: for a fake
+    /// GitHub on a loopback address in tests. Only an address of this
+    /// machine is reachable that way, so a token never leaves it.
+    pub fn new_loopback_http(
+        config: GitHubConfig,
+        tokens: Arc<dyn TokenSource>,
+        user_agent: &str,
+    ) -> Result<Self> {
+        Self::build(
+            config,
+            tokens,
+            user_agent,
+            true,
             Arc::new(crate::time::now_ms),
         )
     }

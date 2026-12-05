@@ -81,6 +81,13 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     views.attach(&mods, ctx.shutdown.clone());
     let router = mods::register(router, mods);
     let router = mods::views::register(router, views);
+    // Browsing mods on GitHub (#936): with the signed-in account's token.
+    let router = mods::search::register(
+        router,
+        ctx.data.root(),
+        Arc::new(ctx.code_hosts.clone()),
+        ctx.mod_host.github_api.clone(),
+    );
     let mcp_tool_service = McpToolService::new();
     let router = mcp_tools::register(router, Arc::clone(&mcp_tool_service));
     // Services, one line each.

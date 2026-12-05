@@ -42,6 +42,7 @@ use super::daemon_list::{self, DaemonList};
 use super::page::{CustomPage, register_page, switch};
 use super::widgets::{button, page_warn, warn};
 use crate::daemon::{Daemon, DaemonError};
+use browse::Browse;
 
 /// The page's id in the section list.
 pub const PAGE: &str = "mods";
@@ -456,6 +457,11 @@ pub struct ModsPage {
     git_source: Entity<PromptInput>,
     git_ref: Entity<PromptInput>,
     git_folder: Entity<PromptInput>,
+    /// The Browse list (#936), when it is open.
+    browse: Option<Browse>,
+    browse_input: Entity<PromptInput>,
+    _debounce: Option<Task<()>>,
+    _search: Option<Task<()>>,
     /// Why an install, a switch or a remove failed.
     notice: Option<String>,
     _action: Option<Task<()>>,
@@ -495,6 +501,15 @@ impl ModsPage {
                 _ => {}
             }));
         }
+        let browse_input = field("Search mods on GitHub", window, cx);
+        subscriptions.push(
+            cx.subscribe(&browse_input, |this, _, event, cx| match event {
+                PromptInputEvent::Changed => this.browse_typed(cx),
+                PromptInputEvent::Submit => this.search(1, false, cx),
+                PromptInputEvent::Cancel => this.close_browse(cx),
+                _ => {}
+            }),
+        );
         let mut page = Self {
             list: DaemonList::new("the mods"),
             menu: false,
@@ -505,6 +520,10 @@ impl ModsPage {
             git_source,
             git_ref,
             git_folder,
+            browse: None,
+            browse_input,
+            _debounce: None,
+            _search: None,
             notice: None,
             _action: None,
             _subscriptions: subscriptions,
@@ -573,8 +592,14 @@ impl ModsPage {
 
     /// Each `mods/changes` event is a fetch.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        self.list
-            .follow::<Self, mm::Changes>(mm::ListParams {}, |this, cx| this.fetch(cx), cx);
+        self.list.follow::<Self, mm::Changes>(
+            mm::ListParams {},
+            |this, cx| {
+                this.fetch(cx);
+                this.refresh_browse(cx);
+            },
+            cx,
+        );
     }
 
     fn daemon(&mut self, cx: &mut Context<Self>) -> Option<coqo_ui::gpui::Entity<Daemon>> {
@@ -1261,6 +1286,13 @@ impl ModsPage {
                             .child("Mods"),
                     )
                     .child(
+                        div().mr(px(8.)).child(
+                            button("mod-browse-open", "Browse", false, cx).on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_browse(window, cx)),
+                            ),
+                        ),
+                    )
+                    .child(
                         div()
                             .relative()
                             .child(
@@ -1780,6 +1812,8 @@ impl Render for ModsPage {
             .value
             .as_ref()
             .and_then(|l| l.lock_problem.clone());
+        let browsing = self.browse.is_some();
+        let browse_view = self.browse.as_ref().map(|b| self.browse_view(b, cx));
         let dialog = self.dialog.as_ref().map(|d| self.dialog_view(d, cx));
         let git = self.git.as_ref().map(|f| self.git_view(f, cx));
         div()
@@ -1815,10 +1849,11 @@ impl Render for ModsPage {
                     .when_some(self.notice.clone(), |d, notice| {
                         d.child(page_warn(cx).id("mod-notice").test_support().child(notice))
                     })
-                    .when(self.list.loading(), |d| {
+                    .children(browse_view)
+                    .when(self.list.loading() && !browsing, |d| {
                         d.child(div().text_color(p.text_muted.hsla()).child("Loading…"))
                     })
-                    .when(empty, |d| {
+                    .when(empty && !browsing, |d| {
                         d.child(
                             div()
                                 .id("mod-empty")
@@ -1827,12 +1862,15 @@ impl Render for ModsPage {
                                 .child("No mods installed."),
                         )
                     })
-                    .children(cards),
+                    .when(!browsing, |d| d.children(cards)),
             )
             .children(git)
             .children(dialog)
     }
 }
+
+#[path = "mods_browse.rs"]
+mod browse;
 
 #[cfg(test)]
 #[path = "mods_tests.rs"]

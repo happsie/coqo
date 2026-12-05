@@ -113,6 +113,9 @@ pub struct HostConfig {
     /// Coqo's managed runtimes (#688), tried when `run[0]` isn't on the
     /// `PATH`. `None` until the installer provides them.
     pub managed: Option<ManagedRuntimes>,
+    /// Where `mods/search` finds GitHub's API. `None`: github.com. Tests
+    /// point it at a fake on a loopback address (plain `http`).
+    pub github_api: Option<String>,
 }
 
 impl Default for HostConfig {
@@ -136,6 +139,7 @@ impl Default for HostConfig {
             path: None,
             environment: None,
             managed: None,
+            github_api: None,
         }
     }
 }
@@ -153,6 +157,7 @@ impl fmt::Debug for HostConfig {
             .field("path", &self.path)
             .field("environment", &self.environment.as_ref().map(Vec::len))
             .field("managed", &self.managed.is_some())
+            .field("github_api", &self.github_api)
             .finish()
     }
 }

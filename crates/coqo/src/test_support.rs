@@ -104,10 +104,18 @@ pub struct TestDaemon {
     serving: Arc<Mutex<Option<JoinHandle<()>>>>,
     /// How many daemons [`Self::starter`] started.
     starts: Arc<AtomicUsize>,
+    /// Where `mods/search` finds GitHub's API (a fake on loopback).
+    github_api: Option<String>,
 }
 
 impl TestDaemon {
     pub fn start(run: PathBuf, data: PathBuf) -> Self {
+        Self::start_with_github(run, data, None)
+    }
+
+    /// [`Self::start`], with `mods/search` asking `github_api` (the base
+    /// URL of a fake GitHub on 127.0.0.1) instead of github.com.
+    pub fn start_with_github(run: PathBuf, data: PathBuf, github_api: Option<String>) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -119,6 +127,7 @@ impl TestDaemon {
             data,
             serving: Arc::default(),
             starts: Arc::default(),
+            github_api,
         };
         daemon.serve();
         daemon
@@ -130,6 +139,7 @@ impl TestDaemon {
             self.paths.clone(),
             self.data.clone(),
             self.serving.clone(),
+            self.github_api.clone(),
         );
     }
 
@@ -138,6 +148,7 @@ impl TestDaemon {
         paths: DaemonPaths,
         data: PathBuf,
         serving: Arc<Mutex<Option<JoinHandle<()>>>>,
+        github_api: Option<String>,
     ) {
         let (trash, config) = (data.with_file_name("trash"), data.with_file_name("config"));
         let data = DataDirs::at(&data);
@@ -152,9 +163,15 @@ impl TestDaemon {
             exit_after: None,
         };
         let handle = runtime.spawn(async move {
-            coqod::daemon::serve_with(paths, data, policy, lock, listener, trash, config)
-                .await
-                .unwrap();
+            let mod_host = coqod::mods::HostConfig {
+                github_api,
+                ..coqod::mods::HostConfig::default()
+            };
+            coqod::daemon::serve_with_mod_host(
+                paths, data, policy, lock, listener, trash, config, mod_host,
+            )
+            .await
+            .unwrap();
         });
         *serving.lock().unwrap() = Some(handle);
     }
@@ -167,12 +184,14 @@ impl TestDaemon {
         let (paths, data) = (self.paths.clone(), self.data.clone());
         let serving = self.serving.clone();
         let starts = self.starts.clone();
+        let github_api = self.github_api.clone();
         crate::daemon::Starter::new(move || {
-            let (runtime, paths, data, serving) = (
+            let (runtime, paths, data, serving, github_api) = (
                 runtime.clone(),
                 paths.clone(),
                 data.clone(),
                 serving.clone(),
+                github_api.clone(),
             );
             starts.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
@@ -180,7 +199,7 @@ impl TestDaemon {
                 if let Some(old) = old {
                     old.await.unwrap();
                 }
-                Self::serve_in(runtime, paths, data, serving);
+                Self::serve_in(runtime, paths, data, serving, github_api);
             })
         })
     }
@@ -379,6 +398,16 @@ impl Fixture {
 
     /// With the daemon's user `settings.toml` as `settings`, read at start.
     pub fn with_user_settings(settings: Option<&str>) -> Self {
+        Self::with_options(settings, None)
+    }
+
+    /// With the daemon's `mods/search` asking the fake GitHub at
+    /// `github_api` (its base URL, on 127.0.0.1).
+    pub fn with_github_api(github_api: &str) -> Self {
+        Self::with_options(None, Some(github_api.to_owned()))
+    }
+
+    fn with_options(settings: Option<&str>, github_api: Option<String>) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let project = tmp.path().join("demo-project");
         write(&project, ".gitignore", "target/\n");
@@ -402,7 +431,7 @@ impl Fixture {
         }
         let data = tmp.path().join("data");
         install_maven(&data);
-        let daemon = TestDaemon::start(tmp.path().join("run"), data);
+        let daemon = TestDaemon::start_with_github(tmp.path().join("run"), data, github_api);
         Self {
             tmp,
             project,

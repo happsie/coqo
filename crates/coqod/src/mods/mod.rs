@@ -37,6 +37,7 @@ mod git;
 mod host;
 mod modlog;
 mod runtime;
+pub mod search;
 pub mod views;
 
 use std::collections::HashMap;

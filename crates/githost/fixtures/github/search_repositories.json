@@ -1,0 +1,27 @@
+{
+  "total_count": 61,
+  "incomplete_results": false,
+  "items": [
+    {
+      "id": 1001,
+      "full_name": "acme-example/coqo-deploys",
+      "description": "Deploy status beside the chat.",
+      "stargazers_count": 128,
+      "pushed_at": "2026-11-26T09:30:00Z",
+      "html_url": "https://github.com/acme-example/coqo-deploys",
+      "default_branch": "main",
+      "archived": false,
+      "topics": ["coqo-mods"]
+    },
+    {
+      "id": 1002,
+      "full_name": "someone-example/old-notes",
+      "description": null,
+      "stargazers_count": 3,
+      "pushed_at": "2025-02-01T00:00:00Z",
+      "html_url": "https://github.com/someone-example/old-notes",
+      "default_branch": "trunk",
+      "archived": true
+    }
+  ]
+}
