@@ -101,15 +101,93 @@ fn source_and_run_lines_say_where_and_what() {
     let pin = ModPin {
         commit: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2".into(),
         committed_at: "2026-11-30T10:00:00Z".into(),
+        subject: Some("Add the deploy list".into()),
     };
-    assert_eq!(
-        source_line(&git, Some(&pin)),
-        "github.com/acme/coqo-deploys · a1b2c3d"
+    // The year shows only when it isn't this one.
+    assert!(
+        source_line(&git, Some(&pin))
+            .starts_with("github.com/acme/coqo-deploys · a1b2c3d · 30 Nov"),
+        "{}",
+        source_line(&git, Some(&pin))
     );
+    assert!(commit_line(&pin).starts_with("a1b2c3d · 30 Nov"));
+    assert!(commit_line(&pin).ends_with(" · Add the deploy list"));
+    assert_eq!(
+        short_date("1999-01-02T00:00:00Z").as_deref(),
+        Some("2 Jan 1999")
+    );
+    assert_eq!(short_date("yesterday"), None);
     assert_eq!(
         run_line(&["node".into(), "my main.js".into(), "--x".into()]),
         "node \"my main.js\" --x"
     );
+}
+
+#[test]
+fn git_sources_parse_from_the_shorthand_and_urls() {
+    let src = |url: &str, r: Option<&str>, sub: Option<&str>| GitSource {
+        url: url.into(),
+        reference: r.map(str::to_owned),
+        subdir: sub.map(str::to_owned),
+    };
+    let gh = "https://github.com/acme/coqo-deploys.git";
+    for (text, want) in [
+        ("acme/coqo-deploys", src(gh, None, None)),
+        ("acme/coqo-deploys@v1.2.0", src(gh, Some("v1.2.0"), None)),
+        ("acme/coqo-deploys#mod", src(gh, None, Some("mod"))),
+        (
+            "acme/coqo-deploys@main#mods/deploys",
+            src(gh, Some("main"), Some("mods/deploys")),
+        ),
+        ("https://github.com/acme/coqo-deploys", src(gh, None, None)),
+        (
+            "https://github.com/acme/coqo-deploys.git",
+            src(gh, None, None),
+        ),
+        ("github.com/acme/coqo-deploys/", src(gh, None, None)),
+        (
+            "https://github.com/acme/coqo-deploys/tree/main/mods/deploys",
+            src(gh, Some("main"), Some("mods/deploys")),
+        ),
+        (
+            "https://github.com/acme/coqo-deploys/tree/v1",
+            src(gh, Some("v1"), None),
+        ),
+        (
+            "git@gitlab.com:acme/m.git",
+            src("git@gitlab.com:acme/m.git", None, None),
+        ),
+        (
+            "ssh://git@example.com/acme/m.git",
+            src("ssh://git@example.com/acme/m.git", None, None),
+        ),
+        ("file:///srv/m.git", src("file:///srv/m.git", None, None)),
+    ] {
+        assert_eq!(parse_git_source(text, "", ""), Ok(want), "{text}");
+    }
+    // The ref and folder fields win when filled.
+    assert_eq!(
+        parse_git_source("https://git.example.com/m.git", " feature/x ", "/mod/"),
+        Ok(src(
+            "https://git.example.com/m.git",
+            Some("feature/x"),
+            Some("mod")
+        ))
+    );
+    assert_eq!(
+        parse_git_source("acme/m@v1#a", "v2", ""),
+        Ok(src("https://github.com/acme/m.git", Some("v2"), Some("a")))
+    );
+    for bad in [
+        "",
+        "  ",
+        "acme",
+        "https://github.com/acme",
+        "a/b/c",
+        "https://github.com/acme/m/blob/main/x",
+    ] {
+        assert!(parse_git_source(bad, "", "").is_err(), "{bad:?}");
+    }
 }
 
 struct Ui {
@@ -211,6 +289,36 @@ impl Ui {
         });
     }
 
+    fn git_form(&mut self) -> Option<GitForm> {
+        self.cx.read(|cx| self.page.read(cx).git_form().cloned())
+    }
+
+    fn fill_git(&mut self, source: &str, reference: &str, folder: &str) {
+        let page = self.page.clone();
+        let (source, reference, folder) =
+            (source.to_owned(), reference.to_owned(), folder.to_owned());
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                page.update(cx, |page, cx| {
+                    page.set_git_fields(&source, &reference, &folder, window, cx)
+                })
+            })
+            .unwrap();
+    }
+
+    /// A bare repository with the mod at `mods/notes`; its `file://` URL
+    /// and the commit.
+    fn repository(&self) -> (String, String) {
+        use coqo_git::testing::{Fixture as Repo, bare};
+        let work = Repo::init(&self.fixture.tmp.path().join("mod-work"));
+        let remote = bare(&self.fixture.tmp.path().join("mod-remote.git"));
+        work.write("mods/notes/coqo-mod.toml", MANIFEST);
+        work.write("mods/notes/main.js", "// notes\n");
+        let commit = work.commit_all("Notes beside the code");
+        work.git(&["push", "-q", remote.to_str().unwrap(), "main"]);
+        (format!("file://{}", remote.display()), commit)
+    }
+
     fn mod_state(&mut self) -> Option<ModState> {
         self.mods().first().map(|m| m.state)
     }
@@ -282,6 +390,78 @@ fn a_local_folder_is_added_through_the_consent_dialog() {
     }
     assert!(ui.shows("mod-chip-me.scratchpad-workspace.write"));
     assert!(!ui.shows("mod-review-me.scratchpad"));
+}
+
+#[test]
+fn a_git_repository_is_checked_and_installed_at_its_commit() {
+    let mut ui = Ui::open();
+    let (url, commit) = ui.repository();
+    ui.click("mod-install");
+    ui.wait_until(|ui| assert!(ui.shows("mod-install-menu")));
+    ui.click("mod-install-git");
+    ui.wait_until(|ui| assert!(ui.shows("mod-git") && ui.git_form().is_some()));
+    assert!(!ui.shows("mod-install-menu"), "the menu closed");
+    assert!(ui.shows("mod-git-source") && ui.shows("mod-git-ref") && ui.shows("mod-git-folder"));
+
+    // Something that isn't a repository: said in the dialog.
+    ui.fill_git("acme", "", "");
+    ui.click("mod-git-check");
+    ui.wait_until(|ui| assert!(ui.shows("mod-git-error")));
+
+    // The URL and the folder field: Check shows the commit above the
+    // consent content, and nothing is installed yet.
+    ui.fill_git(&url, "", "mods/notes");
+    ui.click("mod-git-check");
+    ui.wait_until(|ui| assert!(ui.dialog().is_some() && ui.shows("mod-consent")));
+    assert!(ui.git_form().is_none() && !ui.shows("mod-git"));
+    let dialog = ui.dialog().unwrap();
+    let pin = dialog.pin.clone().expect("the commit");
+    assert_eq!(pin.commit, commit);
+    assert_eq!(pin.subject.as_deref(), Some("Notes beside the code"));
+    assert!(ui.shows("mod-consent-commit"));
+    assert!(ui.shows("mod-consent-install") && ui.shows("mod-consent-turn-on"));
+    assert!(ui.shows("mod-consent-run"));
+    assert!(ui.mods().is_empty(), "nothing is installed before Install");
+
+    // Install and turn on: installed at that commit with the hash shown.
+    let sha = dialog.consent.consent_sha256.clone();
+    ui.click("mod-consent-turn-on");
+    ui.wait_until(|ui| {
+        assert!(ui.dialog().is_none());
+        let mods = ui.mods();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(
+            mods[0].pin.as_ref().map(|p| p.commit.as_str()),
+            Some(commit.as_str())
+        );
+        let consent = mods[0].consent.as_ref().unwrap();
+        assert!(consent.granted);
+        assert_eq!(consent.consent_sha256, sha);
+        assert_ne!(mods[0].state, ModState::Off);
+    });
+    assert!(ui.shows("mod-source-me.scratchpad"));
+}
+
+#[test]
+fn install_from_git_leaves_the_mod_off() {
+    let mut ui = Ui::open();
+    let (url, commit) = ui.repository();
+    ui.click("mod-install");
+    ui.wait_until(|ui| assert!(ui.shows("mod-install-menu")));
+    ui.click("mod-install-git");
+    ui.wait_until(|ui| assert!(ui.shows("mod-git")));
+    ui.fill_git(&url, "main", "mods/notes");
+    ui.click("mod-git-check");
+    ui.wait_until(|ui| assert!(ui.shows("mod-consent-install")));
+    ui.click("mod-consent-install");
+    ui.wait_until(|ui| {
+        assert!(ui.dialog().is_none());
+        let mods = ui.mods();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].state, ModState::Off);
+        assert_eq!(mods[0].pin.as_ref().unwrap().commit, commit);
+        assert!(!mods[0].consent.as_ref().unwrap().granted);
+    });
 }
 
 #[test]
@@ -600,6 +780,44 @@ fn mods_screenshots() {
                     let mut page = ModsPage::new(window, cx);
                     page.list.value = Some(list);
                     page.dialog = dialog;
+                    page
+                })
+            })
+            .expect("offscreen render");
+            let path = dir.join(format!("mods-settings{what}-{name}.png"));
+            image.save(&path).expect("save png");
+            println!("wrote {}", path.display());
+        }
+    }
+    // The git install dialog, then its consent with the commit.
+    let git = ModSource::Git(GitSource {
+        url: "https://github.com/acme/coqo-tickets.git".into(),
+        reference: Some("v0.2.0".into()),
+        subdir: None,
+    });
+    let mut git_dialog = dialog.clone();
+    git_dialog.target = Target::Install(git.clone());
+    git_dialog.source = git;
+    git_dialog.pin = Some(ModPin {
+        commit: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2".into(),
+        committed_at: "2026-11-30T10:12:00Z".into(),
+        subject: Some("Link tickets to the files they touch".into()),
+    });
+    git_dialog.consent.folder =
+        "/home/me/.local/share/coqo/mods/store/acme.tickets/a1b2c3d4e5f6".into();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for what in ["-git", "-git-consent"] {
+            let (list, git_dialog) = (list.clone(), git_dialog.clone());
+            let image = render_offscreen(appearance, size(900., 1000.), move |window, cx| {
+                cx.new(|cx| {
+                    let mut page = ModsPage::new(window, cx);
+                    page.list.value = Some(list);
+                    if what == "-git" {
+                        page.git = Some(GitForm::default());
+                        page.set_git_fields("acme/coqo-tickets@v0.2.0", "", "", window, cx);
+                    } else {
+                        page.dialog = Some(git_dialog);
+                    }
                     page
                 })
             })

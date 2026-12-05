@@ -8,6 +8,12 @@
 //! says it uses), the source line and, when it isn't running or off, its
 //! state. **Turn on** first shows the consent dialog: what runs, verbatim,
 //! and what the mod asks for. The page follows `mods/changes`.
+//!
+//! **From a git repository…** (#931) asks for the repository
+//! (`owner/repo[@ref][#folder]`, a github.com URL, or any git URL with
+//! optional ref and folder fields); **Check** resolves it to a commit with
+//! `mods/inspect`, and the consent dialog shows that commit above what the
+//! mod runs and asks for, with **Install** and **Install and turn on**.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -15,18 +21,19 @@ use std::pin::Pin;
 use coqo_mods::Permission;
 use coqo_protocol::methods::codes::MOD_CONSENT_MISMATCH;
 use coqo_protocol::methods::mods::{
-    self as mm, EnableParams, IdParams, InspectParams, InstallParams, LocalSource, ModConsent,
-    ModContributions, ModInfo, ModPin, ModPlan, ModSource, ModState, ModsList, ProblemSeverity,
-    RemoveParams,
+    self as mm, EnableParams, GitSource, IdParams, InspectParams, InstallParams, LocalSource,
+    ModConsent, ModContributions, ModInfo, ModPin, ModPlan, ModSource, ModState, ModsList,
+    ProblemSeverity, RemoveParams,
 };
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _,
+        AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
         IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
         StatefulInteractiveElement as _, Styled as _, Task, Window, div, hsla,
         prelude::FluentBuilder as _, px,
     },
+    input::{PromptInput, PromptInputEvent},
     popup,
     widgets::{Icon, TestSupportExt as _, icon, panel, spinner, tooltip},
 };
@@ -193,7 +200,8 @@ pub fn tilde(path: &str) -> String {
 }
 
 /// The source line of a card: `local, unpinned · ~/code/x`, or for a pinned
-/// git mod `github.com/acme/m · a1b2c3d` (#932 completes it).
+/// git mod `github.com/acme/m · a1b2c3d · 30 Nov` (#932 adds how far
+/// behind it is).
 pub fn source_line(source: &ModSource, pin: Option<&ModPin>) -> String {
     match source {
         ModSource::Local(l) => format!("local, unpinned · {}", tilde(&l.path)),
@@ -204,11 +212,131 @@ pub fn source_line(source: &ModSource, pin: Option<&ModPin>) -> String {
                 .trim_start_matches("http://")
                 .trim_end_matches(".git");
             match pin {
-                Some(pin) => format!("{url} · {}", &pin.commit[..pin.commit.len().min(7)]),
+                Some(pin) => {
+                    let mut line = format!("{url} · {}", short_commit(&pin.commit));
+                    if let Some(date) = short_date(&pin.committed_at) {
+                        line.push_str(" · ");
+                        line.push_str(&date);
+                    }
+                    line
+                }
                 None => url.to_owned(),
             }
         }
     }
+}
+
+/// The first 7 digits of a commit.
+pub fn short_commit(commit: &str) -> &str {
+    &commit[..commit.len().min(7)]
+}
+
+/// `30 Nov` for an RFC 3339 time this year, `30 Nov 2025` for another
+/// year; `None` when it isn't one.
+pub fn short_date(rfc3339: &str) -> Option<String> {
+    let year = rfc3339.get(..4)?;
+    let month: usize = rfc3339.get(5..7)?.parse().ok()?;
+    let day: u32 = rfc3339.get(8..10)?.parse().ok()?;
+    let name = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+    .get(month.checked_sub(1)?)?;
+    let now = coqo_mods::rfc3339(std::time::SystemTime::now());
+    Some(if now.starts_with(year) {
+        format!("{day} {name}")
+    } else {
+        format!("{day} {name} {year}")
+    })
+}
+
+/// The commit line above the consent dialog of a git install:
+/// `a1b2c3d · 30 Nov · Add the deploy list`.
+pub fn commit_line(pin: &ModPin) -> String {
+    let mut parts = vec![short_commit(&pin.commit).to_owned()];
+    parts.extend(short_date(&pin.committed_at));
+    parts.extend(pin.subject.clone().filter(|s| !s.is_empty()));
+    parts.join(" · ")
+}
+
+/// What the install dialog's field (and its optional ref and folder
+/// fields, which win when filled) say to install:
+///
+/// - `owner/repo[@ref][#folder]`: a GitHub repository;
+/// - `https://github.com/owner/repo[/tree/<ref>[/<folder>]]` (the ref is
+///   one path part; a branch with `/` goes in the ref field);
+/// - any other git URL (`https://`, `ssh://`, `git@host:path`, `file://`).
+pub fn parse_git_source(text: &str, reference: &str, folder: &str) -> Result<GitSource, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Enter a repository: owner/repo, a github.com URL or a git URL.".into());
+    }
+    let github = |owner: &str, repo: &str| {
+        let repo = repo.strip_suffix(".git").unwrap_or(repo);
+        let plain = |s: &str| {
+            !s.is_empty()
+                && !s.starts_with('.')
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        (plain(owner) && plain(repo)).then(|| format!("https://github.com/{owner}/{repo}.git"))
+    };
+    let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+    let mut parsed = None;
+    let web = ["https://github.com/", "http://github.com/", "github.com/"]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix));
+    if let Some(rest) = web {
+        let rest = rest.split(['?', '#']).next().unwrap_or_default();
+        let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+        if let [owner, repo, more @ ..] = parts.as_slice() {
+            let url = github(owner, repo)
+                .ok_or_else(|| format!("`{text}` is not a GitHub repository."))?;
+            let (r, sub) = match more {
+                [] => (None, None),
+                ["tree", r, sub @ ..] => (Some(r.to_string()), some(&sub.join("/"))),
+                _ => return Err(format!("`{text}` is not a repository or a folder of one.")),
+            };
+            parsed = Some(GitSource {
+                url,
+                reference: r,
+                subdir: sub,
+            });
+        } else {
+            return Err(format!("`{text}` is not a GitHub repository."));
+        }
+    } else if !text.contains("://") && !text.contains(':') && !text.starts_with(['/', '.', '~']) {
+        // owner/repo[@ref][#folder]
+        let (rest, sub) = text
+            .split_once('#')
+            .map_or((text, None), |(a, b)| (a, some(b)));
+        let (repo, r) = rest
+            .split_once('@')
+            .map_or((rest, None), |(a, b)| (a, some(b)));
+        let Some((owner, name)) = repo.split_once('/') else {
+            return Err(format!(
+                "`{text}` is not owner/repo, a github.com URL or a git URL."
+            ));
+        };
+        let url = github(owner, name)
+            .ok_or_else(|| format!("`{text}` is not owner/repo, a github.com URL or a git URL."))?;
+        parsed = Some(GitSource {
+            url,
+            reference: r,
+            subdir: sub,
+        });
+    }
+    let mut source = parsed.unwrap_or_else(|| GitSource {
+        url: text.to_owned(),
+        reference: None,
+        subdir: None,
+    });
+    if let Some(r) = some(reference.trim()) {
+        source.reference = Some(r);
+    }
+    if let Some(f) = some(folder.trim().trim_matches('/')) {
+        source.subdir = Some(f);
+    }
+    Ok(source)
 }
 
 /// The command as it is run, verbatim: arguments with spaces quoted.
@@ -323,15 +451,29 @@ pub struct ModsPage {
     more: Option<String>,
     removing: Option<Removing>,
     dialog: Option<Dialog>,
+    /// The git install dialog, when it is open.
+    git: Option<GitForm>,
+    git_source: Entity<PromptInput>,
+    git_ref: Entity<PromptInput>,
+    git_folder: Entity<PromptInput>,
     /// Why an install, a switch or a remove failed.
     notice: Option<String>,
     _action: Option<Task<()>>,
     _subscriptions: Vec<coqo_ui::gpui::Subscription>,
 }
 
+/// The git install dialog's state; its fields are the page's inputs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GitForm {
+    /// A Check is waiting for the daemon.
+    pub checking: bool,
+    /// Why the last Check failed.
+    pub error: Option<String>,
+}
+
 impl ModsPage {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subscriptions = daemon_list::on_reconnect(
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut subscriptions: Vec<coqo_ui::gpui::Subscription> = daemon_list::on_reconnect(
             |this: &mut Self, cx| {
                 this.follow(cx);
                 this.fetch(cx);
@@ -340,12 +482,29 @@ impl ModsPage {
         )
         .into_iter()
         .collect();
+        let field = |placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| PromptInput::new(placeholder.to_owned(), 1, 1, window, cx))
+        };
+        let git_source = field("owner/repo, a github.com URL, or any git URL", window, cx);
+        let git_ref = field("Branch, tag or commit (optional)", window, cx);
+        let git_folder = field("Folder in the repository (optional)", window, cx);
+        for input in [&git_source, &git_ref, &git_folder] {
+            subscriptions.push(cx.subscribe(input, |this, _, event, cx| match event {
+                PromptInputEvent::Submit => this.check_git(cx),
+                PromptInputEvent::Cancel => this.close_git(cx),
+                _ => {}
+            }));
+        }
         let mut page = Self {
             list: DaemonList::new("the mods"),
             menu: false,
             more: None,
             removing: None,
             dialog: None,
+            git: None,
+            git_source,
+            git_ref,
+            git_folder,
             notice: None,
             _action: None,
             _subscriptions: subscriptions,
@@ -364,6 +523,31 @@ impl ModsPage {
     #[cfg(test)]
     pub fn dialog(&self) -> Option<&Dialog> {
         self.dialog.as_ref()
+    }
+
+    /// The git install dialog, when it is open.
+    #[cfg(test)]
+    pub fn git_form(&self) -> Option<&GitForm> {
+        self.git.as_ref()
+    }
+
+    /// Fill the git install dialog's fields (tests).
+    #[cfg(test)]
+    pub fn set_git_fields(
+        &mut self,
+        source: &str,
+        reference: &str,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (input, text) in [
+            (&self.git_source, source),
+            (&self.git_ref, reference),
+            (&self.git_folder, folder),
+        ] {
+            input.update(cx, |i, cx| i.set_text(text.to_owned(), window, cx));
+        }
     }
 
     /// Show `list` without a daemon (tests).
@@ -465,6 +649,73 @@ impl ModsPage {
         }));
     }
 
+    /// **From a git repository…**: open the git install dialog.
+    fn open_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = false;
+        self.notice = None;
+        self.git = Some(GitForm::default());
+        let focus = coqo_ui::gpui::Focusable::focus_handle(self.git_source.read(cx), cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn close_git(&mut self, cx: &mut Context<Self>) {
+        if self.git.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// **Check**: resolve what the fields say to a commit with
+    /// `mods/inspect`, then show the consent dialog for it.
+    pub fn check_git(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = self.git.as_mut().filter(|f| !f.checking) else {
+            return;
+        };
+        let parsed = parse_git_source(
+            &self.git_source.read(cx).text(cx),
+            &self.git_ref.read(cx).text(cx),
+            &self.git_folder.read(cx).text(cx),
+        );
+        let source = match parsed {
+            Ok(source) => source,
+            Err(e) => {
+                form.error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        form.checking = true;
+        form.error = None;
+        cx.notify();
+        let Some(daemon) = self.daemon(cx) else {
+            if let Some(form) = self.git.as_mut() {
+                form.checking = false;
+            }
+            return;
+        };
+        let inspect = daemon.read(cx).request::<mm::Inspect>(InspectParams {
+            source: ModSource::Git(source),
+        });
+        self._action = Some(cx.spawn(async move |this, cx| {
+            let result = inspect.await;
+            let _ = this.update(cx, |this, cx| {
+                match result.map_err(|e| e.to_string()).and_then(plan_dialog) {
+                    Ok(dialog) => {
+                        this.git = None;
+                        this.dialog = Some(dialog);
+                    }
+                    Err(e) => {
+                        if let Some(form) = this.git.as_mut() {
+                            form.checking = false;
+                            form.error = Some(e);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
     /// The dialog for `target` as the daemon has it now.
     fn load(&mut self, target: Target, cx: &mut Context<Self>) -> Option<Loaded> {
         let daemon = self.daemon(cx)?;
@@ -508,9 +759,20 @@ impl ModsPage {
         }));
     }
 
-    /// **Turn on** in the dialog: send the hash it showed. When the manifest
-    /// changed since, the daemon refuses and the dialog loads again.
+    /// **Turn on** (or **Install and turn on**) in the dialog: send the hash
+    /// it showed. When the manifest changed since, the daemon refuses and
+    /// the dialog loads again.
     pub fn turn_on(&mut self, cx: &mut Context<Self>) {
+        self.submit(true, cx);
+    }
+
+    /// **Install** in the dialog of a git source: install it off, at the
+    /// commit the dialog showed.
+    pub fn install_only(&mut self, cx: &mut Context<Self>) {
+        self.submit(false, cx);
+    }
+
+    fn submit(&mut self, enable: bool, cx: &mut Context<Self>) {
         let Some(dialog) = self.dialog.as_mut().filter(|d| !d.busy) else {
             return;
         };
@@ -518,6 +780,7 @@ impl ModsPage {
         dialog.error = None;
         let target = dialog.target.clone();
         let sha = dialog.consent.consent_sha256.clone();
+        let commit = dialog.pin.as_ref().map(|p| p.commit.clone());
         let Some(daemon) = self.daemon(cx) else {
             return;
         };
@@ -525,8 +788,9 @@ impl ModsPage {
         let request: Pin<Box<dyn Future<Output = Result<ModInfo, DaemonError>>>> = match &target {
             Target::Install(source) => Box::pin(d.request::<mm::Install>(InstallParams {
                 source: source.clone(),
-                enable: true,
-                consent_sha256: Some(sha),
+                enable,
+                consent_sha256: enable.then_some(sha),
+                commit,
             })),
             Target::Enable(id) => Box::pin(d.request::<mm::Enable>(EnableParams {
                 id: id.clone(),
@@ -1021,12 +1285,14 @@ impl ModsPage {
                                                 .test_support()
                                                 .px(px(10.))
                                                 .py(px(5.))
+                                                .rounded(px(8.))
+                                                .cursor_pointer()
                                                 .text_size(t.metrics.text_sm)
-                                                .opacity(0.5)
-                                                .tooltip(|_, cx| {
-                                                    tooltip("Installing from git isn't available yet.", cx)
-                                                })
-                                                .child("From a git repository…"),
+                                                .hover(|d| d.bg(p.surface.hsla()))
+                                                .child("From a git repository…")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_git(window, cx)
+                                                })),
                                         )
                                         .child(
                                             div()
@@ -1061,6 +1327,7 @@ impl ModsPage {
         let t = cx.tokens();
         let p = &t.palette;
         let chips = chips(&d.consent);
+        let git_install = matches!(&d.target, Target::Install(ModSource::Git(_)));
         let of = |tone: Tone| {
             chips
                 .iter()
@@ -1156,8 +1423,48 @@ impl ModsPage {
                 div()
                     .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Turn on {}?", d.name)),
+                    .child(if git_install {
+                        format!("Install {}?", d.name)
+                    } else {
+                        format!("Turn on {}?", d.name)
+                    }),
             )
+            .when_some(d.pin.as_ref().filter(|_| git_install), |card, pin| {
+                card.child(
+                    div()
+                        .id("mod-consent-commit")
+                        .test_support()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(9.))
+                        .bg(p.ground.hsla())
+                        .text_size(t.metrics.text_sm)
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(p.text_muted.hsla())
+                                .child("Commit"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(commit_line(pin)),
+                        )
+                        .tooltip({
+                            let full = format!(
+                                "{}\n{}",
+                                pin.commit,
+                                pin.subject.clone().unwrap_or_default()
+                            );
+                            move |_, cx| tooltip(full.clone(), cx)
+                        }),
+                )
+            })
             .child(
                 div()
                     .id("mod-consent-meta")
@@ -1259,13 +1566,139 @@ impl ModsPage {
                         button("mod-consent-cancel", "Cancel", false, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_dialog(cx))),
                     )
+                    .when(git_install, |row| {
+                        row.child(
+                            button("mod-consent-install", "Install", false, cx)
+                                .on_click(cx.listener(|this, _, _, cx| this.install_only(cx))),
+                        )
+                    })
                     .child(
-                        button("mod-consent-turn-on", "Turn on", true, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.turn_on(cx))),
+                        button(
+                            "mod-consent-turn-on",
+                            if git_install {
+                                "Install and turn on"
+                            } else {
+                                "Turn on"
+                            },
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.turn_on(cx))),
                     ),
             );
         div()
             .id("mod-consent")
+            .test_support()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.))
+            .bg(hsla(0., 0., 0., 0.45))
+            .child(card)
+            .into_any_element()
+    }
+}
+
+impl ModsPage {
+    /// The git install dialog: the repository, an optional ref and folder,
+    /// and **Check**.
+    fn git_view(&self, form: &GitForm, cx: &Context<Self>) -> AnyElement {
+        let t = cx.tokens();
+        let p = &t.palette;
+        let field = |id: &'static str, label: &'static str, input: &Entity<PromptInput>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .flex_1()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .text_size(t.metrics.text_xs)
+                        .text_color(p.text_muted.hsla())
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(9.))
+                        .bg(p.ground.hsla())
+                        .border_1()
+                        .border_color(p.border.hsla())
+                        .text_size(t.metrics.text_sm)
+                        .child(input.clone()),
+                )
+        };
+        let card = popup::popup("mod-git-card", cx)
+            .test_support()
+            .w(px(560.))
+            .max_w(relative_full())
+            .gap(px(10.))
+            .px(px(20.))
+            .py(px(18.))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Install from a git repository"),
+            )
+            .child(
+                div()
+                    .text_size(t.metrics.text_sm)
+                    .text_color(p.text_muted.hsla())
+                    .child("Coqo fetches it with your git and pins one commit. You see what it runs before anything is installed."),
+            )
+            .child(field("mod-git-source", "Repository", &self.git_source))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.))
+                    .child(field("mod-git-ref", "Branch, tag or commit", &self.git_ref))
+                    .child(field("mod-git-folder", "Folder", &self.git_folder)),
+            )
+            .when_some(form.error.clone(), |card, e| {
+                card.child(warn(cx).id("mod-git-error").test_support().child(e))
+            })
+            .child(
+                div()
+                    .mt(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(8.))
+                    .when(form.checking, |row| {
+                        row.child(
+                            div()
+                                .id("mod-git-checking")
+                                .test_support()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .text_size(t.metrics.text_sm)
+                                .text_color(p.text_muted.hsla())
+                                .child(spinner("mod-git-spinner", px(14.), p.sand.hsla()))
+                                .child("Fetching…"),
+                        )
+                    })
+                    .child(
+                        button("mod-git-cancel", "Cancel", false, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.close_git(cx))),
+                    )
+                    .child(
+                        button("mod-git-check", "Check", true, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.check_git(cx))),
+                    ),
+            );
+        div()
+            .id("mod-git")
             .test_support()
             .absolute()
             .top_0()
@@ -1306,12 +1739,13 @@ fn plan_dialog(plan: ModPlan) -> Result<Dialog, String> {
             }
         })
         .collect();
-    Dialog::for_plan(&plan).ok_or_else(|| {
-        format!(
-            "This folder isn't a mod Coqo can load. {}",
-            errors.join(" ")
-        )
-    })
+    let what = match (&plan.source, &plan.pin) {
+        (ModSource::Git(_), Some(pin)) => format!("The commit {}", short_commit(&pin.commit)),
+        (ModSource::Git(_), None) => "This repository".to_owned(),
+        (ModSource::Local(_), _) => "This folder".to_owned(),
+    };
+    Dialog::for_plan(&plan)
+        .ok_or_else(|| format!("{what} isn't a mod Coqo can load. {}", errors.join(" ")))
 }
 
 /// The manifest's errors of a mod, as one line.
@@ -1347,6 +1781,7 @@ impl Render for ModsPage {
             .as_ref()
             .and_then(|l| l.lock_problem.clone());
         let dialog = self.dialog.as_ref().map(|d| self.dialog_view(d, cx));
+        let git = self.git.as_ref().map(|f| self.git_view(f, cx));
         div()
             .id("settings-mods")
             .test_support()
@@ -1394,6 +1829,7 @@ impl Render for ModsPage {
                     })
                     .children(cards),
             )
+            .children(git)
             .children(dialog)
     }
 }

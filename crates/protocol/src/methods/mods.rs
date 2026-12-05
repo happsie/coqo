@@ -287,6 +287,9 @@ pub struct ModPin {
     pub commit: String,
     /// When it was made (RFC 3339).
     pub committed_at: String,
+    /// Its message's first line; given by `mods/inspect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 /// What the upstream check found (#932, which may add to it).
@@ -556,6 +559,11 @@ pub struct InstallParams {
     /// The consent hash the dialog showed; required with `enable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub consent_sha256: Option<String>,
+    /// For a git source: the commit `mods/inspect` showed, 40 hex digits.
+    /// That commit is installed even when the ref moved since. Without it,
+    /// the ref is resolved again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 /// Params of `mods/enable`.

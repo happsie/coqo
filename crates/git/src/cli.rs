@@ -14,7 +14,7 @@ use crate::{ErrorKind, GitError, Repo, Result, check_path};
 
 /// Environment that would point `git` somewhere else than the work tree it
 /// runs in (set when the daemon was started from a git hook, say).
-const REPO_ENV: &[&str] = &[
+pub(crate) const REPO_ENV: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",

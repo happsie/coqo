@@ -8161,6 +8161,13 @@
     "InstallParams3": {
       "description": "Params of `mods/install`.",
       "properties": {
+        "commit": {
+          "description": "For a git source: the commit `mods/inspect` showed, 40 hex digits.\nThat commit is installed even when the ref moved since. Without it,\nthe ref is resolved again.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "consentSha256": {
           "description": "The consent hash the dialog showed; required with `enable`.",
           "type": [
@@ -10280,6 +10287,13 @@
         "committedAt": {
           "description": "When it was made (RFC 3339).",
           "type": "string"
+        },
+        "subject": {
+          "description": "Its message's first line; given by `mods/inspect`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -163,7 +163,7 @@ fn is_unreachable(said: &str) -> bool {
 
 /// The error for a network operation on `remote` that failed saying
 /// `said` (already redacted).
-fn network_error(remote: &str, said: String) -> GitError {
+pub(crate) fn network_error(remote: &str, said: String) -> GitError {
     if is_auth_failure(&said) {
         return GitError::new(
             ErrorKind::Auth,
@@ -195,7 +195,7 @@ fn last_line(text: &str) -> &str {
 
 /// Whether the user set an ssh command of their own in the environment
 /// (`GIT_SSH_COMMAND`, `GIT_SSH`).
-fn own_ssh_in_env() -> bool {
+pub(crate) fn own_ssh_in_env() -> bool {
     ["GIT_SSH_COMMAND", "GIT_SSH"]
         .iter()
         .any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()))
@@ -204,7 +204,7 @@ fn own_ssh_in_env() -> bool {
 /// The environment of a network operation: no terminal prompt, no askpass
 /// program, and ssh in batch mode unless the user has an ssh command of
 /// their own (`own_ssh`).
-fn prompt_free_env(own_ssh: bool) -> Vec<(&'static str, Option<&'static OsStr>)> {
+pub(crate) fn prompt_free_env(own_ssh: bool) -> Vec<(&'static str, Option<&'static OsStr>)> {
     let mut env: Vec<(&str, Option<&OsStr>)> = vec![
         ("GIT_TERMINAL_PROMPT", Some(OsStr::new("0"))),
         // Set but empty: git skips GIT_ASKPASS, core.askPass and
@@ -237,6 +237,26 @@ pub fn is_ssh_url(url: &str) -> bool {
     }
 }
 
+/// Refuse a repository URL `git` must not be handed: empty, option-like
+/// (`-…`), with whitespace or control characters, or a transport that runs
+/// a command (`ext::`, `fd::`). The error shows it [redacted](redact).
+pub fn check_remote_url(url: &str) -> Result<()> {
+    let lower = url.trim().to_ascii_lowercase();
+    if url.trim().is_empty()
+        || url.starts_with('-')
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+        // Transports that run commands.
+        || lower.starts_with("ext::")
+        || lower.starts_with("fd::")
+    {
+        return Err(GitError::new(
+            ErrorKind::Invalid,
+            format!("not a repository URL: {}", redact(url)),
+        ));
+    }
+    Ok(())
+}
+
 /// What a clone made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cloned {
@@ -252,16 +272,7 @@ impl Git {
     /// (`owner/repo`), never by its URL.
     pub fn clone_repo(&self, url: &str, dest: &Path, name: &str) -> Result<Cloned> {
         let invalid = |m: String| GitError::new(ErrorKind::Invalid, m);
-        let lower = url.trim().to_ascii_lowercase();
-        if url.trim().is_empty()
-            || url.starts_with('-')
-            || url.chars().any(|c| c.is_whitespace() || c.is_control())
-            // Transports that run commands.
-            || lower.starts_with("ext::")
-            || lower.starts_with("fd::")
-        {
-            return Err(invalid(format!("not a repository URL: {}", redact(url))));
-        }
+        check_remote_url(url)?;
         if !dest.is_absolute() {
             return Err(invalid(format!("{} is not absolute", dest.display())));
         }
@@ -870,15 +881,15 @@ impl Repo {
 }
 
 /// A network operation's output, already [redacted](redact).
-struct RedactedOutput {
-    success: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct RedactedOutput {
+    pub(crate) success: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
     failure: String,
 }
 
 impl RedactedOutput {
-    fn of(out: &Output) -> Self {
+    pub(crate) fn of(out: &Output) -> Self {
         Self {
             success: out.status.success(),
             stdout: redact(&String::from_utf8_lossy(&out.stdout)),
@@ -888,7 +899,7 @@ impl RedactedOutput {
     }
 
     /// What it said when it failed.
-    fn said(&self) -> String {
+    pub(crate) fn said(&self) -> String {
         self.failure.clone()
     }
 }

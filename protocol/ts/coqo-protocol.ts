@@ -2810,6 +2810,8 @@ export type InstallParams2 = {
 
 /** Params of `mods/install`. */
 export type InstallParams3 = {
+  /** For a git source: the commit `mods/inspect` showed, 40 hex digits. That commit is installed even when the ref moved since. Without it, the ref is resolved again. */
+  commit?: string | null;
   /** The consent hash the dialog showed; required with `enable`. */
   consentSha256?: string | null;
   /** Turn it on too. */
@@ -3450,6 +3452,8 @@ export type ModPin = {
   commit: string;
   /** When it was made (RFC 3339). */
   committedAt: string;
+  /** Its message's first line; given by `mods/inspect`. */
+  subject?: string | null;
 };
 
 /** Result of `mods/inspect`: what installing would do. */
