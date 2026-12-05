@@ -54,7 +54,22 @@ The child's status card adds one line above the state pill: "Started by *Release
 
 ## In the agents overview
 
-Children are listed under their parent: the parent's row first, then its children indented 16 px with a hairline guide, and "3 agents started by *Release prep*" when the group is collapsed. Children whose parent is closed are listed on their own, as before, with "Started by *…*" in their meta line.
+Children are listed under their parent: the parent's row first, then its children indented 16 px with a hairline guide, and "3 agents started by *Release prep*" in `text_label` / `text_subtle` (the title in italics) on a line under the parent's row. The line has a chevron, down while the children are listed and right when they are folded away, and a click on it folds or unfolds them. Folded, the line is all that is left of them. A child that started others has the same line under its own row, counting everything below it. Children whose parent is closed are listed on their own, as before, with "Started by *…*" in their meta line; the parent's title is known after a restart too (the UI reads closed sessions once when it finds such a parent).
+
+![The agents overview with Release prep's three children listed and Docs sweep's folded away, dark](screenshots/agents-nested-dark.png)
+
+![The same, light](screenshots/agents-nested-light.png)
+
+## Screenshots
+
+![A parent's session panel with the team card, grouped by project, dark](screenshots/team-dark.png)
+
+![The same, light](screenshots/team-light.png)
+
+![A child's status card with "Started by Release prep", dark](screenshots/started-by-dark.png)
+
+![The same, light](screenshots/started-by-light.png)
+
 
 ## Light appearance
 

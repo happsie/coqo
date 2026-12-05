@@ -4828,3 +4828,240 @@ fn a_file_or_folder_dragged_from_the_tree_is_mentioned() {
         ]
     );
 }
+
+/// Renders the team card (a parent that started three agents in two
+/// projects), the "Started by" line of a child, and the agents overview
+/// with the children nested (and one group folded away) as
+/// `coqo-team-<appearance>.png`, `coqo-started-by-<appearance>.png` and
+/// `coqo-agents-nested-<appearance>.png` in `$COQO_SHOT_DIR` (default: the
+/// system temp dir). Needs a GPU:
+/// `cargo test -p coqo -- --ignored team_screenshots`.
+#[test]
+#[ignore = "needs a GPU; run manually"]
+fn team_screenshots() {
+    use coqo_agents::model::{
+        AcceptanceCriterion, AgentStatus, CriterionAuthor, CriterionStatus, SessionId,
+    };
+    use coqo_protocol::methods::workspace::{
+        ProjectInfo, RootId, WorkspaceId, WorkspaceInfo, WorkspaceRoot,
+    };
+    use coqo_ui::test::render_offscreen;
+
+    use crate::{
+        activity::AgentActivity, agents::view::AgentsTab, branches::WorkspaceBranches,
+        workspace::KnownWorkspaces,
+    };
+
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let now = crate::alerts::now_ms();
+    let minute = 60_000;
+    let ws = |id: &str, name: &str, project: &str| WorkspaceInfo {
+        id: WorkspaceId(id.into()),
+        name: name.into(),
+        roots: vec![WorkspaceRoot {
+            id: RootId(0),
+            path: format!("/home/you/code/{name}"),
+            name: name.into(),
+        }],
+        created_at: 1,
+        last_opened_at: 1,
+        open: true,
+        project: Some(ProjectInfo {
+            id: format!("/home/you/code/{project}/.git"),
+            name: project.into(),
+            main_worktree: Some(format!("/home/you/code/{project}")),
+        }),
+        rail_position: None,
+        home: false,
+    };
+    let workspaces = vec![
+        ws("ws-home", "Home", "home"),
+        ws("ws-shop", "shop-checkout-bump", "shop"),
+        ws("ws-api", "api-version-bump", "api"),
+        ws("ws-docs", "docs-sweep", "docs"),
+    ];
+    let session =
+        |id: &str, ws: &str, title: &str, state: AgentState, mins: i64, parent: Option<&str>| {
+            SessionInfo {
+                id: SessionId(id.into()),
+                provider: "claude-acp".into(),
+                workspace: Some(ws.into()),
+                cwd: "/work".into(),
+                title: Some(title.into()),
+                state,
+                state_reason: None,
+                state_since: Some(now - mins * minute),
+                status: None,
+                criteria: Vec::new(),
+                tool_use: Vec::new(),
+                worktrees: Vec::new(),
+                editor_tools: None,
+                editor_tools_reason: None,
+                skeleton_mode: None,
+                mode: Some("default".into()),
+                closed: false,
+                created_at: 1,
+                updated_at: now - mins * minute,
+                parent: parent.map(|p| SessionId(p.into())),
+            }
+        };
+    let with_status = |mut i: SessionInfo, text: &str| {
+        i.status = Some(AgentStatus {
+            text: text.into(),
+            state: None,
+            progress: None,
+            turn: Some(1),
+            updated_at: i.updated_at,
+        });
+        i
+    };
+    let mut c1 = with_status(
+        session(
+            "c1",
+            "ws-shop",
+            "Bump the checkout version",
+            AgentState::Working,
+            12,
+            Some("p1"),
+        ),
+        "Updating the changelog",
+    );
+    c1.criteria = (0..4)
+        .map(|n| AcceptanceCriterion {
+            id: format!("AC{n}"),
+            text: format!("AC{n}"),
+            status: if n < 2 {
+                CriterionStatus::Met
+            } else {
+                CriterionStatus::Pending
+            },
+            evidence: Vec::new(),
+            changed_by: CriterionAuthor::Agent,
+            updated_at: 1,
+        })
+        .collect();
+    let mut c2 = session(
+        "c2",
+        "ws-api",
+        "Bump the API version",
+        AgentState::NeedsInput,
+        4,
+        Some("p1"),
+    );
+    c2.state_reason = Some("which cache?".into());
+    let c3 = with_status(
+        session(
+            "c3",
+            "ws-shop",
+            "Tag the release",
+            AgentState::Done,
+            30,
+            Some("p1"),
+        ),
+        "Tagged v2.4.0",
+    );
+    let sessions = vec![
+        session(
+            "p1",
+            "ws-home",
+            "Release prep",
+            AgentState::Working,
+            40,
+            None,
+        ),
+        c1.clone(),
+        c2,
+        c3,
+        session("p2", "ws-home", "Docs sweep", AgentState::Working, 90, None),
+        session(
+            "d1",
+            "ws-docs",
+            "Fix the install page",
+            AgentState::Done,
+            80,
+            Some("p2"),
+        ),
+        session(
+            "d2",
+            "ws-docs",
+            "Fix the CLI reference",
+            AgentState::Working,
+            70,
+            Some("p2"),
+        ),
+        session(
+            "d3",
+            "ws-docs",
+            "Check the links",
+            AgentState::Done,
+            60,
+            Some("p2"),
+        ),
+    ];
+    let parent = sessions[0].clone();
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for shot in ["team", "started-by", "agents-nested"] {
+            let (workspaces, sessions, parent, c1) = (
+                workspaces.clone(),
+                sessions.clone(),
+                parent.clone(),
+                c1.clone(),
+            );
+            let image = render_offscreen(appearance, size(1440., 900.), move |window, cx| {
+                workspace::init(None, cx);
+                crate::shell::init(cx);
+                let known = KnownWorkspaces::global(cx).unwrap();
+                known.update(cx, |k, cx| k.set_for_tests(workspaces.clone(), cx));
+                let activity = AgentActivity::global(cx).unwrap();
+                activity.update(cx, |a, cx| a.set_for_tests(sessions.clone(), cx));
+                let branches = WorkspaceBranches::global(cx);
+                branches.update(cx, |b, cx| {
+                    b.set_for_tests(
+                        &WorkspaceId("ws-shop".into()),
+                        Some("release/checkout-bump"),
+                        cx,
+                    );
+                    b.set_for_tests(&WorkspaceId("ws-api".into()), Some("release/api-bump"), cx);
+                });
+                let store = Rc::new(MemoryLayoutStore::default());
+                cx.new(|cx| {
+                    let mut shell = Shell::new(store, DEFAULT_WORKSPACE, window, cx);
+                    shell.workspaces().update(cx, |w, cx| {
+                        w.set_current_for_tests(workspaces[1].clone(), cx)
+                    });
+                    if shot == "agents-nested" {
+                        shell.show_agents(window, cx);
+                        let dock = shell.dock().clone();
+                        let tab = {
+                            let dock = dock.read(cx);
+                            dock.tree()
+                                .tabs()
+                                .into_iter()
+                                .find_map(|t| dock.tab(t.id)?.downcast::<AgentsTab>())
+                        };
+                        if let Some(tab) = tab {
+                            tab.update(cx, |tab, cx| tab.toggle_group(&SessionId("p2".into()), cx));
+                        }
+                        return shell;
+                    }
+                    let shown = if shot == "team" { parent } else { c1 };
+                    let chat = cx.new(|cx| {
+                        let mut chat = ChatTab::new(shown.id.clone(), window, cx);
+                        chat.set_preview(shown, "Claude Code", cx);
+                        chat
+                    });
+                    shell.dock().update(cx, |dock, cx| {
+                        dock.open_tab(coqo_ui::dock::AnyTab::new(chat), window, cx);
+                    });
+                    shell
+                })
+            })
+            .expect("offscreen render");
+            let path = dir.join(format!("coqo-{shot}-{name}.png"));
+            image.save(&path).expect("save png");
+            println!("wrote {}", path.display());
+        }
+    }
+}

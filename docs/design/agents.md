@@ -63,3 +63,11 @@ This doc covers one place to see every agent session in every workspace, and the
   - **Chips:** up to four sessions, each with its state dot, title and workspace. Clicking a chip opens that session.
   - **Alerts link:** "3 unread alerts" opens the alert center.
   - **Buttons:** **Go to the first one** (primary) opens the session that needs you most and hides the banner. **Dismiss** only hides the banner.
+
+## Children nested under their parent
+
+A session that started others has its children listed under it, or folded into one line "3 agents started by *<parent>*" (see [home.md](home.md#in-the-agents-overview)).
+
+![The agents overview with nested children, dark](screenshots/agents-nested-dark.png)
+
+![The same, light](screenshots/agents-nested-light.png)

@@ -839,6 +839,16 @@ fn a_done_session_that_published_a_walkthrough_offers_it() {
 impl Fixture {
     /// Start an idle session titled `title` in `ws`, started by `parent`
     /// if there is one.
+    fn close_session(&self, session: &SessionId) {
+        let session = session.clone();
+        self.daemon.with_client(async move |client| {
+            client
+                .request::<agm::Close>(agm::SessionParams { session })
+                .await
+                .unwrap();
+        });
+    }
+
     fn start_idle(&self, ws: &WorkspaceInfo, title: &str, parent: Option<&SessionId>) -> SessionId {
         let cwd = ws.roots[0].path.clone();
         let (ws, title, parent) = (ws.id.0.clone(), title.to_owned(), parent.cloned());
@@ -927,6 +937,22 @@ fn a_team_shows_in_the_parents_panel_and_nests_in_the_overview() {
     assert_eq!(team.len(), 2);
     assert!(team.contains(&in_a) && team.contains(&in_b));
 
+    // A row's second line names the branch the worktree has checked out
+    // (from the shared cache, not the folder's name).
+    ui.cx.update(|cx| {
+        let branches = crate::branches::WorkspaceBranches::global(cx);
+        branches.update(cx, |b, cx| {
+            b.set_for_tests(&a.id, Some("feature/checkout-bump"), cx);
+        });
+    });
+    ui.cx.read(|cx| {
+        let info = crate::activity::AgentActivity::global(cx)
+            .and_then(|act| act.read(cx).info(&in_a).cloned())
+            .unwrap();
+        let line = tab.read(cx).team_facts(&info, cx);
+        assert!(line.starts_with("feature/checkout-bump"), "{line}");
+    });
+
     // A click on the row of the child in B opens its chat in B.
     let row = team.iter().position(|id| id == &in_b).unwrap();
     ui.click(("chat-team-row", row));
@@ -976,6 +1002,51 @@ fn a_team_shows_in_the_parents_panel_and_nests_in_the_overview() {
     let at = rows.iter().position(|id| id == &parent).unwrap();
     assert!(ui.shows(("agents-child", at + 1)));
     assert!(ui.shows(("agents-child", at + 2)));
+
+    // The parent's line says how many it started; a click folds them away,
+    // and the line still reads the same.
+    ui.cx.read(|cx| {
+        assert_eq!(
+            tab.read(cx).group_line(&parent, cx).as_deref(),
+            Some("2 agents started by Release prep")
+        );
+        assert_eq!(tab.read(cx).group_line(&alone, cx), None);
+    });
+    ui.click(("agents-group", at));
+    ui.wait_for("the group to fold", |ui| ui.rows().len() == 2);
+    ui.cx.read(|cx| {
+        assert!(tab.read(cx).is_collapsed(&parent));
+        assert_eq!(
+            tab.read(cx).group_line(&parent, cx).as_deref(),
+            Some("2 agents started by Release prep")
+        );
+    });
+    assert!(!ui.shows(("agents-child", at + 1)));
+    assert!(ui.shows(("agents-group", at)));
+    ui.click(("agents-group", at));
+    ui.wait_for("the group to open", |ui| ui.rows().len() == 4);
+}
+
+#[test]
+fn a_closed_parents_title_is_known_after_a_restart() {
+    let fixture = Fixture::new(&ScriptedProvider::new());
+    let a = fixture.open_workspace(&fixture.a);
+    let parent = fixture.start_idle(&a, "Release prep", None);
+    let child = fixture.start_idle(&a, "Bump the version", Some(&parent));
+    fixture.close_session(&parent);
+
+    // A UI that starts now never saw the parent open.
+    let mut ui = open_ui(&fixture, Rc::new(MemoryLastSeen::at(None)));
+    ui.wait_for("the closed parent's title", |ui| {
+        ui.cx.read(|cx| {
+            crate::activity::AgentActivity::global(cx).is_some_and(|a| {
+                let a = a.read(cx);
+                a.info(&child).is_some()
+                    && a.info(&parent).is_none()
+                    && a.title_of(&parent) == Some("Release prep")
+            })
+        })
+    });
 }
 
 fn info_of(cx: &App, tab: &Entity<AgentsTab>, id: &SessionId) -> SessionInfo {

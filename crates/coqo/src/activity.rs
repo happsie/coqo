@@ -19,9 +19,14 @@ use coqo_protocol::methods::{
     },
     workspace::WorkspaceId,
 };
-use coqo_ui::gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};
+use coqo_ui::gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task,
+};
 
-use crate::resume::{Resumable, Update};
+use crate::{
+    daemon::Daemon,
+    resume::{Resumable, Update},
+};
 
 /// Every open agent session, kept current. See the module docs.
 pub struct AgentActivity {
@@ -33,6 +38,8 @@ pub struct AgentActivity {
     loaded: bool,
     _feed: Entity<Resumable<SessionList, SessionInfo>>,
     _subscription: Subscription,
+    /// The read of closed parents' titles, while it runs.
+    _closed_titles: Option<Task<()>>,
     /// The sessions were set by [`AgentActivity::set_for_tests`]: the
     /// daemon's don't replace them.
     #[cfg(test)]
@@ -116,6 +123,7 @@ impl AgentActivity {
                         .map(|s| (s.id.clone(), s.clone()))
                         .collect();
                     this.loaded = true;
+                    this.fetch_closed_titles(cx);
                     cx.emit(ActivityEvent::Listed);
                 }
                 Update::Event(event) => this.apply(event.event.clone(), cx),
@@ -128,9 +136,50 @@ impl AgentActivity {
             loaded: false,
             _feed: feed,
             _subscription: subscription,
+            _closed_titles: None,
             #[cfg(test)]
             fixed_for_tests: false,
         }
+    }
+
+    /// Learn the titles of parents that closed before this run of the UI
+    /// (so "Started by" names them after a restart): the open list lacks
+    /// them, so, when an open session has such a parent, read the closed
+    /// sessions once. Never one request per session.
+    fn fetch_closed_titles(&mut self, cx: &mut Context<Self>) {
+        let missing: Vec<SessionId> = self
+            .sessions
+            .values()
+            .filter_map(|s| s.parent.clone())
+            .filter(|p| !self.sessions.contains_key(p) && !self.titles.contains_key(p))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+            return;
+        };
+        let list = daemon.read(cx).request::<List>(ListSessionsParams {
+            include_closed: true,
+            ..ListSessionsParams::default()
+        });
+        self._closed_titles = Some(cx.spawn(async move |this, cx| {
+            let Ok(list) = list.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                for s in list.sessions {
+                    if !missing.contains(&s.id) {
+                        continue;
+                    }
+                    if let Some(title) = s.title.filter(|t| !t.trim().is_empty()) {
+                        this.titles.entry(s.id).or_insert(title);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// The app's activity, once [`init`] ran.

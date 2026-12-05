@@ -34,6 +34,7 @@ use super::ChatTab;
 use crate::{
     activity::{AgentActivity, since},
     agents::{AgentTarget, elapsed, title},
+    branches::WorkspaceBranches,
     chat::state_color,
     shell::Shell,
     skeleton_status::{WorkspaceSkeletons, skeletons_for},
@@ -46,6 +47,8 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Team {
     stores: HashMap<WorkspaceId, Stores>,
+    /// The branches of the children's workspaces, shared by the app.
+    branches: Option<Entity<WorkspaceBranches>>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -113,10 +116,21 @@ impl ChatTab {
 
     /// Follow the skeletons and walkthroughs of the children's workspaces.
     pub(super) fn sync_team(&mut self, cx: &mut Context<Self>) {
-        for child in self.team(cx) {
+        let team = self.team(cx);
+        if !team.is_empty() && self.team.branches.is_none() {
+            let branches = WorkspaceBranches::global(cx);
+            self.team
+                .subscriptions
+                .push(cx.observe(&branches, |_, _, cx| cx.notify()));
+            self.team.branches = Some(branches);
+        }
+        for child in team {
             let Some(id) = child.workspace.map(WorkspaceId) else {
                 continue;
             };
+            if let Some(branches) = &self.team.branches {
+                branches.update(cx, |b, cx| b.ensure(&id, cx));
+            }
             if self.team.stores.contains_key(&id) {
                 continue;
             }
@@ -169,8 +183,10 @@ impl ChatTab {
         let (p, m) = (&t.palette, &t.metrics);
         let now = (self.clock)();
         let known = KnownWorkspaces::global(cx);
-        // The project's name, and the worktree's (its branch's, as the rail
-        // shows it).
+        // The project's name, and the branch the child's worktree has
+        // checked out (read once per repository, see `WorkspaceBranches`;
+        // blank until it is read).
+        let branches = self.team.branches.as_ref().map(|b| b.read(cx));
         let place = |child: &SessionInfo| -> (String, String) {
             let info = child
                 .workspace
@@ -181,7 +197,10 @@ impl ChatTab {
                     w.project
                         .as_ref()
                         .map_or_else(|| w.name.clone(), |p| p.name.clone()),
-                    w.name.clone(),
+                    branches
+                        .and_then(|b| b.get(&w.id))
+                        .map(str::to_owned)
+                        .unwrap_or_default(),
                 ),
                 None => (String::new(), String::new()),
             }
@@ -241,17 +260,9 @@ impl ChatTab {
         Some(card.into_any_element())
     }
 
-    fn render_team_row(
-        &self,
-        ix: usize,
-        child: &SessionInfo,
-        branch: &str,
-        now: i64,
-        cx: &App,
-    ) -> AnyElement {
-        let t = cx.tokens();
-        let (p, m) = (&t.palette, &t.metrics);
-        let waiting = child.state.needs_attention();
+    /// A row's second line, in pieces: `branch`, the status line, the
+    /// criteria and the stage.
+    fn facts(&self, child: &SessionInfo, branch: &str, cx: &App) -> Vec<String> {
         let status = child.status.as_ref().map(|s| match s.progress {
             Some(pr) => format!("{} · {} of {}", s.text, pr.current, pr.total),
             None => s.text.clone(),
@@ -269,6 +280,34 @@ impl ChatTab {
             facts.push(format!("criteria {met}/{}", child.criteria.len()));
         }
         facts.extend(self.stage_of(child, cx).map(str::to_owned));
+        facts
+    }
+
+    /// What the team card's second line says for `child` (a test hook).
+    #[cfg(test)]
+    pub(crate) fn team_facts(&self, child: &SessionInfo, cx: &App) -> String {
+        let branch = child
+            .workspace
+            .clone()
+            .map(WorkspaceId)
+            .zip(self.team.branches.as_ref())
+            .and_then(|(id, b)| b.read(cx).get(&id).map(str::to_owned))
+            .unwrap_or_default();
+        self.facts(child, &branch, cx).join(" · ")
+    }
+
+    fn render_team_row(
+        &self,
+        ix: usize,
+        child: &SessionInfo,
+        branch: &str,
+        now: i64,
+        cx: &App,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        let (p, m) = (&t.palette, &t.metrics);
+        let waiting = child.state.needs_attention();
+        let facts = self.facts(child, branch, cx);
         let reason = waiting.then(|| {
             let reason = child.state_reason.clone().filter(|r| !r.is_empty());
             match (child.state, reason) {
