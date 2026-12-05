@@ -63,7 +63,7 @@ pub struct ThemesPage {
     /// The theme whose Delete was clicked once.
     confirm_delete: Option<String>,
     /// The open editor (#812), instead of the list.
-    editing: Option<Entity<ThemeEditor>>,
+    editing: Option<(Entity<ThemeEditor>, Subscription)>,
     /// Why the last action failed.
     error: Option<String>,
     /// The open "Install from URL" field (#813).
@@ -150,21 +150,21 @@ impl ThemesPage {
         self.error = None;
         super::choose(id, cx);
         let editor = cx.new(|cx| ThemeEditor::new(&entry, window, cx));
-        self._subscriptions
-            .push(cx.subscribe(&editor, |this, _, event, cx| match event {
-                EditorEvent::Close => {
-                    this.editing = None;
-                    cx.notify();
-                }
-            }));
-        self.editing = Some(editor);
+        // Kept next to the editor so both go when it closes.
+        let subscription = cx.subscribe(&editor, |this, _, event, cx| match event {
+            EditorEvent::Close => {
+                this.editing = None;
+                cx.notify();
+            }
+        });
+        self.editing = Some((editor, subscription));
         cx.notify();
     }
 
     /// The open editor.
     #[cfg(test)]
     pub fn editor(&self) -> Option<Entity<ThemeEditor>> {
-        self.editing.clone()
+        self.editing.as_ref().map(|(e, _)| e.clone())
     }
 
     /// Show the URL field, focused.
@@ -227,6 +227,17 @@ impl ThemesPage {
             })
             .ok();
         }));
+        cx.notify();
+    }
+
+    /// Close the URL field. Dropping the fetch stops an install in flight
+    /// before it saves or applies anything.
+    fn cancel_install(&mut self, cx: &mut Context<Self>) {
+        self.install = None;
+        if self.busy.as_deref() == Some(INSTALLING) {
+            self._fetch = None;
+            self.busy = None;
+        }
         cx.notify();
     }
 
@@ -521,7 +532,7 @@ fn detail(entry: &Entry) -> String {
 
 impl Render for ThemesPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(editor) = self.editing.clone() {
+        if let Some(editor) = self.editing.as_ref().map(|(e, _)| e.clone()) {
             let fill = cx.tokens().palette.panel;
             return panel(fill, cx)
                 .id("settings-themes")
@@ -692,8 +703,7 @@ impl Render for ThemesPage {
                                 .cursor_pointer()
                                 .child("Cancel")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.install = None;
-                                    cx.notify();
+                                    this.cancel_install(cx);
                                 })),
                         ),
                 )
@@ -774,5 +784,77 @@ impl Render for ThemesPage {
                             .child(themes.dir().display().to_string()),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use coqo_ui::Appearance;
+    use coqo_ui::gpui::{Bounds, Point, WindowBounds, WindowOptions, px, size};
+    use coqo_ui::test::TestAppContext;
+
+    use super::*;
+
+    #[test]
+    fn cancelling_an_install_stops_it_before_it_saves() {
+        let mut cx = TestAppContext::single();
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = futures::channel::oneshot::channel::<String>();
+        let rx = Rc::new(RefCell::new(Some(rx)));
+        cx.update(|cx| {
+            coqo_ui::init(Appearance::Dark, cx);
+            super::super::init_at(dir.path().to_owned(), cx);
+            super::super::install::set_fetch(
+                Rc::new(move |_, cx| {
+                    let rx = rx.borrow_mut().take().unwrap();
+                    cx.spawn(async move |_| rx.await.map_err(|e| e.to_string()))
+                }),
+                cx,
+            );
+        });
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(800.), px(600.)),
+            })),
+            ..Default::default()
+        };
+        let (window, page) = cx.update(|cx| {
+            let mut page = None;
+            let (window, _) = coqo_ui::open_window(options, cx, |window, cx| {
+                let entity = cx.new(|cx| ThemesPage::new(window, cx));
+                page = Some(entity.clone());
+                entity
+            })
+            .unwrap();
+            (window, page.unwrap())
+        });
+        cx.update_window(window, |_, window, cx| {
+            page.update(cx, |p, cx| {
+                p.open_install(window, cx);
+                let input = p.install_input().unwrap();
+                input.update(cx, |i, cx| {
+                    i.set_text("https://example.com/t/nord.toml", window, cx)
+                });
+                p.start_install(cx);
+            });
+        })
+        .unwrap();
+        assert_eq!(
+            cx.read(|cx| page.read(cx).busy.clone()).as_deref(),
+            Some(INSTALLING)
+        );
+        cx.update(|cx| page.update(cx, |p, cx| p.cancel_install(cx)));
+        // The dropped fetch is torn down before the answer arrives.
+        cx.run_until_parked();
+        tx.send("name = \"Nord-ish\"\n[colors]\npanel = \"#2E3440\"\n".into())
+            .ok();
+        cx.run_until_parked();
+        assert!(cx.read(|cx| page.read(cx).busy.is_none()));
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        assert!(files.is_empty(), "nothing was saved: {files:?}");
     }
 }

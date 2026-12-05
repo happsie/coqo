@@ -125,7 +125,18 @@ pub fn open_with(dock: &Entity<Dock>, params: SpawnParams, window: &mut Window, 
             let info = match started.await {
                 Ok(Ok(info)) => info,
                 Ok(Err(error)) => {
-                    eprintln!("coqo: couldn't start a terminal: {error}");
+                    // No tab to show it in, so say it in a message.
+                    cx.update(|window, cx| {
+                        // The answer doesn't matter.
+                        drop(window.prompt(
+                            gpui::PromptLevel::Warning,
+                            "Couldn't start the terminal",
+                            Some(&error),
+                            &["OK"],
+                            cx,
+                        ));
+                    })
+                    .ok();
                     return;
                 }
                 Err(_) => return,

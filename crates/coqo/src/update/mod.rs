@@ -258,6 +258,11 @@ impl Updates {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn set_busy_for_tests(&mut self, busy: Option<Busy>) {
+        self.busy = busy;
+    }
+
     fn daemon(cx: &App) -> Option<Entity<Daemon>> {
         Daemon::global(cx).filter(|d| d.read(cx).is_connected())
     }
@@ -328,6 +333,9 @@ impl Updates {
 
     /// "Check for updates": ask the daemon to check now.
     pub fn check(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         let Some(daemon) = Self::daemon(cx) else {
             self.error = Some("Not connected to coqod".into());
             cx.notify();
@@ -354,6 +362,11 @@ impl Updates {
     /// "Update and restart": swap the update in through the daemon, then
     /// relaunch on it.
     pub fn install(&mut self, cx: &mut Context<Self>) {
+        // One request at a time: replacing `_request` would drop the
+        // install's relaunch while the daemon still swaps the binaries in.
+        if self.busy.is_some() {
+            return;
+        }
         let Some(root) = self.install.root().map(|r| r.display().to_string()) else {
             self.error = Some("Running a development build: nothing to install into".into());
             cx.notify();
@@ -409,6 +422,9 @@ impl Updates {
     /// **Restart now**: the first time while turns run it only asks; then
     /// it restarts the daemon at once.
     pub fn restart_now(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         let running = self
             .status
             .as_ref()

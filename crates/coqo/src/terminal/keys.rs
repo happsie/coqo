@@ -33,6 +33,13 @@ fn tilde_key(k: &Keystroke, n: u8) -> String {
 /// The bytes for `k`, or `None` if the terminal doesn't take it (keys with
 /// the platform modifier are the app's: copy, paste, close).
 pub fn encode(k: &Keystroke, modes: &Modes) -> Option<String> {
+    encode_for(k, modes, cfg!(target_os = "macos"))
+}
+
+/// [`encode`] for a given platform. On macOS, Option composes characters
+/// (`|`, `@`, `[`... on Nordic and German layouts), so a typed character
+/// that differs from the bare key is sent as is, not as an ESC chord.
+fn encode_for(k: &Keystroke, modes: &Modes, macos: bool) -> Option<String> {
     let m = &k.modifiers;
     if m.platform {
         return None;
@@ -99,7 +106,12 @@ pub fn encode(k: &Keystroke, modes: &Modes) -> Option<String> {
                 }
             })
         })?;
-    Some(if m.alt { format!("\x1b{text}") } else { text })
+    let composed = macos && k.key_char.as_deref().is_some_and(|c| c != k.key);
+    Some(if m.alt && !composed {
+        format!("\x1b{text}")
+    } else {
+        text
+    })
 }
 
 /// F1–F4: `SS3 X`, or `CSI 1;m X` with modifiers.
@@ -151,6 +163,36 @@ mod tests {
 
     fn enc(s: &'static str) -> Option<String> {
         encode(&key(s), &Modes::default())
+    }
+
+    #[test]
+    fn option_composed_characters_are_sent_as_typed_on_macos() {
+        let pipe = Keystroke {
+            modifiers: coqo_ui::gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            key: "7".into(),
+            key_char: Some("|".into()),
+        };
+        assert_eq!(
+            encode_for(&pipe, &Modes::default(), true).as_deref(),
+            Some("|")
+        );
+        assert_eq!(
+            encode_for(&pipe, &Modes::default(), false).as_deref(),
+            Some("\x1b|")
+        );
+        // Option+f with no composed character stays a Meta chord.
+        let meta = Keystroke {
+            key_char: Some("f".into()),
+            key: "f".into(),
+            ..pipe
+        };
+        assert_eq!(
+            encode_for(&meta, &Modes::default(), true).as_deref(),
+            Some("\x1bf")
+        );
     }
 
     #[test]
