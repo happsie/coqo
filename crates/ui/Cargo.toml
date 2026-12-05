@@ -11,6 +11,9 @@ publish = false
 [dependencies]
 # The bundled languages, by path or `#!` line (no GPUI in it).
 coqo-syntax = { path = "../syntax" }
+# The view tree mods draw with, parsed leniently by `modview` (ADR 0055).
+coqo-protocol = { path = "../protocol" }
+tracing = "0.1"
 # Pinned exactly: gpui-kit pins its `gpui-pre` snapshot of Zed's GPUI, and any
 # release may change APIs. Upgrade deliberately (ADR 0002).
 # The tree-sitter features bundle the grammars the editor highlights with
@@ -42,6 +45,7 @@ coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
 gpui-kit = { version = "=0.11.0", features = ["test-support"] }
+proptest.workspace = true
 
 # The font tests' Core Text system, built without `MacPlatform` (which only
 # the main thread may create). The exact version gpui-kit's GPUI uses.

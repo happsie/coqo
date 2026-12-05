@@ -384,6 +384,8 @@ A tree is one node. Every node is an object with a `type`. Children are in `chil
 
 - `tone` is `default`, `muted`, `ok`, `warn`, `error` or `info`, drawn with the theme's sage, sand, rose and blue. `status` on a row is `ok`, `warn`, `error`, `info` or `running` (a spinner). A mod never sets a colour, a font or a size.
 - A tree is a "tree" by nesting rows. There is no separate tree node.
+- Strings are drawn as plain text, which GPUI can't select without a selection layer in the window, so a `text` node is not selectable yet (#925); `markdown` is.
+- `badges` of a row are `{ text, tone }` objects, and a table cell is a string or a `{ text, tone }` badge. `align` is `start` (default), `center` or `end`.
 - `heading`, `section` titles, row titles and table cells are one line, with an ellipsis and the full text in a tooltip (the compact UI rule).
 
 **Actions** are objects with a `type`:

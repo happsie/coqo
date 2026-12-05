@@ -599,7 +599,19 @@ impl Render for PromptInput {
 /// pasted token lives in the UI only until it is sent.
 pub struct SecretInput {
     state: Entity<InputState>,
+    _events: Subscription,
 }
+
+/// Emitted by a [`SecretInput`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretInputEvent {
+    /// `Enter` was pressed.
+    Submit,
+    /// The text changed.
+    Changed,
+}
+
+impl EventEmitter<SecretInputEvent> for SecretInput {}
 
 impl std::fmt::Debug for SecretInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -620,7 +632,20 @@ impl SecretInput {
                 .placeholder(placeholder)
                 .masked(true)
         });
-        Self { state }
+        let events = cx.subscribe(&state, |_, _, event: &InputEvent, cx| match event {
+            InputEvent::PressEnter { .. } => cx.emit(SecretInputEvent::Submit),
+            InputEvent::Change => cx.emit(SecretInputEvent::Changed),
+            _ => {}
+        });
+        Self {
+            state,
+            _events: events,
+        }
+    }
+
+    /// The text, leaving the field as it is.
+    pub fn text(&self, cx: &App) -> String {
+        self.state.read(cx).value().to_string()
     }
 
     /// Whether the field is empty.

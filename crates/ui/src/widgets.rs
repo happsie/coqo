@@ -6,8 +6,8 @@
 use gpui_kit::{
     AnyView, App, AppContext as _, BoxShadow, Context, Div, ElementId, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    Stateful, Styled as _, Svg, Window, div, hsla, linear_color_stop, linear_gradient, point, px,
-    svg,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Svg, Window, div, hsla,
+    linear_color_stop, linear_gradient, point, px, svg,
 };
 
 use crate::theme::{ActiveTokens as _, Appearance, Rgb};
@@ -100,6 +100,21 @@ pub enum Icon {
 }
 
 impl Icon {
+    /// The icon whose Lucide name (kebab-case, `git-branch`) is `name`. An
+    /// unknown name is `None`, so a view a mod sends can name any icon
+    /// without breaking when Coqo doesn't bundle it.
+    pub fn from_name(name: &str) -> Option<Icon> {
+        Icon::ALL.into_iter().find(|i| i.name() == name)
+    }
+
+    /// The icon's Lucide name.
+    pub fn name(self) -> &'static str {
+        let path = self.path();
+        path.strip_prefix("icons/")
+            .and_then(|p| p.strip_suffix(".svg"))
+            .unwrap_or(path)
+    }
+
     /// Every variant, for tests that check the bundle.
     pub const ALL: [Icon; 60] = [
         Icon::Search,
@@ -400,6 +415,7 @@ impl Render for Tip {
         let width = (widest.ceil() + px(2. * TIP_PAD_X + 2.)).min(px(TIP_MAX_W));
         popover(cx)
             .id("tooltip")
+            .aria_label(self.0.clone())
             .test_support()
             .w(width)
             .px(px(TIP_PAD_X))
@@ -570,10 +586,7 @@ mod tests {
     use std::time::Duration;
 
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        Bounds, Point, StatefulInteractiveElement as _, TestAppContext, WindowBounds,
-        WindowOptions, size,
-    };
+    use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, size};
 
     use super::*;
     use crate::Appearance;

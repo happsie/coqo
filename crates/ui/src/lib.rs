@@ -20,6 +20,7 @@ pub mod editor;
 pub mod fuzzy;
 pub mod input;
 pub mod keys;
+pub mod modview;
 pub mod popup;
 #[cfg(test)]
 mod popup_tests;
