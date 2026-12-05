@@ -424,8 +424,14 @@ fn the_status_bar_counts_working_and_waiting_agents_and_opens_the_overview() {
     assert!(ui.overview().is_none());
     ui.click(ElementId::Name("status-agents".into()));
     ui.wait_for("the overview", |ui| ui.overview().is_some());
-    ui.wait_for("the permission request", |ui| {
-        ui.shows(("agents-primary", 0usize))
+    // Row 0 offers Allow once only after the overview has fetched the
+    // session's permission request (`agents/get`); until then its primary
+    // button is Open chat (#893).
+    let tab = ui.overview().unwrap();
+    ui.wait_for("Allow once on the waiting session's row", |ui| {
+        ui.rows().first() == Some(&waiting)
+            && ui.cx.read(|cx| tab.read(cx).ask(&waiting).is_some())
+            && ui.shows(("agents-deny", 0usize))
     });
     ui.click(("agents-primary", 0usize));
     fixture.wait_state(&waiting, AgentState::Done);
