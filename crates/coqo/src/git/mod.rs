@@ -24,6 +24,7 @@ pub mod log_tab;
 pub mod model;
 pub mod network;
 pub mod pane;
+pub mod paths;
 pub mod pr_draft;
 pub mod pr_form;
 

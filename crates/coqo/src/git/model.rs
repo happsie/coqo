@@ -523,17 +523,21 @@ impl GitModel {
         self.in_flight.iter().any(|(_, part)| *part == Part::Status)
     }
 
+    /// `root`'s folder in its repository ([`super::paths`]): `""` at the
+    /// top, or while its status is unknown.
+    pub fn repo_prefix(&self, root: RootId) -> &str {
+        self.root(root)
+            .and_then(|r| r.status.as_ref())
+            .map_or("", |s| s.repo.prefix.as_str())
+    }
+
     /// The status letter of `path` (root-relative, `/`-separated) for a
     /// file tree: `M`, `A`, `D`, `T`, `?` or `U` (see
     /// [`StatusEntry::letter`]). `None` when unchanged or unknown.
     #[cfg(test)]
     pub fn letter(&self, root: RootId, path: &str) -> Option<char> {
         let status = self.root(root)?.status.as_ref()?;
-        let git_path = if status.repo.prefix.is_empty() {
-            path.to_owned()
-        } else {
-            format!("{}/{path}", status.repo.prefix)
-        };
+        let git_path = super::paths::repo_path(&status.repo.prefix, path);
         status
             .entries
             .iter()

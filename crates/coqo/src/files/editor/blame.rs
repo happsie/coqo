@@ -73,11 +73,7 @@ impl FileEditor {
             return None;
         }
         let status = model.root(self.root)?.status.as_ref()?;
-        let path = if status.repo.prefix.is_empty() {
-            self.path.clone()
-        } else {
-            format!("{}/{}", status.repo.prefix, self.path)
-        };
+        let path = crate::git::paths::repo_path(&status.repo.prefix, &self.path);
         Some((path, status.head.oid.clone()))
     }
 

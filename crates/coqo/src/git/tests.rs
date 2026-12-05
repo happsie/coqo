@@ -1179,6 +1179,43 @@ fn discard_files_and_untracked_ones_from_the_git_pane() {
     assert!(ui.cx.read(|cx| model.read(cx).error().is_none()));
 }
 
+/// The unstaged diff of `ui`'s root, as its source lists it.
+fn unstaged_files(ui: &mut Ui) -> Vec<String> {
+    let model = ui.model();
+    let (workspace, root) = ui.cx.read(|cx| {
+        let m = model.read(cx);
+        (m.workspace().unwrap().id.clone(), m.roots()[0].root)
+    });
+    let listed = Rc::new(std::cell::RefCell::new(None));
+    let slot = listed.clone();
+    ui.frame(|window, cx| {
+        let source = crate::diff::source::GitDiffSource::new(workspace, root, false, window, cx);
+        let files = crate::diff::DiffSource::files(&source, cx);
+        cx.spawn(async move |_| *slot.borrow_mut() = Some(files.await))
+            .detach();
+    });
+    ui.wait_for("the file list", |_| listed.borrow().is_some());
+    let files = listed.borrow_mut().take().unwrap().expect("listed");
+    files.into_iter().map(|f| f.path).collect()
+}
+
+#[test]
+fn the_unstaged_diff_lists_each_file_of_an_untracked_folder() {
+    let (tmp, repo) = fixture_repo();
+    repo.write("newdir/a.txt", "a\n");
+    repo.write("newdir/deeper/b.txt", "b\n");
+    repo.write("notes.txt", "n\n");
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    ui.click("sidebar-git");
+    // The pane folds the folder into one row...
+    ui.wait_for("the rows", |ui| ui.rows(Group::Unstaged).len() == 2);
+    // ...the review lists its files, not the folder as a file of its own.
+    assert_eq!(
+        unstaged_files(&mut ui),
+        ["newdir/a.txt", "newdir/deeper/b.txt", "notes.txt"]
+    );
+}
+
 #[test]
 fn discard_a_hunk_and_a_line_from_the_review() {
     let (tmp, repo) = fixture_repo();
