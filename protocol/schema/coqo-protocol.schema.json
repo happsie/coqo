@@ -10131,6 +10131,32 @@
       },
       "type": "object"
     },
+    "ModContributionsDiff": {
+      "description": "What an update adds to Coqo and takes away (no consent needed).",
+      "properties": {
+        "added": {
+          "$ref": "#/$defs/ModContributions",
+          "default": {
+            "commands": [],
+            "panes": [],
+            "statusItems": [],
+            "tabs": []
+          },
+          "description": "Tabs, panes, commands and status items the new manifest adds."
+        },
+        "removed": {
+          "$ref": "#/$defs/ModContributions",
+          "default": {
+            "commands": [],
+            "panes": [],
+            "statusItems": [],
+            "tabs": []
+          },
+          "description": "Those it no longer has."
+        }
+      },
+      "type": "object"
+    },
     "ModInfo": {
       "description": "An installed mod.",
       "properties": {
@@ -10202,6 +10228,17 @@
           ],
           "description": "The commit it is pinned to; none for a local folder."
         },
+        "previous": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModPin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The pin before the last update, which `mods/rollback` goes back to;\n`committedAt` is empty when the lock doesn't say."
+        },
         "problems": {
           "description": "Its manifest's problems: errors (it is `failed`) and warnings.",
           "items": {
@@ -10241,6 +10278,26 @@
         "source",
         "state"
       ],
+      "type": "object"
+    },
+    "ModListDiff": {
+      "description": "Items of a list added and removed.",
+      "properties": {
+        "added": {
+          "description": "In the new manifest only.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "description": "In the current manifest only.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "ModLogLine": {
@@ -10338,6 +10395,32 @@
         "title",
         "order"
       ],
+      "type": "object"
+    },
+    "ModPermissionsDiff": {
+      "description": "Permissions added and removed by an update.",
+      "properties": {
+        "coqo": {
+          "$ref": "#/$defs/ModListDiff",
+          "default": {},
+          "description": "What it asks Coqo for (permission ids)."
+        },
+        "files": {
+          "$ref": "#/$defs/ModListDiff",
+          "default": {},
+          "description": "Files it says it uses."
+        },
+        "network": {
+          "$ref": "#/$defs/ModListDiff",
+          "default": {},
+          "description": "Network hosts it says it uses."
+        },
+        "processes": {
+          "$ref": "#/$defs/ModListDiff",
+          "default": {},
+          "description": "Programs it says it starts."
+        }
+      },
       "type": "object"
     },
     "ModPin": {
@@ -10501,6 +10584,30 @@
       },
       "required": [
         "problems"
+      ],
+      "type": "object"
+    },
+    "ModRunChange": {
+      "description": "The command a mod runs, before and after.",
+      "properties": {
+        "from": {
+          "description": "What it runs now.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "to": {
+          "description": "What it would run.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "from",
+        "to"
       ],
       "type": "object"
     },
@@ -10973,6 +11080,186 @@
         "name",
         "description",
         "inputSchema"
+      ],
+      "type": "object"
+    },
+    "ModToolsDiff": {
+      "description": "Tools for agents added, removed and changed by an update.",
+      "properties": {
+        "added": {
+          "description": "New tools.",
+          "items": {
+            "$ref": "#/$defs/ModTool"
+          },
+          "type": "array"
+        },
+        "changed": {
+          "description": "Tools whose description or input schema changed, as they would be.",
+          "items": {
+            "$ref": "#/$defs/ModTool"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "description": "Tools it drops.",
+          "items": {
+            "$ref": "#/$defs/ModTool"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ModUpdatePlan": {
+      "description": "Result of `mods/updatePlan`: what an update (or a roll back) changes.",
+      "properties": {
+        "commits": {
+          "description": "Commits from `from` to `to` (in the mod's folder when it has one);\nnone when `to` doesn't contain `from` (a roll back, history\nrewritten).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "compareUrl": {
+          "description": "The host's compare page from `from` to `to`, when the host's kind is\nknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "consent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModConsent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The new manifest's consent content and hash, for the dialog; none\nwhen it has errors."
+        },
+        "contributionsDiff": {
+          "$ref": "#/$defs/ModContributionsDiff",
+          "default": {
+            "added": {
+              "commands": [],
+              "panes": [],
+              "statusItems": [],
+              "tabs": []
+            },
+            "removed": {
+              "commands": [],
+              "panes": [],
+              "statusItems": [],
+              "tabs": []
+            }
+          },
+          "description": "Tabs, panes, commands and status items added and removed."
+        },
+        "from": {
+          "$ref": "#/$defs/ModPin",
+          "description": "The pin it has."
+        },
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The new manifest's name; none when it has errors.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needsConsent": {
+          "description": "What it runs or may do (the consent hash) differs from what the user\nagreed to: `mods/update` needs `consent.consentSha256`. False for a\nmod the user never agreed to (it is off; turning it on asks).",
+          "type": "boolean"
+        },
+        "permissionsDiff": {
+          "$ref": "#/$defs/ModPermissionsDiff",
+          "default": {
+            "coqo": {},
+            "files": {},
+            "network": {},
+            "processes": {}
+          },
+          "description": "Permissions added and removed."
+        },
+        "problems": {
+          "description": "The new manifest's problems. With an error, the update is refused.",
+          "items": {
+            "$ref": "#/$defs/ModProblem"
+          },
+          "type": "array"
+        },
+        "range": {
+          "description": "`a1b2c3d..9f8e7d6`, for a host without a compare page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repositoryCheck": {
+          "$ref": "#/$defs/RepositoryCheck",
+          "description": "Whether github.com still names the repository it was installed from."
+        },
+        "rollback": {
+          "description": "This is the plan of `mods/rollback`: `to` is the previous pin.",
+          "type": "boolean"
+        },
+        "runChanged": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModRunChange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The command it runs, when it changed."
+        },
+        "to": {
+          "$ref": "#/$defs/ModPin",
+          "description": "The commit it would be pinned to, with its date and subject."
+        },
+        "toolsDiff": {
+          "$ref": "#/$defs/ModToolsDiff",
+          "default": {},
+          "description": "Tools for agents added, removed and changed."
+        },
+        "track": {
+          "description": "The branch or tag it would track: a newer tag replaces the one it\ntracked.",
+          "type": "string"
+        },
+        "versionFrom": {
+          "description": "The version the manifest says now.",
+          "type": "string"
+        },
+        "versionTo": {
+          "description": "The version the new manifest says; none when it has errors.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "description": "Things to look at first: the installed tag moved, history rewritten,\nthe repository couldn't be checked, a step back.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to",
+        "track",
+        "versionFrom",
+        "needsConsent",
+        "repositoryCheck"
       ],
       "type": "object"
     },
@@ -15452,6 +15739,26 @@
       ],
       "type": "object"
     },
+    "RepositoryCheck": {
+      "description": "Whether a github.com repository is still the one a mod was installed\nfrom (ADR 0055, \"Repository identity\").",
+      "oneOf": [
+        {
+          "const": "same",
+          "description": "github.com gave the id recorded at install.",
+          "type": "string"
+        },
+        {
+          "const": "unchecked",
+          "description": "github.com didn't answer (a private repository, rate limits): not\nchecked.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Nothing to check: not a github.com repository, no id was recorded\nand none could be, or a roll back to a commit installed before.",
+          "type": "string"
+        }
+      ]
+    },
     "ResizeParams": {
       "description": "Params of [`Resize`].",
       "properties": {
@@ -15902,6 +16209,26 @@
           "type": "string"
         }
       ]
+    },
+    "RollbackParams": {
+      "description": "Params of `mods/rollback`.",
+      "properties": {
+        "consentSha256": {
+          "description": "The roll back plan's consent hash, when it said `needsConsent`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
     },
     "RolledBack": {
       "description": "An update that was rolled back.",
@@ -22427,6 +22754,51 @@
       ],
       "type": "object"
     },
+    "UpdateParams": {
+      "description": "Params of `mods/update`.",
+      "properties": {
+        "commit": {
+          "description": "The commit the plan showed, 40 hex digits.",
+          "type": "string"
+        },
+        "consentSha256": {
+          "description": "The plan's consent hash, when it said `needsConsent`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "commit"
+      ],
+      "type": "object"
+    },
+    "UpdatePlanParams": {
+      "description": "Params of `mods/updatePlan`.",
+      "properties": {
+        "commit": {
+          "description": "The commit to go to, 40 hex digits; the upstream head (or the\nhighest newer tag's commit) when none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The mod.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "UpdateResult": {
       "description": "Result of [`UpdateWorktree`].",
       "properties": {
@@ -26067,6 +26439,17 @@
         "$ref": "#/$defs/ModInfo"
       }
     },
+    "mods/rollback": {
+      "description": "Swap a git mod's pin with its previous one; needs the consent hash only when that differs from the current grant.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RollbackParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModInfo"
+      }
+    },
     "mods/runCommand": {
       "description": "Run a mod's palette command; the answer may carry an action for the window.",
       "direction": "client→server",
@@ -26109,6 +26492,28 @@
       "kind": "topic",
       "params": {
         "$ref": "#/$defs/ListParams8"
+      }
+    },
+    "mods/update": {
+      "description": "Pin a git mod to a commit the user reviewed, keeping the old pin for roll back; needs the consent hash when what it runs or may do changed.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/UpdateParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModInfo"
+      }
+    },
+    "mods/updatePlan": {
+      "description": "What updating a git mod to a commit (the upstream head by default) or rolling it back changes: the diffs, the repository check, warnings and the consent hash. Changes nothing installed.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/UpdatePlanParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModUpdatePlan"
       }
     },
     "mods/view": {

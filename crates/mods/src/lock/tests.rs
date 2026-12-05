@@ -302,3 +302,30 @@ fn secret_setting_keys_round_trip() {
     let bad = example().replace("pinned_by = \"kept\"", "secret_settings = \"token\"");
     assert!(Lock::parse(&bad).is_err());
 }
+
+#[test]
+fn a_previous_pin_keeps_its_date_and_track() {
+    let mut lock = Lock::parse(&example()).unwrap();
+    let deploys = lock.get_mut("acme.deploys").unwrap();
+    assert_eq!(
+        deploys
+            .previous
+            .as_ref()
+            .map(|p| (p.committed_at.as_deref(), p.track.as_deref())),
+        Some((None, None)),
+        "the ADR's lock has neither"
+    );
+    let LockSource::Git(pin) = deploys.source.clone() else {
+        panic!("a git source");
+    };
+    deploys.previous = Some(Previous::of(&pin, "dd"));
+    let again = Lock::parse(&lock.to_toml()).unwrap();
+    let previous = again.get("acme.deploys").unwrap().previous.clone().unwrap();
+    assert_eq!(previous.commit, COMMIT);
+    assert_eq!(previous.consent_sha256, "dd");
+    assert_eq!(
+        previous.committed_at.as_deref(),
+        Some("2026-11-30T10:12:00Z")
+    );
+    assert_eq!(previous.track.as_deref(), Some("main"));
+}

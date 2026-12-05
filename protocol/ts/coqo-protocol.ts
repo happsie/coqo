@@ -3407,6 +3407,14 @@ export type ModContributions = {
   tabs?: Array<ModTab>;
 };
 
+/** What an update adds to Coqo and takes away (no consent needed). */
+export type ModContributionsDiff = {
+  /** Tabs, panes, commands and status items the new manifest adds. */
+  added?: ModContributions;
+  /** Those it no longer has. */
+  removed?: ModContributions;
+};
+
 /** An installed mod. */
 export type ModInfo = {
   /** Who made it. */
@@ -3427,6 +3435,8 @@ export type ModInfo = {
   name: string;
   /** The commit it is pinned to; none for a local folder. */
   pin?: ModPin | null;
+  /** The pin before the last update, which `mods/rollback` goes back to; `committedAt` is empty when the lock doesn't say. */
+  previous?: ModPin | null;
   /** Its manifest's problems: errors (it is `failed`) and warnings. */
   problems?: Array<ModProblem>;
   /** Where it comes from. For git, `ref` is the branch or tag it tracks. */
@@ -3437,6 +3447,14 @@ export type ModInfo = {
   upstream?: ModUpstream | null;
   /** Its version, as the manifest says; empty when it can't be read. */
   version: string;
+};
+
+/** Items of a list added and removed. */
+export type ModListDiff = {
+  /** In the new manifest only. */
+  added?: Array<string>;
+  /** In the current manifest only. */
+  removed?: Array<string>;
 };
 
 /** One line of a mod's log (`mods/log`). */
@@ -3466,6 +3484,18 @@ export type ModPane = {
   order: number;
   /** Its title. */
   title: string;
+};
+
+/** Permissions added and removed by an update. */
+export type ModPermissionsDiff = {
+  /** What it asks Coqo for (permission ids). */
+  coqo?: ModListDiff;
+  /** Files it says it uses. */
+  files?: ModListDiff;
+  /** Network hosts it says it uses. */
+  network?: ModListDiff;
+  /** Programs it says it starts. */
+  processes?: ModListDiff;
 };
 
 /** A git mod's pin. */
@@ -3520,6 +3550,14 @@ export type ModProblem = {
 export type ModProblems = {
   /** Every problem, errors and warnings. */
   problems: Array<ModProblem>;
+};
+
+/** The command a mod runs, before and after. */
+export type ModRunChange = {
+  /** What it runs now. */
+  from: Array<string>;
+  /** What it would run. */
+  to: Array<string>;
 };
 
 /** One repository of `mods/search`. */
@@ -3669,6 +3707,60 @@ export type ModTool = {
   inputSchema: unknown;
   /** Its name in the mod (`recent_deploys`). */
   name: string;
+};
+
+/** Tools for agents added, removed and changed by an update. */
+export type ModToolsDiff = {
+  /** New tools. */
+  added?: Array<ModTool>;
+  /** Tools whose description or input schema changed, as they would be. */
+  changed?: Array<ModTool>;
+  /** Tools it drops. */
+  removed?: Array<ModTool>;
+};
+
+/** Result of `mods/updatePlan`: what an update (or a roll back) changes. */
+export type ModUpdatePlan = {
+  /** Commits from `from` to `to` (in the mod's folder when it has one); none when `to` doesn't contain `from` (a roll back, history rewritten). */
+  commits?: number | null;
+  /** The host's compare page from `from` to `to`, when the host's kind is known. */
+  compareUrl?: string | null;
+  /** The new manifest's consent content and hash, for the dialog; none when it has errors. */
+  consent?: ModConsent | null;
+  /** Tabs, panes, commands and status items added and removed. */
+  contributionsDiff?: ModContributionsDiff;
+  /** The pin it has. */
+  from: ModPin;
+  /** The mod. */
+  id: string;
+  /** The new manifest's name; none when it has errors. */
+  name?: string | null;
+  /** What it runs or may do (the consent hash) differs from what the user agreed to: `mods/update` needs `consent.consentSha256`. False for a mod the user never agreed to (it is off; turning it on asks). */
+  needsConsent: boolean;
+  /** Permissions added and removed. */
+  permissionsDiff?: ModPermissionsDiff;
+  /** The new manifest's problems. With an error, the update is refused. */
+  problems?: Array<ModProblem>;
+  /** `a1b2c3d..9f8e7d6`, for a host without a compare page. */
+  range?: string | null;
+  /** Whether github.com still names the repository it was installed from. */
+  repositoryCheck: RepositoryCheck;
+  /** This is the plan of `mods/rollback`: `to` is the previous pin. */
+  rollback?: boolean;
+  /** The command it runs, when it changed. */
+  runChanged?: ModRunChange | null;
+  /** The commit it would be pinned to, with its date and subject. */
+  to: ModPin;
+  /** Tools for agents added, removed and changed. */
+  toolsDiff?: ModToolsDiff;
+  /** The branch or tag it would track: a newer tag replaces the one it tracked. */
+  track: string;
+  /** The version the manifest says now. */
+  versionFrom: string;
+  /** The version the new manifest says; none when it has errors. */
+  versionTo?: string | null;
+  /** Things to look at first: the installed tag moved, history rewritten, the repository couldn't be checked, a step back. */
+  warnings?: Array<string>;
 };
 
 /** What the upstream check found about a git mod's pin (#932). */
@@ -5161,6 +5253,9 @@ export type RepoRef = {
   provider: string;
 };
 
+/** Whether a github.com repository is still the one a mod was installed from (ADR 0055, "Repository identity"). */
+export type RepositoryCheck = "same" | "unchecked" | "none";
+
 /** Params of [`Resize`]. */
 export type ResizeParams = {
   id: TerminalId;
@@ -5323,6 +5418,14 @@ export type Risk = {
 
 /** How bad it would be if a risk came true. */
 export type RiskSeverity = "low" | "med" | "high";
+
+/** Params of `mods/rollback`. */
+export type RollbackParams = {
+  /** The roll back plan's consent hash, when it said `needsConsent`. */
+  consentSha256?: string | null;
+  /** The mod. */
+  id: string;
+};
 
 /** An update that was rolled back. */
 export type RolledBack = {
@@ -7311,6 +7414,24 @@ export type UntrackedFiles = {
   truncated?: boolean;
 };
 
+/** Params of `mods/update`. */
+export type UpdateParams = {
+  /** The commit the plan showed, 40 hex digits. */
+  commit: string;
+  /** The plan's consent hash, when it said `needsConsent`. */
+  consentSha256?: string | null;
+  /** The mod. */
+  id: string;
+};
+
+/** Params of `mods/updatePlan`. */
+export type UpdatePlanParams = {
+  /** The commit to go to, 40 hex digits; the upstream head (or the highest newer tag's commit) when none. */
+  commit?: string | null;
+  /** The mod. */
+  id: string;
+};
+
 /** Result of [`UpdateWorktree`]. */
 export type UpdateResult = {
   /** The commit it is at now. */
@@ -8372,6 +8493,12 @@ export interface Requests {
   "mods/restart": { params: IdParams; result: ModInfo };
   /** Look at how far upstream is ahead of a git mod's pin (or every one's), now. Changes nothing installed. (client→server) */
   "mods/checkUpdates": { params: CheckUpdatesParams; result: ModsList };
+  /** What updating a git mod to a commit (the upstream head by default) or rolling it back changes: the diffs, the repository check, warnings and the consent hash. Changes nothing installed. (client→server) */
+  "mods/updatePlan": { params: UpdatePlanParams; result: ModUpdatePlan };
+  /** Pin a git mod to a commit the user reviewed, keeping the old pin for roll back; needs the consent hash when what it runs or may do changed. (client→server) */
+  "mods/update": { params: UpdateParams; result: ModInfo };
+  /** Swap a git mod's pin with its previous one; needs the consent hash only when that differs from the current grant. (client→server) */
+  "mods/rollback": { params: RollbackParams; result: ModInfo };
   /** A click, submit or change in a mod's view, for the mod; the answer may carry an action for the window. (client→server) */
   "mods/event": { params: ViewEventParams; result: ActionResult };
   /** Run a mod's palette command; the answer may carry an action for the window. (client→server) */

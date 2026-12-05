@@ -1183,6 +1183,7 @@ fn mod_screenshots() {
             path: format!("/home/me/code/{name}").to_lowercase(),
         }),
         pin: None,
+        previous: None,
         upstream: None,
         state,
         message: None,
