@@ -244,7 +244,16 @@ async fn the_sample_mod_installs_pinned_and_works_end_to_end() {
         Some(json!({ "type": "open_diff", "commit": second, "root": root }))
     );
 
-    // The status item counts the changed files of this workspace.
+    // A folder that isn't a repository: an empty state.
+    let folder = env.tmp.path().join("plain");
+    std::fs::create_dir_all(&folder).unwrap();
+    let plain = open(&d, &folder).await.id.0;
+    let mut other = view(&d, "recent", ViewKind::Pane, &plain).await;
+    let (_, tree) = until_tree(&mut other, |t| t["type"] == "empty").await;
+    assert_eq!(tree["title"], "No repository");
+
+    // The status item counts each workspace's changed files, for its own
+    // windows: 2 in the project, hidden in the folder.
     let mut items = d
         .client
         .subscribe::<mm::StatusItems>(ListParams {}, None)
@@ -252,17 +261,26 @@ async fn the_sample_mod_installs_pinned_and_works_end_to_end() {
         .unwrap();
     loop {
         let Ok(next) = tokio::time::timeout(TIMEOUT, items.next()).await else {
-            panic!("the status item never said 2 changed");
+            panic!("the status items never got there");
         };
         let now = next.expect("the subscription is open").unwrap().event.items;
-        if let Some(item) = now.iter().find(|i| i.mod_id == ID)
+        let of = |w: &str| {
+            now.iter()
+                .find(|i| i.mod_id == ID && i.workspace.as_deref() == Some(w))
+        };
+        if let (Some(item), Some(hidden)) = (of(&ws), of(&plain))
             && item.text == "2 changed"
         {
+            assert_eq!(hidden.text, "");
             assert_eq!(item.item, "changed");
             assert_eq!(item.icon.as_deref(), Some("git-branch"));
             assert_eq!(
                 item.on_click,
                 Some(json!({ "type": "open_tab", "tab": "glance" }))
+            );
+            assert!(
+                !now.iter().any(|i| i.mod_id == ID && i.workspace.is_none()),
+                "nothing global: {now:#?}"
             );
             break;
         }
@@ -335,6 +353,6 @@ async fn the_sample_mod_installs_pinned_and_works_end_to_end() {
     let (_, tree) = until_tree(&mut pane, |t| titles(t).len() == 1).await;
     assert_eq!(titles(&tree), ["Add the needle"]);
 
-    drop((pane, tab, items, agent));
+    drop((pane, other, tab, items, agent));
     d.stop().await;
 }

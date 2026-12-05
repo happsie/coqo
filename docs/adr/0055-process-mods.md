@@ -735,6 +735,16 @@ Details settled while building them (#960):
 - It needs `git.read`, `workspace.read` and `git.write`, and declares no network.
 - **It is the end-to-end fixture** (below), and the authoring guide in `docs/mods/` walks through it. Its README and the guide say how to publish a mod: a public repository with `coqo-mod.toml` at its root (or a folder users name with `#folder`), and the `coqo-mods` topic, so it shows in Browse.
 
+Details settled while building the sample and the guide (#935):
+
+- **Where it is.** `examples/mods/git-glance/` (`coqo-mod.toml`, one `main.js` with JSDoc types from `protocol/ts/coqo-mod.ts`, a README); the authoring reference is `docs/mods/README.md`. The pane's title is "Recent" (its id `recent`).
+- **The changed files are rows, not a table.** A table cell is text or a badge and a table row has only `onClick`, so a Stage button per file needs `row`s with `actions`. The tab lists the changed files as rows (each opening the file, Stage on those with unstaged changes) and shows the search results as the `table`.
+- **Commit rows send an event** (`commit:<oid>`), answered with `open_diff`, so the sample shows the round trip; file rows carry `open_file` themselves. Stage buttons carry a short id (`stage:<n>`) mapped to the path, because an event id is at most 256 bytes.
+- **The status item is per workspace** (#1000): set with `workspace` for each workspace the mod follows, `""` where nothing changed or there is no repository. A mod has no topic for workspaces opening (#1005), so it follows the open ones at start and any other the first time a view, command or tool names it.
+- **Early events.** A subscription's first `coqo/event` can come in the same read as the `coqo/subscribe` answer, and Node's `readline` delivers every line of a read before an `await` resumes, so a handler registered after the `await` missed it (the search showed "No matches" under load). The sample keeps events for subscriptions it hasn't registered yet and replays them; the guide lists it under pitfalls.
+- **The generated TypeScript** had two bugs, fixed here: a doc comment with a glob (`src/**/*.ts`) ended the comment early, so `coqo-mod.ts` and `coqo-protocol.ts` didn't compile, and an internally tagged enum's newtype variant lost its tag (`SearchEvent`'s `{ kind: "done" }`). The schema test now checks every `/** … */` ends with its line.
+- **Tests:** `coqod --test it mods::sample` and the UI's `mods::tests::the_sample_mods_pane_lists_the_commits_and_a_click_opens_one` skip without `node` 18 or newer, and fail instead on CI (`CI` set). `mods::tests::sample_screenshots` (GPU, ignored) draws what the real mod sent into the guide's screenshots.
+
 ### Testing
 
 Following [docs/testing.md](../testing.md): wait on the state you assert, never sleep, isolate every test, nothing from the network.

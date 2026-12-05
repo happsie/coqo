@@ -678,8 +678,9 @@ it:
 - **Status items vanish on restart.** Set them after every start, and per
   workspace with `workspace`.
 - **Never log settings.** A secret setting arrives in the same object.
-- **Workspaces opened later.** There is no topic for workspaces opening; a
-  mod learns of one when a view, a command or a tool call names it.
+- **Workspaces opened later.** There is no topic for workspaces opening
+  yet (#1005); a mod learns of one when a view, a command or a tool call
+  names it.
 - **One process for everything.** Key your state by workspace and by view
   instance, never by "the" workspace.
 - **Icons**: only the names above. `ticket`, say, draws nothing.

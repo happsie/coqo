@@ -1710,11 +1710,21 @@ fn sample_screenshots() {
             .unwrap();
         let statuses: Vec<ModStatusContent> = loop {
             let now = items.next().await.unwrap().unwrap().event.items;
-            if !now.is_empty() {
+            if now.iter().any(|s| s.text == "3 changed") {
                 break now;
             }
         };
         let list = client.request::<mm::List>(ListParams {}).await.unwrap();
+        // The offscreen window has no workspace: show the project's value
+        // there as if it were global.
+        let statuses = statuses
+            .into_iter()
+            .filter(|s| s.workspace.as_deref() == Some(workspace.id.0.as_str()))
+            .map(|s| ModStatusContent {
+                workspace: None,
+                ..s
+            })
+            .collect::<Vec<_>>();
         (list, statuses, pane_tree, tab_tree)
     });
 

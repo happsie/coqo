@@ -1602,7 +1602,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} ({}) */\n  \"{}\": {{ params: {}; result: {} }};",
-            ts_doc(&e.doc),
+            ts_doc(e.doc),
             e.direction,
             e.name,
             ts_type(&e.params),
@@ -1616,7 +1616,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} ({}) */\n  \"{}\": {{ params: {} }};",
-            ts_doc(&e.doc),
+            ts_doc(e.doc),
             e.direction,
             e.name,
             ts_type(&e.params)
@@ -1629,7 +1629,7 @@ fn typescript(doc: &Value, entries: &[Entry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} */\n  \"{}\": {{ params: {}; event: {} }};",
-            ts_doc(&e.doc),
+            ts_doc(e.doc),
             e.name,
             ts_type(&e.params),
             ts_type(e.result.as_ref().unwrap())
@@ -1920,7 +1920,7 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} */\n  \"{}\": {{ permission: \"{}\"; params: {}; result: {} }};",
-            ts_doc(&e.doc),
+            ts_doc(e.doc),
             e.name,
             a.permission,
             ts_type(&e.params),
@@ -1936,7 +1936,7 @@ fn mod_typescript(defs: &Map<String, Value>, api: &[ModApiEntry]) -> String {
         let _ = writeln!(
             out,
             "  /** {} */\n  \"{}\": {{ permission: \"{}\"; params: {}; event: {} }};",
-            ts_doc(&e.doc),
+            ts_doc(e.doc),
             e.name,
             a.permission,
             ts_type(&e.params),
