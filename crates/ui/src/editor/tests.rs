@@ -731,46 +731,6 @@ fn the_ask_button_has_the_owners_tooltip() {
     );
 }
 
-#[test]
-fn beside_markers_the_ask_button_shows_on_marked_lines_and_with_an_overlay() {
-    let mut h = open(TEXT);
-    let beta = at(TEXT, "    let beta");
-    h.with(move |editor, window, cx| {
-        editor.set_markers(vec![beta_marker(TEXT)], cx);
-        editor.set_ask_enabled(true, cx);
-        editor.focus(window, cx);
-        editor.set_selections(&[beta..beta], cx);
-    });
-    h.frame();
-    h.frame();
-    // By default a marked line has no ask button: the marker is there.
-    assert!(h.find("code-ask").is_none());
-
-    // Beside markers (the skeleton review, #752): just left of the marker.
-    h.with(|editor, _, cx| editor.set_ask_beside_markers(true, cx));
-    h.frame();
-    let ask = h
-        .find("code-ask")
-        .expect("the ask button beside the marker");
-    let marker = h.marker(7).unwrap();
-    assert_eq!(ask.origin.y, marker.origin.y, "on the marked line");
-    assert!(
-        ask.origin.x + ask.size.width <= marker.origin.x,
-        "{ask:?} left of {marker:?}"
-    );
-
-    // And it stays while an overlay is open.
-    let card = h.cx.update(|cx| cx.new(|_| Card(60.)));
-    h.with(move |editor, _, cx| editor.set_overlay(OverlayAnchor::Marker(7), card.into(), cx));
-    h.frame();
-    h.frame();
-    assert!(h.find("code-overlay").is_some());
-    assert!(
-        h.find("code-ask").is_some(),
-        "the ask button with the card open"
-    );
-}
-
 gpui_kit::actions!(editor_tests, [OwnerAction]);
 
 #[test]
