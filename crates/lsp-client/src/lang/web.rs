@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(log(3, "Starting TS Server"), None);
         // Node.js missing still says so.
         let n = vtsls_notice(&Said::Stderr("env: node: No such file or directory"));
-        assert!(n.flatten().unwrap().contains("Install Node.js"));
+        assert!(n.flatten().unwrap().contains("Coqo installs Node.js"));
     }
 
     #[test]
