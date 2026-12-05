@@ -27,8 +27,6 @@
 //! - Only changes of the set go out on `sessions/changes`; touching the
 //!   same worktree again only extends its time.
 //!
-//! Belongs with the `workspaces` mod once the kernel lets mods see
-//! sessions' tool calls (mod audit, #353).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -42,7 +40,7 @@ use coqo_storage::Timestamp;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::workspace::{WorkspaceService, project_of, project_worktrees};
+use crate::workspace::{WorkspaceService, project_of, project_worktrees, real};
 
 /// How long a worktree stays in a session's list after its last touch.
 pub const QUIET: Duration = Duration::from_secs(30);
@@ -111,17 +109,6 @@ impl WorktreeActivityTracker {
         if self.tx.send(Msg::Settled(tx)).is_ok() {
             let _ = rx.await;
         }
-    }
-}
-
-/// `path` resolved through symlinks as far as it exists.
-fn real(path: &Path) -> PathBuf {
-    if let Ok(p) = std::fs::canonicalize(path) {
-        return p;
-    }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => real(parent).join(name),
-        _ => path.to_path_buf(),
     }
 }
 

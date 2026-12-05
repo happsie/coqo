@@ -389,8 +389,10 @@ impl Authenticator for Auth {
         let (scope, ticket, revoked) = {
             let mut tokens = self.lock();
             let (scope, ticket) = tokens.redeem(token, Instant::now(), true)?;
-            let revoked =
-                tokens.revocation(&scope, ticket.map_or_else(now_ms, |(_, issued_ms)| issued_ms));
+            let revoked = tokens.revocation(
+                &scope,
+                ticket.map_or_else(now_ms, |(_, issued_ms)| issued_ms),
+            );
             (scope, ticket, revoked)
         };
         let revoked: Revoked = match (&scope, ticket) {
@@ -769,12 +771,19 @@ mod tests {
         // milliseconds).
         let new = auth.issue_ticket("ws-a", "s-1", TICKET_TTL).unwrap();
         for t in &mut auth.lock().tickets {
-            t.issued_ms = if t.token == new { closed_at + 1 } else { closed_at };
+            t.issued_ms = if t.token == new {
+                closed_at + 1
+            } else {
+                closed_at
+            };
         }
         let mut after = connect(&auth, &new).unwrap();
 
         assert_eq!(auth.revoke_session_through("ws-a", "s-1", closed_at), 2);
-        assert!(resolved(&mut before.revoked), "the old connection is cut off");
+        assert!(
+            resolved(&mut before.revoked),
+            "the old connection is cut off"
+        );
         assert!(!resolved(&mut after.revoked), "the new one stays");
         assert!(connect(&auth, &old).is_err());
         assert!(connect(&auth, &unused).is_err());

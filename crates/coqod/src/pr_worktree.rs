@@ -462,24 +462,6 @@ impl PrWorktrees {
             .map_err(|e| ErrorObject::internal(format!("git task failed: {e}")))?
     }
 
-    /// The workspaces open on the folder `dir` (the first root in it).
-    async fn workspaces_in(&self, dir: &Path) -> Result<Vec<WorkspaceId>, ErrorObject> {
-        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-        Ok(self
-            .workspaces
-            .list()
-            .await?
-            .workspaces
-            .into_iter()
-            .filter(|w| {
-                w.roots
-                    .first()
-                    .is_some_and(|r| Path::new(&r.path).starts_with(&dir))
-            })
-            .map(|w| w.id)
-            .collect())
-    }
-
     async fn open_workspace(&self, path: &str, label: &str) -> Result<WorkspaceId, ErrorObject> {
         Ok(self
             .workspaces
@@ -792,7 +774,7 @@ impl PrWorktrees {
             })
             .await?
         };
-        let workspaces = self.workspaces_in(&path).await?;
+        let workspaces = self.workspaces.workspaces_in(&path).await?;
         let busy = pm::WorktreeBusy {
             dirty,
             agent_running: self.guards.agent_running(&workspaces, &path),
@@ -975,7 +957,11 @@ impl PrWorktrees {
         let Ok(git) = self.git() else {
             return false;
         };
-        let workspaces = self.workspaces_in(&path).await.unwrap_or_default();
+        let workspaces = self
+            .workspaces
+            .workspaces_in(&path)
+            .await
+            .unwrap_or_default();
         if self.guards.agent_running(&workspaces, &path) || self.guards.unsaved(&workspaces) {
             return false;
         }

@@ -11,9 +11,9 @@ use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
     ActiveTokens as _, Appearance, Rgb,
     gpui::{
-        AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _,
-        ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-        div, prelude::FluentBuilder as _, px,
+        AnyElement, App, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+        prelude::FluentBuilder as _, px,
     },
     widgets::{Icon, TestSupportExt as _, icon, popover, raised},
 };

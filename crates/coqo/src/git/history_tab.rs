@@ -15,10 +15,10 @@ use coqo_ui::{
     ActiveTokens as _,
     dock::{AnyTab, TabItem},
     gpui::{
-        AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight, Subscription,
+        AnyElement, App, AppContext as _, Context, FocusHandle, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle, Window, div,
-        px, uniform_list,
+        StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+        Window, div, px, uniform_list,
     },
     serde_json::{Value, json},
     widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon},

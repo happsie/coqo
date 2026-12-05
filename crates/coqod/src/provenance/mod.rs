@@ -69,7 +69,7 @@ pub use self::store::StoreError;
 use self::store::{Row, Store};
 use crate::buffers::BufferService;
 use crate::path_moves::{FollowsMoves, PathMove};
-use crate::workspace::WorkspaceService;
+use crate::workspace::{WorkspaceService, real};
 use crate::worktree_activity::{self, WorktreeActivityTracker};
 
 /// How long after a turn ends a change on disk still counts as the turn's:
@@ -219,18 +219,6 @@ fn diff_paths(content: &[ToolCallContent]) -> Vec<String> {
 struct Live {
     turns: HashMap<SessionId, Turn>,
     calls: HashMap<(SessionId, ToolCallId), Call>,
-}
-
-/// `path` resolved through symlinks as far as it exists (a deleted or new
-/// file keeps its name under its resolved folder).
-fn real(path: &Path) -> PathBuf {
-    if let Ok(p) = std::fs::canonicalize(path) {
-        return p;
-    }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => real(parent).join(name),
-        _ => path.to_path_buf(),
-    }
 }
 
 /// `path` (absolute) as `(root, root-relative path)` of the first of

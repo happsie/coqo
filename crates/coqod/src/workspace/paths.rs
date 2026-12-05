@@ -19,6 +19,18 @@ use coqo_protocol::ErrorObject;
 
 use super::error;
 
+/// `path` resolved through symlinks as far as it exists (a deleted or new
+/// file keeps its name under its resolved folder).
+pub(crate) fn real(path: &Path) -> PathBuf {
+    if let Ok(p) = std::fs::canonicalize(path) {
+        return p;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => real(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// A client path split into its normal components (`""` and `.` dropped).
 pub(crate) fn parse_rel(path: &str) -> Result<Vec<&str>, ErrorObject> {
     if path.starts_with('/') || path.contains('\0') {
