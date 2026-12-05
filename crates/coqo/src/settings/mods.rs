@@ -22,15 +22,15 @@ use coqo_mods::Permission;
 use coqo_protocol::methods::codes::MOD_CONSENT_MISMATCH;
 use coqo_protocol::methods::mods::{
     self as mm, EnableParams, GitSource, IdParams, InspectParams, InstallParams, LocalSource,
-    ModConsent, ModContributions, ModInfo, ModPin, ModPlan, ModSource, ModState, ModsList,
-    ProblemSeverity, RemoveParams,
+    ModConsent, ModContributions, ModInfo, ModPin, ModPlan, ModSource, ModState, ModUpstream,
+    ModsList, ProblemSeverity, RemoveParams,
 };
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-        IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-        StatefulInteractiveElement as _, Styled as _, Task, Window, div, hsla,
+        AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
+        InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+        SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, hsla,
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
@@ -201,9 +201,13 @@ pub fn tilde(path: &str) -> String {
 }
 
 /// The source line of a card: `local, unpinned · ~/code/x`, or for a pinned
-/// git mod `github.com/acme/m · a1b2c3d · 30 Nov` (#932 adds how far
-/// behind it is).
-pub fn source_line(source: &ModSource, pin: Option<&ModPin>) -> String {
+/// git mod `github.com/acme/m · a1b2c3d · 30 Nov · 12 commits behind main`
+/// (#932: what the upstream check found, once it ran).
+pub fn source_line(
+    source: &ModSource,
+    pin: Option<&ModPin>,
+    upstream: Option<&ModUpstream>,
+) -> String {
     match source {
         ModSource::Local(l) => format!("local, unpinned · {}", tilde(&l.path)),
         ModSource::Git(g) => {
@@ -219,11 +223,32 @@ pub fn source_line(source: &ModSource, pin: Option<&ModPin>) -> String {
                         line.push_str(" · ");
                         line.push_str(&date);
                     }
+                    if let Some(text) = upstream.and_then(upstream_text) {
+                        line.push_str(" · ");
+                        line.push_str(&text);
+                    }
                     line
                 }
                 None => url.to_owned(),
             }
         }
+    }
+}
+
+/// `12 commits behind main`, `up to date`, `v1.4.0 available, 12 commits`;
+/// `couldn't check` when the last check failed. Nothing when the pin isn't
+/// in the branch any more (the warning says so).
+pub fn upstream_text(up: &ModUpstream) -> Option<String> {
+    let commits = |n: u32| format!("{n} commit{}", if n == 1 { "" } else { "s" });
+    let behind = up.behind.map(|n| match (&up.latest_tag, n) {
+        (Some(tag), _) => format!("{tag} available, {}", commits(n)),
+        (None, 0) => "up to date".to_owned(),
+        (None, n) => format!("{} behind {}", commits(n), up.track),
+    });
+    let problem = up.problem.is_some().then(|| "couldn't check".to_owned());
+    match (behind, problem) {
+        (Some(b), Some(p)) => Some(format!("{b} · {p}")),
+        (b, p) => b.or(p),
     }
 }
 
@@ -1005,6 +1030,26 @@ impl ModsPage {
                             this.more = None;
                             cx.notify();
                         }))
+                        .when(matches!(m.source, ModSource::Git(_)), |d| {
+                            let mod_id = m.id.clone();
+                            d.child(
+                                div()
+                                    .id(id("check"))
+                                    .test_support()
+                                    .px(px(10.))
+                                    .py(px(5.))
+                                    .rounded(px(8.))
+                                    .cursor_pointer()
+                                    .text_size(t.metrics.text_sm)
+                                    .text_color(p.text.hsla())
+                                    .hover(|d| d.bg(p.surface.hsla()))
+                                    .child("Check now")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.more = None;
+                                        this.check_now(mod_id.clone(), cx);
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .id(id("remove"))
@@ -1078,8 +1123,11 @@ impl ModsPage {
                         .map(|c| self.chip(&format!("mod-chip-{}", m.id), c, cx)),
                 )
         });
-        let source = source_line(&m.source, m.pin.as_ref());
-        let source_full = source.clone();
+        let source = source_line(&m.source, m.pin.as_ref(), m.upstream.as_ref());
+        let source_full = match m.upstream.as_ref().and_then(|u| u.problem.as_deref()) {
+            Some(problem) => format!("{source}\nCouldn't check upstream: {problem}"),
+            None => source.clone(),
+        };
         let source_row = div()
             .id(id("source"))
             .test_support()
@@ -1088,6 +1136,7 @@ impl ModsPage {
             .text_color(p.text_subtle.hsla())
             .tooltip(move |_, cx| tooltip(source_full.clone(), cx))
             .child(source);
+        let upstream_row = self.upstream_row(m, cx);
         let state_row = self.state_row(m, cx);
         let problems: Vec<AnyElement> = m
             .problems
@@ -1127,6 +1176,7 @@ impl ModsPage {
             .children(description)
             .children(chip_row)
             .child(source_row)
+            .children(upstream_row)
             .children(state_row)
             .when(!problems.is_empty(), |d| {
                 d.child(
@@ -1141,6 +1191,83 @@ impl ModsPage {
             })
             .children(confirm)
             .into_any_element()
+    }
+
+    /// The warning, and the way to see what changed upstream: **Review
+    /// changes** opens the host's compare page; for a host Coqo can't link
+    /// to, the range and a copy button.
+    fn upstream_row(&self, m: &ModInfo, cx: &Context<Self>) -> Option<AnyElement> {
+        let up = m.upstream.as_ref()?;
+        let t = cx.tokens();
+        let p = &t.palette;
+        let id = |what: &str| SharedString::from(format!("mod-{what}-{}", m.id));
+        let warning = up.warning.clone().map(|text| {
+            div()
+                .id(id("upstream-warning"))
+                .test_support()
+                .text_size(t.metrics.text_xs)
+                .text_color(p.sand.hsla())
+                .child(text)
+        });
+        let review = match (&up.compare_url, &up.range) {
+            (Some(url), _) => {
+                let url = url.clone();
+                Some(
+                    button(id("changes"), "Review changes", false, cx)
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .into_any_element(),
+                )
+            }
+            (None, Some(range)) => {
+                let (shown, copied) = (range.clone(), range.clone());
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .id(id("range"))
+                                .test_support()
+                                .text_size(t.metrics.text_xs)
+                                .text_color(p.text_muted.hsla())
+                                .child(shown),
+                        )
+                        .child(button(id("copy-range"), "Copy", false, cx).on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                            },
+                        ))
+                        .into_any_element(),
+                )
+            }
+            (None, None) => None,
+        };
+        if warning.is_none() && review.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .children(warning)
+                .children(review)
+                .into_any_element(),
+        )
+    }
+
+    /// **Check now**: look at upstream for one mod; the list shows the
+    /// finding.
+    pub fn check_now(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(daemon) = self.daemon(cx) else {
+            return;
+        };
+        let request = daemon
+            .read(cx)
+            .request::<mm::CheckUpdates>(mm::CheckUpdatesParams { id: Some(id) });
+        self.act(request, cx);
+        cx.notify();
     }
 
     /// The state of a mod that is neither running nor off.
@@ -1511,7 +1638,7 @@ impl ModsPage {
                     .test_support()
                     .text_size(t.metrics.text_xs)
                     .text_color(p.text_subtle.hsla())
-                    .child(source_line(&d.source, d.pin.as_ref())),
+                    .child(source_line(&d.source, d.pin.as_ref(), None)),
             )
             .child(heading("It runs"))
             .child(

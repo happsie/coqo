@@ -79,7 +79,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         host
     });
     views.attach(&mods, ctx.shutdown.clone());
-    let router = mods::register(router, mods);
+    let router = mods::register(router, Arc::clone(&mods));
     let router = mods::views::register(router, views);
     // Browsing mods on GitHub (#936): with the signed-in account's token.
     let router = mods::search::register(
@@ -112,6 +112,21 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         ctx.shutdown.clone(),
     );
     let router = settings::register(router, Arc::clone(&settings_service));
+    // The upstream check of git mods (#932): 60 s after start, then daily,
+    // while `mods.check_for_updates` is on. It never updates a mod.
+    mods.start_upstream_checks(
+        mods::UpstreamConfig::new(
+            {
+                let settings = Arc::clone(&settings_service);
+                move || mods::check_for_updates_on(&settings)
+            },
+            {
+                let hosts = ctx.code_hosts.clone();
+                move || mods::link_hosts(hosts.clone())
+            },
+        ),
+        ctx.shutdown.clone(),
+    );
     // Scratch files (#673): untitled note tabs, kept per workspace.
     let router = scratch::register(
         router,

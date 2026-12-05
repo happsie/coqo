@@ -286,6 +286,69 @@ impl Mirror {
         })
     }
 
+    /// Whether `ancestor` is `descendant` or one of its ancestors
+    /// (`git merge-base --is-ancestor`).
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool> {
+        crate::cli::check_ref_arg(ancestor)?;
+        crate::cli::check_ref_arg(descendant)?;
+        let out = self.output(["merge-base", "--is-ancestor", ancestor, descendant], &[])?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(GitError::new(
+                ErrorKind::Command,
+                crate::redact(&failure(&out)),
+            )),
+        }
+    }
+
+    /// How many commits `to` has that `from` hasn't (`git rev-list --count
+    /// from..to`), counting only those that change something under `path`
+    /// when given.
+    pub fn count_commits(&self, from: &str, to: &str, path: Option<&str>) -> Result<u32> {
+        crate::cli::check_ref_arg(from)?;
+        crate::cli::check_ref_arg(to)?;
+        let range = format!("{from}..{to}");
+        let mut args = vec!["rev-list", "--count", range.as_str(), "--"];
+        args.extend(path);
+        let out = self.local(args)?;
+        String::from_utf8_lossy(&out)
+            .trim()
+            .parse()
+            .map_err(GitError::other)
+    }
+
+    /// `git ls-remote --tags <url>`: every tag and the commit it points at
+    /// (an annotated tag's peeled commit), by name without `refs/tags/`.
+    pub fn remote_tags(&self, url: &str, name: &str) -> Result<Vec<(String, String)>> {
+        check_remote_url(url)?;
+        let args: Vec<&OsStr> = vec![
+            OsStr::new("ls-remote"),
+            OsStr::new("--tags"),
+            OsStr::new("--"),
+            OsStr::new(url),
+        ];
+        let out = self.net(&args, name)?;
+        let mut tags: Vec<(String, String)> = Vec::new();
+        for line in out.stdout.lines() {
+            let Some((oid, full)) = line.split_once('\t') else {
+                continue;
+            };
+            let Some(tag) = full.strip_prefix("refs/tags/") else {
+                continue;
+            };
+            match tag.strip_suffix("^{}") {
+                // The peeled line follows its tag's own: it wins.
+                Some(plain) => match tags.iter_mut().find(|(n, _)| n == plain) {
+                    Some(entry) => entry.1 = oid.to_owned(),
+                    None => tags.push((plain.to_owned(), oid.to_owned())),
+                },
+                None => tags.push((tag.to_owned(), oid.to_owned())),
+            }
+        }
+        Ok(tags)
+    }
+
     /// Every blob and submodule under `<commit>:<path>` (`path` empty: the
     /// whole tree), recursively, with paths relative to it.
     pub fn tree(&self, commit: &str, path: &str) -> Result<Vec<TreeEntry>> {

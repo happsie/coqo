@@ -39,6 +39,7 @@ mod modlog;
 mod runtime;
 pub mod search;
 pub mod views;
+mod upstream;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -67,6 +68,7 @@ pub use host::{ENV_ALLOWLIST, Host, HostConfig, ManagedRuntimes, env_allowed, re
 pub use modlog::MAX_LOG_LINE_BYTES;
 pub use runtime::{LOG_LINES, ModLaunch, ModRuntime, RuntimeState, StubRuntime};
 pub use views::ViewRouter;
+pub use upstream::{LinkHost, Round, UpstreamConfig, check_for_updates_on, link_hosts};
 
 /// Change events kept for late subscribers (live only, so few).
 const CHANGE_LOG: usize = 16;
@@ -111,6 +113,12 @@ pub struct Mods {
     /// One install or remove at a time: an install checks the id is free,
     /// then fetches and exports without holding `inner`.
     installing: Mutex<()>,
+    /// What the upstream check found, by mod id (#932).
+    upstream: std::sync::Mutex<HashMap<String, mm::ModUpstream>>,
+    /// The timed checks' settings, once started.
+    upstream_config: std::sync::OnceLock<UpstreamConfig>,
+    /// Completed timed rounds.
+    rounds: tokio::sync::watch::Sender<Round>,
 }
 
 #[derive(Debug)]
@@ -182,6 +190,13 @@ fn store_dir(data: &Path, id: &str) -> PathBuf {
 
 fn error(code: i64, message: impl Into<String>) -> ErrorObject {
     ErrorObject::new(code, message)
+}
+
+fn joined_error(e: tokio::task::JoinError) -> ErrorObject {
+    error(
+        coqo_protocol::codes::INTERNAL_ERROR,
+        format!("the git work stopped: {e}"),
+    )
 }
 
 fn unknown(id: &str) -> ErrorObject {
@@ -395,6 +410,9 @@ impl Mods {
             store: Arc::new(Store::new(data, coqo_git::GitOptions::default())),
             repository_ids,
             installing: Mutex::new(()),
+            upstream: std::sync::Mutex::new(HashMap::new()),
+            upstream_config: std::sync::OnceLock::new(),
+            rounds: tokio::sync::watch::channel(Round::default()).0,
         };
         {
             let mut inner = mods.inner.try_lock().expect("not shared yet");
@@ -559,8 +577,10 @@ impl Mods {
             authors: m.map(|m| m.authors.clone()).unwrap_or_default(),
             homepage: m.and_then(|m| m.homepage.clone()),
             source,
+            upstream: pin
+                .as_ref()
+                .and_then(|p| self.upstream_of(&entry.id, &p.commit)),
             pin,
-            upstream: None,
             state,
             message,
             problems: problems(&loaded.checked),
@@ -901,7 +921,7 @@ pub fn register(router: Router, mods: Arc<Mods>) -> Router {
     let log = Arc::clone(&mods.changes.log);
     let m = || Arc::clone(&mods);
     let (list, inspect, install, enable, disable, remove) = (m(), m(), m(), m(), m(), m());
-    let (restart, log_lines) = (m(), m());
+    let (restart, log_lines, check) = (m(), m(), m());
     router
         .method_with::<mm::List, _, _>(Access::daemon(), move |_, ListParams {}| {
             let mods = Arc::clone(&list);
@@ -931,6 +951,13 @@ pub fn register(router: Router, mods: Arc<Mods>) -> Router {
             let mods = Arc::clone(&restart);
             async move { mods.restart(p).await }
         })
+        .method_with::<mm::CheckUpdates, _, _>(
+            Access::daemon(),
+            move |_, p: mm::CheckUpdatesParams| {
+                let mods = Arc::clone(&check);
+                async move { mods.check_updates(p).await }
+            },
+        )
         .topic_with::<mm::Changes, _, _>(Access::daemon(), move |_, _, _| {
             std::future::ready(log.subscribe(None))
         })

@@ -2292,6 +2292,19 @@
         }
       ]
     },
+    "CheckUpdatesParams": {
+      "description": "Params of `mods/checkUpdates`.",
+      "properties": {
+        "id": {
+          "description": "The mod; every git mod when none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "CheckoutParams": {
       "description": "Params of [`Checkout`].",
       "properties": {
@@ -10733,10 +10746,10 @@
       "type": "object"
     },
     "ModUpstream": {
-      "description": "What the upstream check found (#932, which may add to it).",
+      "description": "What the upstream check found about a git mod's pin (#932).",
       "properties": {
         "behind": {
-          "description": "Commits from the pin to the head (in the mod's folder); none when\nthe head no longer contains the pin.",
+          "description": "Commits from the pin to `head` (in the mod's folder when it has\none); none when `head` doesn't contain the pin, or on a problem.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -10748,14 +10761,68 @@
           "description": "When it was checked (RFC 3339).",
           "type": "string"
         },
+        "compareUrl": {
+          "description": "The host's page for the change from the pin to `head`, when the\nhost's kind is known (GitHub, GitLab, Gitea and Forgejo).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "head": {
-          "description": "The tracked ref's head commit.",
+          "description": "The commit an update would move the pin to: the branch's head, or\nthe highest newer tag's. None when the repository wasn't reached.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headDate": {
+          "description": "When `head` was committed (RFC 3339).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latestTag": {
+          "description": "The highest SemVer tag, when a tag is tracked and a higher one\nexists.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pin": {
+          "description": "The commit the pin was at when this was found; `head` and `behind`\nare relative to it.",
           "type": "string"
+        },
+        "problem": {
+          "description": "Why the check couldn't finish (offline, sign-in, the ref is gone).\nNever a state of the mod.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "range": {
+          "description": "`a1b2c3d..9f8e7d6`: the pin and `head`, shown with a copy button\nwhen there is no `compareUrl`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "track": {
+          "description": "The branch or tag the mod tracks (`main`, `v1.0.0`).",
+          "type": "string"
+        },
+        "warning": {
+          "description": "Something to look at: the pin is no longer in the branch, or the\ninstalled tag now points at another commit.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
-        "head",
-        "checkedAt"
+        "track",
+        "checkedAt",
+        "pin"
       ],
       "type": "object"
     },
@@ -25550,6 +25617,17 @@
       "kind": "topic",
       "params": {
         "$ref": "#/$defs/ListParams8"
+      }
+    },
+    "mods/checkUpdates": {
+      "description": "Look at how far upstream is ahead of a git mod's pin (or every one's), now. Changes nothing installed.",
+      "direction": "client→server",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CheckUpdatesParams"
+      },
+      "result": {
+        "$ref": "#/$defs/ModsList"
       }
     },
     "mods/disable": {

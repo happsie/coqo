@@ -92,7 +92,7 @@ fn source_and_run_lines_say_where_and_what() {
     let local = ModSource::Local(LocalSource {
         path: "/srv/x".into(),
     });
-    assert_eq!(source_line(&local, None), "local, unpinned · /srv/x");
+    assert_eq!(source_line(&local, None, None), "local, unpinned · /srv/x");
     let git = ModSource::Git(GitSource {
         url: "https://github.com/acme/coqo-deploys.git".into(),
         reference: None,
@@ -105,10 +105,10 @@ fn source_and_run_lines_say_where_and_what() {
     };
     // The year shows only when it isn't this one.
     assert!(
-        source_line(&git, Some(&pin))
+        source_line(&git, Some(&pin), None)
             .starts_with("github.com/acme/coqo-deploys · a1b2c3d · 30 Nov"),
         "{}",
-        source_line(&git, Some(&pin))
+        source_line(&git, Some(&pin), None)
     );
     assert!(commit_line(&pin).starts_with("a1b2c3d · 30 Nov"));
     assert!(commit_line(&pin).ends_with(" · Add the deploy list"));
@@ -687,6 +687,221 @@ fn a_broken_lock_is_shown_on_the_page() {
     assert!(!shows(&mut cx, window, "mod-empty"));
 }
 
+fn git_mod(upstream: Option<mm::ModUpstream>) -> ModInfo {
+    ModInfo {
+        id: "acme.deploys".into(),
+        name: "Deploys".into(),
+        version: "0.3.0".into(),
+        state: ModState::Running,
+        source: ModSource::Git(GitSource {
+            url: "https://github.com/acme/coqo-deploys.git".into(),
+            reference: Some("main".into()),
+            subdir: None,
+        }),
+        pin: Some(ModPin {
+            commit: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2".into(),
+            committed_at: "2026-11-30T10:00:00Z".into(),
+            subject: None,
+        }),
+        upstream,
+        consent: Some(consent(&["workspace.read", "git.read"])),
+        problems: vec![],
+        message: None,
+        ..failed()
+    }
+}
+
+fn found(behind: Option<u32>) -> mm::ModUpstream {
+    mm::ModUpstream {
+        track: "main".into(),
+        head: Some("9f8e7d6c5b4a9f8e7d6c5b4a9f8e7d6c5b4a9f8e".into()),
+        head_date: Some("2026-12-04T09:00:00Z".into()),
+        behind,
+        latest_tag: None,
+        warning: None,
+        checked_at: "2026-12-05T09:00:00Z".into(),
+        compare_url: Some(
+            "https://github.com/acme/coqo-deploys/compare/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2...9f8e7d6c5b4a9f8e7d6c5b4a9f8e7d6c5b4a9f8e".into(),
+        ),
+        range: Some("a1b2c3d..9f8e7d6".into()),
+        problem: None,
+        pin: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2".into(),
+    }
+}
+
+#[test]
+fn the_source_line_says_how_far_behind_upstream_is() {
+    let m = git_mod(Some(found(Some(12))));
+    let line = |m: &ModInfo| source_line(&m.source, m.pin.as_ref(), m.upstream.as_ref());
+    assert!(
+        line(&m).ends_with(" · 12 commits behind main"),
+        "{}",
+        line(&m)
+    );
+    let one = git_mod(Some(found(Some(1))));
+    assert!(line(&one).ends_with(" · 1 commit behind main"));
+    let same = git_mod(Some(found(Some(0))));
+    assert!(line(&same).ends_with(" · up to date"));
+    // A tag: the newer release and its distance.
+    let mut tag = found(Some(12));
+    tag.track = "v1.0.0".into();
+    tag.latest_tag = Some("v1.4.0".into());
+    assert!(line(&git_mod(Some(tag))).ends_with(" · v1.4.0 available, 12 commits"));
+    // Rewritten history has no count; a failed check says so.
+    let mut rewritten = found(None);
+    rewritten.warning = Some("main no longer contains the pinned commit".into());
+    assert!(!line(&git_mod(Some(rewritten))).contains("commit behind"));
+    let mut offline = found(None);
+    offline.problem = Some("can't reach github.com".into());
+    assert!(line(&git_mod(Some(offline))).ends_with(" · couldn't check"));
+    // Before any check, and for a local mod, nothing is added.
+    assert!(line(&git_mod(None)).ends_with(" · 30 Nov") || line(&git_mod(None)).contains("30 Nov"));
+    assert!(!line(&git_mod(None)).contains("behind"));
+}
+
+fn show(cx: &mut TestAppContext, page: &Entity<ModsPage>, mods: Vec<ModInfo>) {
+    cx.update(|cx| {
+        page.update(cx, |p, cx| {
+            p.set_for_tests(
+                ModsList {
+                    mods,
+                    lock_problem: None,
+                },
+                None,
+                cx,
+            )
+        })
+    });
+}
+
+fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) {
+    cx.run_until_parked();
+    let id = name(id);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[test]
+fn review_changes_opens_the_hosts_compare_page() {
+    let (mut cx, window, page) = headless();
+    let up = found(Some(12));
+    let url = up.compare_url.clone().unwrap();
+    show(&mut cx, &page, vec![git_mod(Some(up))]);
+    assert!(shows(&mut cx, window, "mod-source-acme.deploys"));
+    assert!(shows(&mut cx, window, "mod-changes-acme.deploys"));
+    assert!(!shows(&mut cx, window, "mod-range-acme.deploys"));
+    assert_eq!(cx.opened_url(), None);
+    click(&mut cx, window, "mod-changes-acme.deploys");
+    assert_eq!(cx.opened_url().as_deref(), Some(url.as_str()));
+}
+
+#[test]
+fn an_unknown_host_shows_the_range_with_a_copy_button() {
+    let (mut cx, window, page) = headless();
+    let mut up = found(Some(12));
+    up.compare_url = None;
+    show(&mut cx, &page, vec![git_mod(Some(up))]);
+    assert!(!shows(&mut cx, window, "mod-changes-acme.deploys"));
+    assert!(shows(&mut cx, window, "mod-range-acme.deploys"));
+    click(&mut cx, window, "mod-copy-range-acme.deploys");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("a1b2c3d..9f8e7d6")
+    );
+    assert_eq!(cx.opened_url(), None);
+}
+
+#[test]
+fn up_to_date_and_unchecked_mods_have_nothing_to_review() {
+    let (mut cx, window, page) = headless();
+    let mut same = found(Some(0));
+    (same.compare_url, same.range) = (None, None);
+    show(&mut cx, &page, vec![git_mod(Some(same))]);
+    assert!(shows(&mut cx, window, "mod-source-acme.deploys"));
+    assert!(!shows(&mut cx, window, "mod-changes-acme.deploys"));
+    assert!(!shows(&mut cx, window, "mod-range-acme.deploys"));
+    show(&mut cx, &page, vec![git_mod(None)]);
+    assert!(shows(&mut cx, window, "mod-card-acme.deploys"));
+    assert!(!shows(&mut cx, window, "mod-changes-acme.deploys"));
+}
+
+#[test]
+fn a_moved_tag_or_rewritten_history_is_a_warning_on_the_card() {
+    let (mut cx, window, page) = headless();
+    let mut up = found(None);
+    up.warning = Some("main no longer contains the pinned commit".into());
+    show(&mut cx, &page, vec![git_mod(Some(up))]);
+    assert!(shows(&mut cx, window, "mod-upstream-warning-acme.deploys"));
+    // The commits are not counted, but the change can still be reviewed.
+    assert!(shows(&mut cx, window, "mod-changes-acme.deploys"));
+}
+
+#[test]
+fn check_now_is_in_the_menu_of_git_mods_only() {
+    let (mut cx, window, page) = headless();
+    show(&mut cx, &page, vec![git_mod(None)]);
+    click(&mut cx, window, "mod-more-acme.deploys");
+    assert!(shows(&mut cx, window, "mod-more-menu-acme.deploys"));
+    assert!(shows(&mut cx, window, "mod-check-acme.deploys"));
+
+    let (mut cx, window, page) = headless();
+    let mut local = failed();
+    local.id = "acme.local".into();
+    show(&mut cx, &page, vec![local]);
+    click(&mut cx, window, "mod-more-acme.local");
+    assert!(shows(&mut cx, window, "mod-more-menu-acme.local"));
+    assert!(!shows(&mut cx, window, "mod-check-acme.local"));
+    assert!(shows(&mut cx, window, "mod-remove-acme.local"));
+}
+
+#[test]
+fn check_now_counts_the_commits_behind_in_a_real_daemon() {
+    use coqo_git::testing::Fixture as Repo;
+    let mut ui = Ui::open();
+    let (url, commit) = ui.repository();
+    ui.click("mod-install");
+    ui.wait_until(|ui| assert!(ui.shows("mod-install-menu")));
+    ui.click("mod-install-git");
+    ui.wait_until(|ui| assert!(ui.shows("mod-git")));
+    ui.fill_git(&url, "main", "mods/notes");
+    ui.click("mod-git-check");
+    ui.wait_until(|ui| assert!(ui.shows("mod-consent-install")));
+    ui.click("mod-consent-install");
+    ui.wait_until(|ui| assert_eq!(ui.mods().len(), 1));
+    assert_eq!(ui.mods()[0].upstream, None, "nothing checked yet");
+
+    // Upstream moves on: two commits, one of them in the mod's folder.
+    let work = Repo::clone_of(
+        &ui.fixture.tmp.path().join("mod-remote.git"),
+        &ui.fixture.tmp.path().join("mod-second"),
+    );
+    work.write("README.md", "outside the mod\n");
+    work.commit_all("Outside");
+    work.write("mods/notes/main.js", "// notes 2\n");
+    let head = work.commit_all("Inside");
+    work.git(&["push", "-q", "origin", "main"]);
+
+    ui.click("mod-more-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-check-me.scratchpad")));
+    ui.click("mod-check-me.scratchpad");
+    ui.wait_until(|ui| {
+        let up = ui.mods()[0].upstream.clone().expect("a finding");
+        assert_eq!(up.behind, Some(1), "only the folder's commits count");
+        assert_eq!(up.head.as_deref(), Some(head.as_str()));
+    });
+    assert_eq!(
+        ui.mods()[0].pin.as_ref().unwrap().commit,
+        commit,
+        "not updated"
+    );
+    // No web page for a file:// repository: the range and a copy button.
+    ui.wait_until(|ui| assert!(ui.shows("mod-range-me.scratchpad")));
+}
+
 /// Board 8's Mods column and the consent dialog, offscreen, dark and light
 /// (`#[ignore]`: needs a GPU). `COQO_SHOT_DIR=docs/design/screenshots cargo
 /// test -p coqo --bin coqo mods_screenshots -- --ignored`.
@@ -826,5 +1041,58 @@ fn mods_screenshots() {
             image.save(&path).expect("save png");
             println!("wrote {}", path.display());
         }
+    }
+}
+
+/// Cards that are behind upstream, offscreen, dark and light (`#[ignore]`:
+/// needs a GPU). `COQO_SHOT_DIR=… cargo test -p coqo --bin coqo
+/// upstream_screenshots -- --ignored`.
+#[test]
+#[ignore = "needs a GPU"]
+fn upstream_screenshots() {
+    use coqo_ui::test::render_offscreen;
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let mut tag = git_mod(Some({
+        let mut up = found(Some(12));
+        up.track = "v1.0.0".into();
+        up.latest_tag = Some("v1.4.0".into());
+        up
+    }));
+    tag.id = "acme.tagged".into();
+    tag.name = "Tagged".into();
+    let mut rewritten = git_mod(Some({
+        let mut up = found(None);
+        up.warning = Some("main no longer contains the pinned commit".into());
+        up.compare_url = None;
+        up
+    }));
+    rewritten.id = "acme.rewritten".into();
+    rewritten.name = "Rewritten".into();
+    let mut same = git_mod(Some({
+        let mut up = found(Some(0));
+        (up.compare_url, up.range) = (None, None);
+        up
+    }));
+    same.id = "acme.current".into();
+    same.name = "Current".into();
+    let list = ModsList {
+        mods: vec![git_mod(Some(found(Some(12)))), tag, rewritten, same],
+        lock_problem: None,
+    };
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let list = list.clone();
+        let image = render_offscreen(appearance, size(900., 800.), move |window, cx| {
+            cx.new(|cx| {
+                let mut page = ModsPage::new(window, cx);
+                page.list.value = Some(list);
+                page
+            })
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("mods-upstream-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
     }
 }

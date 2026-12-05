@@ -20,6 +20,9 @@
 //!   unless kept.
 //! - [`Restart`] (`mods/restart`): stop it and start it again, reading its
 //!   manifest again; clears `crashed`.
+//! - [`CheckUpdates`] (`mods/checkUpdates`): look at how far upstream has
+//!   moved on from a mod's pin (or every git mod's), now. Changes nothing
+//!   that is installed.
 //! - [`Log`] (`mods/log`): a mod's log lines, the last 2,000 first.
 //! - [`View`] (`mods/view`): one of a mod's tabs or panes for a workspace:
 //!   its state and tree, the current one first.
@@ -133,6 +136,29 @@ impl Method for Restart {
     const NAME: &'static str = "mods/restart";
     type Params = IdParams;
     type Result = ModInfo;
+}
+
+/// `mods/checkUpdates`: fetch the tracked ref of one git mod (or of every
+/// one) into the bare clone and count the commits the pin is behind. The
+/// answer is the list, whose `upstream` fields carry the findings. It runs
+/// whatever `mods.check_for_updates` says (that setting only turns the timed
+/// checks off), and never updates anything.
+#[derive(Debug)]
+pub enum CheckUpdates {}
+impl Method for CheckUpdates {
+    const NAME: &'static str = "mods/checkUpdates";
+    type Params = CheckUpdatesParams;
+    type Result = ModsList;
+}
+
+/// Params of `mods/checkUpdates`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CheckUpdatesParams {
+    /// The mod; every git mod when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// `mods/log`: a mod's log, the lines kept (the last 2,000) first, then
@@ -430,19 +456,49 @@ pub struct ModPin {
     pub subject: Option<String>,
 }
 
-/// What the upstream check found (#932, which may add to it).
+/// What the upstream check found about a git mod's pin (#932).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct ModUpstream {
-    /// The tracked ref's head commit.
-    pub head: String,
-    /// Commits from the pin to the head (in the mod's folder); none when
-    /// the head no longer contains the pin.
+    /// The branch or tag the mod tracks (`main`, `v1.0.0`).
+    pub track: String,
+    /// The commit an update would move the pin to: the branch's head, or
+    /// the highest newer tag's. None when the repository wasn't reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// When `head` was committed (RFC 3339).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_date: Option<String>,
+    /// Commits from the pin to `head` (in the mod's folder when it has
+    /// one); none when `head` doesn't contain the pin, or on a problem.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind: Option<u32>,
+    /// The highest SemVer tag, when a tag is tracked and a higher one
+    /// exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_tag: Option<String>,
+    /// Something to look at: the pin is no longer in the branch, or the
+    /// installed tag now points at another commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
     /// When it was checked (RFC 3339).
     pub checked_at: String,
+    /// The host's page for the change from the pin to `head`, when the
+    /// host's kind is known (GitHub, GitLab, Gitea and Forgejo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_url: Option<String>,
+    /// `a1b2c3d..9f8e7d6`: the pin and `head`, shown with a copy button
+    /// when there is no `compareUrl`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    /// Why the check couldn't finish (offline, sign-in, the ref is gone).
+    /// Never a state of the mod.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// The commit the pin was at when this was found; `head` and `behind`
+    /// are relative to it.
+    pub pin: String,
 }
 
 /// A mod's state (ADR 0055, "The mod model in coqod").
