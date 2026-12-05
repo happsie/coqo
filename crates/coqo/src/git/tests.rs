@@ -1387,6 +1387,36 @@ fn deleting_a_folder_asks_first_and_moves_it_to_the_trash() {
 }
 
 #[test]
+fn a_trashed_folder_comes_back_with_undo_like_a_discarded_file() {
+    let (mut ui, repo) = untracked_ui(&[("out", 3)]);
+    ui.wait_for("the folder", |ui| ui.rows(Group::Unstaged).len() == 1);
+    ui.click(("git-folder-trash", 0usize));
+    ui.frame(|_, _| ());
+    ui.click("git-folder-confirm-ok");
+    let out = repo.path().join("out");
+    ui.wait_for("the trash", |ui| {
+        !out.exists() && ui.rows(Group::Unstaged).is_empty()
+    });
+    // The same note as a discard, recorded in the file history.
+    let model = ui.model();
+    let notice = ui.cx.read(|cx| model.read(cx).notice().cloned()).unwrap();
+    assert_eq!(notice.text, "Moved “out” to the trash");
+    let history = ui.history();
+    let op = ui
+        .cx
+        .read(|cx| history.read(cx).next_undo().cloned())
+        .unwrap();
+    assert_eq!(op.describe(), "delete of “out”");
+    assert!(op.cannot_undo().is_none());
+    // Undo brings the folder back, files and all.
+    assert!(ui.shows("git-discard-undo"));
+    ui.click("git-discard-undo");
+    ui.wait_for("the folder back", |ui| ui.rows(Group::Unstaged).len() == 1);
+    assert_eq!(repo.read("out/f00002.o"), "x\n");
+    assert!(ui.cx.read(|cx| model.read(cx).error().is_none()));
+}
+
+#[test]
 fn staging_a_folder_stages_its_files() {
     let (mut ui, _repo) = untracked_ui(&[("out", 3)]);
     ui.wait_for("the folder", |ui| ui.rows(Group::Unstaged).len() == 1);

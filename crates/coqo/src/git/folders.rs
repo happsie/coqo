@@ -6,7 +6,8 @@
 //!
 //! - a click expands it, asking `git/untracked` for its files only then;
 //! - **Stage** adds the folder, **Ignore** appends it to `.gitignore`, and
-//!   the trash button moves it to the trash after a confirm in the pane;
+//!   the trash button moves it to the trash after a confirm in the pane,
+//!   with the same Undo as a discarded untracked file;
 //! - a folder of more than [`BUILD_OUTPUT`] files says it looks like build
 //!   output and offers the same Ignore.
 //!
@@ -15,7 +16,6 @@
 use std::collections::HashMap;
 
 use coqo_protocol::methods::{
-    fs::{self, DeleteParams},
     git::{self as gm, FileChange, StatusEntry},
     workspace::RootId,
 };
@@ -234,50 +234,17 @@ impl GitPane {
         cx.notify();
     }
 
-    /// Move the asked-about folder to the trash.
+    /// Move the asked-about folder to the trash, the way a discard moves an
+    /// untracked file: the note under the changes offers Undo, and so does
+    /// the file tree. A failure shows in the pane's error banner.
     pub fn confirm_delete_folder(&mut self, cx: &mut Context<Self>) {
         let Some((root, path, _)) = self.folders.pending_delete.take() else {
             return;
         };
+        self.folders.expanded.remove(&(root, path.clone()));
+        self.model()
+            .update(cx, |m, cx| m.trash_folder(root, path, cx));
         cx.notify();
-        let model = self.model().read(cx);
-        let (Some(workspace), Some(daemon)) =
-            (model.workspace().map(|w| w.id.clone()), Daemon::global(cx))
-        else {
-            return;
-        };
-        // The folder's path in the root: git's paths start at the work
-        // tree's top, which may be above the root.
-        let prefix = model
-            .root(root)
-            .and_then(|r| r.status.as_ref())
-            .map(|s| s.repo.prefix.clone())
-            .unwrap_or_default();
-        let in_root = if prefix.is_empty() {
-            path.clone()
-        } else {
-            path.strip_prefix(&format!("{}/", prefix.trim_end_matches('/')))
-                .unwrap_or(&path)
-                .to_owned()
-        };
-        let call = daemon.read(cx).request::<fs::Delete>(DeleteParams {
-            workspace,
-            root,
-            path: in_root.trim_end_matches('/').to_owned(),
-            permanent: false,
-        });
-        cx.spawn(async move |this, cx| {
-            let result = call.await;
-            this.update(cx, |this, cx| {
-                this.folders.expanded.remove(&(root, path));
-                if let Err(e) = result {
-                    this.report(format!("Couldn't move the folder to the trash: {e}"), cx);
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// The rows of one untracked folder: its own, the confirm or hint under
@@ -443,7 +410,9 @@ impl GitPane {
                         div()
                             .text_size(m.text_xs)
                             .text_color(p.text_muted.hsla())
-                            .child("It isn't tracked, so git can't bring it back."),
+                            .child(
+                                "It isn't tracked: it moves to the trash, and Undo brings it back.",
+                            ),
                     )
                     .child(
                         div()

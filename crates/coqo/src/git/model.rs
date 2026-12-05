@@ -205,6 +205,25 @@ pub fn discard_text(tracked: &[String], trashed: &[String]) -> String {
     }
 }
 
+/// The file history's record of `path` (root-relative) moved to the trash:
+/// `restore` brings it back, else `no_restore` says why it can't.
+fn trash_op(
+    root: RootId,
+    path: String,
+    kind: EntryKind,
+    restore: Option<String>,
+    no_restore: Option<String>,
+) -> FileOp {
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let why = format!("“{name}” can't be restored.");
+    FileOp::Delete {
+        root,
+        restore: restore.ok_or_else(|| no_restore.unwrap_or(why)),
+        path,
+        kind,
+    }
+}
+
 /// A network operation on a root's repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteOp {
@@ -879,32 +898,63 @@ impl GitModel {
                 let ops: Vec<FileOp> = result
                     .trashed
                     .into_iter()
-                    .map(|t| {
-                        let name = t.root_path.rsplit('/').next().unwrap_or(&t.root_path);
-                        let why = format!("“{name}” can't be restored.");
-                        FileOp::Delete {
-                            root,
-                            restore: t.restore.ok_or_else(|| t.no_restore.unwrap_or(why)),
-                            path: t.root_path,
-                            kind: EntryKind::File,
-                        }
-                    })
+                    .map(|t| trash_op(root, t.root_path, EntryKind::File, t.restore, t.no_restore))
                     .collect();
-                if let Some(history) = &this.history {
-                    history.update(cx, |h, _| {
-                        for op in &ops {
-                            h.record(op.clone());
-                        }
-                    });
-                }
-                this.notice = Some(DiscardNotice {
-                    root,
-                    text: discard_text(&tracked, &trashed),
-                    ops,
-                });
+                this.trashed(root, discard_text(&tracked, &trashed), ops, cx);
             },
             cx,
         );
+    }
+
+    /// Move the untracked folder `path` (as the status names it, `out/`)
+    /// to the trash (`fs/delete`), as [`discard`](Self::discard) does an
+    /// untracked file: in the window's file history, with the same note
+    /// and Undo. The pane asks first.
+    pub fn trash_folder(&mut self, root: RootId, path: String, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
+            return;
+        };
+        self.notice = None;
+        // `fs/delete` takes a root path; git's start at the work tree's
+        // top, which may be above the root.
+        let folder = path.trim_end_matches('/');
+        let in_root = super::paths::root_path(self.repo_prefix(root), folder)
+            .unwrap_or_else(|| folder.to_owned());
+        let params = fs::DeleteParams {
+            workspace,
+            root,
+            path: in_root.clone(),
+            permanent: false,
+        };
+        self.write::<fs::Delete>(
+            root,
+            params,
+            &[Part::Status],
+            move |this, result, cx| {
+                let op = trash_op(
+                    root,
+                    in_root,
+                    EntryKind::Dir,
+                    result.restore,
+                    result.no_restore,
+                );
+                this.trashed(root, discard_text(&[], &[path]), vec![op], cx);
+            },
+            cx,
+        );
+    }
+
+    /// Record what a discard moved to the trash in the window's file
+    /// history, and say so in the note.
+    fn trashed(&mut self, root: RootId, text: String, ops: Vec<FileOp>, cx: &mut Context<Self>) {
+        if let Some(history) = &self.history {
+            history.update(cx, |h, _| {
+                for op in &ops {
+                    h.record(op.clone());
+                }
+            });
+        }
+        self.notice = Some(DiscardNotice { root, text, ops });
     }
 
     /// What the last discard did, until dismissed.
