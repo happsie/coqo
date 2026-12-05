@@ -88,6 +88,8 @@ fn mock_lsp_server() {
 
 const CART: &str = "class Cart\nfn total\nval sum = total\n";
 const ORDER: &str = "class Order\n  double total here\n";
+/// The mock finds no definition for `NOWHERE`.
+const LOST: &str = "val lost = NOWHERE\n";
 
 /// The environment variables carrying the mock's `--on-initialized` and
 /// `--on-ready-now` notifications (JSON arrays) through the script.
@@ -338,6 +340,150 @@ fn ctrl_click_jumps_to_the_definition_and_back_and_forward_return() {
     ui.wait_for("back", |ui| ui.cursor(&cart).is_some_and(|p| p.line == 2));
     ui.frame(|window, cx| window.dispatch_action(Box::new(super::NavigateForward), cx));
     ui.wait_for("forward", |ui| ui.cursor(&cart) == Some(Pos::new(1, 3)));
+}
+
+/// A definition asked on the symbol's own declaration shows its usages
+/// (#1036), as IntelliJ does: several in a picker, the declaration left out;
+/// the only one is gone to.
+#[test]
+fn a_definition_asked_on_the_declaration_shows_its_usages() {
+    let mut ui = open_ui();
+    write(
+        &ui.fixture.project,
+        "src/main/kotlin/Use.kt",
+        "val cart = Cart\n",
+    );
+    ui.start_server();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    let editor = ui.code(&cart).unwrap();
+    // `total` in `fn total`, by a Ctrl/Cmd+click: used in `val sum = total`
+    // and in Order.java.
+    let decl = at(CART, "total");
+    let point = ui
+        .cx
+        .read(|cx| editor.read(cx).bounds_of(decl..decl + 5, cx))
+        .expect("the word is on screen")
+        .center();
+    let secondary = ui.cx.update(|cx| Modifiers::secondary_key(cx));
+    let mut vcx = VisualTestContext::from_window(ui.window, &ui.cx);
+    vcx.simulate_mouse_move(point, None, secondary);
+    ui.frame(|_, _| ());
+    vcx.simulate_click(point, secondary);
+    let nav = ui.navigator();
+    ui.wait_for("the usages", |ui| {
+        ui.cx.read(|cx| nav.read(cx).picker().is_some())
+    });
+    let picker = ui.cx.read(|cx| nav.read(cx).picker().cloned().unwrap());
+    let found: Vec<(String, u32)> = ui.cx.read(|cx| {
+        picker
+            .read(cx)
+            .locations()
+            .iter()
+            .map(|l| match &l.target {
+                Target::Workspace { path, .. } => (path.clone(), l.range.start.line),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    });
+    assert_eq!(
+        found,
+        [
+            ("src/main/kotlin/Cart.kt".to_owned(), 2),
+            ("src/main/java/Order.java".to_owned(), 1)
+        ]
+    );
+    assert_eq!(ui.notice(), None);
+    ui.frame(|window, cx| window.click(("nav-pick", 0usize), cx));
+    ui.wait_for("the usage", |ui| {
+        ui.cursor(&cart).is_some_and(|p| p.line == 2)
+    });
+    // Back is the declaration.
+    ui.frame(|window, cx| window.dispatch_action(Box::new(super::NavigateBack), cx));
+    ui.wait_for("back", |ui| ui.cursor(&cart).is_some_and(|p| p.line == 1));
+
+    // `Cart` in `class Cart` has one usage, in Use.kt: there at once.
+    ui.put_cursor(&cart, at(CART, "Cart") + 1);
+    ui.navigate(&cart, NavKind::Definition);
+    ui.wait_for("the only usage", |ui| {
+        ui.active_tab::<FileEditor>().is_some_and(|t| {
+            ui.cx
+                .read(|cx| t.read(cx).path() == "src/main/kotlin/Use.kt")
+        })
+    });
+    assert!(ui.cx.read(|cx| nav.read(cx).picker().is_none()));
+
+    // `sum` in `val sum` is used nowhere: said, not a click that does nothing.
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "sum") + 1);
+    ui.navigate(&cart, NavKind::Definition);
+    ui.wait_for("the notice", |ui| ui.notice().is_some());
+    assert_eq!(ui.notice().as_deref(), Some("No usages of sum found"));
+}
+
+/// Without a server the symbol index knows a declaration too: its usages,
+/// labelled approximate (#1036).
+#[test]
+fn the_index_shows_a_declarations_usages_without_a_server() {
+    let mut ui = open_ui();
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    // The index: lines 1 (the declaration asked at), 0 and 2, for any kind.
+    ui.cx
+        .update(|cx| super::fallback::set_fallback(Rc::new(Fixed(vec![1])), cx));
+    ui.put_cursor(&cart, at(CART, "total") + 1);
+    ui.navigate(&cart, NavKind::Definition);
+    ui.wait_for("the notice", |ui| ui.notice().is_some());
+    assert_eq!(ui.notice().as_deref(), Some("No usages of total found"));
+    ui.cx
+        .update(|cx| super::fallback::set_fallback(Rc::new(Fixed(vec![1, 0, 2])), cx));
+    ui.navigate(&cart, NavKind::Definition);
+    let nav = ui.navigator();
+    ui.wait_for("the approximate picker", |ui| {
+        ui.cx.read(|cx| {
+            nav.read(cx)
+                .picker()
+                .is_some_and(|p| p.read(cx).is_approximate())
+        })
+    });
+    let lines: Vec<u32> = ui.cx.read(|cx| {
+        let picker = nav.read(cx).picker().cloned().unwrap();
+        picker
+            .read(cx)
+            .locations()
+            .iter()
+            .map(|l| l.range.start.line)
+            .collect()
+    });
+    assert_eq!(lines, [0, 2]);
+}
+
+/// The status bar stays where it is (#1036) when a notice shows and goes,
+/// and when the chip saying who answered does.
+#[test]
+fn a_notice_and_the_source_chip_leave_the_status_bar_where_it_is() {
+    let mut ui = open_ui();
+    let nav = ui.navigator();
+    let idle = ui.frame(|window, _| window.find("status-bar").bounds());
+    ui.frame(|window, cx| nav.update(cx, |nav, cx| nav.say("Said".into(), window, cx)));
+    let with_notice = ui.frame(|window, _| {
+        assert!(window.try_find("nav-notice").is_some());
+        window.find("status-bar").bounds()
+    });
+    assert_eq!(with_notice, idle, "a notice moved the status bar");
+    ui.frame(|window, cx| nav.update(cx, |nav, cx| nav.dismiss(window, cx)));
+    ui.cx.update(|cx| {
+        nav.update(cx, |nav, cx| {
+            let source = AnsweredBy::Server {
+                servers: vec!["kotlin-lsp".into()],
+                problems: Vec::new(),
+            };
+            nav.set_last_source(NavKind::Definition, source, cx)
+        })
+    });
+    let with_chip = ui.frame(|window, _| {
+        assert!(window.try_find("status-nav-source").is_some());
+        window.find("status-bar").bounds()
+    });
+    assert_eq!(with_chip, idle, "the chip moved the status bar");
 }
 
 #[test]
@@ -1359,6 +1505,7 @@ impl Ui {
 #[test]
 fn a_server_still_loading_says_so_and_the_index_answers() {
     let mut ui = open_ui_with(&[]);
+    write(&ui.fixture.project, "src/main/kotlin/Lost.kt", LOST);
     ui.cx
         .update(|cx| super::fallback::set_fallback(Rc::new(Fixed(vec![])), cx));
     // The mock never sends kotlin-lsp's ready signal: it stays loading.
@@ -1367,15 +1514,17 @@ fn a_server_still_loading_says_so_and_the_index_answers() {
         ui.kotlin()
             .is_some_and(|l| l.state == LanguageState::Indexing)
     });
-    let cart = ui.open("src/main/kotlin/Cart.kt");
-    // `total` in `fn total`: its own definition, so the server finds nothing.
-    ui.put_cursor(&cart, at(CART, "total") + 1);
-    ui.navigate(&cart, NavKind::Definition);
+    // A name the server finds no definition for.
+    let lost = ui.open("src/main/kotlin/Lost.kt");
+    ui.put_cursor(&lost, at(LOST, "NOWHERE") + 1);
+    ui.navigate(&lost, NavKind::Definition);
     ui.wait_for("the notice", |ui| ui.notice().is_some());
     assert_eq!(
         ui.notice().as_deref(),
         Some("No definition found yet. The Kotlin server is still loading the project")
     );
+    let cart = ui.open("src/main/kotlin/Cart.kt");
+    ui.put_cursor(&cart, at(CART, "total") + 1);
     // With an index answer, it is shown, approximate.
     ui.cx
         .update(|cx| super::fallback::set_fallback(Rc::new(Fixed(vec![0, 2])), cx));
@@ -1474,14 +1623,15 @@ fn an_empty_answer_says_why_and_a_server_error_shows() {
         "src/main/kotlin/Broken.kt",
         "val x = BROKEN\n",
     );
+    write(&ui.fixture.project, "src/main/kotlin/Lost.kt", LOST);
     turn_kotlin_on(&mut ui);
     ui.wait_for("Kotlin ready with a notice", |ui| {
         ui.kotlin()
             .is_some_and(|l| l.state == LanguageState::Ready && l.message.is_some())
     });
-    let cart = ui.open("src/main/kotlin/Cart.kt");
-    ui.put_cursor(&cart, at(CART, "total") + 1);
-    ui.navigate(&cart, NavKind::Definition);
+    let lost = ui.open("src/main/kotlin/Lost.kt");
+    ui.put_cursor(&lost, at(LOST, "NOWHERE") + 1);
+    ui.navigate(&lost, NavKind::Definition);
     ui.wait_for("the notice", |ui| ui.notice().is_some());
     let notice = ui.notice().unwrap();
     assert!(
