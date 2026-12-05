@@ -88,6 +88,36 @@ fn git_lines(repo: &Repo, args: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn a_history_read_before_head_moved_says_so_and_refreshes() {
+    let (tmp, repo, _) = scripted_repo();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    let tab = ui.open_file("src/app.rs");
+    ui.wait_git();
+    ui.run_in_file(&tab, Box::new(FileHistory));
+    let history = ui.history_tab(HistoryScope::File);
+    let before = oids(&ui, &history);
+    assert!(!ui.read(|cx| history.read(cx).is_stale()));
+
+    std::fs::write(repo.path().join("src/app.rs"), "changed\n").unwrap();
+    repo.git(&["commit", "-q", "-am", "touch app.rs"]);
+    let head = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    ui.wait_for("the history to see HEAD move", |ui| {
+        ui.read(|cx| history.read(cx).is_stale())
+    });
+    assert_eq!(oids(&ui, &history), before);
+    assert!(ui.frame(|window, _| window.try_find("history-moved").is_some()));
+
+    ui.frame(|window, cx| window.click("history-refresh", cx));
+    ui.wait_for("the refreshed history", |ui| {
+        ui.read(|cx| {
+            let h = history.read(cx);
+            !h.is_loading() && h.commits().first().is_some_and(|c| c.oid == head)
+        })
+    });
+    assert!(!ui.read(|cx| history.read(cx).is_stale()));
+}
+
+#[test]
 fn selected_lines_count_whole_lines() {
     let text = "a\nb\nc\nd\n";
     // A cursor: its line.

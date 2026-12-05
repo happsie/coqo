@@ -178,6 +178,34 @@ fn the_lanes_of_a_fork_and_a_merge() {
 }
 
 #[test]
+fn a_log_read_before_head_moved_says_so_and_refreshes() {
+    let (tmp, repo, _) = scripted_repo();
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    let log = ui.show_log();
+    assert!(!ui.read(|cx| log.read(cx).is_stale()));
+    assert!(ui.frame(|window, _| window.try_find("log-moved").is_none()));
+    let before = oids(&ui, &log);
+
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "one more"]);
+    let head = repo.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    ui.wait_for("the log to see HEAD move", |ui| {
+        ui.read(|cx| log.read(cx).is_stale())
+    });
+    assert_eq!(oids(&ui, &log), before, "nothing reloads by itself");
+    assert!(ui.frame(|window, _| window.try_find("log-moved").is_some()));
+
+    ui.frame(|window, cx| window.click("log-refresh", cx));
+    ui.wait_for("the refreshed log", |ui| {
+        ui.read(|cx| {
+            let l = log.read(cx);
+            !l.is_loading() && l.commits().first().is_some_and(|c| c.oid == head)
+        })
+    });
+    assert!(!ui.read(|cx| log.read(cx).is_stale()));
+    assert!(ui.frame(|window, _| window.try_find("log-moved").is_none()));
+}
+
+#[test]
 fn the_log_pages_in_as_it_scrolls() {
     const COMMITS: usize = 700;
     let (tmp, repo) = long_repo(COMMITS);

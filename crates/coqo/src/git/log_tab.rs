@@ -9,7 +9,7 @@
 use std::{ops::Range, time::Duration};
 
 use coqo_protocol::methods::{
-    git::{self as gm, EdgeKind, GraphRow, LogCommit, LogSearch, LogSearchField},
+    git::{self as gm, EdgeKind, GitChangeKind, GraphRow, LogCommit, LogSearch, LogSearchField},
     workspace::{RootId, WorkspaceId},
 };
 use coqo_ui::{
@@ -29,6 +29,7 @@ use coqo_ui::{
 use super::{
     blame::{age_short, now, short},
     history::OpenCommit,
+    model::{GitModel, GitModelEvent},
 };
 use crate::daemon::{Daemon, DaemonError};
 
@@ -123,6 +124,46 @@ fn lanes_of(row: &GraphRow) -> u32 {
         + 1
 }
 
+/// The line above a list that was read before `HEAD` moved, with a button
+/// to read it again. `id` names its elements (`<id>-moved`,
+/// `<id>-refresh`).
+pub fn moved_notice<T: 'static>(
+    id: &'static str,
+    text: &'static str,
+    cx: &mut Context<T>,
+    refresh: impl Fn(&mut T, &mut Context<T>) + 'static,
+) -> AnyElement {
+    let t = cx.tokens();
+    let (p, m) = (t.palette.clone(), t.metrics.clone());
+    div()
+        .id(SharedString::from(format!("{id}-moved")))
+        .test_support()
+        .flex()
+        .items_center()
+        .gap_2()
+        .mx(px(12.))
+        .px(px(16.))
+        .py(px(4.))
+        .text_size(m.text_sm)
+        .text_color(p.text_muted.hsla())
+        .child(text)
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-refresh")))
+                .test_support()
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(8.))
+                .cursor_pointer()
+                .bg(p.surface_selected.hsla())
+                .text_color(p.text.hsla())
+                .hover(|s| s.bg(p.surface_strong.hsla()))
+                .child("Refresh")
+                .on_click(cx.listener(move |this, _, _, cx| refresh(this, cx))),
+        )
+        .into_any_element()
+}
+
 /// What the list shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Query {
@@ -146,9 +187,12 @@ pub struct LogTab {
     error: Option<String>,
     /// Pages asked for since the query changed (tests).
     pages: usize,
+    /// `HEAD` or a branch moved since the first page was read.
+    moved: bool,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     _load: Option<Task<()>>,
+    _check: Option<Task<()>>,
     _debounce: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -171,11 +215,24 @@ impl LogTab {
     ) -> Self {
         let search =
             cx.new(|cx| PromptInput::new("Search messages, authors or paths", 1, 1, window, cx));
-        let subscriptions = vec![cx.subscribe(&search, |this, _, event, cx| match event {
-            PromptInputEvent::Changed => this.schedule(cx),
-            PromptInputEvent::Submit => this.apply(cx),
-            _ => {}
-        })];
+        let git = GitModel::for_window(window, cx);
+        let subscriptions = vec![
+            cx.subscribe(&search, |this, _, event, cx| match event {
+                PromptInputEvent::Changed => this.schedule(cx),
+                PromptInputEvent::Submit => this.apply(cx),
+                _ => {}
+            }),
+            // The pages were read at one `HEAD`: say when it moves.
+            cx.subscribe(&git, |this, _, event, cx| {
+                if let GitModelEvent::Changed { root, kinds } = event
+                    && *root == this.root
+                    && (kinds.contains(&GitChangeKind::Head)
+                        || kinds.contains(&GitChangeKind::Refs))
+                {
+                    this.check_moved(cx);
+                }
+            }),
+        ];
         let mut this = Self {
             workspace,
             root,
@@ -188,9 +245,11 @@ impl LogTab {
             loading: false,
             error: None,
             pages: 0,
+            moved: false,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _load: None,
+            _check: None,
             _debounce: None,
             _subscriptions: subscriptions,
         };
@@ -227,6 +286,17 @@ impl LogTab {
             return;
         }
         self.query = query;
+        self.restart(cx);
+    }
+
+    /// Read the log again from `HEAD`, from the first page.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.restart(cx);
+    }
+
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        self.moved = false;
+        self._check = None;
         self.commits.clear();
         self.lanes = 1;
         self.more = true;
@@ -238,6 +308,43 @@ impl LogTab {
             .scroll_to_item(0, coqo_ui::gpui::ScrollStrategy::Top);
         self.load_more(cx);
         cx.notify();
+    }
+
+    /// A branch or `HEAD` changed: ask for the newest commit of this query
+    /// and compare it with the one the first page started at. (A change
+    /// elsewhere, or one the log already shows, is not "moved".)
+    fn check_moved(&mut self, cx: &mut Context<Self>) {
+        let (Some(first), Some(daemon)) = (self.commits.first(), Daemon::global(cx)) else {
+            return;
+        };
+        let first = first.oid.clone();
+        let search = match &self.query {
+            Query::All => None,
+            Query::Search(s) => Some(s.clone()),
+        };
+        let call = daemon.read(cx).request::<gm::Log>(gm::LogParams {
+            workspace: self.workspace.clone(),
+            root: self.root,
+            revs: Vec::new(),
+            hide: Vec::new(),
+            skip: 0,
+            limit: Some(1),
+            path: None,
+            lines: None,
+            search,
+        });
+        self._check = Some(cx.spawn(async move |this, cx| {
+            let Ok(page) = call.await else { return };
+            this.update(cx, |this, cx| {
+                if page.commits.first().is_some_and(|c| c.oid != first)
+                    && this.commits.first().is_some_and(|c| c.oid == first)
+                {
+                    this.moved = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Search `field` instead.
@@ -305,6 +412,12 @@ impl LogTab {
         }));
     }
 
+    /// Whether the log was read before `HEAD` or a branch moved.
+    #[cfg(test)]
+    pub fn is_stale(&self) -> bool {
+        self.moved
+    }
+
     #[cfg(test)]
     pub fn commits(&self) -> &[LogCommit] {
         &self.commits
@@ -369,9 +482,11 @@ impl LogTab {
             loading: false,
             error: None,
             pages: 1,
+            moved: false,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
             _load: None,
+            _check: None,
             _debounce: None,
             _subscriptions: Vec::new(),
         }
@@ -715,6 +830,14 @@ impl Render for LogTab {
             .flex()
             .flex_col()
             .child(header)
+            .when(self.moved, |el| {
+                el.child(moved_notice(
+                    "log",
+                    "HEAD moved since the log was loaded.",
+                    cx,
+                    |this, cx| this.refresh(cx),
+                ))
+            })
             .when_some(message, |el, text| {
                 el.child(
                     div()
