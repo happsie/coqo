@@ -523,6 +523,12 @@ pub struct GitForm {
 }
 
 impl ModsPage {
+    /// Show `list` as if the daemon had sent it (screenshots).
+    #[cfg(test)]
+    pub fn set_list_for_tests(&mut self, list: ModsList) {
+        self.list.value = Some(list);
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions: Vec<coqo_ui::gpui::Subscription> = daemon_list::on_reconnect(
             |this: &mut Self, cx| {
