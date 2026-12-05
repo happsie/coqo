@@ -276,6 +276,7 @@ async fn files_are_listed_without_contents_and_read_one_by_one() {
         id: pr.clone(),
         path: path.into(),
         side,
+        commit: None,
     };
     let base = c
         .request::<pm::File>(file("src/Checkout.java", PrSide::Base))
@@ -328,11 +329,35 @@ async fn a_file_before_get_fetches_the_commits_first() {
             id: id("github.com", 482),
             path: "src/Checkout.java".into(),
             side: PrSide::Base,
+            commit: None,
         })
         .await
         .unwrap();
     assert!(matches!(r, PrFileContent::Text { .. }));
     assert_eq!(gh.file_reads()[0].1, "mb0000");
+}
+
+#[tokio::test]
+async fn a_file_with_a_commit_reads_there_not_at_the_remembered_head() {
+    let gh = scripted("github.com");
+    let c = client(service(&[Arc::clone(&gh)])).await;
+    let pr = id("github.com", 482);
+    c.request::<pm::Get>(PrParams { id: pr.clone() })
+        .await
+        .unwrap();
+    for side in [PrSide::Base, PrSide::Head] {
+        c.request::<pm::File>(PrFileParams {
+            id: pr.clone(),
+            path: "src/Checkout.java".into(),
+            side,
+            commit: Some("pinned1".into()),
+        })
+        .await
+        .unwrap();
+    }
+    let reads = gh.file_reads();
+    assert_eq!(reads.len(), 2);
+    assert!(reads.iter().all(|r| r.1 == "pinned1"), "{reads:?}");
 }
 
 #[tokio::test]
@@ -573,6 +598,7 @@ async fn opening_a_change_request_changes_no_branch_and_makes_no_worktree() {
             id: pr.clone(),
             path: "src/Checkout.java".into(),
             side,
+            commit: None,
         })
         .await
         .unwrap();

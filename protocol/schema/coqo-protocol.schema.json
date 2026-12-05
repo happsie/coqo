@@ -11523,6 +11523,13 @@
     "PrFileParams": {
       "description": "Params of [`File`].",
       "properties": {
+        "commit": {
+          "description": "Read at this commit instead of the one the daemon last remembered\nfor the change request. A view that listed the files at one head\npasses it, so a later `prs/get` of a newer head can't change what a\nlazily loaded file shows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "$ref": "#/$defs/ChangeRef",
           "description": "The change request."

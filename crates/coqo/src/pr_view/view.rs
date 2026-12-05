@@ -409,6 +409,7 @@ impl PrView {
             &o.details.base_ref,
             &o.details.head_ref,
             &o.details.head_sha,
+            &o.details.merge_base,
             files.files.clone(),
             Rc::clone(&self.backend),
         );

@@ -3824,6 +3824,8 @@ export type PrFileContent = {
 
 /** Params of [`File`]. */
 export type PrFileParams = {
+  /** Read at this commit instead of the one the daemon last remembered for the change request. A view that listed the files at one head passes it, so a later `prs/get` of a newer head can't change what a lazily loaded file shows. */
+  commit?: string | null;
   /** The change request. */
   id: ChangeRef;
   /** The path on that side (a renamed file's old path at the base). */

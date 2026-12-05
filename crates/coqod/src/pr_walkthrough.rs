@@ -209,6 +209,7 @@ impl PrWalkthroughs {
                     id: p.id.clone(),
                     path: f.path.clone(),
                     side: PrSide::Head,
+                    commit: None,
                 })
                 .await?;
             let PrFileContent::Text { text } = read else {
@@ -269,6 +270,7 @@ impl PrWalkthroughs {
                 id: p.id.clone(),
                 path: p.path.clone(),
                 side: PrSide::Head,
+                commit: Some(head.clone()),
             })
             .await?;
         let text = match read {
