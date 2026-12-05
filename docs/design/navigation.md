@@ -75,7 +75,8 @@ The text can be selected, searched and copied, not changed.
 [ADR 0049](../adr/0049-language-servers-defaults-and-layering.md) §3, #620 (`codenav::source`):
 
 - **The language server, when it is Ready.** The file's server is enabled in the ⚡ bolt and its bolt row is *Ready*.
-- **The symbol index otherwise, at once.** Off, not installed, starting (or asleep), loading the project (`indexing`) or crashed: the index (#301, #574, `symbols/definitionAt` and `symbols/referencesAt`) answers without waiting for the server. A server that runs but isn't Ready is still sent the request, so a sleeping one wakes; its answer isn't waited for.
+- **A server that runs but isn't Ready is asked first** (ADR 0056). Starting, asleep or loading the project (`indexing`): its answer wins when it finds something within 3 s. rust-analyzer answers long before it is Ready, and JDT LS and kotlin-lsp answer about the files they have read during an import.
+- **The symbol index otherwise.** Off, not installed or crashed: the index (#301, #574, `symbols/definitionAt` and `symbols/referencesAt`) answers at once. A loading server that found nothing or was slower than 3 s: the index answers then.
 - **A request the Ready server fails** (an error, or nothing because it could not load the project) falls back to the index for that request. The server's error stays with the answer and shows in the source chip's tooltip. When the index finds nothing either, the notice says what failed, as before.
 - The index finds definitions and references by name, scope and imports in the workspace. It knows no types: type definitions, implementations and the hierarchies need the server.
 - The outline asks the server only once it is Ready, and keeps the parsed outline until then and when the server fails. The palette's `@` symbols merge in only Ready servers' workspace symbols, so the index's list never waits for a loading server.

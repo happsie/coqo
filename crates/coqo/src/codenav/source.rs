@@ -4,9 +4,11 @@
 //! ADR 0049 §3).
 //!
 //! - **Routing** ([`route`]): when the file's language server is enabled
-//!   and *Ready*, it answers. When it isn't (off, missing, starting,
-//!   indexing or crashed), the symbol index ([`fallback`](super::fallback),
-//!   #574) answers at once; nothing waits for a server to load. A request
+//!   and *Ready*, it answers. When it is off, missing or crashed, the
+//!   symbol index ([`fallback`](super::fallback), #574) answers at once.
+//!   When it is starting or loading the project, the navigator asks it
+//!   first and uses its answer when it finds something within
+//!   `LOADING_WAIT`, else the index's (ADR 0056). A request
 //!   the Ready server fails falls back to the index for that request, and
 //!   the server's error stays in [`AnsweredBy::Index`]'s `problems`.
 //! - **Saying which** ([`chip`]): every answer the user sees carries an

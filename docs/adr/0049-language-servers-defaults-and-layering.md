@@ -1,6 +1,6 @@
 # 49. Language servers: free JVM servers by default, alternatives and additions per language, and the server first when Ready with the symbol index beneath
 
-- **Status:** Accepted
+- **Status:** Accepted. §3 is amended by [ADR 0056](0056-ask-a-loading-server-first.md): a server that is starting or loading the project is asked first, and the index answers only when it finds nothing within 3 s.
 - **Date:** 2026-12-01
 - **Issue:** #618 (Epic #617). The code is #619 (the registry and the bolt) and #620 (navigation). Supersedes in part [ADR 0047](0047-intellij-server-for-jvm.md) ("JetBrains only in v1" and "Preferred when found"). Makes [ADR 0041](0041-jvm-mixed-navigation.md) the default JVM design again. Amends [ADR 0044](0044-bolt-intellisense-service.md) (a language's servers and its companions) and the 2026-11-30 stance of [ADR 0043](0043-workspace-symbol-index.md)'s #574 amendment. PLAN §7.1.1, §7.2.
 

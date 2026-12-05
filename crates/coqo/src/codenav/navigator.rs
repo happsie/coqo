@@ -48,6 +48,9 @@ use crate::{
 pub const OVERLAY_CONTEXT: &str = "NavigationPicker";
 /// Nothing shows for a request answered within this long.
 pub const QUIET_FOR: Duration = Duration::from_millis(100);
+/// How long a server that runs but isn't Ready (starting, loading the
+/// project) is waited for before the index answers instead (ADR 0056).
+pub const LOADING_WAIT: Duration = Duration::from_secs(3);
 /// How long a notice stays.
 const NOTICE_FOR: Duration = Duration::from_secs(8);
 /// How many rows the picker shows before it scrolls.
@@ -378,8 +381,36 @@ impl Navigator {
         let server = lang.map(|l| l.server);
         self._request = Some(cx.spawn_in(window, async move |this, cx| {
             let answer = match (route, request) {
-                // Not Ready: the index, at once.
-                (Route::Index(why), _) => Answer::Index {
+                // Running but not Ready (starting, or loading the project):
+                // the server often knows already. rust-analyzer answers
+                // while it builds proc macros, and JDT LS and kotlin-lsp
+                // answer about the files they have read. Its answer wins when it finds
+                // something within [`LOADING_WAIT`]; the index otherwise.
+                (Route::Index(why), Some(request)) => {
+                    let timer = cx.background_executor().timer(LOADING_WAIT);
+                    let early = match futures::future::select(Box::pin(request), timer).await {
+                        futures::future::Either::Left((Ok(result), _)) => Some(result),
+                        _ => None,
+                    };
+                    let early = early.and_then(|result| {
+                        let locations = useful(kind, &origin, result.locations);
+                        (!locations.is_empty()).then_some((locations, result.problems))
+                    });
+                    match early {
+                        Some((locations, problems)) => Answer::Server {
+                            locations,
+                            problems,
+                            said: None,
+                        },
+                        None => Answer::Index {
+                            found: approximate(&this, kind, &origin, cx).await,
+                            why,
+                            problems: Vec::new(),
+                        },
+                    }
+                }
+                // Off, missing or crashed: the index, at once.
+                (Route::Index(why), None) => Answer::Index {
                     found: approximate(&this, kind, &origin, cx).await,
                     why,
                     problems: Vec::new(),
