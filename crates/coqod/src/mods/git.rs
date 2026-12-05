@@ -220,6 +220,64 @@ mod tests {
         );
     }
 
+    /// #1024: a commit only a fork has, which the repository's URL serves
+    /// by its id (as GitHub does), is neither inspected nor installed.
+    #[tokio::test]
+    async fn a_commit_only_in_a_fork_is_not_installed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = Fixture::init(&tmp.path().join("work"));
+        let remote = bare(&tmp.path().join("remote.git"));
+        work.write(
+            "coqo-mod.toml",
+            "api = 1\nid = \"acme.ids\"\nname = \"Ids\"\nversion = \"0.1.0\"\nrun = [\"node\", \"main.js\"]\n",
+        );
+        work.commit_all("first");
+        work.git(&["push", "-q", remote.to_str().unwrap(), "main"]);
+        let fork = coqo_git::testing::fork_only_commit(
+            &work,
+            &remote,
+            &tmp.path().join("fork.git"),
+            "main.js",
+            "not the author's\n",
+        );
+        let url = format!("file://{}", remote.display());
+        let data = tmp.path().join("data");
+        let mods = Mods::open_with(
+            &data,
+            |_| Arc::new(StubRuntime::default()),
+            Arc::new(FakeIds::default()) as Arc<dyn RepositoryIds>,
+        );
+        let refused = |e: ErrorObject| {
+            assert_eq!(e.code, codes::MOD_INVALID, "{}", e.message);
+            assert!(e.message.contains("no branch or tag"), "{}", e.message);
+        };
+        let at_fork = ModSource::Git(GitSource {
+            url: url.clone(),
+            reference: Some(fork.clone()),
+            subdir: None,
+        });
+        refused(mods.inspect(at_fork.clone()).await.unwrap_err());
+        let main = ModSource::Git(GitSource {
+            url,
+            reference: None,
+            subdir: None,
+        });
+        for source in [at_fork, main] {
+            refused(
+                mods.install(InstallParams {
+                    source,
+                    enable: false,
+                    consent_sha256: None,
+                    commit: Some(fork.clone()),
+                })
+                .await
+                .unwrap_err(),
+            );
+        }
+        assert!(!Lock::path_in(&data).exists(), "nothing is installed");
+        assert!(!data.join("mods/store").exists(), "nothing is stored");
+    }
+
     #[test]
     fn only_github_repositories_have_an_api_url() {
         for url in [

@@ -256,14 +256,11 @@ fn keep_id(checked: &mut Checked, id: &str) {
 }
 
 /// Where a locked mod's files are: a local folder in place, a git mod's
-/// pinned folder in the store.
+/// pinned folder in the store, named by the full commit (#1024).
 fn mod_dir(data: &Path, entry: &LockedMod) -> PathBuf {
     match &entry.source {
         LockSource::Local(path) => path.clone(),
-        LockSource::Git(pin) => {
-            let short = pin.commit.get(..12).unwrap_or(&pin.commit);
-            store_dir(data, &entry.id).join(short)
-        }
+        LockSource::Git(pin) => store_dir(data, &entry.id).join(&pin.commit),
     }
 }
 
@@ -514,6 +511,7 @@ impl Mods {
             lifecycle: OnceLock::new(),
             settings,
         };
+        mods.upgrade_store();
         {
             let mut inner = mods.inner.try_lock().expect("not shared yet");
             mods.load_lock(&mut inner);
@@ -536,6 +534,30 @@ impl Mods {
 
     fn lock_path(&self) -> PathBuf {
         Lock::path_in(&self.data)
+    }
+
+    /// Before anything starts: the store folders of git mods installed
+    /// before #1024, named by 12 hex digits, exported again under the full
+    /// commit from their clones (no network). A mod that can't be is
+    /// logged, and fails to load until it is installed again.
+    fn upgrade_store(&self) {
+        let Ok(lock) = Lock::load(&self.lock_path()) else {
+            return;
+        };
+        for entry in &lock.mods {
+            let LockSource::Git(pin) = &entry.source else {
+                continue;
+            };
+            match self.store.upgrade_layout(&entry.id, pin) {
+                Ok(true) => {
+                    tracing::info!(target: "mod", id = %entry.id, "the mod's store folder is now named by its full commit");
+                }
+                Ok(false) => {}
+                Err(e) => {
+                    tracing::warn!(target: "mod", id = %entry.id, error = %e, "can't move the mod's store folder to its full commit");
+                }
+            }
+        }
     }
 
     /// Tell the mods' settings what each loaded manifest declares.
