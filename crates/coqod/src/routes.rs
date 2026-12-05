@@ -90,6 +90,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     let mcp_tool_service = McpToolService::new();
     let mod_tools = mods::ModTools::new(&mcp_tool_service, ctx.mod_host.tool_timeout);
     let status_items = mods::StatusItems::new();
+    // A closed workspace's status values go with it (#1000).
+    status_items.follow_closings(workspaces.closings(), ctx.shutdown.clone());
     // Mods' writes (#938): served once the services below exist.
     let mod_writes = Arc::new(mods::ModWrites::default());
     let source: Arc<dyn mods::ModSettingsSource> = Arc::new(Arc::clone(&mod_settings));

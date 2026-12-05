@@ -166,7 +166,7 @@ impl Method for ToolCall {
 }
 
 /// `status/set`, mod → coqod: what one of the manifest's `status_items`
-/// shows, in every window. `text: ""` hides it. A status item shows
+/// shows, in every window or, with `workspace`, only in that workspace's windows. `text: ""` hides it. A status item shows
 /// nothing until it is set, and is cleared when the mod's process goes.
 #[derive(Debug)]
 pub enum StatusSet {}
@@ -360,6 +360,12 @@ pub struct StatusSetParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schemars(with = "Option<crate::modview::ViewAction>"))]
     pub on_click: Option<Value>,
+    /// The workspace id (as `initialize` and `mods/view` give it) this is
+    /// for: only windows on that workspace show it, and it wins there over
+    /// the item's global value; `text: ""` hides the item there. Without
+    /// it the value is global. A workspace's values go when it closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 /// Params of `initialize`. coqod never logs them: `settings` may hold a
