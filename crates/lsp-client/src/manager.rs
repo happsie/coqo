@@ -48,10 +48,10 @@ use coqo_protocol::methods::lsp::{
     Applied, ApplyFailure, CallsResult, CodeAction, CodeActionsResult, CommandInfo, CommandSource,
     CompletionItem, CompletionResult, DiagnosticsResult, DocumentSymbolsResult, EditResult,
     FileDiagnostics, FileEdits, FormatResult, HierarchyCall, HighlightsResult, Hover, HoverResult,
-    InlayHintsResult, InstanceInfo, LspEvent, MessageLevel, NavResult, Pos, PrepareHierarchyResult,
-    PrepareRenameResult, ProblemsResult, Progress, RangeEdit, SemanticTokensResult, ServerInfo,
-    ServerProblem, ServerState, SignatureHelpResult, Target, TextRange, TypeHierarchyResult,
-    VirtualDocumentResult, WorkspaceSymbolsResult,
+    InlayHintsResult, InstanceInfo, Location, LspEvent, MessageLevel, NavResult, Pos,
+    PrepareHierarchyResult, PrepareRenameResult, ProblemsResult, Progress, RangeEdit,
+    SemanticTokensResult, ServerInfo, ServerProblem, ServerState, SignatureHelpResult, Target,
+    TextRange, TypeHierarchyResult, VirtualDocumentResult, WorkspaceSymbolsResult,
 };
 use coqo_protocol::methods::workspace::RootId;
 use coqo_protocol::{ErrorObject, SeqLog};
@@ -1795,9 +1795,20 @@ impl LspManager {
             rev,
             ..NavResult::default()
         };
+        // The word asked about, for a member answered without its name.
+        let word = {
+            let line = text.line(at.line);
+            let (a, b) = word_at(&line, at.col as usize);
+            line[a..b].to_owned()
+        };
         for (s, r) in results {
             match r {
-                Ok(locs) => {
+                Ok(mut locs) => {
+                    if kind == "goto" && !word.is_empty() {
+                        for l in &mut locs {
+                            self.select_name(workspace, s.id(), &word, l).await;
+                        }
+                    }
                     for l in locs {
                         if !out
                             .locations
@@ -1815,6 +1826,30 @@ impl LspManager {
             }
         }
         Ok(out)
+    }
+
+    /// A definition answered as a whole member and no name (#966): JDT LS
+    /// does that when it downloads a jar's sources to answer, and the jump
+    /// landed on the top of the Javadoc. `word`'s first occurrence in the
+    /// member's code, read from the target's text, becomes its selection.
+    async fn select_name(&self, workspace: &str, server: &str, word: &str, l: &mut Location) {
+        if l.selection.is_some() || l.range.start.line == l.range.end.line {
+            return;
+        }
+        let text = match &l.target {
+            Target::Virtual { .. } => self
+                .virtual_document(workspace, server, &l.uri)
+                .await
+                .ok()
+                .map(|d| d.text),
+            _ => match uri_path(&l.uri) {
+                Some(path) => tokio::fs::read_to_string(path).await.ok(),
+                None => None,
+            },
+        };
+        if let Some(text) = text {
+            l.selection = name_in(&text, l.range, word);
+        }
     }
 
     /// A navigation route: the servers' merged answer, then each hook's
@@ -3910,6 +3945,44 @@ fn problem(s: &Server, message: String) -> ServerProblem {
     }
 }
 
+/// The first `word` (a whole identifier) in `range` of `text` that is
+/// code: not in a comment, a string or a character literal (#966).
+fn name_in(text: &str, range: TextRange, word: &str) -> Option<TextRange> {
+    let t = Text::new(text);
+    let (start, end) = (t.offset(range.start), t.offset(range.end).min(text.len()));
+    let span = text.get(start..end)?;
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let bytes = span.as_bytes();
+    let mut i = 0;
+    while i < span.len() {
+        let rest = &span[i..];
+        if rest.starts_with("/*") {
+            i += rest.find("*/").map_or(rest.len(), |e| e + 2);
+        } else if rest.starts_with("//") {
+            i += rest.find('\n').unwrap_or(rest.len());
+        } else if rest.starts_with('"') || rest.starts_with('\'') {
+            let quote = bytes[i];
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] != quote && bytes[j] != b'\n' {
+                j += if bytes[j] == b'\\' { 2 } else { 1 };
+            }
+            i = (j + 1).min(span.len());
+        } else {
+            let c = rest.chars().next()?;
+            if is_word(c) {
+                let len = rest.find(|c: char| !is_word(c)).unwrap_or(rest.len());
+                if &rest[..len] == word {
+                    return Some(TextRange::new(t.pos(start + i), t.pos(start + i + len)));
+                }
+                i += len;
+            } else {
+                i += c.len_utf8();
+            }
+        }
+    }
+    None
+}
+
 /// The word around byte `col` of `line`.
 fn word_at(line: &str, col: usize) -> (usize, usize) {
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
@@ -4694,11 +4767,28 @@ fn clear_diagnostics(mgr: &LspManager, inst: &Instance) {
 
 #[cfg(test)]
 mod tests {
-    use super::word_at;
+    use super::{Pos, TextRange, name_in, word_at};
 
     #[test]
     fn words_around_a_column() {
         assert_eq!(word_at("let fooBar = 1", 6), (4, 10));
+        // #966: a member's name, past its Javadoc and annotations.
+        let src = "class S {\n    /**\n     * capitalize(\"a\") = \"A\"\n     * {@link #capitalize}\n     */\n    @Deprecated(since = \"capitalize\") // capitalize\n    public static String capitalize(final String str) {\n        return str;\n    }\n}\n";
+        let member = TextRange::new(Pos::new(1, 4), Pos::new(8, 5));
+        assert_eq!(
+            name_in(src, member, "capitalize"),
+            Some(TextRange::new(Pos::new(6, 25), Pos::new(6, 35)))
+        );
+        // A word only part of another, or only in comments: none.
+        assert_eq!(name_in(src, member, "capital"), None);
+        assert_eq!(
+            name_in(
+                "/** x */\nint y;",
+                TextRange::new(Pos::new(0, 0), Pos::new(1, 6)),
+                "x"
+            ),
+            None
+        );
         assert_eq!(word_at("let fooBar = 1", 10), (4, 10));
         assert_eq!(word_at("x", 0), (0, 1));
         assert_eq!(word_at("  ", 1), (1, 1));
