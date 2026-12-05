@@ -212,6 +212,7 @@ impl Ui {
             let mut config = DaemonConfig::at(paths);
             config.spawn = false;
             daemon::init(config, cx);
+            crate::settings::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds {
                     origin: Point::default(),
@@ -1971,4 +1972,20 @@ fn update_screenshots() {
             println!("wrote {}", path.display());
         }
     }
+}
+
+#[test]
+fn the_page_has_the_update_check_switch_and_toggling_writes_it() {
+    use coqod::settings::workbench::MODS_CHECK_FOR_UPDATES;
+
+    let mut ui = Ui::open();
+    let on = |ui: &mut Ui| {
+        ui.cx
+            .read(|cx| crate::settings::get(cx).bool(MODS_CHECK_FOR_UPDATES, None))
+    };
+    ui.wait_until(|ui| assert!(ui.shows("mod-check-updates") && on(ui), "on by default"));
+    ui.click("mod-check-updates");
+    ui.wait_until(|ui| assert!(!on(ui), "off after the click"));
+    ui.click("mod-check-updates");
+    ui.wait_until(|ui| assert!(on(ui), "on again"));
 }
