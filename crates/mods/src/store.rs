@@ -800,5 +800,8 @@ fn make_writable(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+mod upstream;
+pub use upstream::{TrackKind, Upstream};
+
 #[cfg(test)]
 mod tests;

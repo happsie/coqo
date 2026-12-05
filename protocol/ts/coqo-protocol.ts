@@ -857,6 +857,12 @@ export type ChatCommandResult = {
 /** How one check stands. */
 export type CheckOutcome = "passed" | "failed" | "pending" | "skipped";
 
+/** Params of `mods/checkUpdates`. */
+export type CheckUpdatesParams = {
+  /** The mod; every git mod when none. */
+  id?: string | null;
+};
+
 /** Params of [`Checkout`]. */
 export type CheckoutParams = {
   /** The change request. */
@@ -3592,14 +3598,30 @@ export type ModTool = {
   name: string;
 };
 
-/** What the upstream check found (#932, which may add to it). */
+/** What the upstream check found about a git mod's pin (#932). */
 export type ModUpstream = {
-  /** Commits from the pin to the head (in the mod's folder); none when the head no longer contains the pin. */
+  /** Commits from the pin to `head` (in the mod's folder when it has one); none when `head` doesn't contain the pin, or on a problem. */
   behind?: number | null;
   /** When it was checked (RFC 3339). */
   checkedAt: string;
-  /** The tracked ref's head commit. */
-  head: string;
+  /** The host's page for the change from the pin to `head`, when the host's kind is known (GitHub, GitLab, Gitea and Forgejo). */
+  compareUrl?: string | null;
+  /** The commit an update would move the pin to: the branch's head, or the highest newer tag's. None when the repository wasn't reached. */
+  head?: string | null;
+  /** When `head` was committed (RFC 3339). */
+  headDate?: string | null;
+  /** The highest SemVer tag, when a tag is tracked and a higher one exists. */
+  latestTag?: string | null;
+  /** The commit the pin was at when this was found; `head` and `behind` are relative to it. */
+  pin: string;
+  /** Why the check couldn't finish (offline, sign-in, the ref is gone). Never a state of the mod. */
+  problem?: string | null;
+  /** `a1b2c3d..9f8e7d6`: the pin and `head`, shown with a copy button when there is no `compareUrl`. */
+  range?: string | null;
+  /** The branch or tag the mod tracks (`main`, `v1.0.0`). */
+  track: string;
+  /** Something to look at: the pin is no longer in the branch, or the installed tag now points at another commit. */
+  warning?: string | null;
 };
 
 /** Terminal modes that change how a client encodes input. */
@@ -8244,6 +8266,8 @@ export interface Requests {
   "mods/remove": { params: RemoveParams; result: null };
   /** Stop a mod and start it again, reading its manifest again; clears crashed. (client→server) */
   "mods/restart": { params: IdParams; result: ModInfo };
+  /** Look at how far upstream is ahead of a git mod's pin (or every one's), now. Changes nothing installed. (client→server) */
+  "mods/checkUpdates": { params: CheckUpdatesParams; result: ModsList };
   /** A click, submit or change in a mod's view, for the mod; the answer may carry an action for the window. (client→server) */
   "mods/event": { params: ViewEventParams; result: ActionResult };
   /** Run a mod's palette command; the answer may carry an action for the window. (client→server) */

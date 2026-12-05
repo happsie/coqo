@@ -48,6 +48,7 @@ use futures_util::future::BoxFuture;
 pub mod auth;
 pub mod error;
 pub mod github;
+pub mod links;
 pub mod model;
 pub mod registry;
 pub mod remote;
@@ -55,6 +56,7 @@ mod time;
 
 pub use auth::{AuthError, HostInfo, Secret, TokenSource};
 pub use error::{GitHostError, RateLimitKind};
+pub use links::{blob_url, commit_url, compare_url, known_host};
 pub use model::*;
 
 /// What [`GitHost`] methods return.

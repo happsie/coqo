@@ -1126,6 +1126,11 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Stop a mod and start it again, reading its manifest again; clears crashed.",
         ),
+        request::<mods::CheckUpdates>(
+            g,
+            "client→server",
+            "Look at how far upstream is ahead of a git mod's pin (or every one's), now. Changes nothing installed.",
+        ),
         topic::<mods::Log>(
             g,
             "A mod's log lines: the last 2,000 kept first, then each new one.",
@@ -2109,6 +2114,7 @@ fn schema_covers_the_application_methods() {
         mods::Restart::NAME,
         mods::Event::NAME,
         mods::RunCommand::NAME,
+        mods::CheckUpdates::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }

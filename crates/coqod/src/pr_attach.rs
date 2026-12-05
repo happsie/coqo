@@ -58,7 +58,7 @@ mod tests;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use coqo_githost::{CommentId, ProviderKind};
+use coqo_githost::{CommentId, ProviderKind, blob_url};
 use coqo_protocol::methods::inbox::ChangeRef;
 use coqo_protocol::methods::prs::{PrEvent, PrParams};
 use coqo_protocol::methods::walkthroughs::{
@@ -85,50 +85,6 @@ pub fn embedded(w: &Walkthrough) -> Walkthrough {
         a.resolution = None;
     }
     doc
-}
-
-fn encode_path(path: &str) -> String {
-    let mut out = String::new();
-    for b in path.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
-            out.push(char::from(b));
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
-/// The web page of `path`, lines `lines` (1-based, inclusive), in `repo`'s
-/// `owner/name` at commit `sha` on `web_url`; `None` for a provider whose
-/// layout is not known here.
-pub fn blob_url(
-    kind: ProviderKind,
-    web_url: &str,
-    repo: &str,
-    sha: &str,
-    path: &str,
-    lines: (u32, u32),
-) -> Option<String> {
-    let web = web_url.trim_end_matches('/');
-    let path = encode_path(path);
-    let (a, b) = lines;
-    let range = |one: String, many: String| if a == b { one } else { many };
-    Some(match kind {
-        ProviderKind::Github => format!(
-            "{web}/{repo}/blob/{sha}/{path}#{}",
-            range(format!("L{a}"), format!("L{a}-L{b}"))
-        ),
-        ProviderKind::Gitlab => format!(
-            "{web}/{repo}/-/blob/{sha}/{path}#{}",
-            range(format!("L{a}"), format!("L{a}-{b}"))
-        ),
-        ProviderKind::Gitea => format!(
-            "{web}/{repo}/src/commit/{sha}/{path}#{}",
-            range(format!("L{a}"), format!("L{a}-L{b}"))
-        ),
-        _ => return None,
-    })
 }
 
 /// Where the rendering links to.
