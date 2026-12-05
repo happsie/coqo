@@ -31,6 +31,8 @@
 //!   ADR 0038), and the token source the PR Inbox reads.
 //! - [`secrets`]: tokens and keys in the OS keychain (`secrets/*`, daemon
 //!   token only, never read back; ADR 0037).
+//! - [`mods`]: the user's installed mods (`mods/*`, ADR 0055): the lock,
+//!   their manifests, consent, and which run.
 //! - [`updates`]: the in-app updater (`update/*`) and
 //!   `daemon/restartWhenIdle` (ADR 0031).
 //! - [`cli`]: command-line arguments.
@@ -85,6 +87,7 @@ pub mod lsp;
 pub mod lsp_tools;
 pub mod mcp_tools;
 pub mod methods;
+pub mod mods;
 pub(crate) mod os_watch;
 pub mod path_moves;
 pub mod pr_attach;

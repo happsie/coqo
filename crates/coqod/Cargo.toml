@@ -57,6 +57,8 @@ coqo-kernel = { path = "../kernel" }
 coqo-lsp-client = { path = "../lsp-client" }
 # `coqod mcp`: the coqo-editor MCP server.
 coqo-mcp = { path = "../mcp" }
+# Mods' manifests, consent hashes and the lock (ADR 0055).
+coqo-mods = { path = "../mods" }
 coqo-protocol = { path = "../protocol" }
 # `search/*` runs on its `coqo.search@1` service.
 coqo-search = { path = "../search" }

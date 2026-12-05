@@ -1,0 +1,582 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `mods/*`: the user's installed mods (ADR 0055, "UI ↔ coqod").
+//!
+//! The daemon owns the mods: it reads the lock (`<data>/mods/installed.toml`)
+//! and each mod's `coqo-mod.toml`, records the user's consent, and runs the
+//! mods that are on. Settings → Mods calls these routes; all take the
+//! **daemon token** only, never a session token.
+//!
+//! - [`List`] (`mods/list`): every installed mod, with its state, problems,
+//!   what it asks for and what it adds.
+//! - [`Changes`] (`mods/changes`): the list or a state changed; list again.
+//! - [`Inspect`] (`mods/inspect`): what installing a source would do,
+//!   without installing or running anything.
+//! - [`Install`] (`mods/install`): record a source in the lock, and turn it
+//!   on when asked with the consent hash the user saw.
+//! - [`Enable`] (`mods/enable`), [`Disable`] (`mods/disable`): turn a mod
+//!   on (with the consent hash the user saw) or off.
+//! - [`Remove`] (`mods/remove`): stop it and forget it, and delete its data
+//!   unless kept.
+//!
+//! Errors: [`MOD_UNKNOWN`](super::codes::MOD_UNKNOWN),
+//! [`MOD_INVALID`](super::codes::MOD_INVALID) (with [`ModProblems`] as
+//! `data` when the manifest has errors),
+//! [`MOD_CONSENT_MISMATCH`](super::codes::MOD_CONSENT_MISMATCH),
+//! [`MOD_EXISTS`](super::codes::MOD_EXISTS).
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::method::{Method, Topic};
+
+/// `mods/list`: every installed mod.
+#[derive(Debug)]
+pub enum List {}
+impl Method for List {
+    const NAME: &'static str = "mods/list";
+    type Params = ListParams;
+    type Result = ModsList;
+}
+
+/// `mods/changes`: `{ generation }` whenever the list or any mod's state
+/// changed; list again. Live only.
+#[derive(Debug)]
+pub enum Changes {}
+impl Topic for Changes {
+    const NAME: &'static str = "mods/changes";
+    type Params = ListParams;
+    type Event = ModsChanged;
+}
+
+/// `mods/inspect`: what installing `source` would do: its manifest, its
+/// problems, what it asks for and its consent hash. Fetches a git source;
+/// extracts and runs nothing.
+#[derive(Debug)]
+pub enum Inspect {}
+impl Method for Inspect {
+    const NAME: &'static str = "mods/inspect";
+    type Params = InspectParams;
+    type Result = ModPlan;
+}
+
+/// `mods/install`: record `source` in the lock (a local folder is run in
+/// place), and turn it on when `enable` and `consentSha256` matches.
+/// Nothing is installed when it doesn't.
+#[derive(Debug)]
+pub enum Install {}
+impl Method for Install {
+    const NAME: &'static str = "mods/install";
+    type Params = InstallParams;
+    type Result = ModInfo;
+}
+
+/// `mods/enable`: turn a mod on. `consentSha256` is the hash the consent
+/// dialog showed; if the manifest changed since,
+/// [`MOD_CONSENT_MISMATCH`](super::codes::MOD_CONSENT_MISMATCH) and the
+/// dialog reloads.
+#[derive(Debug)]
+pub enum Enable {}
+impl Method for Enable {
+    const NAME: &'static str = "mods/enable";
+    type Params = EnableParams;
+    type Result = ModInfo;
+}
+
+/// `mods/disable`: turn a mod off and stop it. Its grant is kept.
+#[derive(Debug)]
+pub enum Disable {}
+impl Method for Disable {
+    const NAME: &'static str = "mods/disable";
+    type Params = IdParams;
+    type Result = ModInfo;
+}
+
+/// `mods/remove`: stop a mod, delete its store folders and its lock entry,
+/// and its data folder unless `keepData`.
+#[derive(Debug)]
+pub enum Remove {}
+impl Method for Remove {
+    const NAME: &'static str = "mods/remove";
+    type Params = RemoveParams;
+    type Result = ();
+}
+
+/// Params of `mods/list` and `mods/changes`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ListParams {}
+
+/// One event of `mods/changes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct ModsChanged {
+    /// Goes up with each change.
+    pub generation: u64,
+}
+
+/// Result of `mods/list`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModsList {
+    /// Every installed mod, in install order. Empty while the lock is
+    /// broken.
+    pub mods: Vec<ModInfo>,
+    /// Set when the lock (`installed.toml`) can't be read or doesn't parse:
+    /// what is wrong with it. No mod starts, and nothing can be installed
+    /// or changed, until it is fixed by hand or deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_problem: Option<String>,
+}
+
+/// Where a mod comes from: `{ "git": { url, ref?, subdir? } }` or
+/// `{ "local": { path } }`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum ModSource {
+    /// A git repository the user's `git` can fetch.
+    Git(GitSource),
+    /// A local folder, run in place and unpinned (development).
+    Local(LocalSource),
+}
+
+/// A git source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct GitSource {
+    /// The repository's URL.
+    pub url: String,
+    /// The branch or tag to follow; the remote's default branch when not
+    /// given.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The mod's folder in the repository, when not its root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subdir: Option<String>,
+}
+
+/// A local folder source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSource {
+    /// The folder with `coqo-mod.toml`, absolute.
+    pub path: String,
+}
+
+/// An installed mod.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModInfo {
+    /// Its id, `acme.deploys`.
+    pub id: String,
+    /// Its name; the id when the manifest can't be read.
+    pub name: String,
+    /// Its version, as the manifest says; empty when it can't be read.
+    pub version: String,
+    /// One line about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Who made it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+    /// Its `https` home page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    /// Where it comes from. For git, `ref` is the branch or tag it tracks.
+    pub source: ModSource,
+    /// The commit it is pinned to; none for a local folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<ModPin>,
+    /// What the last upstream check found; none for a local folder, and
+    /// until one ran.
+    #[serde(default)]
+    pub upstream: Option<ModUpstream>,
+    /// Its state.
+    pub state: ModState,
+    /// Why, for `failed` and `crashed` (the reason, the last stderr lines)
+    /// and `needs_consent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Its manifest's problems: errors (it is `failed`) and warnings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<ModProblem>,
+    /// What it runs and asks for, for the consent dialog; none when the
+    /// manifest has errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<ModConsent>,
+    /// What it adds to Coqo.
+    #[serde(default)]
+    pub contributions: ModContributions,
+}
+
+/// A git mod's pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModPin {
+    /// The commit, 40 hex digits.
+    pub commit: String,
+    /// When it was made (RFC 3339).
+    pub committed_at: String,
+}
+
+/// What the upstream check found (#932, which may add to it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModUpstream {
+    /// The tracked ref's head commit.
+    pub head: String,
+    /// Commits from the pin to the head (in the mod's folder); none when
+    /// the head no longer contains the pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u32>,
+    /// When it was checked (RFC 3339).
+    pub checked_at: String,
+}
+
+/// A mod's state (ADR 0055, "The mod model in coqod").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ModState {
+    /// Turned off.
+    Off,
+    /// On, and starting.
+    Starting,
+    /// Running.
+    Running,
+    /// Exited cleanly without being asked to.
+    Stopped,
+    /// Crashed too often in a row; down until the user restarts it.
+    Crashed,
+    /// Can't start: a bad manifest, a missing program, a failed handshake.
+    Failed,
+    /// What it runs or may do changed since the user agreed: not started
+    /// until they agree again.
+    NeedsConsent,
+}
+
+/// How bad a [`ModProblem`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum ProblemSeverity {
+    /// The mod can't load.
+    Error,
+    /// Listed; the mod still loads.
+    Warning,
+}
+
+/// A problem with a mod's manifest.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModProblem {
+    /// How bad.
+    pub severity: ProblemSeverity,
+    /// Where, as the manifest spells it: `id`, `tabs[1].title`; empty for
+    /// the whole file.
+    pub field: String,
+    /// What is wrong, for people.
+    pub message: String,
+}
+
+/// `data` of a [`MOD_INVALID`](super::codes::MOD_INVALID) error about a
+/// manifest: every problem.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModProblems {
+    /// Every problem, errors and warnings.
+    pub problems: Vec<ModProblem>,
+}
+
+/// What the consent dialog shows, and the hash "Turn on" sends back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModConsent {
+    /// What runs, verbatim (the manifest's `run`).
+    pub run: Vec<String>,
+    /// The folder it runs in.
+    pub folder: String,
+    /// What it asks Coqo for: permission ids (`git.read`,
+    /// `workspace.write`), in the manifest's order.
+    pub coqo: Vec<String>,
+    /// Network hosts it says it uses (declared, not enforced).
+    #[serde(default)]
+    pub network: Vec<String>,
+    /// Programs it says it starts (declared, not enforced).
+    #[serde(default)]
+    pub processes: Vec<String>,
+    /// Files it says it uses (declared, not enforced).
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// Its tools for agents.
+    #[serde(default)]
+    pub tools: Vec<ModTool>,
+    /// The consent hash of all the above (with the `api`).
+    pub consent_sha256: String,
+    /// Whether the user agreed to exactly this hash.
+    pub granted: bool,
+}
+
+/// A tool for agents.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModTool {
+    /// Its name in the mod (`recent_deploys`).
+    pub name: String,
+    /// What it does, for agents and for the consent dialog.
+    pub description: String,
+    /// Its input's JSON Schema.
+    pub input_schema: Value,
+}
+
+/// What a mod adds to Coqo.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModContributions {
+    /// Its tabs.
+    #[serde(default)]
+    pub tabs: Vec<ModTab>,
+    /// Its side menu panes.
+    #[serde(default)]
+    pub panes: Vec<ModPane>,
+    /// Its palette commands.
+    #[serde(default)]
+    pub commands: Vec<ModCommand>,
+    /// Its status bar items.
+    #[serde(default)]
+    pub status_items: Vec<ModStatusItem>,
+}
+
+/// A mod's tab.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModTab {
+    /// Its id in the mod.
+    pub id: String,
+    /// Its title.
+    pub title: String,
+    /// An icon name (coqo-ui's `Icon`, kebab-case).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// A mod's side menu pane.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModPane {
+    /// Its id in the mod.
+    pub id: String,
+    /// Its title.
+    pub title: String,
+    /// 0–899; the UI registers it at `100 + order`.
+    pub order: u32,
+    /// An icon name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// A mod's palette command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModCommand {
+    /// Its id in the mod.
+    pub id: String,
+    /// Its title in the palette.
+    pub title: String,
+    /// A tab of the mod it opens without asking the mod.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+}
+
+/// A mod's status bar item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModStatusItem {
+    /// Its id in the mod.
+    pub id: String,
+    /// Which end of the status bar.
+    pub side: StatusSide,
+    /// 0–899; the UI registers it at `100 + order`.
+    pub order: u32,
+}
+
+/// Which end of the status bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum StatusSide {
+    /// The start (left).
+    Start,
+    /// The end (right).
+    End,
+}
+
+/// Params of `mods/inspect`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct InspectParams {
+    /// What to inspect.
+    pub source: ModSource,
+}
+
+/// Result of `mods/inspect`: what installing would do.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModPlan {
+    /// The source, as resolved (a local path made absolute and canonical).
+    pub source: ModSource,
+    /// The commit a git source resolved to; none for a local folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<ModPin>,
+    /// The manifest's id, when it has a valid one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The manifest's name, when it has no errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The manifest's version, when it has no errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// One line about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Who made it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+    /// Its home page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    /// The manifest's problems. With an error, it can't be installed.
+    #[serde(default)]
+    pub problems: Vec<ModProblem>,
+    /// What it runs and asks for, and the hash to install it with; none
+    /// when the manifest has errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<ModConsent>,
+    /// What it adds.
+    #[serde(default)]
+    pub contributions: ModContributions,
+    /// Whether a mod with this id is installed already (installing would
+    /// fail with [`MOD_EXISTS`](super::codes::MOD_EXISTS)).
+    pub installed: bool,
+}
+
+/// Params of `mods/install`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct InstallParams {
+    /// What to install.
+    pub source: ModSource,
+    /// Turn it on too.
+    #[serde(default)]
+    pub enable: bool,
+    /// The consent hash the dialog showed; required with `enable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_sha256: Option<String>,
+}
+
+/// Params of `mods/enable`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct EnableParams {
+    /// The mod.
+    pub id: String,
+    /// The consent hash the dialog showed.
+    pub consent_sha256: String,
+}
+
+/// Params of `mods/disable`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct IdParams {
+    /// The mod.
+    pub id: String,
+}
+
+/// Params of `mods/remove`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveParams {
+    /// The mod.
+    pub id: String,
+    /// Keep its data folder (`<data>/mod-data/<id>/`).
+    #[serde(default)]
+    pub keep_data: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn sources_are_tagged_by_kind() {
+        let git = ModSource::Git(GitSource {
+            url: "https://github.com/acme/m.git".into(),
+            reference: Some("main".into()),
+            subdir: None,
+        });
+        assert_eq!(
+            serde_json::to_value(&git).unwrap(),
+            json!({ "git": { "url": "https://github.com/acme/m.git", "ref": "main" } })
+        );
+        let local: ModSource =
+            serde_json::from_value(json!({ "local": { "path": "/x" } })).unwrap();
+        assert_eq!(local, ModSource::Local(LocalSource { path: "/x".into() }));
+    }
+
+    #[test]
+    fn states_are_snake_case() {
+        assert_eq!(
+            serde_json::to_value(ModState::NeedsConsent).unwrap(),
+            json!("needs_consent")
+        );
+        assert_eq!(serde_json::to_value(ModState::Off).unwrap(), json!("off"));
+    }
+
+    #[test]
+    fn upstream_is_null_until_checked() {
+        let info = ModInfo {
+            id: "a.b".into(),
+            name: "A".into(),
+            version: "1.0.0".into(),
+            description: None,
+            authors: vec![],
+            homepage: None,
+            source: ModSource::Local(LocalSource { path: "/x".into() }),
+            pin: None,
+            upstream: None,
+            state: ModState::Off,
+            message: None,
+            problems: vec![],
+            consent: None,
+            contributions: ModContributions::default(),
+        };
+        let v = serde_json::to_value(&info).unwrap();
+        assert_eq!(v["upstream"], Value::Null);
+        assert!(v.get("pin").is_none());
+        assert_eq!(serde_json::from_value::<ModInfo>(v).unwrap(), info);
+    }
+}

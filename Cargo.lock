@@ -1485,6 +1485,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "coqo-mods"
+version = "0.4.2"
+dependencies = [
+ "coqo-workspace-hack",
+ "regex",
+ "semver",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "coqo-protocol"
 version = "0.4.2"
 dependencies = [
@@ -1741,6 +1755,7 @@ dependencies = [
  "coqo-kernel",
  "coqo-lsp-client",
  "coqo-mcp",
+ "coqo-mods",
  "coqo-protocol",
  "coqo-search",
  "coqo-secrets",
