@@ -44,6 +44,7 @@ use crate::{
     diff::{DiffView, DiffViewEvent},
     inbox::Inbox,
     settings::{code_hosts, page::OpenSettingsAt},
+    threads::card,
 };
 
 /// Recreate a saved PR view.
@@ -628,21 +629,6 @@ fn branch(name: &str, cx: &App) -> Div {
         .child(name.to_owned())
 }
 
-fn avatar(login: &str, color: Rgb) -> Div {
-    div()
-        .size(px(22.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(8.))
-        .bg(color.alpha(0.18))
-        .text_color(color.hsla())
-        .text_size(px(11.))
-        .font_weight(FontWeight::BOLD)
-        .child(author_letter(login))
-}
-
 impl PrView {
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.tokens();
@@ -1111,7 +1097,7 @@ impl PrView {
                         .items_center()
                         .gap(px(8.))
                         .text_size(px(12.))
-                        .child(avatar(login, p.blue))
+                        .child(card::avatar(author_letter(login), p.blue))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)

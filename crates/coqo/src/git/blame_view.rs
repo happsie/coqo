@@ -875,20 +875,7 @@ impl Render for BlameCard {
                             .items_center()
                             .gap(px(8.))
                             .text_size(px(12.))
-                            .child(
-                                div()
-                                    .size(px(22.))
-                                    .flex_none()
-                                    .rounded(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(p.sage.alpha(0.18))
-                                    .text_color(p.sage.hsla())
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(initial),
-                            )
+                            .child(crate::threads::card::avatar(initial, p.sage))
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
