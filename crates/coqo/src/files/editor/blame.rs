@@ -18,7 +18,8 @@ use crate::git::{
 impl FileEditor {
     /// Show or hide the blame column.
     pub fn toggle_blame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.blame.take().is_some() || std::mem::take(&mut self.blame_wanted) {
+        let shown = self.session.as_mut().and_then(|s| s.blame.take());
+        if shown.is_some() || std::mem::take(&mut self.blame_wanted) {
             cx.notify();
             return;
         }
@@ -28,34 +29,39 @@ impl FileEditor {
 
     /// Whether the blame column is on (or will be once the file is open).
     pub fn shows_blame(&self) -> bool {
-        self.blame.is_some() || self.blame_wanted
+        self.session.as_ref().is_some_and(|s| s.blame.is_some()) || self.blame_wanted
     }
 
     /// The blame column, when shown.
     #[cfg(test)]
     pub fn blame(&self) -> Option<&coqo_ui::gpui::Entity<BlameGutter>> {
-        self.blame.as_ref()
+        self.session.as_ref()?.blame.as_ref()
     }
 
     /// How many subscriptions follow the open editor.
     #[cfg(test)]
     pub fn session_subscriptions_for_tests(&self) -> usize {
-        self._session_subscriptions.len()
+        self.session.as_ref().map_or(0, |s| s._subscriptions.len())
     }
 
     /// Make the column once the editor is there.
     pub(super) fn show_blame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.blame_wanted || self.blame.is_some() {
+        if !self.blame_wanted {
             return;
         }
         let Some(session) = &self.session else {
             return;
         };
+        if session.blame.is_some() {
+            return;
+        }
         let editor = session.editor.clone();
         let (workspace, root, path) = (self.workspace.clone(), self.root, self.path.clone());
-        self.blame = Some(cx.new(|cx| {
-            BlameGutter::new(workspace, root, Target::Head { path }, editor, window, cx)
-        }));
+        let gutter = cx
+            .new(|cx| BlameGutter::new(workspace, root, Target::Head { path }, editor, window, cx));
+        if let Some(session) = self.session.as_mut() {
+            session.blame = Some(gutter);
+        }
         self.blame_wanted = false;
         cx.notify();
     }
@@ -166,7 +172,7 @@ impl FileEditor {
 
     /// The file moved: blame it there.
     pub(super) fn blame_moved(&mut self, cx: &mut Context<Self>) {
-        if let Some(gutter) = &self.blame {
+        if let Some(gutter) = self.session.as_ref().and_then(|s| s.blame.as_ref()) {
             let path = self.path.clone();
             gutter.update(cx, |gutter, cx| gutter.set_path(path, cx));
         }

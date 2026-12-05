@@ -31,6 +31,14 @@ pub fn register(cx: &mut App, id: &'static str, actions: AddActions) {
     }
 }
 
+/// The registered features' ids, in registration order.
+#[cfg(test)]
+pub(super) fn ids(cx: &App) -> Vec<&'static str> {
+    cx.try_global::<WindowActions>()
+        .map(|w| w.0.iter().map(|(id, _)| *id).collect())
+        .unwrap_or_default()
+}
+
 /// `el` with every registered feature's handlers.
 pub(super) fn add_all(el: Stateful<Div>, cx: &mut Context<Shell>) -> Stateful<Div> {
     let all: Vec<AddActions> = cx

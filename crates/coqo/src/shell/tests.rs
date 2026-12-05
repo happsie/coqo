@@ -763,3 +763,125 @@ fn the_palette_command_toggles_the_sidebar() {
         assert!(registry.get("workbench.toggle_sidebar").is_some());
     });
 }
+
+/// What `init`'s modules registered, in a form two runs compare by.
+#[derive(Debug, PartialEq, Eq)]
+struct Registered {
+    /// Each command id's action, keys and context.
+    commands: std::collections::BTreeMap<String, (String, Vec<String>, Option<String>)>,
+    /// For each keystroke and context, the action that wins (the last bound).
+    keys: std::collections::BTreeMap<(String, String), String>,
+    /// Each slot's items and the sidebar's panes, in the order they show.
+    slots: Vec<Vec<SharedString>>,
+    panes: Vec<SharedString>,
+    /// The features adding window actions.
+    window_actions: Vec<&'static str>,
+}
+
+fn registered(modules: &[super::Module]) -> Registered {
+    let cx = TestAppContext::single();
+    cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        for (_, init) in modules {
+            init(cx);
+        }
+        let registry = crate::commands::registry::CommandRegistry::try_get(cx).unwrap();
+        let commands = registry
+            .commands()
+            .iter()
+            .map(|c| {
+                let keys = c.keys.iter().map(|k| k.to_string()).collect();
+                let context = c.context.as_ref().map(|c| c.to_string());
+                (
+                    c.id.to_string(),
+                    (c.action.name().to_owned(), keys, context),
+                )
+            })
+            .collect();
+        let mut keys = std::collections::BTreeMap::new();
+        let keymap = cx.key_bindings();
+        for b in keymap.borrow().bindings() {
+            let strokes: Vec<String> = b
+                .keystrokes()
+                .iter()
+                .map(|k| k.inner().unparse(cx.platform_info().os))
+                .collect();
+            let context = b.predicate().map(|p| p.to_string()).unwrap_or_default();
+            keys.insert((strokes.join(" "), context), b.action().name().to_owned());
+        }
+        let slots = [
+            Slot::TopBarStart,
+            Slot::TopBarEnd,
+            Slot::StatusBarStart,
+            Slot::StatusBarEnd,
+        ]
+        .into_iter()
+        .map(|slot| Slots::ids(cx, slot))
+        .collect();
+        let panes = SidebarPanes::all(cx).into_iter().map(|p| p.id).collect();
+        let mut window_actions = super::window_actions::ids(cx);
+        // Each adds handlers for its own actions only: the order between
+        // features does not matter.
+        window_actions.sort_unstable();
+        Registered {
+            commands,
+            keys,
+            slots,
+            panes,
+            window_actions,
+        }
+    })
+}
+
+/// `shell::init`'s modules set up the same app run backwards (G20): no
+/// module counts on running after another, so a new one can go anywhere in
+/// the list. If this fails, a module takes something another registers
+/// (the same command id, key, slot order or pane order), or needs its
+/// store: give it its own, or have it make what it needs.
+#[test]
+fn modules_set_up_the_same_in_any_order() {
+    let forward = registered(super::MODULES);
+    let mut backwards = super::MODULES.to_vec();
+    backwards.reverse();
+    let backwards = registered(&backwards);
+    assert!(forward.commands.len() > 50, "the modules ran");
+    assert_eq!(forward.commands, backwards.commands, "commands");
+    assert_eq!(forward.keys, backwards.keys, "the winning keys");
+    assert_eq!(forward.slots, backwards.slots, "slots");
+    assert_eq!(forward.panes, backwards.panes, "sidebar panes");
+    assert_eq!(forward.window_actions, backwards.window_actions);
+}
+
+/// What must come before `shell::init` says so when it comes after.
+#[test]
+#[should_panic(expected = "workspace::init must come before shell::init")]
+fn the_workspaces_after_the_shell_fail_loudly() {
+    let cx = TestAppContext::single();
+    cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        super::init(cx);
+        crate::workspace::init(None, cx);
+    });
+}
+
+#[test]
+#[should_panic(expected = "daemon::init must come before shell::init")]
+fn the_daemon_after_the_shell_fails_loudly() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cx = TestAppContext::single();
+    cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        super::init(cx);
+        let paths = coqo_client::DaemonPaths::at(tmp.path().join("run"));
+        let mut config = crate::daemon::DaemonConfig::at(paths);
+        config.spawn = false;
+        crate::daemon::init(config, cx);
+    });
+}
+
+#[test]
+#[should_panic(expected = "shell::init needs coqo_ui::init first")]
+fn the_shell_before_the_ui_fails_loudly() {
+    let cx = TestAppContext::single();
+    cx.update(super::init);
+}
