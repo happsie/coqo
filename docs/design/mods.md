@@ -51,7 +51,12 @@ A node with an unknown `type`, or a field of the wrong type, isn't drawn; its si
 
 ## In the workbench
 
-Issue #930. A mod's views are `ModSurface`s (`crates/coqo/src/mods/surface.rs`): a pane in the side menu (`mod:<id>:<pane>`, after Coqo's own panes) or a tab (kind `mod`). Each shows the window's workspace and draws the `ModView` above, on the surface it is in. The tab's title is the latest the mod rendered, or the manifest's; its icon is the manifest's when Coqo has it, otherwise `box`.
+Issue #930. A mod's views are `ModSurface`s (`crates/coqo/src/mods/surface.rs`): a pane in the side menu (`mod:<id>:<pane>`, after Coqo's own panes) or a tab (kind `mod`). Each shows the window's workspace and draws the `ModView` above, on the surface it is in. The tab's title is the latest the mod rendered, or the manifest's; its icon is the manifest's when Coqo has it, otherwise `box`. A rendered title that is over 40 characters, has a line break or a bidi or invisible character, or starts with `Coqo:` (or a look-alike) isn't shown: the manifest's is (#1023).
+
+**The mod marker** (#1023): above every mod view, in every state, one line with the alert center's `Mod` chip (1 px `border_strong`, radius 4, 5 px side padding, `text_xs` `text_muted`) and the mod's name (`text_xs`, `text_subtle`, cut with an ellipsis), 10 px from the sides and 8 px from the top; its tooltip is "Drawn by the mod <id>, not by Coqo". Coqo draws it outside the mod's tree, so a view can't hide it or draw a form that passes for Coqo's own. The same marker is on a proposal's alert in the alert center and its toast, and starts a status item's tooltip as text: "Mod · <name>".
+
+![A proposal's alert with the mod marker in the alert center and its toast, light](screenshots/alerts-mod-light.png)
+![The same, dark](screenshots/alerts-mod-dark.png)
 
 ![A mod's pane in the side menu and its tab, dark](screenshots/mods-pane-and-tab-dark.png)
 ![The same, light](screenshots/mods-pane-and-tab-light.png)
@@ -78,7 +83,7 @@ The log tab (`mod-log`, "Notes log", `file-text`) is the mod's log, mono at `tex
 
 ### Status items
 
-Issue #934. A mod's status item (`mod:<id>:<item>`, at `100 + order`, after Coqo's own items at its end of the status bar) is drawn like Coqo's own: one line at the status bar's `text_xs`, an optional 12 px icon (the manifest's icon names; an unknown one draws none), the text at most 260 px wide and cut with an ellipsis, the tooltip (or the whole text) on hover. The tone colours the text and the icon: `ok` sage, `warn` sand, `error` rose, `info` blue, `muted` `text_subtle`; `default` keeps the status bar's `text_muted`. An item with an `onClick` has a pointer cursor and turns `text` on hover. An item the mod hasn't set draws nothing. Issue #1000: a mod can set an item for one workspace; a window shows its own workspace's value when there is one (else the global one), so two windows can show different text, and a workspace's `""` hides the item in its windows only.
+Issue #934. A mod's status item (`mod:<id>:<item>`, at `100 + order`, after Coqo's own items at its end of the status bar) is drawn like Coqo's own: one line at the status bar's `text_xs`, an optional 12 px icon (the manifest's icon names; an unknown one draws none), the text at most 260 px wide and cut with an ellipsis, the tooltip (or the whole text) on hover. The tone colours the text and the icon: `ok` sage, `warn` sand, `error` rose, `info` blue, `muted` `text_subtle`; `default` keeps the status bar's `text_muted`. An item with an `onClick` has a pointer cursor and turns `text` on hover. The tooltip says whose it is first (#1023): "Mod · <name>", then the mod's tooltip (or the whole text), then, for an `open_url` click, "Opens <url>". A view's button or row whose click is an `open_url` has the same last line in its tooltip. An item the mod hasn't set draws nothing. Issue #1000: a mod can set an item for one workspace; a window shows its own workspace's value when there is one (else the global one), so two windows can show different text, and a workspace's `""` hides the item in its windows only.
 
 ![A mod's status items at both ends of the status bar, dark](screenshots/mods-status-items-dark.png)
 ![The same, light](screenshots/mods-status-items-light.png)
@@ -108,7 +113,7 @@ Once resolved, the tab shows a centred closed state instead of the diff: the tit
 Settings → Mods shows it on install (from a local folder), on the first switch-on and from **Review** (`needs_consent`) (#929; the page itself is in [settings.md](settings.md)). A popup card, 560 px wide, over a 45 % black scrim that swallows the mouse; it scrolls when taller than the window.
 
 - Title "Turn on <name>?", then the id and version and the source line (`text_xs`, `text_subtle`).
-- **It runs**: the command verbatim in the mono font on `ground` (arguments with spaces quoted), then "in <folder>"; below it the sentence "Runs as you. It can read and change your files and use the network like any program you start. Coqo only limits what it asks Coqo for."
+- **It runs**: the command verbatim in the mono font on `ground` (an argument that is empty or has a space or a quote is quoted, with `\` and `"` escaped inside; a control, bidi or invisible character, which the manifest refuses, would show as `\u{202e}`), then "in <folder>"; below it the sentence "Runs as you. It can read and change your files and use the network like any program you start. Coqo only limits what it asks Coqo for."
 - **It can change**: the write permissions as sand chips, then one line each ("alerts: Raise alerts in Coqo and in system notifications."). The group is left out when there are none.
 - **It can read**: neutral chips ("Nothing from Coqo." when none).
 - **It says it uses**: network hosts, programs and files, as declared chips.

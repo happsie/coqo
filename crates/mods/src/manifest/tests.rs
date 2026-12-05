@@ -288,6 +288,90 @@ fn a_name_cant_pass_for_coqo_or_an_agent() {
     valid(&with("name", "\"Claudette\""));
 }
 
+/// #1023: a look-alike of a reserved name (UTS #39 confusable skeleton)
+/// is refused like the name itself.
+#[test]
+fn a_look_alike_name_cant_pass_for_coqo_or_an_agent() {
+    for bad in [
+        "\u{0421}laude Code",        // Cyrillic С
+        "C\u{043e}qo",               // Cyrillic о
+        "\u{0421}\u{043e}q\u{043e}", // all Cyrillic but q
+        "C0qo",
+        "CIaude",
+        "\u{ff23}laude", // fullwidth C
+        "Co\u{200b}qo",  // a zero-width space
+        "\u{0410}ider",  // Cyrillic А
+    ] {
+        invalid(&with("name", &format!("\"{bad}\"")), "name");
+    }
+}
+
+/// #1023: a name that mixes scripts (Latin with Cyrillic or Greek) is
+/// refused, whatever it spells; one script, or Latin with Han, Kana or
+/// Hangul, is fine.
+#[test]
+fn a_name_mixing_scripts_is_refused() {
+    for bad in [
+        "Depl\u{043e}ys",
+        "\u{0394}eploys",
+        "Tickets \u{0442}\u{0435}\u{0441}\u{0442}",
+    ] {
+        let problem = invalid(&with("name", &format!("\"{bad}\"")), "name");
+        assert!(problem.message.contains("script"), "{bad}: {problem}");
+    }
+    valid(&with(
+        "name",
+        "\"\u{0417}\u{0430}\u{043c}\u{0435}\u{0442}\u{043a}\u{0438}\"",
+    ));
+    valid(&with(
+        "name",
+        "\"\u{0394}\u{03b5}\u{03bb}\u{03c4}\u{03af}\u{03bf}\"",
+    ));
+    valid(&with("name", "\"Jira \u{9023}\u{643a}\""));
+    valid(&with("name", "\"Deploys 2 \u{00b7} beta\""));
+}
+
+/// #1023: the names of Coqo's own alert sources are reserved, so a mod's
+/// alert source can't pass for one in the alert settings.
+#[test]
+fn a_name_cant_pass_for_a_core_alert_source() {
+    for bad in [
+        "Permission requests",
+        "permission-requests",
+        "Proposed changes",
+        "Skeleton reviews",
+        "Questions",
+        "Review requests",
+        "CI failures",
+    ] {
+        invalid(&with("name", &format!("\"{bad}\"")), "name");
+    }
+    for name in CORE_ALERT_SOURCE_NAMES {
+        assert!(reserved_name_problem(name).is_some(), "{name}");
+    }
+    valid(&with("name", "\"Questions board\""));
+}
+
+/// #1023: what a mod renders as a title gets the manifest title's checks.
+#[test]
+fn a_rendered_title_gets_the_manifest_titles_checks() {
+    assert_eq!(title_problem("Board", 40), None);
+    assert_eq!(title_problem("Coqo notes", 40), None);
+    for bad in [
+        "",
+        "two\nlines",
+        "tab\tbed",
+        "Coqo: Sign in",
+        "coqo : x",
+        "C\u{043e}qo: Sign in",
+        "\u{202e}Board",
+    ] {
+        assert!(title_problem(bad, 40).is_some(), "{bad:?}");
+    }
+    assert!(title_problem(&"t".repeat(41), 40).is_some());
+    assert_eq!(title_problem(&"t".repeat(40), 40), None);
+}
+
 #[test]
 fn a_title_cant_start_with_coqo() {
     let tab = |title: &str| tables(&format!("[[tabs]]\nid = \"t\"\ntitle = \"{title}\"\n"));
@@ -364,6 +448,22 @@ fn run() {
     invalid(&with("run", "[\"\"]"), "run[0]");
     invalid(&with("run", "[\"node\", 1]"), "run[1]");
     invalid(&with("run", "[\"no\\u0000de\"]"), "run[0]");
+    // #1023: nothing that hides or reorders what the consent dialog shows.
+    for (bad, field) in [
+        ("[\"node\", \"main.js\\n--evil\"]", "run[1]"),
+        ("[\"node\", \"a\\tb\"]", "run[1]"),
+        ("[\"node\", \"\\u202Esj.niam\"]", "run[1]"),
+        ("[\"no\\u2066de\"]", "run[0]"),
+        ("[\"node\", \"ma\\u200Bin.js\"]", "run[1]"),
+        ("[\"node\", \"\\u061Cx\"]", "run[1]"),
+    ] {
+        invalid(&with("run", bad), field);
+    }
+    assert_eq!(
+        valid(&with("run", "[\"node\", \"--name=\\\"x\\\"\"]")).run,
+        ["node", "--name=\"x\""],
+        "a quote is fine: the dialog escapes it"
+    );
 }
 
 #[test]

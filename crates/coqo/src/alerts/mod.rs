@@ -32,7 +32,7 @@ use futures::channel::mpsc;
 
 use coqo_protocol::methods::agents::SessionId;
 use coqo_protocol::methods::alerts::{
-    self as am, Alert, AlertId, AlertKind, AlertList, ChangesParams, DismissAllParams,
+    self as am, Alert, AlertId, AlertKind, AlertList, AlertTarget, ChangesParams, DismissAllParams,
     DismissParams, ListParams, MarkReadParams, SetSettingsParams,
 };
 use coqo_ui::gpui::{
@@ -60,6 +60,9 @@ pub struct Raised(pub Alert);
 
 /// The id prefix of the alert sources mods contribute (`mod.<id>`).
 pub const MOD_SOURCE: &str = "mod.";
+/// The core source of the alerts for edits a mod proposed (coqod's
+/// `mods::writes::PROPOSAL_ALERTS`).
+pub const PROPOSAL_SOURCE: &str = "mods.proposal";
 
 /// The user clicked an alert's OS notification: bring Coqo up and open it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -240,16 +243,25 @@ impl AlertCenter {
         alert.source.starts_with(MOD_SOURCE) && !self.sources.contains_key(&alert.source)
     }
 
-    /// The name of the mod that raised `alert`, `None` for a core source.
-    /// A mod not listed (any more) is called by its id, so an alert never
-    /// passes for one of Coqo's own.
-    pub fn mod_name(&self, alert: &Alert) -> Option<String> {
-        let id = alert.source.strip_prefix(MOD_SOURCE)?;
+    /// The name of the mod that raised `alert`, `None` for Coqo's own. A
+    /// proposal's alert is the core source `mods.proposal`, but it is the
+    /// proposing mod's (#1023). A mod not listed (any more) is called by its
+    /// id, so an alert never passes for one of Coqo's own.
+    pub fn mod_name(&self, alert: &Alert, cx: &App) -> Option<String> {
+        let id = match (alert.source.strip_prefix(MOD_SOURCE), &alert.target) {
+            (Some(id), _) => id,
+            (None, Some(AlertTarget::ModProposal { mod_id, .. }))
+                if alert.source == PROPOSAL_SOURCE =>
+            {
+                mod_id.as_str()
+            }
+            _ => return None,
+        };
         Some(
             self.sources
-                .get(&alert.source)
+                .get(&format!("{MOD_SOURCE}{id}"))
                 .cloned()
-                .unwrap_or_else(|| id.to_owned()),
+                .unwrap_or_else(|| crate::mods::name_of(id, cx).to_string()),
         )
     }
 
@@ -315,7 +327,7 @@ impl AlertCenter {
         }
         let (clicks, id) = (self.clicks.clone(), alert.id);
         let shown = self.notifier.notify(
-            notify::Notice::from_source(alert, self.mod_name(alert).as_deref()),
+            notify::Notice::from_source(alert, self.mod_name(alert, cx).as_deref()),
             Box::new(move || {
                 clicks.unbounded_send(id).ok();
             }),

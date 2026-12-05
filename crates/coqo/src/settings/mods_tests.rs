@@ -123,6 +123,34 @@ fn source_and_run_lines_say_where_and_what() {
     );
 }
 
+/// #1023: the consent dialog's command can't be made to read as something
+/// else: a `"` in an argument is escaped, so it can't close the quotes and
+/// show one argument as two; bidi, control and invisible characters (the
+/// manifest refuses them, so this is the second line) are shown as escapes.
+#[test]
+fn the_run_line_escapes_what_could_misread() {
+    let line = |run: &[&str]| run_line(&run.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>());
+    assert_eq!(line(&["node", "main.js"]), "node main.js");
+    assert_eq!(line(&["uv", "run", ""]), "uv run \"\"");
+    // One argument, not `a` and `b --evil`.
+    assert_eq!(
+        line(&["node", "a\" \"b --evil"]),
+        "node \"a\\\" \\\"b --evil\""
+    );
+    assert_eq!(line(&["node", "--name=\"x\""]), "node \"--name=\\\"x\\\"\"");
+    assert_eq!(line(&["node", "it's"]), "node \"it's\"");
+    assert_eq!(line(&["C:\\dir\\a b"]), "\"C:\\\\dir\\\\a b\"");
+    assert_eq!(
+        line(&["node", "\u{202e}sj.niam"]),
+        "node \"\\u{202e}sj.niam\""
+    );
+    assert_eq!(line(&["node", "a\nb"]), "node \"a\\u{a}b\"");
+    assert_eq!(
+        line(&["node", "ma\u{200b}in.js"]),
+        "node \"ma\\u{200b}in.js\""
+    );
+}
+
 #[test]
 fn git_sources_parse_from_the_shorthand_and_urls() {
     let src = |url: &str, r: Option<&str>, sub: Option<&str>| GitSource {

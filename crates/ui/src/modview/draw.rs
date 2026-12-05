@@ -156,6 +156,15 @@ fn kind_icon(name: Option<&String>, color: Hsla, size: f32) -> Option<AnyElement
 }
 
 /// The event id a click on `action` reports.
+/// The tooltip line that says where a click goes, for an `open_url`: "Opens
+/// <url>", so a view's link never hides where it leads (#1023).
+pub(super) fn link_tip(action: Option<&ViewAction>) -> Option<String> {
+    match action? {
+        ViewAction::OpenUrl { url } => Some(format!("Opens {url}")),
+        _ => None,
+    }
+}
+
 fn event_id(action: &ViewAction) -> String {
     match action {
         ViewAction::Event { id } | ViewAction::Command { id } => id.clone(),
@@ -834,10 +843,12 @@ impl ModView {
         let open = has_children && self.is_expanded(&key);
         let clickable = has_children || on_click.is_some();
         let group: SharedString = format!("mv-rowgroup-{path}").into();
+        let link = link_tip(on_click.as_ref());
         let tip: SharedString = [
             Some(title.as_str()),
             detail.as_deref(),
             description.as_deref(),
+            link.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -1132,9 +1143,10 @@ impl ModView {
         let action = action
             .clone()
             .or_else(|| id.clone().map(|id| ViewAction::Event { id }));
-        let tip: SharedString = match &reason {
-            Some(r) => format!("{label}\n{r}").into(),
-            None => label.clone().into(),
+        let tip: SharedString = match (&reason, link_tip(action.as_ref())) {
+            (Some(r), _) => format!("{label}\n{r}").into(),
+            (None, Some(link)) => format!("{label}\n{link}").into(),
+            (None, None) => label.clone().into(),
         };
         let button_id = id.clone().unwrap_or_default();
         let base = div()

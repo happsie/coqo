@@ -134,9 +134,10 @@ fn switch(on: bool, toggle: OnClick, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// The marker on every alert a mod raised: Coqo's own alerts never have it,
-/// so a mod can't pass for Coqo whatever its name says.
-fn mod_chip(id: impl Into<coqo_ui::gpui::ElementId>, cx: &App) -> AnyElement {
+/// The mod marker, a small bordered "Mod" chip: on every alert a mod raised
+/// or proposed and above every mod view. Coqo's own never have it, so a mod
+/// can't pass for Coqo whatever its name says (#995, #1023).
+pub fn mod_chip(id: impl Into<coqo_ui::gpui::ElementId>, cx: &App) -> AnyElement {
     let t = cx.tokens();
     let (p, m) = (&t.palette, &t.metrics);
     div()
@@ -288,7 +289,7 @@ pub fn center(center: &AlertCenter, actions: &CenterActions, cx: &App) -> AnyEle
                 .child(label.to_uppercase()),
         );
         for alert in group {
-            list = list.child(row(ix, alert, center.mod_name(alert), now, actions, cx));
+            list = list.child(row(ix, alert, center.mod_name(alert, cx), now, actions, cx));
             ix += 1;
         }
     }
@@ -385,9 +386,9 @@ pub fn toast(alert: &Alert, open: OnAlert, later: OnClick, cx: &App) -> AnyEleme
     let t = cx.tokens();
     let (p, m) = (&t.palette, &t.metrics);
     let app = AlertCenter::global(cx)
-        .and_then(|c| c.read(cx).mod_name(alert))
+        .and_then(|c| c.read(cx).mod_name(alert, cx))
         .unwrap_or_else(|| "Coqo".to_owned());
-    let is_mod = AlertCenter::global(cx).is_some_and(|c| c.read(cx).mod_name(alert).is_some());
+    let is_mod = AlertCenter::global(cx).is_some_and(|c| c.read(cx).mod_name(alert, cx).is_some());
     let place = workspace_name(alert.workspace.as_ref(), cx)
         .map_or_else(|| app.clone(), |w| format!("{app} · {w}"));
     let clicked = alert.clone();
