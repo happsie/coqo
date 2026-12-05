@@ -49,8 +49,12 @@ use coqo_ui::{
 use super::daemon_list::{self, DaemonList};
 use super::page::{CustomPage, choice_label, register_page, switch};
 use super::widgets::{button, page_warn, warn};
+use super::{get, set};
 use crate::daemon::{Daemon, DaemonError};
 use browse::Browse;
+
+/// The setting the page's switch edits; coqod owns it (#932).
+const MODS_CHECK_FOR_UPDATES: &str = "mods.check_for_updates";
 
 /// The page's id in the section list.
 pub const PAGE: &str = "mods";
@@ -1511,6 +1515,10 @@ impl ModsPage {
         let t = cx.tokens();
         let p = &t.palette;
         let menu = self.menu;
+        let check_updates = get(cx)
+            .value(MODS_CHECK_FOR_UPDATES, None)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
         div()
             .flex()
             .flex_col()
@@ -1590,6 +1598,37 @@ impl ModsPage {
                 div()
                     .text_color(p.text_muted.hsla())
                     .child("Mods add tabs, panes and tools to Coqo. They run as programs on your machine, so each one asks before it starts."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .id("mod-check-updates-label")
+                            .text_size(t.metrics.text_sm)
+                            .child("Check for mod updates")
+                            .tooltip(|_, cx| {
+                                tooltip(
+                                    "Look for new commits of installed mods once a day. \
+                                     Coqo never updates a mod by itself.",
+                                    cx,
+                                )
+                            }),
+                    )
+                    .child(
+                        switch("mod-check-updates".into(), check_updates, cx)
+                            .test_support()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                set(
+                                    cx,
+                                    MODS_CHECK_FOR_UPDATES,
+                                    Some(serde_json::Value::Bool(!check_updates)),
+                                    None,
+                                )
+                            })),
+                    ),
             )
             .into_any_element()
     }
