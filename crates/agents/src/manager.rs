@@ -44,10 +44,10 @@ use coqo_protocol::methods::agents::{
     ConfigValue, ContentBlock, CreateSessionParams, CriterionAuthor, EDITOR_TOOLS_SERVER,
     EditorTools, ImageResult, ListSessionsParams, ModeChange, PermissionOptionKind,
     PermissionOutcome, PermissionRequest, PermissionRequestId, PermissionRule, PermissionRuleId,
-    PromptResult, PromptSource, ProviderInfo, QuestionAnswer, RunActionParams, SessionId,
-    SessionInfo, SessionList, SessionOrigin, SessionSnapshot, SessionUpdate, SetCriteriaParams,
-    SetStatusParams, SkippedSession, StartFrom, StatusProgress, StopReason, ToolCallUpdate,
-    ToolKind, WorktreeActivity, current_mode, mode_change,
+    PromptResult, PromptSource, ProviderInfo, QuestionAnswer, RuleDecision, RunActionParams,
+    SessionId, SessionInfo, SessionList, SessionOrigin, SessionSnapshot, SessionUpdate,
+    SetCriteriaParams, SetStatusParams, SkippedSession, StartFrom, StatusProgress, StopReason,
+    ToolCallUpdate, ToolKind, WorktreeActivity, current_mode, mode_change,
 };
 use coqo_protocol::methods::questions::Question;
 use coqo_protocol::methods::skeletons::{SkeletonMode, SkeletonSummary};
@@ -66,7 +66,7 @@ use crate::provider::{
     WorkspaceContext,
 };
 use crate::registry::ProviderRegistry;
-use crate::rules::{self, Subject};
+use crate::rules::{self, Subject, ToolFacts};
 use crate::state::{self, Event, Tracked};
 use crate::store::{SessionStore, StoredSession, TitleSource};
 use crate::title;
@@ -439,14 +439,7 @@ impl Inner {
         tool_call: Option<&ToolCallUpdate>,
     ) -> Option<(String, Subject)> {
         let workspace = st.info().workspace.clone()?;
-        let tool_call = tool_call?;
-        let mut facts = st
-            .fold
-            .tools
-            .get(&tool_call.id)
-            .cloned()
-            .unwrap_or_default();
-        facts.apply(tool_call);
+        let facts = tool_facts(st, tool_call?);
         let roots = match self.store.workspace_roots(&workspace) {
             Ok(roots) => rules::canonical_roots(roots),
             Err(e) => {
@@ -914,6 +907,21 @@ impl EventSink for Sink {
         if st.replaying || st.info().closed {
             return cancelled();
         }
+        // Tools Coqo always allows (`rules::ALWAYS_ALLOWED`) are answered
+        // without a card or a trace: the harness asked, but Coqo has
+        // nothing to ask the user. Never the agent's questions.
+        if ask.questions.is_empty()
+            && ask
+                .tool_call
+                .as_ref()
+                .is_some_and(|call| rules::always_allowed(&tool_facts(&st, call)))
+            && let Some(allow) = rules::option_for(RuleDecision::Allow, &ask.options)
+        {
+            let option_id = allow.id.clone();
+            return Box::pin(std::future::ready(PermissionOutcome::Selected {
+                option_id,
+            }));
+        }
         // Rules answer permissions, never the agent's questions.
         let subject = if ask.questions.is_empty() {
             inner.rule_subject(&st, ask.tool_call.as_ref())
@@ -1111,6 +1119,19 @@ fn check_answers(
         return Err(format!("question {:?} must be answered", q.id));
     }
     Ok(())
+}
+
+/// What the session knows of `tool_call`: the call as reported, updated by
+/// the request's own report of it.
+fn tool_facts(st: &SessionState, tool_call: &ToolCallUpdate) -> ToolFacts {
+    let mut facts = st
+        .fold
+        .tools
+        .get(&tool_call.id)
+        .cloned()
+        .unwrap_or_default();
+    facts.apply(tool_call);
+    facts
 }
 
 impl SessionManager {
@@ -1316,6 +1337,20 @@ impl SessionManager {
             self.inner.unstored(info);
         }
         Ok(SessionList { sessions, seq })
+    }
+
+    /// One session's info, without folding its transcript: the live
+    /// session's, else as stored (closed ones too).
+    pub fn info(&self, id: &SessionId) -> Result<SessionInfo> {
+        let live = lock(&self.inner.sessions).get(id).cloned();
+        if let Some(s) = live {
+            return Ok(lock(&s.state).info().clone());
+        }
+        self.inner
+            .store
+            .get(id)?
+            .map(|stored| stored.info)
+            .ok_or_else(|| AgentError::UnknownSession(id.clone()))
     }
 
     /// One session's folded state.

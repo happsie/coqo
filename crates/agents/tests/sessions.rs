@@ -1163,6 +1163,83 @@ async fn remembered_rules_answer_matching_requests_and_survive_a_restart() {
     .await;
 }
 
+/// A permission request for the `coqo-editor` tool `tool`, as Claude Code
+/// sends it: the call names it, the request refers to the call.
+fn mcp_call(id: &str, tool: &str) -> [Step; 2] {
+    let name = format!("mcp__coqo-editor__{tool}");
+    let call = ToolCall {
+        id: ToolCallId(id.into()),
+        title: tool.into(),
+        name: Some(name),
+        kind: ToolKind::Other,
+        ..ToolCall::default()
+    };
+    let mut ask = ask(tool);
+    ask.tool_call = Some(ToolCallUpdate {
+        id: ToolCallId(id.into()),
+        ..ToolCallUpdate::default()
+    });
+    [
+        Step::Update(AgentUpdate::ToolCall(call)),
+        Step::Permission(ask),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_orchestrators_read_only_tools_are_allowed_without_asking() {
+    // ADR 0057: reading the team never asks; every other MCP tool does.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("app");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let db = tmp.path().join("coqo.db");
+    let store = SessionStore::open(&db).unwrap();
+    add_workspace(&db, &root);
+    let stop = || Step::Stop(StopReason::EndTurn);
+    let mut read = Vec::new();
+    for (i, tool) in ["list_projects", "list_agents", "agent_status"]
+        .into_iter()
+        .enumerate()
+    {
+        read.extend(mcp_call(&format!("r{i}"), tool));
+    }
+    read.push(stop());
+    let provider = ScriptedProvider::new().turn(read).turn(
+        mcp_call("w1", "create_worktree")
+            .into_iter()
+            .chain([stop()]),
+    );
+    let d = daemon(store, &provider);
+    let client = d.connect().await;
+    let id = create_in(&client, &root).await;
+    let mut sub = subscribe(&client, &id, Some(0)).await;
+
+    prompt(&client, &id, "who is working?").await.unwrap();
+    let events = until(&mut sub, turn_ended).await;
+    assert!(
+        !events.iter().any(|e| matches!(
+            e.event,
+            SessionUpdate::PermissionRequested(_)
+                | SessionUpdate::State {
+                    state: AgentState::NeedsPermission,
+                    ..
+                }
+        )),
+        "no card and no needs_permission: {:?}",
+        events.iter().map(|e| kind(&e.event)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        provider.outcomes(),
+        [allow_once(), allow_once(), allow_once()]
+    );
+
+    prompt(&client, &id, "make a worktree").await.unwrap();
+    wait_for(&client, &id, |s| {
+        s.info.state == AgentState::NeedsPermission
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_status_and_actions_over_the_protocol() {
     let install = ProviderAction {
