@@ -1075,6 +1075,181 @@ async fn closing_a_workspace_stops_its_servers() {
     assert!(!info.enabled && info.instances.is_empty(), "{info:?}");
 }
 
+/// The `workspace/didChangeWorkspaceFolders` notifications `server` got.
+async fn folder_changes(f: &Fixture, server: &str) -> Vec<Value> {
+    f.mock_log(server)
+        .await
+        .into_iter()
+        .filter(|m| m["method"] == "workspace/didChangeWorkspaceFolders")
+        .map(|m| m["params"]["event"].clone())
+        .collect()
+}
+
+/// #867: a root added to the workspace, then removed, is told to the
+/// running servers that take folder changes, and only to them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn running_servers_hear_of_roots_added_and_removed() {
+    let f = Fixture::new(
+        vec![
+            mock_def("mock-a", "ma", &["--folder-changes"]),
+            mock_def("mock-b", "mb", &[]),
+        ],
+        &[("a.ma", "x\n"), ("a.mb", "x\n"), ("mock.root", "")],
+    );
+    f.open("a.ma", "x\n");
+    f.open("a.mb", "x\n");
+    f.start("mock-a").await;
+    f.start("mock-b").await;
+    let other = tempfile::tempdir().unwrap();
+    let other_root = std::fs::canonicalize(other.path()).unwrap();
+    let folder = json!({
+        "uri": url::Url::from_file_path(&other_root).unwrap().to_string(),
+        "name": other_root.file_name().unwrap().to_string_lossy(),
+    });
+    let both = vec![(RootId(0), f.root.clone()), (RootId(1), other_root.clone())];
+
+    f.mgr.set_workspace(WS, both.clone());
+    // The same roots again: nothing changed, nothing is said.
+    f.mgr.set_workspace(WS, both);
+    f.mgr.set_workspace(WS, vec![(RootId(0), f.root.clone())]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let changes = loop {
+        let changes = folder_changes(&f, "mock-a").await;
+        if changes.len() >= 2 {
+            break changes;
+        }
+        assert!(Instant::now() < deadline, "mock-a was told {changes:?}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        changes,
+        vec![
+            json!({"added": [folder.clone()], "removed": []}),
+            json!({"added": [], "removed": [folder]}),
+        ]
+    );
+    // Sent before the request that reads the log, on the same connection.
+    assert_eq!(folder_changes(&f, "mock-b").await, Vec::<Value>::new());
+}
+
+/// #867: removing a workspace root stops the servers of its projects at
+/// once (not at the idle sweep); the other roots' servers keep running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_a_root_stops_the_servers_of_its_projects() {
+    let f = Fixture::new(
+        vec![mock_def("mock-a", "ma", &[])],
+        &[("a.ma", "x\n"), ("mock.root", "")],
+    );
+    let other = tempfile::tempdir().unwrap();
+    let other_root = std::fs::canonicalize(other.path()).unwrap();
+    std::fs::write(other_root.join("mock.root"), "").unwrap();
+    f.mgr.set_workspace(
+        WS,
+        vec![(RootId(0), f.root.clone()), (RootId(1), other_root.clone())],
+    );
+    f.open("a.ma", "x\n");
+    f.mgr.open_doc(WS, &other_root.join("b.ma"), "fn b\n", 0);
+    f.start("mock-a").await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while f.mgr.server_for(WS, "mock-a", &other_root).is_none() {
+        assert!(Instant::now() < deadline, "b.ma's root got no server");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mut events = f.mgr.events(WS).subscribe(None).unwrap().events;
+
+    f.mgr.set_workspace(WS, vec![(RootId(0), f.root.clone())]);
+    assert!(f.mgr.pid_of(WS, "mock-a", &other_root).is_none());
+    let gone = other_root.display().to_string();
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .expect("the removed root's server stops")
+            .unwrap()
+            .unwrap()
+            .event;
+        if let LspEvent::State { root, state, .. } = ev
+            && root == gone
+            && state == ServerState::Stopped
+        {
+            break;
+        }
+    }
+    let info = f.mgr.mgr_info().await;
+    assert!(info.enabled, "{info:?}");
+    let roots: Vec<&str> = info.instances.iter().map(|i| i.root.as_str()).collect();
+    assert_eq!(roots, vec![f.root.display().to_string()]);
+    assert!(f.mgr.pid_of(WS, "mock-a", &f.root).is_some());
+}
+
+/// A host whose `command_override` holds the first call until the test
+/// lets it go: a start caught halfway.
+#[derive(Debug)]
+struct HeldHost {
+    disk: Arc<DiskHost>,
+    held: std::sync::Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+}
+
+impl coqo_lsp_client::LspHost for HeldHost {
+    fn command_override(&self, server: &str) -> Option<String> {
+        let held = self.held.lock().unwrap().take();
+        if let Some((asked, go)) = held {
+            asked.send(()).unwrap();
+            go.recv().unwrap();
+        }
+        self.disk.command_override(server)
+    }
+
+    fn apply_edits(
+        &self,
+        workspace: &str,
+        edits: Vec<coqo_lsp_client::HostEdit>,
+    ) -> coqo_lsp_client::BoxFuture<coqo_protocol::methods::lsp::Applied> {
+        self.disk.apply_edits(workspace, edits)
+    }
+}
+
+/// #867: a start still deciding when its workspace closes (a bolt's
+/// settings change, an install finishing) enables nothing and starts
+/// nothing, even once the workspace has opened again: what runs there is
+/// decided afresh.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_caught_by_a_close_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::write(root.join("mock.root"), "").unwrap();
+    let (asked_tx, asked) = std::sync::mpsc::channel();
+    let (go, go_rx) = std::sync::mpsc::channel();
+    let host = Arc::new(HeldHost {
+        disk: DiskHost::new(),
+        held: std::sync::Mutex::new(Some((asked_tx, go_rx))),
+    });
+    let mgr = LspManager::new(config(vec![mock_def("mock-a", "ma", &[])]), host);
+    let roots = vec![(RootId(0), root.clone())];
+    mgr.set_workspace(WS, roots.clone());
+    mgr.open_doc(WS, &root.join("a.ma"), "x\n", 0);
+
+    let starting = tokio::spawn({
+        let mgr = Arc::clone(&mgr);
+        async move { mgr.start(WS, "mock-a").await }
+    });
+    tokio::task::spawn_blocking(move || asked.recv().unwrap())
+        .await
+        .unwrap();
+    mgr.close_workspace(WS).await;
+    mgr.set_workspace(WS, roots);
+    go.send(()).unwrap();
+
+    let e = starting.await.unwrap().unwrap_err();
+    assert_eq!(e.code, codes::UNKNOWN_WORKSPACE, "{e:?}");
+    assert!(!mgr.is_enabled(WS, "mock-a"));
+    assert!(mgr.pid_of(WS, "mock-a", &root).is_none());
+    let info = mgr.mgr_info().await;
+    assert!(!info.enabled && info.instances.is_empty(), "{info:?}");
+    // The workspace as it is now starts normally.
+    mgr.start(WS, "mock-a").await.unwrap();
+    assert!(mgr.is_enabled(WS, "mock-a"));
+}
+
 /// #477: a handle made by one process is stale after any restart. The
 /// instance is dropped on stop and idle shutdown, so its own count of
 /// processes would start over and match the old handle again.

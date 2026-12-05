@@ -39,7 +39,7 @@ Language intelligence is opt-in per language (PLAN §7.1.1) and lives in the dae
 
 - **An instance is keyed by (workspace, server, project root).**
   - The project root is the outermost folder (or, per definition, the nearest) with one of the server's root markers (`pom.xml`, `Cargo.toml`, `go.mod`, …) within the workspace root, so a multi-module Maven build gets one JDT LS; without a marker, the workspace root.
-  - Each instance is told about every workspace root as a workspace folder.
+  - Each instance is told about every workspace root as a workspace folder (`workspace/workspaceFolders`). When a root is added or removed, a running instance whose server advertises `workspace.workspaceFolders.changeNotifications` gets `workspace/didChangeWorkspaceFolders`; others are told nothing until they restart (#867).
 - **Requests go to every enabled server whose document filter matches the file.**
   - List answers (locations, symbols, hovers, completions, code actions, inlay hints, diagnostics) are merged and de-duplicated.
   - Single answers (signature help, prepare rename, semantic tokens) come from the first server in registry order.
@@ -110,7 +110,7 @@ Full capabilities are offered:
 - When the supervisor gives up, the state is `Failed`, and the instance stays listed with its message and notice until `lsp/start` replaces it and tries again (#625). Before, it was removed, and its bolt row read "sleeping" with nothing said: a vtsls with no Node.js on `PATH` (its `#!/usr/bin/env node` exits 127) gave no clue. Servers that run on Node.js read that line on stderr as a notice that says to install Node.js (`lang::web::node_notice`).
 - `lsp/stop` sends `shutdown` and then `exit`, and the process is stopped if it hangs (`shutdown_timeout`, 3 s).
 - **Idle:** an instance with no open buffer in its project root for 30 minutes is shut down. Its server stays enabled, and opening a file of that root starts it again.
-- **Workspace closed or removed:** its servers stop and the manager forgets it; the ⚡ bolt decides what runs again when it next opens (#853). A root added or removed reaches the manager at once, so files in a new root get their servers.
+- **Workspace closed or removed:** its servers stop and the manager forgets it; the ⚡ bolt decides what runs again when it next opens (#853). A root added or removed reaches the manager at once, so files in a new root get their servers, and the instances of projects under a removed root stop then, not at the idle sweep (#867). A `lsp/start` that was still deciding when the workspace closed (the bolt applying a settings change, or an install finishing) enables and starts nothing, even if the workspace has opened again by then: each opening is a new session, and an instance only starts for a server enabled in the current one (#867).
 - State is `Missing`, `Starting`, `Indexing` (while the project loads: work-done progress is open, or the server's ready signal has not arrived), `Ready`, `Restarting`, `Failed` or `Stopped`, with pid, tree RSS (`tree_usage`), restarts and progress, on `lsp/servers` and the `lsp/events` topic.
 - **Latency budget:** the client must add under 5 ms to a definition round trip. Measured over the mock (Linux, debug build):
 
