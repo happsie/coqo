@@ -55,8 +55,13 @@ const BANNER_SESSIONS: usize = 4;
 pub trait LastSeenStore {
     /// The time, Unix milliseconds, if known.
     fn load(&self) -> Option<i64>;
-    /// Remember `at`.
+    /// Remember `at`, blocking until it is kept (on quit).
     fn save(&self, at: i64);
+    /// Remember `at` without blocking the caller (the UI thread). By
+    /// default, the same as [`Self::save`].
+    fn save_in_background(&self, at: i64, _cx: &App) {
+        self.save(at);
+    }
 }
 
 /// A [`LastSeenStore`] in a small JSON file.
@@ -78,20 +83,30 @@ impl LastSeenStore for FileLastSeen {
     }
 
     fn save(&self, at: i64) {
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = self.0.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = self.0.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::json!({ "lastSeenMs": at }).to_string())?;
-            std::fs::rename(tmp, &self.0)
-        };
-        if let Err(err) = write() {
-            eprintln!(
-                "coqo: couldn't save when the UI was last attached ({}): {err}",
-                self.0.display()
-            );
+        write_last_seen(&self.0, at);
+    }
+
+    fn save_in_background(&self, at: i64, cx: &App) {
+        let path = self.0.clone();
+        cx.background_spawn(async move { write_last_seen(&path, at) })
+            .detach();
+    }
+}
+
+fn write_last_seen(path: &std::path::Path, at: i64) {
+    let write = || -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::json!({ "lastSeenMs": at }).to_string())?;
+        std::fs::rename(tmp, path)
+    };
+    if let Err(err) = write() {
+        eprintln!(
+            "coqo: couldn't save when the UI was last attached ({}): {err}",
+            path.display()
+        );
     }
 }
 
@@ -356,7 +371,9 @@ impl Presence {
             _heartbeat: None,
             _summary: None,
             _subscriptions: vec![cx.on_app_quit(|this, _| {
-                this.touch(now_ms());
+                // Quitting: this write is waited for.
+                this.last_seen = Some(now_ms());
+                this.store.save(now_ms());
                 async {}
             })],
         };
@@ -397,9 +414,9 @@ impl Presence {
         cx.notify();
     }
 
-    fn touch(&mut self, at: i64) {
+    fn touch(&mut self, at: i64, cx: &App) {
         self.last_seen = Some(at);
-        self.store.save(at);
+        self.store.save_in_background(at, cx);
     }
 
     /// The UI attached at `now`.
@@ -413,7 +430,7 @@ impl Presence {
         if let Some(since) = away_since(self.last_seen, now) {
             self.summarise(since, now, away, cx);
         }
-        self.touch(now);
+        self.touch(now, cx);
         self._heartbeat = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(HEARTBEAT).await;
@@ -431,7 +448,7 @@ impl Presence {
         if let Some(since) = away_since(self.last_seen, now) {
             self.summarise(since, now, Away::Asleep, cx);
         }
-        self.touch(now);
+        self.touch(now, cx);
     }
 
     /// Pretend the UI was last seen at `at`, as if the next heartbeat came

@@ -35,7 +35,7 @@ pub mod overlay;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use coqo_protocol::methods::{
     agents::{self as agm, AgentState, SessionId, SessionInfo},
@@ -212,13 +212,16 @@ pub fn in_turn(info: &SessionInfo) -> bool {
 /// Whether the turn a review sent at `at` started is still running, as far
 /// as `info` (the chat list's) tells: it is in a turn, or has not changed
 /// state since the review was sent (the turn's start is on its way).
-/// Without a chat list (offscreen), it counts as running.
-fn still_running(at: i64, info: Option<&SessionInfo>, listed: bool) -> bool {
+/// Without a chat list (offscreen), it counts as running. A session that
+/// is not in the list is gone only if `absent_ends`: the list is loaded and
+/// is the review's workspace's. Otherwise it is unknown (the list is
+/// reloading, or follows another window's workspace), and counts as running.
+fn still_running(at: i64, info: Option<&SessionInfo>, listed: bool, absent_ends: bool) -> bool {
     if !listed {
         return true;
     }
     let Some(info) = info else {
-        return false;
+        return !absent_ends;
     };
     in_turn(info) || (!info.closed && info.state_since.unwrap_or(info.updated_at) < at)
 }
@@ -242,6 +245,9 @@ pub struct WorkspaceThreads {
     /// File tabs show resolved threads too (#258).
     show_resolved: bool,
     _feed: Entity<Resumable<ThreadList, ThreadEvent>>,
+    /// Threads deleted since the last snapshot: a list that was in flight
+    /// must not bring them back.
+    deleted: HashSet<ThreadId>,
     _relist: Option<Task<()>>,
     _providers: Option<Task<()>>,
     /// Follows the chat list while a review is out.
@@ -310,6 +316,7 @@ impl WorkspaceThreads {
             providers: HashMap::new(),
             show_resolved: false,
             _feed: feed,
+            deleted: HashSet::new(),
             _relist: None,
             _providers: None,
             _chats: None,
@@ -375,9 +382,13 @@ impl WorkspaceThreads {
     fn check_sent(&mut self, cx: &mut Context<Self>) {
         let list = ChatList::global(cx);
         let before = self.sent.len();
+        let absent_ends = list.as_ref().is_some_and(|l| {
+            let l = l.read(cx);
+            l.is_loaded() && l.workspace() == Some(self.workspace.0.as_str())
+        });
         self.sent.retain(|s| {
             let info = list.as_ref().and_then(|l| l.read(cx).info(&s.session));
-            still_running(s.at, info, list.is_some())
+            still_running(s.at, info, list.is_some(), absent_ends)
         });
         if self.sent.is_empty() {
             self._chats = None;
@@ -407,6 +418,7 @@ impl WorkspaceThreads {
                 providers: [("claude-acp".to_owned(), "Claude".to_owned())].into(),
                 show_resolved: false,
                 _feed: feed,
+                deleted: HashSet::new(),
                 _relist: None,
                 _providers: None,
                 _chats: None,
@@ -465,7 +477,7 @@ impl WorkspaceThreads {
     pub fn merge(&mut self, threads: Vec<Thread>, cx: &mut Context<Self>) {
         let mut changed = false;
         for t in threads {
-            if t.workspace != self.workspace {
+            if t.workspace != self.workspace || self.deleted.contains(&t.id) {
                 continue;
             }
             let newer = self.threads.get(&t.id).is_none_or(|old| t.seq >= old.seq);
@@ -482,6 +494,7 @@ impl WorkspaceThreads {
 
     /// Forget a thread a call deleted.
     fn forget(&mut self, id: ThreadId, cx: &mut Context<Self>) {
+        self.deleted.insert(id);
         if self.threads.remove(&id).is_some() {
             cx.emit(ThreadsEvent::Changed);
             cx.notify();
@@ -490,6 +503,7 @@ impl WorkspaceThreads {
 
     fn replace(&mut self, threads: Vec<Thread>, cx: &mut Context<Self>) {
         self.threads = threads.into_iter().map(|t| (t.id, t)).collect();
+        self.deleted.clear();
         self.loaded = true;
         cx.emit(ThreadsEvent::Changed);
         cx.notify();
@@ -508,6 +522,7 @@ impl WorkspaceThreads {
                 self.threads.insert(thread.id, *thread);
             }
             ThreadEvent::Deleted { id, .. } => {
+                self.deleted.insert(id);
                 self.threads.remove(&id);
             }
         }

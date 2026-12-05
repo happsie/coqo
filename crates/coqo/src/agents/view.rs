@@ -59,6 +59,9 @@ pub fn new(window: &mut Window, cx: &mut App) -> AnyTab {
 struct Ask {
     updated_at: i64,
     request: Option<PermissionRequest>,
+    /// A `sessions/get` for it is in flight. A fetch that failed or never
+    /// ran is retried on the next sync.
+    fetching: bool,
     _fetch: Option<Task<()>>,
 }
 
@@ -110,6 +113,9 @@ impl AgentsTab {
             subscriptions.push(cx.subscribe(&daemon, |this, _, event, cx| {
                 if *event == DaemonEvent::Connected {
                     this.fetch(cx);
+                    // Fetches in flight died with the old connection.
+                    this.asks.clear();
+                    this.sync(cx);
                 }
             }));
         }
@@ -255,11 +261,9 @@ impl AgentsTab {
             .iter()
             .filter(|s| s.state == AgentState::NeedsPermission)
         {
-            if self
-                .asks
-                .get(&info.id)
-                .is_some_and(|a| a.updated_at == info.updated_at)
-            {
+            if self.asks.get(&info.id).is_some_and(|a| {
+                a.updated_at == info.updated_at && (a.request.is_some() || a.fetching)
+            }) {
                 continue;
             }
             let fetch = Daemon::global(cx)
@@ -270,9 +274,11 @@ impl AgentsTab {
                     });
                     let id = info.id.clone();
                     cx.spawn(async move |this, cx| {
-                        let Ok(snapshot) = get.await else { return };
+                        let snapshot = get.await;
                         this.update(cx, |this, cx| {
                             if let Some(ask) = this.asks.get_mut(&id) {
+                                ask.fetching = false;
+                                let Ok(snapshot) = snapshot else { return };
                                 ask.request = snapshot
                                     .pending_permissions
                                     .into_iter()
@@ -289,6 +295,7 @@ impl AgentsTab {
                 Ask {
                     updated_at: info.updated_at,
                     request,
+                    fetching: fetch.is_some(),
                     _fetch: fetch,
                 },
             );
@@ -346,6 +353,7 @@ impl AgentsTab {
                 Ask {
                     updated_at: i64::MIN,
                     request: Some(request),
+                    fetching: false,
                     _fetch: None,
                 },
             );
@@ -508,26 +516,20 @@ impl AgentsTab {
     }
 }
 
-/// The option of `request` that allows (once) or rejects (once).
+/// The option of `request` that allows once or rejects once. The "always"
+/// kinds are never a fallback: the buttons say "once", and a permission
+/// must not be granted (or refused) more broadly than the user chose.
 pub fn permission_option(request: &PermissionRequest, allow: bool) -> Option<String> {
-    let wanted: &[PermissionOptionKind] = if allow {
-        &[
-            PermissionOptionKind::AllowOnce,
-            PermissionOptionKind::AllowAlways,
-        ]
+    let kind = if allow {
+        PermissionOptionKind::AllowOnce
     } else {
-        &[
-            PermissionOptionKind::RejectOnce,
-            PermissionOptionKind::RejectAlways,
-        ]
+        PermissionOptionKind::RejectOnce
     };
-    wanted.iter().find_map(|kind| {
-        request
-            .options
-            .iter()
-            .find(|o| o.kind == *kind)
-            .map(|o| o.id.clone())
-    })
+    request
+        .options
+        .iter()
+        .find(|o| o.kind == kind)
+        .map(|o| o.id.clone())
 }
 
 /// "3 days", "5 h", "12 min".
@@ -730,7 +732,11 @@ impl AgentsTab {
                         .test_support(),
                 );
             }
-            AgentState::NeedsPermission if ask.is_some() => {
+            AgentState::NeedsPermission
+                if ask.is_some_and(|r| {
+                    permission_option(r, true).is_some() && permission_option(r, false).is_some()
+                }) =>
+            {
                 let (allow, deny) = (id.clone(), id.clone());
                 actions = actions
                     .child(
@@ -1082,6 +1088,16 @@ mod unit_tests {
         };
         assert_eq!(permission_option(&request, true).as_deref(), Some("once"));
         assert_eq!(permission_option(&request, false).as_deref(), Some("no"));
+        // Never widened to the "always" kinds.
+        let only_always = PermissionRequest {
+            options: vec![
+                option("always", PermissionOptionKind::AllowAlways),
+                option("never", PermissionOptionKind::RejectAlways),
+            ],
+            ..request
+        };
+        assert_eq!(permission_option(&only_always, true), None);
+        assert_eq!(permission_option(&only_always, false), None);
         assert_eq!(uptime(3 * 86_400_000), "3 days");
         assert_eq!(uptime(5 * 3_600_000), "5 h");
     }

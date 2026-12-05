@@ -42,6 +42,8 @@ pub struct ChatList {
     /// ones, never prompted (an empty chat left by a provider switch), are
     /// left out.
     closed: Vec<SessionInfo>,
+    /// The listing for `workspace` has arrived (false while it reloads).
+    loaded: bool,
     /// HISTORY is expanded.
     history_open: bool,
     /// Why the last "new chat" (or the list) failed.
@@ -104,6 +106,7 @@ impl ChatList {
             error: None,
             actions: Vec::new(),
             renaming: None,
+            loaded: false,
             _loading: None,
             _subscriptions: subscriptions,
         };
@@ -135,6 +138,17 @@ impl ChatList {
     pub fn toggle_history(&mut self, cx: &mut Context<Self>) {
         self.history_open = !self.history_open;
         cx.notify();
+    }
+
+    /// The workspace whose chats the list shows.
+    pub fn workspace(&self) -> Option<&str> {
+        self.workspace.as_deref()
+    }
+
+    /// Whether the list of [`Self::workspace`] has arrived: a session that is
+    /// not in it is gone, not just not listed yet.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
     }
 
     /// One session's latest info, if listed.
@@ -226,6 +240,7 @@ impl ChatList {
         self.workspace = workspace;
         self.sessions.clear();
         self.closed.clear();
+        self.loaded = false;
         cx.notify();
         let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
             self._loading = None;
@@ -264,6 +279,7 @@ impl ChatList {
                     this.error = None;
                 }
                 this.sessions = open;
+                this.loaded = true;
                 this.closed = closed.into_iter().filter(|s| s.title.is_some()).collect();
                 cx.notify();
                 daemon.upgrade().map(|d| {

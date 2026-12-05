@@ -904,12 +904,25 @@ impl QuestionPopover {
                 d.child(
                     link("question-dismiss-all", "Dismiss all from this message")
                         .text_color(p.text_subtle.hsla())
-                        .on_click(move |_, _, cx| {
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(message) = message {
-                                crate::questions::dismiss_message(&store, &session, message, cx)
-                                    .detach();
+                                this.error = None;
+                                let task = crate::questions::dismiss_message(
+                                    &store, &session, message, cx,
+                                );
+                                cx.spawn(async move |this, cx| {
+                                    if let Err(e) = task.await {
+                                        this.update(cx, |this, cx| {
+                                            this.error =
+                                                Some(format!("Couldn't dismiss them: {e}"));
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                    }
+                                })
+                                .detach();
                             }
-                        }),
+                        })),
                 )
             })
             .when(q.kind.is_question(), |d| {

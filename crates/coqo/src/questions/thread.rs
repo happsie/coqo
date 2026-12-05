@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use coqo_protocol::methods::agents::{
     ContentBlock, SessionId, SessionParams, SessionUpdate, Updates,
 };
-use coqo_ui::gpui::{Context, Task};
+use coqo_ui::gpui::{Context, Subscription, Task};
 
-use crate::daemon::Daemon;
+use crate::daemon::{Daemon, DaemonEvent};
 
 /// One turn's reply.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -31,7 +31,10 @@ pub struct ThreadReplies {
     /// The turn running now.
     current: Option<u64>,
     error: Option<String>,
+    /// The last update applied, to follow again from after a reconnect.
+    head: u64,
     _follow: Option<Task<()>>,
+    _reconnect: Option<Subscription>,
 }
 
 impl std::fmt::Debug for ThreadReplies {
@@ -51,8 +54,21 @@ impl ThreadReplies {
             replies: BTreeMap::new(),
             current: None,
             error: None,
+            head: 0,
             _follow: None,
+            _reconnect: None,
         };
+        if let Some(daemon) = Daemon::global(cx) {
+            // The stream ends with the connection: follow again, from where
+            // it stopped.
+            this._reconnect = Some(cx.subscribe(&daemon, |this, _, event, cx| {
+                if *event == DaemonEvent::Connected {
+                    this.error = None;
+                    this.attach(cx);
+                    cx.notify();
+                }
+            }));
+        }
         this.attach(cx);
         this
     }
@@ -66,7 +82,7 @@ impl ThreadReplies {
             SessionParams {
                 session: self.session.clone(),
             },
-            0,
+            self.head,
         );
         self._follow = Some(cx.spawn(async move |this, cx| {
             let mut stream = match updates.await {
@@ -84,6 +100,7 @@ impl ThreadReplies {
                 let alive = this
                     .update(cx, |this, cx| match update {
                         Ok(update) => {
+                            this.head = this.head.max(update.seq);
                             if this.apply(update.event) {
                                 cx.notify();
                             }
@@ -155,7 +172,9 @@ mod tests {
             replies: BTreeMap::new(),
             current: None,
             error: None,
+            head: 0,
             _follow: None,
+            _reconnect: None,
         };
         let chunk = |text: &str| SessionUpdate::AgentMessageChunk {
             content: ContentBlock::text(text),

@@ -55,6 +55,39 @@ fn nav(id: u64, path: &str, line: u32) -> NavItem {
 }
 
 #[test]
+fn the_client_keeps_as_many_closed_questions_as_the_daemon_lists() {
+    use coqo_protocol::methods::questions::QuestionKind;
+    let question = |id: u64, status| Question {
+        id: QuestionId(id),
+        workspace: WorkspaceId("w".into()),
+        session: SessionId("s".into()),
+        author: Default::default(),
+        kind: QuestionKind::Clarification,
+        severity: None,
+        body: String::new(),
+        options: vec![],
+        anchors: vec![],
+        status,
+        answer: None,
+        waiting: false,
+        thread: vec![],
+        created_at: id as i64,
+        closed_at: None,
+        origin: None,
+        seq: 1,
+    };
+    let mut all: HashMap<QuestionId, Question> = (1..=300)
+        .map(|i| (QuestionId(i), question(i, QuestionStatus::Dismissed)))
+        .collect();
+    all.insert(QuestionId(1000), question(1000, QuestionStatus::Open));
+    prune_closed(&mut all);
+    assert_eq!(all.len(), CLOSED_LIMIT + 1);
+    assert!(all.contains_key(&QuestionId(1000)), "open ones stay");
+    assert!(all.contains_key(&QuestionId(300)), "the newest stay");
+    assert!(!all.contains_key(&QuestionId(1)), "the oldest go");
+}
+
+#[test]
 fn f8_steps_through_files_and_lines_and_wraps() {
     let items = [nav(3, "a.rs", 4), nav(1, "a.rs", 10), nav(2, "b.rs", 0)];
     // From an open popover: the next and previous one, wrapping.

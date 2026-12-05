@@ -1839,3 +1839,31 @@ pub fn total(lines: &[Line], discount: f64) -> Cents {
 fn file_comment_screenshots() {
     file_tab_screenshots(true);
 }
+
+/// #861: a thread deleted while a list was in flight stays deleted.
+#[test]
+fn a_list_in_flight_does_not_bring_back_a_deleted_thread() {
+    let mut cx = TestAppContext::single();
+    let thread = sample_thread(1, "a.rs", (1, 1), ThreadStatus::Open, vec![]);
+    let store = cx.update(|cx| {
+        super::WorkspaceThreads::fixed(WorkspaceId("ws".into()), vec![thread.clone()], cx)
+    });
+    store.update(&mut cx, |s, cx| {
+        s.forget(ThreadId(1), cx);
+        s.merge(vec![thread.clone()], cx);
+        assert!(s.threads.is_empty(), "the stale list is ignored");
+    });
+}
+
+/// #861: a chat list that is reloading, or follows another workspace, does
+/// not have the session: that is "unknown", not "ended".
+#[test]
+fn a_review_is_kept_while_the_chat_list_does_not_have_its_session() {
+    use super::still_running;
+    assert!(still_running(5, None, true, false), "list reloading");
+    assert!(
+        !still_running(5, None, true, true),
+        "loaded: the chat is gone"
+    );
+    assert!(still_running(5, None, false, true), "no chat list");
+}

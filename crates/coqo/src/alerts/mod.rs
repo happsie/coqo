@@ -74,6 +74,8 @@ pub struct AlertCenter {
     _feed: Entity<Resumable<AlertList, Alert>>,
     _subscriptions: Vec<Subscription>,
     _settings: Option<Task<()>>,
+    /// Do-not-disturb was changed while disconnected; send it on connect.
+    dnd_unsent: bool,
 }
 
 impl std::fmt::Debug for AlertCenter {
@@ -154,11 +156,17 @@ impl AlertCenter {
             _feed: feed,
             _subscriptions: Vec::new(),
             _settings: None,
+            dnd_unsent: false,
         };
         if let Some(daemon) = Daemon::global(cx) {
             subscriptions.push(cx.subscribe(&daemon, |this, _, event, cx| {
                 if *event == DaemonEvent::Connected {
-                    this.fetch_settings(cx);
+                    if this.dnd_unsent {
+                        this.dnd_unsent = false;
+                        this.set_do_not_disturb(this.do_not_disturb, cx);
+                    } else {
+                        this.fetch_settings(cx);
+                    }
                 }
             }));
             if daemon.read(cx).is_connected() {
@@ -279,7 +287,8 @@ impl AlertCenter {
             .into_iter()
             .filter(|id| self.alerts.get(id).is_some_and(|a| !a.read))
             .collect();
-        if ids.is_empty() {
+        if ids.is_empty() || Self::daemon(cx).is_none() {
+            // Nothing is changed locally that the daemon wouldn't hear of.
             return;
         }
         for id in &ids {
@@ -328,6 +337,9 @@ impl AlertCenter {
 
     /// Dismiss alert `id`.
     pub fn dismiss(&mut self, id: AlertId, cx: &mut Context<Self>) {
+        if Self::daemon(cx).is_none() {
+            return;
+        }
         if self.alerts.remove(&id).is_some() {
             cx.notify();
         }
@@ -336,6 +348,9 @@ impl AlertCenter {
 
     /// Dismiss every alert.
     pub fn dismiss_all(&mut self, cx: &mut Context<Self>) {
+        if Self::daemon(cx).is_none() {
+            return;
+        }
         self.alerts.clear();
         cx.notify();
         self.send::<am::DismissAll>(DismissAllParams::default(), "dismiss the alerts", cx);
@@ -344,6 +359,8 @@ impl AlertCenter {
     /// Turn do-not-disturb on or off.
     pub fn set_do_not_disturb(&mut self, on: bool, cx: &mut Context<Self>) {
         self.do_not_disturb = on;
+        // Disconnected: keep the choice and send it on the next connect.
+        self.dnd_unsent = Self::daemon(cx).is_none();
         cx.notify();
         self.send::<am::SetSettings>(
             SetSettingsParams {
