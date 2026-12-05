@@ -4513,6 +4513,15 @@ fn png(width: u32, height: u32) -> Vec<u8> {
 impl Ui {
     /// Drop `paths` on the element `target` as the OS does: enter, move,
     /// submit.
+    /// Wait until `chat` knows its session's provider: the providers list
+    /// and the session's snapshot come from separate requests, and an image
+    /// is refused until both are in (#912).
+    fn wait_for_provider(&mut self, chat: &Entity<ChatTab>) {
+        self.wait_for("the session's provider", |ui| {
+            ui.cx.read(|cx| chat.read(cx).knows_provider())
+        });
+    }
+
     fn drop_files(&mut self, target: &str, paths: Vec<PathBuf>) {
         use coqo_ui::gpui::{ExternalPaths, FileDropEvent, PlatformInput};
         let target = name(target);
@@ -4555,9 +4564,7 @@ fn a_dropped_image_is_downscaled_sent_first_and_shown_as_a_thumbnail() {
     std::fs::write(&shot, png(3136, 1000)).unwrap();
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for("the provider", |ui| {
-        ui.cx.read(|cx| chat.read(cx).providers().len() == 1)
-    });
+    ui.wait_for_provider(&chat);
 
     // An image and a source file, dropped together.
     let main = PathBuf::from(fixture.path("src/main.rs"));
@@ -4618,9 +4625,7 @@ fn an_agent_without_image_support_gets_no_image() {
     std::fs::write(&shot, png(10, 10)).unwrap();
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for("the provider", |ui| {
-        ui.cx.read(|cx| chat.read(cx).providers().len() == 1)
-    });
+    ui.wait_for_provider(&chat);
     ui.drop_files("chat-tab", vec![shot]);
     let error = ui.cx.read(|cx| chat.read(cx).error().map(str::to_owned));
     assert!(
@@ -4638,9 +4643,7 @@ fn a_pasted_image_is_attached() {
     let fixture = Fixture::new(ScriptedProvider::new().capabilities(takes_images()));
     let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
     let chat = ui.new_chat();
-    ui.wait_for("the provider", |ui| {
-        ui.cx.read(|cx| chat.read(cx).providers().len() == 1)
-    });
+    ui.wait_for_provider(&chat);
     let item = ClipboardItem {
         entries: vec![ClipboardEntry::Image(Image::from_bytes(
             ImageFormat::Png,

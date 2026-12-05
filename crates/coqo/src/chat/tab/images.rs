@@ -274,6 +274,13 @@ impl ChatTab {
             .count()
     }
 
+    /// Whether the chat knows its session's provider: the session's info
+    /// and the providers are both in. A dropped or pasted image is checked
+    /// against it.
+    pub fn knows_provider(&self) -> bool {
+        self.provider().is_some()
+    }
+
     /// The error or notice the chat shows.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
