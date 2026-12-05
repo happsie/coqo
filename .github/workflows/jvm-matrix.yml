@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     steps:
@@ -77,7 +77,31 @@ jobs:
           # JDK on the first project that needs them, as on a new machine,
           # and the other projects open with them installed.
           COQO_MATRIX_DATA: ${{ runner.temp }}/jvm-matrix/data
-        run: fixtures/jvm-matrix/run-all.sh
+        run: |
+          # DIAGNOSTIC (#1043), not for merge: thread dumps of JDT LS while the mixed Gradle twins run.
+          mkdir -p "$COQO_MATRIX_DIR/out/stacks"
+          (
+            while true; do
+              for pid in $(pgrep -f 'jdt.ls.core' || true); do
+                exe=$(readlink /proc/$pid/exe || true)
+                [ -n "$exe" ] || continue
+                "$(dirname "$exe")/jcmd" $pid Thread.print > "$COQO_MATRIX_DIR/out/stacks/$(date +%H%M%S)-$pid.txt" 2>&1 || true
+              done
+              sleep 2
+            done
+          ) &
+          status=0
+          fixtures/jvm-matrix/run.sh kotlin-single-gradle kotlin || status=1
+          date +%H:%M:%S
+          fixtures/jvm-matrix/run.sh mixed-single-gradle java,kotlin || status=1
+          date +%H:%M:%S
+          fixtures/jvm-matrix/run.sh mixed-multi-gradle java,kotlin || status=1
+          date +%H:%M:%S
+          mkdir -p "$COQO_MATRIX_DIR/out/jdtls-own-logs"
+          for f in $(find "$COQO_MATRIX_DATA/lsp-cache/jdtls" -name '.log' -o -name '*.log' | head -50); do
+            cp "$f" "$COQO_MATRIX_DIR/out/jdtls-own-logs/$(echo "$f" | tr '/' '_')" || true
+          done
+          exit $status
 
       - name: Keep the logs
         if: ${{ !cancelled() }}
