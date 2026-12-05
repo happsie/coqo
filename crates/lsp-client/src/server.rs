@@ -61,7 +61,9 @@ pub struct Server {
     def: Arc<ServerDef>,
     config: Configured,
     root: PathBuf,
-    folders: Vec<PathBuf>,
+    /// The workspace's folders as it was last told them: its answer to
+    /// `workspace/workspaceFolders`, and what a change is told against.
+    folders: Mutex<Vec<PathBuf>>,
     generation: u64,
     conn: Arc<Connection>,
     caps: OnceLock<Value>,
@@ -86,6 +88,14 @@ fn file_uri(p: &Path) -> String {
         .unwrap_or_else(|()| format!("file://{}", p.display()))
 }
 
+/// A `WorkspaceFolder`.
+fn workspace_folder(p: &Path) -> Value {
+    json!({
+        "uri": file_uri(p),
+        "name": p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+    })
+}
+
 impl Server {
     /// Initialize a server over `conn` for project `root` of a workspace
     /// whose folders are `folders`, configured with `config` (its
@@ -106,7 +116,7 @@ impl Server {
             def,
             config,
             root,
-            folders,
+            folders: Mutex::new(folders),
             generation,
             conn,
             caps: OnceLock::new(),
@@ -114,14 +124,7 @@ impl Server {
             watches: Mutex::default(),
         });
         tokio::spawn(serve_incoming(Arc::downgrade(&server), incoming, sink));
-        let folders: Vec<Value> = std::iter::once(&server.root)
-            .map(|f| {
-                json!({
-                    "uri": file_uri(f),
-                    "name": f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                })
-            })
-            .collect();
+        let folders = vec![workspace_folder(&server.root)];
         let params = json!({
             "processId": std::process::id(),
             "clientInfo": {"name": "Coqo", "version": env!("CARGO_PKG_VERSION")},
@@ -294,6 +297,49 @@ impl Server {
             .is_empty()
     }
 
+    /// Whether it wants `workspace/didChangeWorkspaceFolders`: its
+    /// `workspace.workspaceFolders.changeNotifications` is `true`, or the
+    /// id it registers them under.
+    pub fn takes_folder_changes(&self) -> bool {
+        match self
+            .capabilities()
+            .pointer("/workspace/workspaceFolders/changeNotifications")
+        {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(id)) => !id.is_empty(),
+            _ => false,
+        }
+    }
+
+    /// The workspace's folders are now `folders`: remember them, and tell a
+    /// server that [takes folder changes](Self::takes_folder_changes) what
+    /// was added and removed since it was last told. Nothing is sent to one
+    /// that doesn't, nor when nothing changed.
+    pub fn set_folders(&self, folders: &[PathBuf]) {
+        let (added, removed): (Vec<Value>, Vec<Value>) = {
+            let mut known = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+            let added = folders
+                .iter()
+                .filter(|f| !known.contains(f))
+                .map(|f| workspace_folder(f))
+                .collect();
+            let removed = known
+                .iter()
+                .filter(|f| !folders.contains(f))
+                .map(|f| workspace_folder(f))
+                .collect();
+            folders.clone_into(&mut known);
+            (added, removed)
+        };
+        if (added.is_empty() && removed.is_empty()) || !self.takes_folder_changes() {
+            return;
+        }
+        self.conn.notify(
+            "workspace/didChangeWorkspaceFolders",
+            json!({"event": {"added": added, "removed": removed}}),
+        );
+    }
+
     /// Send a notification.
     pub fn notify(&self, method: &str, params: Value) {
         self.conn.notify(method, params);
@@ -434,8 +480,10 @@ async fn serve_incoming(
                     }
                     "workspace/workspaceFolders" => Ok(Value::Array(
                         s.folders
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
                             .iter()
-                            .map(|f| json!({"uri": file_uri(f), "name": f.display().to_string()}))
+                            .map(|f| workspace_folder(f))
                             .collect(),
                     )),
                     "window/showMessageRequest" => {

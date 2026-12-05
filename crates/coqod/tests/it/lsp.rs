@@ -19,7 +19,7 @@ use coqo_protocol::methods::lsp::{
     ServerState, Target,
 };
 use coqo_protocol::methods::workspace::{
-    AddRootParams, OpenParams, RootId, WorkspaceId, WorkspaceParams,
+    AddRootParams, OpenParams, RemoveRootParams, RootId, WorkspaceId, WorkspaceParams,
 };
 use coqo_protocol::server::{Server, ServerConfig};
 use coqo_protocol::{Client, ClientConfig, Router};
@@ -59,7 +59,7 @@ fn mock_def() -> ServerDef {
         "coqod-fake-lsp-server",
         vec![DocumentFilter::new("mock", &["*.ma"])],
     )
-    .args(&["--name", "mock"])
+    .args(&["--name", "mock", "--folder-changes"])
     .roots(RootMode::Nearest, &["mock.root"])
 }
 
@@ -634,4 +634,143 @@ async fn closing_the_workspace_stops_its_servers() {
         .unwrap();
     env.start_mock().await;
     env.wait_for("textDocument/didOpen", "src/a.ma").await;
+}
+
+impl Env {
+    /// Add a second root, `other` next to the first, with a project of
+    /// the mock's and a file in it.
+    async fn add_other_root(&self) -> (PathBuf, RootId) {
+        let other = self.root.parent().unwrap().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("mock.root"), "").unwrap();
+        std::fs::write(other.join("c.ma"), "fn other\n").unwrap();
+        let info = self
+            .workspaces
+            .add_root(AddRootParams {
+                id: self.workspace.clone(),
+                path: other.to_string_lossy().into_owned(),
+                name: None,
+            })
+            .await
+            .unwrap();
+        let id = info
+            .roots
+            .iter()
+            .find(|r| Path::new(&r.path) == other)
+            .unwrap()
+            .id;
+        (other, id)
+    }
+
+    /// The `workspace/didChangeWorkspaceFolders` events the server of the
+    /// first root got.
+    async fn folder_changes(&self) -> Vec<Value> {
+        let state = self.mock("mock/state", Value::Null).await;
+        state["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["method"] == "workspace/didChangeWorkspaceFolders")
+            .map(|m| m["params"]["event"].clone())
+            .collect()
+    }
+}
+
+/// #867: a root added to the workspace, and removed again, is told to the
+/// server already running (it takes folder changes).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_server_hears_of_roots_added_and_removed() {
+    let env = Env::new().await;
+    let a = env.open("src/a.ma").await;
+    let _watching = env
+        .client
+        .subscribe::<bufm::Changes>(bufm::ChangesParams { buffer: a.buffer }, None)
+        .await
+        .unwrap();
+    env.start_mock().await;
+    env.wait_for("textDocument/didOpen", "src/a.ma").await;
+
+    let (other, other_id) = env.add_other_root().await;
+    let uri = url::Url::from_file_path(&other).unwrap().to_string();
+    let deadline = Instant::now() + TIMEOUT;
+    while env.folder_changes().await.is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the server never heard of the root"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        env.folder_changes().await[0]["added"][0]["uri"],
+        json!(uri.clone())
+    );
+
+    env.workspaces
+        .remove_root(RemoveRootParams {
+            id: env.workspace.clone(),
+            root: other_id,
+        })
+        .await
+        .unwrap();
+    while env.folder_changes().await.len() < 2 {
+        assert!(
+            Instant::now() < deadline,
+            "the server never heard the root go"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let changes = env.folder_changes().await;
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_eq!(changes[1]["removed"][0]["uri"], json!(uri));
+    assert_eq!(changes[1]["added"], json!([]));
+}
+
+/// #867: removing a root stops the servers of its projects at once, while
+/// the buffer open there stays open; the first root's server runs on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removing_a_root_stops_its_servers() {
+    let env = Env::new().await;
+    let ws = env.workspace.clone();
+    let a = env.open("src/a.ma").await;
+    let _watching = env
+        .client
+        .subscribe::<bufm::Changes>(bufm::ChangesParams { buffer: a.buffer }, None)
+        .await
+        .unwrap();
+    env.start_mock().await;
+    env.wait_for("textDocument/didOpen", "src/a.ma").await;
+    let (other, other_id) = env.add_other_root().await;
+    let c = env
+        .client
+        .request::<bufm::Open>(bufm::OpenParams {
+            workspace: ws.clone(),
+            root: other_id,
+            path: "c.ma".into(),
+            replica: None,
+        })
+        .await
+        .unwrap();
+    let _watching_c = env
+        .client
+        .subscribe::<bufm::Changes>(bufm::ChangesParams { buffer: c.buffer }, None)
+        .await
+        .unwrap();
+    wait_until("the new root's file got no server", || {
+        env.lsp.manager().pid_of(&ws.0, "mock", &other).is_some()
+    })
+    .await;
+
+    env.workspaces
+        .remove_root(RemoveRootParams {
+            id: ws.clone(),
+            root: other_id,
+        })
+        .await
+        .unwrap();
+    wait_until("the removed root's server still runs", || {
+        env.lsp.manager().pid_of(&ws.0, "mock", &other).is_none()
+    })
+    .await;
+    assert!(env.lsp.manager().is_enabled(&ws.0, "mock"));
+    assert!(env.lsp.manager().pid_of(&ws.0, "mock", &env.root).is_some());
 }

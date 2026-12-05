@@ -716,12 +716,13 @@ impl IntellisenseService {
     // ---- applying ----------------------------------------------------------------
 
     /// Load `workspace`'s switches, follow its servers' events, and start
-    /// what should be on, once.
+    /// what should be on, once (again after it closed).
     async fn ensure(self: &Arc<Self>, workspace: &WorkspaceId) -> Result<(), ErrorObject> {
         if self.state().get(workspace).is_some_and(|w| w.applied) {
             return Ok(());
         }
         self.lsp.ensure_workspace(workspace).await?;
+        let session = self.lsp.manager().session(&workspace.0);
         let saved = self
             .workspaces
             .get_state(WorkspaceParams {
@@ -742,6 +743,13 @@ impl IntellisenseService {
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
         let follow = {
+            // Under the lock its closing is followed in (#867): one that
+            // closed since the manager learnt of it is not marked applied,
+            // or it would stay so, its servers never started again.
+            let _apply = self.apply.lock().await;
+            if session.is_none() || self.lsp.manager().session(&workspace.0) != session {
+                return Ok(());
+            }
             let mut st = self.state();
             let ws = st.entry(workspace.clone()).or_default();
             if ws.applied {
@@ -886,6 +894,9 @@ impl IntellisenseService {
                 }
                 // Shown as "Not installed".
                 Err(e) if e.code == codes::LSP_SERVER_MISSING => {}
+                // The workspace closed meanwhile (#867): nothing started,
+                // and what runs is decided again when it is next used.
+                Err(e) if e.code == codes::UNKNOWN_WORKSPACE => {}
                 Err(e) => {
                     tracing::warn!(workspace = %workspace.0, language, error = %e.message, "a language server did not start");
                     ws.errors.insert(language.to_owned(), e.message);

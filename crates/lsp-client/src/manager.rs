@@ -407,6 +407,12 @@ struct Handles {
 #[derive(Debug, Default)]
 struct State {
     workspaces: HashMap<String, Vec<(RootId, PathBuf)>>,
+    /// Each known workspace's session: numbered when the manager first
+    /// learns its roots, forgotten when it closes. A start begun in one
+    /// session takes no effect in another (#867).
+    sessions: HashMap<String, u64>,
+    /// The next session's number.
+    next_session: u64,
     enabled: HashSet<(String, String)>,
     instances: HashMap<InstanceKey, Arc<Instance>>,
     docs: HashMap<DocKey, Doc>,
@@ -610,27 +616,73 @@ impl LspManager {
     // ---- workspaces ------------------------------------------------------------
 
     /// Tell the manager a workspace's roots (canonical folders), again
-    /// when they change: a document already open in a root just added is
-    /// opened in its servers now.
+    /// when they change (#867):
+    ///
+    /// - a document already open in a root just added is opened in its
+    ///   servers now;
+    /// - the instances of a project under no root any more stop now, not at
+    ///   the idle sweep;
+    /// - the servers running in the others that take
+    ///   `workspace/didChangeWorkspaceFolders` are told.
     pub fn set_workspace(&self, workspace: &str, roots: Vec<(RootId, PathBuf)>) {
         let inside = |roots: &[(RootId, PathBuf)], path: &Path| {
             roots.iter().any(|(_, r)| path.starts_with(r))
         };
-        let newly_inside: Vec<DocKey> = {
-            let mut st = self.state();
+        let (newly_inside, outside): (Vec<DocKey>, Vec<Arc<Instance>>) = {
+            let mut guard = self.state();
+            let st = &mut *guard;
             let before = st
                 .workspaces
                 .insert(workspace.to_owned(), roots.clone())
                 .unwrap_or_default();
-            st.docs
+            if !st.sessions.contains_key(workspace) {
+                st.next_session += 1;
+                st.sessions.insert(workspace.to_owned(), st.next_session);
+            }
+            let outside: Vec<InstanceKey> = st
+                .instances
+                .keys()
+                .filter(|(w, _, root)| w == workspace && !inside(&roots, root))
+                .cloned()
+                .collect();
+            let outside: Vec<Arc<Instance>> = outside
+                .iter()
+                .filter_map(|k| st.instances.remove(k))
+                .collect();
+            for inst in &outside {
+                for doc in st.docs.values_mut() {
+                    doc.open_in.remove(&inst.key);
+                }
+            }
+            // Under the lock an instance comes up in: one starting now
+            // learns them as it does (`run`).
+            let folders: Vec<PathBuf> = roots.iter().map(|(_, p)| p.clone()).collect();
+            for inst in st.instances.values().filter(|i| i.key.0 == workspace) {
+                if let Some(server) = inst.server() {
+                    server.set_folders(&folders);
+                }
+            }
+            let newly_inside = st
+                .docs
                 .keys()
                 .filter(|(w, p)| w == workspace && !inside(&before, p) && inside(&roots, p))
                 .cloned()
-                .collect()
+                .collect();
+            (newly_inside, outside)
         };
+        for inst in outside {
+            tracing::info!(server = %inst.def.id, root = %inst.key.2.display(), "stopping a language server: its workspace root was removed");
+            inst.stop.cancel();
+        }
         for key in &newly_inside {
             self.attach(key);
         }
+    }
+
+    /// `workspace`'s session, while the manager knows it: a number that
+    /// changes when it closes and opens again.
+    pub fn session(&self, workspace: &str) -> Option<u64> {
+        self.state().sessions.get(workspace).copied()
     }
 
     fn roots(&self, workspace: &str) -> Vec<(RootId, PathBuf)> {
@@ -660,6 +712,7 @@ impl LspManager {
         let instances: Vec<Arc<Instance>> = {
             let mut st = self.state();
             st.workspaces.remove(workspace);
+            st.sessions.remove(workspace);
             st.enabled.retain(|(w, _)| w != workspace);
             st.docs.retain(|(w, _), _| w != workspace);
             let keys: Vec<InstanceKey> = st
@@ -749,6 +802,8 @@ impl LspManager {
     }
 
     /// `lsp/start`: enable `server` in `workspace` and start its instances.
+    /// A workspace that closes meanwhile (even to open again) is left as
+    /// the close left it.
     pub async fn start(&self, workspace: &str, server: &str) -> Result<ServerInfo, ErrorObject> {
         let def = self.registry().get(server).cloned().ok_or_else(|| {
             err(
@@ -756,6 +811,13 @@ impl LspManager {
                 format!("no language server `{server}`"),
             )
         })?;
+        let unknown = || {
+            err(
+                codes::UNKNOWN_WORKSPACE,
+                format!("workspace {workspace} is not open"),
+            )
+        };
+        let session = self.session(workspace).ok_or_else(unknown)?;
         let folders = self.project_folders(workspace, None);
         let resolution = self.resolution(&def, folders).await;
         if resolution.is_missing() {
@@ -770,15 +832,19 @@ impl LspManager {
             e.data = Some(json!({"server": def.id, "tried": resolution.tried}));
             return Err(e);
         }
-        let roots = self.roots(workspace);
-        if roots.is_empty() {
-            return Err(err(
-                codes::UNKNOWN_WORKSPACE,
-                format!("workspace {workspace} has no roots"),
-            ));
-        }
         let projects: Vec<(PathBuf, PathBuf)> = {
             let mut st = self.state();
+            // Under the lock `close_workspace` forgets it in (#867).
+            if st.sessions.get(workspace) != Some(&session) {
+                return Err(unknown());
+            }
+            let roots = st.workspaces.get(workspace).cloned().unwrap_or_default();
+            if roots.is_empty() {
+                return Err(err(
+                    codes::UNKNOWN_WORKSPACE,
+                    format!("workspace {workspace} has no roots"),
+                ));
+            }
             // Checked under the same lock `shutdown` takes its list in.
             if st.closing {
                 return Err(err(
@@ -804,7 +870,7 @@ impl LspManager {
         };
         for (p, top) in projects {
             if def.runs_at(&p, &top) {
-                self.ensure_instance(workspace, &def, p);
+                let _ = self.ensure_instance(workspace, &def, p);
             }
         }
         Ok(self.server_info(workspace, &def).await)
@@ -937,16 +1003,23 @@ impl LspManager {
         self.state().instances.contains_key(&key) || def.runs_at(root, top)
     }
 
+    /// `def`'s instance on project `root`, started if there is none. `None`
+    /// if `def` is not enabled in `workspace` (any more: stopped, or the
+    /// workspace closed), checked under the lock those take, so nothing
+    /// runs that nothing would stop (#867).
     fn ensure_instance(
         &self,
         workspace: &str,
         def: &Arc<ServerDef>,
         root: PathBuf,
-    ) -> Arc<Instance> {
+    ) -> Option<Arc<Instance>> {
         let key: InstanceKey = (workspace.to_owned(), def.id.clone(), root);
         let mut st = self.state();
         if let Some(i) = st.instances.get(&key) {
-            return Arc::clone(i);
+            return Some(Arc::clone(i));
+        }
+        if !st.enabled.contains(&(key.0.clone(), key.1.clone())) {
+            return None;
         }
         let (phase, _) = watch::channel(Phase::Waiting);
         let inst = Arc::new(Instance {
@@ -965,7 +1038,7 @@ impl LspManager {
         if let Some(me) = self.me.upgrade() {
             tokio::spawn(drive(me, Arc::clone(&inst)));
         }
-        inst
+        Some(inst)
     }
 
     fn set_state(&self, inst: &Instance, state: ServerState, message: Option<String>) {
@@ -1158,7 +1231,9 @@ impl LspManager {
             if !self.may_run(workspace, &def, &root, &top) {
                 continue;
             }
-            let inst = self.ensure_instance(workspace, &def, root);
+            let Some(inst) = self.ensure_instance(workspace, &def, root) else {
+                continue;
+            };
             if let Some(server) = inst.server() {
                 let mut st = self.state();
                 open_in(&mut st, key, &inst, &server);
@@ -1434,7 +1509,10 @@ impl LspManager {
                 down.push(format!("{}: not used in this project", def.id));
                 continue;
             }
-            let inst = self.ensure_instance(&doc.workspace, &def, root);
+            let Some(inst) = self.ensure_instance(&doc.workspace, &def, root) else {
+                down.push(format!("{}: stopped", def.id));
+                continue;
+            };
             let mut phase = inst.phase.subscribe();
             let waited = tokio::time::timeout(
                 self.config.start_timeout,
@@ -4360,6 +4438,11 @@ async fn run(mgr: Arc<LspManager>, inst: Arc<Instance>) -> Next {
                 .collect();
             for d in st.docs.values_mut() {
                 d.open_in.remove(&inst.key);
+            }
+            // Roots added or removed while it initialized (#867).
+            if let Some(roots) = st.workspaces.get(&inst.key.0) {
+                let folders: Vec<PathBuf> = roots.iter().map(|(_, p)| p.clone()).collect();
+                server.set_folders(&folders);
             }
             inst.phase.send_replace(Phase::Up(Arc::clone(&server)));
             for k in keys {
