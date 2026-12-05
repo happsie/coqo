@@ -15,3 +15,5 @@ click | > | AbstractList<E>@3 | read-only;AbstractList
 type | app/src/main/java/com/acme/shop/Cart.java | sum = sum@0 | Money.java line 3
 impl | core/src/main/java/com/acme/shop/PriceRule.java | apply@1 | HalfOff.java line 5
 refs | core/src/main/java/com/acme/shop/Money.java | plus(Money@1 | Cart.javax1
+# a click on a declaration goes to its only usage (#1036)
+click | core/src/main/java/com/acme/shop/Money.java | plus(Money@1 | Cart.java line;sum.plus
