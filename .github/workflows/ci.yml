@@ -171,7 +171,10 @@ jobs:
 
   # The check the single fmt/clippy/test job used to report, under its old
   # name, so whatever waits on that name (branch rules, scripts) still finds
-  # it. Green only when fmt, clippy and test all are.
+  # it. Green only when fmt and this OS's clippy and test are. It reads the
+  # run's latest jobs rather than `needs`, whose results cover the whole
+  # matrix: a macOS job GitHub never found a runner for must not turn the
+  # Linux gate red (#892).
   rust:
     name: fmt, clippy, test (${{ matrix.os }})
     needs: [changes, fmt, clippy, test]
@@ -183,13 +186,38 @@ jobs:
         os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","macos-latest"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
     steps:
       - name: fmt, clippy and test passed
         env:
-          RESULTS: ${{ needs.fmt.result }} ${{ needs.clippy.result }} ${{ needs.test.result }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          OS: ${{ matrix.os }}
         run: |
-          echo "fmt, clippy, test: $RESULTS"
-          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+          # name, conclusion, and whether it never got a runner (no runner,
+          # no steps: GitHub's capacity, not the code).
+          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | [.name, (.conclusion // .status),
+              (((.runner_name // "") == "" and (.steps | length) == 0) | tostring)] | @tsv' \
+            > jobs.tsv
+          ok=1
+          for name in "fmt" "clippy ($OS)" "test ($OS)"; do
+            row=$(awk -F'\t' -v n="$name" '$1 == n' jobs.tsv | tail -n 1)
+            conclusion=$(cut -f2 <<<"$row")
+            no_runner=$(cut -f3 <<<"$row")
+            if [ "$conclusion" = success ]; then
+              echo "$name: success"
+            elif [ "$no_runner" = true ]; then
+              echo "::error::$name never got a runner (GitHub capacity), so it wasn't run"
+              ok=0
+            else
+              echo "::error::$name: ${conclusion:-missing}"
+              ok=0
+            fi
+          done
+          [ "$ok" = 1 ]
 
   policy:
     name: cargo-deny
@@ -264,22 +292,48 @@ jobs:
           npm test
 
   # A red main opens (or updates) one issue, so the next free agent fixes it
-  # forward before taking other work.
+  # forward before taking other work. When the only jobs that didn't pass
+  # never got a runner (GitHub's macOS capacity), the code isn't red: a push
+  # starts a new run on main instead, which reports as usual if it fails
+  # for real (#892).
   main-red:
     name: report a red main
     needs: [rust, policy, fixtures]
-    if: ${{ failure() && !cancelled() && github.event_name == 'push' }}
+    if: >-
+      ${{ failure() && !cancelled() && github.ref == 'refs/heads/main'
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: write
       issues: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SHA: ${{ github.sha }}
         run: |
+          # The jobs that didn't pass, but the gates (they follow the rest)
+          # and this one (still running).
+          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[]
+              | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped")
+              | select(.name | startswith("fmt, clippy, test") | not)
+              | [.name, .conclusion,
+                 (((.runner_name // "") == "" and (.steps | length) == 0) | tostring)] | @tsv' \
+            > bad.tsv
+          cat bad.tsv
+          if [ -s bad.tsv ] && ! awk -F'\t' '$3 != "true" { found = 1 } END { exit !found }' bad.tsv; then
+            echo "::warning::Only jobs that never got a runner failed; the code isn't red."
+            if [ "$EVENT" = push ]; then
+              gh workflow run ci.yml -R "$REPO" --ref main
+              echo "Started a new CI run on main."
+            fi
+            exit 0
+          fi
           gh label create main-red -R "$REPO" --color B60205 \
             --description "CI failed on main; fix forward first" 2>/dev/null || true
           body="CI failed on \`main\` at $SHA: $RUN"
