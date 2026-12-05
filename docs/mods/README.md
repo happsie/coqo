@@ -458,7 +458,8 @@ An action Coqo refuses (a path outside the workspace, another mod's tab)
 does nothing but say why in the window. A mod acts only in answer to the
 user: actions come from what they clicked, or from the answer to
 `view/event` or `command/run`, performed in the window the gesture came
-from. An answer can't be another `event`.
+from. An answer can't be another `event` or `command`: return the action
+the command would have led to (for a command with a `tab`, `open_tab`).
 
 ### Events
 
@@ -531,6 +532,8 @@ Write the description for the model: what it returns, and when to use it.
 | Manifest | 64 KiB |
 | A line from the mod | 4 MiB |
 | A view tree | 1 MiB of JSON, 5,000 nodes, 32 levels |
+| Counted as nodes | a table's columns, rows and cells (one per column), a row's badges, a select's options |
+| Drawn at most | 32 table columns, 8 badges a row, 200 options a select |
 | A string in a tree | 64 KiB (longer is cut) |
 | An event id | 256 bytes |
 | Requests waiting for an answer | 64 per process (`MOD_BUSY` beyond) |

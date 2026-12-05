@@ -225,7 +225,12 @@ impl ModView {
     ) -> impl IntoElement {
         let look = Look::new(cx);
         let root = self.root.clone();
+        self.virtual_drawn.clear();
         let body = self.draw(&root, "0", 0, &look, window, cx);
+        let drawn = &self.virtual_drawn;
+        self.virtual_tops
+            .borrow_mut()
+            .retain(|path, _| drawn.contains(path));
         let skipped = self.skipped.len();
         let reasons: SharedString = {
             let mut text: Vec<String> = self
@@ -603,9 +608,64 @@ impl ModView {
         }
     }
 
+    /// The rows of a list or table of `count` rows at `path` to build:
+    /// those in (and just around) the viewport. Every row is `ITEM_H` tall,
+    /// so the range is arithmetic. With it, a marker to put at the top of
+    /// the rows: it finds where they start in the scrolled content after
+    /// layout, and draws the view again when that moved.
+    fn visible_rows(
+        &mut self,
+        path: &str,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> (usize, usize, AnyElement) {
+        let viewport: f32 = match self.scroll.bounds().size.height {
+            h if h > px(0.) => h.into(),
+            _ => 1000.,
+        };
+        let scrolled: f32 = (-self.scroll.offset().y).into();
+        self.virtual_drawn.insert(path.to_owned());
+        let top = self.virtual_tops.borrow().get(path).copied().unwrap_or(0.);
+        let first = (((scrolled - top) / ITEM_H).floor().max(0.) as usize).saturating_sub(OVERSCAN);
+        let last = ((((scrolled - top + viewport) / ITEM_H).ceil().max(0.)) as usize + OVERSCAN)
+            .min(count);
+        let first = first.min(last);
+        let (scroll, tops, weak, key) = (
+            self.scroll.clone(),
+            self.virtual_tops.clone(),
+            cx.entity().downgrade(),
+            path.to_owned(),
+        );
+        let marker = canvas(
+            |bounds, _, _| bounds,
+            move |_, bounds, _, cx| {
+                let offset: f32 = scroll.offset().y.into();
+                let at: f32 = (bounds.top() - scroll.bounds().top()).into();
+                let content_top = at - offset;
+                let moved = {
+                    let mut tops = tops.borrow_mut();
+                    let top = tops.entry(key.clone()).or_insert(0.);
+                    let moved = (*top - content_top).abs() > 0.5;
+                    *top = content_top;
+                    moved
+                };
+                if moved {
+                    weak.update(cx, |_, cx| cx.notify()).ok();
+                }
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(px(1.))
+        .h(px(1.))
+        .into_any_element();
+        (first, last, marker)
+    }
+
     /// A list too long to lay out whole: only the rows in (and just around)
     /// the viewport are built, between two spacers that keep the scroll
-    /// height. Every row is `ITEM_H` tall, so the visible range is arithmetic.
+    /// height.
     fn draw_virtual_list(
         &mut self,
         path: &str,
@@ -614,16 +674,7 @@ impl ModView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let viewport: f32 = match self.scroll.bounds().size.height {
-            h if h > px(0.) => h.into(),
-            _ => 1000.,
-        };
-        let scrolled: f32 = (-self.scroll.offset().y).into();
-        let top = self.list_top.get();
-        let first = (((scrolled - top) / ITEM_H).floor().max(0.) as usize).saturating_sub(OVERSCAN);
-        let last = ((((scrolled - top + viewport) / ITEM_H).ceil().max(0.)) as usize + OVERSCAN)
-            .min(flat.len());
-        let first = first.min(last);
+        let (first, last, marker) = self.visible_rows(path, flat.len(), cx);
         let rows: Vec<AnyElement> = flat[first..last]
             .iter()
             .map(|f| {
@@ -633,30 +684,6 @@ impl ModView {
                     .into_any_element()
             })
             .collect();
-        let (scroll, cell, weak) = (
-            self.scroll.clone(),
-            self.list_top.clone(),
-            cx.entity().downgrade(),
-        );
-        // Where the list starts in the scrolled content, found from its own
-        // position after layout; a change draws the view again.
-        let marker = canvas(
-            |bounds, _, _| bounds,
-            move |_, bounds, _, cx| {
-                let offset: f32 = scroll.offset().y.into();
-                let at: f32 = (bounds.top() - scroll.bounds().top()).into();
-                let content_top = at - offset;
-                if (cell.get() - content_top).abs() > 0.5 {
-                    cell.set(content_top);
-                    weak.update(cx, |_, cx| cx.notify()).ok();
-                }
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .w(px(1.))
-        .h(px(1.));
         div()
             .id(eid("list", path))
             .relative()
@@ -994,11 +1021,19 @@ impl ModView {
                     ))
                 }))
         });
-        let body: Vec<AnyElement> = rows
+        // A long table is drawn a window of rows at a time, as a long list.
+        let (first, last, marker) = if rows.len() > VIRTUAL_MIN {
+            let (first, last, marker) = self.visible_rows(&format!("{path}.body"), rows.len(), cx);
+            (first, last, Some(marker))
+        } else {
+            (0, rows.len(), None)
+        };
+        let virtual_rows = marker.is_some();
+        let body: Vec<AnyElement> = rows[first..last]
             .iter()
             .enumerate()
             .map(|(r, row)| {
-                let at = format!("{path}.{r}");
+                let at = format!("{path}.{}", first + r);
                 let click = row.on_click.clone();
                 let cells: Vec<AnyElement> = columns
                     .iter()
@@ -1013,7 +1048,7 @@ impl ModView {
                         cell_box(col.align).child(inner).into_any_element()
                     })
                     .collect();
-                div()
+                let row = div()
                     .id(eid("table-row", &at))
                     .w_full()
                     .h(px(ROW_H))
@@ -1035,10 +1070,33 @@ impl ModView {
                             }))
                     })
                     .test_support()
-                    .children(cells)
-                    .into_any_element()
+                    .children(cells);
+                if virtual_rows {
+                    div().h(px(ITEM_H)).child(row).into_any_element()
+                } else {
+                    row.into_any_element()
+                }
             })
             .collect();
+        let body = match marker {
+            Some(marker) => div()
+                .relative()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(marker)
+                .child(div().h(px(first as f32 * ITEM_H)).flex_none())
+                .children(body)
+                .child(div().h(px((rows.len() - last) as f32 * ITEM_H)).flex_none())
+                .into_any_element(),
+            None => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .children(body)
+                .into_any_element(),
+        };
         div()
             .id(eid("table", path))
             .w_full()
@@ -1047,7 +1105,7 @@ impl ModView {
             .gap(px(1.))
             .test_support()
             .children(head)
-            .children(body)
+            .child(body)
             .into_any_element()
     }
 

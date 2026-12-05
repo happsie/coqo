@@ -954,6 +954,40 @@ fn arbitrary_json_never_panics_the_renderer() {
         .unwrap();
 }
 
+/// Parse, set and draw `tree` seven times, after a warm-up frame: the median
+/// and the worst, each the time of one `set_tree` (which draws in the same
+/// call) plus a parse alone.
+fn frame_times(h: &mut Harness, tree: &Value) -> (std::time::Duration, std::time::Duration) {
+    h.show(stack(vec![])); // warm up fonts and the first frame
+    let mut frames = Vec::new();
+    for _ in 0..7 {
+        let view = h.view.clone();
+        let start = Instant::now();
+        let _ = coqo_protocol::modview::parse_tree(tree);
+        // set_tree parses too, and the window draws the new tree in the same call.
+        h.cx.update_window(h.window, |_, window, cx| {
+            view.update(cx, |v, cx| v.set_tree(tree, window, cx));
+        })
+        .unwrap();
+        frames.push(start.elapsed());
+        h.settle();
+    }
+    frames.sort();
+    (frames[frames.len() / 2], frames[frames.len() - 1])
+}
+
+/// Release builds hold the frame budget (parse is counted twice: once
+/// alone, once inside `set_tree`). Debug builds on shared CI runners are
+/// slow and noisy, so they only check the pathological.
+fn assert_in_budget(what: &str, (p50, worst): (std::time::Duration, std::time::Duration)) {
+    println!("{what}: parse, set and draw p50 {p50:?}, worst {worst:?}");
+    let budget = if cfg!(debug_assertions) { 500 } else { 33 };
+    assert!(
+        p50.as_millis() <= budget,
+        "{what}: p50 {p50:?} (worst {worst:?})"
+    );
+}
+
 /// ADR 0055: parsing and laying out a 1 MiB tree stays within a frame
 /// budget. It runs alone (`.config/nextest.toml`), like the other budget
 /// tests.
@@ -969,37 +1003,161 @@ fn a_one_mebibyte_tree_parses_and_lays_out_in_one_frame() {
     let tree = stack(vec![json!({ "type": "list", "children": rows })]);
     let bytes = serde_json::to_vec(&tree).unwrap().len();
     assert!(bytes > 900 * 1024 && bytes <= 1024 * 1024, "{bytes} bytes");
+    assert!(coqo_protocol::modview::parse_tree(&tree).1.is_empty());
 
     let mut h = open_with(Appearance::Dark, 480., 900.);
-    h.show(stack(vec![])); // warm up fonts and the first frame
-    let mut frames = Vec::new();
-    for _ in 0..7 {
-        let view = h.view.clone();
-        let start = Instant::now();
-        let (_, skipped) = coqo_protocol::modview::parse_tree(&tree);
-        assert!(skipped.is_empty());
-        // set_tree parses too, and the window draws the new tree in the same call.
-        h.cx.update_window(h.window, |_, window, cx| {
-            view.update(cx, |v, cx| v.set_tree(&tree, window, cx));
-        })
-        .unwrap();
-        frames.push(start.elapsed());
-        h.settle();
-    }
-    frames.sort();
-    let (p50, worst) = (frames[frames.len() / 2], frames[frames.len() - 1]);
-    println!("1 MiB tree: parse, set and draw p50 {p50:?}, worst {worst:?}");
+    let times = frame_times(&mut h, &tree);
     // The rows drawn are the ones in the window, not the 4,900.
     assert!(h.try_find("mv-row-0.0.0").is_some());
     assert!(h.try_find("mv-row-0.0.4000").is_none());
-    // Release builds hold the frame budget (parse is counted twice here: once
-    // alone, once inside `set_tree`). Debug builds on shared CI runners are
-    // slow and noisy, so they only check the pathological.
-    if cfg!(debug_assertions) {
-        assert!(p50.as_millis() <= 500, "p50 {p50:?} (worst {worst:?})");
-    } else {
-        assert!(p50.as_millis() <= 33, "p50 {p50:?} (worst {worst:?})");
-    }
+    assert_in_budget("1 MiB tree", times);
+}
+
+/// The same budget for a 1 MiB table that fits the limits: 4 columns, so
+/// each row is 5 nodes, ~990 rows of ~1 KB. It runs alone too.
+#[test]
+fn a_one_mebibyte_table_parses_and_lays_out_in_one_frame() {
+    let columns: Vec<Value> = (0..4)
+        .map(|c| json!({ "id": format!("c{c}"), "title": format!("Column {c}") }))
+        .collect();
+    let rows: Vec<Value> = (0..990)
+        .map(|i| {
+            json!({ "key": i.to_string(), "onClick": { "type": "event", "id": format!("r{i}") },
+                    "cells": {
+                        "c0": format!("cell {i} {}", "a".repeat(215)),
+                        "c1": format!("cell {i} {}", "b".repeat(215)),
+                        "c2": format!("cell {i} {}", "c".repeat(215)),
+                        "c3": { "text": format!("badge {i} {}", "d".repeat(200)), "tone": "ok" } } })
+        })
+        .collect();
+    let tree = stack(vec![
+        json!({ "type": "table", "columns": columns, "rows": rows }),
+    ]);
+    let bytes = serde_json::to_vec(&tree).unwrap().len();
+    assert!(bytes > 900 * 1024 && bytes <= 1024 * 1024, "{bytes} bytes");
+    assert!(coqo_protocol::modview::parse_tree(&tree).1.is_empty());
+
+    let mut h = open_with(Appearance::Dark, 480., 900.);
+    let times = frame_times(&mut h, &tree);
+    assert!(h.try_find("mv-table-row-0.0.0").is_some());
+    assert!(h.try_find("mv-table-row-0.0.800").is_none());
+    assert_in_budget("1 MiB table", times);
+}
+
+/// #1022: a 1000 × 1000 table with empty cells is ~16 KB of JSON and would
+/// be a million cells. It is cut to 32 columns and the rows that fit the
+/// node budget, and draws in one frame. It runs alone too.
+#[test]
+fn a_thousand_by_thousand_table_is_cut_and_lays_out_in_one_frame() {
+    let tree = stack(vec![json!({ "type": "table",
+        "columns": (0..1_000).map(|c| json!({ "id": c.to_string(), "title": c.to_string() })).collect::<Vec<_>>(),
+        "rows": (0..1_000).map(|_| json!({})).collect::<Vec<_>>() })]);
+    assert!(serde_json::to_vec(&tree).unwrap().len() < 30_000);
+
+    let mut h = open_with(Appearance::Dark, 480., 900.);
+    let times = frame_times(&mut h, &tree);
+    assert!(h.try_find("mv-table-col-0.0.31").is_some());
+    assert!(h.try_find("mv-table-col-0.0.32").is_none(), "32 columns");
+    assert!(h.try_find("mv-table-row-0.0.0").is_some());
+    assert!(
+        h.try_find("mv-table-row-0.0.140").is_none(),
+        "only the rows in view"
+    );
+    assert!(h.try_find("mv-skipped").is_some(), "the cut is said");
+    assert_in_budget("1000 × 1000 table", times);
+}
+
+#[test]
+fn a_long_table_draws_only_the_rows_in_view_and_scrolls() {
+    let mut h = open();
+    let rows: Vec<Value> = (0..1_000)
+        .map(|i| json!({ "key": format!("k{i}"), "cells": { "a": format!("row {i}"), "b": "x" } }))
+        .collect();
+    h.show(stack(vec![json!({ "type": "table",
+        "columns": [ { "id": "a", "title": "A" }, { "id": "b" } ], "rows": rows })]));
+    assert_eq!(h.label("mv-table-cell-0.0.0.0"), "row 0");
+    let drawn =
+        h.cx.update_window(h.window, |_, window, _| {
+            window.find_all("mv-table-row-0.0.0").len()
+        })
+        .unwrap();
+    assert_eq!(drawn, 1);
+    assert!(
+        h.try_find("mv-table-row-0.0.100").is_none(),
+        "far rows are not built"
+    );
+    // The table is as tall as its header and all its rows.
+    let height = h.find("mv-table-0.0").bounds().size.height;
+    assert!(height >= px(1_001. * 27. - 1.), "{height:?}");
+    // Scroll down 800 rows: they come, the first ones go.
+    h.cx.update_window(h.window, |_, window, cx| {
+        window.scroll(
+            "mv-root",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-800. * 27.))),
+            cx,
+        )
+    })
+    .unwrap();
+    h.settle();
+    h.settle();
+    assert!(h.try_find("mv-table-row-0.0.0").is_none());
+    let seen = h.find("mv-table-row-0.0.800").bounds();
+    assert!(
+        seen.top() >= px(0.) && seen.bottom() <= px(900.),
+        "{seen:?}"
+    );
+    assert_eq!(h.label("mv-table-cell-0.0.800.0"), "row 800");
+}
+
+#[test]
+fn a_long_list_and_a_long_table_in_one_view_each_draw_their_rows_in_view() {
+    let mut h = open();
+    let list: Vec<Value> = (0..300)
+        .map(|i| json!({ "type": "row", "key": format!("k{i}"), "title": format!("row {i}") }))
+        .collect();
+    let rows: Vec<Value> = (0..300)
+        .map(|i| json!({ "cells": { "a": format!("cell {i}") } }))
+        .collect();
+    h.show(stack(vec![
+        json!({ "type": "list", "children": list }),
+        json!({ "type": "table", "columns": [ { "id": "a" } ], "rows": rows }),
+    ]));
+    assert!(h.try_find("mv-row-0.0.0").is_some());
+    // Scroll past the list, 150 rows into the table.
+    h.cx.update_window(h.window, |_, window, cx| {
+        window.scroll(
+            "mv-root",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-450. * 27.))),
+            cx,
+        )
+    })
+    .unwrap();
+    h.settle();
+    h.settle();
+    let seen = h.find("mv-table-row-0.1.150").bounds();
+    assert!(
+        seen.top() >= px(0.) && seen.bottom() <= px(900.),
+        "{seen:?}"
+    );
+    assert!(h.try_find("mv-row-0.0.0").is_none());
+    assert!(h.try_find("mv-table-row-0.1.0").is_none());
+}
+
+#[test]
+fn a_row_draws_eight_badges_and_a_select_two_hundred_options() {
+    let mut h = open();
+    h.show(stack(vec![
+        json!({ "type": "row", "title": "r",
+            "badges": (0..20).map(|i| json!({ "text": i.to_string() })).collect::<Vec<_>>() }),
+        json!({ "type": "select", "id": "s",
+            "options": (0..1_000).map(|i| json!({ "value": i.to_string() })).collect::<Vec<_>>() }),
+    ]));
+    assert!(h.try_find("mv-row-badge-0.0.7").is_some());
+    assert!(h.try_find("mv-row-badge-0.0.8").is_none());
+    h.click("mv-select-0.1");
+    assert!(h.try_find("mv-select-option-0.1.199").is_some());
+    assert!(h.try_find("mv-select-option-0.1.200").is_none());
+    assert_eq!(h.label("mv-skipped"), "Coqo skipped 2 parts of this view");
 }
 
 #[test]
