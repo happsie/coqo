@@ -29,6 +29,13 @@
 //!   (`working` while a turn runs, else `done`). Questions and their
 //!   answers are recorded in the session's transcript.
 //!
+//! - **Mods** (ADR 0055, #938). A mod with `questions.write` asks through
+//!   the mod API ([`QuestionService::create_for_mod`]): the question's
+//!   author is `mod` and its `session` the mod's id. No agent session is
+//!   told or prompted; the user's answer or dismissal goes to the mod
+//!   ([`ModQuestions::closed`]). At most [`MAX_MOD_QUESTIONS`] open per
+//!   mod, and they close when the mod is removed.
+//!
 //! **Access:** listing, answering, dismissing and following changes take
 //! the daemon token. A session token may create and watch questions of its
 //! own workspace and agent session only.
@@ -59,6 +66,7 @@ use coqo_protocol::methods::questions::{
     WatchParams,
 };
 use coqo_protocol::methods::workspace::{RootId, WorkspaceId};
+use coqo_protocol::modapi::{CreateQuestionParams, MAX_MOD_QUESTIONS};
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, Sequenced};
 use coqo_storage::Timestamp;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
@@ -135,6 +143,15 @@ pub trait InputHold: Send + Sync + std::fmt::Debug {
     fn waits(&self, session: &SessionId) -> Option<String>;
 }
 
+/// Where the questions of mods meet the mods (#938): their names, for
+/// the cards, and the answers, for the mod that asked.
+pub trait ModQuestions: Send + Sync + std::fmt::Debug {
+    /// The name of the mod `id`, if known.
+    fn name(&self, id: &str) -> Option<String>;
+    /// The user answered or dismissed `question`, which a mod asked.
+    fn closed(&self, question: &Question);
+}
+
 /// The daemon's question store and anchors service.
 #[derive(Debug)]
 pub struct QuestionService {
@@ -146,6 +163,10 @@ pub struct QuestionService {
     live: Mutex<Live>,
     /// What else holds a session in `needs_input` (the skeletons).
     hold: OnceLock<Weak<dyn InputHold>>,
+    /// The mods' side of their questions.
+    mods: OnceLock<Weak<dyn ModQuestions>>,
+    /// Mods' questions are made one at a time, so the limit holds.
+    mod_creates: tokio::sync::Mutex<()>,
 }
 
 /// An open question, for alerts ([`QuestionService::open_questions_of`]).
@@ -185,7 +206,21 @@ impl QuestionService {
             sessions,
             live: Mutex::default(),
             hold: OnceLock::new(),
+            mods: OnceLock::new(),
+            mod_creates: tokio::sync::Mutex::new(()),
         }))
+    }
+
+    /// Name mods' questions and tell mods their answers through `mods`.
+    /// Set once, at startup.
+    pub fn mods_with(&self, mods: Weak<dyn ModQuestions>) {
+        if self.mods.set(mods).is_err() {
+            tracing::warn!("the questions' mods are set already");
+        }
+    }
+
+    fn mods(&self) -> Option<Arc<dyn ModQuestions>> {
+        self.mods.get().and_then(Weak::upgrade)
     }
 
     /// Ask `hold` too whether a session still waits on the user once its
@@ -381,6 +416,11 @@ impl QuestionService {
             workspace: record.workspace.clone(),
             session: record.session.clone(),
             author: record.author,
+            mod_name: record.author.is_mod().then(|| {
+                self.mods()
+                    .and_then(|m| m.name(&record.session.0))
+                    .unwrap_or_else(|| record.session.0.clone())
+            }),
             kind: record.kind,
             severity: record.severity,
             body: record.body.clone(),
@@ -603,6 +643,10 @@ impl QuestionService {
         let Some(sessions) = &self.sessions else {
             return;
         };
+        // A mod's question is no session's (its `session` is the mod).
+        if q.author.is_mod() {
+            return;
+        }
         // A finding the chat pinned from a message is not a card of its own:
         // the message says how many notes it has (#345).
         if q.origin.is_some() {
@@ -744,9 +788,9 @@ impl QuestionService {
     pub async fn reply(self: &Arc<Self>, p: ReplyParams) -> Result<Question, ErrorObject> {
         let sessions = self.agent_sessions()?;
         let record = self.record(p.id)?;
-        if record.author.is_agent() {
+        if !record.author.is_user() {
             return Err(invalid(format!(
-                "question {} was asked by an agent: answer it instead",
+                "question {} wasn't asked by you: answer it instead",
                 p.id
             )));
         }
@@ -999,7 +1043,7 @@ impl QuestionService {
         if record.status != QuestionStatus::Open {
             return Err(closed(p.id, record.status));
         }
-        if !record.author.is_agent() {
+        if record.author.is_user() {
             return Err(invalid(format!(
                 "thread {} is yours: reply to it (questions/reply) or dismiss it",
                 p.id
@@ -1020,18 +1064,113 @@ impl QuestionService {
         })?;
         tracing::debug!(question = %id, "question answered");
         self.tell_session(&question);
+        self.tell_mod(&question);
         Ok(question)
     }
 
     /// `questions/dismiss`.
     pub async fn dismiss(self: &Arc<Self>, p: QuestionParams) -> Result<Question, ErrorObject> {
-        let record = self.record(p.id)?;
+        let question = self.close(p.id).await?;
+        self.tell_mod(&question);
+        Ok(question)
+    }
+
+    /// Tell the mod that asked `q`, if a mod did, that the user closed it.
+    fn tell_mod(&self, q: &Question) {
+        if q.author.is_mod()
+            && let Some(mods) = self.mods()
+        {
+            mods.closed(q);
+        }
+    }
+
+    /// `mod/createQuestion` from the mod `id` (#938): `questions/create`'s
+    /// rules, the mod as the author. At most [`MAX_MOD_QUESTIONS`] open.
+    pub async fn create_for_mod(
+        self: &Arc<Self>,
+        id: &str,
+        p: CreateQuestionParams,
+    ) -> Result<Question, ErrorObject> {
+        let _one = self.mod_creates.lock().await;
+        let open = lock(&self.inner)
+            .store
+            .open_of_mod(id)
+            .map_err(|e| storage_error(&e))?;
+        if open.len() >= MAX_MOD_QUESTIONS {
+            return Err(ErrorObject::new(
+                codes::MOD_BUSY,
+                format!("It has {MAX_MOD_QUESTIONS} open questions already"),
+            ));
+        }
+        let question = self
+            .pin(
+                CreateParams {
+                    workspace: p.workspace,
+                    session: id.to_owned(),
+                    kind: p.kind,
+                    body: p.body,
+                    options: p.options,
+                    severity: p.severity,
+                    anchors: p.anchors,
+                    origin: None,
+                },
+                QuestionAuthor::Mod,
+            )
+            .await?;
+        tracing::debug!(question = %question.id, %id, "a mod asked");
+        Ok(question)
+    }
+
+    /// `mod/closeQuestion` from the mod `id`: close one of its own open
+    /// questions. Returns whether it was open; another's is
+    /// `MOD_FORBIDDEN`.
+    pub async fn close_for_mod(
+        self: &Arc<Self>,
+        id: &str,
+        question: QuestionId,
+    ) -> Result<bool, ErrorObject> {
+        let record = self.record(question)?;
+        if !record.author.is_mod() || record.session.0 != id {
+            return Err(ErrorObject::new(
+                codes::MOD_FORBIDDEN,
+                format!("question {question} isn't one this mod asked"),
+            ));
+        }
         if record.status != QuestionStatus::Open {
-            return Err(closed(p.id, record.status));
+            return Ok(false);
+        }
+        match self.close(question).await {
+            Ok(_) => Ok(true),
+            Err(e) if e.code == codes::QUESTION_CLOSED => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Close every open question of the mod `id`, which was removed.
+    pub async fn close_all_of_mod(self: &Arc<Self>, id: &str) {
+        let open = lock(&self.inner).store.open_of_mod(id);
+        match open {
+            Ok(open) => {
+                for question in open {
+                    if let Err(e) = self.close(question).await
+                        && e.code != codes::QUESTION_CLOSED
+                    {
+                        tracing::warn!(%question, %id, error = %e.message, "cannot close a removed mod's question");
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(%id, error = %e, "cannot list a removed mod's questions"),
+        }
+    }
+
+    /// Dismiss question `id`.
+    async fn close(self: &Arc<Self>, id: QuestionId) -> Result<Question, ErrorObject> {
+        let record = self.record(id)?;
+        if record.status != QuestionStatus::Open {
+            return Err(closed(id, record.status));
         }
         let mut records = vec![record];
         let resolutions = self.resolve(&mut records).await.remove(0);
-        let id = p.id;
         let question = self.publish(id, resolutions, move |r| {
             if r.status != QuestionStatus::Open {
                 return Err(closed(id, r.status));

@@ -319,7 +319,7 @@ impl FileEditor {
                         layer::WAITING
                     } else if q.origin.is_some() {
                         layer::FINDING
-                    } else if q.author.is_agent() {
+                    } else if !q.author.is_user() {
                         layer::QUESTION
                     } else {
                         layer::OWN_THREAD

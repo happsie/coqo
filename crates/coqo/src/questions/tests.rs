@@ -62,6 +62,7 @@ fn the_client_keeps_as_many_closed_questions_as_the_daemon_lists() {
         workspace: WorkspaceId("w".into()),
         session: SessionId("s".into()),
         author: Default::default(),
+        mod_name: None,
         kind: QuestionKind::Clarification,
         severity: None,
         body: String::new(),

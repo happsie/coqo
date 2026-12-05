@@ -230,6 +230,21 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The keys of `source`'s alerts that aren't resolved, oldest first;
+    /// with `standing`, only those the user didn't dismiss either.
+    pub fn unresolved_keys(&self, source: &str, standing: bool) -> Result<Vec<String>> {
+        let dismissed = if standing { " AND dismissed = 0" } else { "" };
+        Ok(self
+            .db
+            .connection()
+            .prepare_cached(&format!(
+                "SELECT key FROM alerts WHERE source = ?1 AND resolved_at IS NULL{dismissed} \
+                 ORDER BY id"
+            ))?
+            .query_map([source], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Alerts changed after `seq`, oldest change first, at most `limit`.
     pub fn changed_since(
         &self,

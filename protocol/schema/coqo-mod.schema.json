@@ -27,6 +27,42 @@
       },
       "permission": "workspace.read"
     },
+    "fs/copy": {
+      "description": "Copy a file or folder within a workspace root, naming the copy ' copy', ' copy 2' where the name is taken (daemon token only).",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CopyParams"
+      },
+      "permission": "workspace.write",
+      "result": {
+        "$ref": "#/$defs/EntryResult"
+      }
+    },
+    "fs/create": {
+      "description": "Create an empty file or a folder in a workspace root (daemon token only).",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CreateParams"
+      },
+      "permission": "workspace.write",
+      "result": {
+        "$ref": "#/$defs/EntryResult"
+      }
+    },
+    "fs/delete": {
+      "description": "Move an entry to the OS trash, or delete it for good with permanent (daemon token only).",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/DeleteParams"
+      },
+      "permission": "workspace.write",
+      "result": {
+        "$ref": "#/$defs/DeleteResult"
+      }
+    },
     "fs/find": {
       "description": "Fuzzy-find files in an open workspace from the daemon's file index (daemon token only).",
       "direction": "mod→coqod",
@@ -61,6 +97,30 @@
       "permission": "workspace.read",
       "result": {
         "$ref": "#/$defs/ReadResult"
+      }
+    },
+    "fs/rename": {
+      "description": "Rename or move an entry within a workspace root; open buffers follow it (daemon token only).",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RenameParams2"
+      },
+      "permission": "workspace.write",
+      "result": {
+        "$ref": "#/$defs/EntryResult"
+      }
+    },
+    "fs/restore": {
+      "description": "Bring back an entry fs/delete deleted, from the OS trash or Coqo's copy (daemon token only).",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RestoreParams"
+      },
+      "permission": "workspace.write",
+      "result": {
+        "$ref": "#/$defs/EntryResult"
       }
     },
     "fs/stat": {
@@ -111,6 +171,18 @@
       },
       "permission": "git.read"
     },
+    "git/commit": {
+      "description": "Commit what is staged, or amend.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CommitParams"
+      },
+      "permission": "git.write",
+      "result": {
+        "$ref": "#/$defs/CommitResult"
+      }
+    },
     "git/commitDetails": {
       "description": "One commit in full: message, author, committer, parents, refs.",
       "direction": "mod→coqod",
@@ -159,6 +231,18 @@
         "$ref": "#/$defs/LogResult"
       }
     },
+    "git/stage": {
+      "description": "Stage whole files, or chosen lines of one file.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/StageParams"
+      },
+      "permission": "git.write",
+      "result": {
+        "type": "null"
+      }
+    },
     "git/status": {
       "description": "A root's repository: branch and changed paths.",
       "direction": "mod→coqod",
@@ -169,6 +253,18 @@
       "permission": "git.read",
       "result": {
         "$ref": "#/$defs/StatusResult"
+      }
+    },
+    "git/unstage": {
+      "description": "Unstage whole files, or chosen lines of one file.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/StageParams"
+      },
+      "permission": "git.write",
+      "result": {
+        "type": "null"
       }
     },
     "git/untracked": {
@@ -193,6 +289,54 @@
       "permission": "git.read",
       "result": {
         "$ref": "#/$defs/WorktreesResult"
+      }
+    },
+    "mod/closeQuestion": {
+      "description": "Close one of the mod's own open questions.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CloseQuestionParams"
+      },
+      "permission": "questions.write",
+      "result": {
+        "$ref": "#/$defs/CloseQuestionResult"
+      }
+    },
+    "mod/createQuestion": {
+      "description": "Pin a question or note to code for the user; the answer comes back as `question/answered`.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/CreateQuestionParams"
+      },
+      "permission": "questions.write",
+      "result": {
+        "$ref": "#/$defs/CreateQuestionResult"
+      }
+    },
+    "mod/raiseAlert": {
+      "description": "Raise an alert of the mod's own source, or replace the one under `key`.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/RaiseAlertParams"
+      },
+      "permission": "alerts.raise",
+      "result": {
+        "$ref": "#/$defs/RaiseAlertResult"
+      }
+    },
+    "mod/resolveAlert": {
+      "description": "Resolve the mod's alert under `key`.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/ResolveAlertParams"
+      },
+      "permission": "alerts.raise",
+      "result": {
+        "$ref": "#/$defs/ResolveAlertResult"
       }
     },
     "mod/secretDelete": {
@@ -229,6 +373,18 @@
       "permission": "keychain",
       "result": {
         "$ref": "#/$defs/SecretSetResult"
+      }
+    },
+    "mod/writeFile": {
+      "description": "Make `text` the whole of a workspace file, through its open buffer as a revertible change when it has one.",
+      "direction": "mod→coqod",
+      "kind": "request",
+      "params": {
+        "$ref": "#/$defs/WriteFileParams"
+      },
+      "permission": "workspace.write",
+      "result": {
+        "$ref": "#/$defs/WriteFileResult"
       }
     },
     "search/run": {
@@ -545,6 +701,31 @@
         "updatedAt"
       ],
       "type": "object"
+    },
+    "AlertKind": {
+      "description": "How much an alert wants the user.",
+      "oneOf": [
+        {
+          "const": "needs_you",
+          "description": "Something waits for the user: a permission request, a question, a\nblocked agent (sand).",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Something failed (rose).",
+          "type": "string"
+        },
+        {
+          "const": "done",
+          "description": "Something finished (sage).",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "Worth knowing (blue).",
+          "type": "string"
+        }
+      ]
     },
     "Align": {
       "description": "A table column's alignment.",
@@ -961,6 +1142,32 @@
       ],
       "type": "object"
     },
+    "CloseQuestionParams": {
+      "description": "Params of `mod/closeQuestion`.",
+      "properties": {
+        "question": {
+          "$ref": "#/$defs/QuestionId",
+          "description": "The question."
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "type": "object"
+    },
+    "CloseQuestionResult": {
+      "description": "Result of `mod/closeQuestion`.",
+      "properties": {
+        "closed": {
+          "description": "Whether it was open (else it was answered or closed already).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "type": "object"
+    },
     "Column": {
       "description": "One column of a `table`.",
       "properties": {
@@ -1121,6 +1328,52 @@
         "author",
         "email",
         "time",
+        "summary"
+      ],
+      "type": "object"
+    },
+    "CommitParams": {
+      "description": "Params of [`Commit`].",
+      "properties": {
+        "amend": {
+          "default": false,
+          "description": "Amend the last commit instead.",
+          "type": "boolean"
+        },
+        "message": {
+          "description": "The message. May be empty only when amending (keeps the old one).",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "message"
+      ],
+      "type": "object"
+    },
+    "CommitResult": {
+      "description": "Result of [`Commit`].",
+      "properties": {
+        "oid": {
+          "description": "The new commit.",
+          "type": "string"
+        },
+        "summary": {
+          "description": "Its message's first line.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "oid",
         "summary"
       ],
       "type": "object"
@@ -1319,6 +1572,34 @@
         }
       ]
     },
+    "CopyParams": {
+      "description": "Params of [`CopyEntry`].",
+      "properties": {
+        "dir": {
+          "description": "The existing folder to put the copy in (`\"\"` is the root). Giving the\nsource's own folder duplicates it.",
+          "type": "string"
+        },
+        "from": {
+          "description": "The file or folder to copy (a folder with everything in it). A\nsymlink is copied as a link, not through to its target.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root both paths are relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "from",
+        "dir"
+      ],
+      "type": "object"
+    },
     "CoqoInfo": {
       "description": "`initialize`'s `coqo`.",
       "properties": {
@@ -1348,6 +1629,96 @@
       "required": [
         "amount",
         "currency"
+      ],
+      "type": "object"
+    },
+    "CreateParams": {
+      "description": "Params of [`Create`].",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/EntryKind",
+          "description": "[`File`](EntryKind::File) (empty) or [`Dir`](EntryKind::Dir)."
+        },
+        "path": {
+          "description": "`/`-separated path of the new entry, relative to the root. Missing\nfolders on the way are created.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "CreateQuestionParams": {
+      "description": "Params of `mod/createQuestion`: `questions/create`'s, without the\nsession (the mod asks).",
+      "properties": {
+        "anchors": {
+          "description": "The code it is about: 1 to 8 locations in the workspace.",
+          "items": {
+            "$ref": "#/$defs/NewAnchor"
+          },
+          "type": "array"
+        },
+        "body": {
+          "description": "The question or note, in markdown.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/QuestionKind",
+          "description": "What kind of answer it wants; `annotation` for a note."
+        },
+        "options": {
+          "description": "A decision's options (at least 2). Confirmation and info get\ntheirs from Coqo; the other kinds take none.",
+          "items": {
+            "$ref": "#/$defs/NewOption"
+          },
+          "type": "array"
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Severity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A note's severity (default `info`)."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "kind",
+        "body",
+        "anchors"
+      ],
+      "type": "object"
+    },
+    "CreateQuestionResult": {
+      "description": "Result of `mod/createQuestion`.",
+      "properties": {
+        "question": {
+          "$ref": "#/$defs/QuestionId",
+          "description": "The new question's id, as `question/answered` names it."
+        }
+      },
+      "required": [
+        "question"
       ],
       "type": "object"
     },
@@ -1419,6 +1790,60 @@
           "type": "string"
         }
       ]
+    },
+    "DeleteParams": {
+      "description": "Params of [`Delete`].",
+      "properties": {
+        "path": {
+          "description": "The entry to delete (a folder with everything in it). A symlink is\ndeleted itself, not its target.",
+          "type": "string"
+        },
+        "permanent": {
+          "description": "Delete it for good instead of moving it to the OS trash. Without it,\nan entry that cannot go to the trash is left alone and the call fails\nwith [`TRASH_FAILED`](super::codes::TRASH_FAILED).",
+          "type": "boolean"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path"
+      ],
+      "type": "object"
+    },
+    "DeleteResult": {
+      "description": "Result of [`Delete`].",
+      "properties": {
+        "no_restore": {
+          "description": "Why the entry can't be restored (deleted for good, too large for a\ncopy where the trash can't give it back), for the user.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "restore": {
+          "description": "What [`Restore`] takes to bring the entry back (undo), while this\ndaemon runs. Absent when it can't be restored; `no_restore` says why.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "trashed": {
+          "description": "Whether it went to the OS trash (`false`: deleted for good).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "trashed"
+      ],
+      "type": "object"
     },
     "DiffFilesParams": {
       "description": "Params of [`DiffFiles`].",
@@ -1762,6 +2187,19 @@
           "type": "string"
         }
       ]
+    },
+    "EntryResult": {
+      "description": "Result of [`Create`], [`Rename`] and [`CopyEntry`]: the entry's path, normalised\n(`./a//b` is `a/b`).",
+      "properties": {
+        "path": {
+          "description": "`/`-separated path relative to the root.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
     },
     "FileChange": {
       "description": "How a path changed on one side.",
@@ -2445,6 +2883,32 @@
       ],
       "type": "object"
     },
+    "LineSelection": {
+      "description": "Lines of one file's diff, by their numbers in it. Choosing a whole hunk\nis choosing all its removed and added lines.",
+      "properties": {
+        "added": {
+          "default": [],
+          "description": "New-side numbers of added lines.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "default": [],
+          "description": "Old-side numbers of removed lines.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ListDirResult": {
       "description": "Result of [`ListDir`].",
       "properties": {
@@ -2723,6 +3187,64 @@
         }
       ]
     },
+    "ModAlertLink": {
+      "description": "Where opening a mod's alert goes.",
+      "oneOf": [
+        {
+          "description": "A file of the alert's workspace.",
+          "properties": {
+            "kind": {
+              "const": "file",
+              "type": "string"
+            },
+            "line": {
+              "description": "The 0-based line, if a line is meant.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "`/`-separated path relative to the root.",
+              "type": "string"
+            },
+            "root": {
+              "$ref": "#/$defs/RootId",
+              "description": "The root `path` is relative to."
+            }
+          },
+          "required": [
+            "kind",
+            "root",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One of the mod's own tabs, by its id in the manifest.",
+          "properties": {
+            "kind": {
+              "const": "tab",
+              "type": "string"
+            },
+            "params": {
+              "description": "The tab's params."
+            },
+            "tab": {
+              "description": "The tab's id.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "tab"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ModForbidden": {
       "description": "The `data` of a [`MOD_FORBIDDEN`](crate::methods::codes::MOD_FORBIDDEN)\nanswer to a mod.",
       "properties": {
@@ -2781,6 +3303,49 @@
         "id",
         "dir",
         "dataDir"
+      ],
+      "type": "object"
+    },
+    "NewAnchor": {
+      "description": "A code location to pin a question to: whole lines of a file.",
+      "properties": {
+        "lines": {
+          "$ref": "#/$defs/LineRange",
+          "description": "The lines, 0-based, `end` inclusive."
+        },
+        "path": {
+          "description": "`/`-separated path of a file relative to the root.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root `path` is relative to."
+        }
+      },
+      "required": [
+        "root",
+        "path",
+        "lines"
+      ],
+      "type": "object"
+    },
+    "NewOption": {
+      "description": "An option as the agent offers it; the daemon numbers them.",
+      "properties": {
+        "description": {
+          "description": "More detail, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The button text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
       ],
       "type": "object"
     },
@@ -3075,6 +3640,50 @@
       ],
       "type": "object"
     },
+    "QuestionAnswer": {
+      "description": "The user's answer.",
+      "properties": {
+        "option": {
+          "description": "The chosen option's id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "A free-text reply or comment (markdown).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "QuestionAnsweredParams": {
+      "description": "Params of `question/answered`.",
+      "properties": {
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuestionAnswer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The user's answer; absent when they dismissed it."
+        },
+        "question": {
+          "$ref": "#/$defs/QuestionId",
+          "description": "The question."
+        }
+      },
+      "required": [
+        "question"
+      ],
+      "type": "object"
+    },
     "QuestionChoice": {
       "description": "One option of an [`AgentQuestion`].",
       "properties": {
@@ -3104,6 +3713,107 @@
       "required": [
         "value",
         "label"
+      ],
+      "type": "object"
+    },
+    "QuestionId": {
+      "description": "Identifies a question or note. Assigned by the daemon, never reused.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "QuestionKind": {
+      "description": "What kind of answer a question wants (PLAN §7.5), or a note.",
+      "oneOf": [
+        {
+          "const": "decision",
+          "description": "Pick one of the options (or reply in free text).",
+          "type": "string"
+        },
+        {
+          "const": "clarification",
+          "description": "A free-text reply.",
+          "type": "string"
+        },
+        {
+          "const": "confirmation",
+          "description": "Yes or no (options `yes` and `no`), with an optional comment.",
+          "type": "string"
+        },
+        {
+          "const": "info",
+          "description": "Something the agent wants the user to see; acknowledge it (option\n`ok`).",
+          "type": "string"
+        },
+        {
+          "const": "annotation",
+          "description": "A non-blocking note pinned to code (`annotate`). Nobody waits for\nit; dismiss it when done.",
+          "type": "string"
+        }
+      ]
+    },
+    "RaiseAlertParams": {
+      "description": "Params of `mod/raiseAlert`.",
+      "properties": {
+        "body": {
+          "description": "More detail, plain text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "The mod's own key for it: raising under the same key replaces the\nalert. 1 to 256 bytes.",
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/AlertKind",
+          "description": "How much it wants the user."
+        },
+        "link": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModAlertLink"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where opening it goes."
+        },
+        "title": {
+          "description": "One line.",
+          "type": "string"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The workspace it is about; needed for a file `link`."
+        }
+      },
+      "required": [
+        "key",
+        "level",
+        "title"
+      ],
+      "type": "object"
+    },
+    "RaiseAlertResult": {
+      "description": "Result of `mod/raiseAlert`.",
+      "properties": {
+        "raised": {
+          "description": "Whether the alert changed (`false` when it was the same, or the\nuser muted the mod's alerts).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "raised"
       ],
       "type": "object"
     },
@@ -3192,6 +3902,34 @@
       ],
       "type": "object"
     },
+    "RenameParams2": {
+      "description": "Params of [`Rename`].",
+      "properties": {
+        "from": {
+          "description": "The entry to rename or move. A symlink is moved itself, not its\ntarget.",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root both paths are relative to."
+        },
+        "to": {
+          "description": "Its new path. The folder it goes in must exist, and nothing may be\nthere yet ([`ALREADY_EXISTS`](super::codes::ALREADY_EXISTS)).",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
     "RepoInfo": {
       "description": "Where a root's repository is.",
       "properties": {
@@ -3225,6 +3963,60 @@
       "required": [
         "workspace",
         "root"
+      ],
+      "type": "object"
+    },
+    "ResolveAlertParams": {
+      "description": "Params of `mod/resolveAlert`.",
+      "properties": {
+        "key": {
+          "description": "The key it was raised under.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "ResolveAlertResult": {
+      "description": "Result of `mod/resolveAlert`.",
+      "properties": {
+        "resolved": {
+          "description": "Whether an open alert was resolved.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "resolved"
+      ],
+      "type": "object"
+    },
+    "RestoreParams": {
+      "description": "Params of [`Restore`].",
+      "properties": {
+        "path": {
+          "description": "Where the entry was: the path [`Delete`] was given.",
+          "type": "string"
+        },
+        "restore": {
+          "description": "[`DeleteResult::restore`].",
+          "type": "string"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root the path is relative to."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "path",
+        "restore"
       ],
       "type": "object"
     },
@@ -4054,6 +4846,21 @@
       ],
       "type": "object"
     },
+    "Severity": {
+      "description": "How important a note is.",
+      "oneOf": [
+        {
+          "const": "info",
+          "description": "Worth knowing.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Probably a problem.",
+          "type": "string"
+        }
+      ]
+    },
     "ShutdownParams": {
       "description": "Params of `shutdown`: none.",
       "type": "object"
@@ -4081,6 +4888,43 @@
           "type": "string"
         }
       ]
+    },
+    "StageParams": {
+      "description": "Params of [`Stage`] and [`Unstage`].",
+      "properties": {
+        "lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only these lines of the file's diff: for [`Stage`] the unstaged\ndiff (`index` → `worktree`), for [`Unstage`] the staged one\n(`HEAD` → `index`), both with 3 lines of context. Lines that are not\nin the current diff fail with\n[`STALE_SELECTION`](super::codes::STALE_SELECTION)."
+        },
+        "paths": {
+          "description": "Repository-relative paths. With `lines`, exactly one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "root": {
+          "$ref": "#/$defs/RootId",
+          "description": "The root."
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "root",
+        "paths"
+      ],
+      "type": "object"
     },
     "StatusEntry": {
       "description": "One changed path of [`Status`].",
@@ -5994,6 +6838,58 @@
       "required": [
         "worktrees",
         "worktreesDir"
+      ],
+      "type": "object"
+    },
+    "WriteFileParams": {
+      "description": "Params of `mod/writeFile`.",
+      "properties": {
+        "path": {
+          "description": "The file: `/`-separated and relative to the root, or absolute and\ninside one of the workspace's roots. No `..`, and no `.git`,\n`.coqo` or `.claude` in it.",
+          "type": "string"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The root a relative `path` is relative to; the workspace's first\nroot when absent."
+        },
+        "text": {
+          "description": "The file's whole new text.",
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/$defs/WorkspaceId",
+          "description": "The workspace."
+        }
+      },
+      "required": [
+        "workspace",
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
+    "WriteFileResult": {
+      "description": "Result of `mod/writeFile`.",
+      "properties": {
+        "buffer": {
+          "description": "Whether an open buffer took the change (else the file was written).",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The file's path relative to its root, `/`-separated.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "buffer"
       ],
       "type": "object"
     }

@@ -16,7 +16,9 @@
 //!   Each resolves when the session moves on.
 //! - **Contributed sources** ([`SourceAlerts`]): a built-in feature
 //!   contributes an alert source to `alert_sources` and raises alerts
-//!   through `coqo.alerts@1`.
+//!   through `coqo.alerts@1`. Each mod with `alerts.raise` contributes
+//!   `mod.<id>`, titled with its name, and raises through the mod API
+//!   (`crate::mods::writes`).
 //! - **Settings:** do-not-disturb (for the UI and desktop notifications:
 //!   alerts are still recorded) and muted sources (which raise nothing).
 //!
@@ -321,6 +323,30 @@ impl AlertService {
         let alert = self.publish(&mut inner, alert, false)?;
         tracing::debug!(alert = %alert.id, %source, %key, "alert resolved");
         Ok(Some(alert))
+    }
+
+    /// The keys of `source`'s alerts that still stand: not resolved, not
+    /// dismissed.
+    pub fn standing_keys(&self, source: &str) -> Result<Vec<String>, StoreError> {
+        lock(&self.inner).store.unresolved_keys(source, true)
+    }
+
+    /// Resolve every alert of `source` that isn't (a mod turned off or
+    /// removed). Returns how many were.
+    pub fn resolve_all(&self, source: &str) -> Result<usize, StoreError> {
+        let keys = lock(&self.inner).store.unresolved_keys(source, false)?;
+        let mut resolved = 0;
+        for key in keys {
+            if self.resolve(source, &key)?.is_some() {
+                resolved += 1;
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// The registry contributed alert sources are listed in.
+    pub fn contributions(&self) -> Option<&Arc<ContributionRegistry>> {
+        self.contributions.as_ref()
     }
 
     /// The current settings.

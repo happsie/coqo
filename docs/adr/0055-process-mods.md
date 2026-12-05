@@ -481,7 +481,7 @@ mod → coqod:
 | `coqo/subscribe`, `coqo/unsubscribe` | request | An allowlisted topic, as on the daemon socket |
 | `mod/secretGet`, `mod/secretSet`, `mod/secretDelete` | request | `{ name }` / `{ name, value }` / `{ name }`, with `keychain` |
 | `mod/proposeEdit`, `mod/withdrawProposal` | request | With `edits.propose` (Trust and permissions) |
-| `mod/writeFile` | request | `{ workspace, path, text }`, with `workspace.write` |
+| `mod/writeFile` | request | `{ workspace, root?, path, text }`, with `workspace.write` |
 | `mod/createQuestion`, `mod/closeQuestion` | request | With `questions.write` |
 | `mod/raiseAlert`, `mod/resolveAlert` | request | With `alerts.raise` |
 
@@ -533,6 +533,22 @@ Details settled while building the mod API (#928):
 - **In the handler slot:** `ModApi` is the `api` of #927's `ModDispatch`: it gets every request (anything not allowlisted is refused there), `initialize`'s `methods`, and the notifications that aren't `view/render`, which it ignores.
 - **For #938:** a write is an `ALLOWLIST` entry with its permission (the `modapi` constants gain the write ones; the pin test already accepts them), and its path check goes in the API's request handling (`api.rs`) after the gate grants the call and before it is dispatched, answering `MOD_FORBIDDEN` with the reason. Its `mod/…` methods are served in `own` in `api.rs`, as the keychain's are.
 - The `log` notification's params are `ModLogParams` in the mod schema, because `LogParams` there is `git/log`'s.
+
+Details settled while building the writes (#938):
+
+- **Where it lives.** The table gained the `workspace.write`, `git.write`, `questions.write` and `alerts.raise` entries (`modapi::WRITE_PERMISSIONS`; `edits.propose` is a known id whose methods come with #939). `coqod::mods::writes` (`ModWrites`) holds the checks and serves the mod-only writes; `ModApi` asks it after the gate granted a call and before the router gets it. Its services are set once the daemon built them (the host starts mods earlier); a write before that is an internal error, "The daemon is starting".
+- **Path rules** (`modapi::PROTECTED_NAMES`, `writes::checked_path`), for every path parameter (`fs/rename` and `fs/copy` have two):
+  - relative to the root the call names, `/`-separated; an absolute path is refused (except `mod/writeFile`, below), and so is any `..`, even one that would stay inside: it is never needed, and `link/..` means different things lexically and on disk;
+  - no component `.git`, `.coqo` or `.claude`, compared ignoring ASCII case and trailing dots and spaces (what case-insensitive and Windows file systems ignore). A worktree's `.git` file is a `.git` component like the folder;
+  - the real location, through every symlink as far as the path exists (the last component too, so a link pointing out is refused even for `fs/delete` and `fs/rename`, which act on the link), must be inside that root and must not lead into a protected folder; a symlink that leads nowhere is refused. The root itself is refused, except as `fs/copy`'s `dir`;
+  - what `fs/rename`, `fs/copy` and `fs/delete` take along must hold nothing protected either: a folder with a `.git`, `.coqo` or `.claude` anywhere inside (a vendored repository, a nested project) is refused as a whole. Symlinks inside are looked at, not followed; a tree of more than 100,000 entries is refused rather than walked;
+  - `git/stage` and `git/unstage` paths are repository-relative: they are resolved from the repository's folder, which may be above the root, and must still land inside the root;
+  - `fs/restore` checks `path`: its `restore` token is random and the route binds it to the path it was made for.
+  A refusal is `MOD_FORBIDDEN` with `data: { method, permission }` (the mod has the permission; the message says why: "`.claude/settings.json` is in `.claude`, which mods never write") and is logged like the gate's. A router write in the table without its own check is refused rather than passed on, and a test pins that every one has one; another pins that no other `git/` or `fs/` route is open to a mod whatever it was granted.
+- **`mod/writeFile`** takes an optional `root`: `path` is relative to it (the workspace's first root when absent), or absolute inside one of the workspace's roots. The result is `{ path, buffer }`: the root-relative path, and whether an open buffer took the change. `BufferService::write_whole` takes the change's `Origin` (the skeleton passes the agent's, the mod `Origin::of_mod(id)`); the editor tints a mod's change like an agent's.
+- **Questions.** The author `mod`; `session` is the mod's id, and `modName` its name, served from what the daemon knows (the installed mods' list at start, the manifest of each process that connects), else the id; the name isn't stored. A mod's question never reaches a session (no transcript, no `needs_input`, no agent alert). `questions/answer` takes it; `questions/reply` is for the user's threads only. `question/answered` goes to the mod's running process; a mod that isn't running then doesn't hear it. `mod/closeQuestion` dismisses one of its own (`{ closed: false }` when it was closed already; another's is `MOD_FORBIDDEN`). Creates are one at a time, so the limit of 50 holds; removing the mod dismisses its open ones without telling it.
+- **Alerts** are raised through the alert engine itself, not the kernel's `coqo.alerts@1` service: a mod-tab link carries the tab's JSON params, which the kernel's plain, hashable `AlertLink` can't hold. The engine applies the same rules (one per source and key, muted sources raise nothing). `AlertTarget` gained `mod_tab { mod, tab, params }`; the tab must be one of the manifest's, and a `file` link needs the alert's `workspace`. The source `mod.<id>` (provider `mod.<id>`, the mod's name and description) is contributed when the mod's process connects and withdrawn when it is removed, so a mod that was turned off still names its resolved alerts. "Open" is standing: not resolved and not dismissed. Every raise that passes the limits counts towards the 10 a minute, a replacement and a muted one too. Keys are 1 to 256 bytes and a title is needed. Results are `{ raised }` (`false` when nothing changed or the source is muted) and `{ resolved }`. Turning the mod off resolves its alerts; removing it also withdraws the source. The UI side, the source's name in the alert center and notifications and opening a `mod_tab` link, is #969 (with #930's `ModTab`).
+- **The fake mod** reports every notification other than `coqo/event` and `coqo/subscriptionEnded` as `notified <method> <params>`.
 
 ### The view tree
 
@@ -702,5 +718,5 @@ Following [docs/testing.md](../testing.md): wait on the state you assert, never 
 
 Decided on 2026-12-05: process mods and honest consent as written (WASM later), global enabling, no core commands as actions, and writes in api 1, each its own permission.
 
-1. **Folders that writes never touch.** `.git`, plus `.coqo` (workspace settings and run configs) and `.claude` (the harness's config), which this ADR added. Also: deletes go to the trash only, and commits can't amend. Confirm or loosen.
+1. **Folders that writes never touch.** `.git`, plus `.coqo` (workspace settings and run configs) and `.claude` (the harness's config), which this ADR added. Also: deletes go to the trash only, and commits can't amend. Confirmed by the maintainer on 2026-12-05 and built in #938.
 2. **Using the user's GitHub token** for the repository-id check of private repositories. v1 doesn't send it.

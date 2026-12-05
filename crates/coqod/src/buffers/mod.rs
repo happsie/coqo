@@ -1167,9 +1167,10 @@ impl BufferService {
         Some(b.lock().buf.is_dirty())
     }
 
-    /// Make `text` the whole of file `real` of `workspace` on agent session
-    /// `session`'s behalf: an approved skeleton's stubs (#275). An open
-    /// buffer gets it as a tracked, revertible `agent` change and is saved
+    /// Make `text` the whole of file `real` of `workspace` as `origin`'s
+    /// change: an approved skeleton's stubs (#275), on its agent session's
+    /// behalf, or a mod's `mod/writeFile` (#938). An open buffer gets it as
+    /// a tracked, revertible change of `origin` and is saved
     /// (a buffer with unsaved edits is refused, as is a file that changed
     /// on disk since the buffer read it: `SAVE_CONFLICT`, the buffer put
     /// back). Otherwise the file is written atomically, keeping its
@@ -1178,7 +1179,7 @@ impl BufferService {
     pub async fn write_whole(
         &self,
         workspace: &WorkspaceId,
-        session: &str,
+        origin: &Origin,
         real: PathBuf,
         text: String,
     ) -> Result<WholeWrite, ErrorObject> {
@@ -1194,9 +1195,7 @@ impl BufferService {
                     ));
                 }
                 let before = st.buf.text().to_string();
-                let c = st
-                    .buf
-                    .replace_text(Origin::agent(session), &Rope::from_str(&text));
+                let c = st.buf.replace_text(origin.clone(), &Rope::from_str(&text));
                 self.commit(&b, &mut st, c, false);
                 before
             };
@@ -1207,7 +1206,7 @@ impl BufferService {
                 })
                 .await
             {
-                self.put_back(id, session, &before);
+                self.put_back(id, origin, &before);
                 return Err(e);
             }
             return Ok(WholeWrite::Buffer { buffer: id, before });
@@ -1261,13 +1260,13 @@ impl BufferService {
     /// [`Self::write_whole`] wrote it (an approval that failed later on).
     pub async fn undo_whole(
         &self,
-        session: &str,
+        origin: &Origin,
         real: PathBuf,
         write: WholeWrite,
     ) -> Result<(), ErrorObject> {
         match write {
             WholeWrite::Buffer { buffer, before } => {
-                self.put_back(buffer, session, &before);
+                self.put_back(buffer, origin, &before);
                 self.save(SaveParams {
                     buffer,
                     force: true,
@@ -1296,16 +1295,14 @@ impl BufferService {
         }
     }
 
-    /// Replace the text of open buffer `id` with `text`, as `session`'s
+    /// Replace the text of open buffer `id` with `text`, as `origin`'s
     /// change.
-    fn put_back(&self, id: BufferId, session: &str, text: &str) {
+    fn put_back(&self, id: BufferId, origin: &Origin, text: &str) {
         let Ok(b) = self.get(id) else {
             return;
         };
         let mut st = b.lock();
-        let c = st
-            .buf
-            .replace_text(Origin::agent(session), &Rope::from_str(text));
+        let c = st.buf.replace_text(origin.clone(), &Rope::from_str(text));
         self.commit(&b, &mut st, c, false);
     }
 

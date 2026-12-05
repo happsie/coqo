@@ -24,8 +24,11 @@
 //!   [`MAX_SUBSCRIPTIONS`] subscriptions per process; over that,
 //!   [`MOD_BUSY`](codes::MOD_BUSY).
 //!
-//! The write permissions (#938) add table entries in `modapi` and, for
-//! their paths, a check in its request handling before the call goes on.
+//! - **Writes** (#938) are [`ModWrites`]'s: a router write's paths and
+//!   options are checked after the gate grants it and before it goes on;
+//!   the mod-only writes (`mod/writeFile`, questions, alerts) are served
+//!   there. A refusal is `MOD_FORBIDDEN` with the reason, logged like the
+//!   gate's.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -57,7 +60,7 @@ use tokio::sync::{OnceCell, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::{ModConn, ModHandler, ModLaunch};
+use super::{ModConn, ModHandler, ModLaunch, ModWrites};
 
 /// Requests a mod process may have waiting for an answer at once.
 pub const MAX_IN_FLIGHT: usize = 64;
@@ -337,6 +340,8 @@ struct Api {
     /// The daemon token, for the in-process connections' daemon scope.
     token: SessionToken,
     secrets: Secrets,
+    /// The writes: path checks and the mod-only writes.
+    writes: Arc<ModWrites>,
     /// By the address of each process's [`ModConn`], which the session
     /// holds, so it can't be reused while the session lives.
     sessions: Arc<Mutex<HashMap<usize, Arc<Session>>>>,
@@ -350,8 +355,18 @@ impl ModApi {
             server,
             token,
             secrets,
+            writes: Arc::default(),
             sessions: Arc::default(),
         }))
+    }
+
+    /// Serve the writes (#938) through `writes`.
+    #[must_use]
+    pub fn with_writes(mut self, writes: Arc<ModWrites>) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("the API isn't shared yet")
+            .writes = writes;
+        self
     }
 }
 
@@ -466,9 +481,16 @@ impl Api {
                 let deleted = self.secrets.delete(&key).await.map_err(secret_error)?;
                 to_value(SecretDeleteResult { deleted })
             }
-            other => Err(ErrorObject::internal(format!(
-                "`{other}` is allowlisted but not served"
-            ))),
+            other => match self
+                .writes
+                .call(&session.conn, other, params.as_ref())
+                .await
+            {
+                Some(result) => result,
+                None => Err(ErrorObject::internal(format!(
+                    "`{other}` is allowlisted but not served"
+                ))),
+            },
         }
     }
 }
@@ -539,6 +561,14 @@ impl ModHandler for ModApi {
         methods(launch)
     }
 
+    fn connected(&self, conn: &Arc<ModConn>) {
+        self.0.writes.connected(conn);
+    }
+
+    fn disconnected(&self, conn: &Arc<ModConn>) {
+        self.0.writes.disconnected(conn);
+    }
+
     /// Answer `method` from the mod of `conn`. The gate's refusals are
     /// answered at once, before anything runs.
     fn request(
@@ -568,16 +598,29 @@ impl ModHandler for ModApi {
         Box::pin(async move {
             let _waiting = waiting;
             match gate {
-                Gate::Call(allowed) => match allowed.kind {
-                    AllowedKind::Mod => api.own(&session, allowed.name, params).await,
-                    _ => {
-                        let client = session.client(&api).await?;
-                        client
-                            .request_raw(allowed.name, params)
-                            .await
-                            .map_err(rpc_error)
+                Gate::Call(allowed) => {
+                    let answer = match allowed.kind {
+                        AllowedKind::Mod => api.own(&session, allowed.name, params).await,
+                        _ => {
+                            // A write's paths and options, before it goes on.
+                            if let Err(e) = api.writes.check(allowed, params.as_ref()).await {
+                                Err(e)
+                            } else {
+                                let client = session.client(&api).await?;
+                                client
+                                    .request_raw(allowed.name, params)
+                                    .await
+                                    .map_err(rpc_error)
+                            }
+                        }
+                    };
+                    if let Err(e) = &answer
+                        && e.code == codes::MOD_FORBIDDEN
+                    {
+                        session.refused(allowed.name, e);
                     }
-                },
+                    answer
+                }
                 Gate::Subscribe => {
                     let answered = answered.expect("taken for a subscription");
                     api.subscribe(&session, params, answered).await

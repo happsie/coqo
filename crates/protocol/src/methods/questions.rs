@@ -76,12 +76,26 @@ pub enum QuestionAuthor {
     /// The user asked an agent ([`Ask`]): a thread the agent answers in its
     /// session.
     User,
+    /// A mod asked the user (`mod/createQuestion`, ADR 0055): the
+    /// question's `session` is the mod's id and `modName` its name. The
+    /// answer goes back to the mod; no agent is prompted.
+    Mod,
 }
 
 impl QuestionAuthor {
     /// Whether an agent asked (the default, left out on the wire).
     pub fn is_agent(&self) -> bool {
         *self == Self::Agent
+    }
+
+    /// Whether it is a thread the user started.
+    pub fn is_user(&self) -> bool {
+        *self == Self::User
+    }
+
+    /// Whether a mod asked.
+    pub fn is_mod(&self) -> bool {
+        *self == Self::Mod
     }
 }
 
@@ -365,11 +379,15 @@ pub struct Question {
     /// The workspace.
     pub workspace: WorkspaceId,
     /// The agent session that asked (or, for a thread the user started,
-    /// the session asked).
+    /// the session asked; for a mod's question, the mod's id).
     pub session: SessionId,
-    /// Who asked: an agent, or the user ([`Ask`]).
+    /// Who asked: an agent, the user ([`Ask`]) or a mod.
     #[serde(default, skip_serializing_if = "QuestionAuthor::is_agent")]
     pub author: QuestionAuthor,
+    /// The name of the mod that asked, for a mod's question (its id when
+    /// the daemon doesn't know the mod's name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_name: Option<String>,
     /// What kind of answer it wants (a thread the user started is a
     /// `clarification`).
     pub kind: QuestionKind,
@@ -738,6 +756,7 @@ mod tests {
             workspace: WorkspaceId("ws-1".into()),
             session: SessionId("s-1".into()),
             author: Default::default(),
+            mod_name: None,
             kind: QuestionKind::Decision,
             severity: None,
             body: "Which **map**?".into(),

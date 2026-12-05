@@ -1287,6 +1287,7 @@ mod tests {
             workspace: WorkspaceId("w".into()),
             session: SessionId("s".into()),
             author: Default::default(),
+            mod_name: None,
             kind: QuestionKind::Clarification,
             severity: None,
             body: "Which rounding mode?".into(),

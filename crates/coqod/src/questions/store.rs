@@ -352,6 +352,20 @@ impl Store {
             .query_map([&session.0], record_row)?
             .collect::<rusqlite::Result<_>>()?)
     }
+
+    /// The ids of the open questions and notes the mod `id` asked, oldest
+    /// first.
+    pub fn open_of_mod(&self, id: &str) -> Result<Vec<QuestionId>> {
+        Ok(self
+            .db
+            .connection()
+            .prepare_cached(
+                "SELECT id FROM questions WHERE session = ?1 AND status = 'open' \
+                 AND author = 'mod' ORDER BY id",
+            )?
+            .query_map([id], |r| Ok(QuestionId(u64_of(r.get(0)?))))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
 }
 
 #[cfg(test)]

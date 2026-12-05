@@ -16,12 +16,22 @@
 //!
 //! Besides protocol methods, a mod has methods of its own (`mod/…`,
 //! [`AllowedKind::Mod`]), which coqod serves itself: the keychain
-//! ([`SecretGet`], [`SecretSet`], [`SecretDelete`]) for now; the writes
-//! (#938) add theirs.
+//! ([`SecretGet`], [`SecretSet`], [`SecretDelete`]), writing a file
+//! through the buffers ([`WriteFile`]), questions ([`CreateQuestion`],
+//! [`CloseQuestion`]) and alerts ([`RaiseAlert`], [`ResolveAlert`]).
+//!
+//! **Writes** (#938) are each behind their own permission. Every path a
+//! write names must stay inside the workspace's root after symlinks, with
+//! no `..` and no component in [`PROTECTED_NAMES`]; coqod checks that
+//! before any handler runs. `fs/delete` with `permanent` and `git/commit`
+//! with `amend` are refused.
 
 use serde::{Deserialize, Serialize};
 
 use crate::method::{Method, Topic};
+use crate::methods::alerts::AlertKind;
+use crate::methods::questions::{NewAnchor, NewOption, QuestionId, QuestionKind, Severity};
+use crate::methods::workspace::{RootId, WorkspaceId};
 use crate::methods::{agents, editor, fs, git, search, symbols, workspace};
 use crate::secret::Secret;
 
@@ -87,6 +97,51 @@ pub const AGENTS_READ: &str = "agents.read";
 pub const EDITOR_READ: &str = "editor.read";
 /// `keychain`: the mod's own keys in the OS keychain.
 pub const KEYCHAIN: &str = "keychain";
+/// `edits.propose`: propose changes the user accepts or rejects (#939).
+pub const EDITS_PROPOSE: &str = "edits.propose";
+/// `workspace.write`: change workspace files.
+pub const WORKSPACE_WRITE: &str = "workspace.write";
+/// `git.write`: stage, unstage and commit.
+pub const GIT_WRITE: &str = "git.write";
+/// `questions.write`: questions and notes in the user's code.
+pub const QUESTIONS_WRITE: &str = "questions.write";
+/// `alerts.raise`: alerts.
+pub const ALERTS_RAISE: &str = "alerts.raise";
+
+/// The permissions that let a mod change something.
+pub const WRITE_PERMISSIONS: &[&str] = &[
+    EDITS_PROPOSE,
+    WORKSPACE_WRITE,
+    GIT_WRITE,
+    QUESTIONS_WRITE,
+    ALERTS_RAISE,
+];
+
+/// Folder and file names no mod write may have as a path component (ADR
+/// 0055): git's own (`.git`, the folder or a worktree's `.git` file),
+/// Coqo's workspace settings and run configs (`.coqo`), and the harness's
+/// project config (`.claude`), so a mod can't add Claude Code hooks or
+/// settings through Coqo. Compared ignoring ASCII case and trailing dots
+/// and spaces, which some file systems ignore.
+pub const PROTECTED_NAMES: &[&str] = &[".git", ".coqo", ".claude"];
+
+/// The protected name `component` is, if it is one ([`PROTECTED_NAMES`]).
+pub fn protected_name(component: &str) -> Option<&'static str> {
+    let trimmed = component.trim_end_matches(['.', ' ']);
+    PROTECTED_NAMES
+        .iter()
+        .find(|p| p.eq_ignore_ascii_case(trimmed))
+        .copied()
+}
+
+/// Most questions and notes a mod may have open at once.
+pub const MAX_MOD_QUESTIONS: usize = 50;
+/// Most alerts a mod may have open (not resolved) at once.
+pub const MAX_MOD_ALERTS: usize = 20;
+/// Most alerts a mod may raise in a minute (replacing one counts).
+pub const MAX_MOD_RAISES_PER_MINUTE: usize = 10;
+/// Longest alert key, in bytes.
+pub const MAX_ALERT_KEY: usize = 256;
 
 /// The mod API, api 1: every method and topic a mod may use, with the
 /// permission each needs (ADR 0055's permission table). Only additive
@@ -123,6 +178,23 @@ pub const ALLOWLIST: &[Allowed] = &[
     Allowed::own::<SecretGet>(KEYCHAIN),
     Allowed::own::<SecretSet>(KEYCHAIN),
     Allowed::own::<SecretDelete>(KEYCHAIN),
+    // workspace.write: deletes to the trash only, every path checked
+    Allowed::method::<fs::Create>(WORKSPACE_WRITE),
+    Allowed::method::<fs::Rename>(WORKSPACE_WRITE),
+    Allowed::method::<fs::CopyEntry>(WORKSPACE_WRITE),
+    Allowed::method::<fs::Delete>(WORKSPACE_WRITE),
+    Allowed::method::<fs::Restore>(WORKSPACE_WRITE),
+    Allowed::own::<WriteFile>(WORKSPACE_WRITE),
+    // git.write: not `amend`
+    Allowed::method::<git::Stage>(GIT_WRITE),
+    Allowed::method::<git::Unstage>(GIT_WRITE),
+    Allowed::method::<git::Commit>(GIT_WRITE),
+    // questions.write
+    Allowed::own::<CreateQuestion>(QUESTIONS_WRITE),
+    Allowed::own::<CloseQuestion>(QUESTIONS_WRITE),
+    // alerts.raise
+    Allowed::own::<RaiseAlert>(ALERTS_RAISE),
+    Allowed::own::<ResolveAlert>(ALERTS_RAISE),
 ];
 
 /// The allowlist entry named `name`, if there is one.
@@ -276,6 +348,224 @@ pub struct SecretDeleteResult {
     pub deleted: bool,
 }
 
+/// `mod/writeFile`, mod → coqod, with `workspace.write`: make `text` the
+/// whole of a file of the workspace, creating it (and its folders) when
+/// it isn't there. An open buffer of the file gets it as a tracked,
+/// revertible change made by the mod, and is saved; a buffer with unsaved
+/// edits, or a file changed on disk since its buffer read it, is
+/// `SAVE_CONFLICT` and nothing changes. A file that isn't open is written
+/// atomically, keeping its encoding.
+#[derive(Debug)]
+pub enum WriteFile {}
+impl Method for WriteFile {
+    const NAME: &'static str = "mod/writeFile";
+    type Params = WriteFileParams;
+    type Result = WriteFileResult;
+}
+
+/// Params of `mod/writeFile`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WriteFileParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The root a relative `path` is relative to; the workspace's first
+    /// root when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<RootId>,
+    /// The file: `/`-separated and relative to the root, or absolute and
+    /// inside one of the workspace's roots. No `..`, and no `.git`,
+    /// `.coqo` or `.claude` in it.
+    pub path: String,
+    /// The file's whole new text.
+    pub text: String,
+}
+
+/// Result of `mod/writeFile`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct WriteFileResult {
+    /// The file's path relative to its root, `/`-separated.
+    pub path: String,
+    /// Whether an open buffer took the change (else the file was written).
+    pub buffer: bool,
+}
+
+/// `mod/createQuestion`, mod → coqod, with `questions.write`: pin a
+/// question or a note to code for the user, as an agent's
+/// `ask_question` and `annotate` do. Its card shows the mod's name; the
+/// user's answer, or a dismissal, comes back as `question/answered`.
+/// At most [`MAX_MOD_QUESTIONS`] open per mod (`MOD_BUSY`).
+#[derive(Debug)]
+pub enum CreateQuestion {}
+impl Method for CreateQuestion {
+    const NAME: &'static str = "mod/createQuestion";
+    type Params = CreateQuestionParams;
+    type Result = CreateQuestionResult;
+}
+
+/// Params of `mod/createQuestion`: `questions/create`'s, without the
+/// session (the mod asks).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CreateQuestionParams {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// What kind of answer it wants; `annotation` for a note.
+    pub kind: QuestionKind,
+    /// The question or note, in markdown.
+    pub body: String,
+    /// A decision's options (at least 2). Confirmation and info get
+    /// theirs from Coqo; the other kinds take none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<NewOption>,
+    /// A note's severity (default `info`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
+    /// The code it is about: 1 to 8 locations in the workspace.
+    pub anchors: Vec<NewAnchor>,
+}
+
+/// Result of `mod/createQuestion`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CreateQuestionResult {
+    /// The new question's id, as `question/answered` names it.
+    pub question: QuestionId,
+}
+
+/// `mod/closeQuestion`, mod → coqod, with `questions.write`: close
+/// (dismiss) one of the mod's own open questions. Another's is
+/// `MOD_FORBIDDEN`.
+#[derive(Debug)]
+pub enum CloseQuestion {}
+impl Method for CloseQuestion {
+    const NAME: &'static str = "mod/closeQuestion";
+    type Params = CloseQuestionParams;
+    type Result = CloseQuestionResult;
+}
+
+/// Params of `mod/closeQuestion`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CloseQuestionParams {
+    /// The question.
+    pub question: QuestionId,
+}
+
+/// Result of `mod/closeQuestion`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CloseQuestionResult {
+    /// Whether it was open (else it was answered or closed already).
+    pub closed: bool,
+}
+
+/// `mod/raiseAlert`, mod → coqod, with `alerts.raise`: raise an alert of
+/// the mod's own alert source (`mod.<id>`, titled with its name), or
+/// replace the one under `key`. Nothing is raised while the user muted
+/// the source. At most [`MAX_MOD_ALERTS`] open and
+/// [`MAX_MOD_RAISES_PER_MINUTE`] raised a minute (`MOD_BUSY`).
+#[derive(Debug)]
+pub enum RaiseAlert {}
+impl Method for RaiseAlert {
+    const NAME: &'static str = "mod/raiseAlert";
+    type Params = RaiseAlertParams;
+    type Result = RaiseAlertResult;
+}
+
+/// Params of `mod/raiseAlert`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RaiseAlertParams {
+    /// The mod's own key for it: raising under the same key replaces the
+    /// alert. 1 to 256 bytes.
+    pub key: String,
+    /// The workspace it is about; needed for a file `link`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceId>,
+    /// How much it wants the user.
+    pub level: AlertKind,
+    /// One line.
+    pub title: String,
+    /// More detail, plain text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Where opening it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<ModAlertLink>,
+}
+
+/// Where opening a mod's alert goes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModAlertLink {
+    /// A file of the alert's workspace.
+    File {
+        /// The root `path` is relative to.
+        root: RootId,
+        /// `/`-separated path relative to the root.
+        path: String,
+        /// The 0-based line, if a line is meant.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+    },
+    /// One of the mod's own tabs, by its id in the manifest.
+    Tab {
+        /// The tab's id.
+        tab: String,
+        /// The tab's params.
+        #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+        params: serde_json::Value,
+    },
+}
+
+/// Result of `mod/raiseAlert`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RaiseAlertResult {
+    /// Whether the alert changed (`false` when it was the same, or the
+    /// user muted the mod's alerts).
+    pub raised: bool,
+}
+
+/// `mod/resolveAlert`, mod → coqod, with `alerts.raise`: the condition of
+/// the mod's alert under `key` cleared.
+#[derive(Debug)]
+pub enum ResolveAlert {}
+impl Method for ResolveAlert {
+    const NAME: &'static str = "mod/resolveAlert";
+    type Params = ResolveAlertParams;
+    type Result = ResolveAlertResult;
+}
+
+/// Params of `mod/resolveAlert`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveAlertParams {
+    /// The key it was raised under.
+    pub key: String,
+}
+
+/// Result of `mod/resolveAlert`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveAlertResult {
+    /// Whether an open alert was resolved.
+    pub resolved: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +615,42 @@ mod tests {
             "questions/list",
         ] {
             assert!(!never_allowlisted(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn protected_names_ignore_case_and_trailing_dots() {
+        for name in [
+            ".git",
+            ".GIT",
+            ".Git.",
+            ".git ",
+            ".coqo",
+            ".Claude",
+            ".claude..",
+        ] {
+            assert!(protected_name(name).is_some(), "{name}");
+        }
+        for name in [
+            "git",
+            ".github",
+            ".gitignore",
+            ".claude-notes",
+            "coqo",
+            "a.git",
+            "",
+        ] {
+            assert_eq!(protected_name(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_write_permission_is_known() {
+        for entry in ALLOWLIST {
+            let write = WRITE_PERMISSIONS.contains(&entry.permission);
+            let read = [WORKSPACE_READ, GIT_READ, AGENTS_READ, EDITOR_READ, KEYCHAIN]
+                .contains(&entry.permission);
+            assert!(write != read, "{entry:?}");
         }
     }
 

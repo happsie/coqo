@@ -66,6 +66,9 @@ export type AgentStatus = {
   updatedAt: number;
 };
 
+/** How much an alert wants the user. */
+export type AlertKind = "needs_you" | "error" | "done" | "info";
+
 /** A table column's alignment. */
 export type Align = "start" | "center" | "end";
 
@@ -210,6 +213,18 @@ export type ChangesParams5 = {
   workspace: WorkspaceId;
 };
 
+/** Params of `mod/closeQuestion`. */
+export type CloseQuestionParams = {
+  /** The question. */
+  question: QuestionId;
+};
+
+/** Result of `mod/closeQuestion`. */
+export type CloseQuestionResult = {
+  /** Whether it was open (else it was answered or closed already). */
+  closed: boolean;
+};
+
 /** One column of a `table`. */
 export type Column = {
   align?: Align;
@@ -273,6 +288,26 @@ export type CommitInfo = {
   time: number;
 };
 
+/** Params of [`Commit`]. */
+export type CommitParams = {
+  /** Amend the last commit instead. */
+  amend?: boolean;
+  /** The message. May be empty only when amending (keeps the old one). */
+  message: string;
+  /** The root. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`Commit`]. */
+export type CommitResult = {
+  /** The new commit. */
+  oid: string;
+  /** Its message's first line. */
+  summary: string;
+};
+
 /** One entry of a select [`SessionConfigOption`]. */
 export type ConfigOptionValue = {
   /** Description. */
@@ -321,6 +356,18 @@ export type ContentBlock = {
   uri: string;
 };
 
+/** Params of [`CopyEntry`]. */
+export type CopyParams = {
+  /** The existing folder to put the copy in (`""` is the root). Giving the source's own folder duplicates it. */
+  dir: string;
+  /** The file or folder to copy (a folder with everything in it). A symlink is copied as a link, not through to its target. */
+  from: string;
+  /** The root both paths are relative to. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
 /** `initialize`'s `coqo`. */
 export type CoqoInfo = {
   /** Coqo's version, `0.4.2`. */
@@ -333,6 +380,40 @@ export type Cost = {
   amount: number;
   /** ISO currency code, such as `USD`. */
   currency: string;
+};
+
+/** Params of [`Create`]. */
+export type CreateParams = {
+  /** [`File`](EntryKind::File) (empty) or [`Dir`](EntryKind::Dir). */
+  kind: EntryKind;
+  /** `/`-separated path of the new entry, relative to the root. Missing folders on the way are created. */
+  path: string;
+  /** The root the path is relative to. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Params of `mod/createQuestion`: `questions/create`'s, without the session (the mod asks). */
+export type CreateQuestionParams = {
+  /** The code it is about: 1 to 8 locations in the workspace. */
+  anchors: Array<NewAnchor>;
+  /** The question or note, in markdown. */
+  body: string;
+  /** What kind of answer it wants; `annotation` for a note. */
+  kind: QuestionKind;
+  /** A decision's options (at least 2). Confirmation and info get theirs from Coqo; the other kinds take none. */
+  options?: Array<NewOption>;
+  /** A note's severity (default `info`). */
+  severity?: Severity | null;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of `mod/createQuestion`. */
+export type CreateQuestionResult = {
+  /** The new question's id, as `question/answered` names it. */
+  question: QuestionId;
 };
 
 /** Who last changed a criterion. */
@@ -350,6 +431,28 @@ export type CriterionEvidence = {
 
 /** Whether an acceptance criterion holds. */
 export type CriterionStatus = "pending" | "met" | "failed" | "unknown";
+
+/** Params of [`Delete`]. */
+export type DeleteParams = {
+  /** The entry to delete (a folder with everything in it). A symlink is deleted itself, not its target. */
+  path: string;
+  /** Delete it for good instead of moving it to the OS trash. Without it, an entry that cannot go to the trash is left alone and the call fails with [`TRASH_FAILED`](super::codes::TRASH_FAILED). */
+  permanent?: boolean;
+  /** The root the path is relative to. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of [`Delete`]. */
+export type DeleteResult = {
+  /** Why the entry can't be restored (deleted for good, too large for a copy where the trash can't give it back), for the user. */
+  no_restore?: string | null;
+  /** What [`Restore`] takes to bring the entry back (undo), while this daemon runs. Absent when it can't be restored; `no_restore` says why. */
+  restore?: string | null;
+  /** Whether it went to the OS trash (`false`: deleted for good). */
+  trashed: boolean;
+};
 
 /** Params of [`DiffFiles`]. */
 export type DiffFilesParams = {
@@ -457,6 +560,12 @@ export type EditorTools = "connected" | "disconnected" | "failed" | "off";
 
 /** What a path points at. */
 export type EntryKind = "file" | "dir" | "other";
+
+/** Result of [`Create`], [`Rename`] and [`CopyEntry`]: the entry's path, normalised (`./a//b` is `a/b`). */
+export type EntryResult = {
+  /** `/`-separated path relative to the root. */
+  path: string;
+};
 
 /** How a path changed on one side. */
 export type FileChange = "added" | "modified" | "deleted" | "typeChanged" | "untracked" | "renamed";
@@ -674,6 +783,14 @@ export type LineRange2 = {
   start: number;
 };
 
+/** Lines of one file's diff, by their numbers in it. Choosing a whole hunk is choosing all its removed and added lines. */
+export type LineSelection = {
+  /** New-side numbers of added lines. */
+  added?: Array<number>;
+  /** Old-side numbers of removed lines. */
+  removed?: Array<number>;
+};
+
 /** Result of [`ListDir`]. */
 export type ListDirResult = {
   /** Entries: directories first, then files, each sorted by name. */
@@ -760,6 +877,23 @@ export type LogSearch = {
 /** Where a [`LogSearch`] looks. */
 export type LogSearchField = "message" | "author" | "path";
 
+/** Where opening a mod's alert goes. */
+export type ModAlertLink = {
+  kind: "file";
+  /** The 0-based line, if a line is meant. */
+  line?: number | null;
+  /** `/`-separated path relative to the root. */
+  path: string;
+  /** The root `path` is relative to. */
+  root: RootId;
+} | {
+  kind: "tab";
+  /** The tab's params. */
+  params?: unknown;
+  /** The tab's id. */
+  tab: string;
+};
+
 /** The `data` of a [`MOD_FORBIDDEN`](crate::methods::codes::MOD_FORBIDDEN) answer to a mod. */
 export type ModForbidden = {
   /** The method or topic it asked for. */
@@ -784,6 +918,24 @@ export type ModSelf = {
   dir: string;
   /** Its id, as in its manifest. */
   id: string;
+};
+
+/** A code location to pin a question to: whole lines of a file. */
+export type NewAnchor = {
+  /** The lines, 0-based, `end` inclusive. */
+  lines: LineRange;
+  /** `/`-separated path of a file relative to the root. */
+  path: string;
+  /** The root `path` is relative to. */
+  root: RootId;
+};
+
+/** An option as the agent offers it; the daemon numbers them. */
+export type NewOption = {
+  /** More detail, if any. */
+  description?: string | null;
+  /** The button text. */
+  label: string;
 };
 
 /** Params naming a path in a workspace. */
@@ -880,6 +1032,22 @@ export type QuestionAnchorHint = {
   path: string;
 };
 
+/** The user's answer. */
+export type QuestionAnswer = {
+  /** The chosen option's id. */
+  option?: string | null;
+  /** A free-text reply or comment (markdown). */
+  text?: string | null;
+};
+
+/** Params of `question/answered`. */
+export type QuestionAnsweredParams = {
+  /** The user's answer; absent when they dismissed it. */
+  answer?: QuestionAnswer | null;
+  /** The question. */
+  question: QuestionId;
+};
+
 /** One option of an [`AgentQuestion`]. */
 export type QuestionChoice = {
   /** A line under the label. */
@@ -890,6 +1058,34 @@ export type QuestionChoice = {
   preview?: string | null;
   /** What is sent back when it is picked. */
   value: string;
+};
+
+/** Identifies a question or note. Assigned by the daemon, never reused. */
+export type QuestionId = number;
+
+/** What kind of answer a question wants (PLAN §7.5), or a note. */
+export type QuestionKind = "decision" | "clarification" | "confirmation" | "info" | "annotation";
+
+/** Params of `mod/raiseAlert`. */
+export type RaiseAlertParams = {
+  /** More detail, plain text. */
+  body?: string | null;
+  /** The mod's own key for it: raising under the same key replaces the alert. 1 to 256 bytes. */
+  key: string;
+  /** How much it wants the user. */
+  level: AlertKind;
+  /** Where opening it goes. */
+  link?: ModAlertLink | null;
+  /** One line. */
+  title: string;
+  /** The workspace it is about; needed for a file `link`. */
+  workspace?: WorkspaceId | null;
+};
+
+/** Result of `mod/raiseAlert`. */
+export type RaiseAlertResult = {
+  /** Whether the alert changed (`false` when it was the same, or the user muted the mod's alerts). */
+  raised: boolean;
 };
 
 /** A range of a text. `start` is not after `end`; equal is an empty range. */
@@ -924,6 +1120,18 @@ export type ReadResult = {
   text?: string | null;
 };
 
+/** Params of [`Rename`]. */
+export type RenameParams2 = {
+  /** The entry to rename or move. A symlink is moved itself, not its target. */
+  from: string;
+  /** The root both paths are relative to. */
+  root: RootId;
+  /** Its new path. The folder it goes in must exist, and nothing may be there yet ([`ALREADY_EXISTS`](super::codes::ALREADY_EXISTS)). */
+  to: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
 /** Where a root's repository is. */
 export type RepoInfo = {
   /** The root's path within the work tree (`""` when the root is the top). A git path `p` is the root-relative path `p` minus `prefix + "/"`. */
@@ -935,6 +1143,30 @@ export type RepoInfo = {
 /** Params naming a workspace root, whose repository the method acts on. */
 export type RepoParams = {
   /** The root; its repository is the one whose work tree contains it. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Params of `mod/resolveAlert`. */
+export type ResolveAlertParams = {
+  /** The key it was raised under. */
+  key: string;
+};
+
+/** Result of `mod/resolveAlert`. */
+export type ResolveAlertResult = {
+  /** Whether an open alert was resolved. */
+  resolved: boolean;
+};
+
+/** Params of [`Restore`]. */
+export type RestoreParams = {
+  /** Where the entry was: the path [`Delete`] was given. */
+  path: string;
+  /** [`DeleteResult::restore`]. */
+  restore: string;
+  /** The root the path is relative to. */
   root: RootId;
   /** The workspace. */
   workspace: WorkspaceId;
@@ -1213,6 +1445,9 @@ export type SessionSnapshot = {
   usage?: Usage | null;
 };
 
+/** How important a note is. */
+export type Severity = "info" | "warning";
+
 /** Params of `shutdown`: none. */
 export type ShutdownParams = Record<string, unknown>;
 
@@ -1221,6 +1456,18 @@ export type ShutdownResult = Record<string, unknown>;
 
 /** The `skeleton.mode` setting and a session's own choice: when the agent proposes a skeleton (PLAN §7.11). */
 export type SkeletonMode = "always" | "auto" | "never";
+
+/** Params of [`Stage`] and [`Unstage`]. */
+export type StageParams = {
+  /** Only these lines of the file's diff: for [`Stage`] the unstaged diff (`index` → `worktree`), for [`Unstage`] the staged one (`HEAD` → `index`), both with 3 lines of context. Lines that are not in the current diff fail with [`STALE_SELECTION`](super::codes::STALE_SELECTION). */
+  lines?: LineSelection | null;
+  /** Repository-relative paths. With `lines`, exactly one. */
+  paths: Array<string>;
+  /** The root. */
+  root: RootId;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
 
 /** One changed path of [`Status`]. */
 export type StatusEntry = {
@@ -1705,6 +1952,26 @@ export type WorktreesResult = {
   worktreesDir: string;
 };
 
+/** Params of `mod/writeFile`. */
+export type WriteFileParams = {
+  /** The file: `/`-separated and relative to the root, or absolute and inside one of the workspace's roots. No `..`, and no `.git`, `.coqo` or `.claude` in it. */
+  path: string;
+  /** The root a relative `path` is relative to; the workspace's first root when absent. */
+  root?: RootId | null;
+  /** The file's whole new text. */
+  text: string;
+  /** The workspace. */
+  workspace: WorkspaceId;
+};
+
+/** Result of `mod/writeFile`. */
+export type WriteFileResult = {
+  /** Whether an open buffer took the change (else the file was written). */
+  buffer: boolean;
+  /** The file's path relative to its root, `/`-separated. */
+  path: string;
+};
+
 /** The mod API: requests a mod may send, with the permission each needs. */
 export interface ModRequests {
   /** Every known workspace, with the event-log seq the snapshot reflects. */
@@ -1751,6 +2018,32 @@ export interface ModRequests {
   "mod/secretSet": { permission: "keychain"; params: SecretSetParams; result: SecretSetResult };
   /** Delete the value stored under `name` in the keychain. */
   "mod/secretDelete": { permission: "keychain"; params: SecretNameParams; result: SecretDeleteResult };
+  /** Create an empty file or a folder in a workspace root (daemon token only). */
+  "fs/create": { permission: "workspace.write"; params: CreateParams; result: EntryResult };
+  /** Rename or move an entry within a workspace root; open buffers follow it (daemon token only). */
+  "fs/rename": { permission: "workspace.write"; params: RenameParams2; result: EntryResult };
+  /** Copy a file or folder within a workspace root, naming the copy ' copy', ' copy 2' where the name is taken (daemon token only). */
+  "fs/copy": { permission: "workspace.write"; params: CopyParams; result: EntryResult };
+  /** Move an entry to the OS trash, or delete it for good with permanent (daemon token only). */
+  "fs/delete": { permission: "workspace.write"; params: DeleteParams; result: DeleteResult };
+  /** Bring back an entry fs/delete deleted, from the OS trash or Coqo's copy (daemon token only). */
+  "fs/restore": { permission: "workspace.write"; params: RestoreParams; result: EntryResult };
+  /** Make `text` the whole of a workspace file, through its open buffer as a revertible change when it has one. */
+  "mod/writeFile": { permission: "workspace.write"; params: WriteFileParams; result: WriteFileResult };
+  /** Stage whole files, or chosen lines of one file. */
+  "git/stage": { permission: "git.write"; params: StageParams; result: null };
+  /** Unstage whole files, or chosen lines of one file. */
+  "git/unstage": { permission: "git.write"; params: StageParams; result: null };
+  /** Commit what is staged, or amend. */
+  "git/commit": { permission: "git.write"; params: CommitParams; result: CommitResult };
+  /** Pin a question or note to code for the user; the answer comes back as `question/answered`. */
+  "mod/createQuestion": { permission: "questions.write"; params: CreateQuestionParams; result: CreateQuestionResult };
+  /** Close one of the mod's own open questions. */
+  "mod/closeQuestion": { permission: "questions.write"; params: CloseQuestionParams; result: CloseQuestionResult };
+  /** Raise an alert of the mod's own source, or replace the one under `key`. */
+  "mod/raiseAlert": { permission: "alerts.raise"; params: RaiseAlertParams; result: RaiseAlertResult };
+  /** Resolve the mod's alert under `key`. */
+  "mod/resolveAlert": { permission: "alerts.raise"; params: ResolveAlertParams; result: ResolveAlertResult };
 }
 
 /** Topics a mod may subscribe to (`coqo/subscribe`), with the permission each needs. */

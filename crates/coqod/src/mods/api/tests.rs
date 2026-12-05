@@ -94,6 +94,112 @@ async fn every_allowlisted_name_is_a_real_route_of_its_kind() {
     }
 }
 
+/// No git or file route outside the table is open to a mod, whatever it
+/// was granted: the git writes beyond stage, unstage and commit (discard,
+/// stash, branches, worktrees, anything with a remote) stay closed.
+#[tokio::test]
+async fn no_other_git_or_fs_route_is_open_to_a_mod() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = crate::routes::tests::context(dir.path());
+    let routes = crate::routes::router(&ctx).unwrap().routes();
+    let all = launch(&Permission::ALL);
+    let mut closed = Vec::new();
+    for route in &routes {
+        let name = route.name.to_string();
+        if !(name.starts_with("git/") || name.starts_with("fs/")) {
+            continue;
+        }
+        if route.kind == RouteKind::Method && modapi::allowed(&name).is_some() {
+            continue;
+        }
+        if route.kind == RouteKind::Topic && check(&name, &all, true).is_ok() {
+            continue;
+        }
+        let e = gate(&name, &all).unwrap_err();
+        assert_eq!(data(&e).permission, None, "{name}");
+        closed.push(name);
+    }
+    for name in [
+        "git/discard",
+        "git/push",
+        "git/fetch",
+        "git/pull",
+        "git/clone",
+        "git/stashPush",
+        "git/stashPop",
+        "git/switchBranch",
+        "git/createBranch",
+        "git/addWorktree",
+        "git/removeWorktree",
+        "git/ignore",
+    ] {
+        assert!(closed.iter().any(|c| c == name), "{name} in {closed:?}");
+    }
+}
+
+/// Every router write in the table has its own check in
+/// [`ModWrites::check`]: none reaches the catch-all refusal, so none goes
+/// on unchecked (they fail here only for the empty params).
+#[tokio::test]
+async fn every_router_write_has_a_path_check() {
+    let writes = ModWrites::default();
+    let mut checked = 0;
+    for allowed in ALLOWLIST {
+        let write = modapi::WRITE_PERMISSIONS.contains(&allowed.permission);
+        if allowed.kind != AllowedKind::Method {
+            continue;
+        }
+        let result = writes.check(allowed, Some(&serde_json::json!({}))).await;
+        if write {
+            let e = result.unwrap_err();
+            assert_eq!(
+                e.code,
+                coqo_protocol::codes::INVALID_PARAMS,
+                "{allowed:?}: {e:?}"
+            );
+            checked += 1;
+        } else {
+            assert!(result.is_ok(), "{allowed:?}");
+        }
+    }
+    assert_eq!(
+        checked, 8,
+        "fs/create, rename, copy, delete, restore; git/stage, unstage, commit"
+    );
+}
+
+#[test]
+fn initialize_lists_the_writes_the_grant_opens() {
+    assert_eq!(
+        methods(&launch(&[Permission::WorkspaceWrite])),
+        [
+            "fs/create",
+            "fs/rename",
+            "fs/copy",
+            "fs/delete",
+            "fs/restore",
+            "mod/writeFile"
+        ]
+    );
+    assert_eq!(
+        methods(&launch(&[Permission::GitWrite])),
+        ["git/stage", "git/unstage", "git/commit"]
+    );
+    assert_eq!(
+        methods(&launch(&[Permission::QuestionsWrite])),
+        ["mod/createQuestion", "mod/closeQuestion"]
+    );
+    assert_eq!(
+        methods(&launch(&[Permission::AlertsRaise])),
+        ["mod/raiseAlert", "mod/resolveAlert"]
+    );
+    // edits.propose is a known permission whose methods come with #939.
+    assert_eq!(
+        methods(&launch(&[Permission::EditsPropose])),
+        Vec::<String>::new()
+    );
+}
+
 #[test]
 fn granted_calls_pass_the_gate_and_others_are_forbidden() {
     let reads = launch(&[Permission::GitRead]);

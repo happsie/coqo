@@ -23,7 +23,7 @@ use super::{Daemon, Env, MANIFEST};
 
 /// A mod folder `name` (id `me.<name>`) granted `permissions`, whose fake
 /// mod runs `script`.
-fn api_mod(env: &Env, name: &str, permissions: &[&str], script: &Value) -> PathBuf {
+pub(super) fn api_mod(env: &Env, name: &str, permissions: &[&str], script: &Value) -> PathBuf {
     let manifest = MANIFEST
         .replace("me.scratchpad", &format!("me.{name}"))
         .replace(
@@ -36,7 +36,7 @@ fn api_mod(env: &Env, name: &str, permissions: &[&str], script: &Value) -> PathB
 }
 
 /// A repository with one commit, and a change in its work tree.
-fn repository(env: &Env) -> Fixture {
+pub(super) fn repository(env: &Env) -> Fixture {
     let f = Fixture::init(&env.tmp.path().join("repo"));
     f.write("a.txt", "a\n");
     f.commit_all("initial");
@@ -44,7 +44,7 @@ fn repository(env: &Env) -> Fixture {
     f
 }
 
-async fn open(d: &Daemon, path: &Path) -> WorkspaceInfo {
+pub(super) async fn open(d: &Daemon, path: &Path) -> WorkspaceInfo {
     d.client
         .request::<wsm::Open>(OpenParams {
             path: Some(path.to_str().unwrap().to_owned()),
@@ -63,7 +63,11 @@ fn answer(line: &ModLogLine) -> Option<(&str, Value)> {
 
 /// Every answer `id` reported, by label, once `want` has `n` answers for
 /// each of its labels.
-async fn answers(d: &Daemon, id: &str, want: &[(&str, usize)]) -> HashMap<String, Vec<Value>> {
+pub(super) async fn answers(
+    d: &Daemon,
+    id: &str,
+    want: &[(&str, usize)],
+) -> HashMap<String, Vec<Value>> {
     let collect = |lines: &[ModLogLine]| {
         let mut by: HashMap<String, Vec<Value>> = HashMap::new();
         for (label, outcome) in lines.iter().filter_map(answer) {
@@ -80,14 +84,14 @@ async fn answers(d: &Daemon, id: &str, want: &[(&str, usize)]) -> HashMap<String
     collect(&lines)
 }
 
-fn only(answers: &HashMap<String, Vec<Value>>, label: &str) -> Value {
+pub(super) fn only(answers: &HashMap<String, Vec<Value>>, label: &str) -> Value {
     let all = &answers[label];
     assert_eq!(all.len(), 1, "{label}: {all:?}");
     all[0].clone()
 }
 
 /// The error code and `data` of a `MOD_FORBIDDEN` (or any error) answer.
-fn error(outcome: &Value) -> (i64, Value) {
+pub(super) fn error(outcome: &Value) -> (i64, Value) {
     let e = &outcome["error"];
     assert!(e.is_object(), "expected an error, got {outcome}");
     (e["code"].as_i64().unwrap(), e["data"].clone())
@@ -226,7 +230,7 @@ async fn a_granted_call_answers_like_the_uis_and_the_rest_is_forbidden() {
 }
 
 /// The `subscription` of the fake mod's `event` and `ended` reports.
-fn reported(lines: &[ModLogLine], prefix: &str) -> Vec<Value> {
+pub(super) fn reported(lines: &[ModLogLine], prefix: &str) -> Vec<Value> {
     lines
         .iter()
         .filter_map(|l| l.text.strip_prefix(prefix))
