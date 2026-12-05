@@ -41,7 +41,8 @@
 //! initialized), `--on-ready-now <{method, params}>` (repeatable: sent when
 //! a change inserts `READY_NOW`, a server's ready signal on cue),
 //! `--define <word>=<uri>` (repeatable: the word's definition is line 0 of
-//! that URI, a class file as JDT LS answers, #83).
+//! that URI, a class file as JDT LS answers, #83), `--folder-changes` (it
+//! takes `workspace/didChangeWorkspaceFolders`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
@@ -74,6 +75,8 @@ struct Mock {
     enc: Mutex<Encoding>,
     want_utf8: bool,
     full_sync: bool,
+    /// It advertises `workspace.workspaceFolders.changeNotifications`.
+    folder_changes: bool,
     docs: Mutex<BTreeMap<String, Doc>>,
     /// The workspace folder (`rootUri`): files there that are not open
     /// count for references and rename, as for a real server's index.
@@ -425,9 +428,12 @@ impl Mock {
                 };
                 *self.enc.lock().unwrap_or_else(|e| e.into_inner()) = chosen;
                 let all = json!(true);
+                let folders =
+                    json!({"supported": true, "changeNotifications": self.folder_changes});
                 json!({
                     "serverInfo": {"name": self.name},
                     "capabilities": {
+                        "workspace": {"workspaceFolders": folders},
                         "positionEncoding": if chosen == Encoding::Utf8 { "utf-8" } else { "utf-16" },
                         "textDocumentSync": {"openClose": true, "change": if self.full_sync { 1 } else { 2 }, "save": {"includeText": false}},
                         "completionProvider": {"resolveProvider": true, "triggerCharacters": ["."]},
@@ -1065,6 +1071,7 @@ pub fn run(args: &[String]) {
         enc: Mutex::new(Encoding::Utf16),
         want_utf8: flag("--encoding").as_deref() == Some("utf-8"),
         full_sync: flag("--sync").as_deref() == Some("full"),
+        folder_changes: args.iter().any(|a| a == "--folder-changes"),
         docs: Mutex::default(),
         root: Mutex::default(),
         out: Mutex::new(std::io::stdout()),
