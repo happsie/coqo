@@ -260,6 +260,13 @@ impl PrCreateService {
         }
         let local = self.local(&p.workspace, p.root, Some(p.base)).await?;
         let t = &local.target;
+        if p.branch.as_deref().is_some_and(|b| b != t.branch)
+            || p.head_sha.is_some() && p.head_sha != t.head
+        {
+            return Err(ErrorObject::invalid_params(
+                "The branch changed since the form looked at it: open the form again",
+            ));
+        }
         if t.pushed.is_none() {
             return Err(ErrorObject::invalid_params(format!(
                 "{} doesn't have {} yet: push it first",

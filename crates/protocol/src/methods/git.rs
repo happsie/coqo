@@ -606,6 +606,11 @@ pub struct StashParams {
     pub root: RootId,
     /// `n` of `stash@{n}`.
     pub index: u32,
+    /// The stash commit the caller saw at `index`. When given, the daemon
+    /// refuses the call if `stash@{index}` is no longer that commit (the
+    /// list shifted since it was shown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oid: Option<String>,
 }
 
 /// Params of [`Blame`].

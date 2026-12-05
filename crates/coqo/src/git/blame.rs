@@ -213,6 +213,16 @@ impl BlameCache {
             return found;
         }
         let task = Self::fetch(&key, cx).shared();
+        // A failed blame must not stay cached whoever asked for it (the
+        // line history awaits it without forgetting).
+        let watched = task.clone();
+        let failed_key = key.clone();
+        cx.spawn(async move |cx| {
+            if matches!(watched.await, BlameOutcome::Failed(_)) {
+                cx.update(|cx| Self::forget(&failed_key, cx));
+            }
+        })
+        .detach();
         let cache = cx.default_global::<BlameCache>();
         cache.requests += 1;
         cache.entries.insert(key.clone(), task.clone());
@@ -273,8 +283,9 @@ impl BlameCache {
 /// A commit's details, as the hover card and the commit tab show them.
 pub type Details = Result<Arc<CommitDetailsResult>, String>;
 
-/// `git/commitDetails` per (root, commit id). Commits don't change, so
-/// they are kept for the session.
+/// `git/commitDetails` per (root, commit id). A commit doesn't change, so
+/// it is kept until the root's refs move (which `refs` in the details
+/// follow); see [`CommitCache::invalidate`].
 #[derive(Default)]
 pub struct CommitCache {
     entries: HashMap<(WorkspaceId, RootId, String), Shared<Task<Details>>>,
@@ -331,6 +342,16 @@ impl CommitCache {
         let key = (workspace.clone(), root, details.oid.clone());
         let task = Task::ready(Ok(Arc::new(details))).shared();
         cx.default_global::<CommitCache>().entries.insert(key, task);
+    }
+
+    /// Forget what is kept of `root`'s commits: their refs (branches, tags,
+    /// `HEAD`) move while the commits stay the same.
+    pub fn invalidate(root: RootId, cx: &mut App) {
+        if cx.try_global::<CommitCache>().is_some() {
+            cx.global_mut::<CommitCache>()
+                .entries
+                .retain(|(_, r, _), _| *r != root);
+        }
     }
 
     /// Forget a commit whose details didn't come.

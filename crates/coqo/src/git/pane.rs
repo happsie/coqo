@@ -191,7 +191,17 @@ impl GitPane {
                     crate::pr_view::open(&dock, id.clone(), window, cx);
                 }
             }),
-            cx.observe(&model, |_, _, cx| cx.notify()),
+            cx.observe(&model, |this, _, cx| {
+                this.folders_changed(cx);
+                cx.notify();
+            }),
+            cx.subscribe(&model, |this, _, event, cx| {
+                if let GitModelEvent::Changed { root, kinds } = event
+                    && kinds.contains(&coqo_protocol::methods::git::GitChangeKind::Worktree)
+                {
+                    this.refresh_folders(*root, cx);
+                }
+            }),
             cx.observe(&drafter, |_, _, cx| cx.notify()),
             // The draft fills the commit box, to edit before committing.
             cx.subscribe_in(&drafter, window, |this, _, event, window, cx| {
@@ -1328,6 +1338,7 @@ impl GitPane {
                       text: &'static str,
                       what: StashAction,
                       index: u32,
+                      oid: String,
                       cx: &mut Context<Self>| {
             div()
                 .id((id, ix))
@@ -1341,7 +1352,7 @@ impl GitPane {
                 .child(text)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.model
-                        .update(cx, |m, cx| m.stash(root, index, what, cx));
+                        .update(cx, |m, cx| m.stash(root, index, oid.clone(), what, cx));
                 }))
         };
         let rows: Vec<AnyElement> = repo
@@ -1375,6 +1386,7 @@ impl GitPane {
                         "Apply",
                         StashAction::Apply,
                         s.index,
+                        s.oid.clone(),
                         cx,
                     ))
                     .child(action(
@@ -1383,6 +1395,7 @@ impl GitPane {
                         "Pop",
                         StashAction::Pop,
                         s.index,
+                        s.oid.clone(),
                         cx,
                     ))
                     .child(action(
@@ -1391,6 +1404,7 @@ impl GitPane {
                         "Drop",
                         StashAction::Drop,
                         s.index,
+                        s.oid.clone(),
                         cx,
                     ))
                     .into_any_element()

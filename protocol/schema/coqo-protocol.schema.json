@@ -10968,10 +10968,24 @@
           "description": "The description, in markdown.",
           "type": "string"
         },
+        "branch": {
+          "description": "The local branch the caller saw ([`PrTarget::branch`]). When given,\nthe daemon refuses if the root is on another branch now.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "draft": {
           "default": false,
           "description": "Open it as a draft (where [`PrTarget::drafts`]).",
           "type": "boolean"
+        },
+        "head_sha": {
+          "description": "The commit `HEAD` was at when the caller looked\n([`PrTarget::head_sha`]). When given, the daemon refuses if it moved.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "root": {
           "$ref": "#/$defs/RootId",
@@ -18394,6 +18408,13 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "oid": {
+          "description": "The stash commit the caller saw at `index`. When given, the daemon\nrefuses the call if `stash@{index}` is no longer that commit (the\nlist shifted since it was shown).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "root": {
           "$ref": "#/$defs/RootId",

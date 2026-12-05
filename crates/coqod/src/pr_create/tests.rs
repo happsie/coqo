@@ -140,6 +140,8 @@ impl Harness {
             title: title.into(),
             body: "Members get 5% off.".into(),
             draft: true,
+            branch: None,
+            head_sha: None,
         }
     }
 

@@ -349,6 +349,28 @@ fn the_form_drafts_pushes_creates_and_shows_the_pull_request() {
 }
 
 #[test]
+fn a_commit_made_while_the_form_is_open_is_looked_at_again() {
+    let provider = agent(&format!("{TITLE}\n\n{BODY}"));
+    let mut ui = open(&provider, true);
+    ui.show_git();
+    ui.click("git-pr-open");
+    ui.wait_for("the draft", |ui| ui.texts() == (TITLE.into(), BODY.into()));
+    let ahead = |ui: &mut Ui| {
+        ui.read(|f, _| match f.target() {
+            Some(Target::Ready(t)) => Some((t.ahead, t.head_sha.clone())),
+            _ => None,
+        })
+    };
+    let before = ahead(&mut ui).unwrap();
+    ui.me
+        .git(&["commit", "-q", "--allow-empty", "-m", "one more"]);
+    let head = ui.me.git(&["rev-parse", "HEAD"]).trim().to_owned();
+    ui.wait_for("the form to see the new commit", |ui| {
+        ahead(ui) == Some((before.0 + 1, Some(head.clone())))
+    });
+}
+
+#[test]
 fn a_pull_request_already_open_for_the_branch_is_shown_instead() {
     let provider = agent("unused");
     let mut ui = open(&provider, true);

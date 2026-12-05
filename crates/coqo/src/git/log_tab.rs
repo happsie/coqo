@@ -263,7 +263,13 @@ impl LogTab {
         let call = daemon.read(cx).request::<gm::Log>(gm::LogParams {
             workspace: self.workspace.clone(),
             root: self.root,
-            revs: Vec::new(),
+            // Later pages walk from the commit the first one started at, so
+            // a commit made meanwhile neither repeats nor skips rows.
+            revs: self
+                .commits
+                .first()
+                .map(|c| vec![c.oid.clone()])
+                .unwrap_or_default(),
             hide: Vec::new(),
             skip: self.commits.len() as u32,
             limit: Some(PAGE),
