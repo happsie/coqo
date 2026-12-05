@@ -84,11 +84,13 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Intent.** In the skeleton review, what the agent intends to do: the proposal's `summary`, shown as the INTENT card (rendered as markdown). UI: board 9. [design](design/skeleton.md).
 
-**Kernel.** The small core: typed service registry and contribution points that built-in features register with at daemon startup. Code: `crates/kernel`. [PLAN §5](PLAN.md). See *Mods* below.
+**Kernel.** The small core: typed service registry and contribution points that built-in features register with at daemon startup. Code: `crates/kernel`. [PLAN §5](PLAN.md). See *Mod*.
 
 **Language server / LSP.** The client behind the *bolt*: completion, hover, definitions. Servers are installed or detected per language (gopls, kotlin-lsp, JetBrains' IntelliJ server for JVM). Code: `crates/lsp-client`, `crates/coqod/src/lsp.rs`, `crates/coqod/src/langservers/`. [ADR 0042](adr/0042-lsp-client.md), [0045](adr/0045-language-server-installs.md), [0047](adr/0047-intellij-server-for-jvm.md).
 
 **Live trace.** Planned (M9): run the app under a debugger, capture values with logpoints and show them against code and scenarios. UI: board 7. Code: `crates/dap-client` (stub). [PLAN §7.10](PLAN.md).
+
+**Mod.** A third-party program in any language that coqod runs and supervises, talking JSON-RPC over stdio. It adds tabs, sidebar panes, palette commands, status items and agent tools by sending *view trees*, and may call an allowlist of protocol methods (reads, and writes such as proposed edits, file writes, stage and commit) per granted permission. Installed from a git repository **pinned** to a commit (never updated by Coqo itself; Settings shows "12 commits behind main", a compare link, update with review and roll back) or loaded from a local folder ("local, unpinned"). Found through Settings → Mods → Browse, which lists GitHub repositories with the topic `coqo-mods` (not reviewed by Coqo). Not a built-in feature: those are ordinary crates. Not a Claude Code plugin either: those belong to the *harness*. UI: Settings → Mods (board 8), mod tabs and panes. Code: `crates/mods` (manifest, lock, store), `crates/coqod/src/mods/` (host), `crates/coqo/src/mods/` (UI). [ADR 0055](adr/0055-process-mods.md).
 
 **Navigation without a language server (fallback navigation).** Go to definition and references answered from the *symbol index* when no server serves the file; results are approximate. Code: `crates/coqo/src/codenav/fallback.rs`, `crates/symbols/src/nav.rs`. [ADR 0041](adr/0041-jvm-mixed-navigation.md), [0043](adr/0043-workspace-symbol-index.md). Hover-lite (declared type and signature from the index) and a scope-aware resolver are open issues.
 
@@ -140,6 +142,8 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Trace explorer.** See *Live trace*.
 
+**View tree.** What a *mod* draws with: a JSON tree of a small set of primitives (`stack`, `section`, `heading`, `text`, `markdown`, `code`, `badge`, `progress`, `list`, `row`, `table`, `empty`, `button`, `input`, `select`) and actions (`event`, `open_file`, `open_diff`, `open_url`, `open_tab`, `open_proposal`, `command`). Coqo renders it natively with its own widgets and theme; unknown or broken nodes are skipped, never drawn. Code: `crates/ui/src/modview/`, types in `crates/protocol`. [ADR 0055](adr/0055-process-mods.md#the-view-tree).
+
 **Walkthrough.** An agent's explanation of a change as ordered *steps* anchored in the diff, with what/why/risks, acceptance-criteria refs and a *coverage guard*. Published with `publish_walkthrough`; stored in `coqo.db`, optionally committed in `.coqo/walkthroughs/` or attached to a PR. The player lists steps with progress and opens each as an *in-code card*; steps can name skeleton elements (`skeleton_refs`). UI: board 3 (**Code walkthrough**). Code: `crates/coqo/src/walkthrough/`, `crates/coqod/src/walkthroughs/`. [ADR 0020](adr/0020-walkthroughs.md), [design](design/walkthrough.md).
 
 **Welcome back.** The summary banner of what happened while the UI was away; part of the *Agents overview*. Code: `crates/coqo/src/agents/away.rs`.
@@ -152,7 +156,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 ## Terms whose meaning drifted from the PLAN
 
-- **Mods.** PLAN v1 said "everything is a mod". That is gone (see the removed list). Older ADRs (0014, 0018, 0023, 0025, 0032, 0033) still say "mod" and "mod tool"; read them through [ADR 0046](adr/0046-remove-the-mod-system.md). "Files mod", "maven mod" and "git mod" in issue titles mean the feature's own crate (`crates/git`, `crates/search`, ...).
+- **Mods.** PLAN v1 said "everything is a mod". That is gone: built-in features are ordinary crates ([ADR 0046](adr/0046-remove-the-mod-system.md)). Older ADRs (0014, 0018, 0023, 0025, 0032, 0033) still say "mod" and "mod tool" for built-ins; read them through 0046. "Files mod", "maven mod" and "git mod" in issue titles mean the feature's own crate (`crates/git`, `crates/search`, ...). Since [ADR 0055](adr/0055-process-mods.md), "mod" means a third-party *process mod* (see *Mod*).
 - **Workspace vs project vs worktree.** The v1 PLAN had one rail icon per workspace; it is now one per *project*, and each worktree is a workspace ([ADR 0028](adr/0028-worktrees-and-projects.md)).
 - **Chat vs session.** PLAN §7.3 says "chat" for both; the daemon owns *sessions* and a chat tab is a view of one.
 - **Skeleton and drift guard.** PLAN §7.11 specifies the drift guard and the grouped walkthrough; the shipped skeleton has neither yet.
@@ -162,7 +166,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 ## Removed or dropped concepts
 
-- **The mod system:** the mod API (`coqo-mod-api`), the WASM and process mod hosts (`mod-host-wasm`, `mod-host-proc`), the mod manifest and marketplace, installing mods from GitHub, "everything is a mod", the mod boundary check, spikes S7 and S10, and milestone M2. Removed in #485, [ADR 0046](adr/0046-remove-the-mod-system.md) (it supersedes ADR 0033). The kernel registries stayed. Claude Code plugins and skills are unchanged and belong to the harness.
+- **The v1 mod system:** the mod API (`coqo-mod-api`), the WASM and process mod hosts (`mod-host-wasm`, `mod-host-proc`), content mods, the mod marketplace, "everything is a mod", the mod boundary check, spikes S7 and S10, and milestone M2. Removed in #485, [ADR 0046](adr/0046-remove-the-mod-system.md) (it supersedes ADR 0033). The kernel registries stayed. Claude Code plugins and skills are unchanged and belong to the harness. Process mods, pinned installs from git and a mod manifest (`coqo-mod.toml`) came back with [ADR 0055](adr/0055-process-mods.md); WASM, content mods and marketplaces did not.
 - **`mods/git` and `mods/search`.** Now `crates/git` (`coqo-git`) and `crates/search` (`coqo-search`).
-- **"Mod SDK docs and example mods"** in the M10 docs-site issue: the mod part no longer applies.
+- **"Mod SDK docs and example mods"** in the M10 docs-site issue: replaced by ADR 0055's authoring guide (`docs/mods/`) and sample mod (`examples/mods/git-glance`).
 - **Key hints in UI text** ("press X to ..."): not allowed; see [design/README.md](design/README.md).

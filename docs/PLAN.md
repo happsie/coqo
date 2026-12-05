@@ -132,6 +132,7 @@ Honest notes:
 | DAP sessions, trace capture, `traces.db` | Trace explorer, inline values |
 | Alert engine + OS notifications | Alert center, badges |
 | Feature logic (git, search, syntax, agents, alerts, …) | Rendering, views and decorations |
+| Mod processes, their permission gate, the mod store ([ADR 0055](adr/0055-process-mods.md)) | Mod views rendered natively from view trees, mod tabs, panes, commands and status items |
 
 ### 4.3 Daemon lifecycle
 - **Start:** the UI connects to `coqod.sock` (`$XDG_RUNTIME_DIR/coqo/` on Linux, `~/Library/Application Support/Coqo/run/` on macOS). If no daemon is running, it spawns one detached (`setsid`). Both sides handshake on protocol version and build. You can also enable *start at login* (systemd `--user` unit or launchd agent).
@@ -154,7 +155,9 @@ Honest notes:
 
 ## 5. Kernel and built-in features
 
-Coqo had a mod system, with WASM, process and content mods, a manifest and a mod marketplace. It never had a third-party mod, and every real feature had moved into a normal crate, so it was removed ([ADR 0046](adr/0046-remove-the-mod-system.md), which supersedes [ADR 0033](adr/0033-mods-from-github.md)). There is no mod API, no mod host, no mod boundary and no install-from-GitHub.
+Coqo had a mod system, with WASM, process and content mods, a manifest and a mod marketplace. It never had a third-party mod, and every real feature had moved into a normal crate, so it was removed ([ADR 0046](adr/0046-remove-the-mod-system.md), which supersedes [ADR 0033](adr/0033-mods-from-github.md)). Built-in features are ordinary crates, with no mod API and no mod boundary between them and the kernel.
+
+**Mods are back, as an extension point for third parties only ([ADR 0055](adr/0055-process-mods.md)).** A mod is a program in any language that `coqod` supervises and talks JSON-RPC to over stdio. It draws by sending a declarative *view tree* that Coqo renders natively, and contributes tabs, sidebar panes, palette commands, status items and MCP tools through the same registries the built-in features use. It may call an allowlist of protocol methods, reads and writes (propose edits, write files in the workspace's roots, stage and commit, questions, alerts), each gated by a permission the user granted. Mods are installed from a git repository pinned to a commit and never updated by Coqo itself (Settings shows how many commits behind they are, links the compare view, and updates only after review), or run from a local folder for development. Settings → Mods can browse GitHub repositories with the topic `coqo-mods`; that is discovery only, Coqo doesn't review mods. They don't change the editor surface or any core feature.
 
 `crates/kernel` (`coqo-kernel`) keeps the registries that built-in features register with:
 
@@ -200,6 +203,7 @@ Skills, slash commands and agent plugins belong to the agent harness (Claude Cod
 | `alerts` | Alert engine, center, badges, OS notifications (§7.9) |
 | `github` | PR inbox and review (§7.8) |
 | `trace` / `dap` / `dap-jvm` / `dap-js` | Live trace + interactive debugging. `dap-jvm` wraps kotlin-lsp DAP / java-debug / `coqo-jvm-probe` (§7.10) |
+| `mods` | Process mods for third parties: the host in `coqod`, the view-tree renderer, `ModTab`/`ModPane`, Settings → Mods, pinned installs from git ([ADR 0055](adr/0055-process-mods.md)) |
 
 ---
 
@@ -475,7 +479,7 @@ The agent writes everything but the fields Coqo fills in (`id`, `revision`, `sta
 
 | Location | Contents |
 |---|---|
-| Daemon data (`~/Library/Application Support/Coqo`, `$XDG_DATA_HOME/coqo`) | `coqo.db` (workspaces and their projects, sessions, transcripts, **event log**, alerts, anchored questions and notes, skeletons, walkthroughs, review threads), per-workspace: `traces.db`, PR worktrees |
+| Daemon data (`~/Library/Application Support/Coqo`, `$XDG_DATA_HOME/coqo`) | `coqo.db` (workspaces and their projects, sessions, transcripts, **event log**, alerts, anchored questions and notes, skeletons, walkthroughs, review threads), per-workspace: `traces.db`, PR worktrees; `mods/` (the lock `installed.toml`, bare clones, pinned mod folders) and `mod-data/<id>/` ([ADR 0055](adr/0055-process-mods.md)) |
 | UI data (`<data dir>/ui/`) | Workbench layouts saved while `coqod` was unreachable, and a window's no-workspace layout; the daemon keeps each workspace's layout in its state (`ui.layout`, [ADR 0004](adr/0004-workbench-layout.md)) |
 | Config (`$COQO_CONFIG_DIR`, else `~/.config/coqo`, macOS equivalent) | `settings.toml` (the user's settings, checked against the settings schema the built-in features contribute; the daemon owns it, reloads it live and keeps its comments on writes, [ADR 0032](adr/0032-settings.md)), `keybindings.toml` (key overrides by command id, [ADR 0023](adr/0023-commands-and-keybindings.md)), themes |
 | OS keychain | API keys, GitHub token |
@@ -487,6 +491,7 @@ The agent writes everything but the fields Coqo fills in (`id`, `revision`, `sta
 - **Daemon socket:** a user-only directory (verified, never adopted: no symlinks, no other owner, no group or other access), 0600 permissions, a peer credential check (`SO_PEERCRED` / `LOCAL_PEERCRED`), a per-start daemon token in `coqod.token` (0600) that every `coqo/hello` must present, and per-session MCP tokens scoped to a workspace (one-time, since agent adapters may put an MCP server's environment on a command line; [ADR 0012](adr/0012-editor-mcp-bridge.md)). Such a token is held by one connection at a time, and it is valid again for a short window after that connection closes, while its session is open, so an agent can restart the server ([ADR 0048](adr/0048-editor-mcp-restarts.md)). The daemon token is an ephemeral capability in a user-only runtime file, not a long-lived secret, so it does not go in the keychain. See [ADR 0007](adr/0007-daemon-lifecycle.md).
 - Trace redaction runs before writing, and tracing is never used against production.
 - Agent permission prompts are always shown, and auto-approve rules can be set per workspace. Rules are an allowlist kept by the daemon: they only match simple commands (word-wise prefix) and files inside the workspace's roots (glob), never shell operators, paths outside the workspace or programs such as `rm`, `sudo` or `curl`; everything else is asked ([chat design](design/chat.md#permissions)).
+- **Mods run as the user and are not sandboxed** ([ADR 0055](adr/0055-process-mods.md)). Coqo enforces only what a mod may ask the daemon for (an allowlist, per granted permission; writes stay inside the workspace's roots and never touch `.git/`), gives it an allowlisted environment with no keys or daemon token, pins installs to a commit, never updates them by itself, and asks for consent again whenever what a mod runs or may do changes. Mods never get Coqo's secrets; `keychain` gives a mod its own namespace only.
 - Claude credential rules as in §7.3.
 
 ## 10. Repository structure (Cargo workspace)
@@ -506,6 +511,8 @@ crates/host-auth/        coqo-host-auth: code host sign-in (keychain, gh, device
 crates/lsp-client/ crates/dap-client/ crates/acp-host/ crates/mcp/
 crates/git/             coqo-git: git status, staging, commit, branches, worktrees, blame, log (`git/*`)
 crates/search/          coqo-search: project search and replace (`search/*`)
+crates/mods/            coqo-mods: mod manifest, lock, consent hash, pinned store and upstream checks (ADR 0055)
+examples/mods/          sample mods (git-glance, the end-to-end fixture)
 skills/                  coqo-review-default, … (native-loop skills, #62)
 integrations/claude-code/coqo-plugin/  Coqo's Claude Code plugin: coqo-walkthrough and coqo-skeleton skills, /coqo:walkthrough, /coqo:skeleton
 docs/                    PLAN.md, ADRs, protocol docs

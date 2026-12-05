@@ -1,0 +1,512 @@
+# 55. Process mods
+
+- **Status:** Accepted
+- **Date:** 2026-12-05
+- **Issue:** #923, epic #922. Partly supersedes [ADR 0046](0046-remove-the-mod-system.md): its "no extension point" decision. Keeps 0046's "features are ordinary crates". Reuses parts of [ADR 0033](0033-mods-from-github.md) (sources, pinning, the extractor rules, the lock, no auto-update), which stays superseded as a whole.
+
+## Context
+
+PLAN v1 said "everything is a mod". That system was never real: the WASM and process hosts were empty, and no third-party mod was ever written. ADR 0046 removed it on 2026-11-29 and said an extension point would come back only with its own ADR, "designed against real use".
+
+On 2026-12-04 the maintainer asked how hard it would be to add mods on top of today's features, treating them as the core. On 2026-12-05 the answer below was accepted ("build that"), with two additions the same day: "Also think of security management. So we don't automatically update plugins. And it's easy to see how many commits behind and open in GitHub to diff." and "add plugin search by listing GitHub repos by tag "coqo-mods" inside coqo".
+
+The core is already mod-shaped inside. Every UI feature plugs in through a registry:
+
+| Seam | Where | What a mod gets from it |
+|---|---|---|
+| `TabItem` + `register_tab_kind` | `crates/ui/src/dock/tab.rs` | A full tab, saved and restored with the layout |
+| `SidebarPanes::register` | `crates/ui/src/slots.rs` | A side menu pane |
+| `Slots::register` | `crates/ui/src/slots.rs` | A status bar item |
+| `commands::register` | `crates/coqo/src/commands/registry.rs` | Palette commands, bindable in `keybindings.toml` |
+| `McpToolService` | `crates/coqod/src/mcp_tools.rs` | Tools for agents through `coqod mcp` |
+| `Supervisor` | `crates/kernel/src/supervisor.rs` | Process groups, restart with backoff, captured stderr |
+
+So a mod system needs one generic `ModTab`, one generic `ModPane`, a process host and a renderer. It does not need a new architecture.
+
+## Decision
+
+A **mod** is a program in any language that Coqo runs as a child of `coqod`. It speaks JSON-RPC over stdio. It draws by sending a **view tree**, which Coqo renders natively with coqo-ui widgets and theme tokens. Clicks and inputs go back to it as events. It can call an allowlist of existing protocol methods and a few mod-only ones, reads and writes, each group gated by a permission the user granted. Mods are installed from a git repository pinned to a commit, or loaded from a local folder for development. Coqo never updates a mod by itself. Users find mods by browsing GitHub repositories with the topic `coqo-mods`, which is discovery only, not a review.
+
+Built-in features stay ordinary crates (0046). No core feature becomes a mod. Mods are for third parties and for the user's own tools.
+
+### Why a process, and why a view tree
+
+- **Rust GPUI code can't be loaded at runtime.** There is no stable ABI, and a dylib would be tied to our exact GPUI snapshot. A crash in it would take the window down.
+- **A process is what coqod already runs.** Language servers and agents are supervised children speaking JSON-RPC over stdio. A mod is one more.
+- **Any language.** Node and Python cover most users. Coqo is getting managed Node and uv (#688).
+- **A view tree keeps the UI native.** It uses Coqo's widgets, tokens, focus and keyboard handling, in both themes. A mod can't break the window: the renderer only draws known primitives, and a bad tree is skipped, not drawn.
+
+**Rejected:**
+
+- **Webviews.** They need a browser engine (WebKitGTK on Linux), look foreign, have focus and keyboard problems, and make a second UI toolkit. Kept as a possible later escape hatch only.
+- **WASM.** A sandbox would be the stronger boundary, but it needs a WIT world, a host and capability plumbing (S7 never started), and mod authors would need a WASM toolchain. Process mods cover the real uses now. WASM can come later as a second host behind the same protocol.
+- **Mods in the UI process.** The UI comes and goes; the daemon stays. A mod's state, subscriptions and tools belong next to the agents.
+
+### The mod model in coqod
+
+- **One process per mod**, for the whole daemon, not per workspace or window. A mod sees every open workspace through the methods it may call. Each view it renders belongs to one workspace.
+- **Enabled is global.** A mod is on or off for the user, not per workspace. A repository can't install, recommend or enable a mod (no `.coqo/mods.toml`). Opening a cloned repository never runs mod code.
+- **Start:** when the daemon starts, every enabled mod with a valid grant starts. Turning a mod on starts it. Mods don't keep the daemon alive: the idle policy (ADR 0007) ignores them, and they stop with the daemon.
+- **Launch:** through the kernel `Supervisor`, `ChildStdio::Protocol`, in its own process group, with the mod's folder as the working directory.
+  - `run[0]` is resolved in this order: a path with a `/` inside the mod's folder (never outside it); then the user's login-shell `PATH` (the one language servers use); then Coqo's managed runtime of that name (`node`, `uv`), once #688 provides them. If none is found, the mod shows "Can't start: `node` was not found".
+  - **Environment: an allowlist, not the daemon's.** `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, lowercase too), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`. Plus `COQO_MOD_ID`, `COQO_MOD_DIR` (its folder), `COQO_MOD_DATA` (`<data>/mod-data/<id>/`, created for it, kept across updates) and `COQO_MOD_API` (`1`). Nothing else: no daemon token, no `COQO_*` internals, no `ANTHROPIC_*`, `CLAUDE_*`, `GITHUB_TOKEN` or other keys that happen to be in the daemon's environment.
+- **Handshake:** coqod sends `initialize` and waits 10 s. The mod answers with the `api` it speaks, which must equal its manifest's. A timeout, an error or another `api` is a failed start.
+- **Restart policy:** `RestartMode::OnFailure`, backoff 1 s doubling to 30 s, at most 5 consecutive restarts, reset after 60 s of running. After the fifth, the mod is **Crashed** and stays down until the user restarts it. A clean exit (code 0) that coqod didn't ask for is **Stopped**, not restarted.
+- **Protocol violations** restart the mod as a crash: a line over 4 MiB, or a response to a request coqod never sent. A line on stdout that isn't JSON is not a violation (a stray `console.log`): it goes to the log as `stdout: …` and is dropped.
+- **Logs:** stderr lines, non-JSON stdout lines and the mod's `log` notifications go into a ring of the last 2,000 lines per mod (each cut at 8 KiB), and into the daemon's tracing log with target `mod` and the mod's id. The UI reads them through `mods/log`.
+- **Shutdown:** coqod sends `shutdown` and waits 2 s, closes stdin, then the supervisor stops the group (`SIGTERM`, `SIGKILL` after 3 s). On disable, remove, update, restart and daemon exit.
+- **States** (shown in Settings and in the mod's views): `off`, `starting`, `running`, `stopped`, `crashed` (with the last stderr lines), `failed` (can't start: bad manifest, missing program, failed handshake, with the reason), `needs_consent` (what it runs or may do changed since the user agreed).
+
+### Where mods live: the store and the lock
+
+```text
+<data>/mods/
+  installed.toml            the lock: written by coqod only, atomically
+  repos/<host>/<path>.git   bare clones Coqo fetches into; never run
+  store/<id>/<commit12>/    a pinned commit's mod folder, read-only: what runs
+<data>/mod-data/<id>/       the mod's own data (COQO_MOD_DATA), kept across updates
+```
+
+`<data>` is the daemon data directory (PLAN §8). Local-folder mods run in place and have only a lock entry.
+
+**The lock**, `<data>/mods/installed.toml`, is the one record of what is installed, from where, at which commit, and what the user agreed to. It is not a settings file: settings can come from a workspace, the lock can't. A hand edit that breaks it makes coqod list the problem and start no mod until it parses.
+
+```toml
+# Written by Coqo. Don't edit by hand.
+version = 1
+
+[[mod]]
+id = "acme.deploys"
+enabled = true
+
+[mod.source]                         # exactly one of `git` or `local`
+git = "https://github.com/acme/coqo-deploys.git"
+track = "main"                       # the branch or tag it follows; the default branch when none was given
+subdir = "mod"                       # optional: the mod's folder in the repository
+commit = "<40 hex>"                  # the pin
+committed_at = "2026-11-30T10:12:00Z"
+repository_id = 123456789            # github.com only, when the API answers
+
+[mod.previous]                       # the pin before the last update, for roll back
+commit = "<40 hex>"
+consent_sha256 = "<hex>"
+
+[mod.grant]                          # what the user agreed to
+consent_sha256 = "<hex>"             # over api, run, permissions and tools
+coqo = ["workspace.read", "git.read"]
+granted_at = "2026-12-05T09:00:00Z"
+
+[[mod]]
+id = "me.scratchpad"
+enabled = false
+[mod.source]
+local = "/home/me/code/scratchpad-mod"   # local, unpinned
+```
+
+### The manifest: `coqo-mod.toml`
+
+At the root of the mod's folder. At most 64 KiB. Field names are snake_case (TOML); the wire is camelCase (the protocol's convention).
+
+```toml
+api = 1                                # required
+id = "acme.deploys"                    # required
+name = "Deploys"                       # required
+version = "0.3.0"                      # required
+description = "Recent deploys and their status, with retry."
+authors = ["Acme Platform Team"]
+homepage = "https://github.com/acme/coqo-deploys"
+run = ["node", "main.js"]              # required
+
+[permissions]
+coqo = ["workspace.read", "git.read", "keychain"]   # enforced by Coqo
+network = ["deploys.acme.example"]                  # declared, shown
+processes = ["kubectl"]                             # declared, shown
+files = ["~/.kube/config"]                          # declared, shown
+
+[[tabs]]
+id = "dashboard"
+title = "Deploys"
+icon = "layout-grid"
+
+[[panes]]
+id = "recent"
+title = "Deploys"
+order = 50
+
+[[commands]]
+id = "open-dashboard"
+title = "Deploys: Open dashboard"
+tab = "dashboard"                      # optional: opens this tab without asking the mod
+
+[[commands]]
+id = "refresh"
+title = "Deploys: Refresh"
+
+[[status_items]]
+id = "last"
+side = "end"
+order = 50
+
+[[tools]]
+name = "recent_deploys"
+description = "List the latest deploys of this workspace's services and their status."
+input_schema = { type = "object", properties = { limit = { type = "integer" } } }
+```
+
+| Field | Rule |
+|---|---|
+| `api` | Integer. Coqo 1 supports `1`. Higher: "needs a newer Coqo", not loaded. |
+| `id` | `^[a-z0-9][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$`, at most 64 chars, at least two segments. `coqo.*` is reserved. Unique among installed mods. Never changes across updates. |
+| `name` | 1–40 chars, one line. |
+| `version` | SemVer. Shown only; the pin, not the version, says what is installed. |
+| `description` | Optional, at most 200 chars, one line. |
+| `authors`, `homepage` | Optional. `homepage` must be `https`. |
+| `run` | Non-empty array of strings, `run[0]` resolved as above. No shell: the argv runs as it is. |
+| `permissions.coqo` | Known permission ids only (below). An unknown one is an error, so a mod never believes it has a permission Coqo doesn't know. |
+| `permissions.network`, `processes`, `files` | Optional lists of strings, shown to the user. Not enforced. |
+| `tabs[]` | `id` (`^[a-z0-9][a-z0-9-]*$`, unique per mod), `title` (1–40), optional `icon`. |
+| `panes[]` | `id`, `title`, optional `order` (0–899, default 500), optional `icon`. |
+| `commands[]` | `id`, `title` (1–80), optional `tab` (a tab id of this mod). |
+| `status_items[]` | `id`, `side` (`start` or `end`), optional `order` (0–899). |
+| `tools[]` | `name` (`^[a-z][a-z0-9_]{0,40}$`), `description` (1–1,000), `input_schema` (a JSON Schema object, inline table). |
+
+- **Icons** are names of the Lucide icons coqo-ui bundles (`Icon`, in kebab-case: `git-branch`, `layout-grid`, `globe`). An unknown name draws no icon and is listed as a warning.
+- **Unknown keys** are warnings, listed on the mod's card. The mod still loads, so a mod written for a later `api 1` minor works.
+- **Errors** (a missing required field, a bad id, an unknown permission, a duplicate id) make the mod `failed`, with every problem listed.
+- **Contributions are static.** A mod can't add a tab, pane, command, status item or tool at runtime. What the user agreed to is what it has.
+- **The consent hash** (`consent_sha256`) is a SHA-256 over a canonical JSON of `api`, `run`, `permissions` and `tools`. It is what consent binds to. Name, version, tabs, panes, commands and status items can change without fresh consent.
+- **Dependencies are the mod's.** Coqo never runs `npm install`, `pip install` or a build: that would run unpinned code before anyone agreed. A mod ships what it runs: a dependency-free script, or a bundle committed to its repository (an esbuild output). A `run` that fetches code at start (`npx`, `uv run` with inline dependencies) is the author's choice; the consent dialog shows it verbatim, but those dependencies are not pinned by the commit, and the guide says so.
+
+### Installing, pinning, checking and updating
+
+**Sources.** The "Install mod" dialog takes:
+
+- `owner/repo[@ref][#subdir]`, meaning GitHub (ADR 0033's shorthand);
+- a github.com URL, including `…/tree/<ref>/<subdir>`;
+- any git URL the user's `git` can fetch (`https://`, `ssh://`, scp-like, `file://` for tests), with optional ref and folder fields.
+
+The UI parses the shorthand into `{ url, ref, subdir }`; the daemon gets those three fields. Command transports (`ext::`, `fd::`) are refused, as `coqo-git`'s clone already does.
+
+**Fetching** uses the user's own `git` through `coqo-git` (ADR 0034): never prompting, with the user's credential helpers and SSH agent, so private repositories work and Coqo never sees a credential. Coqo keeps one bare clone per repository under `repos/`. A fetch changes nothing but that clone.
+
+**Install:**
+
+1. `git fetch` the ref (default: the remote's default branch) into the bare clone. Resolve it to a 40-character commit.
+2. Read `coqo-mod.toml` at that commit (`git show <commit>:<subdir>/coqo-mod.toml`). Validate it. Nothing is extracted or run yet.
+3. Show the consent dialog (below) with the commit, its date and the manifest.
+4. On "Install", export the folder with `git archive <commit> -- <subdir>` into `store/<id>/<commit12>/` through ADR 0033's extractor rules: no absolute paths, no `..`, no symlinks, hard links or devices, at most 64 MiB and 20,000 files. The executable bit is kept. The folder is made read-only. Submodules and LFS files are not included.
+5. Write the lock entry with the source, the pin and the grant, atomically.
+
+**What is reused from ADR 0033:** the `owner/repo[@ref][#subdir]` shorthand, the idea of finding mods on GitHub (as topic search, not marketplaces), pinning to a full commit, the extractor's rules and caps, the read-only store, `mod-data` kept across updates, the lock with source, pin and grant, the repository-id check on github.com, the moved-tag warning, "offered, never applied", one previous version kept for rollback, and "installs are global, a repository never installs". **Not reused:** the tarball download through the GitHub API (git fetch replaces it, so any host works and private repositories use the user's git credentials), content mods, WASM, release assets and minisign (a process mod runs from its pinned source; there is no binary to sign), marketplaces and `.coqo/mods.toml` recommendations.
+
+**Repository identity.** For github.com sources, coqod records the repository's numeric id (`GET /repos/{owner}/{repo}`, unauthenticated, the updater's HTTPS client, generic User-Agent) at install, and checks it before an update. If `owner/repo` now names a different repository (a transfer, a rename, repo-jacking), the update is refused. When the API doesn't answer (a private repository, rate limits), the check is skipped and the update dialog says so.
+
+**Never updated by itself.** No auto-update, no "update on start", no floating branch. The pin moves only when the user applies an update, and always to one specific commit.
+
+**The upstream check** reads, never changes:
+
+- `git fetch` of the tracked ref into the bare clone, at daemon start (after 60 s), then every 24 h, and on "Check now". The setting `mods.check_for_updates` (default on) turns the timed checks off. The mod's own process is not involved.
+- **Commits behind:** `git rev-list --count <pin>..<tracked head>`, limited to the mod's folder when it has a `subdir` (`-- <subdir>`). Shown as "12 commits behind main".
+- **A tag:** when the mod tracks a tag, Coqo looks for the highest SemVer tag and shows "v1.4.0 available, 12 commits". A tag that now points at a different commit than when it was installed is a loud warning.
+- **History rewritten:** when the pin is no longer an ancestor of the tracked head, the card says "main no longer contains the pinned commit" and the count is not shown.
+- **Review on the host:** "Review changes" opens the compare view from the pin to the upstream head in the browser:
+  - GitHub (github.com and signed-in GitHub Enterprise hosts): `{web}/{owner}/{repo}/compare/{pin}...{head}`;
+  - GitLab: `{web}/{path}/-/compare/{pin}...{head}`;
+  - Gitea and Forgejo: `{web}/{owner}/{repo}/compare/{pin}...{head}`.
+  The host's kind and web URL come from `coqo-githost` (github.com and gitlab.com by name, other hosts from the signed-in code host accounts). The URL builders move into `coqo-githost` next to the `blob_url` that lives in `coqod::pr_attach` today. For an unknown host, the card shows the range (`a1b2c3d..9f8e7d6`) with a copy button.
+
+**Update** is a user action that always shows what changes first:
+
+- the new commit (short SHA, date, subject) and the commit count;
+- whether `run`, `permissions` or `tools` changed, shown as a diff. Any change there needs fresh consent, exactly like turning the mod on for the first time;
+- whether contributions (tabs, panes, commands, status items) were added or removed;
+- the repository-id check result and any warning (moved tag, rewritten history);
+- "Review changes" (the compare link) next to "Update".
+
+Applying exports the new commit into the store, moves the pin, keeps the old pin as `previous`, removes older store folders, and restarts the mod. **Roll back** puts `previous` back the same way. Its grant was given before, so it needs consent again only when it differs from the current grant.
+
+### Browsing mods on GitHub
+
+**Settings → Mods → Browse** lists GitHub repositories with the topic `coqo-mods`. Publishing a mod means adding that topic to its repository. There is no index or marketplace of Coqo's own.
+
+- **Where it runs:** in coqod, like every other GitHub call, so the UI never holds a token. `coqo-githost`'s GitHub client gains `search_repositories(query, page)`: `GET /search/repositories?q=topic:coqo-mods <text>&sort=stars&order=desc&per_page=30&page=<n>` on `api.github.com`. github.com only in v1; GitHub Enterprise hosts are not searched.
+- **The protocol:** `mods/search { text?, page? }` → `{ results, total, authenticated, rateLimited? }`. Each result: `fullName`, `description`, `stars`, `pushedAt`, `htmlUrl`, `defaultBranch`, `archived`, and `installed` (`{ id, commit }` when a lock entry's git source has the same `RemoteKey`). `rateLimited` is `{ resetAt }`.
+- **The query** is `topic:coqo-mods` plus the text the user typed in the Browse field, and nothing else. Coqo never adds anything about the user's workspaces, repositories, files or installed mods to it. Text is cut at 100 characters; GitHub qualifiers the user types (`user:acme`) are allowed, since the user wrote them.
+- **Authentication:** when the user has a github.com account in Settings → Code hosts, coqod sends that account's token (from the keychain, through `coqo-githost`'s `TokenSource`), which gives 30 searches a minute. Otherwise the request is anonymous: 10 a minute. A rate-limited answer comes back as `rateLimited`, and the page says "GitHub's search limit was reached. Try again in 40 s", adding "Signing in to GitHub in Code hosts raises the limit." when the search was anonymous. Never an error toast.
+- **Load:** the UI waits 400 ms after the last keystroke before searching. coqod keeps each `(text, page)` answer for 60 s and sends at most one search at a time.
+- **No trust is implied.** The Browse view says, above the results: "Mods are made by their authors. Coqo doesn't review them. Look at the code before you install one." Each result links to its repository (`htmlUrl`) so the user can read the code first. Archived repositories are shown with a badge.
+- **Picking one** fills the install dialog with `owner/repo` and checks it: the same flow as typing it. It resolves to an exact commit, reads `coqo-mod.toml` at that commit before anything runs, shows what runs and the permissions, asks for consent and pins. A repository without a root `coqo-mod.toml` says so, and the user can add `#folder`.
+
+**Local folders** are for development. "Load from folder" records the path; the mod runs in place, is shown as "local, unpinned", has no upstream check, and its files are never copied. "Restart" reads the manifest again. A change to `api`, `run`, `permissions` or `tools` puts it in `needs_consent`, as for any mod.
+
+### Trust and permissions
+
+**A process mod runs as the user and is not sandboxed.** It can read and change any file the user can, use the network, start programs, and read `coqod.token` and talk to the daemon directly. Coqo can't prevent that, and the consent dialog says it in one plain sentence. The permission gate below is a contract that keeps well-behaved mods honest and makes their reach visible. It is not a security boundary against a malicious mod. The boundary is the user's decision to install it, which is why installs are pinned, consent is explicit, and updates are reviewed.
+
+**Enforced by Coqo:** the protocol methods a mod may call through its stdio channel. coqod checks each call against the allowlist for the mod's `api` and its granted `coqo` permissions, and answers anything else with `MOD_FORBIDDEN` before any handler runs.
+
+| Permission | Shown as | Methods (api 1) |
+|---|---|---|
+| `workspace.read` | workspace files | `workspace/list`, `workspace/get`, `fs/list`, `fs/stat`, `fs/read`, `fs/find`, `fs/changes` (topic), `search/run`, `symbols/search` |
+| `git.read` | git | `git/status`, `git/untracked`, `git/diff`, `git/diffFiles`, `git/log`, `git/branches`, `git/blame`, `git/commitDetails`, `git/worktrees`, `git/changes` (topic) |
+| `agents.read` | agent chats | `sessions/list`, `sessions/get`, `sessions/changes` (topic) |
+| `editor.read` | open files and selection | `editor/getContext` |
+| `keychain` | keychain | `mod/secretGet`, `mod/secretSet`, `mod/secretDelete`: the OS keychain under the key `mod.<id>.<name>` only |
+| `edits.propose` | **propose changes** | `mod/proposeEdit`, `mod/withdrawProposal` (below) |
+| `workspace.write` | **change workspace files** | `fs/create`, `fs/rename`, `fs/copy`, `fs/delete` (to the trash only), `fs/restore`, and `mod/writeFile` (below) |
+| `git.write` | **stage and commit** | `git/stage`, `git/unstage`, `git/commit` (not `amend`) |
+| `questions.write` | **questions in your code** | `mod/createQuestion`, `mod/closeQuestion` (below) |
+| `alerts.raise` | **alerts** | `mod/raiseAlert`, `mod/resolveAlert` (below) |
+
+The maintainer decided on 2026-12-05 that api 1 has writes, each its own permission. The rules for them:
+
+- **`edits.propose`: nothing is written without the user.** A mod proposes new text for one or more files (`mod/proposeEdit { workspace, title, files: [{ path, text } | { path, delete: true }] }` → `{ proposal }`). coqod keeps the proposal with a hash of each file's current text. It uses the skeleton's review path: the UI shows it in the shared `DiffView` through a `ProposalDiffSource` (modelled on `SkeletonDiffSource`: old side the file as it is now, open buffers included; new side the proposal), with **Accept** and **Reject**. Accept writes each file through `Buffers::write_whole`, as an approved skeleton's stubs are written: an open buffer gets it as a tracked, revertible change, a buffer with unsaved edits or a file changed on disk since the proposal is refused (`SAVE_CONFLICT`) and the proposal is marked stale ("This file changed since the proposal"). The mod hears `edit/resolved { proposal, outcome: "accepted" | "rejected" | "stale" | "withdrawn" }`. A proposal opens as a tab when the mod answers a user's gesture with the action `open_proposal`; otherwise it raises Coqo's own alert, "<Mod name> proposes a change to 2 files", which opens it. At most 10 open proposals per mod; each at most 50 files and 4 MiB.
+- **`workspace.write`: inside the roots, never `.git/`.** `mod/writeFile { workspace, path, text }` replaces a file's text (or creates the file) through `Buffers::write_whole`, with the same refusals as above, so an editor showing the file sees the change and can revert it. Changes are recorded with a new buffer origin, `OriginKind::Mod` (id: the mod's id), so provenance and the change list say which mod made them. The other writes use the fs methods as the file tree does. `fs/delete` with `permanent` is refused: a mod's deletes go to the trash and `fs/restore` brings them back.
+- **Path checks, in the gate, before any handler:** every path a write names must resolve (after `..` and symlinks) inside one of that workspace's roots, and must not have a `.git` component (the folder, or a worktree's `.git` file), a `.coqo` component (workspace settings and run configs) or a `.claude` component (the harness's project config, see the Claude policy below). Refused calls are `MOD_FORBIDDEN` with the reason. The fs routes' own root check stays as a second line.
+- **`git.write`:** stage, unstage and commit what is staged. The user's hooks run as for any commit. `amend` is refused. No push, fetch, pull, clone, discard, stash, reset, switch, branch creation or deletion, worktree changes, or anything that talks to a remote.
+- **`questions.write`:** `mod/createQuestion` pins a question or a note to code, as an agent's `ask_question` and `annotate` do, through the questions service (`kind`, `body`, `options`, `severity`, 1 to `MAX_ANCHORS` anchors in one workspace). The question's author is the mod: the questions service gains a mod author next to agent sessions, and its card shows the mod's name. The user's answer, or a dismissal, reaches the mod as `question/answered { question, answer? }`; no agent is prompted. `mod/closeQuestion` closes one of the mod's own. At most 50 open per mod.
+- **`alerts.raise`:** each mod that has it gets an alert source, contributed at start as `mod.<id>` with the mod's name as its title, so every alert it raises is marked with the mod's name in the alert center and in OS notifications. `mod/raiseAlert { key, workspace?, level, title, body?, link? }` and `mod/resolveAlert { key }` go through `coqo.alerts@1`; raising under the same key replaces the alert. `link` is a file of a workspace (path, line) or one of the mod's own tabs (`{ tab, params }`, a new `AlertLink` kind). At most 20 open alerts per mod, and at most 10 raised a minute; beyond that `MOD_BUSY`. A mod's alerts are resolved when it is turned off or removed.
+- **Not in api 1, and never allowlisted at any api:** `secrets/*`, `codehosts/*`, `settings/set`, `update/*`, `sessions/prompt`, `questions/ask`, `questions/reply` and every other method that drives an agent session, `agents/*`, `terminal/*`, `mcp/*`, and `buffer/*` (the replica protocol; mods write through `mod/writeFile`). A test in coqod pins this.
+- **Not in api 1:** the git methods above that aren't allowed, and permanent deletes. They may come later, each with its own review.
+- `keychain` is the mod's own namespace. It can't name or read Coqo's keys (code host tokens, API keys). Values never go to logs.
+- Allowlisted calls are dispatched to the daemon's own router in-process, as the daemon would serve the UI. So a mod sees every workspace, not one.
+- **Limits:** at most 64 calls in flight and 32 subscriptions per mod. Over that: `MOD_BUSY`.
+
+**Declared and shown only:** `network` hosts, `processes`, `files`. Coqo can't check them. They tell the user what the author says the mod does.
+
+**The Claude policy (PLAN §7.3) holds.** No allowlisted method touches agent credentials or drives an agent. Mod questions go to the user, not to an agent. Mod writes can't touch `.claude/` in a workspace, the harness's own config, so a mod can't add Claude Code hooks or settings through Coqo. The mod's environment carries no Claude or API keys. Coqo passes nothing from `~/.claude`, never hands a mod the `claude` binary or a session's MCP token, and the sample and the docs say that a mod that reads Claude credentials, wraps `claude` or proxies its traffic breaks Coqo's rules. Coqo can't technically stop a process that runs as the user from doing so, which is part of the consent sentence.
+
+**Consent.** Shown when a mod is installed, turned on for the first time, or its consent hash changed. It lists:
+
+1. the name, id, version, source (repository, short commit and date, or "local, unpinned" and the path);
+2. **what runs**, verbatim: `node main.js` in `<folder>`;
+3. the sentence: "Runs as you. It can read and change your files and use the network like any program you start. Coqo only limits what it asks Coqo for.";
+4. what it asks Coqo for, in two groups: **"It can change"** first, the write permissions (`edits.propose`, `workspace.write`, `git.write`, `questions.write`, `alerts.raise`) as chips in the warn tone (sand) with one line each saying what they allow; then **"It can read"**, the read permissions as neutral chips;
+5. what it says it uses (network hosts, programs, files, as chips);
+6. what it adds: tabs, panes, commands, status items, and **tools for agents** by name and description.
+
+"Turn on" records the consent hash the dialog showed. If the manifest changed in between, the daemon refuses with `MOD_CONSENT_MISMATCH` and the dialog reloads. Secrets are never shown or stored in the lock, the manifest or the logs.
+
+### The protocol
+
+Two channels. Both are JSON-RPC 2.0. The types live in `crates/protocol` and the schema test generates `protocol/schema/coqo-mod.schema.json` and `protocol/ts/coqo-mod.ts` for mod authors, next to the existing files.
+
+#### UI ↔ coqod: `mods/*`
+
+All daemon token only (`Access::daemon()`). Session tokens never reach them.
+
+| Method | Kind | What it does |
+|---|---|---|
+| `mods/list` | request | Every mod: id, name, version, description, source, pin and upstream, state, problems, consent info, contributions |
+| `mods/changes` | topic | `{ generation }` when the list or any state changed; the UI lists again |
+| `mods/inspect` | request | `{ source }` → the plan: resolved commit and date, manifest, problems, consent info and hash. Fetches for git sources; extracts and runs nothing |
+| `mods/install` | request | `{ source, enable, consentSha256? }`: store and lock (git) or record the path (local); turns it on when `enable` and the hash matches |
+| `mods/enable`, `mods/disable` | request | `{ id, consentSha256 }` / `{ id }` |
+| `mods/remove` | request | `{ id, keepData }`: stop, delete the store folders and the lock entry, and `mod-data` unless kept |
+| `mods/restart` | request | `{ id }`: also clears `crashed` and reads a local mod's manifest again |
+| `mods/log` | topic | `{ id }` → log lines, the ring's backlog first |
+| `mods/checkUpdates` | request | `{ id? }`: fetch now; results arrive in `mods/list` |
+| `mods/updatePlan` | request | `{ id, commit? }` → what an update changes (above) |
+| `mods/update` | request | `{ id, commit, consentSha256? }` |
+| `mods/rollback` | request | `{ id }` |
+| `mods/view` | topic | `{ mod, view, kind, workspace, params }` → view updates (below) |
+| `mods/event` | request | `{ instance, id, kind, value?, values }` → `{ action? }` |
+| `mods/runCommand` | request | `{ mod, command, workspace? }` → `{ action? }` |
+| `mods/statusItems` | topic | The status items' current content, per mod |
+| `mods/search` | request | `{ text?, page? }` → GitHub repositories with the topic `coqo-mods` (Browsing mods on GitHub) |
+| `mods/proposals` | topic | Open proposed edits per mod: id, mod, workspace, title, files |
+| `mods/proposal` | request | `{ proposal }` → each file's current and proposed text, for the `ProposalDiffSource` |
+| `mods/resolveProposal` | request | `{ proposal, accept }`: Accept writes (or reports the stale files), Reject drops it |
+
+Error codes 2801–2810: `MOD_UNKNOWN`, `MOD_INVALID`, `MOD_CONSENT_MISMATCH`, `MOD_NOT_RUNNING`, `MOD_TIMEOUT`, `MOD_FETCH_FAILED`, `MOD_EXISTS`, `MOD_REPOSITORY_CHANGED`, `MOD_FORBIDDEN`, `MOD_BUSY`.
+
+#### coqod ↔ mod: stdio
+
+Newline-delimited JSON: one JSON-RPC message per line, UTF-8, `\n`. Not LSP's `Content-Length` framing: one line is easier in every language, and ACP and MCP stdio use it too.
+
+coqod → mod:
+
+| Message | Kind | Params → result |
+|---|---|---|
+| `initialize` | request, 10 s | `{ api, coqo: { version }, mod: { id, dir, dataDir }, granted: [...], methods: [...], primitives: [...] }` → `{ api }`. `methods` and `primitives` are what this Coqo allows and draws, for feature checks |
+| `shutdown` | request, 2 s | → `{}` |
+| `view/open` | notification | `{ instance, view, kind: "tab" \| "pane", workspace, params }` |
+| `view/close` | notification | `{ instance }` |
+| `view/event` | request, 10 s | `{ instance, id, kind, value?, values }` → `{ action? }` |
+| `command/run` | request, 30 s | `{ command, workspace? }` → `{ action? }` |
+| `tool/call` | request, 120 s | `{ tool, workspace, args }` → `{ text, json?, isError? }` |
+| `coqo/event`, `coqo/subscriptionEnded` | notification | Events of the mod's subscriptions, as on the daemon socket |
+| `edit/resolved` | notification | `{ proposal, outcome }` (`edits.propose`) |
+| `question/answered` | notification | `{ question, answer? }`: answered or dismissed (`questions.write`) |
+
+mod → coqod:
+
+| Message | Kind | Params |
+|---|---|---|
+| `view/render` | notification | `{ instance, tree, title? }`: replaces the instance's tree (and a tab's title) |
+| `status/set` | notification | `{ item, text, tone?, icon?, tooltip?, onClick? }`; `text: ""` hides it |
+| `log` | notification | `{ level: "error" \| "warn" \| "info" \| "debug", message }` |
+| an allowlisted method | request | Its protocol params → its protocol result |
+| `coqo/subscribe`, `coqo/unsubscribe` | request | An allowlisted topic, as on the daemon socket |
+| `mod/secretGet`, `mod/secretSet`, `mod/secretDelete` | request | `{ name }` / `{ name, value }` / `{ name }`, with `keychain` |
+| `mod/proposeEdit`, `mod/withdrawProposal` | request | With `edits.propose` (Trust and permissions) |
+| `mod/writeFile` | request | `{ workspace, path, text }`, with `workspace.write` |
+| `mod/createQuestion`, `mod/closeQuestion` | request | With `questions.write` |
+| `mod/raiseAlert`, `mod/resolveAlert` | request | With `alerts.raise` |
+
+- **A view instance** is one `(mod, view, workspace, params)`. coqod opens it when the first UI subscription to `mods/view` for that key arrives, and closes it (`view/close`) when the last one goes. Two windows on the same workspace showing the same pane share one instance: the mod renders once and coqod sends the tree to every subscriber. A window's own state (typed text, scroll, expanded rows) stays in that window.
+- **View updates:** `mods/view`'s first event is the current state; then every change. An event is `{ instance, state, tree?, title?, message? }` with `state` one of `loading`, `ready`, `off`, `stopped`, `crashed`, `failed`, `needs_consent`, `missing`. coqod keeps only the latest tree per instance and sends at most one update per 50 ms per instance, so a mod rendering in a loop costs one frame, not a queue. coqod doesn't parse trees: it checks the limits and passes them on as JSON.
+- **Limits:** a tree at most 1 MiB of JSON, 5,000 nodes and depth 32 (coqod checks size and counts; a tree over a limit is dropped, logged, and the view shows "This view is too large to show"). Any line from the mod at most 4 MiB. Event ids at most 256 bytes. Strings in a tree at most 64 KiB each, longer ones cut by the renderer.
+- **A mod's crash** sets every instance's state to `crashed` or `stopped`. When it comes back, coqod sends `view/open` again for every instance still subscribed.
+- **Actions from results.** `view/event` and `command/run` may answer with one action, which the UI performs in the window the click came from. A mod can't open, focus or change anything on its own, only in answer to the user's gesture.
+
+### The view tree
+
+A tree is one node. Every node is an object with a `type`. Children are in `children`. Field names are camelCase. Unknown fields are ignored.
+
+| `type` | Fields | Draws as |
+|---|---|---|
+| `stack` | `children`, `direction` (`vertical` default, `horizontal`), `gap` (`none`, `small`, `normal` default) | A column or a row |
+| `section` | `title`, `children`, `collapsed` (initial), `actions` (buttons) | A titled group that folds, like the sidebar's groups |
+| `heading` | `text`, `level` (1–3) | A heading |
+| `text` | `text`, `tone`, `mono` | A paragraph, selectable |
+| `markdown` | `text` | Markdown through `coqo_ui::text`; no remote images; links follow `open_url`'s rules |
+| `code` | `text`, `language` | A code block with Coqo's syntax colours |
+| `badge` | `text`, `tone` | A small pill |
+| `progress` | `value` (0–1; absent is indeterminate), `label` | A bar, or the spinner |
+| `list` | `children` (rows), `empty` (text when no rows) | A list of rows |
+| `row` | `key`, `title`, `detail`, `description`, `icon`, `status`, `badges`, `onClick`, `actions`, `children` (rows), `expanded` | A one-line row: status dot, icon, title, detail right-aligned, badges, hover actions. Rows with `children` are a tree |
+| `table` | `columns` (`id`, `title`, `align`), `rows` (`key`, `cells`: column id → string or badge, `onClick`) | A table |
+| `empty` | `icon`, `title`, `text`, `action` (a button) | An empty state, centred |
+| `button` | `id`, `label`, `style` (`primary`, `secondary` default, `danger`), `icon`, `disabled`, `action` | A raised button |
+| `input` | `id`, `value`, `placeholder`, `multiline`, `secret` | A text field |
+| `select` | `id`, `options` (`value`, `label`), `value` | A dropdown |
+
+- `tone` is `default`, `muted`, `ok`, `warn`, `error` or `info`, drawn with the theme's sage, sand, rose and blue. `status` on a row is `ok`, `warn`, `error`, `info` or `running` (a spinner). A mod never sets a colour, a font or a size.
+- A tree is a "tree" by nesting rows. There is no separate tree node.
+- `heading`, `section` titles, row titles and table cells are one line, with an ellipsis and the full text in a tooltip (the compact UI rule).
+
+**Actions** are objects with a `type`:
+
+| `type` | Fields | Does |
+|---|---|---|
+| `event` | `id` | Sends `view/event` to the mod with this id |
+| `open_file` | `path`, `line`, `column` | Opens a file of the view's workspace at a 1-based line; `path` relative to its first root, or absolute inside one of its roots. Anything else is refused and logged |
+| `open_diff` | `path` or `commit`, `root` | A working-tree diff of a path, or a commit's diff, in the shared diff view |
+| `open_url` | `url` | Opens `https` or `http` in the browser. The URL is in the tooltip |
+| `open_tab` | `tab`, `params` | Opens one of the mod's own tabs |
+| `open_proposal` | `proposal` | Opens one of the mod's own proposed edits for review (`edits.propose`) |
+| `command` | `id` | Runs one of the mod's own commands. Never a core command in api 1 |
+
+A button's or a row's `onClick` is an action. A button with only an `id` and no `action` sends `{ "type": "event", "id": <id> }`.
+
+**Events.** `view/event` carries the `id`, a `kind` (`click`, `submit` for Enter in a single-line input, `change` for a select), the input's or select's `value`, and `values`: the current value of every `input` and `select` in that view, by id, from the window that sent it. So a form is inputs plus a button, and the mod reads `values` on the button's event.
+
+**Input state.** The UI keeps what the user typed, by `id`, across renders. A render whose `value` for that id differs from the previous render's replaces the text; the same `value` leaves what the user typed alone. Expanded rows and folded sections are kept by `key` and `title` the same way.
+
+**Robustness: a mod can never crash the UI.**
+
+- The UI parses each node on its own. A node with an unknown `type`, or a known one with a wrong field type, is skipped. Its siblings still draw.
+- The view shows a muted footer, "Coqo skipped 2 parts of this view", with the reasons in its tooltip and in the UI's log. An unknown `type` usually means the mod targets a newer Coqo.
+- An unknown action `type` makes the button disabled, with the reason in its tooltip.
+- Strings are drawn as text only. Nothing is interpreted as markup except `markdown`.
+- Limits are checked again in the UI. Parsing and laying out a 1 MiB tree stays under one frame budget (a test measures it).
+- The renderer is tested with arbitrary JSON (proptest) and must never panic.
+
+Example, the pane from the manifest above:
+
+```jsonc
+// mod → coqod
+{ "jsonrpc": "2.0", "method": "view/render", "params": { "instance": 7, "tree":
+  { "type": "list", "empty": "No deploys yet", "children": [
+    { "type": "row", "key": "1042", "title": "api  v1.42", "detail": "2m ago", "status": "ok",
+      "onClick": { "type": "open_tab", "tab": "dashboard", "params": { "deploy": 1042 } } },
+    { "type": "row", "key": "1043", "title": "web  v3.7", "detail": "failing", "status": "error",
+      "actions": [ { "type": "button", "id": "retry:1043", "label": "Retry" } ] } ] } } }
+// coqod → mod, after a click on Retry
+{ "jsonrpc": "2.0", "id": 12, "method": "view/event",
+  "params": { "instance": 7, "id": "retry:1043", "kind": "click", "values": {} } }
+```
+
+This replaces the plan's `{ "list": [ { "row": … } ] }` shape with a `type` field, so one unknown node can be skipped without rejecting the tree.
+
+### UI integration
+
+- **The mod list** comes from `mods/list` and `mods/changes`. For each mod that is on, the UI registers its panes, commands and status items. When it goes off or is removed, they are unregistered. `SidebarPanes` and the command registry get an `unregister`/`remove` for this.
+- **`ModTab`**: one tab kind, `mod`, registered once. Its saved state is `{ mod, tab, params }`, its de-duplication key is the same triple. Restoring always builds a `ModTab`, never `None`, so a tab keeps its place when its mod is off, crashed or missing, and comes back when the mod does:
+  - off: "Deploys is turned off" with "Open Mods settings";
+  - missing: "The mod acme.deploys isn't installed";
+  - crashed or stopped: "Deploys stopped" with the last log lines folded and **Restart**;
+  - failed or needs consent: the reason and "Open Mods settings".
+  The tab's title is the manifest's, or the latest `title` the mod rendered.
+- **`ModPane`**: one view type, registered per pane as `mod:<id>:<pane>` with order `100 + order`, so mod panes come after Coqo's own. It shows the window's workspace and resubscribes when the window switches workspace. It has the same states as the tab.
+- **Commands**: id `mod.<id>.<command>`, so `keybindings.toml` can bind them. Category is the mod's name. A command with `tab` opens that tab; any other runs `mods/runCommand` and performs the returned action.
+- **Status items**: `Slots::register` in `StatusBarStart` or `StatusBarEnd`, id `mod:<id>:<item>`, order `100 + order`. Text, tone, icon and tooltip from `mods/statusItems`; a click performs `onClick`.
+- **MCP tools**: each tool of a running mod is added to `McpToolService` as `<id with dots as _>__<name>` (`acme_deploys__recent_deploys`), with the mod's id as the provider. `tool/call` goes to the mod with the agent's workspace. Tools leave the list when the mod stops, so `mcp/toolsChanged` tells bridges. `McpToolService` gets a remove for this.
+- **Settings → Mods** (board 8): a page with a "Mods" heading, a **Browse** button and an **Install mod** primary button (a menu: "From a git repository…", "From a local folder (development)…"). Browse opens the search list in the page (above). One card per mod: name, a **PROCESS** kind badge (the board's CORE and WASM badges don't exist in this design), the on/off switch, the one-line description, and the permission chips: write permissions in the warn tone (sand) first, then read permissions, then the declared ones, marked as declared. Under it, one line for the source: `github.com/acme/coqo-deploys · a1b2c3d · 30 Nov · 12 commits behind main`, with **Review changes**, **Update…** and, in an overflow menu, **Check now**, **Roll back to <commit>**, **Show log**, **Restart** and **Remove**. A local mod's line is `local, unpinned · ~/code/scratchpad-mod`. A crashed or failed mod shows its reason on the card.
+- The log opens a read-only tab (`mod-log`, state `{ mod }`), following `mods/log`.
+- **Proposed edits** open in a tab of kind `mod-proposal` (state `{ proposal }`): the shared `DiffView` with a `ProposalDiffSource`, titled "<Mod name>: <title>", with **Accept** and **Reject** in its header. A resolved or vanished proposal restores as a closed state, not as a diff.
+
+### The sample mod
+
+`examples/mods/git-glance/`, id `example.git-glance`, in **JavaScript for Node, one file, no dependencies**.
+
+- **Why Node:** it is the runtime most developers already have, JSON is native, there is nothing to build, and Coqo will install a pinned Node for users who don't have one (#688). One dependency-free `main.js` is also the shape we recommend: nothing to `npm install`, so the pinned commit is exactly what runs. Python with uv was the alternative; it is as good for users, but a JS sample can use the generated `coqo-mod.ts` types through JSDoc.
+- **What it shows, with no network:**
+  - a pane, "Recent", listing the workspace's last 20 commits (`git/log`), each opening its diff (`open_diff`);
+  - a tab, "Glance", with the changed files as a table (`git/status`), each opening the file, and a search field and button (`search/run`) whose results open files at their line;
+  - a command, "Git glance: Open", that opens the tab;
+  - a status item with the number of changed files;
+  - a tool for agents, `recent_commits`;
+  - a **Stage** button on each changed file in the tab (`git/stage`), to show a write;
+  - it subscribes to `git/changes` and renders again when the repository changes.
+- It needs `git.read`, `workspace.read` and `git.write`, and declares no network.
+- **It is the end-to-end fixture** (below), and the authoring guide in `docs/mods/` walks through it. Its README and the guide say how to publish a mod: a public repository with `coqo-mod.toml` at its root (or a folder users name with `#folder`), and the `coqo-mods` topic, so it shows in Browse.
+
+### Testing
+
+Following [docs/testing.md](../testing.md): wait on the state you assert, never sleep, isolate every test, nothing from the network.
+
+- **Manifest, lock, consent hash** (`coqo-mods`): unit tests, including every validation rule and a round trip of the lock.
+- **Store and pinning**: tests against a local bare repository made in the test (`file://`), never the network: install, the extractor's refusals (symlinks, `..`, caps), behind counts, rewritten history, moved tags, update and rollback. The GitHub repository-id check is behind a trait with a fake.
+- **Renderer** (`coqo-ui`): a GPUI test per primitive and action; skipped nodes and the footer; input state across renders; the 1 MiB budget; proptest over arbitrary JSON, which must never panic.
+- **Write gates** (`coqod --test it mods::writes`), each permission on its own, with the fake mod: without the permission every write method is `MOD_FORBIDDEN` and nothing changes on disk, in git, in questions or in alerts; with it, the write lands. Paths outside the roots (absolute, `..`, a symlink pointing out), with a `.git` component (including a worktree's `.git` file), `.coqo` or `.claude` are refused and the file is untouched; `fs/delete` with `permanent` and `git/commit` with `amend` are refused. `mod/writeFile` into an open buffer is a revertible change with the `mod` origin, and into a buffer with unsaved edits is `SAVE_CONFLICT`. Proposals: accept writes, reject doesn't, a file changed after the proposal makes it stale, the mod hears each outcome. Questions: the answer reaches the mod, no agent is prompted. Alerts: marked with the mod's source and name, replaced by key, rate-limited, resolved when the mod is turned off.
+- **Host** (`coqod --test it mods::`): a fake mod, `coqod-fake-mod`, a Rust test binary in `crates/coqod/src/bin/` driven by a script the test writes (what to answer, when to crash, an oversized tree, a slow answer, stdout noise). Covers the handshake, restart and backoff to `crashed`, protocol violations, the environment allowlist, shutdown, fan-out to two subscribers, coalescing, every limit, the permission gate (allowed, not granted, never allowlisted), and the routes.
+- **UI**: `ModTab` restore in every state, `ModPane` registration and workspace switch, palette commands, status items, the Settings page and the consent dialog, all against a test daemon with the fake mod.
+- **End to end with the sample mod**: one test in `coqod --test it mods::sample` installs `examples/mods/git-glance` from a local bare repository, turns it on, opens its pane on a fixture repository and waits for the commits; then a click opens a diff. It needs `node` 18 or newer on `PATH`, and skips with the reason when there is none, like the real-server tests. The CI runners have Node, so it runs there.
+- **Browse:** `coqo-githost`'s search against its fake GitHub server (127.0.0.1, as the inbox tests do): the query sent (only the topic and the typed text), the token sent when an account exists and not otherwise, rate limits mapped to `rateLimited`, the cache. The UI test uses a test daemon whose search answers come from the same fake.
+- **Pins:** a test lists every allowlisted method and fails if one is not a real route, is a topic where a method was expected, or matches the never-allowlisted list.
+
+### Versioning
+
+- **`api`** is the major version of everything a mod sees: the manifest, the stdio messages, the view tree, the action set and the allowlist. Coqo supports a range; today `1..=1`.
+- **Within api 1, only additive changes:** new optional fields, new primitives, new actions, new allowlisted methods, new permissions. A mod checks `initialize`'s `primitives` and `methods` before using something new; an older Coqo skips unknown nodes, as above.
+- **Allowlisted protocol methods freeze their shapes for mods.** The schema test writes their params and results into `coqo-mod.schema.json`, so a change to one shows up in that file's diff. A change that isn't additive needs a new `api`, or an adapter in the mod host that keeps the api 1 shape.
+- A breaking change is api 2. Coqo keeps api 1 working for at least one minor release after api 2 ships, and Settings says which mods need updating.
+
+### Out of scope for v1
+
+- WASM mods, webviews, content-only mods.
+- Mods changing the editor surface or core features: the editor, in-code cards, gutter markers, the rail, the chat, the skeleton review, decorations, anything that runs in every frame.
+- Core commands as actions. Git writes beyond stage, unstage and commit; permanent deletes; writes to settings, sessions or the raw buffer protocol.
+- A marketplace, an index of Coqo's own, ratings, reviews; searching other hosts than github.com; repository recommendations (`.coqo/mods.toml`); per-workspace enabling.
+- Automatic updates of any kind.
+- Release assets, prebuilt binaries and signatures.
+- Running `npm install` or any build step.
+- A `coqo mod` CLI.
+
+## Consequences
+
+- PLAN §5 gets a short "Mods" paragraph pointing here; §8 gains `<data>/mods/` and `<data>/mod-data/`; §10 gains `crates/mods` and `examples/mods/`.
+- New crate `crates/mods` (`coqo-mods`): the manifest, the lock, the consent hash and the store (fetch, export, upstream checks). No GPUI, no daemon types. coqod's host lives in `crates/coqod/src/mods/`; the UI side in `crates/coqo/src/mods/`; the renderer in `crates/ui/src/modview/`. coqo-ui gains a dependency on `coqo-protocol` for the view-tree types.
+- `SidebarPanes`, the command registry and `McpToolService` gain removal. `blob_url` moves from `coqod::pr_attach` into `coqo-githost`, next to new `compare_url` and `commit_url`. `coqo-githost`'s GitHub client gains `search_repositories`. Buffers gain `OriginKind::Mod`; the questions service gains a mod author; alerts gain a mod-tab `AlertLink`; each mod with `alerts.raise` contributes an alert source.
+- The schema test generates two more files for mod authors.
+- Once a mod depends on an allowlisted method, its shape is a public API. That is a cost on every change to those methods, and the reason the allowlist starts small, and every write is its own permission.
+- Users must decide whether to trust a mod's author; Coqo makes that decision visible (pinned source, commit, what runs, what it asks for) and never moves it for them.
+
+## Open questions for the maintainer
+
+Decided on 2026-12-05: process mods and honest consent as written (WASM later), global enabling, no core commands as actions, and writes in api 1, each its own permission.
+
+1. **Folders that writes never touch.** `.git`, plus `.coqo` (workspace settings and run configs) and `.claude` (the harness's config), which this ADR added. Also: deletes go to the trash only, and commits can't amend. Confirm or loosen.
+2. **Using the user's GitHub token** for the repository-id check of private repositories. v1 doesn't send it.

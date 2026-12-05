@@ -1,6 +1,6 @@
 # 46. Remove the mod system
 
-- **Status:** Accepted
+- **Status:** Accepted; partly superseded by [0055](0055-process-mods.md) (the "no extension point" decision: process mods are back as an extension point for third parties; features stay ordinary crates)
 - **Date:** 2026-11-29
 - **Issue:** #485. Supersedes [ADR 0033](0033-mods-from-github.md). Amends [ADR 0014](0014-editor-tools-and-mod-tools.md), [0018](0018-git-mod-and-protocol.md), [0023](0023-commands-and-keybindings.md), [0025](0025-search-mod.md) and [0032](0032-settings.md) where they describe mod packaging, mod commands and tools, or mod settings.
 
