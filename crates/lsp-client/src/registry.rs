@@ -734,6 +734,11 @@ pub struct Runtime {
     /// The managed runtime (`jdk`, `25`) Coqo installs when the user has
     /// none that qualifies (#687): a missing one then blocks nothing.
     pub provided_by: Option<(String, String)>,
+    /// The server runs on it from its `PATH` (`#!/usr/bin/env node`, gopls
+    /// calling `go`): when the user has none that qualifies, Coqo's goes
+    /// first on the server's `PATH`, and is installed before the server
+    /// starts (#688, [`crate::lang::tools`]).
+    pub on_path: bool,
 }
 
 impl Runtime {
@@ -743,6 +748,7 @@ impl Runtime {
             name: name.to_owned(),
             min_major,
             provided_by: None,
+            on_path: false,
         }
     }
 
@@ -751,6 +757,14 @@ impl Runtime {
     pub fn provided_by(mut self, name: &str, version: &str) -> Self {
         self.provided_by = Some((name.to_owned(), version.to_owned()));
         self
+    }
+
+    /// Coqo installs managed runtime `name` at `version` when the user has
+    /// none that qualifies, and the server runs with its `bin/` first on
+    /// its `PATH` ([`Runtime::on_path`]).
+    pub fn provided_on_path(mut self, name: &str, version: &str) -> Self {
+        self.on_path = true;
+        self.provided_by(name, version)
     }
 
     /// `java >= 25`.
@@ -1217,9 +1231,20 @@ impl ServerDef {
         program: &Path,
         cx: &ConfigContext<'_>,
     ) -> Vec<crate::runtimes::Requirement> {
-        self.prepare
+        let mut out: Vec<crate::runtimes::Requirement> = self
+            .prepare
             .map(|f| f(self, program, cx))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let path = std::env::var_os("PATH");
+        out.extend(crate::lang::tools::requirements(self, path.as_deref()));
+        out
+    }
+
+    /// Whether an instance may need something provided before it starts:
+    /// a [`ServerDef::prepare`] function, or a runtime Coqo puts on its
+    /// `PATH` ([`Runtime::on_path`]).
+    pub fn may_need(&self) -> bool {
+        self.prepare.is_some() || self.runtime.as_ref().is_some_and(|r| r.on_path)
     }
 
     /// The user brings it: `label`, and its docs at `url`.
@@ -1244,14 +1269,25 @@ impl ServerDef {
     ///
     /// Why the server cannot run, from its launch function.
     pub fn launched(&self, program: &Path, cx: &ConfigContext<'_>) -> Result<Launch, String> {
-        match self.launch {
-            Some(f) => f(self, program, cx),
-            None => Ok(Launch {
+        let launch = match self.launch {
+            Some(f) => f(self, program, cx)?,
+            None => Launch {
                 program: program.to_path_buf(),
                 args: self.args.clone(),
                 env: self.env.clone(),
-            }),
+            },
+        };
+        // Coqo's Node.js or Go, when the server runs on it (#688).
+        if self.runtime.as_ref().is_some_and(|r| r.on_path) {
+            let path = std::env::var_os("PATH");
+            return Ok(crate::lang::tools::with_runtime_path(
+                self,
+                launch,
+                cx.data_dir,
+                path.as_deref(),
+            ));
         }
+        Ok(launch)
     }
 
     /// Its configuration for one instance: [`ServerDef::configure`]'s, else

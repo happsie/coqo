@@ -62,6 +62,7 @@ pub mod kotlin;
 pub mod php;
 pub mod python;
 pub mod rust;
+pub mod tools;
 pub mod web;
 
 use std::path::Path;
@@ -83,6 +84,7 @@ pub fn alternatives() -> Vec<(&'static str, &'static [&'static str])> {
 pub fn runtime_recipes() -> Vec<crate::runtimes::RuntimeRecipe> {
     let mut out = Vec::new();
     out.extend(jdk::runtime_recipes());
+    out.extend(tools::runtime_recipes());
     out
 }
 

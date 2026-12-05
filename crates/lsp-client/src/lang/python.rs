@@ -152,6 +152,12 @@ fn python_option() -> ServerOption {
     .user_only()
 }
 
+/// Python 3, through the user's uv or Python; Coqo's uv when there is
+/// neither, and uv fetches a Python when there is none (#688).
+fn python() -> Option<Runtime> {
+    Some(Runtime::new("python", Some(3)).provided_by(super::tools::UV, super::tools::UV_VERSION))
+}
+
 /// basedpyright's definition.
 pub fn basedpyright() -> ServerDef {
     ServerDef::new(
@@ -180,7 +186,7 @@ pub fn basedpyright() -> ServerDef {
             ],
             bin: "basedpyright-langserver".into(),
         },
-        Some(Runtime::new("python", Some(3))),
+        python(),
     )
 }
 
@@ -211,7 +217,7 @@ pub fn pyright() -> ServerDef {
             version: PYRIGHT_VERSION.into(),
             bin: "pyright-langserver".into(),
         },
-        Some(Runtime::new("node", Some(18))),
+        super::web::node(),
     )
 }
 
@@ -235,7 +241,7 @@ pub fn ruff() -> ServerDef {
             packages: vec![PipPackage::pinned(RUFF, RUFF_VERSION, RUFF_WHEELS)],
             bin: "ruff".into(),
         },
-        Some(Runtime::new("python", Some(3))),
+        python(),
     )
 }
 
