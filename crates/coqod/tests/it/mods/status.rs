@@ -234,3 +234,102 @@ async fn status_items_set_for_a_workspace_are_that_workspaces_until_it_closes() 
     assert_eq!(by_workspace(now), expect(&[(None, "all"), (Some(c), "")]));
     d.stop().await;
 }
+
+/// The mod's Coqo lines that start with `prefix`.
+fn said<'a>(lines: &'a [mm::ModLogLine], prefix: &str) -> Vec<&'a str> {
+    lines
+        .iter()
+        .filter(|l| l.text.starts_with(prefix))
+        .map(|l| l.text.as_str())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_status_flood_is_dropped_past_20_a_second_and_said_once() {
+    let env = Env::new();
+    let d = env.start().await;
+    let mut items = Items::follow(&d).await;
+    // 2,000 in a tight loop, then a line that follows them on its stdout.
+    let script = tools_script(vec![
+        json!({ "notify": {
+            "method": "status/set",
+            "params": { "item": "count", "text": "flood" },
+            "count": 2000,
+        } }),
+        json!({ "log": { "level": "info", "message": "flooded" } }),
+    ]);
+    super::host::turn_on(&d, &tools_mod(&env, &script)).await;
+    let lines = log_until(&d, "me.tools", |l| l.iter().any(|l| l.text == "flooded")).await;
+    assert_eq!(
+        said(&lines, "Dropped"),
+        ["Dropped `status/set`: it sent more than 20 in a second. \
+          Coqo drops the rest and says so only this once."],
+    );
+    // The first ones landed.
+    items.until(|i| texts(i) == [("count", "flood")]).await;
+    d.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_values_are_for_open_workspaces_only_and_bounded() {
+    use coqo_protocol::methods::workspace::{self as wsm, WorkspaceParams};
+
+    let env = Env::new();
+    let mut config = super::test_host();
+    config.status_workspaces = 2;
+    let d = env.start_with(config).await;
+    let mut ids = Vec::new();
+    for name in ["a", "b", "c", "closed"] {
+        let dir = env.tmp.path().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        ids.push(open(&d, &dir).await.id);
+    }
+    let [a, b, c, closed] = [&ids[0], &ids[1], &ids[2], &ids[3]];
+    d.client
+        .request::<wsm::Close>(WorkspaceParams { id: closed.clone() })
+        .await
+        .unwrap();
+    let mut items = Items::follow(&d).await;
+
+    let script = tools_script(vec![
+        set(json!({ "item": "count", "text": "nope", "workspace": "ws-never-opened" })),
+        set(json!({ "item": "count", "text": "closed", "workspace": closed.0 })),
+        set(json!({ "item": "count", "text": "a-1", "workspace": a.0 })),
+        set(json!({ "item": "count", "text": "b-1", "workspace": b.0 })),
+        // A third workspace is over the limit of 2; A again is not.
+        set(json!({ "item": "count", "text": "c-1", "workspace": c.0 })),
+        set(json!({ "item": "count", "text": "a-2", "workspace": a.0 })),
+        set(json!({ "item": "count", "text": "big",
+            "onClick": { "type": "command", "id": "x".repeat(9000) } })),
+        set(json!({ "item": "count", "text": "all" })),
+    ]);
+    super::host::turn_on(&d, &tools_mod(&env, &script)).await;
+    let now = items
+        .until(|i| {
+            let mut t = texts(i);
+            t.sort_unstable();
+            t == [("count", "a-2"), ("count", "all"), ("count", "b-1")]
+        })
+        .await;
+    assert!(
+        now.iter().all(|i| i.workspace.as_ref() != Some(&c.0)),
+        "{now:#?}"
+    );
+    let lines = log_until(&d, "me.tools", |l| said(l, "Refused").len() == 4).await;
+    let mut refused = said(&lines, "Refused");
+    refused.sort_unstable();
+    let mut want = vec![
+        "Refused `status/set` for `count`: workspace `ws-never-opened` isn't open".to_owned(),
+        format!(
+            "Refused `status/set` for `count`: workspace `{}` isn't open",
+            closed.0
+        ),
+        "Refused `status/set` for `count`: it is set for 2 workspaces already; at most 2"
+            .to_owned(),
+        "Refused `status/set` for `count`: its `onClick` is 9026 bytes of JSON; at most 8192"
+            .to_owned(),
+    ];
+    want.sort_unstable();
+    assert_eq!(refused, want);
+    d.stop().await;
+}

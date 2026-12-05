@@ -85,7 +85,7 @@ use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
 pub use api::{ApiServer, MAX_IN_FLIGHT, MAX_SUBSCRIPTIONS, ModApi};
-pub use conn::{CallError, ModConn, ModHandler, NoHandler};
+pub use conn::{CallError, EVENTS_QUEUED_BYTES, MAX_QUEUED_BYTES, ModConn, ModHandler, NoHandler};
 pub use dispatch::ModDispatch;
 pub use git::{GitHubIds, RepositoryIds};
 pub use host::{ENV_ALLOWLIST, Host, HostConfig, ManagedRuntimes, env_allowed, resolve_program};
