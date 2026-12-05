@@ -561,6 +561,11 @@ impl Navigator {
             Answer::Superseded => return,
             Answer::Failed(message) => {
                 self.peek_at = None;
+                let dirs: Vec<_> = roots(&origin.workspace, None, window, cx)
+                    .dirs()
+                    .cloned()
+                    .collect();
+                let message = readable_error(&message, &dirs);
                 self.show_notice(
                     NavNotice {
                         text: format!("Could not find the {}: {message}", kind.noun()).into(),
@@ -621,12 +626,20 @@ impl Navigator {
                 if locations.is_empty() && !quiet {
                     // Never nothing: what failed, or why the server knows
                     // nothing (#516).
+                    // The row's reason first (#694): it says what to do; the
+                    // server's own error, cleaned, after it.
                     let noun = kind.noun();
-                    let text = match (problems.first(), said) {
-                        (Some(p), _) => {
-                            format!("Could not find the {noun}: {}: {}", p.server, p.message)
-                        }
-                        (None, Some(said)) => format!("No {noun} found. {said}"),
+                    let dirs: Vec<_> = roots(&origin.workspace, None, window, cx)
+                        .dirs()
+                        .cloned()
+                        .collect();
+                    let error = problems
+                        .first()
+                        .map(|p| format!("{}: {}", p.server, readable_error(&p.message, &dirs)));
+                    let text = match (said, error) {
+                        (Some(said), Some(error)) => format!("No {noun} found. {said} ({error})"),
+                        (Some(said), None) => format!("No {noun} found. {said}"),
+                        (None, Some(error)) => format!("Could not find the {noun}: {error}"),
                         (None, None) => format!("No {noun} found"),
                     };
                     self.peek_at = None;
@@ -1058,6 +1071,57 @@ fn request(
         })),
     };
     fut
+}
+
+/// A server's error as a notice says it (#694): without the client's
+/// "the server failed: " and the JSON-RPC code at its end ("(0)"), and with
+/// `file:` URIs as paths, relative to the workspace root they are in.
+pub fn readable_error(message: &str, dirs: &[(RootId, PathBuf)]) -> String {
+    static CODE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\s*\(-?\d+\)$").expect("valid"));
+    static URI: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"file://[^\s'\x22,;)]+").expect("valid"));
+    let mut text = message.trim();
+    while let Some(rest) = text.strip_prefix("the server failed: ") {
+        text = rest.trim_start();
+    }
+    let text = CODE.replace(text, "");
+    URI.replace_all(&text, |c: &regex::Captures| {
+        let uri = &c[0];
+        let path = PathBuf::from(percent_decode(&uri["file://".len()..]));
+        let relative = dirs
+            .iter()
+            .find_map(|(_, root)| path.strip_prefix(root).ok())
+            .filter(|rest| !rest.as_os_str().is_empty());
+        match relative {
+            Some(rest) => rest.display().to_string(),
+            None => path.display().to_string(),
+        }
+    })
+    .into_owned()
+}
+
+/// `%XX` escapes decoded; anything else as it is.
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && let (Some(h), Some(l)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            )
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The absolute paths of `workspace`'s roots, for previews from disk.
@@ -1627,6 +1691,30 @@ mod preview_tests {
     use coqo_protocol::methods::lsp::{Pos, TextRange};
 
     use super::*;
+
+    #[test]
+    fn server_errors_read_without_codes_or_uris() {
+        let dirs = vec![(RootId(1), PathBuf::from("/home/u/shop"))];
+        assert_eq!(
+            readable_error(
+                "the server failed: no package metadata for file file:///home/u/shop/a/main%20x.go (0)",
+                &dirs,
+            ),
+            "no package metadata for file a/main x.go"
+        );
+        assert_eq!(
+            readable_error(
+                "the server failed: boom in file:///opt/lib/x.go (-32603)",
+                &dirs
+            ),
+            "boom in /opt/lib/x.go"
+        );
+        // Nothing to clean: as it is.
+        assert_eq!(
+            readable_error("no answer within 30s", &dirs),
+            "no answer within 30s"
+        );
+    }
 
     fn at(root: RootId, path: &str, line: u32) -> Location {
         Location {
