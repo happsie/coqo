@@ -211,12 +211,7 @@ async fn the_sample_mod_installs_pinned_and_works_end_to_end() {
         .unwrap();
     assert_eq!(info.pin.as_ref().unwrap().commit, commit);
     d.wait_state(ID, ModState::Running).await;
-    let store = env
-        .data()
-        .join("mods")
-        .join("store")
-        .join(ID)
-        .join(&commit[..12]);
+    let store = env.data().join("mods").join("store").join(ID).join(&commit);
     assert_eq!(
         std::fs::read(store.join("main.js")).unwrap(),
         std::fs::read(sample().join("main.js")).unwrap(),

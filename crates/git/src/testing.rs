@@ -158,3 +158,40 @@ pub fn bare(dir: &Path) -> PathBuf {
     );
     dir.canonicalize().expect("canonical bare repository")
 }
+
+/// A commit that only a fork of `upstream` has, served by `upstream`'s URL
+/// by its id all the same, as GitHub serves any commit of a fork network:
+/// `work` (whose history `upstream` has) commits `path` with `contents` on
+/// a branch it pushes only to a new bare fork in `fork`; `upstream` then
+/// borrows the fork's objects (`objects/info/alternates`) and answers a
+/// request for any object id. `work` is back on the branch it was on.
+pub fn fork_only_commit(
+    work: &Fixture,
+    upstream: &Path,
+    fork: &Path,
+    path: &str,
+    contents: &str,
+) -> String {
+    let fork = bare(fork);
+    let fork_url = fork.to_str().expect("UTF-8 path");
+    work.git(&["switch", "-q", "-c", "only-in-the-fork"]);
+    work.write(path, contents);
+    let commit = work.commit_all("only in the fork");
+    work.git(&["push", "-q", fork_url, "only-in-the-fork"]);
+    work.git(&["switch", "-q", "-"]);
+    work.git(&["branch", "-q", "-D", "only-in-the-fork"]);
+    let objects = fork.join("objects");
+    std::fs::write(
+        upstream.join("objects/info/alternates"),
+        format!("{}\n", objects.to_str().expect("UTF-8 path")),
+    )
+    .expect("write the alternates");
+    let out = Command::new("git")
+        .arg(format!("--git-dir={}", upstream.display()))
+        .args(["config", "uploadpack.allowAnySHA1InWant", "true"])
+        .env("LC_ALL", "C")
+        .output()
+        .expect("run git config");
+    assert!(out.status.success(), "git config failed");
+    commit
+}

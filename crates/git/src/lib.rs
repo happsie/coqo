@@ -265,6 +265,32 @@ impl Repo {
     }
 }
 
+/// Whether `dir` is a git directory: a repository's `.git` folder, a bare
+/// repository (`.bare` in the bare-repository-and-worktrees layout), or a
+/// linked worktree's own folder under `worktrees/`, by what is in it
+/// (`HEAD`, `objects`, `refs`). A work tree's top folder isn't one.
+pub fn is_git_dir(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) && gix::discover::is_git(dir).is_ok()
+}
+
+/// The folder `core.hooksPath` points git's hooks at, for the repository
+/// `dir` is in, made absolute: a relative one is from the work tree's top
+/// (the git dir of a bare repository), where git runs hooks. `None` when it
+/// isn't set, isn't from a trusted config file, or `dir` is in no
+/// repository.
+pub fn hooks_path(dir: &Path) -> Option<PathBuf> {
+    let repo = gix::discover(dir).ok()?;
+    let path = repo
+        .config_snapshot()
+        .trusted_path("core.hooksPath")
+        .ok()??;
+    if path.is_absolute() {
+        return Some(path);
+    }
+    let base = repo.workdir().unwrap_or_else(|| repo.git_dir());
+    Some(base.join(path))
+}
+
 /// Check a repository-relative path: `/`-separated, relative, no `.` or
 /// `..` components, no `.git`.
 pub fn check_path(path: &str) -> Result<()> {

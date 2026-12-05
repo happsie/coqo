@@ -52,7 +52,7 @@ use futures_util::StreamExt as _;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::{ModConn, ModWrites, checked_path, lock, refused, rel_of, shown, to_value};
+use super::{Intent, ModConn, ModWrites, checked_path, lock, refused, rel_of, shown, to_value};
 use crate::alerts::NewAlert;
 use crate::buffers::WholeWrite;
 use crate::walkthroughs::current_text;
@@ -202,7 +202,8 @@ impl ModWrites {
         let Ok(root) = self.root(&info.workspace, file.root).await else {
             return true;
         };
-        if checked_path(&root, &root, &file.path, false).as_ref() != Ok(&held.real) {
+        if checked_path(&root, &root, &file.path, false, Intent::Propose).as_ref() != Ok(&held.real)
+        {
             return true;
         }
         if services.buffers.is_dirty(&info.workspace, &held.real) == Some(true) {
@@ -275,7 +276,7 @@ impl ModWrites {
                     )));
                 }
             };
-            let real = checked_path(&root, &root, &f.path, false)
+            let real = checked_path(&root, &root, &f.path, false, Intent::Propose)
                 .map_err(|reason| refused(name, EDITS_PROPOSE, reason))?;
             let rel = rel_of(&root, &real);
             if held.iter().any(|h: &Held| h.real == real) {

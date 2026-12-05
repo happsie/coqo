@@ -191,7 +191,8 @@ impl OrchestratorTool for ListProjects {
             "The projects you can reach in Coqo, each with its git worktrees: branch, path, \
              changed-file count, and the agent sessions working in it with their state. From a \
              Home chat that is every project the user added to Coqo; from any other chat, its \
-             own project. Use it to find where work can go or who is already on it.",
+             own project. Use it to find where work can go or who is already on it, before you \
+             create a worktree or start an agent.",
             json!({ "type": "object", "additionalProperties": false, "properties": {} }),
         )
     }
@@ -278,7 +279,8 @@ impl OrchestratorTool for ListAgents {
             "The agent sessions open in the projects you can reach, with state (and why, when \
              one waits or failed), title, project, branch and the session that started each. \
              `mine: true` lists only the agents this chat started. Use `agent_status` for one \
-             agent's details.",
+             agent's details. An agent that waits is waiting for the user: its questions and \
+             reviews are the user's to answer, never yours.",
             json!({
                 "type": "object",
                 "additionalProperties": false,
@@ -456,7 +458,9 @@ impl OrchestratorTool for AgentStatusTool {
             "One agent session in your reach in detail: state and why, project, branch, the \
              status line it last set, its acceptance criteria with evidence, the changed-file \
              count of its worktree and where its skeleton stands. Use it to check on an agent \
-             before telling the user, or before merging its work.",
+             before telling the user, or before pushing or merging its work: only a settled \
+             agent's (done or idle, nothing waiting for the user, a clean worktree). Don't \
+             poll it; Coqo wakes this chat with a note when an agent is done or waits.",
             json!({
                 "type": "object",
                 "required": ["session"],

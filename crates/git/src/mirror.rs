@@ -302,6 +302,25 @@ impl Mirror {
         }
     }
 
+    /// A branch or tag of the clone that contains `commit` (full name),
+    /// if any: [`Self::is_ancestor`] of every `refs/heads/*` and
+    /// `refs/tags/*` at once (`git for-each-ref --contains`). A commit that
+    /// was fetched by its id alone has none.
+    pub fn ref_containing(&self, commit: &str) -> Result<Option<String>> {
+        crate::cli::check_ref_arg(commit)?;
+        let out = self.local([
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "--contains",
+            commit,
+            "refs/heads/",
+            "refs/tags/",
+        ])?;
+        let name = String::from_utf8_lossy(&out).trim().to_owned();
+        Ok((!name.is_empty()).then_some(name))
+    }
+
     /// How many commits `to` has that `from` hasn't (`git rev-list --count
     /// from..to`), counting only those that change something under `path`
     /// when given.

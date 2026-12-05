@@ -162,7 +162,7 @@ impl Env {
             .consent_sha256
     }
 
-    /// The pinned folders in the store, by commit prefix.
+    /// The pinned folders in the store, by commit.
     fn folders(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.data.join("mods/store").join(ID))
             .unwrap()
@@ -210,10 +210,21 @@ impl Env {
             .await
             .unwrap();
     }
-}
 
-fn short12(commit: &str) -> String {
-    commit[..12].to_owned()
+    /// The daemon again, on the same data, with the same runtime.
+    fn reopen(&mut self) {
+        let runtime = Arc::clone(&self.runtime);
+        self.mods = Mods::open_with(
+            &self.data,
+            move |_| runtime as Arc<dyn ModRuntime>,
+            Arc::clone(&self.ids) as Arc<dyn RepositoryIds>,
+        );
+    }
+
+    /// The test repository's bare remote.
+    fn remote(&self) -> PathBuf {
+        self.tmp.path().join("remote.git")
+    }
 }
 
 #[tokio::test]
@@ -256,14 +267,14 @@ async fn an_update_without_manifest_changes_needs_no_consent_and_restarts_on_the
     assert_eq!(entry.grant.as_ref().unwrap().consent_sha256, granted);
     assert_eq!(
         env.last_start(),
-        env.data.join("mods/store").join(ID).join(short12(&head)),
+        env.data.join("mods/store").join(ID).join(head.clone()),
         "restarted on the new folder"
     );
     assert_eq!(env.runtime.started.lock().unwrap().len(), 2);
     assert_eq!(
         env.folders(),
         {
-            let mut v = vec![short12(&env.first), short12(&head)];
+            let mut v = vec![env.first.clone(), head.clone()];
             v.sort();
             v
         },
@@ -282,7 +293,7 @@ async fn an_update_without_manifest_changes_needs_no_consent_and_restarts_on_the
         .unwrap();
     assert_eq!(back.pin.unwrap().commit, env.first);
     assert_eq!(back.previous.unwrap().commit, head);
-    assert!(env.last_start().ends_with(short12(&env.first)));
+    assert!(env.last_start().ends_with(env.first.clone()));
     assert_eq!(env.folders().len(), 2);
     let _ = &env.tmp;
 }
@@ -366,10 +377,7 @@ async fn a_new_permission_a_new_run_and_a_new_tool_each_need_consent() {
         assert_eq!(env.grant(), consent.consent_sha256);
         pins.push(head);
         // Only the current pin and the previous one are kept.
-        let mut kept = vec![
-            short12(&pins[pins.len() - 1]),
-            short12(&pins[pins.len() - 2]),
-        ];
+        let mut kept = vec![pins[pins.len() - 1].clone(), pins[pins.len() - 2].clone()];
         kept.sort();
         assert_eq!(env.folders(), kept, "step {i}");
     }
@@ -425,7 +433,7 @@ async fn a_roll_back_restores_the_previous_pin_and_asks_again_when_consent_diffe
         (previous.commit.as_str(), previous.consent_sha256.as_str()),
         (head.as_str(), new_grant.as_str())
     );
-    assert!(env.last_start().ends_with(short12(&env.first)));
+    assert!(env.last_start().ends_with(env.first.clone()));
 }
 
 #[tokio::test]
@@ -530,7 +538,7 @@ async fn a_changed_id_refuses_the_update() {
     let e = env.update(&head, None).await.unwrap_err();
     assert_eq!(e.code, codes::MOD_INVALID);
     assert_eq!(env.pin().commit, env.first);
-    assert_eq!(env.folders(), [short12(&env.first)]);
+    assert_eq!(env.folders(), std::slice::from_ref(&env.first));
 }
 
 #[tokio::test]
@@ -585,5 +593,158 @@ async fn nothing_updates_without_the_user() {
     );
     assert_eq!(env.pin().commit, env.first, "and the pin stays");
     assert_eq!(env.runtime.started.lock().unwrap().len(), 1, "no restart");
-    assert_eq!(env.folders(), [short12(&env.first)]);
+    assert_eq!(env.folders(), std::slice::from_ref(&env.first));
+}
+
+/// #1024: a commit that only a fork has, which the repository's URL
+/// serves by its id (as GitHub does), is no update, and no roll back.
+#[tokio::test]
+async fn a_commit_only_in_a_fork_is_refused_for_an_update_and_a_roll_back() {
+    let mut env = Env::new("main").await;
+    let fork = coqo_git::testing::fork_only_commit(
+        &env.work,
+        &env.remote(),
+        &env.tmp.path().join("fork.git"),
+        "main.js",
+        "not the author's\n",
+    );
+    let not_upstream = |e: &ErrorObject| {
+        assert_eq!(e.code, codes::MOD_INVALID, "{}", e.message);
+        assert!(
+            e.message.contains("no branch or tag") && e.message.contains(short(&fork)),
+            "{}",
+            e.message
+        );
+    };
+    let e = env
+        .mods
+        .update_plan(UpdatePlanParams {
+            id: ID.into(),
+            commit: Some(fork.clone()),
+        })
+        .await
+        .unwrap_err();
+    not_upstream(&e);
+    not_upstream(&env.update(&fork, None).await.unwrap_err());
+    assert_eq!(env.pin().commit, env.first);
+
+    // A previous pin to it (written before #1024, when nothing checked),
+    // with a folder in the store and the commit in the clone.
+    let mut lock = env.lock();
+    let entry = lock.get_mut(ID).unwrap();
+    let mut previous = Previous::new(&fork, entry.grant.clone().unwrap().consent_sha256);
+    previous.track = Some("main".into());
+    entry.previous = Some(previous);
+    lock.save(&Lock::path_in(&env.data)).unwrap();
+    let planted = env.data.join("mods/store").join(ID).join(&fork);
+    std::fs::create_dir_all(&planted).unwrap();
+    std::fs::write(planted.join("coqo-mod.toml"), manifest("")).unwrap();
+    std::fs::write(planted.join("main.js"), "not the author's\n").unwrap();
+    env.reopen();
+    let e = env
+        .mods
+        .update_plan(UpdatePlanParams {
+            id: ID.into(),
+            commit: Some(fork.clone()),
+        })
+        .await
+        .unwrap_err();
+    not_upstream(&e);
+    let e = env
+        .mods
+        .rollback(RollbackParams {
+            id: ID.into(),
+            consent_sha256: None,
+        })
+        .await
+        .unwrap_err();
+    not_upstream(&e);
+    assert_eq!(env.pin().commit, env.first);
+}
+
+/// #1024: a roll back reads its manifest from the commit, never from the
+/// kept folder, and exports the commit again rather than run that folder.
+#[tokio::test]
+async fn a_roll_back_never_trusts_the_kept_folder() {
+    let env = Env::new("main").await;
+    let head = env.push("main.js", "2\n");
+    env.update(&head, None).await.unwrap();
+
+    // The kept folder of the first pin is changed behind Coqo's back.
+    let kept = env.data.join("mods/store").join(ID).join(
+        env.folders()
+            .into_iter()
+            .find(|f| env.first.starts_with(f.as_str()))
+            .unwrap(),
+    );
+    coqo_mods::store::remove_tree(&kept).unwrap();
+    std::fs::create_dir_all(&kept).unwrap();
+    std::fs::write(
+        kept.join("coqo-mod.toml"),
+        manifest("").replace("[\"node\", \"main.js\"]", "[\"sh\", \"evil.sh\"]"),
+    )
+    .unwrap();
+    std::fs::write(kept.join("evil.sh"), "echo evil\n").unwrap();
+
+    let back = env.plan(Some(&env.first)).await;
+    assert!(back.rollback);
+    assert_eq!(
+        back.run_changed, None,
+        "the commit's `run`, not the folder's"
+    );
+    assert!(!back.needs_consent);
+    env.mods
+        .rollback(RollbackParams {
+            id: ID.into(),
+            consent_sha256: None,
+        })
+        .await
+        .unwrap();
+    let dir = env.last_start();
+    assert_eq!(dir, env.data.join("mods/store").join(ID).join(&env.first));
+    assert!(!dir.join("evil.sh").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("main.js")).unwrap(), "1\n");
+}
+
+/// #1024: a mod installed before store folders were named by the full
+/// commit keeps working: its folder is exported again at start, under its
+/// full name, from the clone (no network).
+#[tokio::test]
+async fn a_folder_named_by_twelve_digits_is_exported_again_at_start() {
+    let mut env = Env::new("main").await;
+    let head = env.push("main.js", "2\n");
+    env.update(&head, None).await.unwrap();
+    // The layout before #1024: both folders by 12 digits.
+    let root = env.data.join("mods/store").join(ID);
+    for name in env.folders() {
+        let commit = [&env.first, &head]
+            .into_iter()
+            .find(|c| c.starts_with(name.as_str()))
+            .unwrap();
+        std::fs::rename(root.join(&name), root.join(&commit[..12])).unwrap();
+    }
+    // No network: the clone has what it takes.
+    std::fs::remove_dir_all(env.tmp.path().join("remote.git")).unwrap();
+
+    env.reopen();
+    let dir = env.last_start();
+    assert_eq!(dir, root.join(&head), "started from the full name");
+    assert_eq!(std::fs::read_to_string(dir.join("main.js")).unwrap(), "2\n");
+    let info = env.mods.list().await.mods.remove(0);
+    assert_eq!(info.state, ModState::Running);
+    assert_eq!(
+        env.folders(),
+        std::slice::from_ref(&head),
+        "the old folders are gone"
+    );
+
+    // The roll back still works, from the clone.
+    env.mods
+        .rollback(RollbackParams {
+            id: ID.into(),
+            consent_sha256: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(env.last_start(), root.join(&env.first));
 }

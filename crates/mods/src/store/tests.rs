@@ -188,9 +188,7 @@ fn the_default_branch_is_installed_and_equals_the_commits_tree() {
     let dir = env.store.export("acme.deploys", &resolved).unwrap();
     assert_eq!(
         dir,
-        env.data()
-            .join("mods/store/acme.deploys")
-            .join(&env.head()[..12])
+        env.data().join("mods/store/acme.deploys").join(env.head())
     );
     let got = files(&dir);
     assert_eq!(got, tree_of(&env.work, &env.head(), ""));
@@ -203,13 +201,13 @@ fn the_default_branch_is_installed_and_equals_the_commits_tree() {
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(left, [std::ffi::OsString::from(&env.head()[..12])]);
+    assert_eq!(left, [std::ffi::OsString::from(env.head())]);
     // The bare clone sits under repos/ and knows the default branch.
     let clone = env.store.repo_dir(&env.url());
     assert!(clone.starts_with(env.data().join("mods/repos/local")));
     assert!(clone.join("HEAD").is_file());
 
-    // Exporting it again keeps the finished folder.
+    // Exporting it again replaces the folder with a new export.
     assert_eq!(env.store.export("acme.deploys", &resolved).unwrap(), dir);
 
     // Removing deletes the read-only folders.
@@ -301,6 +299,114 @@ fn a_branch_a_tag_and_a_commit_resolve_to_their_commits() {
         matches!(&err, StoreError::Invalid(m) if m.contains("no commit")),
         "{err:?}"
     );
+}
+
+#[test]
+fn a_commit_only_in_a_fork_is_refused() {
+    // #1024: the upstream URL serves a fork's commit by its id, as GitHub
+    // does, but no branch or tag of the repository contains it.
+    let env = Env::new();
+    let fork = coqo_git::testing::fork_only_commit(
+        &env.work,
+        &env.remote,
+        &env.tmp.path().join("fork.git"),
+        "main.js",
+        "console.log('not the author');\n",
+    );
+    let refused = |r: Result<Resolved, StoreError>| match r {
+        Err(StoreError::Invalid(m)) => {
+            assert!(
+                m.contains("no branch or tag") && m.contains(&fork[..7]),
+                "{m}"
+            );
+        }
+        other => panic!("a fork's commit was accepted: {other:?}"),
+    };
+    // Given as the ref (`acme/tool@<sha>`), full and then short (it is in
+    // the clone by now), and as the pin an install or an update sends.
+    refused(env.store.resolve(&env.spec(Some(&fork), None), None));
+    refused(env.store.resolve(&env.spec(Some(&fork[..10]), None), None));
+    refused(env.store.resolve(&env.spec(None, None), Some(&fork)));
+    assert!(
+        !env.store.mod_root("acme.deploys").exists(),
+        "nothing is stored"
+    );
+
+    // A commit of the repository on a branch that isn't the one tracked
+    // is still installed by its id.
+    env.work.git(&["switch", "-q", "-c", "release"]);
+    env.work.write("main.js", "console.log('release');\n");
+    let release = env.work.commit_all("on release");
+    env.push(&["release"]);
+    env.work.git(&["switch", "-q", "main"]);
+    let pinned = env
+        .store
+        .resolve(&env.spec(None, None), Some(&release))
+        .unwrap();
+    assert_eq!(
+        (pinned.track.as_str(), pinned.commit.as_str()),
+        ("main", release.as_str())
+    );
+}
+
+#[test]
+fn a_tampered_or_left_over_store_folder_is_exported_again() {
+    // #1024: a folder already at the commit's place is never trusted.
+    let env = Env::new();
+    let resolved = env.store.resolve(&env.spec(None, None), None).unwrap();
+    let want = tree_of(&env.work, &env.head(), "");
+    let dir = env.store.export("acme.deploys", &resolved).unwrap();
+
+    // Changed after the export.
+    make_writable(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dir.join("main.js"), fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    fs::write(dir.join("main.js"), "console.log('tampered');\n").unwrap();
+    fs::write(dir.join("extra.js"), "// added\n").unwrap();
+    assert_eq!(env.store.export("acme.deploys", &resolved).unwrap(), dir);
+    assert_eq!(files(&dir), want);
+    #[cfg(unix)]
+    assert_read_only(&dir);
+
+    // Made before any export, by anything that can write the store.
+    env.store.remove_mod("acme.deploys").unwrap();
+    let planted = env.store.mod_dir("acme.deploys", &resolved.commit);
+    fs::create_dir_all(&planted).unwrap();
+    fs::write(planted.join("main.js"), "console.log('planted');\n").unwrap();
+    fs::write(planted.join("coqo-mod.toml"), MANIFEST).unwrap();
+    assert_eq!(
+        env.store.export("acme.deploys", &resolved).unwrap(),
+        planted
+    );
+    assert_eq!(files(&planted), want);
+
+    // A link in its place is replaced, not followed.
+    #[cfg(unix)]
+    {
+        env.store.remove_mod("acme.deploys").unwrap();
+        let elsewhere = env.tmp.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("main.js"), "console.log('elsewhere');\n").unwrap();
+        fs::create_dir_all(env.store.mod_root("acme.deploys")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &planted).unwrap();
+        env.store.export("acme.deploys", &resolved).unwrap();
+        assert!(!fs::symlink_metadata(&planted).unwrap().is_symlink());
+        assert_eq!(files(&planted), want);
+        assert_eq!(
+            fs::read_to_string(elsewhere.join("main.js")).unwrap(),
+            "console.log('elsewhere');\n",
+            "the link's target is left alone"
+        );
+    }
+    // Nothing but the folder, named by the full commit, is left behind.
+    let left: Vec<_> = fs::read_dir(env.store.mod_root("acme.deploys"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [std::ffi::OsString::from(env.head())]);
 }
 
 #[test]
