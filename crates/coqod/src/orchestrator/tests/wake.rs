@@ -226,6 +226,80 @@ async fn a_busy_parent_gets_one_merged_note_after_its_turn() {
 }
 
 #[tokio::test]
+async fn permission_requests_never_wake_the_parent_but_done_does() {
+    let t = team().await;
+    let (home, child) = (&t.home.session, &t.child.session);
+    let ask = |n: usize| coqo_agents::PermissionAsk {
+        title: format!("Run command {n}"),
+        tool_call: None,
+        options: vec![agm::PermissionOption {
+            id: "allow-once".into(),
+            name: "Allow once".into(),
+            kind: agm::PermissionOptionKind::AllowOnce,
+        }],
+        questions: Vec::new(),
+    };
+    let mut steps: Vec<Step> = (0..5).map(|n| Step::Permission(ask(n))).collect();
+    // The turn goes on after the requests, so the child isn't done yet.
+    let release = Arc::new(Notify::new());
+    steps.extend(working(&release));
+    t.h.agent.push_turn(steps);
+
+    let mut home_feed = updates(&t.h, home, head(&t.h, home).await).await;
+    let mut child_feed = updates(&t.h, child, head(&t.h, child).await).await;
+    t.h.ui
+        .request::<agm::Prompt>(agm::PromptParams {
+            session: child.clone(),
+            content: vec![agm::ContentBlock::text("Go")],
+        })
+        .await
+        .unwrap();
+    let mut answered = 0;
+    tokio::time::timeout(TIMEOUT, async {
+        while answered < 5 {
+            let update = child_feed.next().await.unwrap().unwrap();
+            if let agm::SessionUpdate::PermissionRequested(r) = update.event {
+                // The state is the child's own, and still visible.
+                assert_eq!(
+                    session_info(&t.h, child).await.state,
+                    agm::AgentState::NeedsPermission
+                );
+                t.h.ui
+                    .request::<agm::RespondPermission>(agm::RespondPermissionParams {
+                        session: child.clone(),
+                        request_id: r.id,
+                        outcome: agm::PermissionOutcome::Selected {
+                            option_id: "allow-once".into(),
+                        },
+                        remember: false,
+                    })
+                    .await
+                    .unwrap();
+                answered += 1;
+            }
+        }
+    })
+    .await
+    .expect("five requests");
+    caught_up(&t.h, &t.alpha.workspace).await;
+    assert!(
+        notes_in(&transcript(&t.h, home).await).is_empty(),
+        "no note for a permission request"
+    );
+
+    // Working, then done: it wakes once, for done.
+    assert_eq!(
+        session_info(&t.h, child).await.state,
+        agm::AgentState::Working
+    );
+    release.notify_one();
+    let notes = next_notes(&mut home_feed).await;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].state, agm::AgentState::Done);
+    assert_eq!(notes_in(&transcript(&t.h, home).await).len(), 1);
+}
+
+#[tokio::test]
 async fn a_closed_parent_is_not_woken() {
     let t = team().await;
     let home = &t.home.session;
