@@ -58,6 +58,9 @@ pub struct BellBadge {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Raised(pub Alert);
 
+/// The id prefix of the alert sources mods contribute (`mod.<id>`).
+pub const MOD_SOURCE: &str = "mod.";
+
 /// The user clicked an alert's OS notification: bring Coqo up and open it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clicked(pub Alert);
@@ -66,6 +69,9 @@ pub struct Clicked(pub Alert);
 pub struct AlertCenter {
     alerts: HashMap<AlertId, Alert>,
     do_not_disturb: bool,
+    /// The display names of the contributed alert sources (`mod.<id>`), as
+    /// `alerts/settings` lists them.
+    sources: HashMap<String, String>,
     /// Sessions whose alerts are being marked read.
     marking: HashSet<SessionId>,
     notifier: Arc<dyn notify::Notifier>,
@@ -134,6 +140,10 @@ impl AlertCenter {
                 Update::Event(event) => this.apply(event.event.clone(), cx),
             }
             this.close_settled();
+            // An alert of a mod not listed yet: ask who it is.
+            if this.alerts.values().any(|a| this.names_unknown_mod(a)) {
+                this.fetch_settings(cx);
+            }
             cx.notify();
         })];
         let (clicks, mut clicked) = mpsc::unbounded();
@@ -152,6 +162,7 @@ impl AlertCenter {
         let mut this = Self {
             alerts: HashMap::new(),
             do_not_disturb: false,
+            sources: HashMap::new(),
             marking: HashSet::new(),
             notifier: notify::default_notifier(),
             shown: HashMap::new(),
@@ -205,13 +216,64 @@ impl AlertCenter {
         self._settings = Some(cx.spawn(async move |this, cx| match settings.await {
             Ok(info) => {
                 this.update(cx, |this, cx| {
-                    this.do_not_disturb = info.settings.do_not_disturb;
+                    this.take_settings(info);
                     cx.notify();
                 })
                 .ok();
             }
             Err(err) => eprintln!("coqo: couldn't read the alert settings: {err}"),
         }));
+    }
+
+    fn take_settings(&mut self, info: am::AlertSettingsInfo) {
+        self.do_not_disturb = info.settings.do_not_disturb;
+        self.sources = info
+            .sources
+            .into_iter()
+            .filter(|s| s.id.starts_with(MOD_SOURCE))
+            .map(|s| (s.id, s.name))
+            .collect();
+    }
+
+    /// Whether `alert` comes from a mod whose name isn't known yet.
+    fn names_unknown_mod(&self, alert: &Alert) -> bool {
+        alert.source.starts_with(MOD_SOURCE) && !self.sources.contains_key(&alert.source)
+    }
+
+    /// The name of the mod that raised `alert`, `None` for a core source.
+    /// A mod not listed (any more) is called by its id, so an alert never
+    /// passes for one of Coqo's own.
+    pub fn mod_name(&self, alert: &Alert) -> Option<String> {
+        let id = alert.source.strip_prefix(MOD_SOURCE)?;
+        Some(
+            self.sources
+                .get(&alert.source)
+                .cloned()
+                .unwrap_or_else(|| id.to_owned()),
+        )
+    }
+
+    /// Notify about a new alert of a mod whose name isn't known: read the
+    /// sources again first, so the notification names it.
+    fn notify_after_fetch(&mut self, alert: Alert, focused: bool, cx: &mut Context<Self>) {
+        let Some(daemon) = Self::daemon(cx) else {
+            self.notify(&alert, focused, cx);
+            return;
+        };
+        let settings = daemon.read(cx).request::<am::GetSettings>(());
+        cx.spawn(async move |this, cx| {
+            let info = settings.await;
+            this.update(cx, |this, cx| {
+                match info {
+                    Ok(info) => this.take_settings(info),
+                    Err(err) => eprintln!("coqo: couldn't read the alert settings: {err}"),
+                }
+                this.notify(&alert, focused, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn apply(&mut self, alert: Alert, cx: &mut Context<Self>) {
@@ -225,7 +287,11 @@ impl AlertCenter {
         if new && alert.is_unread() {
             cx.emit(Raised(alert.clone()));
             let focused = any_window_focused(cx);
-            self.notify(&alert, focused, cx);
+            if self.names_unknown_mod(&alert) {
+                self.notify_after_fetch(alert.clone(), focused, cx);
+            } else {
+                self.notify(&alert, focused, cx);
+            }
         }
         self.alerts.insert(alert.id, alert);
         self.close_settled();
@@ -249,7 +315,7 @@ impl AlertCenter {
         }
         let (clicks, id) = (self.clicks.clone(), alert.id);
         let shown = self.notifier.notify(
-            notify::Notice::of(alert),
+            notify::Notice::from_source(alert, self.mod_name(alert).as_deref()),
             Box::new(move || {
                 clicks.unbounded_send(id).ok();
             }),

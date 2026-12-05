@@ -26,7 +26,14 @@ pub struct Notice {
 
 impl Notice {
     /// The notice for `alert`: its title, and the first line of its body.
+    #[cfg(test)]
     pub fn of(alert: &Alert) -> Self {
+        Self::from_source(alert, None)
+    }
+
+    /// As [`Notice::of`], for an alert raised by the mod `from`: the title
+    /// starts with its name.
+    pub fn from_source(alert: &Alert, from: Option<&str>) -> Self {
         let summary = alert
             .body
             .as_deref()
@@ -40,7 +47,10 @@ impl Notice {
                 }
             });
         Self {
-            title: alert.title.clone(),
+            title: match from {
+                Some(name) => format!("{name}: {}", alert.title),
+                None => alert.title.clone(),
+            },
             summary,
         }
     }
