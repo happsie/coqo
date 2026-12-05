@@ -386,6 +386,8 @@ pub struct FileEditor {
     /// What follows the open session's editor and the global stores for it;
     /// dropped with the session, so reopening doesn't add them twice.
     _session_subscriptions: Vec<Subscription>,
+    /// Lets go of the workspace's diagnostics when the editor is released.
+    _problems_hold: Option<Subscription>,
     /// Subscriptions refused in a row, for [`resume_delay`].
     resume_failures: u32,
 }
@@ -580,6 +582,7 @@ impl FileEditor {
             _unhighlight: None,
             _subscriptions: subscriptions,
             _session_subscriptions: Vec::new(),
+            _problems_hold: None,
             resume_failures: 0,
         };
         this.open(window, cx);

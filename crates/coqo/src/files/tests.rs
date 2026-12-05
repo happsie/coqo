@@ -2734,3 +2734,40 @@ fn the_fold_commands_act_on_the_focused_file_tab() {
     ui.frame(|window, cx| window.dispatch_action(Box::new(FoldImports), cx));
     assert!(folded(&mut ui).is_empty(), "no imports to fold");
 }
+
+#[test]
+fn a_move_still_reaches_the_tabs_when_the_workspace_switches_before_the_reply() {
+    use super::ops::{FileEvent, FileEvents};
+
+    let fixture = Fixture::new();
+    let mut ui = open_ui(&fixture, Some(fixture.project.clone()));
+    ui.wait_for_tree();
+    let tree = ui.tree();
+    let root = ui.rows()[0].root;
+    let (ws, _) = ui.workspace_id();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    ui.cx.update(|cx| {
+        let events = FileEvents::global(cx).expect("file events");
+        cx.subscribe(&events, move |_, event: &FileEvent, _| {
+            log.borrow_mut().push(event.clone())
+        })
+        .detach();
+    });
+    ui.frame(|window, cx| {
+        tree.update(cx, |tree, cx| {
+            tree.rename_then_switch_for_tests(root, "README.md", "GUIDE.md", window, cx)
+        })
+    });
+    ui.wait_for("the move announced", |_| !seen.borrow().is_empty());
+    assert_eq!(
+        seen.borrow()[0],
+        FileEvent::Moved {
+            workspace: ws,
+            root,
+            from: "README.md".into(),
+            to: "GUIDE.md".into(),
+        }
+    );
+    assert!(fixture.project.join("GUIDE.md").is_file());
+}

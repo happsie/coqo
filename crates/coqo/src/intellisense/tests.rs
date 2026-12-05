@@ -628,3 +628,23 @@ fn a_failed_row_says_why_in_its_tooltip() {
     let bare = crate::daemon::DaemonError::Protocol("error".into());
     assert_ne!(super::error_text(&bare), "error");
 }
+
+#[test]
+fn a_workspace_is_followed_until_its_last_view_lets_go() {
+    let mut cx = TestAppContext::single();
+    let bolt = cx.new(|_| super::Bolt::default());
+    let (ws, other) = (WorkspaceId("w".into()), WorkspaceId("x".into()));
+    cx.update(|cx| {
+        let (one, two) = (cx.new(|_| ()).entity_id(), cx.new(|_| ()).entity_id());
+        bolt.update(cx, |b, cx| {
+            b.watch(ws.clone(), one, cx);
+            b.watch(ws.clone(), two, cx);
+            b.watch(other.clone(), one, cx);
+            b.unwatch(&ws, one, cx);
+        });
+        assert!(bolt.read(cx).is_watching(&ws), "one view still holds it");
+        bolt.update(cx, |b, cx| b.unwatch(&ws, two, cx));
+        assert!(!bolt.read(cx).is_watching(&ws), "the last let go");
+        assert!(bolt.read(cx).is_watching(&other));
+    });
+}

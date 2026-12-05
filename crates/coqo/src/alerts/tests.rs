@@ -537,11 +537,33 @@ type Sent = Vec<(super::notify::Notice, Box<dyn FnOnce() + Send>)>;
 #[derive(Default)]
 struct FakeNotifier {
     sent: std::sync::Mutex<Sent>,
+    /// Notifications shown and not yet closed (their handle not dropped).
+    open: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct OpenGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl FakeNotifier {
+    fn open(&self) -> usize {
+        self.open.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl super::notify::Notifier for FakeNotifier {
-    fn notify(&self, notice: super::notify::Notice, on_click: Box<dyn FnOnce() + Send>) {
+    fn notify(
+        &self,
+        notice: super::notify::Notice,
+        on_click: Box<dyn FnOnce() + Send>,
+    ) -> super::notify::Shown {
         self.sent.lock().unwrap().push((notice, on_click));
+        self.open.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::new(OpenGuard(self.open.clone()))
     }
 }
 
@@ -654,7 +676,7 @@ fn clicking_a_notification_opens_the_alerts_chat() {
     // With the window in the background, the alert is notified.
     ui.cx.update(|cx| {
         let center = AlertCenter::global(cx).unwrap();
-        center.read(cx).notify(&alert, false, cx);
+        center.update(cx, |c, cx| c.notify(&alert, false, cx));
     });
     let (notice, click) = fake.sent.lock().unwrap().pop().expect("a notification");
     assert_eq!(notice.title, alert.title);
@@ -664,8 +686,7 @@ fn clicking_a_notification_opens_the_alerts_chat() {
         crate::settings::set_local(cx, crate::settings::ALERTS_SYSTEM_NOTIFICATIONS, false);
         AlertCenter::global(cx)
             .unwrap()
-            .read(cx)
-            .notify(&alert, false, cx);
+            .update(cx, |c, cx| c.notify(&alert, false, cx));
     });
     assert!(fake.sent.lock().unwrap().is_empty());
 
@@ -694,4 +715,48 @@ fn alert_edits_while_disconnected_are_not_applied_locally() {
             "kept to send on connect"
         );
     });
+}
+
+#[test]
+fn a_notification_is_closed_when_its_alert_is_read_or_dismissed() {
+    let provider =
+        ScriptedProvider::new().turn([Step::Permission(ask()), Step::Stop(StopReason::EndTurn)]);
+    let fixture = Fixture::new(&provider);
+    let mut ui = open_ui(&fixture);
+    let ws = ui.workspace().unwrap();
+    let fake = Arc::new(FakeNotifier::default());
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, _| c.set_notifier_for_tests(fake.clone()));
+    });
+    let id = fixture.start_session(&ws);
+    let alert = ui.alert(&id, |a| a.is_unread() && a.kind == AlertKind::NeedsYou);
+
+    // One handle per alert: notifying twice keeps one open.
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, cx| c.notify(&alert, false, cx));
+        center.update(cx, |c, cx| c.notify(&alert, false, cx));
+    });
+    assert_eq!(fake.open(), 1, "one open notification for the alert");
+
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, cx| c.mark_read(vec![alert.id], cx));
+    });
+    assert_eq!(fake.open(), 0, "reading the alert closes its notification");
+
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, cx| {
+            c.alerts.get_mut(&alert.id).unwrap().read = false;
+            c.notify(&alert, false, cx);
+        });
+    });
+    assert_eq!(fake.open(), 1);
+    ui.cx.update(|cx| {
+        let center = AlertCenter::global(cx).unwrap();
+        center.update(cx, |c, cx| c.dismiss(alert.id, cx));
+    });
+    assert_eq!(fake.open(), 0, "dismissing closes it");
 }

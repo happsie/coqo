@@ -48,11 +48,12 @@ use coqo_ui::{
     ActiveTokens as _, Rgb,
     dock::{AnyTab, Dock},
     gpui::{
-        AnyElement, AnyWindowHandle, App, AppContext as _, ClickEvent, ClipboardItem, Context,
-        Entity, FocusHandle, Focusable, FontWeight, Global, InteractiveElement as _, IntoElement,
-        MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollStrategy,
-        SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-        UniformListScrollHandle, WeakEntity, Window, anchored, deferred, div, px, uniform_list,
+        AnyElement, AnyWindowHandle, App, AppContext as _, AsyncWindowContext, ClickEvent,
+        ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
+        InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
+        Pixels, Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+        Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, anchored,
+        deferred, div, px, uniform_list,
     },
     input::{PromptInput, PromptInputEvent},
     widgets::{Icon, TestSupportExt as _, icon, kbd, popover, raised, section_label},
@@ -431,7 +432,10 @@ impl FileTree {
         }
         // A tree closes when the window switches workspaces (the shell
         // builds its panes again): keep what it showed.
-        subscriptions.push(cx.on_release(|this, cx| this.keep_shown(cx)));
+        subscriptions.push(cx.on_release(|this, cx| {
+            this.keep_shown(cx);
+            this.detach_ops();
+        }));
         subscriptions.push(cx.observe_global::<Settings>(|this, cx| {
             // `followed` is cleared by this while auto-reveal is off, so only
             // turning it on reveals again, not any other setting.
@@ -650,8 +654,9 @@ impl FileTree {
             self.history.update(cx, |h, _| h.clear());
             self.toast = None;
             self.followed = None;
-            // What's in flight was the other workspace's.
-            self.ops.clear();
+            // What's in flight was the other workspace's: it still ends, and
+            // tells the tabs (see `run_op`), but leaves this tree alone.
+            self.detach_ops();
             self.undoing = false;
         }
         self.loading.clear();
@@ -1386,9 +1391,41 @@ impl FileTree {
     /// flight. A new one never cancels an earlier one (issue #387): that
     /// one's reply would be dropped, and with it its history entry, the
     /// tree's update and, for an undo, the end of `undoing`.
+    ///
+    /// A reply that finds the tree on another workspace, or gone, still
+    /// announces its move or deletion ([`announce_late`]), so open tabs and
+    /// the recent files follow the change the daemon already made.
     fn run_op(&mut self, task: Task<()>) {
         self.ops.retain(|op| !op.is_ready());
         self.ops.push(task);
+    }
+
+    /// Rename `from` to `to`, then show another workspace before the reply.
+    #[cfg(test)]
+    pub(crate) fn rename_then_switch_for_tests(
+        &mut self,
+        root: RootId,
+        from: &str,
+        to: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rename_entry(root, from.to_owned(), to.to_owned(), window, cx);
+        let mut other = self.workspace.clone().expect("a workspace");
+        other.id = WorkspaceId("another".into());
+        self.set_workspace(Some(other), cx);
+    }
+
+    /// Let the operations in flight run to their end without this tree.
+    fn detach_ops(&mut self) {
+        for op in self.ops.drain(..) {
+            op.detach();
+        }
+    }
+
+    /// Whether the tree shows workspace `id`.
+    fn shows(&self, id: &WorkspaceId) -> bool {
+        self.workspace.as_ref().is_some_and(|w| &w.id == id)
     }
 
     fn create_entry(
@@ -1484,10 +1521,26 @@ impl FileTree {
         });
         self.run_op(cx.spawn_in(window, async move |this, cx| {
             let result = rename.await;
-            this.update_in(cx, |this, window, cx| {
-                this.renamed(workspace, root, &from, &to, result, window, cx)
-            })
-            .ok();
+            let moved = result.as_ref().ok().map(|e| e.path.clone());
+            let (ws, old) = (workspace.clone(), from.clone());
+            let applied = this.update_in(cx, |this, window, cx| {
+                if !this.shows(&workspace) {
+                    return false;
+                }
+                this.renamed(workspace, root, &from, &to, result, window, cx);
+                true
+            });
+            if let (false, Some(to)) = (applied.unwrap_or(false), moved) {
+                announce_late(
+                    FileEvent::Moved {
+                        workspace: ws,
+                        root,
+                        from: old,
+                        to,
+                    },
+                    cx,
+                );
+            }
         }));
     }
 
@@ -1757,10 +1810,25 @@ impl FileTree {
         });
         self.run_op(cx.spawn_in(window, async move |this, cx| {
             let result = delete.await;
-            this.update_in(cx, |this, window, cx| {
-                this.deleted(workspace, target, result, window, cx)
-            })
-            .ok();
+            let gone = result.is_ok();
+            let (ws, deleted) = (workspace.clone(), target.clone());
+            let applied = this.update_in(cx, |this, window, cx| {
+                if !this.shows(&workspace) {
+                    return false;
+                }
+                this.deleted(workspace, target, result, window, cx);
+                true
+            });
+            if !applied.unwrap_or(false) && gone {
+                announce_late(
+                    FileEvent::Deleted {
+                        workspace: ws,
+                        root: deleted.root,
+                        path: deleted.path,
+                    },
+                    cx,
+                );
+            }
         }));
         cx.notify();
     }
@@ -2498,6 +2566,12 @@ impl FileTree {
 }
 
 use coqo_ui::widgets::FluentBuilder as _;
+
+/// Announce `event` for an operation whose tree is gone or shows another
+/// workspace now.
+fn announce_late(event: FileEvent, cx: &mut AsyncWindowContext) {
+    cx.update(|_, cx| FileEvents::announce(event, cx)).ok();
+}
 
 impl Render for FileTree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
