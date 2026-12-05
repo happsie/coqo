@@ -89,9 +89,9 @@ One `panel` card, 18 px padding, from the top:
 
 ## Mods page
 
-`settings/mods.rs` (#929, [ADR 0055](../adr/0055-process-mods.md), board 8), after Language servers (order 40). A header ("Mods", a muted intro line) with **Install mod** (primary). Its menu is a `popup::dropdown` under the button: "From a git repository…" (disabled, tooltip "isn't available yet", until #931) and "From a local folder (development)…" (the OS folder picker). **Browse** is left out until #936.
+`settings/mods.rs` (#929, [ADR 0055](../adr/0055-process-mods.md), board 8), after Language servers (order 40). A header ("Mods", a muted intro line) with **Install mod** (primary). Its menu is a `popup::dropdown` under the button: "From a git repository…" (the git install dialog, below) and "From a local folder (development)…" (the OS folder picker). **Browse** is left out until #936.
 
-One card per mod, `panel_raised`, radius 14, 16 × 14 px padding: name (semibold, muted while the mod is off), a **PROCESS** badge (`surface` mixed 16 % with `blue`), the version (`text_xs`, `text_subtle`), the switch and an overflow menu (`⋯`, the card's one place for actions: Remove now, Show log and Restart from #930, a mod's own settings later). Under them, one line each: the description (`text_sm`, `text_muted`, tooltip), the permission chips, the source line (`text_xs`, `text_subtle`: `local, unpinned · ~/code/x`), and the state when it isn't `running` or `off`: a spinner for `starting`, rose for `crashed` and `failed` with the reason, sand for `needs_consent` with **Review**. A manifest's problems are rose boxes (errors) or sand lines (warnings) under it. **Remove** is two steps: a row on the card ("Remove X?", "Also delete its data", Remove, Cancel); the data is kept unless ticked.
+One card per mod, `panel_raised`, radius 14, 16 × 14 px padding: name (semibold, muted while the mod is off), a **PROCESS** badge (`surface` mixed 16 % with `blue`), the version (`text_xs`, `text_subtle`), the switch and an overflow menu (`⋯`, the card's one place for actions: Remove now, Show log and Restart from #930, a mod's own settings later). Under them, one line each: the description (`text_sm`, `text_muted`, tooltip), the permission chips, the source line (`text_xs`, `text_subtle`: `local, unpinned · ~/code/x`, or `github.com/acme/coqo-deploys · a1b2c3d · 30 Nov` for a pinned git mod, the year added when it isn't this one), and the state when it isn't `running` or `off`: a spinner for `starting`, rose for `crashed` and `failed` with the reason, sand for `needs_consent` with **Review**. A manifest's problems are rose boxes (errors) or sand lines (warnings) under it. **Remove** is two steps: a row on the card ("Remove X?", "Also delete its data", Remove, Cancel); the data is kept unless ticked.
 
 Chips: what it can change first, in sand ("propose changes", "change workspace files", "stage and commit", "questions in your code", "alerts"), then what it can read in `surface_strong` ("workspace files", "git", "agent chats", "open files and selection", "keychain"), then what it says it uses ("network: host", "starts processes", "files: path"), quieter, and marked as declared in their tooltips. Every chip's tooltip says what it allows.
 
@@ -99,6 +99,15 @@ The page follows `mods/changes`. The switch turns a mod off with `mods/disable`;
 
 ![The Mods page, dark](screenshots/mods-settings-dark.png)
 ![The Mods page, light](screenshots/mods-settings-light.png)
+
+**From a git repository** (#931) opens a popup card like the consent dialog (560 px, over the 45 % scrim): "Install from a git repository", one muted line ("Coqo fetches it with your git and pins one commit…"), then the fields on `ground` with a `border` hairline, radius 9, each with a `text_xs` muted label above: **Repository** (full width; `owner/repo[@ref][#folder]`, a github.com URL including `…/tree/<ref>/<folder>`, or any git URL), and side by side **Branch, tag or commit** and **Folder**, both optional and winning over what the repository field says. **Check** (primary) and **Cancel**; Enter in any field checks, Escape closes. While it fetches, a sand spinner and "Fetching…" sit left of the buttons. A source that doesn't parse, a fetch that fails, or a commit that isn't a mod (no `coqo-mod.toml` there, errors in it, a symlink, over the caps) is said in a rose box in the card, which stays open.
+
+A good Check closes it and opens the consent dialog for that commit: the title is "Install <name>?", and a `ground` row under it says **Commit** (muted) and `a1b2c3d · 30 Nov · <subject>` (one line, the full id and subject in the tooltip). The rest is #929's content unchanged, with "in <folder>" naming the store folder it will run from. The buttons are **Cancel**, **Install** (raised: installs it off) and **Install and turn on** (primary: sends the hash shown). Both install the commit shown, even if the branch moved since.
+
+![Install from a git repository, dark](screenshots/mods-settings-git-dark.png)
+![Install from a git repository, light](screenshots/mods-settings-git-light.png)
+![The consent dialog of a git install, dark](screenshots/mods-settings-git-consent-dark.png)
+![The consent dialog of a git install, light](screenshots/mods-settings-git-consent-light.png)
 
 ## Screenshots
 

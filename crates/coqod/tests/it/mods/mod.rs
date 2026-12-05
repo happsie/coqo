@@ -184,6 +184,7 @@ impl Daemon {
                 source: local(dir),
                 enable,
                 consent_sha256: hash.map(str::to_owned),
+                commit: None,
             })
             .await
     }
@@ -525,8 +526,9 @@ async fn remove_deletes_the_data_unless_kept() {
 async fn bad_sources_install_nothing() {
     let env = Env::new();
     let d = env.start().await;
+    // A transport that runs a command is refused before git runs.
     let git = ModSource::Git(GitSource {
-        url: "https://github.com/acme/mod.git".into(),
+        url: "ext::sh -c touch% /tmp/coqo-pwned".into(),
         reference: None,
         subdir: None,
     });
@@ -543,9 +545,21 @@ async fn bad_sources_install_nothing() {
             source: git,
             enable: false,
             consent_sha256: None,
+            commit: None,
         })
         .await;
     assert_eq!(code(&install), Some(mcodes::MOD_INVALID));
+    // A repository that isn't there.
+    let missing = ModSource::Git(GitSource {
+        url: format!("file://{}", env.tmp.path().join("nothing.git").display()),
+        reference: None,
+        subdir: None,
+    });
+    let r = d
+        .client
+        .request::<mm::Inspect>(InspectParams { source: missing })
+        .await;
+    assert_eq!(code(&r), Some(mcodes::MOD_FETCH_FAILED));
 
     let relative = ModSource::Local(LocalSource {
         path: "mods/a".into(),
@@ -712,3 +726,5 @@ async fn session_tokens_are_forbidden() {
     drop(agent);
     d.stop().await;
 }
+
+mod git;

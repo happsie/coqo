@@ -44,6 +44,7 @@ mod cli;
 mod diff;
 mod history;
 mod log;
+mod mirror;
 mod patch;
 mod refs;
 mod remote;
@@ -69,9 +70,12 @@ pub use cli::Commit;
 pub use diff::{ChangedFile, DiffLine, FileDiff, FileSide, Hunk, LineKind, Side};
 pub use history::{HistoryOptions, SearchField, SearchOptions};
 pub use log::{CommitDetails, EdgeKind, GraphEdge, GraphRow, LogCommit, LogOptions, LogPage};
+pub use mirror::{CommitInfo, Mirror, RemoteRefs, TreeEntry};
 pub use patch::LineSelection;
 pub use refs::{Branch, Stash};
-pub use remote::{Cloned, Fetched, PullMode, Pulled, PushTarget, Pushed, is_ssh_url, redact};
+pub use remote::{
+    Cloned, Fetched, PullMode, Pulled, PushTarget, Pushed, check_remote_url, is_ssh_url, redact,
+};
 pub use status::{Change, Conflict, Head, Status, StatusEntry};
 pub use worktree::{Removal, Worktree, WorktreeWork};
 

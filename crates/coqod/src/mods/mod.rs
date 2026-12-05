@@ -17,10 +17,15 @@
 //! Processes are the [`ModRuntime`]'s: the daemon's is the mod [`Host`]
 //! (#926), which launches, supervises and stops them and keeps their logs
 //! (`mods/log`). `mods/restart` stops a mod and starts it again, with its
-//! manifest read again. Installing from git comes with #931; `git` sources
-//! answer [`MOD_INVALID`](codes::MOD_INVALID) until then.
+//! manifest read again.
+//!
+//! Git sources (#931) are fetched into a bare clone and resolved to a
+//! commit by `inspect`, which reads the manifest there and extracts
+//! nothing; `install` exports that commit read-only into the store and
+//! pins it in the lock ([`git`]).
 
 mod conn;
+mod git;
 mod host;
 mod modlog;
 mod runtime;
@@ -33,6 +38,7 @@ use std::time::SystemTime;
 
 use coqo_mods::lock::{GitPin, Grant, Lock, LockSource, LockedMod};
 use coqo_mods::manifest::{self, Checked, Manifest, Problem, Severity, Side};
+use coqo_mods::store::Store;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::mods::{
     self as mm, EnableParams, GitSource, IdParams, InspectParams, InstallParams, ListParams,
@@ -44,6 +50,7 @@ use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use tokio::sync::Mutex;
 
 pub use conn::{CallError, ModConn, ModHandler, NoHandler};
+pub use git::{GitHubIds, RepositoryIds};
 pub use host::{ENV_ALLOWLIST, Host, HostConfig, ManagedRuntimes, env_allowed, resolve_program};
 pub use modlog::MAX_LOG_LINE_BYTES;
 pub use runtime::{LOG_LINES, ModLaunch, ModRuntime, RuntimeState, StubRuntime};
@@ -52,8 +59,6 @@ pub use runtime::{LOG_LINES, ModLaunch, ModRuntime, RuntimeState, StubRuntime};
 const CHANGE_LOG: usize = 16;
 /// Mods' own data folders, under the daemon's data directory.
 pub const MOD_DATA_DIR: &str = "mod-data";
-/// Pinned git mods' folders, under `<data>/mods/`.
-const STORE_DIR: &str = "store";
 
 /// Publishes `mods/changes`. Cheap to clone: the runtime gets one to say
 /// a mod's state changed.
@@ -86,6 +91,13 @@ pub struct Mods {
     runtime: Arc<dyn ModRuntime>,
     changes: ModChanges,
     inner: Mutex<Inner>,
+    /// Git mods' bare clones and pinned folders.
+    store: Arc<Store>,
+    /// Repository ids recorded at install (github.com).
+    repository_ids: Arc<dyn RepositoryIds>,
+    /// One install or remove at a time: an install checks the id is free,
+    /// then fetches and exports without holding `inner`.
+    installing: Mutex<()>,
 }
 
 #[derive(Debug)]
@@ -150,7 +162,9 @@ fn mod_dir(data: &Path, entry: &LockedMod) -> PathBuf {
 }
 
 fn store_dir(data: &Path, id: &str) -> PathBuf {
-    data.join(coqo_mods::lock::DIR).join(STORE_DIR).join(id)
+    data.join(coqo_mods::lock::DIR)
+        .join(coqo_mods::store::STORE_DIR)
+        .join(id)
 }
 
 fn error(code: i64, message: impl Into<String>) -> ErrorObject {
@@ -161,13 +175,6 @@ fn unknown(id: &str) -> ErrorObject {
     error(
         codes::MOD_UNKNOWN,
         format!("No installed mod has the id `{id}`"),
-    )
-}
-
-fn git_not_yet() -> ErrorObject {
-    error(
-        codes::MOD_INVALID,
-        "Installing mods from a git repository isn't available yet; load one from a local folder",
     )
 }
 
@@ -302,6 +309,7 @@ fn source_info(source: &LockSource) -> (ModSource, Option<ModPin>) {
             Some(ModPin {
                 commit: commit.clone(),
                 committed_at: committed_at.clone(),
+                subject: None,
             }),
         ),
     }
@@ -351,6 +359,15 @@ impl Mods {
     /// and the manifests, and start every mod that may run on the runtime
     /// `runtime` makes (it gets the change publisher).
     pub fn open(data: &Path, runtime: impl FnOnce(ModChanges) -> Arc<dyn ModRuntime>) -> Arc<Self> {
+        Self::open_with(data, runtime, Arc::new(GitHubIds::for_daemon()))
+    }
+
+    /// [`Self::open`], looking repository ids up with `repository_ids`.
+    pub fn open_with(
+        data: &Path,
+        runtime: impl FnOnce(ModChanges) -> Arc<dyn ModRuntime>,
+        repository_ids: Arc<dyn RepositoryIds>,
+    ) -> Arc<Self> {
         let changes = ModChanges::new();
         let runtime = runtime(changes.clone());
         let mods = Self {
@@ -362,6 +379,9 @@ impl Mods {
                 loaded: HashMap::new(),
                 started: HashMap::new(),
             }),
+            store: Arc::new(Store::new(data, coqo_git::GitOptions::default())),
+            repository_ids,
+            installing: Mutex::new(()),
         };
         {
             let mut inner = mods.inner.try_lock().expect("not shared yet");
@@ -563,11 +583,46 @@ impl Mods {
 
     /// `mods/inspect`.
     pub async fn inspect(&self, source: ModSource) -> Result<ModPlan, ErrorObject> {
-        let ModSource::Local(local) = source else {
-            return Err(git_not_yet());
-        };
-        let dir = local_dir(&local)?;
-        let checked = manifest::read(&dir);
+        match source {
+            ModSource::Local(local) => {
+                let dir = local_dir(&local)?;
+                let checked = manifest::read(&dir);
+                let source = ModSource::Local(LocalSource {
+                    path: dir.to_string_lossy().into_owned(),
+                });
+                Ok(self.plan(source, None, &checked, |_| dir.clone()).await)
+            }
+            ModSource::Git(g) => {
+                let resolved = git::resolve(&self.store, &g, None).await?;
+                let source = ModSource::Git(GitSource {
+                    url: resolved.url.clone(),
+                    reference: g.reference.clone(),
+                    subdir: resolved.subdir.clone(),
+                });
+                let pin = ModPin {
+                    commit: resolved.commit.clone(),
+                    committed_at: resolved.committed_at.clone(),
+                    subject: Some(resolved.subject.clone()),
+                };
+                let commit = resolved.commit.clone();
+                Ok(self
+                    .plan(source, Some(pin), &resolved.checked, |id| {
+                        self.store.mod_dir(id, &commit)
+                    })
+                    .await)
+            }
+        }
+    }
+
+    /// What installing `source` would do, from its checked manifest; `dir`
+    /// is the folder the mod with that id would run from.
+    async fn plan(
+        &self,
+        source: ModSource,
+        pin: Option<ModPin>,
+        checked: &Checked,
+        dir: impl FnOnce(&str) -> PathBuf,
+    ) -> ModPlan {
         let m = checked.manifest.as_ref();
         let hash = m.map(coqo_mods::consent_sha256);
         let id = m.map(|m| m.id.clone());
@@ -578,57 +633,85 @@ impl Mods {
             }
             None => false,
         };
-        Ok(ModPlan {
-            source: ModSource::Local(LocalSource {
-                path: dir.to_string_lossy().into_owned(),
-            }),
-            pin: None,
+        let dir = id.as_deref().map(dir).unwrap_or_default();
+        ModPlan {
+            source,
+            pin,
             id,
             name: m.map(|m| m.name.clone()),
             version: m.map(|m| m.version.to_string()),
             description: m.and_then(|m| m.description.clone()),
             authors: m.map(|m| m.authors.clone()).unwrap_or_default(),
             homepage: m.and_then(|m| m.homepage.clone()),
-            problems: problems(&checked),
+            problems: problems(checked),
             consent: m
                 .zip(hash.as_deref())
                 .map(|(m, hash)| consent(m, &dir, hash, false)),
             contributions: m.map(contributions).unwrap_or_default(),
             installed,
-        })
+        }
     }
 
     /// `mods/install`.
     pub async fn install(&self, params: InstallParams) -> Result<ModInfo, ErrorObject> {
-        let ModSource::Local(local) = params.source else {
-            return Err(git_not_yet());
+        let _installing = self.installing.lock().await;
+        let (checked, source, how) = match &params.source {
+            ModSource::Local(local) => {
+                let dir = local_dir(local)?;
+                (manifest::read(&dir), Pending::Local(dir), "a local folder")
+            }
+            ModSource::Git(g) => {
+                let resolved = git::resolve(&self.store, g, params.commit.clone()).await?;
+                (
+                    resolved.checked.clone(),
+                    Pending::Git(Box::new(resolved)),
+                    "a git repository",
+                )
+            }
         };
-        let dir = local_dir(&local)?;
-        let mut inner = self.inner.lock().await;
-        self.usable(&mut inner).await?;
-        let checked = manifest::read(&dir);
         let Some(m) = checked.manifest.as_ref() else {
             return Err(invalid_manifest(&checked));
         };
         let id = m.id.clone();
-        if Self::current_lock(&inner).get(&id).is_some() {
-            return Err(error(
-                codes::MOD_EXISTS,
-                format!("A mod with the id `{id}` is installed already"),
-            ));
-        }
-        let mut entry = LockedMod::new(id.clone(), LockSource::Local(dir));
-        if params.enable {
-            let hash = coqo_mods::consent_sha256(m);
-            if params.consent_sha256.as_deref() != Some(hash.as_str()) {
+        {
+            let mut inner = self.inner.lock().await;
+            self.usable(&mut inner).await?;
+            if Self::current_lock(&inner).get(&id).is_some() {
                 return Err(error(
-                    codes::MOD_CONSENT_MISMATCH,
-                    "What the mod runs or asks for is not what you agreed to; review it again",
+                    codes::MOD_EXISTS,
+                    format!("A mod with the id `{id}` is installed already"),
                 ));
             }
+        }
+        let hash = coqo_mods::consent_sha256(m);
+        if params.enable && params.consent_sha256.as_deref() != Some(hash.as_str()) {
+            return Err(error(
+                codes::MOD_CONSENT_MISMATCH,
+                "What the mod runs or asks for is not what you agreed to; review it again",
+            ));
+        }
+        let lock_source = match source {
+            Pending::Local(dir) => LockSource::Local(dir),
+            Pending::Git(resolved) => {
+                let repository_id = self.repository_ids.repository_id(&resolved.url).await;
+                git::export(&self.store, &id, &resolved).await?;
+                LockSource::Git(GitPin {
+                    url: resolved.url,
+                    track: resolved.track,
+                    subdir: resolved.subdir,
+                    commit: resolved.commit,
+                    committed_at: resolved.committed_at,
+                    repository_id,
+                })
+            }
+        };
+        let mut entry = LockedMod::new(id.clone(), lock_source);
+        if params.enable {
             entry.enabled = true;
             entry.grant = Some(grant_for(m, hash));
         }
+        let mut inner = self.inner.lock().await;
+        self.usable(&mut inner).await?;
         let mut next = Self::current_lock(&inner);
         next.mods.push(entry.clone());
         self.save(&mut inner, next)?;
@@ -637,7 +720,7 @@ impl Mods {
             .insert(id.clone(), Loaded::read(&self.data, &entry));
         self.reconcile(&mut inner, &id).await;
         self.changes.notify();
-        tracing::info!(target: "mod", id = %id, enabled = entry.enabled, "mod installed from a local folder");
+        tracing::info!(target: "mod", id = %id, enabled = entry.enabled, from = how, "mod installed");
         self.info_or_unknown(&inner, &id)
     }
 
@@ -695,28 +778,42 @@ impl Mods {
     /// `mods/remove`.
     pub async fn remove(&self, params: RemoveParams) -> Result<(), ErrorObject> {
         let RemoveParams { id, keep_data } = params;
+        let _installing = self.installing.lock().await;
         let mut inner = self.inner.lock().await;
         self.usable(&mut inner).await?;
         let mut next = Self::current_lock(&inner);
-        next.remove(&id).ok_or_else(|| unknown(&id))?;
+        let removed = next.remove(&id).ok_or_else(|| unknown(&id))?;
+        // The bare clone stays while another mod comes from it.
+        let unused_clone = match &removed.source {
+            LockSource::Git(pin) => {
+                let clone = self.store.repo_dir(&pin.url);
+                let shared = next.mods.iter().any(|m| {
+                    matches!(&m.source, LockSource::Git(p) if self.store.repo_dir(&p.url) == clone)
+                });
+                (!shared).then(|| pin.url.clone())
+            }
+            LockSource::Local(_) => None,
+        };
         self.save(&mut inner, next)?;
         inner.loaded.remove(&id);
         self.reconcile(&mut inner, &id).await;
         // The id is a valid mod id (the lock checks it), so these stay
-        // inside the data directory.
-        let store = store_dir(&self.data, &id);
-        let mut folders = vec![store];
-        if !keep_data {
-            folders.push(self.data.join(MOD_DATA_DIR).join(&id));
+        // inside the data directory. Pinned folders are read-only.
+        let warn = |what: &str, e: std::io::Error| {
+            tracing::warn!(target: "mod", id = %id, error = %e, "can't delete a removed mod's {what}");
+        };
+        if let Err(e) = self.store.remove_mod(&id) {
+            warn("pinned folders", e);
         }
-        for folder in folders {
-            match std::fs::remove_dir_all(&folder) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    tracing::warn!(target: "mod", id = %id, folder = %folder.display(), error = %e, "can't delete a removed mod's folder");
-                }
-            }
+        if let Some(url) = unused_clone
+            && let Err(e) = self.store.remove_repo(&url)
+        {
+            warn("repository clone", e);
+        }
+        if !keep_data
+            && let Err(e) = coqo_mods::store::remove_tree(&self.data.join(MOD_DATA_DIR).join(&id))
+        {
+            warn("data", e);
         }
         self.changes.notify();
         tracing::info!(target: "mod", id = %id, keep_data, "mod removed");
@@ -766,6 +863,12 @@ impl Mods {
             None => Ok(lines.subscribe_retained()),
         }
     }
+}
+
+/// What an install puts in the lock, once it is checked.
+enum Pending {
+    Local(PathBuf),
+    Git(Box<coqo_mods::store::Resolved>),
 }
 
 fn grant_for(m: &Manifest, consent_sha256: String) -> Grant {
