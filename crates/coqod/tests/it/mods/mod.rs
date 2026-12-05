@@ -698,6 +698,12 @@ async fn session_tokens_are_forbidden() {
         ),
         (mm::Disable::NAME, id.clone()),
         (mm::Restart::NAME, id.clone()),
+        (mm::UpdatePlan::NAME, id.clone()),
+        (
+            mm::Update::NAME,
+            json!({ "id": "me.scratchpad", "commit": "0".repeat(40) }),
+        ),
+        (mm::Rollback::NAME, id.clone()),
         (mm::Remove::NAME, id),
         (
             mm::Event::NAME,

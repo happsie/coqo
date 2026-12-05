@@ -23,6 +23,12 @@
 //! - [`CheckUpdates`] (`mods/checkUpdates`): look at how far upstream has
 //!   moved on from a mod's pin (or every git mod's), now. Changes nothing
 //!   that is installed.
+//! - [`UpdatePlan`] (`mods/updatePlan`): what updating a git mod to a
+//!   commit (the upstream head by default) or rolling it back would change.
+//!   Fetches; changes nothing installed.
+//! - [`Update`] (`mods/update`), [`Rollback`] (`mods/rollback`): move the
+//!   pin, with fresh consent when what the mod runs or may do changed. Only
+//!   ever on the user's word: Coqo never updates a mod by itself.
 //! - [`Log`] (`mods/log`): a mod's log lines, the last 2,000 first.
 //! - [`View`] (`mods/view`): one of a mod's tabs or panes for a workspace:
 //!   its state and tree, the current one first.
@@ -42,7 +48,8 @@
 //! [`MOD_INVALID`](super::codes::MOD_INVALID) (with [`ModProblems`] as
 //! `data` when the manifest has errors),
 //! [`MOD_CONSENT_MISMATCH`](super::codes::MOD_CONSENT_MISMATCH),
-//! [`MOD_EXISTS`](super::codes::MOD_EXISTS).
+//! [`MOD_EXISTS`](super::codes::MOD_EXISTS),
+//! [`MOD_REPOSITORY_CHANGED`](super::codes::MOD_REPOSITORY_CHANGED).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -181,6 +188,266 @@ impl Method for CheckUpdates {
     const NAME: &'static str = "mods/checkUpdates";
     type Params = CheckUpdatesParams;
     type Result = ModsList;
+}
+
+/// `mods/updatePlan`: what updating a git mod would change (ADR 0055,
+/// "Update"): the commit, the diffs of what it runs and may do, what it
+/// adds and drops, the repository check and the warnings, and the consent
+/// hash to send when `needsConsent`. Without `commit`, the commit the
+/// upstream check offers (it checks first when it has no finding for the
+/// pin). With the previous pin's commit, the plan of a roll back. Fetches
+/// into the bare clone; changes nothing installed.
+/// [`MOD_REPOSITORY_CHANGED`](super::codes::MOD_REPOSITORY_CHANGED) when a
+/// github.com `owner/repo` now names another repository.
+#[derive(Debug)]
+pub enum UpdatePlan {}
+impl Method for UpdatePlan {
+    const NAME: &'static str = "mods/updatePlan";
+    type Params = UpdatePlanParams;
+    type Result = ModUpdatePlan;
+}
+
+/// `mods/update`: pin a git mod to `commit`, keep the pin it had as the
+/// previous one, and restart it on the new folder. When the plan said
+/// `needsConsent`, `consentSha256` must be the plan's; a different one, or
+/// none, is [`MOD_CONSENT_MISMATCH`](super::codes::MOD_CONSENT_MISMATCH)
+/// and nothing changes.
+#[derive(Debug)]
+pub enum Update {}
+impl Method for Update {
+    const NAME: &'static str = "mods/update";
+    type Params = UpdateParams;
+    type Result = ModInfo;
+}
+
+/// `mods/rollback`: swap a git mod's pin with its previous one and restart
+/// it. It needs `consentSha256` only when the previous commit's consent
+/// hash isn't the one the user agreed to now.
+#[derive(Debug)]
+pub enum Rollback {}
+impl Method for Rollback {
+    const NAME: &'static str = "mods/rollback";
+    type Params = RollbackParams;
+    type Result = ModInfo;
+}
+
+/// Params of `mods/updatePlan`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePlanParams {
+    /// The mod.
+    pub id: String,
+    /// The commit to go to, 40 hex digits; the upstream head (or the
+    /// highest newer tag's commit) when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
+/// Params of `mods/update`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateParams {
+    /// The mod.
+    pub id: String,
+    /// The commit the plan showed, 40 hex digits.
+    pub commit: String,
+    /// The plan's consent hash, when it said `needsConsent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_sha256: Option<String>,
+}
+
+/// Params of `mods/rollback`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RollbackParams {
+    /// The mod.
+    pub id: String,
+    /// The roll back plan's consent hash, when it said `needsConsent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_sha256: Option<String>,
+}
+
+/// Result of `mods/updatePlan`: what an update (or a roll back) changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModUpdatePlan {
+    /// The mod.
+    pub id: String,
+    /// The pin it has.
+    pub from: ModPin,
+    /// The commit it would be pinned to, with its date and subject.
+    pub to: ModPin,
+    /// The branch or tag it would track: a newer tag replaces the one it
+    /// tracked.
+    pub track: String,
+    /// This is the plan of `mods/rollback`: `to` is the previous pin.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rollback: bool,
+    /// The version the manifest says now.
+    pub version_from: String,
+    /// The version the new manifest says; none when it has errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_to: Option<String>,
+    /// The new manifest's name; none when it has errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Commits from `from` to `to` (in the mod's folder when it has one);
+    /// none when `to` doesn't contain `from` (a roll back, history
+    /// rewritten).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits: Option<u32>,
+    /// The command it runs, when it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_changed: Option<ModRunChange>,
+    /// Permissions added and removed.
+    #[serde(default)]
+    pub permissions_diff: ModPermissionsDiff,
+    /// Tools for agents added, removed and changed.
+    #[serde(default)]
+    pub tools_diff: ModToolsDiff,
+    /// Tabs, panes, commands and status items added and removed.
+    #[serde(default)]
+    pub contributions_diff: ModContributionsDiff,
+    /// What it runs or may do (the consent hash) differs from what the user
+    /// agreed to: `mods/update` needs `consent.consentSha256`. False for a
+    /// mod the user never agreed to (it is off; turning it on asks).
+    pub needs_consent: bool,
+    /// The new manifest's consent content and hash, for the dialog; none
+    /// when it has errors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<ModConsent>,
+    /// Whether github.com still names the repository it was installed from.
+    pub repository_check: RepositoryCheck,
+    /// Things to look at first: the installed tag moved, history rewritten,
+    /// the repository couldn't be checked, a step back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// The host's compare page from `from` to `to`, when the host's kind is
+    /// known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compare_url: Option<String>,
+    /// `a1b2c3d..9f8e7d6`, for a host without a compare page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    /// The new manifest's problems. With an error, the update is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<ModProblem>,
+}
+
+/// The command a mod runs, before and after.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModRunChange {
+    /// What it runs now.
+    pub from: Vec<String>,
+    /// What it would run.
+    pub to: Vec<String>,
+}
+
+/// Items of a list added and removed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModListDiff {
+    /// In the new manifest only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<String>,
+    /// In the current manifest only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+impl ModListDiff {
+    /// Nothing added or removed.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
+    }
+}
+
+/// Permissions added and removed by an update.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModPermissionsDiff {
+    /// What it asks Coqo for (permission ids).
+    #[serde(default)]
+    pub coqo: ModListDiff,
+    /// Network hosts it says it uses.
+    #[serde(default)]
+    pub network: ModListDiff,
+    /// Programs it says it starts.
+    #[serde(default)]
+    pub processes: ModListDiff,
+    /// Files it says it uses.
+    #[serde(default)]
+    pub files: ModListDiff,
+}
+
+impl ModPermissionsDiff {
+    /// Nothing added or removed.
+    pub fn is_empty(&self) -> bool {
+        self.coqo.is_empty()
+            && self.network.is_empty()
+            && self.processes.is_empty()
+            && self.files.is_empty()
+    }
+}
+
+/// Tools for agents added, removed and changed by an update.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModToolsDiff {
+    /// New tools.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<ModTool>,
+    /// Tools it drops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<ModTool>,
+    /// Tools whose description or input schema changed, as they would be.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<ModTool>,
+}
+
+impl ModToolsDiff {
+    /// Nothing added, removed or changed.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+    }
+}
+
+/// What an update adds to Coqo and takes away (no consent needed).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModContributionsDiff {
+    /// Tabs, panes, commands and status items the new manifest adds.
+    #[serde(default)]
+    pub added: ModContributions,
+    /// Those it no longer has.
+    #[serde(default)]
+    pub removed: ModContributions,
+}
+
+/// Whether a github.com repository is still the one a mod was installed
+/// from (ADR 0055, "Repository identity").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub enum RepositoryCheck {
+    /// github.com gave the id recorded at install.
+    Same,
+    /// github.com didn't answer (a private repository, rate limits): not
+    /// checked.
+    Unchecked,
+    /// Nothing to check: not a github.com repository, no id was recorded
+    /// and none could be, or a roll back to a commit installed before.
+    None,
 }
 
 /// Params of `mods/checkUpdates`.
@@ -500,6 +767,10 @@ pub struct ModInfo {
     /// The commit it is pinned to; none for a local folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<ModPin>,
+    /// The pin before the last update, which `mods/rollback` goes back to;
+    /// `committedAt` is empty when the lock doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<ModPin>,
     /// What the last upstream check found; none for a local folder, and
     /// until one ran.
     #[serde(default)]
@@ -1102,6 +1373,7 @@ mod tests {
             homepage: None,
             source: ModSource::Local(LocalSource { path: "/x".into() }),
             pin: None,
+            previous: None,
             upstream: None,
             state: ModState::Off,
             message: None,

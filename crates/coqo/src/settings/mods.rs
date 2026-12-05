@@ -18,6 +18,10 @@
 //! A mod's own settings (#944) open under its card from the overflow
 //! menu's **Settings**; the card says **Needs setup** while a required one
 //! has no value, and the consent dialog lists what it asks you for.
+//!
+//! **Update…** and **Roll back to…** (#933) open the update dialog
+//! ([`update`]): what moving the pin changes, with fresh consent when what
+//! the mod runs or may do changed.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -491,6 +495,10 @@ pub struct ModsPage {
     browse_input: Entity<PromptInput>,
     _debounce: Option<Task<()>>,
     _search: Option<Task<()>>,
+    /// The update dialog (#933), when it is open.
+    update: Option<update::UpdateDialog>,
+    /// The mod whose update plan is being fetched.
+    planning: Option<String>,
     /// Why an install, a switch or a remove failed.
     notice: Option<String>,
     /// The cards' scroll, and the card it was asked to show (a mod's
@@ -561,6 +569,8 @@ impl ModsPage {
             browse_input,
             _debounce: None,
             _search: None,
+            update: None,
+            planning: None,
             notice: None,
             scroll: ScrollHandle::new(),
             revealed: None,
@@ -1103,6 +1113,7 @@ impl ModsPage {
                                     })),
                             )
                         })
+                        .children(self.rollback_item(m, cx))
                         .child(item("show-log", "Show log").on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.more = None;
@@ -1322,7 +1333,8 @@ impl ModsPage {
             }
             (None, None) => None,
         };
-        if warning.is_none() && review.is_none() {
+        let update = self.update_button(m, cx);
+        if warning.is_none() && review.is_none() && update.is_none() {
             return None;
         }
         Some(
@@ -1332,6 +1344,7 @@ impl ModsPage {
                 .gap(px(10.))
                 .children(warning)
                 .children(review)
+                .children(update)
                 .into_any_element(),
         )
     }
@@ -2060,6 +2073,7 @@ impl Render for ModsPage {
         let browse_view = self.browse.as_ref().map(|b| self.browse_view(b, cx));
         let dialog = self.dialog.as_ref().map(|d| self.dialog_view(d, cx));
         let git = self.git.as_ref().map(|f| self.git_view(f, cx));
+        let update = self.update.as_ref().map(|d| self.update_view(d, cx));
         div()
             .id("settings-mods")
             .test_support()
@@ -2111,6 +2125,7 @@ impl Render for ModsPage {
             )
             .children(git)
             .children(dialog)
+            .children(update)
     }
 }
 
@@ -2119,6 +2134,8 @@ mod browse;
 
 #[path = "mods_settings.rs"]
 pub mod own_settings;
+#[path = "mods_update.rs"]
+pub mod update;
 
 #[cfg(test)]
 #[path = "mods_tests.rs"]
