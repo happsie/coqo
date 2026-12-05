@@ -121,9 +121,16 @@ pub fn keep_recent_in(path: PathBuf, cx: &mut App) {
             .collect(),
         path: Some(path),
         saving: None,
+        unsaved: false,
     };
     recent.entries.truncate(RECENT_MAX);
     cx.set_global(recent);
+    // A change still waiting out its delay is written when the app quits.
+    cx.on_app_quit(|cx| {
+        RecentFiles::flush(cx);
+        std::future::ready(())
+    })
+    .detach();
 }
 
 /// One recently opened file.
@@ -142,6 +149,8 @@ pub struct RecentFiles {
     path: Option<PathBuf>,
     /// The write waiting out [`SAVE_AFTER`], or running.
     saving: Option<Task<()>>,
+    /// A change that is not on disk yet.
+    unsaved: bool,
 }
 
 /// How long a change waits for more before the list is written.
@@ -222,31 +231,60 @@ impl RecentFiles {
     /// leave half a list behind.
     fn save(cx: &mut App) {
         let recent = cx.global_mut::<RecentFiles>();
-        let Some(path) = recent.path.clone() else {
+        let Some((path, json)) = recent.serialized() else {
             return;
         };
-        let entries: Vec<(&str, u32, &str)> = recent
-            .entries
-            .iter()
-            .map(|e| (e.workspace.0.as_str(), e.root.0, e.path.as_str()))
-            .collect();
-        let json = match serde_json::to_vec(&entries) {
-            Ok(json) => json,
-            Err(e) => {
-                eprintln!("coqo: cannot save recently opened files: {e}");
-                return;
-            }
-        };
+        recent.unsaved = true;
         let task = cx.spawn(async move |cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
             let saved = cx
                 .background_spawn(async move { write_atomically(&path, &json) })
                 .await;
-            if let Err(e) = saved {
-                eprintln!("coqo: cannot save recently opened files: {e}");
+            match saved {
+                // A newer change replaces (and cancels) this task, so
+                // finishing it means nothing newer is waiting.
+                Ok(()) => cx.update(|cx| cx.global_mut::<RecentFiles>().unsaved = false),
+                Err(e) => eprintln!("coqo: cannot save recently opened files: {e}"),
             }
         });
         cx.global_mut::<RecentFiles>().saving = Some(task);
+    }
+
+    /// The file's path and what it holds now.
+    fn serialized(&self) -> Option<(PathBuf, Vec<u8>)> {
+        let path = self.path.clone()?;
+        let entries: Vec<(&str, u32, &str)> = self
+            .entries
+            .iter()
+            .map(|e| (e.workspace.0.as_str(), e.root.0, e.path.as_str()))
+            .collect();
+        match serde_json::to_vec(&entries) {
+            Ok(json) => Some((path, json)),
+            Err(e) => {
+                eprintln!("coqo: cannot save recently opened files: {e}");
+                None
+            }
+        }
+    }
+
+    /// Write a change that is still waiting for its delay, now: the app is
+    /// quitting, and the delayed write would not run.
+    fn flush(cx: &mut App) {
+        if !cx.has_global::<RecentFiles>() {
+            return;
+        }
+        let recent = cx.global_mut::<RecentFiles>();
+        if !recent.unsaved {
+            return;
+        }
+        let Some((path, json)) = recent.serialized() else {
+            return;
+        };
+        recent.saving = None;
+        recent.unsaved = false;
+        if let Err(e) = write_atomically(&path, &json) {
+            eprintln!("coqo: cannot save recently opened files: {e}");
+        }
     }
 }
 
@@ -676,6 +714,25 @@ mod tests {
     }
 
     #[test]
+    fn a_change_still_waiting_for_its_delay_is_written_on_quit() {
+        let dir = std::env::temp_dir().join(format!("coqo-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("recent-files.json");
+        let cx = coqo_ui::test::TestAppContext::single();
+        cx.update(|cx| {
+            keep_recent_in(file.clone(), cx);
+            RecentFiles::touch(&WorkspaceId("ws".into()), RootId(1), "a.rs", cx);
+            // The delay has not passed: nothing is on disk yet.
+            assert!(!file.exists());
+            RecentFiles::flush(cx);
+        });
+        let saved: Vec<(String, u32, String)> =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved, [("ws".to_owned(), 1, "a.rs".to_owned())]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn recent_files_follow_moves_and_deletes() {
         let ws = WorkspaceId("ws".into());
         let entry = |path: &str| RecentFile {
@@ -687,6 +744,7 @@ mod tests {
             entries: vec![entry("src/a.rs"), entry("src/b.rs"), entry("c.rs")],
             path: None,
             saving: None,
+            unsaved: false,
         };
         recent.follow(&FileEvent::Moved {
             workspace: ws.clone(),
