@@ -248,6 +248,20 @@ impl Repo {
         self.stash_op("drop", index)
     }
 
+    /// Check that `stash@{index}` is still the stash commit `oid` (the list
+    /// shifts when a stash goes): [`ErrorKind::StaleSelection`] if not.
+    pub fn expect_stash(&self, index: usize, oid: &str) -> Result<()> {
+        let stashes = self.stashes()?;
+        if stashes.get(index).map(|s| s.oid.as_str()) == Some(oid) {
+            Ok(())
+        } else {
+            Err(GitError::new(
+                ErrorKind::StaleSelection,
+                "The stash list changed; look at it again",
+            ))
+        }
+    }
+
     fn stash_op(&self, op: &str, index: usize) -> Result<()> {
         let count = self.stashes()?.len();
         if index >= count {

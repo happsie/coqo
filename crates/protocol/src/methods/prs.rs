@@ -662,6 +662,14 @@ pub struct PrCreateParams {
     /// Open it as a draft (where [`PrTarget::drafts`]).
     #[serde(default)]
     pub draft: bool,
+    /// The local branch the caller saw ([`PrTarget::branch`]). When given,
+    /// the daemon refuses if the root is on another branch now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The commit `HEAD` was at when the caller looked
+    /// ([`PrTarget::head_sha`]). When given, the daemon refuses if it moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_sha: Option<String>,
 }
 
 /// Result of [`Create`]: the new change request.

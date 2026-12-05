@@ -850,10 +850,16 @@ impl GitService {
 
     async fn stash_op(&self, p: gm::StashParams, op: StashOp) -> Result<(), ErrorObject> {
         let index = p.index as usize;
-        self.with_repo(&p.workspace, p.root, move |repo| match op {
-            StashOp::Pop => repo.stash_pop(index),
-            StashOp::Apply => repo.stash_apply(index),
-            StashOp::Drop => repo.stash_drop(index),
+        let expected = p.oid;
+        self.with_repo(&p.workspace, p.root, move |repo| {
+            if let Some(expected) = &expected {
+                repo.expect_stash(index, expected)?;
+            }
+            match op {
+                StashOp::Pop => repo.stash_pop(index),
+                StashOp::Apply => repo.stash_apply(index),
+                StashOp::Drop => repo.stash_drop(index),
+            }
         })
         .await?;
         use GitChangeKind as K;

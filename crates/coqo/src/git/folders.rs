@@ -103,33 +103,93 @@ impl GitPane {
             cx.notify();
             return;
         }
-        let mut expansion = Expansion::default();
-        if let (Some(workspace), Some(daemon)) = (
-            self.model().read(cx).workspace().map(|w| w.id.clone()),
-            Daemon::global(cx),
-        ) {
-            let call = daemon.read(cx).request::<gm::Untracked>(gm::FolderParams {
-                workspace,
-                root,
-                path,
-            });
-            let key = key.clone();
-            expansion._load = Some(cx.spawn(async move |this, cx| {
-                let result = call.await;
-                this.update(cx, |this, cx| {
-                    if let Some(e) = this.folders.expanded.get_mut(&key) {
-                        e.files = Some(result.unwrap_or_else(|e| {
-                            eprintln!("coqo: couldn't list the untracked folder: {e}");
-                            Default::default()
-                        }));
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }));
-        }
+        let expansion = Expansion {
+            _load: self.list_folder(key.clone(), cx),
+            ..Default::default()
+        };
         self.folders.expanded.insert(key, expansion);
         cx.notify();
+    }
+
+    /// Ask for the files of the expanded folder `key`. A listing that
+    /// fails folds the folder and says so in the pane's error banner (an
+    /// empty list would read as "nothing in it").
+    fn list_folder(&mut self, key: (RootId, String), cx: &mut Context<Self>) -> Option<Task<()>> {
+        let (root, path) = key.clone();
+        let (Some(workspace), Some(daemon)) = (
+            self.model().read(cx).workspace().map(|w| w.id.clone()),
+            Daemon::global(cx),
+        ) else {
+            return None;
+        };
+        let call = daemon.read(cx).request::<gm::Untracked>(gm::FolderParams {
+            workspace,
+            root,
+            path,
+        });
+        Some(cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(list) => {
+                        if let Some(e) = this.folders.expanded.get_mut(&key) {
+                            e.files = Some(list);
+                        }
+                    }
+                    Err(e) => {
+                        this.folders.expanded.remove(&key);
+                        this.report(format!("Couldn't list {}: {e}", key.1), cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }))
+    }
+
+    /// Say a folder action failed, in the pane's error banner.
+    fn report(&self, message: String, cx: &mut Context<Self>) {
+        self.model().update(cx, |m, cx| m.set_error(message, cx));
+    }
+
+    /// The work tree of `root` changed: list its expanded folders again (a
+    /// build may have written into one).
+    pub fn refresh_folders(&mut self, root: RootId, cx: &mut Context<Self>) {
+        let keys: Vec<_> = self
+            .folders
+            .expanded
+            .keys()
+            .filter(|(r, _)| *r == root)
+            .cloned()
+            .collect();
+        for key in keys {
+            // The old list stays until the new one comes.
+            let load = self.list_folder(key.clone(), cx);
+            if let Some(e) = self.folders.expanded.get_mut(&key) {
+                e._load = load;
+            }
+        }
+    }
+
+    /// Drop the expansions of folders that are no longer untracked folders
+    /// in their root's status (staged, ignored, deleted elsewhere).
+    pub fn folders_changed(&mut self, cx: &mut Context<Self>) {
+        let model = self.model().read(cx);
+        let gone: Vec<_> = self
+            .folders
+            .expanded
+            .keys()
+            .filter(|(root, path)| {
+                model
+                    .root(*root)
+                    .and_then(|r| r.status.as_ref())
+                    .is_some_and(|s| !s.entries.iter().any(|e| is_folder(e) && e.path == *path))
+            })
+            .cloned()
+            .collect();
+        for key in gone {
+            self.folders.expanded.remove(&key);
+        }
     }
 
     /// Add the folder to `.gitignore`.
@@ -145,10 +205,13 @@ impl GitPane {
             root,
             path,
         });
-        cx.spawn(async move |_, _| {
+        cx.spawn(async move |this, cx| {
             // The daemon's change event reloads the status.
             if let Err(e) = call.await {
-                eprintln!("coqo: couldn't ignore the folder: {e}");
+                this.update(cx, |this, cx| {
+                    this.report(format!("Couldn't ignore the folder: {e}"), cx);
+                })
+                .ok();
             }
         })
         .detach();
@@ -208,7 +271,7 @@ impl GitPane {
             this.update(cx, |this, cx| {
                 this.folders.expanded.remove(&(root, path));
                 if let Err(e) = result {
-                    eprintln!("coqo: couldn't move the folder to the trash: {e}");
+                    this.report(format!("Couldn't move the folder to the trash: {e}"), cx);
                 }
                 cx.notify();
             })

@@ -539,10 +539,22 @@ async fn branches_and_stash_over_the_protocol() {
     let list = h.call::<gm::StashList>(repo(&ws)).await.stashes;
     assert_eq!(list.len(), 1);
     assert!(list[0].message.ends_with("wip"), "{list:?}");
+    // A stash that isn't the one the caller saw is left alone.
+    let stale = h
+        .fail::<gm::StashDrop>(gm::StashParams {
+            workspace: id.clone(),
+            root,
+            index: 0,
+            oid: Some("0".repeat(40)),
+        })
+        .await;
+    assert_eq!(stale.code, codes::STALE_SELECTION);
+    assert_eq!(h.call::<gm::StashList>(repo(&ws)).await.stashes.len(), 1);
     h.call::<gm::StashPop>(gm::StashParams {
         workspace: id.clone(),
         root,
         index: 0,
+        oid: Some(list[0].oid.clone()),
     })
     .await;
     assert_eq!(f.read("a.txt"), "stash me\n");
@@ -551,6 +563,7 @@ async fn branches_and_stash_over_the_protocol() {
             workspace: id,
             root,
             index: 0,
+            oid: None,
         })
         .await;
     assert_eq!(err.code, codes::NOT_FOUND);

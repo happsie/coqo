@@ -3664,8 +3664,12 @@ export type PrCreateParams = {
   base: string;
   /** The description, in markdown. */
   body?: string;
+  /** The local branch the caller saw ([`PrTarget::branch`]). When given, the daemon refuses if the root is on another branch now. */
+  branch?: string | null;
   /** Open it as a draft (where [`PrTarget::drafts`]). */
   draft?: boolean;
+  /** The commit `HEAD` was at when the caller looked ([`PrTarget::head_sha`]). When given, the daemon refuses if it moved. */
+  head_sha?: string | null;
   /** The root whose current branch it is. */
   root: RootId;
   /** Title; not blank. */
@@ -6078,6 +6082,8 @@ export type StashListResult = {
 export type StashParams = {
   /** `n` of `stash@{n}`. */
   index: number;
+  /** The stash commit the caller saw at `index`. When given, the daemon refuses the call if `stash@{index}` is no longer that commit (the list shifted since it was shown). */
+  oid?: string | null;
   /** The root. */
   root: RootId;
   /** The workspace. */

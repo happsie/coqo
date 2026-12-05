@@ -150,7 +150,14 @@ pub enum GitModelEvent {
     Committed { root: RootId, summary: String },
     /// A fetch, pull or push finished ([`GitModel::remote_notice`] says
     /// how).
-    Remote { root: RootId, op: RemoteOp },
+    Remote {
+        root: RootId,
+        op: RemoteOp,
+        /// It succeeded. A run that never reached coqod is not `ok`.
+        ok: bool,
+        /// An automatic fetch, which sets no notice when it succeeds.
+        quiet: bool,
+    },
 }
 
 /// What a stash row's buttons do.
@@ -491,6 +498,13 @@ impl GitModel {
         cx.notify();
     }
 
+    /// Show `message` in the pane's error banner (a failure the pane saw
+    /// itself, not one of the model's writes).
+    pub fn set_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.error = Some(message);
+        cx.notify();
+    }
+
     /// Whether a write is in flight.
     pub fn is_busy(&self) -> bool {
         self.busy > 0
@@ -658,6 +672,7 @@ impl GitModel {
             self.load(changes.root, Part::Status, cx);
         }
         if has(K::Refs) || has(K::Head) {
+            super::blame::CommitCache::invalidate(changes.root, cx);
             self.load(changes.root, Part::Branches, cx);
         }
         if has(K::Stash) {
@@ -788,7 +803,14 @@ impl GitModel {
                         }
                         done(this, value, cx);
                     }
-                    Err(err) => this.error = Some(err.to_string()),
+                    Err(err) => {
+                        this.error = Some(err.to_string());
+                        // The write may have changed (or refused to change)
+                        // what the lists show: look again.
+                        for part in parts {
+                            this.load(root, *part, cx);
+                        }
+                    }
                 }
                 cx.notify();
             })
@@ -1061,7 +1083,21 @@ impl GitModel {
         );
     }
 
-    pub fn stash(&mut self, root: RootId, index: u32, action: StashAction, cx: &mut Context<Self>) {
+    /// Apply, pop or drop `stash@{index}`, which must still be `oid` (the
+    /// list shifts when a stash goes, so a row's index alone can name
+    /// another stash). Ignored while a write is running: a second click
+    /// would act on the list as it was before the first one finished.
+    pub fn stash(
+        &mut self,
+        root: RootId,
+        index: u32,
+        oid: String,
+        action: StashAction,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_busy() {
+            return;
+        }
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
             return;
         };
@@ -1069,6 +1105,7 @@ impl GitModel {
             workspace,
             root,
             index,
+            oid: Some(oid),
         };
         let parts = &[Part::Status, Part::Stashes];
         match action {
@@ -1197,6 +1234,7 @@ impl GitModel {
                     return;
                 }
                 this.remote = None;
+                let ok = result.is_ok();
                 for part in [Part::Status, Part::Branches] {
                     this.load(root, part, cx);
                 }
@@ -1232,7 +1270,12 @@ impl GitModel {
                         });
                     }
                 }
-                cx.emit(GitModelEvent::Remote { root, op });
+                cx.emit(GitModelEvent::Remote {
+                    root,
+                    op,
+                    ok,
+                    quiet,
+                });
                 cx.notify();
             })
             .ok();

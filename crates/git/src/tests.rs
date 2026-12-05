@@ -731,6 +731,17 @@ fn stash_push_list_pop() {
     assert_eq!(ours, expected);
     assert_eq!(ours.len(), 2);
 
+    // A row's index names another stash once the list shifted: the oid
+    // says which one was meant.
+    let stashes = repo.stashes().unwrap();
+    repo.expect_stash(1, &stashes[1].oid).unwrap();
+    for (index, oid) in [(0, &stashes[1].oid), (2, &stashes[1].oid)] {
+        assert_eq!(
+            repo.expect_stash(index, oid).unwrap_err().kind,
+            ErrorKind::StaleSelection
+        );
+    }
+
     repo.stash_apply(1).unwrap();
     assert_eq!(f.read("a.txt"), "first\n");
     f.git(&["checkout", "-q", "--", "a.txt"]);

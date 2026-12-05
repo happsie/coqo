@@ -16,6 +16,7 @@
 //! Nothing is posted until the user presses Create.
 
 use coqo_protocol::methods::{
+    git::GitChangeKind,
     inbox::ChangeRef,
     prs::{self as pm, PrCreateParams, PrTarget, PrTargetParams},
     workspace::{RootId, WorkspaceId},
@@ -145,14 +146,21 @@ impl PrForm {
                     this.body.update(cx, |b, cx| b.set_text(body, window, cx));
                 }
             }),
-            cx.subscribe(&model, |this, model, event, cx| {
-                if let GitModelEvent::Remote {
+            cx.subscribe(&model, |this, model, event, cx| match event {
+                GitModelEvent::Remote {
                     root,
                     op: RemoteOp::Push,
-                } = event
+                    ok,
+                    ..
+                } => this.pushed(*root, *ok, &model, cx),
+                GitModelEvent::Changed { root, kinds }
+                    if kinds
+                        .iter()
+                        .any(|k| matches!(k, GitChangeKind::Head | GitChangeKind::Refs)) =>
                 {
-                    this.pushed(*root, &model, cx);
+                    this.head_moved(*root, cx);
                 }
+                _ => {}
             }),
         ];
         Self {
@@ -292,7 +300,29 @@ impl PrForm {
     /// Merge into `base` instead.
     pub fn set_base(&mut self, base: String, cx: &mut Context<Self>) {
         self.picker = None;
+        // A draft in progress describes the commits since the old base.
+        self.drafter.update(cx, |d, cx| d.cancel(cx));
         self.load(Some(base), cx);
+    }
+
+    /// `root`'s `HEAD` or refs moved while the form is open (a commit, a
+    /// checkout): what it knows about the branch is stale, so look again
+    /// (same base). Not while it pushes or creates: those run on what the
+    /// form showed, and the daemon refuses a branch that moved.
+    fn head_moved(&mut self, root: RootId, cx: &mut Context<Self>) {
+        let Some(open) = self
+            .open
+            .as_ref()
+            .filter(|o| o.root == root && o.step == Step::Editing)
+        else {
+            return;
+        };
+        let base = match &open.target {
+            Target::Ready(t) => Some(t.base.clone()),
+            _ => None,
+        };
+        self.drafter.update(cx, |d, cx| d.cancel(cx));
+        self.load(base, cx);
     }
 
     /// The base dropdown's filter, while it is open.
@@ -533,7 +563,7 @@ impl PrForm {
     }
 
     /// A push of `root` finished: on to `prs/create`, unless it failed.
-    fn pushed(&mut self, root: RootId, model: &Entity<GitModel>, cx: &mut Context<Self>) {
+    fn pushed(&mut self, root: RootId, ok: bool, model: &Entity<GitModel>, cx: &mut Context<Self>) {
         let Some(open) = self
             .open
             .as_mut()
@@ -541,11 +571,16 @@ impl PrForm {
         else {
             return;
         };
-        let failed = model
-            .read(cx)
-            .remote_notice()
-            .filter(|n| n.root == root && n.failed)
-            .map(|n| n.text.clone());
+        // A push that never reached coqod leaves no notice but is no
+        // success either.
+        let failed = (!ok).then(|| {
+            model
+                .read(cx)
+                .remote_notice()
+                .filter(|n| n.root == root && n.failed)
+                .map(|n| n.text.clone())
+                .unwrap_or_else(|| "coqod isn't connected".into())
+        });
         match failed {
             Some(why) => {
                 open.step = Step::Editing;
@@ -581,6 +616,8 @@ impl PrForm {
             title: self.title.read(cx).text(cx).trim().to_owned(),
             body: self.body.read(cx).text(cx).trim().to_owned(),
             draft: open.as_draft && target.drafts,
+            branch: Some(target.branch.clone()),
+            head_sha: target.head_sha.clone(),
         });
         cx.spawn(async move |this, cx| {
             let result = call.await;

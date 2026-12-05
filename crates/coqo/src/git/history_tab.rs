@@ -72,6 +72,10 @@ pub fn restore(state: &Value, window: &mut Window, cx: &mut App) -> Option<AnyTa
     };
     let scope = match (line("start"), line("end")) {
         (Some(start), Some(end)) => HistoryScope::Lines { start, end },
+        // Saved before `scope` was written: a file's.
+        _ if state.get("scope").and_then(Value::as_str) == Some("new") => {
+            HistoryScope::NotCommitted
+        }
         _ => HistoryScope::File,
     };
     Some(AnyTab::new(cx.new(|cx| {
@@ -180,7 +184,14 @@ impl HistoryTab {
         let call = daemon.read(cx).request::<gm::Log>(gm::LogParams {
             workspace: self.workspace.clone(),
             root: self.root,
-            revs: self.rev.iter().cloned().collect(),
+            // Page on from the commit the first page started at, so a commit
+            // made meanwhile doesn't shift the pages. (Not for lines: their
+            // numbers are the file's at `rev`.)
+            revs: match (&self.rev, &self.scope, self.commits.first()) {
+                (Some(rev), ..) => vec![rev.clone()],
+                (None, HistoryScope::File, Some(first)) => vec![first.oid.clone()],
+                _ => Vec::new(),
+            },
             hide: Vec::new(),
             skip: self.commits.len() as u32,
             limit: Some(PAGE),
@@ -475,6 +486,12 @@ impl TabItem for HistoryTab {
             "rev": self.rev,
             "start": start,
             "end": end,
+            // What `start` and `end` can't say.
+            "scope": match self.scope {
+                HistoryScope::File => "file",
+                HistoryScope::Lines { .. } => "lines",
+                HistoryScope::NotCommitted => "new",
+            },
         })
     }
 

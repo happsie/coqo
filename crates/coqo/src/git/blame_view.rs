@@ -302,6 +302,8 @@ impl BlameGutter {
                     BlameOutcome::NoRepository => BlameState::NoRepository,
                     BlameOutcome::Failed(e) => {
                         BlameCache::forget(&key, cx);
+                        // The next model change asks again.
+                        this.key = None;
                         BlameState::Failed(e)
                     }
                 };

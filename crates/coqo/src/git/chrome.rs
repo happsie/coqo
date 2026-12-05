@@ -88,7 +88,10 @@ impl GitChrome {
         let mut observe = vec![cx.observe(&model, |_, _, cx| cx.notify())];
         if part == ChromePart::Branch {
             observe.push(cx.subscribe(&model, |this, _, event, cx| {
-                if let GitModelEvent::Remote { .. } = event {
+                if let GitModelEvent::Remote { ok, quiet, .. } = event
+                    // A quiet fetch that worked says nothing new.
+                    && !(*quiet && *ok)
+                {
                     this.flash(cx);
                 }
             }));
