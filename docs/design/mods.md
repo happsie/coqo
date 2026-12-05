@@ -85,11 +85,24 @@ Settings → Mods shows it on install (from a local folder), on the first switch
 - **It can change**: the write permissions as sand chips, then one line each ("alerts: Raise alerts in Coqo and in system notifications."). The group is left out when there are none.
 - **It can read**: neutral chips ("Nothing from Coqo." when none).
 - **It says it uses**: network hosts, programs and files, as declared chips.
+- **It asks you for**: the mod's own settings by title, a secret marked "(kept in your keychain)" (#944). Left out when it has none.
 - **It adds**: tabs, side menu panes, commands, status items, and each **tool for agents** by name and description.
 - **Cancel** and **Turn on** (primary). Turn on sends the hash the dialog showed (`mods/enable`, or `mods/install` with `enable`). If the manifest changed since (`MOD_CONSENT_MISMATCH`) the dialog loads again and says so in a rose box; any other failure is shown there too.
 
 ![The consent dialog, dark](screenshots/mods-settings-consent-dark.png)
 ![The consent dialog, light](screenshots/mods-settings-consent-light.png)
+
+## A mod's own settings
+
+A mod's declared settings (#944, ADR 0055 "Mod settings") open under its card, from the overflow menu's **Settings** or the card's **Needs setup** row, one mod at a time. The code is `crates/coqo/src/settings/mods_settings.rs`.
+
+- **Needs setup**: while a required setting has no value, a row on the card with a sand `circle-alert`, "Needs setup" in `text_sm` sand (the missing titles in its tooltip) and **Set up** (primary), which opens the section. Gone once they are all set.
+- **The section**: a `panel` block, radius 10, 14 × 6 px padding, inside the card under its other rows. A "SETTINGS" label (`text_label`, semibold, `text_subtle`) with **Done** at the right, then one row per setting as on the settings page: the title (`text`) with a sand "Required" (`text_xs`) while it is missing, the description in `text_sm` `text_muted`, and the control at the right, with **Reset** (`text_xs`, `text_subtle`) when a value with a default is set.
+- **Controls**: the settings page's switch (boolean), segmented choice (select, options capitalised), and 260 px `ground` text field (string, number), whose placeholder is the manifest's `placeholder` or "Default: 25". The text is saved on Enter or when the typing pauses; empty goes back to the default. A refused value keeps the text and shows the daemon's reason under the row, `text_xs` rose.
+- **Secret**: "Not set" (`text_subtle`) with **Set…** (primary), or a sage check and "Set" (`text_muted`, tooltip "Kept in your keychain") with **Replace…** and **Remove**. Set… and Replace… swap in a 220 px masked field ("Paste it here", focused) with **Save** and **Cancel**; the field empties itself as it sends. The value is never shown.
+
+![A Jira-like mod's settings with the host and token set, dark](screenshots/mods-own-settings-dark.png)
+![The same, light](screenshots/mods-own-settings-light.png)
 
 ## Browse
 

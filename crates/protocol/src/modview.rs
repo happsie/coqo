@@ -211,14 +211,13 @@ pub enum ViewAction {
 
 /// The action types [`ViewAction`] knows, for a clear reason when one isn't,
 /// and for `initialize`'s `primitives`.
-pub const ACTION_TYPES: [&str; 8] = [
+pub const ACTION_TYPES: [&str; 7] = [
     "event",
     "open_file",
     "open_diff",
     "open_url",
     "open_tab",
     "open_proposal",
-    "open_settings",
     "command",
 ];
 

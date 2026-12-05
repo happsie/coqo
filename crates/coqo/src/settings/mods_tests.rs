@@ -589,6 +589,300 @@ fn remove_asks_twice_and_keeps_the_data_unless_told() {
     }
 }
 
+/// A Jira-like mod: a host, a token, and a choice with a default.
+const JIRA: &str = r#"
+api = 1
+id = "me.scratchpad"
+name = "Jira"
+version = "0.1.0"
+description = "Your Jira issues beside the code."
+run = ["node", "main.js"]
+
+[[settings]]
+key = "host"
+title = "Jira host"
+type = "string"
+https = true
+required = true
+placeholder = "https://acme.atlassian.net"
+
+[[settings]]
+key = "token"
+title = "Personal access token"
+description = "Kept in your keychain."
+type = "secret"
+required = true
+
+[[settings]]
+key = "deployment"
+title = "Deployment"
+type = "select"
+options = ["cloud", "server"]
+default = "cloud"
+"#;
+
+/// An obviously fake token, looked for where it must not be.
+const CANARY: &str = "fake-jira-token-canary-not-real-0b9e";
+
+impl Ui {
+    fn setting(&mut self, key: &str) -> mm::ModSetting {
+        let mods = self.mods();
+        mods[0]
+            .contributions
+            .settings
+            .iter()
+            .find(|s| s.key == key)
+            .cloned()
+            .unwrap_or_else(|| panic!("no setting {key}"))
+    }
+
+    fn own_error(&mut self, key: &str) -> Option<String> {
+        self.cx.read(|cx| {
+            self.page
+                .read(cx)
+                .own_settings()
+                .and_then(|o| o.errors.get(key).cloned())
+        })
+    }
+
+    /// Type `text` in `key`'s field and press Enter.
+    fn type_setting(&mut self, key: &str, text: &str) {
+        let page = self.page.clone();
+        let (key, text) = (key.to_owned(), text.to_owned());
+        self.cx
+            .update_window(self.window, |_, _, cx| {
+                page.update(cx, |page, cx| page.commit_text(&key, &text, cx))
+            })
+            .unwrap();
+    }
+
+    fn type_secret(&mut self, text: &str) {
+        let page = self.page.clone();
+        let text = text.to_owned();
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                page.update(cx, |page, cx| page.set_secret_text(&text, window, cx))
+            })
+            .unwrap();
+    }
+
+    fn user_settings(&self) -> String {
+        let path = self
+            .fixture
+            .daemon
+            .data
+            .with_file_name("config")
+            .join("settings.toml");
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+}
+
+#[test]
+fn a_mods_own_settings_are_set_under_its_card_and_a_secret_never_shows() {
+    let mut ui = Ui::open();
+    // The consent dialog says what it will ask for.
+    let folder = ui.folder(JIRA);
+    ui.add(&folder);
+    ui.wait_until(|ui| assert!(ui.shows("mod-consent-settings")));
+    assert_eq!(
+        own_settings::asks_for(&ui.dialog().unwrap().contributions.settings),
+        "Jira host, Personal access token (kept in your keychain), Deployment"
+    );
+    ui.cx.update(|cx| {
+        ui.page.update(cx, |page, cx| page.install_only(cx));
+    });
+    ui.wait_until(|ui| assert!(ui.shows("mod-card-me.scratchpad")));
+
+    // Required settings without a value: Needs setup, which opens them.
+    ui.wait_until(|ui| assert!(ui.shows("mod-needs-setup-me.scratchpad")));
+    assert!(!ui.shows("mod-own-settings-me.scratchpad"));
+    ui.click("mod-set-up-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-own-settings-me.scratchpad")));
+    ui.click("mod-own-settings-close-me.scratchpad");
+    ui.wait_until(|ui| assert!(!ui.shows("mod-own-settings-me.scratchpad")));
+    // And the overflow menu's Settings.
+    ui.click("mod-more-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-settings-me.scratchpad")));
+    ui.click("mod-settings-me.scratchpad");
+    ui.wait_until(|ui| {
+        assert!(ui.shows("mod-own-settings-me.scratchpad"));
+        assert!(!ui.shows("mod-more-menu-me.scratchpad"));
+    });
+    for id in [
+        "setting-me.scratchpad-host",
+        "setting-required-me.scratchpad-host",
+        "secret-status-me.scratchpad-token",
+        "secret-set-me.scratchpad-token",
+        "setting-me.scratchpad-deployment-cloud",
+    ] {
+        assert!(ui.shows(&format!("mod-{id}")), "{id}");
+    }
+    assert!(
+        !ui.shows("mod-secret-remove-me.scratchpad-token"),
+        "nothing to remove"
+    );
+
+    // A bad host is refused, with the daemon's reason; a good one is
+    // written to the user's file.
+    ui.type_setting("host", "http://jira.example");
+    ui.wait_until(|ui| {
+        let error = ui.own_error("host").expect("an error");
+        assert!(error.contains("https"), "{error}");
+        assert!(ui.shows("mod-setting-error-me.scratchpad-host"));
+    });
+    assert!(!ui.setting("host").set);
+    ui.type_setting("host", "https://jira.example");
+    ui.wait_until(|ui| {
+        assert_eq!(ui.own_error("host"), None);
+        assert_eq!(
+            ui.setting("host").value,
+            Some(serde_json::json!("https://jira.example"))
+        );
+        assert!(!ui.shows("mod-setting-required-me.scratchpad-host"));
+    });
+    assert!(
+        ui.user_settings()
+            .contains("[mods.\"me.scratchpad\"]\nhost = \"https://jira.example\""),
+        "{}",
+        ui.user_settings()
+    );
+
+    // A select.
+    ui.click("mod-setting-me.scratchpad-deployment-server");
+    ui.wait_until(|ui| {
+        assert_eq!(
+            ui.setting("deployment").value,
+            Some(serde_json::json!("server"))
+        )
+    });
+
+    // The secret: set, replaced, removed. Only "Set" shows.
+    ui.click("mod-secret-set-me.scratchpad-token");
+    ui.wait_until(|ui| assert!(ui.shows("mod-secret-field-me.scratchpad-token")));
+    ui.type_secret(CANARY);
+    ui.click("mod-secret-save-me.scratchpad-token");
+    ui.wait_until(|ui| {
+        let token = ui.setting("token");
+        assert!(
+            token.set && !token.missing && token.value.is_none(),
+            "{token:?}"
+        );
+        assert!(!ui.shows("mod-secret-field-me.scratchpad-token"));
+        assert!(ui.shows("mod-secret-remove-me.scratchpad-token"));
+        assert!(!ui.shows("mod-needs-setup-me.scratchpad"), "set up now");
+    });
+    ui.click("mod-secret-set-me.scratchpad-token");
+    ui.wait_until(|ui| assert!(ui.shows("mod-secret-field-me.scratchpad-token")));
+    ui.type_secret(&format!("{CANARY}-2"));
+    ui.click("mod-secret-save-me.scratchpad-token");
+    ui.wait_until(|ui| assert!(!ui.shows("mod-secret-field-me.scratchpad-token")));
+    assert!(ui.setting("token").set);
+    let file = ui.user_settings();
+    assert!(!file.contains(CANARY), "{file}");
+    let list = format!("{:?}", ui.mods());
+    assert!(!list.contains(CANARY), "{list}");
+    ui.click("mod-secret-remove-me.scratchpad-token");
+    ui.wait_until(|ui| {
+        assert!(!ui.setting("token").set);
+        assert!(ui.shows("mod-needs-setup-me.scratchpad"));
+    });
+
+    // An edit by hand shows in the open field.
+    let path = ui
+        .fixture
+        .daemon
+        .data
+        .with_file_name("config")
+        .join("settings.toml");
+    std::fs::write(
+        &path,
+        ui.user_settings().replace("jira.example", "jira2.example"),
+    )
+    .unwrap();
+    ui.wait_until(|ui| {
+        let input = ui.cx.read(|cx| {
+            ui.page
+                .read(cx)
+                .own_settings()
+                .map(|o| o.input_text("host", cx))
+        });
+        let value = ui.setting("host").value;
+        let file = ui.user_settings();
+        assert_eq!(
+            input.flatten().as_deref(),
+            Some("https://jira2.example"),
+            "{value:?} {file}"
+        );
+    });
+
+    // Removed with its data: the table goes.
+    ui.click("mod-more-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-remove-me.scratchpad")));
+    ui.click("mod-remove-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-remove-data-me.scratchpad")));
+    ui.click("mod-remove-data-me.scratchpad");
+    ui.wait_until(|ui| {
+        assert!(
+            ui.cx
+                .read(|cx| ui.page.read(cx).removing.as_ref().unwrap().delete_data)
+        )
+    });
+    ui.click("mod-remove-go-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.mods().is_empty()));
+    assert!(
+        !ui.user_settings().contains("me.scratchpad"),
+        "{}",
+        ui.user_settings()
+    );
+}
+
+#[test]
+fn a_mod_without_settings_has_no_settings_entry() {
+    let mut ui = Ui::open();
+    ui.install(MANIFEST);
+    ui.click("mod-more-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-remove-me.scratchpad")));
+    assert!(!ui.shows("mod-settings-me.scratchpad"));
+    assert!(!ui.shows("mod-needs-setup-me.scratchpad"));
+}
+
+#[test]
+fn a_fields_text_becomes_its_value() {
+    let number = |integer| mm::ModSetting {
+        key: "n".into(),
+        title: "N".into(),
+        description: None,
+        kind: mm::ModSettingType::Number,
+        default: Some(serde_json::json!(20)),
+        options: vec![],
+        placeholder: None,
+        required: false,
+        pattern: None,
+        https: false,
+        min: None,
+        max: None,
+        integer,
+        set: false,
+        value: None,
+        missing: false,
+    };
+    assert_eq!(
+        own_settings::text_value(&number(true), " 50 "),
+        Ok(Some(serde_json::json!(50)))
+    );
+    assert!(own_settings::text_value(&number(true), "2.5").is_err());
+    assert_eq!(
+        own_settings::text_value(&number(false), "2.5"),
+        Ok(Some(serde_json::json!(2.5)))
+    );
+    assert_eq!(
+        own_settings::text_value(&number(true), "  "),
+        Ok(None),
+        "empty: the default"
+    );
+    assert_eq!(own_settings::hint(&number(true)), "Default: 20");
+}
+
 fn failed() -> ModInfo {
     ModInfo {
         id: "acme.broken".into(),
@@ -1092,6 +1386,121 @@ fn upstream_screenshots() {
         })
         .expect("offscreen render");
         let path = dir.join(format!("mods-upstream-{name}.png"));
+        image.save(&path).expect("save png");
+        println!("wrote {}", path.display());
+    }
+}
+
+/// A Jira-like mod's own settings, with the host and token set, under its
+/// card, and a mod that needs setup; offscreen, dark and light (`#[ignore]`:
+/// needs a GPU). `COQO_SHOT_DIR=docs/design/screenshots cargo test -p coqo
+/// --bin coqo mods_own_settings_screenshots -- --ignored`.
+#[test]
+#[ignore = "needs a GPU"]
+fn mods_own_settings_screenshots() {
+    use coqo_ui::test::render_offscreen;
+    use serde_json::json;
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let setting = |key: &str, title: &str, kind: mm::ModSettingType| mm::ModSetting {
+        key: key.into(),
+        title: title.into(),
+        description: None,
+        kind,
+        default: None,
+        options: vec![],
+        placeholder: None,
+        required: false,
+        pattern: None,
+        https: false,
+        min: None,
+        max: None,
+        integer: false,
+        set: false,
+        value: None,
+        missing: false,
+    };
+    let mut host = setting("host", "Jira host", mm::ModSettingType::String);
+    host.description = Some("Your Jira site, https only.".into());
+    host.required = true;
+    host.https = true;
+    host.placeholder = Some("https://acme.atlassian.net".into());
+    host.set = true;
+    host.value = Some(json!("https://acme.atlassian.net"));
+    let mut token = setting("token", "Personal access token", mm::ModSettingType::Secret);
+    token.description = Some("Kept in your keychain.".into());
+    token.required = true;
+    token.set = true;
+    let mut project = setting("project", "Default project", mm::ModSettingType::String);
+    project.placeholder = Some("ACME".into());
+    let mut issues = setting("max_issues", "Issues to show", mm::ModSettingType::Number);
+    issues.default = Some(json!(25));
+    issues.integer = true;
+    issues.min = Some(1.);
+    issues.max = Some(200.);
+    let mut deployment = setting("deployment", "Deployment", mm::ModSettingType::Select);
+    deployment.options = vec!["cloud".into(), "server".into()];
+    deployment.default = Some(json!("cloud"));
+    let mut mine = setting("only_mine", "Only my issues", mm::ModSettingType::Boolean);
+    mine.default = Some(json!(true));
+    let mut c = consent(&["workspace.read", "git.read"]);
+    c.network = vec!["acme.atlassian.net".into()];
+    c.processes = vec![];
+    c.files = vec![];
+    let jira = ModInfo {
+        id: "acme.jira".into(),
+        name: "Jira".into(),
+        version: "0.3.0".into(),
+        description: Some("Your Jira issues beside the code.".into()),
+        state: ModState::Running,
+        consent: Some(c.clone()),
+        source: ModSource::Local(LocalSource {
+            path: "/home/me/code/coqo-jira".into(),
+        }),
+        problems: vec![],
+        message: None,
+        contributions: ModContributions {
+            settings: vec![host, token, project, issues, deployment, mine],
+            ..ModContributions::default()
+        },
+        ..failed()
+    };
+    let mut wiki_host = setting("host", "Confluence host", mm::ModSettingType::String);
+    wiki_host.required = true;
+    wiki_host.missing = true;
+    let mut wiki_token = setting("token", "API token", mm::ModSettingType::Secret);
+    wiki_token.required = true;
+    wiki_token.missing = true;
+    let wiki = ModInfo {
+        id: "acme.wiki".into(),
+        name: "Wiki".into(),
+        description: Some("Pages linked to the code they describe.".into()),
+        source: ModSource::Local(LocalSource {
+            path: "/home/me/code/coqo-wiki".into(),
+        }),
+        contributions: ModContributions {
+            settings: vec![wiki_host, wiki_token],
+            ..ModContributions::default()
+        },
+        ..jira.clone()
+    };
+    let list = ModsList {
+        mods: vec![jira, wiki],
+        lock_problem: None,
+    };
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let list = list.clone();
+        let image = render_offscreen(appearance, size(900., 900.), move |window, cx| {
+            cx.new(|cx| {
+                let mut page = ModsPage::new(window, cx);
+                page.list.value = Some(list);
+                page.open_settings("acme.jira", window, cx);
+                page
+            })
+        })
+        .expect("offscreen render");
+        let path = dir.join(format!("mods-own-settings-{name}.png"));
         image.save(&path).expect("save png");
         println!("wrote {}", path.display());
     }
