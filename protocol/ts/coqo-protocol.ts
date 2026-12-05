@@ -909,6 +909,20 @@ export type ChecksSummary = {
   total: number;
 };
 
+/** What the daemon tells a parent about one of its children ([`PromptSource::Child`]): "Agent *Split the parser* (coqo · parser-split) is done: 4 of 4 criteria met." */
+export type ChildNote = {
+  /** Where it works: `project · branch`, or its workspace's name. */
+  place: string;
+  /** The child. */
+  session: SessionId;
+  /** Its state then. */
+  state: AgentState;
+  /** What happened, after the title and place: "is done: 4 of 4 criteria met." */
+  text: string;
+  /** Its title then. */
+  title: string;
+};
+
 /** Params of [`CloneRepo`]. */
 export type CloneParams = {
   /** The new clone's folder, absolute. Its parent must exist, and it must not exist yet (or be empty). */
@@ -4692,7 +4706,12 @@ export type PromptResult = {
 };
 
 /** Where a prompt came from, when the user didn't type it in the chat. */
-export type PromptSource = "settings";
+export type PromptSource = "settings" | {
+  child: {
+  /** One note per child, oldest first. */
+  notes: Array<ChildNote>;
+};
+};
 
 /** Result of `mods/proposal` and `mods/resolveProposal`. */
 export type ProposalDetail = {

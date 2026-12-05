@@ -869,6 +869,7 @@ impl ChatTab {
                 None => this.render_user(ix, content, cx),
             },
             Some(Entry::Command { text }) => this.render_command(ix, text.clone(), cx),
+            Some(Entry::ChildNote(note)) => this.render_child_note(ix, note, cx),
             Some(Entry::TurnStart { .. }) => this.render_turn_start(ix, cx),
             Some(Entry::Thought { text }) => this.render_thought(ix, text.clone(), cx),
             Some(Entry::Tool(tool)) => this.render_tool(ix, tool, cx),

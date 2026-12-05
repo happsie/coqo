@@ -26,7 +26,10 @@
 //! | `find_symbol` | where definitions are in the workspace, by (fuzzy) name, kind and path | `symbols/search` |
 //! | `find_references_approx` | an identifier's references by name and scope, labelled approximate | `symbols/search`, `symbols/referencesAt`, `fs/read` |
 //!
-//! [`daemon`] adds the tools mods contribute in the daemon (`mcp/*`).
+//! [`daemon`] adds the tools mods contribute in the daemon (`mcp/*`), and
+//! the daemon's own ones (the orchestrator's, ADR 0057). Of those,
+//! `await_agent` runs here as [`await_agent::AwaitAgentTool`]: it calls the
+//! daemon in short slices and reports progress, as `mcp/call` carries none.
 //!
 //! Lines and columns in tool arguments and results are **1-based**, as
 //! editors and `cat -n` show them; the protocol's are 0-based.
@@ -39,6 +42,7 @@ use serde_json::{Map, Value, json};
 
 use crate::registry::{Tool, ToolContext, ToolError, ToolRegistry};
 
+pub mod await_agent;
 mod criteria;
 pub mod daemon;
 mod editor;

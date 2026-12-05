@@ -28,8 +28,9 @@ use tokio::sync::Notify;
 use crate::daemon::DaemonContext;
 use crate::routes;
 
-const TOOLS: [&str; 7] = [
+const TOOLS: [&str; 8] = [
     "agent_status",
+    "await_agent",
     "create_worktree",
     "list_agents",
     "list_projects",
@@ -53,8 +54,10 @@ impl Harness {
     }
 
     async fn start_with(provider: ScriptedProvider) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let agent = provider;
+        Self::start_in(tempfile::tempdir().unwrap(), provider).await
+    }
+
+    async fn start_in(dir: TempDir, agent: ScriptedProvider) -> Self {
         let ctx = routes::tests::context_with(dir.path(), agent.clone());
         let mut config = ServerConfig::new("coqod", "test");
         config.authenticator = Some(Arc::new(ctx.auth.clone()));
@@ -67,6 +70,15 @@ impl Harness {
             ui,
             agent,
         }
+    }
+
+    /// A new daemon over the same data, after this one stopped.
+    async fn restart(mut self) -> Self {
+        self.ctx.shutdown.cancel();
+        let dir = std::mem::replace(&mut self.dir, tempfile::tempdir().unwrap());
+        let agent = self.agent.clone();
+        drop(self);
+        Self::start_in(dir, agent).await
     }
 
     fn path(&self, name: &str) -> std::path::PathBuf {
@@ -1017,3 +1029,6 @@ async fn send_to_agent_reaches_only_the_callers_children_and_queues_during_a_tur
         "{sent:?}"
     );
 }
+
+/// Waking the parent, and `await_agent` (#992).
+mod wake;
