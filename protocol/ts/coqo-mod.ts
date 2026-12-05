@@ -1367,6 +1367,8 @@ export type SessionInfo = {
   id: SessionId;
   /** Current mode id, if the provider has modes. */
   mode?: string | null;
+  /** The session that started this one (`sessions/create`'s `parent`): a Home chat's child agent (ADR 0057). Absent for a session the user started. */
+  parent?: SessionId | null;
   /** Provider id. */
   provider: string;
   /** The session's own skeleton mode (`sessions/setSkeletonMode`); absent means the `skeleton.mode` setting applies. */
@@ -1925,6 +1927,8 @@ export type WorkspaceId = string;
 export type WorkspaceInfo = {
   /** When the workspace was created, in Unix milliseconds. */
   createdAt: number;
+  /** Whether this is the Home workspace (ADR 0057): the one workspace, in the `home.folder` setting's folder, whose chats orchestrate agents across every project. It is never in a project and can't be removed. Left out when false. */
+  home?: boolean;
   /** Stable id. */
   id: WorkspaceId;
   /** When the workspace was last opened, in Unix milliseconds. */

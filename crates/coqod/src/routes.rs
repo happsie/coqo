@@ -77,6 +77,13 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         ctx.shutdown.clone(),
     );
     let router = settings::register(router, Arc::clone(&settings_service));
+    // Home (ADR 0057): there before the first client asks for the list.
+    crate::home::keep(
+        &workspaces,
+        &settings_service,
+        ctx.data.clone(),
+        ctx.shutdown.clone(),
+    );
     // Mods (ADR 0055): the lock and the installed mods' manifests (#924),
     // run by the mod host (#926). The daemon stops them as it exits. Their
     // views, events and commands go through the view router (#927); the

@@ -1354,6 +1354,13 @@ impl SessionManager {
             return Err(AgentError::UnknownProvider(params.provider));
         }
         let origin = params.from.as_ref().map(|f| inner.origin(f)).transpose()?;
+        // The parent (ADR 0057) must be a session the daemon knows, open
+        // or not.
+        if let Some(parent) = &params.parent
+            && inner.store.get(parent)?.is_none()
+        {
+            return Err(AgentError::UnknownSession(parent.clone()));
+        }
         let ts = now();
         let title = params
             .title
@@ -1391,6 +1398,7 @@ impl SessionManager {
                 closed: false,
                 created_at: ts,
                 updated_at: ts,
+                parent: params.parent,
             },
             provider_session: None,
         };

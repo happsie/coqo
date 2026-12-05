@@ -404,6 +404,7 @@ impl PrWalkthroughPanel {
                         title: Some(format!("Walkthrough of #{}", id.number)),
                         mode: None,
                         from: None,
+                        parent: None,
                     },
                     cx,
                 )

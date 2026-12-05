@@ -91,6 +91,7 @@ fn session(id: &str, title: &str, state: AgentState) -> SessionInfo {
         closed: false,
         created_at: 0,
         updated_at: 1,
+        parent: None,
     }
 }
 

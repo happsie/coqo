@@ -263,6 +263,7 @@ fn shot_workspace() -> WorkspaceInfo {
         open: true,
         project: None,
         rail_position: None,
+        home: false,
     }
 }
 

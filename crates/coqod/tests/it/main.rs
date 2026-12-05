@@ -12,6 +12,7 @@
 //!   in docs/testing.md.
 
 mod agent_terminals;
+mod home;
 mod intellisense;
 mod lifecycle;
 mod lsp;

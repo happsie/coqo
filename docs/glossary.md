@@ -80,7 +80,7 @@ Boards: 1 Workbench, 2 Anchored question, 3 Code walkthrough, 4 Diff review, 5 P
 
 **Harness.** The agent's own host program, such as Claude Code. Skills, slash commands, plugins, and file reading and searching belong to the harness, not to Coqo; Coqo adds editor MCP tools only for what the harness cannot do. [PLAN §5, §7.4](PLAN.md).
 
-**Home.** The workspace of kind `home` behind the house button at the top of the rail: a folder (`home.folder`, by default `<data dir>/home`) that is never a project. Its chats are *orchestrators*. UI: the rail ([design](design/home.md)). Code: `crates/coqod/src/workspace/`, `crates/coqo/src/shell/rail.rs`. [ADR 0057](adr/0057-home-orchestrator.md).
+**Home.** The workspace of kind `home` behind the house button at the top of the rail: a folder (`home.folder`, by default `<data dir>/home`) that is never a project. Its chats are *orchestrators*. UI: the rail ([design](design/home.md)). Code: `crates/coqod/src/home.rs`, `crates/coqod/src/workspace/`, `crates/coqo/src/shell/rail.rs`. [ADR 0057](adr/0057-home-orchestrator.md).
 
 **In-code card (code overlay).** A card drawn over the code next to a marker: an anchored question, a walkthrough step's what/why/risks, a skeleton decision, a review thread. The editor API calls it an *overlay* (`CodeEditor::set_overlay`); the docs mostly say *popover*; "in-code card" is the maintainer's name and what issue titles use. Placement keeps it beside its anchor (a flicker when it is taller than the room is an open issue). UI: boards 2, 3, 9. Code: `crates/ui/src/editor/markers.rs`.
 

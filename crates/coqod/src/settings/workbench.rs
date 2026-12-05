@@ -60,6 +60,9 @@ pub const TERMINAL_FONT_FAMILY: &str = "terminal.font_family";
 pub const UPDATES_CHECK: &str = "updates.check";
 /// `updates.channel`: `stable`, or `pre` for pre-releases too.
 pub const UPDATES_CHANNEL: &str = "updates.channel";
+/// `home.folder`: the folder Home chats run in; empty for `<data
+/// dir>/home` (ADR 0057).
+pub const HOME_FOLDER: &str = crate::home::FOLDER;
 /// `mods.check_for_updates`: the daemon checks installed git mods' upstream
 /// for new commits, at start and daily (ADR 0055). It never updates a mod.
 pub const MODS_CHECK_FOR_UPDATES: &str = "mods.check_for_updates";
@@ -416,6 +419,20 @@ pub fn register(registries: &Registries) -> Result<(), KernelError> {
             "Look for new commits of installed mods once a day. Coqo never updates a mod by itself.",
         )
         .user_only()],
+    )?;
+    // Read by the daemon at start-up and whenever settings change, to keep
+    // the Home workspace in it (ADR 0057).
+    cx.register_settings(
+        SettingsSection::new("home".parse()?, "Home")
+            .with_description("Chats that start and follow agents across all your projects.")
+            .with_order(42),
+        [Setting::string(HOME_FOLDER.parse()?, "Home folder", "")
+            .with_description(
+                "The folder Home chats run in, such as a repository of your own with a \
+                 CLAUDE.md and skills for orchestrating. Empty: a home folder in Coqo's \
+                 data folder. Chats already running keep their folder.",
+            )
+            .user_only()],
     )?;
     Ok(())
 }

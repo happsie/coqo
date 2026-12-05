@@ -8,6 +8,7 @@
 //!   workspaces/<id>/
 //!     workspace.db             per-workspace DB: annotations, local walkthroughs, …
 //!     traces.db                (later) trace explorer data
+//!   home/                      Home's folder, unless `home.folder` names another (ADR 0057)
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -20,6 +21,8 @@ pub const GLOBAL_DB_FILE: &str = "coqo.db";
 pub const WORKSPACES_DIR: &str = "workspaces";
 /// File name of a workspace's database inside its directory.
 pub const WORKSPACE_DB_FILE: &str = "workspace.db";
+/// Directory under the data root that Home chats run in by default.
+pub const HOME_DIR: &str = "home";
 
 /// The daemon data root and the paths derived from it.
 ///
@@ -71,6 +74,13 @@ impl DataDirs {
     pub fn workspace_db(&self, id: &str) -> Result<PathBuf> {
         Ok(self.workspace_dir(id)?.join(WORKSPACE_DB_FILE))
     }
+
+    /// The Home workspace's default folder, `<root>/home` (ADR 0057): a
+    /// folder of its own, never the data root, so Home chats can't see
+    /// Coqo's databases.
+    pub fn home_dir(&self) -> PathBuf {
+        self.root.join(HOME_DIR)
+    }
 }
 
 fn validate_workspace_id(id: &str) -> Result<()> {
@@ -103,6 +113,7 @@ mod tests {
         let dirs = DataDirs::at("/data");
         assert_eq!(dirs.root(), Path::new("/data"));
         assert_eq!(dirs.global_db(), Path::new("/data/coqo.db"));
+        assert_eq!(dirs.home_dir(), Path::new("/data/home"));
         assert_eq!(
             dirs.workspace_db("abc123").unwrap(),
             Path::new("/data/workspaces/abc123/workspace.db")

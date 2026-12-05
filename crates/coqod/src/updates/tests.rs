@@ -126,6 +126,7 @@ async fn restarts_only_once_the_running_turn_ends_and_the_chat_resumes() {
             title: Some("Long task".into()),
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()

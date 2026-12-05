@@ -2340,6 +2340,7 @@ fn chat_screenshots() {
         closed: false,
         created_at: at,
         updated_at: at,
+        parent: None,
     };
     let with_status = |mut i: SessionInfo, text: &str, progress: Option<(u64, u64)>| {
         i.status = Some(coqo_agents::model::AgentStatus {

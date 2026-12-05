@@ -268,8 +268,17 @@ impl Rail {
     /// it from the later `workspace/events` notification, so without these
     /// another window's rail would lag it (#510).
     pub fn list(&self, cx: &App) -> Vec<RailProject> {
+        // Home is not a project (ADR 0057): it gets a button of its own.
         let mut list: Vec<WorkspaceInfo> = KnownWorkspaces::global(cx)
-            .map(|known| known.read(cx).all().to_vec())
+            .map(|known| {
+                known
+                    .read(cx)
+                    .all()
+                    .iter()
+                    .filter(|w| !w.home)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         let current = self.workspaces.read(cx).current().cloned();
         for shown in current.into_iter().chain(Workspaces::shown(cx)) {
@@ -1338,6 +1347,7 @@ mod screenshots {
                 "/home/you/code/{name}/.git"
             ))),
             rail_position: None,
+            home: false,
         }
     }
 
@@ -1386,6 +1396,7 @@ mod screenshots {
             closed: false,
             created_at: 0,
             updated_at: 0,
+            parent: None,
         }
     }
 

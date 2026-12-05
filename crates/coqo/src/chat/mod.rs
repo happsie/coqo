@@ -617,6 +617,7 @@ pub fn new_chat(dock: WeakEntity<Dock>, window: &mut Window, cx: &mut App) {
                             title: None,
                             mode: None,
                             from: None,
+                            parent: None,
                         })
                     })
                     .map_err(|e| Problem::from(e.to_string()))?;
@@ -753,6 +754,7 @@ pub fn start_from(
                                 session: source,
                                 through,
                             }),
+                            parent: None,
                         })
                     })
                     .map_err(|e| e.to_string())?;

@@ -79,6 +79,7 @@ pub mod editor;
 pub mod editor_mcp;
 pub mod file_ops;
 pub mod git;
+pub mod home;
 pub mod inbox;
 pub mod intellisense;
 pub mod langservers;

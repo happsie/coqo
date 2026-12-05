@@ -148,6 +148,7 @@ async fn create(client: &Client) -> SessionInfo {
             title: Some("Test".into()),
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()
@@ -834,6 +835,7 @@ async fn a_provider_that_cannot_start_fails_create() {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap_err();
@@ -861,6 +863,7 @@ async fn a_provider_that_cannot_start_fails_create() {
                 title: None,
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap_err();
@@ -962,6 +965,7 @@ async fn create_in(client: &Client, root: &std::path::Path) -> SessionId {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()
@@ -1724,6 +1728,7 @@ async fn titles_come_from_the_first_prompt_the_agent_and_the_user() {
                 title: None,
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap();
@@ -1964,6 +1969,7 @@ async fn a_new_chat_and_a_fork_carry_the_transcript_as_context() {
             session: source.clone(),
             through,
         }),
+        parent: None,
     };
     let prompts = |p: &ScriptedProvider| -> Vec<Vec<ContentBlock>> {
         p.calls()
@@ -2070,6 +2076,77 @@ async fn retry_sends_the_last_prompt_again() {
             Call::Prompt(vec![text("Fix it")])
         ]
     );
+}
+
+/// A session started by another (a Home chat's child, ADR 0057) records
+/// that parent: `sessions/create`, `list`, `get` and `changes` carry it,
+/// and it is still there after a daemon restart. An unknown parent is
+/// refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_childs_parent_is_kept_across_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("coqo.db");
+    let child_params = |parent: &SessionId| CreateSessionParams {
+        provider: "fake".into(),
+        cwd: "/work/app-feature".into(),
+        workspace: Some("ws-2".into()),
+        title: Some("Split the parser".into()),
+        mode: None,
+        from: None,
+        parent: Some(parent.clone()),
+    };
+    let (parent, child) = {
+        let d = daemon(SessionStore::open(&db).unwrap(), &ScriptedProvider::new());
+        let client = d.connect().await;
+        let parent = create(&client).await;
+        assert_eq!(parent.parent, None);
+        let mut changes = client
+            .subscribe::<Changes>(ChangesParams::default(), None)
+            .await
+            .unwrap();
+        let child = client
+            .request::<Create>(child_params(&parent.id))
+            .await
+            .unwrap();
+        assert_eq!(child.parent.as_ref(), Some(&parent.id));
+        assert_eq!(
+            next_change(&mut changes, &child.id).await.parent.as_ref(),
+            Some(&parent.id)
+        );
+        assert_eq!(
+            snapshot(&client, &child.id).await.info.parent.as_ref(),
+            Some(&parent.id)
+        );
+
+        let unknown = client
+            .request::<Create>(child_params(&SessionId("no-such-session".into())))
+            .await
+            .unwrap_err();
+        assert_eq!(app_error(unknown), app_codes::UNKNOWN_SESSION);
+        (parent.id, child.id)
+    };
+
+    let d = daemon(SessionStore::open(&db).unwrap(), &ScriptedProvider::new());
+    let client = d.connect().await;
+    let list = client
+        .request::<List>(ListSessionsParams::default())
+        .await
+        .unwrap();
+    // Both may have been updated in the same millisecond: compare as a set.
+    let parents: std::collections::BTreeMap<_, _> = list
+        .sessions
+        .iter()
+        .map(|s| (s.id.0.clone(), s.parent.clone()))
+        .collect();
+    assert_eq!(
+        parents,
+        [
+            (child.0.clone(), Some(parent.clone())),
+            (parent.0.clone(), None)
+        ]
+        .into()
+    );
+    assert_eq!(snapshot(&client, &child).await.info.parent, Some(parent));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2519,6 +2596,7 @@ mod skeleton_mode {
                 title: None,
                 mode: Some("default".into()),
                 from: None,
+                parent: None,
             })
             .await
             .unwrap();
@@ -3092,6 +3170,7 @@ async fn a_chat_started_from_another_sends_its_context_with_the_users_first_prom
                 session: old.clone(),
                 through: None,
             }),
+            parent: None,
         })
         .await
         .unwrap()

@@ -105,6 +105,7 @@ impl Harness {
                 title: Some(title.into()),
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap()

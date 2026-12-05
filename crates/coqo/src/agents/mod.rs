@@ -372,6 +372,7 @@ mod unit_tests {
             closed: false,
             created_at: 0,
             updated_at: since,
+            parent: None,
         }
     }
 

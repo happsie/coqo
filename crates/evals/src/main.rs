@@ -472,6 +472,7 @@ async fn run(
             title: Some(format!("eval: {}", scenario.name)),
             mode: scenario.mode.map(str::to_owned),
             from: None,
+            parent: None,
         })
         .await?;
     let session = info.id.clone();

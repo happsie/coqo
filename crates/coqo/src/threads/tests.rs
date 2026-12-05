@@ -424,6 +424,7 @@ fn send_the_review_and_the_agents_reply_lands_in_the_thread() {
                 title: Some("Volume discount".into()),
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap()
@@ -674,6 +675,7 @@ fn the_review_defaults_to_the_session_that_made_the_change_after_its_chat_closes
                     title: Some(title),
                     mode: None,
                     from: None,
+                    parent: None,
                 })
                 .await
                 .unwrap()
@@ -1489,6 +1491,7 @@ fn threads_screenshots() {
                         closed: false,
                         created_at: 1,
                         updated_at: 1,
+                        parent: None,
                     },
                     cx,
                 );

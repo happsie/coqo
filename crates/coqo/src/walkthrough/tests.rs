@@ -338,6 +338,7 @@ fn published_draft(
                 title: Some("Discount".into()),
                 mode: None,
                 from: None,
+                parent: None,
             })
             .await
             .unwrap()

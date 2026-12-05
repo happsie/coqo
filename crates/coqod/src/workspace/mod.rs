@@ -90,6 +90,8 @@ const MAX_STATE_VALUE: usize = 1024 * 1024;
 /// How long `fs/find` waits for an index that is still being built before
 /// it answers with what there is (and `indexing`).
 const FIND_WAIT: Duration = Duration::from_secs(2);
+/// The Home workspace's name (ADR 0057).
+const HOME_NAME: &str = "Home";
 
 /// A file in a workspace, resolved by [`WorkspaceService::resolve_file`].
 #[derive(Clone, Debug)]
@@ -358,9 +360,13 @@ impl WorkspaceService {
         }
     }
 
-    /// Look again at which project `id` is in, from its first root.
+    /// Look again at which project `id` is in, from its first root. Home
+    /// is never in one (ADR 0057).
     fn refresh_project(conn: &rusqlite::Connection, id: &WorkspaceId) -> Result<(), ErrorObject> {
         let info = Self::load(conn, id)?;
+        if info.home {
+            return Ok(());
+        }
         if let Some(project) = info
             .roots
             .first()
@@ -545,6 +551,77 @@ impl WorkspaceService {
         Ok((index, info))
     }
 
+    // ---- Home (ADR 0057) ----------------------------------------------------
+
+    /// Make sure the one Home workspace exists and its only root is
+    /// `folder`, which is created if missing. A new Home is closed and
+    /// never opened; when no Home exists yet, a workspace already on
+    /// `folder` becomes it. A Home elsewhere is re-pointed at `folder`: it
+    /// keeps its id, so its chats stay its own (a running one keeps its
+    /// working directory). Home is never in a project.
+    ///
+    /// Blocking: for start-up, before the daemon serves anyone. Later
+    /// changes go through [`Self::point_home`].
+    pub fn ensure_home(&self, folder: &Path) -> Result<WorkspaceInfo, ErrorObject> {
+        std::fs::create_dir_all(folder).map_err(|e| error::io(folder, &e))?;
+        let root = paths::canonical_dir(&folder.to_string_lossy())?;
+        let root_str = path_str(&root).to_owned();
+        self.change(|conn| {
+            let (home, existed) = match store::home(conn).map_err(error::storage)? {
+                Some(id) => (id, true),
+                None => {
+                    match store::find_by_primary_path(conn, &root_str).map_err(error::storage)? {
+                        Some(id) => {
+                            store::set_home(conn, &id.0).map_err(error::storage)?;
+                            store::rename(conn, &id.0, HOME_NAME).map_err(error::storage)?;
+                            (id, false)
+                        }
+                        None => {
+                            let mut id = new_id();
+                            while store::exists(conn, &id).map_err(error::storage)? {
+                                id = new_id();
+                            }
+                            store::create_home(conn, &id, HOME_NAME, now_ms())
+                                .map_err(error::storage)?;
+                            (WorkspaceId(id), false)
+                        }
+                    }
+                }
+            };
+            let info = Self::load(conn, &home)?;
+            let at_folder = matches!(info.roots.as_slice(), [only] if only.path == root_str);
+            if existed && at_folder && info.project.is_none() {
+                return Ok((info, vec![]));
+            }
+            if !at_folder {
+                for r in &info.roots {
+                    store::remove_root(conn, &home.0, r.id).map_err(error::storage)?;
+                }
+                store::add_root(conn, &home.0, &root_str, &folder_name(&root))
+                    .map_err(error::storage)?;
+            }
+            store::set_project(conn, &home.0, "").map_err(error::storage)?;
+            let info = Self::load(conn, &home)?;
+            let ev = WorkspaceEvent::Changed {
+                workspace: info.clone(),
+            };
+            Ok((info, vec![(home, ev)]))
+        })
+    }
+
+    /// [`Self::ensure_home`] from a running daemon (the `home.folder`
+    /// setting changed): an open Home's watcher and file index follow it
+    /// to the new folder.
+    pub async fn point_home(
+        self: &Arc<Self>,
+        folder: PathBuf,
+    ) -> Result<WorkspaceInfo, ErrorObject> {
+        let info = self.blocking(move |s| s.ensure_home(&folder)).await?;
+        self.refresh_watcher(&info);
+        self.refresh_index(&info);
+        Ok(info)
+    }
+
     // ---- workspace/* --------------------------------------------------------
 
     /// `workspace/open`.
@@ -684,6 +761,15 @@ impl WorkspaceService {
         let existed = self
             .blocking(move |s| {
                 s.change(|conn| {
+                    if store::get(conn, &p.id)
+                        .map_err(error::storage)?
+                        .is_some_and(|w| w.home)
+                    {
+                        return Err(ErrorObject::invalid_params(
+                            "Home can't be removed from the list: Home chats run in it. \
+                             To move it, change its folder in Settings (home.folder).",
+                        ));
+                    }
                     if !store::remove(conn, &p.id.0).map_err(error::storage)? {
                         return Ok((false, vec![]));
                     }

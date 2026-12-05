@@ -120,6 +120,7 @@ impl Fixture {
                     title: Some(title),
                     mode: None,
                     from: None,
+                    parent: None,
                 })
                 .await
                 .unwrap()
@@ -882,6 +883,7 @@ fn agents_screenshots() {
         open: true,
         project: None,
         rail_position: None,
+        home: false,
     };
     let now = now_ms();
     let session = |id: &str, ws: i64, provider: &str, title: &str, state, mins: i64| SessionInfo {
@@ -904,6 +906,7 @@ fn agents_screenshots() {
         closed: false,
         created_at: 0,
         updated_at: now - mins * MIN,
+        parent: None,
     };
     let criterion = |id: &str, status| AcceptanceCriterion {
         id: id.into(),
