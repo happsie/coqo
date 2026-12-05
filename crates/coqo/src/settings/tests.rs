@@ -1062,3 +1062,70 @@ fn a_theme_is_installed_from_a_link_updated_and_shared() {
     assert!(copied.contains("name = \"Nord-ish\""), "{copied}");
     assert!(copied.contains("#3B4252"), "{copied}");
 }
+
+/// A snapshot the daemon read before a write reached it can land after the
+/// write was applied in the UI: the write stays applied over it until the
+/// daemon answers the write (#698). The palette's auto-reveal toggle read
+/// the old value from such a snapshot and wrote it back.
+#[test]
+fn a_snapshot_older_than_a_write_does_not_undo_it() {
+    use coqo_protocol::methods::settings::{
+        FieldInfo, FieldKind, FieldScope, FileSettings, GetResult, SectionInfo,
+    };
+    use serde_json::json;
+
+    let snapshot = |auto_reveal: Option<bool>| GetResult {
+        sections: vec![SectionInfo {
+            id: "files".into(),
+            title: "Files".into(),
+            description: None,
+            order: None,
+            provider: "test".into(),
+            fields: vec![FieldInfo {
+                key: AUTO_REVEAL.into(),
+                title: "Auto-reveal".into(),
+                description: String::new(),
+                kind: FieldKind::Boolean,
+                default: json!(false),
+                values: vec![],
+                minimum: None,
+                maximum: None,
+                scope: FieldScope::Workspace,
+            }],
+        }],
+        user: FileSettings {
+            values: auto_reveal
+                .map(|on| (AUTO_REVEAL.to_owned(), json!(on)))
+                .into_iter()
+                .collect(),
+            ..FileSettings::default()
+        },
+        ..GetResult::default()
+    };
+    let mut settings = super::Settings::default();
+    settings.receive(snapshot(None));
+    assert!(!settings.bool(AUTO_REVEAL, None));
+
+    let on = settings.start_write(AUTO_REVEAL, Some(json!(true)), None);
+    assert!(settings.bool(AUTO_REVEAL, None));
+    // Read before the write reached the daemon.
+    settings.receive(snapshot(None));
+    assert!(settings.bool(AUTO_REVEAL, None), "the write was undone");
+
+    // Two writes in flight apply in the order they were made.
+    let off = settings.start_write(AUTO_REVEAL, Some(json!(false)), None);
+    settings.receive(snapshot(None));
+    assert!(!settings.bool(AUTO_REVEAL, None));
+    settings.written(on);
+    settings.receive(snapshot(Some(true)));
+    assert!(
+        !settings.bool(AUTO_REVEAL, None),
+        "the later write was undone"
+    );
+
+    // Once answered, the daemon's snapshot is the truth again (a failed
+    // write's value goes).
+    settings.written(off);
+    settings.receive(snapshot(Some(true)));
+    assert!(settings.bool(AUTO_REVEAL, None));
+}
