@@ -8,7 +8,7 @@
 
 PLAN v1 said "everything is a mod". That system was never real: the WASM and process hosts were empty, and no third-party mod was ever written. ADR 0046 removed it on 2026-11-29 and said an extension point would come back only with its own ADR, "designed against real use".
 
-On 2026-12-04 the maintainer asked how hard it would be to add mods on top of today's features, treating them as the core. On 2026-12-05 the answer below was accepted ("build that"), with two additions the same day: "Also think of security management. So we don't automatically update plugins. And it's easy to see how many commits behind and open in GitHub to diff." and "add plugin search by listing GitHub repos by tag "coqo-mods" inside coqo".
+On 2026-12-04 the maintainer asked how hard it would be to add mods on top of today's features, treating them as the core. On 2026-12-05 the answer below was accepted ("build that"), with additions the same day: mod settings ("a mod can register a settings view for its mod. So you can build like a Jira mod and modify like host and PAT"), and "Also think of security management. So we don't automatically update plugins. And it's easy to see how many commits behind and open in GitHub to diff." and "add plugin search by listing GitHub repos by tag "coqo-mods" inside coqo".
 
 The core is already mod-shaped inside. Every UI feature plugs in through a registry:
 
@@ -169,13 +169,93 @@ input_schema = { type = "object", properties = { limit = { type = "integer" } } 
 | `commands[]` | `id`, `title` (1–80), optional `tab` (a tab id of this mod). |
 | `status_items[]` | `id`, `side` (`start` or `end`), optional `order` (0–899). |
 | `tools[]` | `name` (`^[a-z][a-z0-9_]{0,40}$`), `description` (1–1,000), `input_schema` (a JSON Schema object, inline table). |
+| `settings[]` | The mod's own settings, see "Mod settings" below. |
 
 - **Icons** are names of the Lucide icons coqo-ui bundles (`Icon`, in kebab-case: `git-branch`, `layout-grid`, `globe`). An unknown name draws no icon and is listed as a warning.
 - **Unknown keys** are warnings, listed on the mod's card. The mod still loads, so a mod written for a later `api 1` minor works.
 - **Errors** (a missing required field, a bad id, an unknown permission, a duplicate id) make the mod `failed`, with every problem listed.
-- **Contributions are static.** A mod can't add a tab, pane, command, status item or tool at runtime. What the user agreed to is what it has.
+- **Contributions are static.** A mod can't add a tab, pane, command, status item, tool or setting at runtime. What the user agreed to is what it has.
 - **The consent hash** (`consent_sha256`) is a SHA-256 over a canonical JSON of `api`, `run`, `permissions` and `tools`. It is what consent binds to. Name, version, tabs, panes, commands and status items can change without fresh consent.
 - **Dependencies are the mod's.** Coqo never runs `npm install`, `pip install` or a build: that would run unpinned code before anyone agreed. A mod ships what it runs: a dependency-free script, or a bundle committed to its repository (an esbuild output). A `run` that fetches code at start (`npx`, `uv run` with inline dependencies) is the author's choice; the consent dialog shows it verbatim, but those dependencies are not pinned by the commit, and the guide says so.
+
+### Mod settings
+
+A mod declares its own settings in the manifest, and Coqo draws them as the mod's section in Settings → Mods. A Jira mod asks for its host and a personal access token this way.
+
+```toml
+# coqo-mod.toml of acme.jira (excerpt)
+[[settings]]
+key = "host"
+title = "Jira host"
+description = "Your Jira Cloud or Server address."
+type = "string"
+https = true
+required = true
+placeholder = "https://acme.atlassian.net"
+
+[[settings]]
+key = "token"
+title = "Personal access token"
+description = "Create one in Jira under Profile → Personal access tokens."
+type = "secret"
+required = true
+
+[[settings]]
+key = "project"
+title = "Default project"
+type = "string"
+pattern = "^[A-Z][A-Z0-9]{1,9}$"
+
+[[settings]]
+key = "max_issues"
+title = "Issues to show"
+type = "number"
+default = 25
+min = 1
+max = 200
+
+[[settings]]
+key = "deployment"
+title = "Deployment"
+type = "select"
+options = ["cloud", "server"]
+default = "cloud"
+```
+
+| Field | Rule |
+|---|---|
+| `key` | `^[a-z][a-z0-9_]{0,40}$`, unique per mod. At most 30 settings. |
+| `title` | 1–60 chars, one line. `description` optional, at most 200. |
+| `type` | `string`, `secret`, `boolean`, `number` or `select`. |
+| `default` | Of the type. Not allowed for `secret`. |
+| `options` | `select` only: 2–30 strings, shown capitalised like the settings page's other choices. |
+| `placeholder` | `string`, `secret`, `number`: shown in the empty field. |
+| `required` | Boolean, default false. A required setting with no value shows on the mod's card as "Needs setup". |
+| `pattern` | `string` only: a regular expression (Rust `regex` syntax, at most 200 chars) the whole value must match. |
+| `https` | `string` only: the value must be an `https` URL. |
+| `min`, `max`, `integer` | `number` only. |
+
+**Declarative, not a form the mod draws.** The mod could render a settings form as a view tree. It doesn't, because:
+
+- **Coqo keeps the secrets.** A token typed into a Coqo field goes straight to the keychain. In a mod's form it would travel as a view event and the mod would have to store it.
+- **The mod never builds forms.** Validation, the secret field, saving, live reload and the look come from the settings page that already exists.
+- **It works when the mod is stopped, crashed, or not consented yet.** A mod that can't start because its host is unset can still be set up.
+
+**Where values live.**
+
+- **Non-secret values:** the user's `settings.toml`, in the table `[mods."acme.jira"]`, written through the daemon's settings service like every other setting. Comments are kept, edits apply live, and a hand edit of the file works. Each mod's settings are a settings section registered when the mod is installed, with every field `FieldScope::User`. The settings id grammar gains one quoted segment for the mod id (`mods."acme.jira".host`).
+- **Never from a workspace.** A workspace's `.coqo/settings.toml` can't set a mod's settings, exactly as it can't set the theme (user-only fields are ignored there). Otherwise a cloned repository could point a Jira mod's host at an attacker's server and receive the token.
+- **Secret values:** only in the OS keychain, under `mod-setting.<id>.<key>`, apart from the `mod.<id>.<name>` keys the mod's own `keychain` calls use, so neither can reach the other. Never in `settings.toml`, the lock, logs, a view tree or any `mods/*` answer. The field shows "Not set" with **Set…**, or "Set" with **Replace…** and **Remove**. It never shows the value. The UI sends it once, with `mods/setSecretSetting { id, key, value }`; `mods/clearSecretSetting { id, key }` removes it. There is no method that reads it back.
+- **Removing a mod** deletes its `[mods."<id>"]` table and its `mod-setting.<id>.*` keychain entries, unless `keepData`.
+
+**How the mod reads them.** `initialize` carries `settings`: every declared key with its value or default, secrets included, and `missing`: the required keys without a value. When the user changes one, coqod sends `settings/changed { settings, missing }` with the full set. A mod can't write its settings in api 1.
+
+- **Secrets go to the mod and nowhere else.** The mod needs the token to call Jira. Coqo sends a secret only on the mod's stdio, never logs `initialize` or `settings/changed` params, and never puts the value anywhere else. What the mod does with it is the mod's business, like everything it does as the user.
+- **No `keychain` permission is needed** to receive a declared secret setting. The user typed it into a field labelled with the mod's name, for that mod. `keychain` stays for secrets the mod stores itself.
+
+**Consent.** Settings are not part of the consent hash. A setting gives the mod nothing until the user fills it in, and filling it in is the user's own act. The consent dialog does list them, so the user knows what will be asked: "Asks you for: Jira host, personal access token (kept in your keychain)". The update dialog shows settings added or removed.
+
+**In views.** The view tree gains the action `open_settings`, which opens the mod's own settings section. A mod that is missing a required setting can show an `empty` state with a "Set up" button.
 
 ### Installing, pinning, checking and updating
 
@@ -283,7 +363,8 @@ The maintainer decided on 2026-12-05 that api 1 has writes, each its own permiss
 3. the sentence: "Runs as you. It can read and change your files and use the network like any program you start. Coqo only limits what it asks Coqo for.";
 4. what it asks Coqo for, in two groups: **"It can change"** first, the write permissions (`edits.propose`, `workspace.write`, `git.write`, `questions.write`, `alerts.raise`) as chips in the warn tone (sand) with one line each saying what they allow; then **"It can read"**, the read permissions as neutral chips;
 5. what it says it uses (network hosts, programs, files, as chips);
-6. what it adds: tabs, panes, commands, status items, and **tools for agents** by name and description.
+6. what it adds: tabs, panes, commands, status items, and **tools for agents** by name and description;
+7. what it will ask you for: its settings by title, secrets marked "kept in your keychain".
 
 "Turn on" records the consent hash the dialog showed. If the manifest changed in between, the daemon refuses with `MOD_CONSENT_MISMATCH` and the dialog reloads. Secrets are never shown or stored in the lock, the manifest or the logs.
 
@@ -302,7 +383,8 @@ All daemon token only (`Access::daemon()`). Session tokens never reach them.
 | `mods/inspect` | request | `{ source }` → the plan: resolved commit and date, manifest, problems, consent info and hash. Fetches for git sources; extracts and runs nothing |
 | `mods/install` | request | `{ source, enable, consentSha256? }`: store and lock (git) or record the path (local); turns it on when `enable` and the hash matches |
 | `mods/enable`, `mods/disable` | request | `{ id, consentSha256 }` / `{ id }` |
-| `mods/remove` | request | `{ id, keepData }`: stop, delete the store folders and the lock entry, and `mod-data` unless kept |
+| `mods/remove` | request | `{ id, keepData }`: stop, delete the store folders and the lock entry, and `mod-data`, the mod's settings and its keychain entries unless kept |
+| `mods/setSecretSetting`, `mods/clearSecretSetting` | request | `{ id, key, value }` / `{ id, key }`: a `secret` setting into or out of the keychain. Nothing reads it back |
 | `mods/restart` | request | `{ id }`: also clears `crashed` and reads a local mod's manifest again |
 | `mods/log` | topic | `{ id }` → log lines, the ring's backlog first |
 | `mods/checkUpdates` | request | `{ id? }`: fetch now; results arrive in `mods/list` |
@@ -340,13 +422,14 @@ coqod → mod:
 
 | Message | Kind | Params → result |
 |---|---|---|
-| `initialize` | request, 10 s | `{ api, coqo: { version }, mod: { id, dir, dataDir }, granted: [...], methods: [...], primitives: [...] }` → `{ api }`. `methods` and `primitives` are what this Coqo allows and draws, for feature checks |
+| `initialize` | request, 10 s | `{ api, coqo: { version }, mod: { id, dir, dataDir }, granted: [...], methods: [...], primitives: [...], settings: {...}, missing: [...] }` → `{ api }`. `methods` and `primitives` are what this Coqo allows and draws, for feature checks |
 | `shutdown` | request, 2 s | → `{}` |
 | `view/open` | notification | `{ instance, view, kind: "tab" \| "pane", workspace, params }` |
 | `view/close` | notification | `{ instance }` |
 | `view/event` | request, 10 s | `{ instance, id, kind, value?, values }` → `{ action? }` |
 | `command/run` | request, 30 s | `{ command, workspace? }` → `{ action? }` |
 | `tool/call` | request, 120 s | `{ tool, workspace, args }` → `{ text, json?, isError? }` |
+| `settings/changed` | notification | `{ settings, missing }`: the full set after the user changed one (Mod settings) |
 | `coqo/event`, `coqo/subscriptionEnded` | notification | Events of the mod's subscriptions, as on the daemon socket |
 | `edit/resolved` | notification | `{ proposal, outcome }` (`edits.propose`) |
 | `question/answered` | notification | `{ question, answer? }`: answered or dismissed (`questions.write`) |
@@ -410,6 +493,7 @@ A tree is one node. Every node is an object with a `type`. Children are in `chil
 | `open_url` | `url` | Opens `https` or `http` in the browser. The URL is in the tooltip |
 | `open_tab` | `tab`, `params` | Opens one of the mod's own tabs |
 | `open_proposal` | `proposal` | Opens one of the mod's own proposed edits for review (`edits.propose`) |
+| `open_settings` | | Opens the mod's own settings section |
 | `command` | `id` | Runs one of the mod's own commands. Never a core command in api 1 |
 
 A button's or a row's `onClick` is an action. A button with only an `id` and no `action` sends `{ "type": "event", "id": <id> }`.
@@ -457,7 +541,7 @@ This replaces the plan's `{ "list": [ { "row": … } ] }` shape with a `type` fi
 - **Commands**: id `mod.<id>.<command>`, so `keybindings.toml` can bind them. Category is the mod's name. A command with `tab` opens that tab; any other runs `mods/runCommand` and performs the returned action.
 - **Status items**: `Slots::register` in `StatusBarStart` or `StatusBarEnd`, id `mod:<id>:<item>`, order `100 + order`. Text, tone, icon and tooltip from `mods/statusItems`; a click performs `onClick`.
 - **MCP tools**: each tool of a running mod is added to `McpToolService` as `<id with dots as _>__<name>` (`acme_deploys__recent_deploys`), with the mod's id as the provider. `tool/call` goes to the mod with the agent's workspace. Tools leave the list when the mod stops, so `mcp/toolsChanged` tells bridges. `McpToolService` gets a remove for this.
-- **Settings → Mods** (board 8): a page with a "Mods" heading, a **Browse** button and an **Install mod** primary button (a menu: "From a git repository…", "From a local folder (development)…"). Browse opens the search list in the page (above). One card per mod: name, a **PROCESS** kind badge (the board's CORE and WASM badges don't exist in this design), the on/off switch, the one-line description, and the permission chips: write permissions in the warn tone (sand) first, then read permissions, then the declared ones, marked as declared. Under it, one line for the source: `github.com/acme/coqo-deploys · a1b2c3d · 30 Nov · 12 commits behind main`, with **Review changes**, **Update…** and, in an overflow menu, **Check now**, **Roll back to <commit>**, **Show log**, **Restart** and **Remove**. A local mod's line is `local, unpinned · ~/code/scratchpad-mod`. A crashed or failed mod shows its reason on the card.
+- **Settings → Mods** (board 8): a page with a "Mods" heading, a **Browse** button and an **Install mod** primary button (a menu: "From a git repository…", "From a local folder (development)…"). Browse opens the search list in the page (above). One card per mod: name, a **PROCESS** kind badge (the board's CORE and WASM badges don't exist in this design), the on/off switch, the one-line description, and the permission chips: write permissions in the warn tone (sand) first, then read permissions, then the declared ones, marked as declared. Under it, one line for the source: `github.com/acme/coqo-deploys · a1b2c3d · 30 Nov · 12 commits behind main`, with **Review changes**, **Update…** and, in an overflow menu, **Check now**, **Roll back to <commit>**, **Show log**, **Restart** and **Remove**. A local mod's line is `local, unpinned · ~/code/scratchpad-mod`. A crashed or failed mod shows its reason on the card. A mod with settings has a **Settings** action on its card, which opens its section in the Mods page, drawn with the settings page's widgets and the secret field; a required setting without a value shows "Needs setup" on the card.
 - The log opens a read-only tab (`mod-log`, state `{ mod }`), following `mods/log`.
 - **Proposed edits** open in a tab of kind `mod-proposal` (state `{ proposal }`): the shared `DiffView` with a `ProposalDiffSource`, titled "<Mod name>: <title>", with **Accept** and **Reject** in its header. A resolved or vanished proposal restores as a closed state, not as a diff.
 
@@ -467,7 +551,7 @@ This replaces the plan's `{ "list": [ { "row": … } ] }` shape with a `type` fi
 
 - **Why Node:** it is the runtime most developers already have, JSON is native, there is nothing to build, and Coqo will install a pinned Node for users who don't have one (#688). One dependency-free `main.js` is also the shape we recommend: nothing to `npm install`, so the pinned commit is exactly what runs. Python with uv was the alternative; it is as good for users, but a JS sample can use the generated `coqo-mod.ts` types through JSDoc.
 - **What it shows, with no network:**
-  - a pane, "Recent", listing the workspace's last 20 commits (`git/log`), each opening its diff (`open_diff`);
+  - a pane, "Recent", listing the workspace's last commits (`git/log`), each opening its diff (`open_diff`); how many is its setting "Commits to show" (`number`, default 20, 1–200);
   - a tab, "Glance", with the changed files as a table (`git/status`), each opening the file, and a search field and button (`search/run`) whose results open files at their line;
   - a command, "Git glance: Open", that opens the tab;
   - a status item with the number of changed files;
@@ -488,6 +572,7 @@ Following [docs/testing.md](../testing.md): wait on the state you assert, never 
 - **Host** (`coqod --test it mods::`): a fake mod, `coqod-fake-mod`, a Rust test binary in `crates/coqod/src/bin/` driven by a script the test writes (what to answer, when to crash, an oversized tree, a slow answer, stdout noise). Covers the handshake, restart and backoff to `crashed`, protocol violations, the environment allowlist, shutdown, fan-out to two subscribers, coalescing, every limit, the permission gate (allowed, not granted, never allowlisted), and the routes.
 - **UI**: `ModTab` restore in every state, `ModPane` registration and workspace switch, palette commands, status items, the Settings page and the consent dialog, all against a test daemon with the fake mod.
 - **End to end with the sample mod**: one test in `coqod --test it mods::sample` installs `examples/mods/git-glance` from a local bare repository, turns it on, opens its pane on a fixture repository and waits for the commits; then a click opens a diff. It needs `node` 18 or newer on `PATH`, and skips with the reason when there is none, like the real-server tests. The CI runners have Node, so it runs there.
+- **Mod settings:** manifest rules per field; a workspace `.coqo/settings.toml` that sets `[mods."<id>"]` is ignored; a secret goes to the keychain (in-memory store in tests) and appears in no file, log line, lock or `mods/*` answer (asserted by searching them for the value); `initialize` and `settings/changed` carry it to the fake mod; remove deletes settings and keychain entries unless `keepData`.
 - **Browse:** `coqo-githost`'s search against its fake GitHub server (127.0.0.1, as the inbox tests do): the query sent (only the topic and the typed text), the token sent when an account exists and not otherwise, rate limits mapped to `rateLimited`, the cache. The UI test uses a test daemon whose search answers come from the same fake.
 - **Pins:** a test lists every allowlisted method and fails if one is not a real route, is a topic where a method was expected, or matches the never-allowlisted list.
 
