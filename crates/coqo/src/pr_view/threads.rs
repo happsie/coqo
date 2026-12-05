@@ -55,13 +55,15 @@ use coqo_ui::{
     },
     input::{PromptInput, PromptInputEvent},
     text::markdown,
-    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, primary, raised, tooltip},
+    widgets::{FluentBuilder as _, Icon, TestSupportExt as _, icon, primary, tooltip},
 };
 
 use super::backend::{Backend, PrResult};
 use super::{author_letter, provider_name};
 use crate::alerts::{age, now_ms};
 use crate::diff::{DiffOverlay, DiffView};
+use crate::threads::card;
+pub(super) use crate::threads::card::{first_line, flat, lines_label, raised_button};
 
 /// Where a write's error shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,16 +210,6 @@ fn can_resolve(t: &Thread) -> bool {
 
 fn can_reply(t: &Thread) -> bool {
     t.host.as_ref().is_some_and(|h| h.can_reply)
-}
-
-/// Whether `diff` has line `line` (1-based) of `side`.
-fn has_line(diff: &FileDiff, side: Side, line: u32) -> bool {
-    diff.hunks.iter().any(|h| {
-        h.lines.iter().any(|l| match side {
-            Side::Old => l.old_line == Some(line),
-            Side::New => l.new_line == Some(line),
-        })
-    })
 }
 
 /// The text of `lines` of the head in `diff`, for a suggested change.
@@ -1069,11 +1061,7 @@ pub struct Placed {
 /// Where thread `t` (index `ix`) goes in `diff`.
 pub fn place(ix: usize, t: &Thread, diff: &FileDiff) -> Placed {
     let side = diff_side(t.anchor.side);
-    let at = t
-        .anchor
-        .lines
-        .filter(|_| !outdated(t))
-        .filter(|l| has_line(diff, side, l.end))
+    let at = card::shown_lines(t.anchor.lines, outdated(t), side, diff)
         .map(|l| (side, l.start.min(l.end), l.end));
     Placed { ix, at }
 }
@@ -1106,15 +1094,6 @@ impl PrThreadsOverlay {
 /// The composer's slot id.
 const COMPOSER_SLOT: &str = "pr-composer-slot";
 
-/// "line 19", "lines 3–4", "file".
-pub(super) fn lines_label(lines: Option<ThreadLines>) -> String {
-    match lines {
-        None => "file".to_owned(),
-        Some(l) if l.start < l.end => format!("lines {}–{}", l.start, l.end),
-        Some(l) => format!("line {}", l.end),
-    }
-}
-
 /// Who wrote `c`, as the card names them.
 fn author_name(c: &Comment) -> String {
     match &c.author {
@@ -1124,65 +1103,11 @@ fn author_name(c: &Comment) -> String {
     }
 }
 
-fn first_line(body: &str) -> String {
-    const MAX: usize = 60;
-    let line = body
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim();
-    let mut out: String = line.chars().take(MAX).collect();
-    if line.chars().count() > MAX {
-        out.push('…');
-    }
-    out
-}
-
 /// The last lines of a diff hunk, for an outdated thread.
 fn hunk_tail(hunk: &str) -> String {
     let lines: Vec<&str> = hunk.lines().filter(|l| !l.starts_with("@@")).collect();
     let from = lines.len().saturating_sub(4);
     lines[from..].join("\n")
-}
-
-/// A small flat button.
-pub(super) fn flat(id: ElementId, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
-    let p = &cx.tokens().palette;
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(12.))
-        .py(px(6.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(p.border.hsla())
-        .text_size(px(12.))
-        .text_color(p.text_muted.hsla())
-        .cursor_pointer()
-        .hover(|d| d.bg(p.surface_strong.hsla()))
-        .child(label.into())
-}
-
-/// A small raised button.
-pub(super) fn raised_button(
-    id: ElementId,
-    label: impl Into<SharedString>,
-    cx: &App,
-) -> Stateful<Div> {
-    let p = &cx.tokens().palette;
-    raised(
-        div()
-            .flex_none()
-            .px(px(12.))
-            .py(px(6.))
-            .rounded(px(9.))
-            .text_size(px(12.))
-            .text_color(p.text.hsla())
-            .cursor_pointer(),
-        cx,
-    )
-    .id(id)
-    .child(label.into())
 }
 
 /// The primary ("go") button, small.
@@ -1457,42 +1382,20 @@ pub fn render_thread(
             .first()
             .map(|c| first_line(&c.body))
             .unwrap_or_default();
-        return div()
-            .id(thread_element(t.id))
+        let show = flat(named(format!("pr-thread-show-{id}")), "Show", cx)
             .test_support()
-            .mx(px(14.))
-            .my(px(6.))
-            .max_w(px(760.))
-            .px(px(14.))
-            .py(px(10.))
-            .rounded(px(12.))
-            .bg(p.surface.hsla())
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .text_size(px(12.5))
-            .text_color(p.text_muted.hsla())
-            .child(
-                div()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.sage.hsla())
-                    .child("✓"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("Resolved · \"{first}\"")),
-            )
-            .child(
-                flat(named(format!("pr-thread-show-{id}")), "Show", cx)
-                    .test_support()
-                    .on_click(move |_, _, cx| {
-                        weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
-                    }),
-            )
-            .into_any_element();
+            .on_click(move |_, _, cx| {
+                weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
+            });
+        return card::resolved_row(
+            thread_element(t.id),
+            format!("Resolved · \"{first}\""),
+            show,
+            cx,
+        )
+        .max_w(px(760.))
+        .test_support()
+        .into_any_element();
     }
     let outdated_line = outdated(t).then(|| {
         let snippet = t
@@ -1501,34 +1404,10 @@ pub fn render_thread(
             .and_then(|h| h.diff_hunk.as_deref())
             .map(hunk_tail)
             .filter(|s| !s.is_empty());
-        div()
-            .px(px(14.))
-            .pt(px(10.))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(
-                div()
-                    .id(named(format!("pr-thread-outdated-{}", t.id)))
-                    .test_support()
-                    .text_size(m.text_label)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.sand.hsla())
-                    .child("OUTDATED · the code it was on changed since"),
-            )
-            .children(snippet.map(|text| {
-                div()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .rounded(px(8.))
-                    .bg(p.panel.hsla())
-                    .font_family(m.font_mono.clone())
-                    .text_size(px(12.))
-                    .text_color(p.text_muted.hsla())
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .child(text)
-            }))
+        let label = card::stale_label("OUTDATED · the code it was on changed since", cx)
+            .id(named(format!("pr-thread-outdated-{}", t.id)))
+            .test_support();
+        card::stale_code(label, snippet, cx)
     });
     let comments: Vec<AnyElement> = t
         .comments
@@ -1744,7 +1623,7 @@ fn render_composer(
                 .when(state.can_suggest(), |d| {
                     d.child(
                         raised_button(
-                            "pr-composer-suggest".into(),
+                            "pr-composer-suggest",
                             if suggesting {
                                 "Remove the suggestion"
                             } else {
@@ -1761,7 +1640,7 @@ fn render_composer(
                     )
                 })
                 .child(
-                    flat("pr-composer-cancel".into(), "Cancel", cx)
+                    flat("pr-composer-cancel", "Cancel", cx)
                         .test_support()
                         .on_click(move |_, _, cx| {
                             cancel.update(cx, |s, cx| s.close_composer(cx)).ok();
@@ -1799,26 +1678,10 @@ impl DiffOverlay for PrThreadsOverlay {
         let Some(t) = state.threads.get(ix) else {
             return div().into_any_element();
         };
-        let p = cx.tokens().palette.clone();
-        let color = if resolved(t) {
-            p.sage
-        } else if t.pending().next().is_some() || outdated(t) {
-            p.sand
-        } else {
-            p.blue
-        };
+        let color = card::marker_color(t.pending().next().is_some(), resolved(t), outdated(t), cx);
         let (folded, id, weak) = (resolved(t), t.id, self.state.downgrade());
-        div()
-            .id(marker.id.clone())
+        card::marker(marker.id.clone(), color, cx)
             .test_support()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.))
-            .cursor_pointer()
-            .hover(|d| d.bg(p.surface_strong.hsla()))
-            .child(icon(Icon::MessageCircle, px(12.), color.hsla()))
             .on_click(move |_, _, cx| {
                 if folded {
                     weak.update(cx, |s, cx| s.toggle_expanded(id, cx)).ok();
@@ -1922,7 +1785,7 @@ impl DiffOverlay for PrThreadsOverlay {
         let path = state.shown.clone()?;
         let weak = self.state.downgrade();
         Some(
-            flat("pr-comment-file".into(), "Comment on file", cx)
+            flat("pr-comment-file", "Comment on file", cx)
                 .test_support()
                 .on_click(move |_, window, cx| {
                     let path = path.clone();
