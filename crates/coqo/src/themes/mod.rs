@@ -279,7 +279,11 @@ pub fn init_at(dir: PathBuf, cx: &mut App) {
 /// Read the folder again.
 pub fn refresh(cx: &mut App) {
     let dir = get(cx).dir.clone();
-    let themes = Themes::scan(&dir);
+    show_scan(Themes::scan(&dir), cx);
+}
+
+/// Use `themes`, a fresh read of the folder, if they differ from the app's.
+fn show_scan(themes: Themes, cx: &mut App) {
     if cx.try_global::<Themes>() != Some(&themes) {
         cx.set_global(themes);
     }

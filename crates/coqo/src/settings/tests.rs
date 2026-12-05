@@ -875,6 +875,72 @@ fn the_theme_editor_applies_colours_live_and_saves_them() {
     assert!(themes_dir.join("zen-light-copy.toml").exists());
 }
 
+/// The theme editor writes the file and reads the folder off the UI thread
+/// (#891): a burst of keystrokes leaves the file alone until the UI is
+/// idle, then the file has the last of them, even when that is the value
+/// the theme had before the burst.
+#[test]
+fn the_theme_editor_writes_in_the_background_and_keeps_the_last_value() {
+    use crate::themes::page::ThemesPage;
+
+    let mut ui = open_ui_with_themes("", &[("nord.toml", NORD)]);
+    let nord = ui
+        .config
+        .with_file_name(crate::themes::DIR_NAME)
+        .join("nord.toml");
+    ui.frame(|window, cx| {
+        window.dispatch_action(
+            Box::new(page::OpenSettingsAt {
+                section: crate::themes::page::PAGE.into(),
+            }),
+            cx,
+        )
+    });
+    ui.wait_for("the nord row", |ui| ui.shows("theme-row-nord"));
+    ui.click("theme-edit-nord");
+    ui.wait_for("the editor", |ui| ui.shows("theme-editor"));
+    let editor = ui
+        .page()
+        .and_then(|p| {
+            ui.cx
+                .read(|cx| p.read(cx).custom_page_view(crate::themes::page::PAGE))
+        })
+        .and_then(|v| v.downcast::<ThemesPage>().ok())
+        .and_then(|page| ui.cx.read(|cx| page.read(cx).editor()))
+        .expect("an editor");
+    let (name, panel) = ui.cx.read(|cx| {
+        let editor = editor.read(cx);
+        (
+            editor.name_input(),
+            editor.input_for("colors.panel").unwrap(),
+        )
+    });
+
+    // One burst: every keystroke of a new name, then the old one back; a
+    // new panel colour, then the old one back.
+    ui.frame(|window, cx| {
+        for text in ["Nord-ish!", "Nord-ish!!", "Nord-ish!", "Nord-ish"] {
+            name.update(cx, |i, cx| i.set_text(text, window, cx));
+        }
+        for text in ["#111111", "#2E3440"] {
+            panel.update(cx, |i, cx| i.set_text(text, window, cx));
+        }
+    });
+    // Nothing was written on the UI thread.
+    assert_eq!(std::fs::read_to_string(&nord).unwrap(), NORD);
+
+    ui.cx.run_until_parked();
+    let text = std::fs::read_to_string(&nord).unwrap();
+    assert!(text.contains("name = \"Nord-ish\""), "{text}");
+    assert!(text.contains("panel = \"#2E3440\""), "{text}");
+    ui.wait_for("the theme as it was", |ui| {
+        ui.cx.read(|cx| {
+            cx.tokens().theme_name == "Nord-ish"
+                && cx.tokens().palette.panel == coqo_ui::Rgb(0x2E3440)
+        })
+    });
+}
+
 /// Installing a theme from a link (#813), against a stand-in for the
 /// daemon's `themes/download` (its own tests fetch from a local server):
 /// a GitHub page becomes its raw file, the theme is saved with its link and
