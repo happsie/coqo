@@ -93,6 +93,14 @@ A new release takes the three new files and their `mod` lines, then the edits of
    - `src/input/base/kind.rs` and `src/input/editor/mod.rs`: a new mode hook,
      `clear_hover_definition`, that drops only the link and keeps a hover popover open.
 
+9. **Cmd/Ctrl+click on a word's last letter** (#964). The pointer on the right half of a character
+   maps to the offset after it, so a click on a word's last letter arrived at the `(`, space or line
+   end that follows: the armed link's range (end exclusive) missed it, the unarmed check saw no
+   word character, and the click did nothing.
+   - `src/input/editor/lsp/definitions.rs`: `handle_click_hover_definition` maps the click onto
+     the word character just before it (`word_char_at`) before both checks; off any word it is a
+     plain click, as before.
+
 Coqo code reaches these only through `coqo_ui::editor::CodeEditor`.
 
 ## Upgrading gpui-kit

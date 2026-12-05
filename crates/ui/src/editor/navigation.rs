@@ -70,8 +70,12 @@ impl DefinitionProvider for WordLinks {
         let row = text.offset_to_point(offset).row;
         let start = text.line_start_offset(row);
         let line_text = text.slice_line(row).to_string();
+        // The link's offset is on the word: one just past its last letter
+        // (the pointer on that letter's right half, #964) asks about the
+        // word, not the `(` after it.
         let links = word_at(&line_text, offset - start)
-            .and_then(|_| format!("{SCHEME}:/{offset}").parse::<lsp_types::Uri>().ok())
+            .map(|word| offset.clamp(start + word.start, start + word.end - 1))
+            .and_then(|at| format!("{SCHEME}:/{at}").parse::<lsp_types::Uri>().ok())
             .map(|uri| lsp_types::LocationLink {
                 origin_selection_range: None,
                 target_uri: uri,

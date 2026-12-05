@@ -816,6 +816,61 @@ fn a_secondary_click_on_a_word_requests_navigation_there() {
     assert!(beta.contains(&asked[0]), "{asked:?} in {beta:?}");
 }
 
+/// A click on the right half of a word's last letter is on the word (#964):
+/// the pointer there maps to the offset after it, the `(` or space that
+/// follows. Armed by a hover or not, the click follows the word.
+#[test]
+fn a_secondary_click_on_a_words_last_letter_requests_navigation() {
+    use gpui_kit::{Modifiers, VisualTestContext, point, px};
+    let mut h = open(TEXT);
+    let asked: Rc<RefCell<Vec<usize>>> = Rc::default();
+    let sink = asked.clone();
+    let editor = h.editor.clone();
+    let _sub = h.cx.update(|cx| {
+        cx.subscribe(&editor, move |_, e: &NavigateRequested, _| {
+            sink.borrow_mut().push(e.offset)
+        })
+    });
+    h.with(|editor, _, cx| editor.set_navigation(true, cx));
+    let secondary = h.cx.update(|cx| Modifiers::secondary_key(cx));
+    // Just inside the right edge of `word`'s last letter.
+    let last_letter = |h: &mut Harness, word: &str| {
+        let range = span(TEXT, word);
+        let bounds =
+            h.cx.read(|cx| h.editor.read(cx).bounds_of(range.end - 1..range.end, cx))
+                .expect("on screen");
+        let at = point(bounds.right() - px(1.), bounds.center().y);
+        (range, at)
+    };
+    let mut vcx = VisualTestContext::from_window(h.window, &h.cx);
+
+    // `main(`: armed by a modifier-held move.
+    let (main, at) = last_letter(&mut h, "main");
+    vcx.simulate_mouse_move(at, None, secondary);
+    h.frame();
+    vcx.simulate_click(at, secondary);
+    h.frame();
+    assert_eq!(asked.borrow().len(), 1, "{:?}", asked.borrow());
+    assert!(
+        main.contains(&asked.borrow()[0]),
+        "{:?} in {main:?}",
+        asked.borrow()
+    );
+    vcx.simulate_modifiers_change(Modifiers::none());
+    h.frame();
+
+    // `beta =`: no hover armed it.
+    let (beta, at) = last_letter(&mut h, "beta");
+    vcx.simulate_click(at, secondary);
+    h.frame();
+    assert_eq!(asked.borrow().len(), 2, "{:?}", asked.borrow());
+    assert!(
+        beta.contains(&asked.borrow()[1]),
+        "{:?} in {beta:?}",
+        asked.borrow()
+    );
+}
+
 /// A hand rests the pointer on the word, then holds the modifier and clicks
 /// without moving (#785): that navigates too, and the modifier alone shows
 /// the link. A modifier click no hover armed at all navigates as well; one

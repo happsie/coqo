@@ -146,6 +146,11 @@ impl InputBaseState<EditorMode> {
         if !event.modifiers.secondary(cx) || event.modifiers.alt {
             return false;
         }
+        // Coqo patch (#964): the click's word character. Off any word, a
+        // plain click.
+        let Some(offset) = self.word_char_at(offset) else {
+            return false;
+        };
 
         // Coqo patch (#785): a click the hover hasn't armed — the pointer
         // rested on the word, then the modifier went down — asks the
@@ -162,6 +167,21 @@ impl InputBaseState<EditorMode> {
         self.go_to_definition(&location, window, cx);
 
         true
+    }
+
+    /// Coqo patch (#964): the offset of the word character a click at
+    /// `offset` is on. The pointer on the right half of a character maps to
+    /// the offset after it, so a click on a word's last letter arrives at the
+    /// `(`, space or line end that follows: that click is on the letter.
+    fn word_char_at(&self, offset: usize) -> Option<usize> {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        if self.text.char_at(offset).is_some_and(is_word) {
+            return Some(offset);
+        }
+        let before = self
+            .text
+            .clip_offset(offset.checked_sub(1)?, sum_tree::Bias::Left);
+        self.text.char_at(before).is_some_and(is_word).then_some(before)
     }
 
     /// Coqo patch (#785): follow the provider's first answer for a modifier
