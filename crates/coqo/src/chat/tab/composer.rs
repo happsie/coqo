@@ -1900,7 +1900,6 @@ impl ChatTab {
                 .request::<Close>(SessionParams { session: old });
             self.spawn_request(close, "Couldn't close the empty chat", cx);
         }
-        self._updates = None;
         self.transcript = Transcript::default();
         self.expanded.clear();
         self.list.reset(0);
@@ -1915,7 +1914,7 @@ impl ChatTab {
             list.update(cx, |l, cx| l.upsert(info, cx));
         }
         self.sync_capture(cx);
-        self.attach(cx);
+        self.follow(cx);
         // The tab's key changed: save the layout.
         window.dispatch_action(Box::new(SessionSwitched), cx);
     }

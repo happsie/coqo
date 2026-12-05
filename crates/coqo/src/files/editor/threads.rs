@@ -220,6 +220,12 @@ impl FileEditor {
             return;
         };
         self.drop_file_step(cx);
+        if reply && review.read(cx).store().read(cx).get(thread).is_some() {
+            // The keyboard goes to its reply field: make it now.
+            review.update(cx, |r, cx| {
+                r.ensure_reply(thread, window, cx);
+            });
+        }
         let card = cx.new(|cx| ThreadCard::new(review, thread, cx));
         let events = cx.subscribe_in(&card, window, |this, _, event: &CardEvent, window, cx| {
             this.card_event(*event, window, cx)

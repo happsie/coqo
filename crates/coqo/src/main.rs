@@ -25,6 +25,7 @@ mod intellisense;
 mod layout;
 mod pr_view;
 mod problems;
+mod providers;
 mod questions;
 mod resume;
 mod search;

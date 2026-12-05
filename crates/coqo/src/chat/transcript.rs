@@ -9,7 +9,7 @@
 //! a few), and reports which entries changed so the virtual list only
 //! re-measures those.
 
-use std::collections::HashMap;
+use std::{cell::OnceCell, collections::HashMap};
 
 use coqo_protocol::methods::agents::{
     AgentState, AuthKind, AuthStatus, AvailableCommand, ContentBlock, PermissionOutcome,
@@ -414,6 +414,9 @@ pub struct Transcript {
     pub sign_in: Option<String>,
     /// The walkthroughs the agent published, oldest first.
     pub walkthroughs: Vec<WalkthroughSummary>,
+    /// [`Self::changed_files`], worked out on first use after a tool call
+    /// changed (the session panel shows it on every frame).
+    changed_files: OnceCell<Vec<(String, usize, usize)>>,
 }
 
 impl Transcript {
@@ -436,6 +439,13 @@ impl Transcript {
             return;
         }
         self.head = seq;
+        if matches!(
+            update,
+            SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_)
+        ) {
+            // Only tool calls carry diffs.
+            self.changed_files.take();
+        }
         match update {
             SessionUpdate::UserMessage {
                 content,
@@ -966,24 +976,31 @@ impl Transcript {
 
     /// Files the agent changed or proposes to change, with `+`/`−` counts
     /// summed per file, in first-touched order. A subagent's edits count.
-    pub fn changed_files(&self) -> Vec<(String, usize, usize)> {
-        let mut files: Vec<(String, usize, usize)> = Vec::new();
-        let tools = self.entries.iter().flat_map(|e| match e {
-            Entry::Tool(tool) => std::iter::once(&**tool).chain(&tool.children).collect(),
-            _ => Vec::new(),
-        });
-        for tool in tools {
-            for diff in &tool.diffs {
-                match files.iter_mut().find(|(p, ..)| *p == diff.path) {
-                    Some((_, a, r)) => {
-                        *a += diff.added;
-                        *r += diff.removed;
+    /// Worked out again only after a tool call changed.
+    pub fn changed_files(&self) -> &[(String, usize, usize)] {
+        self.changed_files.get_or_init(|| {
+            let mut files: Vec<(String, usize, usize)> = Vec::new();
+            let mut at: HashMap<&str, usize> = HashMap::new();
+            let tools = self.entries.iter().flat_map(|e| match e {
+                Entry::Tool(tool) => std::iter::once(&**tool).chain(&tool.children).collect(),
+                _ => Vec::new(),
+            });
+            for tool in tools {
+                for diff in &tool.diffs {
+                    match at.get(diff.path.as_str()) {
+                        Some(&ix) => {
+                            files[ix].1 += diff.added;
+                            files[ix].2 += diff.removed;
+                        }
+                        None => {
+                            at.insert(&diff.path, files.len());
+                            files.push((diff.path.clone(), diff.added, diff.removed));
+                        }
                     }
-                    None => files.push((diff.path.clone(), diff.added, diff.removed)),
                 }
             }
-        }
-        files
+            files
+        })
     }
 }
 
@@ -1131,6 +1148,38 @@ mod tests {
         assert_eq!(entry.call.status, ToolCallStatus::Completed);
         assert_eq!(entry.counts(), (1, 0));
         assert_eq!(t.changed_files(), vec![("/w/a.txt".to_owned(), 1, 0)]);
+    }
+
+    /// #879: the changed files are worked out again only after a tool call
+    /// changed, not for each streamed chunk of a message.
+    #[test]
+    fn changed_files_are_kept_until_a_tool_call_changes() {
+        let mut t = Transcript::default();
+        t.apply_all([(1, SessionUpdate::ToolCall(tool("t1")))]);
+        let first = t.changed_files().as_ptr();
+        t.apply_all([(
+            2,
+            SessionUpdate::AgentMessageChunk {
+                content: text("Done."),
+            },
+        )]);
+        assert!(std::ptr::eq(t.changed_files().as_ptr(), first), "kept");
+        let mut second = tool("t2");
+        second.content = vec![ToolCallContent::Diff {
+            path: "/w/b.txt".into(),
+            old_text: None,
+            new_text: "x\ny\n".into(),
+        }];
+        t.apply_all([(3, SessionUpdate::ToolCall(second))]);
+        assert_eq!(
+            t.changed_files(),
+            vec![("/w/a.txt".to_owned(), 1, 0), ("/w/b.txt".to_owned(), 2, 0)]
+        );
+        t.apply_all([(4, SessionUpdate::ToolCall(tool("t3")))]);
+        assert_eq!(
+            t.changed_files(),
+            vec![("/w/a.txt".to_owned(), 2, 0), ("/w/b.txt".to_owned(), 2, 0)]
+        );
     }
 
     #[test]

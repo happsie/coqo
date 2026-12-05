@@ -862,7 +862,7 @@ pub fn visitor<'a>(
             Some((s, since))
         })
         .max_by(|(a, x), (b, y)| x.cmp(y).then(b.id.cmp(&a.id)))?;
-    let agent = crate::threads::provider_name(Some(&info.provider), &Default::default());
+    let agent = crate::providers::provider_name(Some(&info.provider), &Default::default());
     let doing = match info.state {
         AgentState::NeedsInput | AgentState::NeedsPermission | AgentState::Blocked => "waiting",
         AgentState::Error => "failed",

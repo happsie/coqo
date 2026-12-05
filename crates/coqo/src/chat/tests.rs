@@ -1369,6 +1369,81 @@ fn a_restarted_ui_replays_the_transcript_and_follows_the_stream() {
     });
 }
 
+/// The connection's daemon ends every live subscription to `topic` with an
+/// error, as when this client lags; returns how many.
+fn break_subscriptions(ui: &mut Ui, topic: &str) -> usize {
+    ui.cx.read(|cx| {
+        crate::daemon::Daemon::global(cx)
+            .unwrap()
+            .read(cx)
+            .break_subscriptions(topic)
+    })
+}
+
+/// #879: a chat's updates that end with an error while the connection
+/// stays up are taken again from the last one applied, by the same path as
+/// every other daemon view (`Resumable`): the chat keeps streaming, nothing
+/// repeats, no error shows and no fresh snapshot is needed.
+#[test]
+fn a_chat_whose_updates_break_resubscribes_and_keeps_streaming() {
+    use crate::resume::RESUBSCRIBE_DELAY;
+    use coqo_protocol::{Topic as _, methods::agents::Updates};
+    let next = Arc::new(Notify::new());
+    let provider = ScriptedProvider::new().turn([
+        chunk("Hello"),
+        Step::Wait(next.clone()),
+        chunk(", world"),
+        Step::Stop(StopReason::EndTurn),
+    ]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Say hello");
+    ui.wait_for("the first chunk", |ui| ui.agent_text(&chat) == "Hello");
+
+    assert_eq!(break_subscriptions(&mut ui, Updates::NAME), 1);
+    next.notify_one();
+    ui.wait_for("the rest of the reply", |ui| {
+        // The resubscribe waits a moment (the test clock is simulated).
+        ui.cx.executor().advance_clock(RESUBSCRIBE_DELAY);
+        ui.agent_text(&chat) == "Hello, world" && !running(ui, &chat)
+    });
+    assert!(!ui.shows("chat-error"), "no error shows");
+    let users = ui
+        .entries(&chat)
+        .iter()
+        .filter(|e| matches!(e, Entry::User { .. }))
+        .count();
+    assert_eq!(users, 1, "nothing was applied twice");
+    let snapshots = ui
+        .cx
+        .read(|cx| chat.read(cx).feed().unwrap().read(cx).snapshots());
+    assert_eq!(snapshots, 1, "resumed, not started over");
+}
+
+/// #879: the CHATS list shows the app's one follow of `sessions/changes`
+/// (the agent activity's), so when that subscription ends with an error on
+/// a live connection, it is taken again and the list keeps up.
+#[test]
+fn the_chat_list_keeps_up_after_its_changes_break() {
+    use crate::resume::RESUBSCRIBE_DELAY;
+    use coqo_protocol::{Topic as _, methods::agents::Changes};
+    let provider = ScriptedProvider::new().turn([chunk("Hi"), Step::Stop(StopReason::EndTurn)]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    assert_eq!(
+        break_subscriptions(&mut ui, Changes::NAME),
+        1,
+        "one follow of the sessions' changes"
+    );
+    ui.send(&chat, "Hello");
+    ui.wait_for("the done dot", |ui| {
+        ui.cx.executor().advance_clock(RESUBSCRIBE_DELAY);
+        ui.listed()[0].state == AgentState::Done
+    });
+}
+
 /// The CHATS list's error once a new chat fails with `provider`.
 fn new_chat_error(provider: ScriptedProvider) -> String {
     let fixture = Fixture::new(provider);

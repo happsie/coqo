@@ -6,7 +6,9 @@
 //! [`AgentActivity`] (one per app) follows every open session with a
 //! [`Resumable`] over `sessions/list` (all workspaces) + `sessions/changes`,
 //! so background workspaces stay current and a reattach replays what
-//! changed meanwhile. [`AgentActivity::of`] sums one workspace up.
+//! changed meanwhile. It is the UI's one copy of the open sessions: the
+//! sidebar's CHATS list, the chat tabs, the agents overview and the rail
+//! read it. [`AgentActivity::of`] sums one workspace up.
 
 use std::collections::HashMap;
 
@@ -17,13 +19,15 @@ use coqo_protocol::methods::{
     },
     workspace::WorkspaceId,
 };
-use coqo_ui::gpui::{App, AppContext as _, Context, Entity, Global, Subscription};
+use coqo_ui::gpui::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription};
 
 use crate::resume::{Resumable, Update};
 
 /// Every open agent session, kept current. See the module docs.
 pub struct AgentActivity {
     sessions: HashMap<SessionId, SessionInfo>,
+    /// The sessions were listed: one that is not here is closed or gone.
+    loaded: bool,
     _feed: Entity<Resumable<SessionList, SessionInfo>>,
     _subscription: Subscription,
     /// The sessions were set by [`AgentActivity::set_for_tests`]: the
@@ -39,6 +43,18 @@ impl std::fmt::Debug for AgentActivity {
             .finish_non_exhaustive()
     }
 }
+
+/// What [`AgentActivity`] tells besides its `notify`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActivityEvent {
+    /// The sessions were listed afresh (the first time, or after a
+    /// `RESUME_GAP`): what closed meanwhile was not seen.
+    Listed,
+    /// A session closed (it left [`AgentActivity::sessions`]).
+    Closed(Box<SessionInfo>),
+}
+
+impl EventEmitter<ActivityEvent> for AgentActivity {}
 
 /// One workspace's sessions, by what they are doing.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -57,9 +73,12 @@ struct GlobalActivity(Entity<AgentActivity>);
 
 impl Global for GlobalActivity {}
 
-/// Create the app's [`AgentActivity`]. Call after
-/// [`daemon::init`](crate::daemon::init), if there is a daemon.
+/// Create the app's [`AgentActivity`], or return it if it was made. Call
+/// after [`daemon::init`](crate::daemon::init), if there is a daemon.
 pub fn init(cx: &mut App) -> Entity<AgentActivity> {
+    if let Some(activity) = AgentActivity::global(cx) {
+        return activity;
+    }
     let activity = cx.new(AgentActivity::new);
     cx.set_global(GlobalActivity(activity.clone()));
     activity
@@ -88,13 +107,16 @@ impl AgentActivity {
                         .filter(|s| !s.closed)
                         .map(|s| (s.id.clone(), s.clone()))
                         .collect();
+                    this.loaded = true;
+                    cx.emit(ActivityEvent::Listed);
                 }
-                Update::Event(event) => this.apply(event.event.clone()),
+                Update::Event(event) => this.apply(event.event.clone(), cx),
             }
             cx.notify();
         });
         Self {
             sessions: HashMap::new(),
+            loaded: false,
             _feed: feed,
             _subscription: subscription,
             #[cfg(test)]
@@ -113,19 +135,34 @@ impl AgentActivity {
     #[cfg(test)]
     pub fn set_for_tests(&mut self, sessions: Vec<SessionInfo>, cx: &mut Context<Self>) {
         self.fixed_for_tests = true;
+        self.loaded = true;
         self.sessions.clear();
         for session in sessions {
-            self.apply(session);
+            self.apply(session, cx);
         }
         cx.notify();
     }
 
-    fn apply(&mut self, info: SessionInfo) {
+    fn apply(&mut self, info: SessionInfo, cx: &mut Context<Self>) {
         if info.closed {
             self.sessions.remove(&info.id);
+            cx.emit(ActivityEvent::Closed(Box::new(info)));
         } else {
             self.sessions.insert(info.id.clone(), info);
         }
+    }
+
+    /// Take in a session's info that a call returned (a new chat, a
+    /// rename), before `sessions/changes` brings it.
+    pub fn upsert(&mut self, info: SessionInfo, cx: &mut Context<Self>) {
+        self.apply(info, cx);
+        cx.notify();
+    }
+
+    /// Whether the sessions were listed: a session that is not in
+    /// [`Self::sessions`] is closed or gone, not just not listed yet.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
     }
 
     /// What the sessions of `workspace` (a workspace id) are doing.
@@ -145,8 +182,7 @@ impl AgentActivity {
 }
 
 /// The open sessions of `workspace` among `sessions` that are doing
-/// something or wait (not idle), those that need the user first, then by
-/// most recent change.
+/// something or wait (not idle), in [`ordered`] order.
 #[cfg(test)]
 pub fn busy_in<'a>(
     sessions: impl IntoIterator<Item = &'a SessionInfo>,
@@ -168,27 +204,61 @@ fn busy_where<'a>(
     sessions: impl IntoIterator<Item = &'a SessionInfo>,
     in_workspace: impl Fn(&str) -> bool,
 ) -> Vec<&'a SessionInfo> {
-    let rank = |state: AgentState| match state {
-        AgentState::NeedsInput | AgentState::NeedsPermission | AgentState::Blocked => 0,
-        AgentState::Error => 1,
-        AgentState::Working => 2,
-        AgentState::Done | AgentState::Idle => 3,
-    };
-    let mut busy: Vec<_> = sessions
-        .into_iter()
-        .filter(|s| {
-            !s.closed
-                && s.state != AgentState::Idle
-                && s.workspace.as_deref().is_some_and(&in_workspace)
-        })
-        .collect();
-    busy.sort_by(|a, b| {
-        rank(a.state)
-            .cmp(&rank(b.state))
-            .then(b.updated_at.cmp(&a.updated_at))
+    ordered(sessions.into_iter().filter(|s| {
+        s.state != AgentState::Idle && s.workspace.as_deref().is_some_and(&in_workspace)
+    }))
+}
+
+// ---- order ------------------------------------------------------------------
+
+/// The groups sessions are shown in, top to bottom: the agents overview's,
+/// the rail's badges and its tooltip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Group {
+    /// A question, a permission request, or blocked.
+    NeedsYou,
+    /// The last turn failed.
+    Error,
+    /// A turn is running.
+    Working,
+    /// Finished, or idle.
+    Done,
+}
+
+/// The group a state is shown in.
+pub fn group(state: AgentState) -> Group {
+    match state {
+        AgentState::NeedsInput | AgentState::NeedsPermission | AgentState::Blocked => {
+            Group::NeedsYou
+        }
+        AgentState::Error => Group::Error,
+        AgentState::Working => Group::Working,
+        AgentState::Done | AgentState::Idle => Group::Done,
+    }
+}
+
+/// When the session's state began: `state_since`, else its last change.
+pub fn since(info: &SessionInfo) -> i64 {
+    info.state_since.unwrap_or(info.updated_at)
+}
+
+/// The open sessions in display order: by [`Group`]; what needs you the
+/// longest-waiting first; the rest most recent first (done before idle).
+pub fn ordered<'a>(sessions: impl IntoIterator<Item = &'a SessionInfo>) -> Vec<&'a SessionInfo> {
+    let mut list: Vec<_> = sessions.into_iter().filter(|s| !s.closed).collect();
+    list.sort_by(|a, b| {
+        let (ga, gb) = (group(a.state), group(b.state));
+        let when = if ga == Group::NeedsYou {
+            since(a).cmp(&since(b))
+        } else {
+            since(b).cmp(&since(a))
+        };
+        ga.cmp(&gb)
+            .then((a.state == AgentState::Idle).cmp(&(b.state == AgentState::Idle)))
+            .then(when)
             .then(a.id.cmp(&b.id))
     });
-    busy
+    list
 }
 
 impl WorkspaceActivity {
@@ -209,14 +279,12 @@ impl WorkspaceActivity {
             .into_iter()
             .filter(|s| !s.closed && s.workspace.as_deref() == Some(workspace))
         {
-            match session.state {
-                AgentState::NeedsInput | AgentState::NeedsPermission | AgentState::Blocked => {
-                    activity.waiting += 1;
-                }
-                AgentState::Error => activity.errors += 1,
-                AgentState::Working => activity.working += 1,
-                AgentState::Done => activity.done += 1,
-                AgentState::Idle => {}
+            match group(session.state) {
+                Group::NeedsYou => activity.waiting += 1,
+                Group::Error => activity.errors += 1,
+                Group::Working => activity.working += 1,
+                Group::Done if session.state == AgentState::Done => activity.done += 1,
+                Group::Done => {}
             }
         }
         activity
@@ -227,7 +295,7 @@ impl WorkspaceActivity {
 mod tests {
     use coqo_protocol::methods::agents::{AgentState, SessionId, SessionInfo};
 
-    use super::{WorkspaceActivity, busy_in};
+    use super::{WorkspaceActivity, busy_in, ordered};
 
     fn session(id: &str, workspace: &str, state: AgentState) -> SessionInfo {
         SessionInfo {
@@ -299,5 +367,23 @@ mod tests {
             .map(|s| s.id.0.as_str())
             .collect();
         assert_eq!(ids, ["f", "g"]);
+    }
+
+    /// The rail's tooltip lists sessions in the overview's order: what
+    /// needs you longest-waiting first, whatever changed last.
+    #[test]
+    fn the_tooltip_orders_like_the_overview() {
+        let mut a = session("a", "ws", AgentState::NeedsInput);
+        a.state_since = Some(10_00);
+        a.updated_at = 10_06;
+        let mut b = session("b", "ws", AgentState::NeedsInput);
+        b.state_since = Some(10_05);
+        b.updated_at = 10_05;
+        let sessions = [b, a];
+        let ids = |list: Vec<&SessionInfo>| -> Vec<String> {
+            list.into_iter().map(|s| s.id.0.clone()).collect()
+        };
+        assert_eq!(ids(busy_in(&sessions, "ws")), ["a", "b"]);
+        assert_eq!(ids(busy_in(&sessions, "ws")), ids(ordered(&sessions)));
     }
 }
