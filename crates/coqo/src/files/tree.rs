@@ -66,7 +66,7 @@ use super::{
     decorations::{RowDecoration, RowDecorations},
     editor::{self, FileEditor},
     history::{FileOp, History},
-    ops::{FileEvent, FileEvents, is_at_or_under, moved_path},
+    ops::{self, FileEvent, FileEvents, base_name, is_at_or_under, moved_path, parent},
 };
 
 mod undo;
@@ -314,14 +314,6 @@ fn join(dir: &str, name: &str) -> String {
     } else {
         format!("{dir}/{name}")
     }
-}
-
-fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(parent, _)| parent)
-}
-
-fn base_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Whether `path` is strictly inside directory `dir`.
@@ -1112,15 +1104,7 @@ impl FileTree {
 
     /// The absolute path of `path` under `root`.
     fn absolute(&self, root: RootId, path: &str) -> Option<PathBuf> {
-        let root = self
-            .workspace
-            .as_ref()?
-            .roots
-            .iter()
-            .find(|r| r.id == root)?;
-        let mut abs = PathBuf::from(&root.path);
-        abs.extend(path.split('/').filter(|c| !c.is_empty()));
-        Some(abs)
+        ops::absolute(self.workspace.as_ref()?, root, path)
     }
 
     /// The selected entry, or the (single) root when nothing is selected.

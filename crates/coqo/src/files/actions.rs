@@ -163,10 +163,7 @@ fn absolute(
     if &info.id != workspace {
         return None;
     }
-    let root = info.roots.iter().find(|r| r.id == root)?;
-    let mut abs = PathBuf::from(&root.path);
-    abs.extend(path.split('/').filter(|c| !c.is_empty()));
-    Some(abs)
+    super::ops::absolute(info, root, path)
 }
 
 /// The window's file tree, its pane shown.

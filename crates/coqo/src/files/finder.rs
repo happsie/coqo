@@ -29,14 +29,17 @@ use std::{
     time::Duration,
 };
 
-use coqo_protocol::methods::{
-    editor::{Position, Range},
-    fs::{self, FindMatch, FindParams},
-    workspace::{RootId, WorkspaceId},
+use coqo_protocol::{
+    Method,
+    methods::{
+        editor::{Position, Range},
+        fs::{self, FindMatch, FindParams},
+        workspace::{RootId, WorkspaceId},
+    },
 };
 use coqo_ui::{
     dock::{AnyTab, Dock, Edge, TabTarget},
-    gpui::{self, App, AppContext as _, Entity, Global, SharedString, Task, Window},
+    gpui::{self, App, AppContext as _, AsyncApp, Entity, Global, SharedString, Task, Window},
 };
 
 use super::{
@@ -72,10 +75,11 @@ const RECENT_MAX: usize = 100;
 /// How many of them lead the list with no query.
 const RECENT_SHOWN: usize = 20;
 /// While the daemon is still building the index, ask again this many
-/// times. No pause between asks: the daemon holds each `fs/find` for up to
-/// two seconds while the index is built, and answers as soon as it is.
-/// (A timer here runs on the UI's clock, which a test's executor moves only
-/// while it blocks, so in a test the search could wait forever: #637.)
+/// times (the finder and the symbol mode both). No pause between asks: the
+/// daemon holds each `fs/find` or `symbols/search` for up to two seconds
+/// while the index is built, and answers as soon as it is. (A timer here
+/// runs on the UI's clock, which a test's executor moves only while it
+/// blocks, so in a test the search could wait forever: #637, #651.)
 const INDEXING_RETRIES: usize = 40;
 
 /// Register the finder: the palette's default mode, its command and key,
@@ -343,17 +347,28 @@ pub fn parse_query(text: &str) -> Query {
 
 /// The item id of a file: root, line and path, for [`open_item`].
 fn item_id(root: RootId, query: &Query, path: &str) -> SharedString {
+    location_id(root, query.line, query.column, path)
+}
+
+/// A palette item id for a place in a file: root, 1-based line and column
+/// (0 for none), and path. The finder and the symbol mode share it.
+pub(super) fn location_id(
+    root: RootId,
+    line: Option<u32>,
+    column: Option<u32>,
+    path: &str,
+) -> SharedString {
     format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{path}",
         root.0,
-        query.line.unwrap_or(0),
-        query.column.unwrap_or(0)
+        line.unwrap_or(0),
+        column.unwrap_or(0)
     )
     .into()
 }
 
-/// What [`item_id`] encoded.
-fn parse_item_id(id: &str) -> Option<(RootId, Option<u32>, Option<u32>, String)> {
+/// What [`location_id`] encoded.
+pub(super) fn parse_item_id(id: &str) -> Option<(RootId, Option<u32>, Option<u32>, String)> {
     let mut parts = id.splitn(4, '\u{1f}');
     let root = RootId(parts.next()?.parse().ok()?);
     let line = parts.next()?.parse::<u32>().ok().filter(|&l| l > 0);
@@ -361,8 +376,42 @@ fn parse_item_id(id: &str) -> Option<(RootId, Option<u32>, Option<u32>, String)>
     Some((root, line, column, parts.next()?.to_owned()))
 }
 
-/// The root name to show before folders, in a multi-root workspace.
-fn root_names(scope: &PaletteScope, cx: &App) -> Vec<(RootId, SharedString)> {
+/// Ask the daemon `M` with `params` until it answers with its index built
+/// (`indexing` says it isn't yet), at most [`INDEXING_RETRIES`] more times.
+/// The last answer, or `None` if the first ask failed; a failure is logged
+/// and ends the asking.
+pub(super) async fn retry_while_indexing<M: Method>(
+    daemon: &Entity<Daemon>,
+    params: M::Params,
+    indexing: impl Fn(&M::Result) -> bool,
+    cx: &mut AsyncApp,
+) -> Option<M::Result>
+where
+    M::Params: Clone,
+{
+    let mut last = None;
+    for attempt in 0..=INDEXING_RETRIES {
+        let call = cx.update(|cx| daemon.read(cx).request::<M>(params.clone()));
+        match call.await {
+            Ok(result) => {
+                let again = indexing(&result) && attempt < INDEXING_RETRIES;
+                last = Some(result);
+                if !again {
+                    break;
+                }
+            }
+            Err(e) => {
+                eprintln!("coqo: {} failed: {e}", M::NAME);
+                break;
+            }
+        }
+    }
+    last
+}
+
+/// The root names to show before paths, in a multi-root workspace. The
+/// finder and the symbol mode share it.
+pub(super) fn root_names(scope: &PaletteScope, cx: &App) -> Vec<(RootId, SharedString)> {
     let Some(info) = Workspaces::for_handle(scope.window, cx)
         .and_then(|w| w.read(cx).current().cloned())
         .filter(|info| Some(&info.id) == scope.workspace.as_ref())
@@ -598,22 +647,8 @@ impl PaletteProvider for FilesProvider {
             limit: Some(LIMIT),
         };
         cx.spawn(async move |cx| {
-            let mut matches = Vec::new();
-            for attempt in 0..=INDEXING_RETRIES {
-                let call = cx.update(|cx| daemon.read(cx).request::<fs::Find>(params.clone()));
-                match call.await {
-                    Ok(found) => {
-                        matches = found.matches;
-                        if !found.indexing || attempt == INDEXING_RETRIES {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("coqo: fs/find failed: {e}");
-                        break;
-                    }
-                }
-            }
+            let found = retry_while_indexing::<fs::Find>(&daemon, params, |f| f.indexing, cx).await;
+            let matches = found.map(|f| f.matches).unwrap_or_default();
             rows(&query, matches, &recent, &roots)
         })
     }

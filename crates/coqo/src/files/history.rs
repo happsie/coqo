@@ -12,6 +12,8 @@
 use coqo_protocol::methods::{fs::EntryKind, workspace::RootId};
 use coqo_ui::gpui::{AnyWindowHandle, App, AppContext as _, Entity, Global, WeakEntity, Window};
 
+use super::ops::{base_name, parent};
+
 /// Operations kept at most; the oldest are forgotten.
 pub const LIMIT: usize = 100;
 
@@ -47,14 +49,6 @@ pub enum FileOp {
     },
 }
 
-fn name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
-fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(p, _)| p)
-}
-
 impl FileOp {
     /// The root it was in.
     pub fn root(&self) -> RootId {
@@ -83,20 +77,20 @@ impl FileOp {
     /// “a.rs”`.
     pub fn describe(&self) -> String {
         match self {
-            Self::Create { path, .. } => format!("creation of “{}”", name(path)),
-            Self::Copy { path, .. } => format!("copy of “{}”", name(path)),
-            Self::Delete { path, .. } => format!("delete of “{}”", name(path)),
+            Self::Create { path, .. } => format!("creation of “{}”", base_name(path)),
+            Self::Copy { path, .. } => format!("copy of “{}”", base_name(path)),
+            Self::Delete { path, .. } => format!("delete of “{}”", base_name(path)),
             Self::Move { from, to, .. } if parent(from) == parent(to) => {
-                format!("rename of “{}” → “{}”", name(from), name(to))
+                format!("rename of “{}” → “{}”", base_name(from), base_name(to))
             }
             Self::Move { from, to, .. } => {
                 let dir = parent(to);
                 let dir = if dir.is_empty() {
                     "the top folder"
                 } else {
-                    name(dir)
+                    base_name(dir)
                 };
-                format!("move of “{}” to “{dir}”", name(from))
+                format!("move of “{}” to “{dir}”", base_name(from))
             }
         }
     }
