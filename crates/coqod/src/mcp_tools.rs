@@ -16,7 +16,9 @@
 //! starting or stopping is one change for bridges.
 //!
 //! **Access:** a session token lists tools for its own workspace and calls
-//! them for its own workspace and agent session; the tool is told both.
+//! them for its own workspace and agent session; the tool is told both. A
+//! tool can leave itself out for some callers ([`DaemonTool::offered`]):
+//! it is then neither listed nor called for them.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -27,7 +29,7 @@ use coqo_protocol::methods::codes::UNKNOWN_TOOL;
 use coqo_protocol::methods::mcp::{
     self as mcpm, CallParams, CallResult, ToolInfo, ToolsChangedEvent, ToolsParams, ToolsResult,
 };
-use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
+use coqo_protocol::{Access, ErrorObject, EventFeed, Router, Scope, SeqLog};
 use serde_json::{Map, Value};
 
 /// Change events kept for slow subscribers.
@@ -45,6 +47,15 @@ pub trait DaemonTool: Send + Sync + std::fmt::Debug {
     /// Its name, description and argument schema. `provider` is shown
     /// as the contributor.
     fn info(&self) -> ToolInfo;
+
+    /// Whether agents of `workspace` get it: listed by `mcp/tools`, and
+    /// run by `mcp/call` (else it is an unknown tool). `session` is the
+    /// calling agent session, known for a session token and for every
+    /// call; `None` when the daemon token lists the workspace's tools.
+    /// Default: always.
+    fn offered(&self, _workspace: &str, _session: Option<&str>) -> bool {
+        true
+    }
 
     /// Run it for `workspace` and agent `session`, with arguments already
     /// checked against the schema.
@@ -78,8 +89,15 @@ impl McpToolService {
     }
 
     fn infos(&self) -> Vec<ToolInfo> {
+        self.infos_where(|_| true)
+    }
+
+    fn infos_where(&self, offered: impl Fn(&dyn DaemonTool) -> bool) -> Vec<ToolInfo> {
         let mut all: BTreeMap<String, ToolInfo> = BTreeMap::new();
         for tool in self.builtins() {
+            if !offered(tool.as_ref()) {
+                continue;
+            }
             let info = tool.info();
             all.insert(info.name.clone(), info);
         }
@@ -136,10 +154,11 @@ impl McpToolService {
         }
     }
 
-    /// `mcp/tools`.
-    pub fn tools(&self, _p: &ToolsParams) -> ToolsResult {
+    /// `mcp/tools`: those offered to agent `session` of the workspace
+    /// (the caller's, for a session token), or to the workspace's agents.
+    pub fn tools(&self, p: &ToolsParams, session: Option<&str>) -> ToolsResult {
         ToolsResult {
-            tools: self.infos(),
+            tools: self.infos_where(|t| t.offered(&p.workspace.0, session)),
         }
     }
 
@@ -149,6 +168,7 @@ impl McpToolService {
             .builtins()
             .into_iter()
             .find(|t| t.info().name == p.name)
+            .filter(|t| t.offered(&p.workspace.0, Some(&p.session)))
         else {
             return Err(ErrorObject::new(
                 UNKNOWN_TOOL,
@@ -197,8 +217,12 @@ pub fn register(router: Router, svc: Arc<McpToolService>) -> Router {
         scope.require_session(&p.session)
     });
     router
-        .method_with::<mcpm::Tools, _, _>(Access::workspace(|p| &p.workspace.0), move |_ctx, p| {
-            std::future::ready(Ok(list.tools(&p)))
+        .method_with::<mcpm::Tools, _, _>(Access::workspace(|p| &p.workspace.0), move |ctx, p| {
+            let session = match &*ctx.scope {
+                Scope::Session { session, .. } => Some(session.as_str()),
+                _ => None,
+            };
+            std::future::ready(Ok(list.tools(&p, session)))
         })
         .method_with::<mcpm::Call, _, _>(own_session, move |_ctx, p| {
             let s = Arc::clone(&call);

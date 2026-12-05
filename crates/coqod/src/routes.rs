@@ -40,8 +40,8 @@ use crate::walkthroughs::{self, WalkthroughService};
 use crate::workspace::{self, WorkspaceService};
 use crate::{
     agents, alerts, code_hosts, file_ops, inbox, intellisense, langservers, lsp, lsp_tools,
-    methods, mods, path_moves, pr_create, pr_view, pr_walkthrough, pr_worktree, scratch, secrets,
-    terminal, themes, updates,
+    methods, mods, orchestrator, path_moves, pr_create, pr_view, pr_walkthrough, pr_worktree,
+    scratch, secrets, terminal, themes, updates,
 };
 
 /// Build the daemon's router. Called once at startup, inside the runtime;
@@ -247,6 +247,17 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Some(Arc::clone(&moves)),
     ));
     let router = skeletons::register(router, Arc::clone(&skeletons));
+    // The orchestrator's tools (ADR 0057, epic #986): daemon tools scoped
+    // by the caller's workspace, so they add no session routes.
+    orchestrator::register(
+        &mcp_tool_service,
+        &orchestrator::Orchestrator::new(
+            Arc::clone(&workspaces),
+            sessions.clone(),
+            Arc::clone(&git_service),
+            Arc::clone(&skeletons),
+        ),
+    );
     let alert_service = alerts::open(ctx, sessions.clone(), Arc::clone(&questions), skeletons)?;
     let router = alerts::register(router, Arc::clone(&alert_service));
     questions

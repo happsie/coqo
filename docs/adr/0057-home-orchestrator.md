@@ -41,7 +41,9 @@ The tools are `DaemonTool`s in `coqod` (`crates/coqod/src/orchestrator/`), not b
 - **from a Home session:** every project and worktree Coqo knows;
 - **from any other session:** only the caller's own project (#359's scope).
 
-`DaemonTool` gains `offered(workspace) -> bool`, so a tool can be left out of a workspace's `mcp/tools` (default: offered). The orchestrator tools are offered to every session except children (sessions with a `parent`), which keeps the team one level deep: only the user and the parent start agents. They add no session routes: [ADR 0014](0014-editor-tools-and-mod-tools.md)'s `SESSION_ROUTES` allowlist and ADR 0028's "worktree routes aren't open to agent sessions" still hold for the routes, and these tools are the deliberate, audited exception.
+One function decides it for every tool (`orchestrator::Scope::of`, #989). A project is a repository with all of its worktrees, or a folder workspace in no repository, which is a project of its own. Home is in no project, so no caller reaches Home's chats. A session out of reach is answered exactly like one that doesn't exist. The read tools show open sessions only, and `list_agents` leaves the caller out.
+
+`DaemonTool` gains `offered(workspace, session) -> bool`, so a tool can be left out of a session's `mcp/tools`, and `mcp/call` treats it as unknown for that session (default: offered). It takes the session because a child shares its worktree's workspace with the user's own sessions there; `mcp/tools` reads the session from the caller's session token, so `ToolsParams` and the bridge are unchanged (#989). The orchestrator tools are offered to every session except children (sessions with a `parent`), which keeps the team one level deep: only the user and the parent start agents. They add no session routes: [ADR 0014](0014-editor-tools-and-mod-tools.md)'s `SESSION_ROUTES` allowlist and ADR 0028's "worktree routes aren't open to agent sessions" still hold for the routes, and these tools are the deliberate, audited exception.
 
 | Tool | What it does |
 |---|---|
@@ -57,7 +59,7 @@ The tools are `DaemonTool`s in `coqod` (`crates/coqod/src/orchestrator/`), not b
 
 `start_agent` asks the user in the **parent's** chat through a new `SessionManager::ask(session, PermissionAsk)`, which reuses the permission-card path: "Start an agent in `<project> · <branch>`: `<title>`" with the prompt shown. The options are **Allow once**, **Allow for this chat** (kept per parent by the orchestrator, not as a workspace rule) and **Deny**. `agents.max_children` (default 4) limits the children of one parent that are not `done` or ended. Over the limit the tool returns an error, not a queue.
 
-To avoid two cards, Coqo's permission rules answer the harness's own permission request for the orchestrator's read-only tools and for `start_agent` and `send_to_agent` with *allow* (`crates/agents/src/rules.rs`). The daemon asks the real question itself, and it also asks when the harness's mode skips permission requests. `create_worktree` and `remove_worktree` keep the harness's normal permission request.
+To avoid two cards, Coqo's permission rules answer the harness's own permission request for the orchestrator's read-only tools and for `start_agent` and `send_to_agent` with *allow* (`crates/agents/src/rules.rs`). The answer leaves no card and no trace in the transcript, because there was nothing to ask (`rules::ALWAYS_ALLOWED`, matched by the full name `mcp__coqo-editor__<tool>`; #989 lists the read-only tools, #991 adds its two). The daemon asks the real question itself, and it also asks when the harness's mode skips permission requests. `create_worktree` and `remove_worktree` keep the harness's normal permission request.
 
 ### The daemon wakes the parent
 
