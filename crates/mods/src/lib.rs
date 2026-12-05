@@ -28,6 +28,6 @@ pub mod store;
 mod time;
 
 pub use consent::consent_sha256;
-pub use lock::{Grant, Lock, LockError, LockSource, LockedMod, Previous};
+pub use lock::{Grant, Kept, KeptSource, Lock, LockError, LockSource, LockedMod, Previous};
 pub use manifest::{Checked, Manifest, Permission, Problem, Severity};
 pub use time::rfc3339;

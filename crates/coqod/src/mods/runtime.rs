@@ -79,6 +79,11 @@ pub trait ModRuntime: Send + Sync + fmt::Debug {
         Arc::new(SeqLog::new(1))
     }
 
+    /// Forget mod `id`'s log: another source takes its id, and the lines
+    /// of the one before aren't its to read (#1018). The next lines start
+    /// a new log.
+    fn clear_log(&self, _id: &str) {}
+
     /// Mod `id`'s settings changed (#944): tell its running process with
     /// `settings/changed`, unless it has them already. A runtime that runs
     /// nothing has no one to tell.

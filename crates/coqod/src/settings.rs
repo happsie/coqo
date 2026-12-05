@@ -482,6 +482,13 @@ impl SettingsService {
             .collect()
     }
 
+    /// Whether the user's file has anything under mod `id`'s table,
+    /// `[mods."<id>"]`, installed or not (#1018).
+    pub fn has_mod_values(&self, id: &str) -> bool {
+        let prefix = format!("{}.", settings_table(id));
+        self.lock().user.raw.keys().any(|k| k.starts_with(&prefix))
+    }
+
     /// Delete mod `id`'s table, `[mods."<id>"]`, from the user's file,
     /// keeping everything else as written: the mod was removed.
     pub fn remove_mod_values(&self, id: &str) -> Result<(), ErrorObject> {

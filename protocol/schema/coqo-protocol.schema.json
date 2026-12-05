@@ -10318,6 +10318,26 @@
       ],
       "type": "object"
     },
+    "ModKeptData": {
+      "description": "Data a removed mod left under the id a plan installs, and whether the\ninstall keeps it: only for the source it came from (#1018).",
+      "properties": {
+        "from": {
+          "description": "The source that left it: a repository (`github.com/acme/coqo-jira`)\nor a folder; none when Coqo didn't record it (a removal before\n#1018).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "same": {
+          "description": "`true`: the same source, which gets its data back. `false`: the\ndata is deleted before the install.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "same"
+      ],
+      "type": "object"
+    },
     "ModListDiff": {
       "description": "Items of a list added and removed.",
       "properties": {
@@ -10541,6 +10561,17 @@
         "installed": {
           "description": "Whether a mod with this id is installed already (installing would\nfail with [`MOD_EXISTS`](super::codes::MOD_EXISTS)).",
           "type": "boolean"
+        },
+        "keptData": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModKeptData"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Data a removed mod with this id left (its settings, keychain\nentries and `mod-data`), and what installing does with it (#1018);\nnone when there is none."
         },
         "name": {
           "description": "The manifest's name, when it has no errors.",

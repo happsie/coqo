@@ -63,19 +63,21 @@ pub mod writes;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::SystemTime;
 
-use coqo_mods::lock::{GitPin, Grant, Lock, LockSource, LockedMod};
+use coqo_mods::lock::{
+    GitPin, Grant, Kept, KeptSource, Lock, LockSource, LockedMod, MAX_OWN_SECRETS,
+};
 use coqo_mods::manifest::{self, Checked, Manifest, Problem, Severity, Side};
 use coqo_mods::store::Store;
 use coqo_protocol::methods::codes;
 use coqo_protocol::methods::mods::{
     self as mm, EnableParams, GitSource, IdParams, InspectParams, InstallParams, ListParams,
-    LocalSource, ModCommand, ModConsent, ModContributions, ModInfo, ModLogLine, ModPane, ModPin,
-    ModPlan, ModProblem, ModProblems, ModSource, ModState, ModStatusItem, ModTab, ModTool,
-    ModsChanged, ModsList, ProblemSeverity, RemoveParams, SecretSettingParams, SecretSettingResult,
-    SettingKeyParams, StatusSide,
+    LocalSource, ModCommand, ModConsent, ModContributions, ModInfo, ModKeptData, ModLogLine,
+    ModPane, ModPin, ModPlan, ModProblem, ModProblems, ModSource, ModState, ModStatusItem, ModTab,
+    ModTool, ModsChanged, ModsList, ProblemSeverity, RemoveParams, SecretSettingParams,
+    SecretSettingResult, SettingKeyParams, StatusSide,
 };
 use coqo_protocol::{Access, ErrorObject, EventFeed, Router, SeqLog};
 use futures_util::StreamExt as _;
@@ -131,6 +133,41 @@ pub trait ModLifecycle: Send + Sync + std::fmt::Debug {
     fn turned_off(&self, id: &str) -> futures_util::future::BoxFuture<'static, ()>;
     /// The user removed the mod `id`.
     fn removed(&self, id: &str) -> futures_util::future::BoxFuture<'static, ()>;
+}
+
+/// Where `mod/secretSet` records the names of a mod's own keychain entries
+/// in the lock, so Remove can delete them (#1018): the [`Mods`], once they
+/// exist (the mod API is built before them). Cheap to clone.
+#[derive(Clone, Debug, Default)]
+pub struct OwnSecrets(Arc<OnceLock<Weak<Mods>>>);
+
+impl OwnSecrets {
+    /// Record names in `mods`' lock. Set once, at startup.
+    pub fn attach(&self, mods: &Arc<Mods>) {
+        if self.0.set(Arc::downgrade(mods)).is_err() {
+            tracing::warn!(target: "mod", "the own secrets' lock is set already");
+        }
+    }
+
+    fn mods(&self) -> Result<Arc<Mods>, ErrorObject> {
+        self.0
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| ErrorObject::internal("The daemon is starting"))
+    }
+
+    /// Record that mod `id` keeps `name` in the keychain, before it does:
+    /// a name that isn't recorded is never written.
+    pub async fn record(&self, id: &str, name: &str) -> Result<(), ErrorObject> {
+        self.mods()?.record_own_secret(id, name).await
+    }
+
+    /// Mod `id` deleted its entry `name`.
+    pub async fn forget(&self, id: &str, name: &str) {
+        if let Ok(mods) = self.mods() {
+            mods.forget_own_secret(id, name).await;
+        }
+    }
 }
 
 /// The installed mods: the lock, their manifests, and which run.
@@ -749,7 +786,10 @@ impl Mods {
                 let source = ModSource::Local(LocalSource {
                     path: dir.to_string_lossy().into_owned(),
                 });
-                Ok(self.plan(source, None, &checked, |_| dir.clone()).await)
+                let identity = (KeptSource::Local(dir.clone()), None);
+                Ok(self
+                    .plan(source, None, &checked, identity, |_| dir.clone())
+                    .await)
             }
             ModSource::Git(g) => {
                 let resolved = git::resolve(&self.store, &g, None).await?;
@@ -764,8 +804,12 @@ impl Mods {
                     subject: Some(resolved.subject.clone()),
                 };
                 let commit = resolved.commit.clone();
+                let identity = (
+                    KeptSource::git(&resolved.url, None),
+                    Some(resolved.url.as_str()),
+                );
                 Ok(self
-                    .plan(source, Some(pin), &resolved.checked, |id| {
+                    .plan(source, Some(pin), &resolved.checked, identity, |id| {
                         self.store.mod_dir(id, &commit)
                     })
                     .await)
@@ -774,12 +818,15 @@ impl Mods {
     }
 
     /// What installing `source` would do, from its checked manifest; `dir`
-    /// is the folder the mod with that id would run from.
+    /// is the folder the mod with that id would run from. `identity` is
+    /// the source's, with a git repository's URL to look its id up when
+    /// that decides whether kept data is its own.
     async fn plan(
         &self,
         source: ModSource,
         pin: Option<ModPin>,
         checked: &Checked,
+        identity: (KeptSource, Option<&str>),
         dir: impl FnOnce(&str) -> PathBuf,
     ) -> ModPlan {
         let m = checked.manifest.as_ref();
@@ -791,6 +838,10 @@ impl Mods {
                 inner.lock.as_ref().is_ok_and(|l| l.get(id).is_some())
             }
             None => false,
+        };
+        let kept_data = match &id {
+            Some(id) if !installed => self.kept_data(id, m, identity).await,
+            _ => None,
         };
         let dir = id.as_deref().map(dir).unwrap_or_default();
         ModPlan {
@@ -808,6 +859,106 @@ impl Mods {
                 .map(|(m, hash)| consent(m, &dir, hash, false)),
             contributions: m.map(contributions).unwrap_or_default(),
             installed,
+            kept_data,
+        }
+    }
+
+    /// What a plan says of the data a removed mod `id` left: who left it,
+    /// and whether the source being inspected is that one and gets it
+    /// back (#1018). Data with no record (a removal before #1018) is no
+    /// one's, so it is deleted.
+    async fn kept_data(
+        &self,
+        id: &str,
+        m: Option<&Manifest>,
+        (source, url): (KeptSource, Option<&str>),
+    ) -> Option<ModKeptData> {
+        let kept = self.kept(id).await;
+        match kept {
+            Some(k) => {
+                let source = self.with_repository_id(source, &k.source, url).await;
+                Some(ModKeptData {
+                    from: Some(k.source.describe()),
+                    same: k.source.same(&source),
+                })
+            }
+            None => self.left_over(id, m).await.then_some(ModKeptData {
+                from: None,
+                same: false,
+            }),
+        }
+    }
+
+    /// The record of what a removed mod `id` left.
+    async fn kept(&self, id: &str) -> Option<Kept> {
+        let inner = self.inner.lock().await;
+        inner.lock.as_ref().ok()?.kept(id).cloned()
+    }
+
+    /// `source` with the repository id github.com gives for `url`, when
+    /// that is what tells it from `kept` (the same repository name, and
+    /// `kept` has an id). Otherwise as it is: the id isn't looked up for
+    /// nothing.
+    async fn with_repository_id(
+        &self,
+        source: KeptSource,
+        kept: &KeptSource,
+        url: Option<&str>,
+    ) -> KeptSource {
+        match (&source, kept, url) {
+            (
+                KeptSource::Git {
+                    remote,
+                    repository_id: None,
+                },
+                KeptSource::Git {
+                    remote: was,
+                    repository_id: Some(_),
+                },
+                Some(url),
+            ) if remote == was => KeptSource::Git {
+                remote: remote.clone(),
+                repository_id: self.repository_ids.repository_id(url).await,
+            },
+            _ => source,
+        }
+    }
+
+    /// Whether mod `id` has data that no record explains: a `mod-data`
+    /// folder, a settings table, or one of `m`'s secret settings in the
+    /// keychain.
+    async fn left_over(&self, id: &str, m: Option<&Manifest>) -> bool {
+        if self.data.join(MOD_DATA_DIR).join(id).exists() {
+            return true;
+        }
+        let keys = m.map(secret_keys).unwrap_or_default();
+        self.settings.has_data(id, &keys).await
+    }
+
+    /// Delete the data under mod `id` that isn't the mod being installed's
+    /// (#1018): what `kept` records, `m`'s secret settings, its settings
+    /// table, `mod-data` and the log the daemon kept of it.
+    async fn delete_left(&self, id: &str, kept: Option<&Kept>, m: &Manifest) {
+        let mut keys = kept.map(|k| k.secret_settings.clone()).unwrap_or_default();
+        for key in secret_keys(m) {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        let own = kept.map(|k| k.own_secrets.clone()).unwrap_or_default();
+        let had = kept.is_some() || self.left_over(id, Some(m)).await;
+        self.settings.delete(id, &keys, &own).await;
+        self.runtime.clear_log(id);
+        let data = self.data.join(MOD_DATA_DIR).join(id);
+        if data.exists()
+            && let Err(e) = coqo_mods::store::remove_tree(&data)
+        {
+            tracing::warn!(target: "mod", id = %id, error = %e, "can't delete the data another source left");
+        }
+        if had {
+            let from =
+                kept.map_or_else(|| "an earlier install".to_owned(), |k| k.source.describe());
+            tracing::info!(target: "mod", id = %id, from = %from, "deleted the data another source left under this id");
         }
     }
 
@@ -864,9 +1015,25 @@ impl Mods {
                 })
             }
         };
+        // Data kept under this id is this source's only when it left it;
+        // anyone else's is deleted first, so it never reaches this code
+        // (#1018).
+        let kept = self.kept(&id).await;
+        let identity = KeptSource::of(&lock_source);
         let mut entry = LockedMod::new(id.clone(), lock_source);
-        // Secrets kept when it was removed before are still its own.
-        entry.secret_settings = self.settings.secrets_in_keychain(&id, &m.settings).await;
+        match kept {
+            Some(k) if k.source.same(&identity) => {
+                entry.secret_settings = k.secret_settings;
+                entry.own_secrets = k.own_secrets;
+            }
+            other => self.delete_left(&id, other.as_ref(), m).await,
+        }
+        // Its secret settings in the keychain: kept from before.
+        for key in self.settings.secrets_in_keychain(&id, &m.settings).await {
+            if !entry.secret_settings.contains(&key) {
+                entry.secret_settings.push(key);
+            }
+        }
         if params.enable {
             entry.enabled = true;
             entry.grant = Some(grant_for(m, hash));
@@ -874,6 +1041,7 @@ impl Mods {
         let mut inner = self.inner.lock().await;
         self.usable(&mut inner).await?;
         let mut next = Self::current_lock(&inner);
+        next.unkeep(&id);
         next.mods.push(entry.clone());
         self.save(&mut inner, next)?;
         inner
@@ -960,6 +1128,19 @@ impl Mods {
                 }
             }
         }
+        // What it leaves, and where from, so only that source gets it back
+        // (#1018).
+        let own = removed.own_secrets.clone();
+        if keep_data {
+            next.keep(Kept::new(
+                id.clone(),
+                KeptSource::of(&removed.source),
+                secret_keys.clone(),
+                own.clone(),
+            ));
+        } else {
+            next.unkeep(&id);
+        }
         // The bare clone stays while another mod comes from it.
         let unused_clone = match &removed.source {
             LockSource::Git(pin) => {
@@ -978,7 +1159,9 @@ impl Mods {
         if let Some(lifecycle) = self.lifecycle.get() {
             lifecycle.removed(&id).await;
         }
-        self.settings.forget(&id, &secret_keys, keep_data).await;
+        self.settings
+            .forget(&id, &secret_keys, &own, keep_data)
+            .await;
         // The id is a valid mod id (the lock checks it), so these stay
         // inside the data directory. Pinned folders are read-only.
         let warn = |what: &str, e: std::io::Error| {
@@ -1110,6 +1293,57 @@ impl Mods {
         self.changes.notify();
         Ok(SecretSettingResult { set: false })
     }
+}
+
+impl Mods {
+    /// Record in the lock that mod `id` keeps its own entry `name` in the
+    /// keychain (#1018). At most [`MAX_OWN_SECRETS`] names: another is
+    /// `MOD_BUSY`.
+    async fn record_own_secret(&self, id: &str, name: &str) -> Result<(), ErrorObject> {
+        let mut inner = self.inner.lock().await;
+        self.usable(&mut inner).await?;
+        let mut next = Self::current_lock(&inner);
+        let entry = next.get_mut(id).ok_or_else(|| unknown(id))?;
+        if entry.own_secrets.iter().any(|n| n == name) {
+            return Ok(());
+        }
+        if entry.own_secrets.len() >= MAX_OWN_SECRETS {
+            return Err(error(
+                codes::MOD_BUSY,
+                format!("It keeps {MAX_OWN_SECRETS} keychain entries already; delete one first"),
+            ));
+        }
+        entry.own_secrets.push(name.to_owned());
+        self.save(&mut inner, next)
+    }
+
+    /// Mod `id` deleted its own keychain entry `name`: no longer recorded.
+    async fn forget_own_secret(&self, id: &str, name: &str) {
+        let mut inner = self.inner.lock().await;
+        if self.usable(&mut inner).await.is_err() {
+            return;
+        }
+        let mut next = Self::current_lock(&inner);
+        let Some(entry) = next.get_mut(id) else {
+            return;
+        };
+        let before = entry.own_secrets.len();
+        entry.own_secrets.retain(|n| n != name);
+        if entry.own_secrets.len() != before
+            && let Err(e) = self.save(&mut inner, next)
+        {
+            tracing::warn!(target: "mod", id = %id, error = %e.message, "can't update the lock");
+        }
+    }
+}
+
+/// The keys of `m`'s secret settings.
+fn secret_keys(m: &Manifest) -> Vec<String> {
+    m.settings
+        .iter()
+        .filter(|s| s.is_secret())
+        .map(|s| s.key.clone())
+        .collect()
 }
 
 /// What an install puts in the lock, once it is checked.

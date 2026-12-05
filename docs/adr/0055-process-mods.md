@@ -103,6 +103,14 @@ id = "me.scratchpad"
 enabled = false
 [mod.source]
 local = "/home/me/code/scratchpad-mod"   # local, unpinned
+
+[[kept]]                             # data a mod removed with keepData left (#1018)
+id = "acme.jira"
+secret_settings = ["token"]
+own_secrets = ["session"]
+[kept.source]                        # exactly one of `remote` or `local`
+remote = "github.com/acme/coqo-jira"
+repository_id = 123456789
 ```
 
 ### The manifest: `coqo-mod.toml`
@@ -248,7 +256,7 @@ default = "cloud"
 - **Non-secret values:** the user's `settings.toml`, in the table `[mods."acme.jira"]`, written through the daemon's settings service like every other setting. Comments are kept, edits apply live, and a hand edit of the file works. Each mod's declared settings join the daemon's settings schema while it is installed, all user-only (not a section of the settings page: the Mods page draws them, see below). Their keys have one quoted segment for the mod id (`mods."acme.jira".host`).
 - **Never from a workspace.** A workspace's `.coqo/settings.toml` can't set a mod's settings, exactly as it can't set the theme (user-only fields are ignored there). Otherwise a cloned repository could point a Jira mod's host at an attacker's server and receive the token.
 - **Secret values:** only in the OS keychain, under `mod-setting.<id>:<key>`, apart from the `mod.<id>:<name>` keys the mod's own `keychain` calls use, so neither can reach the other. Never in `settings.toml`, the lock, logs, a view tree or any `mods/*` answer. The field shows "Not set" with **Set…**, or "Set" with **Replace…** and **Remove**. It never shows the value. The UI sends it once, with `mods/setSecretSetting { id, key, value }`; `mods/clearSecretSetting { id, key }` removes it. There is no method that reads it back.
-- **Removing a mod** deletes its `[mods."<id>"]` table and its `mod-setting.<id>:*` keychain entries, unless `keepData`.
+- **Removing a mod** deletes its `[mods."<id>"]` table, its `mod-setting.<id>:*` keychain entries and its own `mod.<id>:*` entries, unless `keepData`. Kept data belongs to the source it came from: only that source, installed again, gets it back (#1018, below).
 
 **How the mod reads them.** `initialize` carries `settings`: every declared key with its value or default, secrets included, and `missing`: the required keys without a value. When the user changes one, coqod sends `settings/changed { settings, missing }` with the full set. A mod can't write its settings in api 1.
 
@@ -268,6 +276,13 @@ Details settled while building mod settings (#944):
 - **Delivery.** The host reads the settings at each handshake for `initialize`, and sends `settings/changed` when they differ from what that process last got: after a settings file change (the mods follow `settings/changes`), after a secret is set or cleared, and once after the handshake when they changed during it. A process never gets the same set twice in a row. Neither message's params are logged by coqod, and `SettingValues`' `Debug` shows keys only.
 - **The UI** (`crates/coqo/src/settings/mods_settings.rs`): the card's overflow menu has **Settings** when the mod declares any, and the card has a sand **Needs setup** row (the missing titles in its tooltip) with **Set up** while one is missing. The section, under the card, uses the settings page's switch, segmented choice and text field (saved on Enter or when the typing pauses, empty is the default, the daemon's refusal shown under the field) and the secret field: "Not set" with **Set…**, or "Set" with **Replace…** and **Remove**; the masked field empties itself as it sends. `ModsPage::open_settings(id)` opens it. The view action `open_settings` (#930) scrolls to the mod's card and, when the mod has settings, opens this section too. The consent dialog's "It asks you for" lists the titles, a secret marked "(kept in your keychain)".
 - **Updates:** the update dialog lists settings added and removed (`contributionsDiff.added.settings`, `.removed.settings`, by key) under "Tabs, panes, commands and settings". They don't need consent. Moving the pin declares the new manifest's settings at once, so a new required one makes the card say **Needs setup**; values and keychain secrets of settings that are gone stay until the mod is removed.
+
+Details settled while fixing the security review's findings (#1018):
+
+- **A mod's own keychain names are in the lock** (`own_secrets`, names only, never values). `mod/secretSet` records the name before it writes the entry, so every entry a mod wrote can be found; `mod/secretDelete` drops the name. At most 256 names per mod: another `mod/secretSet` is `MOD_BUSY`. Remove without `keepData` deletes them with the secret settings.
+- **Kept data records its source.** Remove with `keepData` writes a `[[kept]]` record: the id, the source's identity (a git repository's `RemoteKey`, or its URL when it has none such as `file://`, with the github.com repository id when the lock had one; a local folder's canonical path), and the names of the secret settings and own keychain entries it may have left. At most one record per id; installing the id again takes it away.
+- **Installing an id with kept data:** the same source (the same folder; the same repository, whose ids, when both are known, must also match) gets everything back. Any other source, and data no record explains (a removal before #1018: a settings table, a `mod-data` folder, or one of the new manifest's secret settings in the keychain), has it deleted before the lock entry is written: the `[mods."<id>"]` table, both keychain namespaces as far as their names are known, `mod-data/<id>/`, and the mod's log the daemon kept in memory, so the new code never reads what the old one left. The daemon log says it did (`deleted the data another source left under this id`, with the old source, never a value). Repository ids are compared only when both are known, like an update's repository check: `mods/inspect` looks the id up only when it decides the match (the same repository name, and the record has an id).
+- **The consent dialog says so.** `mods/inspect`'s plan has `keptData { from?, same }`: "It keeps its settings and data from before." (muted), or, in the warn tone, "Data left by <source> under this id will be deleted: its settings, keychain entries and files." (`from` is absent for data with no record: "an earlier install").
 
 ### Installing, pinning, checking and updating
 

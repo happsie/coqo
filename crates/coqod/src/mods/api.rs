@@ -60,7 +60,7 @@ use tokio::sync::{OnceCell, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::{ModConn, ModHandler, ModLaunch, ModWrites};
+use super::{ModConn, ModHandler, ModLaunch, ModWrites, OwnSecrets};
 
 /// Requests a mod process may have waiting for an answer at once.
 pub const MAX_IN_FLIGHT: usize = 64;
@@ -342,6 +342,8 @@ struct Api {
     secrets: Secrets,
     /// The writes: path checks and the mod-only writes.
     writes: Arc<ModWrites>,
+    /// Where the names of mods' own keychain entries are recorded (#1018).
+    own: OwnSecrets,
     /// By the address of each process's [`ModConn`], which the session
     /// holds, so it can't be reused while the session lives.
     sessions: Arc<Mutex<HashMap<usize, Arc<Session>>>>,
@@ -356,8 +358,18 @@ impl ModApi {
             token,
             secrets,
             writes: Arc::default(),
+            own: OwnSecrets::default(),
             sessions: Arc::default(),
         }))
+    }
+
+    /// Record the names of mods' own keychain entries through `own`.
+    #[must_use]
+    pub fn with_own_secrets(mut self, own: OwnSecrets) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("the API isn't shared yet")
+            .own = own;
+        self
     }
 
     /// Serve the writes (#938) through `writes`.
@@ -469,6 +481,8 @@ impl Api {
             modapi::SecretSet::NAME => {
                 let p: SecretSetParams = parse(name, params)?;
                 let key = secret_key(id, &p.name)?;
+                // Recorded first, so Remove can find every entry it wrote.
+                self.own.record(id, &p.name).await?;
                 self.secrets
                     .set(&key, p.value)
                     .await
@@ -479,6 +493,7 @@ impl Api {
                 let p: SecretNameParams = parse(name, params)?;
                 let key = secret_key(id, &p.name)?;
                 let deleted = self.secrets.delete(&key).await.map_err(secret_error)?;
+                self.own.forget(id, &p.name).await;
                 to_value(SecretDeleteResult { deleted })
             }
             other => match self

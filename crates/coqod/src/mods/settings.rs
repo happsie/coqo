@@ -235,29 +235,58 @@ impl ModSettings {
         Ok(())
     }
 
-    /// Forget removed mod `id`: delete its `[mods."<id>"]` table and the
-    /// keychain entries of `secret_keys`, unless its data is kept.
-    pub async fn forget(&self, id: &str, secret_keys: &[String], keep_data: bool) {
+    /// Forget removed mod `id`: unless its data is kept, delete its
+    /// `[mods."<id>"]` table, the keychain entries of its secret settings
+    /// `secret_keys` and of its own keychain names `own_names`.
+    pub async fn forget(
+        &self,
+        id: &str,
+        secret_keys: &[String],
+        own_names: &[String],
+        keep_data: bool,
+    ) {
         self.last
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
         self.lock_set().retain(|(mod_id, _), _| mod_id != id);
-        if keep_data {
-            return;
+        if !keep_data {
+            self.delete(id, secret_keys, own_names).await;
         }
-        if let Some(service) = &self.service
-            && let Err(e) = service.remove_mod_values(id)
-        {
-            tracing::warn!(target: "mod", id = %id, error = %e.message, "can't delete a removed mod's settings");
+    }
+
+    /// Whether mod `id` has a settings table in the user's file, or one of
+    /// `secret_keys` in the keychain: data a removal left (#1018).
+    pub async fn has_data(&self, id: &str, secret_keys: &[String]) -> bool {
+        if self.service.as_ref().is_some_and(|s| s.has_mod_values(id)) {
+            return true;
         }
         for key in secret_keys {
-            let deleted = match secret_key(id, key) {
-                Ok(secret) => self.secrets.delete(&secret).await,
-                Err(_) => continue,
-            };
-            if let Err(e) = deleted {
-                tracing::warn!(target: "mod", id = %id, key = %key, error = %e, "can't delete a removed mod's secret setting");
+            if let Ok(secret) = secret_key(id, key)
+                && self.secrets.contains(&secret).await.unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Delete mod `id`'s `[mods."<id>"]` table, the keychain entries of its
+    /// secret settings `secret_keys` and of its own names `own_names`.
+    pub async fn delete(&self, id: &str, secret_keys: &[String], own_names: &[String]) {
+        self.lock_set().retain(|(mod_id, _), _| mod_id != id);
+        if let Some(service) = &self.service
+            && service.has_mod_values(id)
+            && let Err(e) = service.remove_mod_values(id)
+        {
+            tracing::warn!(target: "mod", id = %id, error = %e.message, "can't delete a mod's settings");
+        }
+        let settings = secret_keys.iter().map(|k| (secret_key(id, k), k));
+        let own = own_names.iter().map(|n| (super::api::secret_key(id, n), n));
+        for (key, name) in settings.chain(own) {
+            let Ok(key) = key else { continue };
+            if let Err(e) = self.secrets.delete(&key).await {
+                tracing::warn!(target: "mod", id = %id, name = %name, error = %e, "can't delete a mod's keychain entry");
             }
         }
     }

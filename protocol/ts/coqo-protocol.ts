@@ -3462,6 +3462,14 @@ export type ModInfo = {
   version: string;
 };
 
+/** Data a removed mod left under the id a plan installs, and whether the install keeps it: only for the source it came from (#1018). */
+export type ModKeptData = {
+  /** The source that left it: a repository (`github.com/acme/coqo-jira`) or a folder; none when Coqo didn't record it (a removal before #1018). */
+  from?: string | null;
+  /** `true`: the same source, which gets its data back. `false`: the data is deleted before the install. */
+  same: boolean;
+};
+
 /** Items of a list added and removed. */
 export type ModListDiff = {
   /** In the new manifest only. */
@@ -3537,6 +3545,8 @@ export type ModPlan = {
   id?: string | null;
   /** Whether a mod with this id is installed already (installing would fail with [`MOD_EXISTS`](super::codes::MOD_EXISTS)). */
   installed: boolean;
+  /** Data a removed mod with this id left (its settings, keychain entries and `mod-data`), and what installing does with it (#1018); none when there is none. */
+  keptData?: ModKeptData | null;
   /** The manifest's name, when it has no errors. */
   name?: string | null;
   /** The commit a git source resolved to; none for a local folder. */

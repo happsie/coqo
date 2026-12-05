@@ -12,6 +12,7 @@
 mod api;
 mod devtools;
 mod host;
+mod kept;
 mod proposals;
 mod sample;
 mod search;
@@ -524,8 +525,20 @@ async fn remove_deletes_the_data_unless_kept() {
     d.remove("me.b", true).await.unwrap();
     assert!(data("me.b").join("notes.json").exists());
     assert_eq!(d.list().await.mods, vec![]);
-    let lock = std::fs::read_to_string(env.lock_path()).unwrap();
-    assert!(!lock.contains("me.a") && !lock.contains("me.b"), "{lock}");
+    // Neither is installed; what `me.b` left is recorded with its folder
+    // (#1018), so only that folder gets it back.
+    let lock = coqo_mods::Lock::load(&env.lock_path()).unwrap();
+    assert!(lock.mods.is_empty(), "{lock:?}");
+    let kept: Vec<_> = lock
+        .kept
+        .iter()
+        .map(|k| (k.id.as_str(), &k.source))
+        .collect();
+    assert_eq!(
+        kept,
+        [("me.b", &coqo_mods::KeptSource::Local(b.clone()))],
+        "{lock:?}"
+    );
     // The mods' own folders are never touched.
     assert!(a.join("coqo-mod.toml").exists() && b.join("coqo-mod.toml").exists());
     assert_eq!(

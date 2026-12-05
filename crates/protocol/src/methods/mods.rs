@@ -1252,6 +1252,27 @@ pub struct ModPlan {
     /// Whether a mod with this id is installed already (installing would
     /// fail with [`MOD_EXISTS`](super::codes::MOD_EXISTS)).
     pub installed: bool,
+    /// Data a removed mod with this id left (its settings, keychain
+    /// entries and `mod-data`), and what installing does with it (#1018);
+    /// none when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_data: Option<ModKeptData>,
+}
+
+/// Data a removed mod left under the id a plan installs, and whether the
+/// install keeps it: only for the source it came from (#1018).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ModKeptData {
+    /// The source that left it: a repository (`github.com/acme/coqo-jira`)
+    /// or a folder; none when Coqo didn't record it (a removal before
+    /// #1018).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// `true`: the same source, which gets its data back. `false`: the
+    /// data is deleted before the install.
+    pub same: bool,
 }
 
 /// Params of `mods/install`.

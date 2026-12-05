@@ -30,8 +30,8 @@ use coqo_mods::Permission;
 use coqo_protocol::methods::codes::MOD_CONSENT_MISMATCH;
 use coqo_protocol::methods::mods::{
     self as mm, EnableParams, GitSource, IdParams, InspectParams, InstallParams, LocalSource,
-    ModConsent, ModContributions, ModInfo, ModPin, ModPlan, ModSource, ModState, ModUpstream,
-    ModsList, ProblemSeverity, RemoveParams,
+    ModConsent, ModContributions, ModInfo, ModKeptData, ModPin, ModPlan, ModSource, ModState,
+    ModUpstream, ModsList, ProblemSeverity, RemoveParams,
 };
 use coqo_ui::{
     ActiveTokens as _,
@@ -428,6 +428,9 @@ pub struct Dialog {
     pub error: Option<String>,
     /// A "Turn on" is waiting for the daemon.
     pub busy: bool,
+    /// Data a removed mod with this id left, and whether this install
+    /// keeps it (#1018); none when there is none.
+    pub kept_data: Option<ModKeptData>,
 }
 
 impl Dialog {
@@ -444,6 +447,7 @@ impl Dialog {
             contributions: info.contributions.clone(),
             error: None,
             busy: false,
+            kept_data: None,
         })
     }
 
@@ -462,6 +466,7 @@ impl Dialog {
             contributions: plan.contributions.clone(),
             error: None,
             busy: false,
+            kept_data: plan.kept_data.clone(),
         })
     }
 }
@@ -1738,6 +1743,16 @@ impl ModsPage {
                     .text_color(p.text_subtle.hsla())
                     .child(source_line(&d.source, d.pin.as_ref(), None)),
             )
+            .when_some(d.kept_data.as_ref().map(kept_line), |card, (same, text)| {
+                let line = if same {
+                    div()
+                        .text_size(t.metrics.text_sm)
+                        .text_color(p.text_muted.hsla())
+                } else {
+                    warn(cx)
+                };
+                card.child(line.id("mod-consent-kept").test_support().child(text))
+            })
             .child(heading("It runs"))
             .child(
                 div()
@@ -1983,6 +1998,25 @@ impl ModsPage {
 
 fn relative_full() -> coqo_ui::gpui::Length {
     coqo_ui::gpui::relative(1.).into()
+}
+
+/// What the consent dialog says of the data a removed mod with the same id
+/// left (#1018): whether it is kept, and the line.
+pub fn kept_line(kept: &ModKeptData) -> (bool, String) {
+    if kept.same {
+        (true, "It keeps its settings and data from before.".into())
+    } else {
+        let from = kept
+            .from
+            .as_deref()
+            .map_or_else(|| "an earlier install".to_owned(), tilde);
+        (
+            false,
+            format!(
+                "Data left by {from} under this id will be deleted: its settings, keychain entries and files."
+            ),
+        )
+    }
 }
 
 /// The dialog for a plan, or why it can't be installed.

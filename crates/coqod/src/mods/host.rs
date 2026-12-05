@@ -518,6 +518,13 @@ impl ModRuntime for Host {
         self.log_for(id).lines()
     }
 
+    fn clear_log(&self, id: &str) {
+        self.logs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+    }
+
     fn settings_changed(&self, id: &str, settings: SettingsChangedParams) {
         let shared = self.started().get(id).map(|s| Arc::clone(&s.shared));
         if let Some(shared) = shared {
