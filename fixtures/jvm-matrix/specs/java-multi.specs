@@ -1,0 +1,17 @@
+# Java -> Java, in its module and across modules
+click | app/src/main/java/com/acme/shop/Cart.java | Money.of@6 | Money.java line 4
+# the word's last letter (#964)
+click | app/src/main/java/com/acme/shop/Cart.java | Money.of@7 | Money.java line 4
+click | app/src/main/java/com/acme/shop/Cart.java | sum.plus@5 | Money.java line 8
+click | app/src/main/java/com/acme/shop/Cart.java | rule.apply@6 | PriceRule.java line 4
+click | app/src/main/java/com/acme/shop/Cart.java | item.price()@6 | Item.java line 3
+click | app/src/main/java/com/acme/shop/Cart.java | new HalfOff@5 | HalfOff.java line 3
+click | app/src/main/java/com/acme/shop/Cart.java | List<Item>@6 | Item.java line 3
+# a dependency's jar, and the JDK
+click | app/src/main/java/com/acme/shop/Cart.java | StringUtils.capitalize@13 | read-only;capitalize
+click | app/src/main/java/com/acme/shop/Cart.java | new ArrayList@5 | read-only;ArrayList
+click | > | AbstractList<E>@3 | read-only;AbstractList
+# other kinds
+type | app/src/main/java/com/acme/shop/Cart.java | sum = sum@0 | Money.java line 3
+impl | core/src/main/java/com/acme/shop/PriceRule.java | apply@1 | HalfOff.java line 5
+refs | core/src/main/java/com/acme/shop/Money.java | plus(Money@1 | Cart.javax1

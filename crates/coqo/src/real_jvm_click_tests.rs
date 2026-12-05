@@ -32,6 +32,10 @@
 //! leaves unanswered while loading shows nothing here, not the index's
 //! answer it gets after 3 s in the app.
 //!
+//! `jvm_matrix_in_the_ui` turns several languages on (`java,kotlin`) and
+//! checks each click of a specs file against where it must land: the JVM
+//! click matrix, `fixtures/jvm-matrix/` (#970).
+//!
 //! `ts_click_in_the_ui` needs no project: it writes a small TypeScript
 //! monorepo and checks that each kind of import lands on its definition
 //! (`COQO_REAL_SERVERS=1`, and `COQO_CLICK_DATA` to keep vtsls).
@@ -59,8 +63,10 @@ use coqo_ui::{
     test::{TestAppContext, TestWindowExt as _},
 };
 
+use coqo_protocol::methods::lsp::Target;
+
 use crate::{
-    codenav::{Navigator, readonly::ReadOnlyDoc},
+    codenav::{NavKind, Navigator, readonly::ReadOnlyDoc, results::ResultsTab},
     daemon::{self, DaemonConfig},
     files::editor::FileEditor,
     shell::{DEFAULT_WORKSPACE, Shell},
@@ -120,8 +126,12 @@ impl Ui {
     }
 
     fn row(&mut self) -> Option<ism::LanguageInfo> {
-        let (ws, _) = self.workspace()?;
         let lang = self.lang.clone();
+        self.row_of(&lang)
+    }
+
+    fn row_of(&mut self, lang: &str) -> Option<ism::LanguageInfo> {
+        let (ws, _) = self.workspace()?;
         self.cx.read(|cx| {
             crate::intellisense::Bolt::global(cx)?
                 .read(cx)
@@ -136,16 +146,24 @@ impl Ui {
     /// Wait for the bolt's row to be Ready (or Failed), printing each
     /// change.
     fn until_settled(&mut self, what: &str) {
+        let lang = self.lang.clone();
+        self.until_settled_of(&lang, what);
+    }
+
+    fn until_settled_of(&mut self, lang: &str, what: &str) {
         let t0 = Instant::now();
         let mut last = None;
         loop {
             self.pump();
-            let row = self.row();
+            let row = self.row_of(lang);
             let now = row
                 .as_ref()
                 .map(|r| (r.server.clone(), r.state, r.message.clone()));
             if now != last {
-                eprintln!("[{:6.1}s] ROW ({what}) {now:?}", t0.elapsed().as_secs_f64());
+                eprintln!(
+                    "[{:6.1}s] ROW {lang} ({what}) {now:?}",
+                    t0.elapsed().as_secs_f64()
+                );
                 last = now;
             }
             // COQO_CLICK_EARLY: the user doesn't wait for Ready; the
@@ -208,6 +226,14 @@ impl Ui {
                         let line = text[..at.min(text.len())].matches('\n').count() + 1;
                         let line_text = text.lines().nth(line - 1).unwrap_or("").trim();
                         format!("read-only {} line {line}: {line_text:?}", r.origin_label())
+                    } else if let Some(r) = t.downcast::<ResultsTab>() {
+                        let groups: Vec<String> = r
+                            .read(cx)
+                            .groups()
+                            .iter()
+                            .map(|g| format!("{}x{}", g.name, g.items.len()))
+                            .collect();
+                        format!("results {}", groups.join(","))
                     } else {
                         "another tab".into()
                     }
@@ -218,12 +244,20 @@ impl Ui {
                 let n = n.read(cx);
                 let picker = n.picker().map(|p| {
                     let p = p.read(cx);
-                    let first = p.locations().first().map(|l| format!("{:?}", l.target));
-                    format!(
-                        "{} first={}",
-                        p.locations().len(),
-                        first.unwrap_or_default()
-                    )
+                    let all: Vec<String> = p
+                        .locations()
+                        .iter()
+                        .map(|l| {
+                            let name = match &l.target {
+                                Target::Workspace { path, .. } | Target::External { path } => {
+                                    path.rsplit('/').next().unwrap_or(path).to_owned()
+                                }
+                                Target::Virtual { .. } => l.uri.clone(),
+                            };
+                            format!("{name}:{}", l.range.start.line + 1)
+                        })
+                        .collect();
+                    format!("{} [{}]", p.locations().len(), all.join(","))
                 });
                 format!(
                     "busy={} notice={:?} picker={:?} peek={} source={:?}",
@@ -298,10 +332,43 @@ fn turn_on(ui: &mut Ui) {
     ui.until_settled("on");
 }
 
+/// Turn every language of `langs` on, one switch after another as a user
+/// does, and wait for each row to settle.
+fn turn_all_on(ui: &mut Ui, langs: &[String]) {
+    ui.wait_for("the bolt's rows", ANSWER, |ui| {
+        langs.iter().all(|l| ui.row_of(l).is_some())
+    });
+    let (workspace, _) = ui.workspace().unwrap();
+    let bolt = ui
+        .cx
+        .read(|cx| crate::intellisense::Bolt::global(cx).unwrap());
+    for l in langs {
+        eprintln!("ROW {l} before: {:?}", ui.row_of(l));
+        ui.cx
+            .update(|cx| bolt.update(cx, |b, cx| b.set(&workspace, l, true, cx)));
+    }
+    for l in langs {
+        ui.until_settled_of(l, "on");
+    }
+}
+
 /// Ctrl/Cmd+click `plus` chars into the first `needle` of `file`, the way a
 /// hand does, and say what the user saw: the verdict and the screen after
 /// (`None` when the text isn't there or never shows).
 fn click(ui: &mut Ui, file: &str, needle: &str, plus: usize) -> Option<(&'static str, String)> {
+    act(ui, file, needle, plus, None)
+}
+
+/// [`click`], or with `kind`, the cursor put there and `kind` asked for
+/// the way its menu item or shortcut does.
+fn act(
+    ui: &mut Ui,
+    file: &str,
+    needle: &str,
+    plus: usize,
+    kind: Option<NavKind>,
+) -> Option<(&'static str, String)> {
+    let mut tab = None;
     // `>`: in the read-only tab the last click opened (#949). Otherwise back
     // to the file, with the target on screen.
     let editor = if file == ">" {
@@ -315,8 +382,9 @@ fn click(ui: &mut Ui, file: &str, needle: &str, plus: usize) -> Option<(&'static
         };
         ui.cx.read(|cx| doc.read(cx).editor().clone())
     } else {
-        let tab = ui.open(file);
-        ui.editor(&tab)
+        let t = ui.open(file);
+        tab = Some(t.clone());
+        ui.editor(&t)
     };
     let text = ui.cx.read(|cx| editor.read(cx).text(cx));
     let Some(found) = text.find(needle) else {
@@ -353,6 +421,14 @@ fn click(ui: &mut Ui, file: &str, needle: &str, plus: usize) -> Option<(&'static
         return None;
     };
     let before = ui.screen();
+    if let Some(kind) = kind {
+        let tab = tab.expect("a file tab for an action");
+        ui.frame(|window, cx| {
+            editor.update(cx, |e, cx| e.set_selections(&[offset..offset], cx));
+            tab.update(cx, |t, cx| t.navigate(kind, window, cx));
+        });
+        return settle(ui, file, needle, plus, before);
+    }
     let secondary = ui.cx.update(|cx| Modifiers::secondary_key(cx));
     let mut vcx = VisualTestContext::from_window(ui.window, &ui.cx);
     // A hand's way (#785): the pointer rests on the word, then the
@@ -370,6 +446,17 @@ fn click(ui: &mut Ui, file: &str, needle: &str, plus: usize) -> Option<(&'static
         ui.pump();
     }
     vcx.simulate_click(point, secondary);
+    settle(ui, file, needle, plus, before)
+}
+
+/// Wait for what a click or action shows, and say what it was.
+fn settle(
+    ui: &mut Ui,
+    file: &str,
+    needle: &str,
+    plus: usize,
+    before: String,
+) -> Option<(&'static str, String)> {
     let t = Instant::now();
     let mut seen = vec![];
     while t.elapsed() < ANSWER {
@@ -392,6 +479,8 @@ fn click(ui: &mut Ui, file: &str, needle: &str, plus: usize) -> Option<(&'static
         "NOTICE"
     } else if after.contains("picker=Some") {
         "PICKER"
+    } else if after.starts_with("results ") {
+        "RESULTS"
     } else if file == ">" {
         "MOVED"
     } else if !after.starts_with(&format!("file {file} ")) {
@@ -458,6 +547,93 @@ fn jvm_click_in_the_ui() {
         }
     }
     assert!(silent.is_empty(), "clicks that showed nothing: {silent:?}");
+}
+
+/// Several languages on one project, every click checked against where it
+/// must land. `COQO_CLICK_LANG` lists the languages (`java,kotlin`), and
+/// `COQO_CLICK_SPECS` names a file of clicks, one a line:
+///
+/// ```text
+/// click | app/src/main/java/com/acme/shop/Cart.java | Money.of@1 | Money.java line 4
+/// impl  | core/src/main/java/com/acme/shop/PriceRule.java | apply@1 | HalfOff
+/// refs  | core/src/main/kotlin/com/acme/shop/Item.kt | price@1 | Cart.ktx;Checkout.javax
+/// click | > | ArrayList@1 | read-only
+/// ```
+///
+/// `click` is a Ctrl/Cmd+click; `def`, `decl`, `type`, `impl` and `refs`
+/// ask for that kind at the spot. The last column lists, `;` between them,
+/// texts the screen must show afterwards (empty: anything but nothing).
+/// `#` starts a comment. Prints a `PASS`/`FAIL` table at the end.
+#[test]
+#[ignore = "real language servers; COQO_REAL_SERVERS=1 (see the module docs)"]
+fn jvm_matrix_in_the_ui() {
+    if env("COQO_REAL_SERVERS").is_none() {
+        eprintln!("skipped: set COQO_REAL_SERVERS=1");
+        return;
+    }
+    let project = PathBuf::from(env("COQO_CLICK_PROJECT").expect("COQO_CLICK_PROJECT"));
+    let data = PathBuf::from(env("COQO_CLICK_DATA").expect("COQO_CLICK_DATA"));
+    let langs: Vec<String> = env("COQO_CLICK_LANG")
+        .unwrap_or_else(|| "java".into())
+        .split(',')
+        .map(|l| l.trim().to_owned())
+        .collect();
+    let specs = std::fs::read_to_string(env("COQO_CLICK_SPECS").expect("COQO_CLICK_SPECS"))
+        .expect("the specs file");
+    let mut ui = open_ui(project, data, &langs[0]);
+    let t0 = Instant::now();
+    turn_all_on(&mut ui, &langs);
+    eprintln!("ON in {:.1}s", t0.elapsed().as_secs_f64());
+    let mut table = Vec::new();
+    for line in specs.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(" | ").map(str::trim).collect();
+        let [kind, file, at, expect] = cols[..] else {
+            panic!("a spec is `kind | file | text@n | expect`: {line}");
+        };
+        let (needle, plus) = at.rsplit_once('@').unwrap_or((at, "1"));
+        let plus: usize = plus.parse().expect("@n");
+        let kind = match kind {
+            "click" => None,
+            "def" => Some(NavKind::Definition),
+            "decl" => Some(NavKind::Declaration),
+            "type" => Some(NavKind::TypeDefinition),
+            "impl" => Some(NavKind::Implementation),
+            "refs" => Some(NavKind::References),
+            other => panic!("unknown kind {other}"),
+        };
+        let t = Instant::now();
+        let got = act(&mut ui, file, needle, plus, kind);
+        let took = t.elapsed().as_secs_f64();
+        let (verdict, after) = got.unwrap_or(("NOT FOUND", String::new()));
+        let wanted: Vec<&str> = expect
+            .split(';')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .collect();
+        let ok = !matches!(verdict, "NOTHING" | "CHANGED, NOT MOVED" | "NOT FOUND")
+            && wanted.iter().all(|w| after.contains(w));
+        table.push((ok, line.to_owned(), verdict, after, took));
+    }
+    println!(
+        "\n==== MATRIX {} ====",
+        env("COQO_CLICK_PROJECT").unwrap_or_default()
+    );
+    for (ok, line, verdict, after, took) in &table {
+        println!(
+            "{} [{took:4.1}s] {line}\n       {verdict}: {after}",
+            if *ok { "PASS" } else { "FAIL" }
+        );
+    }
+    let failed = table.iter().filter(|t| !t.0).count();
+    println!(
+        "==== {} of {} passed ====",
+        table.len() - failed,
+        table.len()
+    );
+    assert_eq!(failed, 0, "clicks that missed");
 }
 
 /// A small TypeScript monorepo, written out, with what its clicks must
