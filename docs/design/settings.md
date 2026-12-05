@@ -87,6 +87,19 @@ One `panel` card, 18 px padding, from the top:
 - **Problems**, in the rose bar: a missing runtime instead of Install ("… needs a Java runtime 25 or newer; found 21 at /usr/bin/java …"), and why the last install failed.
 - **Buttons:** **Install** or **Update** (primary), **Cancel** while installing, **Roll back** when Coqo's copy is in use and an earlier one is kept, **Remove** when Coqo has copies (raised). Yours has no buttons.
 
+## Mods page
+
+`settings/mods.rs` (#929, [ADR 0055](../adr/0055-process-mods.md), board 8), after Language servers (order 40). A header ("Mods", a muted intro line) with **Install mod** (primary). Its menu is a `popup::dropdown` under the button: "From a git repository…" (disabled, tooltip "isn't available yet", until #931) and "From a local folder (development)…" (the OS folder picker). **Browse** is left out until #936.
+
+One card per mod, `panel_raised`, radius 14, 16 × 14 px padding: name (semibold, muted while the mod is off), a **PROCESS** badge (`surface` mixed 16 % with `blue`), the version (`text_xs`, `text_subtle`), the switch and an overflow menu (`⋯`, the card's one place for actions: Remove now, Show log and Restart from #930, a mod's own settings later). Under them, one line each: the description (`text_sm`, `text_muted`, tooltip), the permission chips, the source line (`text_xs`, `text_subtle`: `local, unpinned · ~/code/x`), and the state when it isn't `running` or `off`: a spinner for `starting`, rose for `crashed` and `failed` with the reason, sand for `needs_consent` with **Review**. A manifest's problems are rose boxes (errors) or sand lines (warnings) under it. **Remove** is two steps: a row on the card ("Remove X?", "Also delete its data", Remove, Cancel); the data is kept unless ticked.
+
+Chips: what it can change first, in sand ("propose changes", "change workspace files", "stage and commit", "questions in your code", "alerts"), then what it can read in `surface_strong` ("workspace files", "git", "agent chats", "open files and selection", "keychain"), then what it says it uses ("network: host", "starts processes", "files: path"), quieter, and marked as declared in their tooltips. Every chip's tooltip says what it allows.
+
+The page follows `mods/changes`. The switch turns a mod off with `mods/disable`; on, it sends the consent hash straight away when the user agreed to this very manifest (`granted`), and opens the consent dialog when not. A broken lock shows in a rose box above the list.
+
+![The Mods page, dark](screenshots/mods-settings-dark.png)
+![The Mods page, light](screenshots/mods-settings-light.png)
+
 ## Screenshots
 
 Offscreen, from `settings::tests::settings_screenshots` (`#[ignore]`, needs a GPU), in dark and light, for Appearance and Claude Code: [`settings-dark.png`](screenshots/settings-dark.png), [`settings-light.png`](screenshots/settings-light.png), [`settings-claude-dark.png`](screenshots/settings-claude-dark.png), [`settings-claude-light.png`](screenshots/settings-claude-light.png).

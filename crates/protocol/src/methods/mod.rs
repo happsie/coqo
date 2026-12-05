@@ -61,6 +61,8 @@
 //!   demand (check out, state, update).
 //! - [`prs`]: `prs/*`, one change request read from its code host for the
 //!   PR view: details, files, file contents, review threads, conversation.
+//! - [`mods`]: `mods/*`, the user's installed mods: the list, consent,
+//!   turning them on and off (ADR 0055).
 
 pub mod agents;
 pub mod alerts;
@@ -74,6 +76,7 @@ pub mod intellisense;
 pub mod langservers;
 pub mod lsp;
 pub mod mcp;
+pub mod mods;
 pub mod pr_walkthrough;
 pub mod pr_worktree;
 pub mod prs;
@@ -368,4 +371,32 @@ pub mod codes {
     /// `themes/download` got no theme file: not an `https` URL, a network
     /// or HTTP error, too large, or not text. The message says which (#813).
     pub const THEME_DOWNLOAD_FAILED: i64 = 2701;
+
+    /// No installed mod has the given id.
+    pub const MOD_UNKNOWN: i64 = 2801;
+    /// The mod or the request can't be used: its manifest has errors
+    /// (`data` is [`ModProblems`](super::mods::ModProblems)), the source
+    /// isn't a folder with a manifest, the lock doesn't parse, or the
+    /// source kind isn't supported yet. The message says which.
+    pub const MOD_INVALID: i64 = 2802;
+    /// The consent hash sent is not the manifest's current one: what the
+    /// mod runs or asks for changed since the dialog showed it. Nothing
+    /// was turned on; show the dialog again.
+    pub const MOD_CONSENT_MISMATCH: i64 = 2803;
+    /// The mod is not running.
+    pub const MOD_NOT_RUNNING: i64 = 2804;
+    /// The mod didn't answer in time.
+    pub const MOD_TIMEOUT: i64 = 2805;
+    /// Fetching the mod's repository failed; the message is git's.
+    pub const MOD_FETCH_FAILED: i64 = 2806;
+    /// A mod with this id is installed already.
+    pub const MOD_EXISTS: i64 = 2807;
+    /// The repository's owner/name now names a different repository: the
+    /// update was refused.
+    pub const MOD_REPOSITORY_CHANGED: i64 = 2808;
+    /// The mod may not call this method: not allowlisted, or its permission
+    /// not granted.
+    pub const MOD_FORBIDDEN: i64 = 2809;
+    /// The mod has too many calls, subscriptions, proposals or alerts open.
+    pub const MOD_BUSY: i64 = 2810;
 }

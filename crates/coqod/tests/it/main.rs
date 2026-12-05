@@ -17,6 +17,7 @@ mod lifecycle;
 mod lsp;
 mod lsp_tools;
 mod mcp;
+mod mods;
 mod provenance;
 mod security;
 mod spawn_race;

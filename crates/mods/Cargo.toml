@@ -1,0 +1,24 @@
+[package]
+name = "coqo-mods"
+description = "Process mods (ADR 0055): the coqo-mod.toml manifest, the consent hash and the lock of installed mods."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+regex = "1"
+semver = "1"
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+toml = "1"
+coqo-workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,612 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Mods page against a real in-process daemon (#929): a local folder
+//! added, the consent dialog and the hash "Turn on" sends, a manifest that
+//! changed under the dialog, the switch, `needs_consent`, Remove with and
+//! without the data, and a failed manifest's problems.
+
+use coqo_protocol::methods::codes::MOD_CONSENT_MISMATCH;
+use coqo_protocol::methods::mods::{
+    self as mm, EnableParams, GitSource, ModInfo, ModProblem, ModsList,
+};
+use coqo_ui::{
+    Appearance,
+    gpui::{
+        AnyWindowHandle, App, Bounds, ElementId, Entity, Point, Window, WindowBounds,
+        WindowOptions, px, size,
+    },
+    test::{TestAppContext, TestWindowExt as _},
+};
+
+use super::*;
+use crate::daemon::{self, DaemonConfig};
+use crate::test_support::{Fixture, wait_until, write};
+
+const MANIFEST: &str = r#"
+api = 1
+id = "me.scratchpad"
+name = "Scratchpad"
+version = "0.1.0"
+description = "Notes beside the code."
+run = ["node", "main.js"]
+
+[permissions]
+coqo = ["workspace.read", "workspace.write"]
+network = ["notes.example"]
+processes = ["git"]
+
+[[tabs]]
+id = "notes"
+title = "Notes"
+
+[[tools]]
+name = "list_notes"
+description = "List the notes."
+input_schema = { type = "object" }
+"#;
+
+fn consent(coqo: &[&str]) -> ModConsent {
+    ModConsent {
+        run: vec!["node".into(), "main.js".into()],
+        folder: "/home/me/code/x".into(),
+        coqo: coqo.iter().map(|s| s.to_string()).collect(),
+        network: vec!["tickets.acme.example".into()],
+        processes: vec!["git".into()],
+        files: vec!["~/.notes".into()],
+        tools: vec![],
+        consent_sha256: "abc".into(),
+        granted: true,
+    }
+}
+
+#[test]
+fn chips_list_what_it_can_change_first_then_what_it_reads_then_what_it_says() {
+    let chips = chips(&consent(&[
+        "git.read",
+        "alerts.raise",
+        "workspace.read",
+        "edits.propose",
+    ]));
+    let labels: Vec<_> = chips.iter().map(|c| (c.label.as_str(), c.tone)).collect();
+    assert_eq!(
+        labels,
+        [
+            ("alerts", Tone::Write),
+            ("propose changes", Tone::Write),
+            ("git", Tone::Read),
+            ("workspace files", Tone::Read),
+            ("network: tickets.acme.example", Tone::Declared),
+            ("starts processes", Tone::Declared),
+            ("files: ~/.notes", Tone::Declared),
+        ]
+    );
+    assert!(
+        chips[5].tip.contains("git"),
+        "the programs are in the tooltip"
+    );
+    assert!(chips[6].tip.contains("Declared"));
+}
+
+#[test]
+fn source_and_run_lines_say_where_and_what() {
+    let local = ModSource::Local(LocalSource {
+        path: "/srv/x".into(),
+    });
+    assert_eq!(source_line(&local, None), "local, unpinned · /srv/x");
+    let git = ModSource::Git(GitSource {
+        url: "https://github.com/acme/coqo-deploys.git".into(),
+        reference: None,
+        subdir: None,
+    });
+    let pin = ModPin {
+        commit: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2".into(),
+        committed_at: "2026-11-30T10:00:00Z".into(),
+    };
+    assert_eq!(
+        source_line(&git, Some(&pin)),
+        "github.com/acme/coqo-deploys · a1b2c3d"
+    );
+    assert_eq!(
+        run_line(&["node".into(), "my main.js".into(), "--x".into()]),
+        "node \"my main.js\" --x"
+    );
+}
+
+struct Ui {
+    cx: TestAppContext,
+    window: AnyWindowHandle,
+    page: Entity<ModsPage>,
+    fixture: Fixture,
+}
+
+fn name(id: &str) -> ElementId {
+    ElementId::Name(id.to_owned().into())
+}
+
+impl Ui {
+    fn open() -> Self {
+        let fixture = Fixture::new();
+        let cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        let paths = fixture.daemon.paths.clone();
+        let (window, page) = cx.update(|cx| {
+            coqo_ui::init(Appearance::Dark, cx);
+            let mut config = DaemonConfig::at(paths);
+            config.spawn = false;
+            daemon::init(config, cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(1000.), px(1000.)),
+                })),
+                ..Default::default()
+            };
+            coqo_ui::open_window(options, cx, |window, cx| {
+                cx.new(|cx| ModsPage::new(window, cx))
+            })
+            .expect("open window")
+        });
+        let mut ui = Ui {
+            cx,
+            window,
+            page,
+            fixture,
+        };
+        ui.wait_until(|ui| assert!(ui.shows("settings-mods") && ui.page_list_loaded()));
+        ui
+    }
+
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.frame(|_, _| ());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    fn wait_until<R>(&mut self, check: impl FnMut(&mut Self) -> R) -> R {
+        wait_until(self, Self::settle, check)
+    }
+
+    fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                f(window, cx)
+            })
+            .unwrap()
+    }
+
+    fn shows(&mut self, id: &str) -> bool {
+        let id = name(id);
+        self.frame(|window, _| window.try_find(id).is_some())
+    }
+
+    fn click(&mut self, id: &str) {
+        let id = name(id);
+        self.frame(|window, cx| window.click(id, cx));
+    }
+
+    fn page_list_loaded(&mut self) -> bool {
+        self.cx.read(|cx| self.page.read(cx).list.value.is_some())
+    }
+
+    fn mods(&mut self) -> Vec<ModInfo> {
+        self.cx.read(|cx| self.page.read(cx).mods().to_vec())
+    }
+
+    fn dialog(&mut self) -> Option<Dialog> {
+        self.cx.read(|cx| self.page.read(cx).dialog().cloned())
+    }
+
+    /// The folder of the mod, with `manifest`.
+    fn folder(&self, manifest: &str) -> String {
+        let dir = self.fixture.tmp.path().join("mods").join("scratchpad");
+        write(&dir, "coqo-mod.toml", manifest);
+        std::fs::canonicalize(dir).unwrap().display().to_string()
+    }
+
+    fn add(&mut self, path: &str) {
+        let path = path.to_owned();
+        self.cx.update(|cx| {
+            self.page.update(cx, |page, cx| page.add_local(path, cx));
+        });
+    }
+
+    fn mod_state(&mut self) -> Option<ModState> {
+        self.mods().first().map(|m| m.state)
+    }
+
+    /// Add the folder, and turn the mod on through the dialog.
+    fn install(&mut self, manifest: &str) -> String {
+        let folder = self.folder(manifest);
+        self.add(&folder);
+        self.wait_until(|ui| assert!(ui.dialog().is_some() && ui.shows("mod-consent")));
+        self.click("mod-consent-turn-on");
+        self.wait_until(|ui| {
+            assert!(ui.dialog().is_none());
+            assert_eq!(ui.mods().len(), 1);
+            assert!(ui.shows("mod-card-me.scratchpad"));
+        });
+        folder
+    }
+}
+
+#[test]
+fn a_local_folder_is_added_through_the_consent_dialog() {
+    let mut ui = Ui::open();
+    assert!(ui.shows("mod-empty"));
+    ui.click("mod-install");
+    ui.wait_until(|ui| assert!(ui.shows("mod-install-menu")));
+    assert!(ui.shows("mod-install-git") && ui.shows("mod-install-local"));
+
+    let folder = ui.folder(MANIFEST);
+    ui.add(&folder);
+    ui.wait_until(|ui| assert!(ui.shows("mod-consent")));
+    let dialog = ui.dialog().unwrap();
+    assert_eq!(dialog.name, "Scratchpad");
+    assert_eq!(dialog.consent.run, ["node", "main.js"]);
+    assert!(!ui.shows("mod-install-menu"), "the menu closed");
+    assert!(ui.shows("mod-consent-run"));
+    assert!(ui.shows("mod-consent-warning"));
+    assert!(
+        ui.shows("mod-consent-chip-workspace.write"),
+        "it can change"
+    );
+    assert!(ui.shows("mod-consent-chip-workspace.read"), "it can read");
+    assert!(ui.shows("mod-consent-chip-network:notes.example"));
+    assert!(ui.shows("mod-consent-tool-list_notes"));
+    assert!(ui.mods().is_empty(), "nothing is installed before Turn on");
+
+    // Turn on installs it with the hash the dialog showed.
+    let sha = dialog.consent.consent_sha256.clone();
+    ui.click("mod-consent-turn-on");
+    ui.wait_until(|ui| {
+        assert!(ui.dialog().is_none());
+        let mods = ui.mods();
+        assert_eq!(mods.len(), 1);
+        assert_ne!(mods[0].state, ModState::Off);
+        let consent = mods[0].consent.as_ref().unwrap();
+        assert!(consent.granted);
+        assert_eq!(consent.consent_sha256, sha);
+    });
+    // The card.
+    for id in [
+        "card",
+        "badge",
+        "switch",
+        "description",
+        "source",
+        "chips",
+        "more",
+    ] {
+        assert!(ui.shows(&format!("mod-{id}-me.scratchpad")), "{id}");
+    }
+    assert!(ui.shows("mod-chip-me.scratchpad-workspace.write"));
+    assert!(!ui.shows("mod-review-me.scratchpad"));
+}
+
+#[test]
+fn a_manifest_changed_under_the_dialog_reloads_it() {
+    let mut ui = Ui::open();
+    let folder = ui.folder(MANIFEST);
+    ui.add(&folder);
+    ui.wait_until(|ui| assert!(ui.shows("mod-consent")));
+    assert!(!ui.shows("mod-consent-chip-git.write"));
+    // The author adds a permission while the dialog is open.
+    ui.folder(&MANIFEST.replace(
+        "\"workspace.write\"]",
+        "\"workspace.write\", \"git.write\"]",
+    ));
+    ui.click("mod-consent-turn-on");
+    ui.wait_until(|ui| {
+        assert!(ui.shows("mod-consent-chip-git.write"));
+        let dialog = ui.dialog().unwrap();
+        assert!(!dialog.busy);
+        assert!(dialog.error.as_deref().unwrap().contains("changed"));
+        assert!(ui.shows("mod-consent-error"));
+    });
+    assert!(ui.mods().is_empty(), "the refused install left nothing");
+    // Turning on with what it shows now works.
+    ui.click("mod-consent-turn-on");
+    ui.wait_until(|ui| {
+        assert!(ui.dialog().is_none());
+        assert!(ui.mod_state().is_some_and(|s| s != ModState::Off));
+    });
+}
+
+#[test]
+fn the_switch_turns_a_consented_mod_off_and_on_without_the_dialog() {
+    let mut ui = Ui::open();
+    ui.install(MANIFEST);
+    ui.click("mod-switch-me.scratchpad");
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Off)));
+    assert!(ui.dialog().is_none());
+    ui.click("mod-switch-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.mod_state().is_some_and(|s| s != ModState::Off)));
+    assert!(ui.dialog().is_none(), "the user agreed to this manifest");
+}
+
+#[test]
+fn a_mod_that_needs_consent_shows_review_and_the_dialog_turns_it_on() {
+    let mut ui = Ui::open();
+    let folder = ui.install(MANIFEST);
+    // The author changes what it asks for; turning it on with the old hash
+    // is refused and the running mod stops.
+    let old = ui.mods()[0]
+        .consent
+        .as_ref()
+        .unwrap()
+        .consent_sha256
+        .clone();
+    ui.folder(&MANIFEST.replace("\"workspace.read\", ", ""));
+    let daemon = ui.cx.update(|cx| Daemon::global(cx).unwrap());
+    let request = ui.cx.update(|cx| {
+        daemon.read(cx).request::<mm::Enable>(EnableParams {
+            id: "me.scratchpad".into(),
+            consent_sha256: old,
+        })
+    });
+    let refused = ui.cx.foreground_executor().block_test(request);
+    assert_eq!(refused.unwrap_err().code(), Some(MOD_CONSENT_MISMATCH));
+    ui.wait_until(|ui| {
+        assert_eq!(ui.mod_state(), Some(ModState::NeedsConsent));
+        assert!(ui.shows("mod-review-me.scratchpad"));
+        assert!(ui.shows("mod-state-me.scratchpad"));
+    });
+    assert!(folder.contains("scratchpad"));
+    // Review shows what it asks for now.
+    ui.click("mod-review-me.scratchpad");
+    ui.wait_until(|ui| {
+        assert!(ui.shows("mod-consent"));
+        assert!(!ui.shows("mod-consent-chip-workspace.read"));
+        assert!(ui.shows("mod-consent-chip-workspace.write"));
+    });
+    ui.click("mod-consent-turn-on");
+    ui.wait_until(|ui| {
+        assert!(ui.dialog().is_none());
+        assert!(
+            ui.mod_state()
+                .is_some_and(|s| !matches!(s, ModState::Off | ModState::NeedsConsent))
+        );
+    });
+}
+
+#[test]
+fn remove_asks_twice_and_keeps_the_data_unless_told() {
+    let mut ui = Ui::open();
+    let data = ui
+        .fixture
+        .daemon
+        .data
+        .join("mod-data")
+        .join("me.scratchpad");
+    for delete in [false, true] {
+        ui.install(MANIFEST);
+        write(&data, "notes.txt", "mine");
+        ui.click("mod-more-me.scratchpad");
+        ui.wait_until(|ui| assert!(ui.shows("mod-remove-me.scratchpad")));
+        ui.click("mod-remove-me.scratchpad");
+        ui.wait_until(|ui| assert!(ui.shows("mod-remove-confirm-me.scratchpad")));
+        assert_eq!(ui.mods().len(), 1, "one click removes nothing");
+        // Cancel backs out.
+        ui.click("mod-remove-cancel-me.scratchpad");
+        ui.wait_until(|ui| assert!(!ui.shows("mod-remove-confirm-me.scratchpad")));
+        ui.click("mod-more-me.scratchpad");
+        ui.wait_until(|ui| assert!(ui.shows("mod-remove-me.scratchpad")));
+        ui.click("mod-remove-me.scratchpad");
+        ui.wait_until(|ui| assert!(ui.shows("mod-remove-data-me.scratchpad")));
+        if delete {
+            ui.click("mod-remove-data-me.scratchpad");
+            ui.wait_until(|ui| {
+                assert!(
+                    ui.cx
+                        .read(|cx| ui.page.read(cx).removing.as_ref().unwrap().delete_data)
+                )
+            });
+        }
+        ui.click("mod-remove-go-me.scratchpad");
+        ui.wait_until(|ui| assert!(ui.mods().is_empty()));
+        assert_eq!(data.join("notes.txt").exists(), !delete);
+    }
+}
+
+fn failed() -> ModInfo {
+    ModInfo {
+        id: "acme.broken".into(),
+        name: "acme.broken".into(),
+        version: String::new(),
+        description: None,
+        authors: vec![],
+        homepage: None,
+        source: ModSource::Local(LocalSource {
+            path: "/srv/broken".into(),
+        }),
+        pin: None,
+        upstream: None,
+        state: ModState::Failed,
+        message: Some("The manifest has 1 error.".into()),
+        problems: vec![ModProblem {
+            severity: mm::ProblemSeverity::Error,
+            field: "run".into(),
+            message: "must name a program".into(),
+        }],
+        consent: None,
+        contributions: ModContributions::default(),
+    }
+}
+
+fn headless() -> (TestAppContext, AnyWindowHandle, Entity<ModsPage>) {
+    let cx = TestAppContext::single();
+    let (window, page) = cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1000.), px(1000.)),
+            })),
+            ..Default::default()
+        };
+        coqo_ui::open_window(options, cx, |window, cx| {
+            cx.new(|cx| ModsPage::new(window, cx))
+        })
+        .unwrap()
+    });
+    (cx, window, page)
+}
+
+fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, id: &str) -> bool {
+    cx.run_until_parked();
+    let id = name(id);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.try_find(id).is_some()
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_failed_manifest_shows_its_problems_on_the_card() {
+    let (mut cx, window, page) = headless();
+    cx.update(|cx| {
+        page.update(cx, |p, cx| {
+            p.set_for_tests(
+                ModsList {
+                    mods: vec![failed()],
+                    lock_problem: None,
+                },
+                None,
+                cx,
+            )
+        })
+    });
+    assert!(shows(&mut cx, window, "mod-card-acme.broken"));
+    assert!(shows(&mut cx, window, "mod-state-acme.broken"));
+    assert!(shows(&mut cx, window, "mod-problems-acme.broken"));
+    assert!(
+        !shows(&mut cx, window, "mod-chips-acme.broken"),
+        "no consent, no chips"
+    );
+    assert!(!shows(&mut cx, window, "mod-review-acme.broken"));
+}
+
+#[test]
+fn a_broken_lock_is_shown_on_the_page() {
+    let (mut cx, window, page) = headless();
+    cx.update(|cx| {
+        page.update(cx, |p, cx| {
+            p.set_for_tests(
+                ModsList {
+                    mods: vec![],
+                    lock_problem: Some("installed.toml: expected a table".into()),
+                },
+                None,
+                cx,
+            )
+        })
+    });
+    assert!(shows(&mut cx, window, "mod-lock-problem"));
+    assert!(!shows(&mut cx, window, "mod-empty"));
+}
+
+/// Board 8's Mods column and the consent dialog, offscreen, dark and light
+/// (`#[ignore]`: needs a GPU). `COQO_SHOT_DIR=docs/design/screenshots cargo
+/// test -p coqo --bin coqo mods_screenshots -- --ignored`.
+#[test]
+#[ignore = "needs a GPU"]
+fn mods_screenshots() {
+    use coqo_ui::test::render_offscreen;
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let mod_info = |id: &str, name: &str, state: ModState, coqo: &[&str], description: &str| {
+        let mut c = consent(coqo);
+        c.network = vec!["tickets.acme.example".into()];
+        c.processes = vec![];
+        c.files = vec![];
+        ModInfo {
+            id: id.into(),
+            name: name.into(),
+            version: "0.2.0".into(),
+            description: Some(description.into()),
+            state,
+            consent: Some(c),
+            source: ModSource::Local(LocalSource {
+                path: format!("/home/me/code/{name}").to_lowercase(),
+            }),
+            problems: vec![],
+            message: None,
+            ..failed()
+        }
+    };
+    let mut crashed = mod_info(
+        "acme.deploys",
+        "Deploys",
+        ModState::Crashed,
+        &["workspace.read", "git.read"],
+        "Recent deploys of this project, with a link to each.",
+    );
+    crashed.message = Some("exited with code 1: Error: Cannot find module 'main.js'".into());
+    let mut review = mod_info(
+        "acme.notes",
+        "Notes",
+        ModState::NeedsConsent,
+        &["workspace.read"],
+        "Notes beside the code.",
+    );
+    review.message = Some("What it runs or may do changed since you agreed.".into());
+    let list = ModsList {
+        mods: vec![
+            mod_info(
+                "acme.tickets",
+                "Tickets",
+                ModState::Running,
+                &["workspace.read", "questions.write", "alerts.raise"],
+                "Your team's tickets, linked to the code they touch.",
+            ),
+            crashed,
+            review,
+            mod_info(
+                "acme.glance",
+                "Git glance",
+                ModState::Off,
+                &["git.read"],
+                "Recent commits and changed files at a glance.",
+            ),
+            failed(),
+        ],
+        lock_problem: None,
+    };
+    let mut dialog = Dialog::for_mod(&list.mods[0]).unwrap();
+    dialog.consent.tools = vec![mm::ModTool {
+        name: "recent_tickets".into(),
+        description: "List the tickets linked to a file.".into(),
+        input_schema: serde_json::json!({}),
+    }];
+    dialog.contributions.tabs = vec![mm::ModTab {
+        id: "board".into(),
+        title: "Tickets".into(),
+        icon: None,
+    }];
+    dialog.contributions.panes = vec![mm::ModPane {
+        id: "mine".into(),
+        title: "My tickets".into(),
+        order: 20,
+        icon: None,
+    }];
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for (what, with_dialog, height) in [("", false, 1000.), ("-consent", true, 1000.)] {
+            let (list, dialog) = (list.clone(), with_dialog.then(|| dialog.clone()));
+            let image = render_offscreen(appearance, size(900., height), move |window, cx| {
+                cx.new(|cx| {
+                    let mut page = ModsPage::new(window, cx);
+                    page.list.value = Some(list);
+                    page.dialog = dialog;
+                    page
+                })
+            })
+            .expect("offscreen render");
+            let path = dir.join(format!("mods-settings{what}-{name}.png"));
+            image.save(&path).expect("save png");
+            println!("wrote {}", path.display());
+        }
+    }
+}
