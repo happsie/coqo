@@ -1129,3 +1129,39 @@ fn a_snapshot_older_than_a_write_does_not_undo_it() {
     settings.receive(snapshot(Some(true)));
     assert!(settings.bool(AUTO_REVEAL, None));
 }
+
+#[test]
+fn a_section_and_a_page_with_the_same_id_give_one_entry() {
+    use coqo_protocol::methods::settings::{GetResult, SectionInfo};
+
+    let section = |id: &str, title: &str, order: i32| SectionInfo {
+        id: id.into(),
+        title: title.into(),
+        description: None,
+        order: Some(order),
+        provider: String::new(),
+        fields: Vec::new(),
+    };
+    let snapshot = GetResult {
+        sections: vec![section("files", "Files", 10), section("mods", "Mods", 41)],
+        user: Default::default(),
+        workspaces: Vec::new(),
+        generation: 1,
+    };
+    let cx = TestAppContext::single();
+    let ids = cx.update(|cx| {
+        page::register_page(
+            cx,
+            page::CustomPage::new("mods", "Mods", 40, |_, _| unreachable!("not built here")),
+        );
+        page::nav_entries(Some(&snapshot), cx)
+            .iter()
+            .map(|e| (e.id().to_string(), matches!(e, page::NavEntry::Page { .. })))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        ids,
+        [("files".to_owned(), false), ("mods".to_owned(), true)],
+        "the page owns the entry"
+    );
+}

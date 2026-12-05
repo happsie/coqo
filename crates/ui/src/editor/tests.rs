@@ -871,6 +871,32 @@ fn a_secondary_click_on_a_words_last_letter_requests_navigation() {
     );
 }
 
+/// A navigation click starts no drag (#1036): the pointer moving before the
+/// button is released selects nothing.
+#[test]
+fn a_secondary_click_that_moves_before_the_release_selects_nothing() {
+    use gpui_kit::{Modifiers, MouseButton, VisualTestContext};
+    let mut h = open(TEXT);
+    h.with(|editor, _, cx| editor.set_navigation(true, cx));
+    let secondary = h.cx.update(|cx| Modifiers::secondary_key(cx));
+    let center = |h: &mut Harness, word: &str| {
+        h.cx.read(|cx| h.editor.read(cx).bounds_of(span(TEXT, word), cx))
+            .expect("on screen")
+            .center()
+    };
+    let (beta, gamma) = (center(&mut h, "beta"), center(&mut h, "gamma"));
+    h.with(|editor, _, cx| editor.set_selections(&[0..0], cx));
+    let mut vcx = VisualTestContext::from_window(h.window, &h.cx);
+    vcx.simulate_mouse_move(beta, None, secondary);
+    h.frame();
+    vcx.simulate_mouse_down(beta, MouseButton::Left, secondary);
+    vcx.simulate_mouse_move(gamma, MouseButton::Left, secondary);
+    vcx.simulate_mouse_up(gamma, MouseButton::Left, secondary);
+    h.frame();
+    let selections = h.cx.read(|cx| h.editor.read(cx).selections(cx));
+    assert_eq!(selections, vec![0..0]);
+}
+
 /// A hand rests the pointer on the word, then holds the modifier and clicks
 /// without moving (#785): that navigates too, and the modifier alone shows
 /// the link. A modifier click no hover armed at all navigates as well; one
