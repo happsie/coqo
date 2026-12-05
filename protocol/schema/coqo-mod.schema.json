@@ -5154,6 +5154,13 @@
             "string",
             "null"
           ]
+        },
+        "workspace": {
+          "description": "The workspace id (as `initialize` and `mods/view` give it) this is\nfor: only windows on that workspace show it, and it wins there over\nthe item's global value; `text: \"\"` hides the item there. Without\nit the value is global. A workspace's values go when it closes.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

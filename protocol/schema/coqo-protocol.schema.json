@@ -10977,7 +10977,7 @@
           "description": "What a click does: an action of the view tree's, read by the UI."
         },
         "text": {
-          "description": "One line, 1 to 60 characters.",
+          "description": "One line, 1 to 60 characters; empty only for a workspace's \"hidden\".",
           "type": "string"
         },
         "tone": {
@@ -10993,6 +10993,13 @@
         },
         "tooltip": {
           "description": "Details shown on hover.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Set: for this workspace's windows only, and it wins there over the\nitem's global value. An empty `text` then means \"hidden in this\nworkspace\" (a global value exists, or may later). Unset: global.",
           "type": [
             "string",
             "null"

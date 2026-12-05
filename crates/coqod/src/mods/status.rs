@@ -3,8 +3,11 @@
 //! Mods' status items (#934, ADR 0055 "UI integration", "Status items").
 //!
 //! A running mod sets what one of its manifest's `[[status_items]]` shows
-//! with `status/set { item, text, tone?, icon?, tooltip?, onClick? }`;
-//! `text: ""` hides it. [`StatusItems`] keeps every item that shows
+//! with `status/set { item, text, tone?, icon?, tooltip?, onClick?,
+//! workspace? }`; `text: ""` hides it. With a `workspace` (#1000) the value
+//! is that workspace's alone and wins there over the global one; its `""`
+//! hides the item there (an entry with an empty text is kept for that).
+//! Workspace values go when the workspace closes ([`StatusItems::follow_closings`]). [`StatusItems`] keeps every item that shows
 //! something and serves them on `mods/statusItems` (daemon token only):
 //! the whole set in each event, the current one first, then at most one
 //! per [`UPDATE_INTERVAL`] per subscriber, so a mod setting its text in a
@@ -49,8 +52,9 @@ struct Published {
 
 #[derive(Debug, Default)]
 struct State {
-    /// By mod, then item: what shows.
-    items: BTreeMap<(String, String), ModStatusContent>,
+    /// By mod, item and workspace (`None`: global): what shows. A
+    /// workspace's entry with an empty text hides the item there.
+    items: BTreeMap<(String, String, Option<String>), ModStatusContent>,
     /// The process that set a mod's items, by mod id.
     owners: HashMap<String, Arc<ModConn>>,
 }
@@ -131,8 +135,8 @@ impl StatusItems {
         }
         let mut state = self.state();
         state.owners.insert(conn.id().to_owned(), Arc::clone(conn));
-        let key = (conn.id().to_owned(), p.item.clone());
-        if p.text.is_empty() {
+        let key = (conn.id().to_owned(), p.item.clone(), p.workspace.clone());
+        if p.text.is_empty() && p.workspace.is_none() {
             state.items.remove(&key);
         } else {
             state.items.insert(
@@ -145,10 +149,52 @@ impl StatusItems {
                     icon: p.icon,
                     tooltip: p.tooltip,
                     on_click: p.on_click,
+                    workspace: p.workspace,
                 },
             );
         }
         self.publish(&state);
+    }
+
+    /// A workspace closed: its values go.
+    pub fn workspace_closed(&self, workspace: &str) {
+        let mut state = self.state();
+        let before = state.items.len();
+        state
+            .items
+            .retain(|(_, _, ws), _| ws.as_deref() != Some(workspace));
+        if state.items.len() != before {
+            self.publish(&state);
+        }
+    }
+
+    /// Drop a workspace's values whenever one of `closed` closes, until
+    /// `shutdown`.
+    pub fn follow_closings(
+        self: &Arc<Self>,
+        mut closed: tokio::sync::broadcast::Receiver<
+            coqo_protocol::methods::workspace::WorkspaceId,
+        >,
+        shutdown: tokio_util::sync::CancellationToken,
+    ) {
+        use tokio::sync::broadcast::error::RecvError;
+        let me = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                let item = tokio::select! {
+                    () = shutdown.cancelled() => return,
+                    item = closed.recv() => item,
+                };
+                let Some(status) = me.upgrade() else { return };
+                match item {
+                    Ok(ws) => status.workspace_closed(&ws.0),
+                    // Missed some: keep what is there; a later close or the
+                    // mod's own `""` clears the rest.
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        });
     }
 
     /// `mods/statusItems`.
@@ -196,7 +242,7 @@ impl ModHandler for StatusItems {
             return;
         }
         state.owners.remove(conn.id());
-        state.items.retain(|(id, _), _| id != conn.id());
+        state.items.retain(|(id, ..), _| id != conn.id());
         self.publish(&state);
     }
 

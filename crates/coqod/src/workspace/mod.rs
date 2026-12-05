@@ -133,6 +133,9 @@ pub struct WorkspaceService {
     restores: Arc<Restores>,
     /// Each file index started, for what is built on it (the symbol index).
     indexes_started: tokio::sync::broadcast::Sender<(WorkspaceId, Arc<FileIndex>)>,
+    /// Each workspace that closed or was removed, for what keeps per-workspace
+    /// state outside this service (mods' status values, #1000).
+    closings: tokio::sync::broadcast::Sender<WorkspaceId>,
     #[cfg(test)]
     _alive: Alive,
 }
@@ -255,6 +258,7 @@ impl WorkspaceService {
             trash: Trash::default(),
             renames: tokio::sync::broadcast::channel(RENAMES_SEEN).0,
             indexes_started: tokio::sync::broadcast::channel(RENAMES_SEEN).0,
+            closings: tokio::sync::broadcast::channel(RENAMES_SEEN).0,
             restores: Arc::new(Restores::new(
                 dirs.root().join("undo"),
                 Restores::copies_by_default(),
@@ -524,6 +528,11 @@ impl WorkspaceService {
         }
     }
 
+    /// The workspaces that close or are removed from now on.
+    pub fn closings(&self) -> tokio::sync::broadcast::Receiver<WorkspaceId> {
+        self.closings.subscribe()
+    }
+
     /// The file indexes started from now on (a workspace opened, or its
     /// roots changed).
     pub(crate) fn indexes_started(
@@ -752,6 +761,7 @@ impl WorkspaceService {
             })
             .await?;
         self.stop_watcher(&info.id);
+        let _ = self.closings.send(info.id.clone());
         Ok(info)
     }
 
@@ -779,6 +789,7 @@ impl WorkspaceService {
             })
             .await?;
         self.stop_watcher(&id);
+        let _ = self.closings.send(id.clone());
         if existed {
             // Daemon-side data only (annotations, local walkthroughs, …); the
             // workspace's folders are never touched.

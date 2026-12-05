@@ -1544,6 +1544,8 @@ export type StatusSetParams = {
   tone?: Tone | null;
   /** Details shown on hover, at most 1,000 characters. */
   tooltip?: string | null;
+  /** The workspace id (as `initialize` and `mods/view` give it) this is for: only windows on that workspace show it, and it wins there over the item's global value; `text: ""` hides the item there. Without it the value is global. A workspace's values go when it closes. */
+  workspace?: string | null;
 };
 
 /** The state an agent claims with its status (`set_status`). */

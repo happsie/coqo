@@ -3667,12 +3667,14 @@ export type ModStatusContent = {
   mod: string;
   /** What a click does: an action of the view tree's, read by the UI. */
   onClick?: ViewAction | null;
-  /** One line, 1 to 60 characters. */
+  /** One line, 1 to 60 characters; empty only for a workspace's "hidden". */
   text: string;
   /** Its colour. */
   tone?: Tone | null;
   /** Details shown on hover. */
   tooltip?: string | null;
+  /** Set: for this workspace's windows only, and it wins there over the item's global value. An empty `text` then means "hidden in this workspace" (a global value exists, or may later). Unset: global. */
+  workspace?: string | null;
 };
 
 /** A mod's status bar item. */

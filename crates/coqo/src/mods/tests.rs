@@ -984,7 +984,7 @@ fn a_status_item_shows_updates_hides_performs_its_click_and_goes_with_its_mod() 
             Mods::global(cx)
                 .unwrap()
                 .read(cx)
-                .status(ID, "count")
+                .status(ID, "count", None)
                 .and_then(|c| c.tone)
         })
     };
@@ -1021,6 +1021,105 @@ fn a_status_item_shows_updates_hides_performs_its_click_and_goes_with_its_mod() 
     // Off: the slot goes.
     ui.disable();
     ui.wait_until(|ui| assert!(!status_slots(ui).contains(&item)));
+}
+
+/// A status item set for a workspace shows only in windows on it, wins there
+/// over the global value, and `""` hides it there (#1000).
+#[test]
+fn a_status_item_set_for_a_workspace_shows_only_in_its_windows() {
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&notes_script());
+    ui.install(&dir);
+    ui.wait_until(|ui| assert!(status_slots(ui).contains(&super::status::item_id(ID, "count"))));
+    let (first, _) = ui.workspace().expect("a workspace");
+
+    // A second window on another folder.
+    let other = ui.fixture.folder("other-service");
+    let (second, second_shell) = ui.cx.update(|cx| {
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds {
+                origin: Point::default(),
+                size: size(px(1440.), px(900.)),
+            })),
+            ..Default::default()
+        };
+        coqo_ui::open_window(options, cx, |window, cx| {
+            let store = Rc::new(MemoryLayoutStore::default());
+            cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
+        })
+        .expect("open the second window")
+    });
+    let workspaces = ui.cx.read(|cx| second_shell.read(cx).workspaces().clone());
+    ui.cx
+        .update(|cx| workspaces.update(cx, |w, cx| w.open_path(other, cx)));
+    let second_id = ui.wait_until(|ui| {
+        ui.cx
+            .read(|cx| workspaces.read(cx).current().map(|c| c.id.clone()))
+            .expect("the second window's workspace")
+    });
+    assert_ne!(first, second_id);
+
+    let label = |ui: &mut Ui, handle: AnyWindowHandle| -> Option<String> {
+        let id = name(&super::status::item_id(ID, "count"));
+        ui.cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .try_find(id)
+                    .map(|e| e.label().unwrap_or_default().to_owned())
+            })
+            .unwrap()
+    };
+    let (w1, w2) = (ui.window, second);
+    let set = |ui: &mut Ui, items: Vec<(Option<&WorkspaceId>, &str)>| {
+        let items = items
+            .into_iter()
+            .map(
+                |(ws, text)| coqo_protocol::methods::mods::ModStatusContent {
+                    mod_id: ID.into(),
+                    item: "count".into(),
+                    text: text.into(),
+                    tone: None,
+                    icon: None,
+                    tooltip: None,
+                    on_click: None,
+                    workspace: ws.map(|w| w.0.clone()),
+                },
+            )
+            .collect();
+        ui.cx.update(|cx| {
+            Mods::global(cx)
+                .unwrap()
+                .update(cx, |m, cx| m.set_status(items, cx));
+        });
+    };
+
+    // Per workspace: each window its own; global: both.
+    set(
+        &mut ui,
+        vec![(Some(&first), "3 changed"), (Some(&second_id), "1 changed")],
+    );
+    ui.wait_until(|ui| {
+        assert_eq!(label(ui, w1).as_deref(), Some("3 changed"));
+        assert_eq!(label(ui, w2).as_deref(), Some("1 changed"));
+    });
+    set(&mut ui, vec![(None, "all"), (Some(&first), "3 changed")]);
+    ui.wait_until(|ui| {
+        assert_eq!(label(ui, w1).as_deref(), Some("3 changed"));
+        assert_eq!(label(ui, w2).as_deref(), Some("all"));
+    });
+    // `""` for a workspace hides it there only.
+    set(&mut ui, vec![(None, "all"), (Some(&first), "")]);
+    ui.wait_until(|ui| {
+        assert_eq!(label(ui, w1), None);
+        assert_eq!(label(ui, w2).as_deref(), Some("all"));
+    });
+    // Only one workspace's value: the other window shows nothing.
+    set(&mut ui, vec![(Some(&second_id), "1 changed")]);
+    ui.wait_until(|ui| {
+        assert_eq!(label(ui, w1), None);
+        assert_eq!(label(ui, w2).as_deref(), Some("1 changed"));
+    });
 }
 
 // ---- refusals ----------------------------------------------------------------
@@ -1224,6 +1323,7 @@ fn mod_screenshots() {
         icon: Some(icon.into()),
         tooltip: Some(format!("{text}: open the board")),
         on_click: Some(json!({ "type": "open_tab", "tab": "board" })),
+        workspace: None,
     };
     let statuses = vec![
         status(

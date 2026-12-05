@@ -543,7 +543,7 @@ pub struct ModStatusContent {
     pub mod_id: String,
     /// The item's id in its manifest.
     pub item: String,
-    /// One line, 1 to 60 characters.
+    /// One line, 1 to 60 characters; empty only for a workspace's "hidden".
     pub text: String,
     /// Its colour.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -558,6 +558,11 @@ pub struct ModStatusContent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, schemars(with = "Option<crate::modview::ViewAction>"))]
     pub on_click: Option<Value>,
+    /// Set: for this workspace's windows only, and it wins there over the
+    /// item's global value. An empty `text` then means "hidden in this
+    /// workspace" (a global value exists, or may later). Unset: global.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 /// Params of `mods/view`.
