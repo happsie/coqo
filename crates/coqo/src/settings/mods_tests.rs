@@ -619,6 +619,21 @@ title = "Deployment"
 type = "select"
 options = ["cloud", "server"]
 default = "cloud"
+
+[[settings]]
+key = "max_issues"
+title = "Issues to show"
+type = "number"
+default = 25
+min = 1
+max = 200
+integer = true
+
+[[settings]]
+key = "only_mine"
+title = "Only my issues"
+type = "boolean"
+default = true
 "#;
 
 /// An obviously fake token, looked for where it must not be.
@@ -686,7 +701,7 @@ fn a_mods_own_settings_are_set_under_its_card_and_a_secret_never_shows() {
     ui.wait_until(|ui| assert!(ui.shows("mod-consent-settings")));
     assert_eq!(
         own_settings::asks_for(&ui.dialog().unwrap().contributions.settings),
-        "Jira host, Personal access token (kept in your keychain), Deployment"
+        "Jira host, Personal access token (kept in your keychain), Deployment, Issues to show, Only my issues"
     );
     ui.cx.update(|cx| {
         ui.page.update(cx, |page, cx| page.install_only(cx));
@@ -714,6 +729,8 @@ fn a_mods_own_settings_are_set_under_its_card_and_a_secret_never_shows() {
         "secret-status-me.scratchpad-token",
         "secret-set-me.scratchpad-token",
         "setting-me.scratchpad-deployment-cloud",
+        "setting-me.scratchpad-max_issues",
+        "setting-me.scratchpad-only_mine",
     ] {
         assert!(ui.shows(&format!("mod-{id}")), "{id}");
     }
@@ -753,6 +770,39 @@ fn a_mods_own_settings_are_set_under_its_card_and_a_secret_never_shows() {
         assert_eq!(
             ui.setting("deployment").value,
             Some(serde_json::json!("server"))
+        )
+    });
+
+    // A number: checked here first, then by the daemon; Reset is the
+    // default again.
+    ui.type_setting("max_issues", "2.5");
+    ui.wait_until(|ui| {
+        assert_eq!(
+            ui.own_error("max_issues").as_deref(),
+            Some("Enter a whole number.")
+        )
+    });
+    ui.type_setting("max_issues", "500");
+    ui.wait_until(|ui| {
+        assert!(
+            ui.own_error("max_issues")
+                .is_some_and(|e| e.contains("200"))
+        )
+    });
+    ui.type_setting("max_issues", "50");
+    ui.wait_until(|ui| {
+        assert_eq!(ui.setting("max_issues").value, Some(serde_json::json!(50)));
+        assert_eq!(ui.own_error("max_issues"), None);
+        assert!(ui.shows("mod-setting-reset-me.scratchpad-max_issues"));
+    });
+    ui.click("mod-setting-reset-me.scratchpad-max_issues");
+    ui.wait_until(|ui| assert_eq!(ui.setting("max_issues").value, None));
+    // A switch, on by default.
+    ui.click("mod-setting-me.scratchpad-only_mine");
+    ui.wait_until(|ui| {
+        assert_eq!(
+            ui.setting("only_mine").value,
+            Some(serde_json::json!(false))
         )
     });
 
