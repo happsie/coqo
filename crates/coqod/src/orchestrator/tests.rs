@@ -1031,4 +1031,5 @@ async fn send_to_agent_reaches_only_the_callers_children_and_queues_during_a_tur
 }
 
 /// Waking the parent, and `await_agent` (#992).
+mod rules;
 mod wake;

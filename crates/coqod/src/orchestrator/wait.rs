@@ -196,8 +196,8 @@ impl OrchestratorTool for AwaitAgent {
                  one is done, failed or closed), `needs_input` (one waits for the user) or \
                  `any` (one of those, the default). Returns each agent's state, and the \
                  question for one that needs input; answer nothing for the user, tell them \
-                 where to look. Coqo tells this chat when its agents are done or waiting, so \
-                 only wait when you can't end your turn."
+                 where to look. Coqo tells this chat when its agents are done or waiting, as a \
+                 prompt, so don't poll: only wait when you can't end your turn."
             ),
             input_schema: match json!({
                 "type": "object",
