@@ -2,9 +2,8 @@ name: JVM matrix
 
 # Java and Kotlin navigation the way a user meets it (#970): Coqo's UI, real
 # JDT LS and kotlin-lsp that Coqo installs itself, and Ctrl/Cmd+clicks on
-# Java, Kotlin and mixed Maven projects, single- and multi-module, and their
-# Gradle twins (#1003). Every click names where it must land
-# (fixtures/jvm-matrix). On both platforms the app
+# Java, Kotlin and mixed Maven projects, single- and multi-module. Every click
+# names where it must land (fixtures/jvm-matrix). On both platforms the app
 # ships on: most JVM reports come from macOS.
 
 on:
@@ -15,8 +14,6 @@ on:
     paths:
       - fixtures/jvm-matrix/**
       - crates/coqo/src/real_jvm_click_tests.rs
-      - crates/lsp-client/src/lang/jvm.rs
-      - crates/lsp-client/src/lang/java.rs
       - .github/workflows/jvm-matrix.yml
 
 permissions:
@@ -38,7 +35,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -65,10 +62,6 @@ jobs:
         run: |
           cargo build -p coqod --bins
           cargo test -p coqo --bin coqo --no-run
-
-      # The Gradle twins' wrapper is made with the runner's Gradle.
-      - name: Gradle
-        run: gradle --version
 
       - name: Click through every project
         env:

@@ -25,12 +25,12 @@ use serde_json::{Value, json};
 use super::host::log_until;
 use super::{Daemon, Env, code, hash_of};
 
-const ID: &str = "me.jira";
+pub(super) const ID: &str = "me.jira";
 /// An obviously fake token: searched for everywhere it must not be.
-const CANARY: &str = "fake-token-canary-7c1e0b-not-a-real-secret";
-const CANARY2: &str = "fake-token-canary-2-9d4a11-not-a-real-secret";
+pub(super) const CANARY: &str = "fake-token-canary-7c1e0b-not-a-real-secret";
+pub(super) const CANARY2: &str = "fake-token-canary-2-9d4a11-not-a-real-secret";
 
-const MANIFEST: &str = r#"
+pub(super) const MANIFEST: &str = r#"
 api = 1
 id = "me.jira"
 name = "Jira"
@@ -92,12 +92,12 @@ fn key(setting: &str) -> String {
     format!("mods.\"{ID}\".{setting}")
 }
 
-fn user_file(env: &Env) -> PathBuf {
+pub(super) fn user_file(env: &Env) -> PathBuf {
     env.tmp.path().join("config").join("settings.toml")
 }
 
 impl Daemon {
-    async fn set_setting(
+    pub(super) async fn set_setting(
         &self,
         setting: &str,
         value: Option<Value>,
@@ -112,7 +112,7 @@ impl Daemon {
             .await
     }
 
-    async fn set_secret(
+    pub(super) async fn set_secret(
         &self,
         setting: &str,
         value: &str,
@@ -136,7 +136,7 @@ impl Daemon {
     }
 
     /// Whether the keychain has the mod's secret setting `setting`.
-    async fn in_keychain(&self, setting: &str) -> bool {
+    pub(super) async fn in_keychain(&self, setting: &str) -> bool {
         let status = self
             .client
             .request::<sm::Status>(sm::StatusParams {
@@ -171,13 +171,13 @@ impl Daemon {
 }
 
 /// Install the mod and turn it on; it is running.
-async fn running(d: &Daemon, dir: &Path) {
+pub(super) async fn running(d: &Daemon, dir: &Path) {
     let info = d.install(dir, false, None).await.unwrap();
     d.enable(ID, &hash_of(&info)).await.unwrap();
     d.wait_state(ID, ModState::Running).await;
 }
 
-fn setting<'a>(info: &'a ModInfo, key: &str) -> &'a ModSetting {
+pub(super) fn setting<'a>(info: &'a ModInfo, key: &str) -> &'a ModSetting {
     info.contributions
         .settings
         .iter()
@@ -195,7 +195,7 @@ async fn changed(d: &Daemon, dir: &Path, n: usize) -> Value {
     serde_json::from_str(nth).unwrap()
 }
 
-fn init(dir: &Path) -> Value {
+pub(super) fn init(dir: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(dir.join("init.json")).unwrap()).unwrap()
 }
 
@@ -358,7 +358,7 @@ async fn values_round_trip_through_the_user_settings_file_and_reach_the_mod() {
 }
 
 /// Every file under `dir`, recursively.
-fn files(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(dir) else {
         return out;

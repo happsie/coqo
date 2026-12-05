@@ -329,3 +329,93 @@ fn a_previous_pin_keeps_its_date_and_track() {
     );
     assert_eq!(previous.track.as_deref(), Some("main"));
 }
+
+/// A mod's own keychain names (#1018) round trip, names only.
+#[test]
+fn own_secret_names_round_trip() {
+    let mut lock = Lock::parse(&example()).unwrap();
+    assert!(!lock.to_toml().contains("own_secrets"));
+    lock.get_mut("acme.deploys").unwrap().own_secrets = vec!["session".into()];
+    let written = lock.to_toml();
+    assert!(written.contains("own_secrets = [\"session\"]"), "{written}");
+    assert_eq!(Lock::parse(&written).unwrap(), lock);
+    let bad = example().replace("pinned_by = \"kept\"", "own_secrets = [1]");
+    assert!(Lock::parse(&bad).is_err());
+}
+
+/// What removed mods left (#1018) round trips with its source, and keeps
+/// keys this version doesn't know.
+#[test]
+fn kept_data_records_round_trip() {
+    let mut lock = Lock::parse(&example()).unwrap();
+    assert!(!lock.to_toml().contains("[[kept]]"));
+    lock.keep(Kept::new(
+        "acme.jira",
+        KeptSource::git("https://github.com/Acme/coqo-jira.git", Some(7)),
+        vec!["token".into()],
+        vec!["session".into()],
+    ));
+    lock.keep(Kept::new(
+        "me.notes",
+        KeptSource::Local("/home/me/notes".into()),
+        Vec::new(),
+        Vec::new(),
+    ));
+    let written = lock.to_toml();
+    assert!(
+        written.contains("remote = \"github.com/acme/coqo-jira\"")
+            && written.contains("repository_id = 7")
+            && written.contains("local = \"/home/me/notes\""),
+        "{written}"
+    );
+    let read = Lock::parse(&written).unwrap();
+    assert_eq!(read, lock);
+    assert_eq!(read.kept("acme.jira").unwrap().own_secrets, ["session"]);
+
+    // One record per id: a newer one replaces it; unkeep drops it.
+    lock.keep(Kept::new(
+        "acme.jira",
+        KeptSource::Local("/elsewhere".into()),
+        Vec::new(),
+        Vec::new(),
+    ));
+    assert_eq!(lock.kept.len(), 2);
+    lock.unkeep("acme.jira");
+    assert!(lock.kept("acme.jira").is_none());
+
+    let later = written.replace("[kept.source]", "later = 1\n\n[kept.source]");
+    assert!(Lock::parse(&later).unwrap().to_toml().contains("later = 1"));
+    for bad in [
+        written.replace("remote = \"github.com/acme/coqo-jira\"", ""),
+        written.replace("id = \"me.notes\"", "id = \"acme.jira\""),
+        written.replace("id = \"me.notes\"", "id = \"Not An Id\""),
+        "version = 1\nkept = 1\n".to_owned(),
+    ] {
+        assert!(Lock::parse(&bad).is_err(), "{bad}");
+    }
+}
+
+/// The same folder, or the same repository however it is spelled, is the
+/// same source; repository ids differ only when both are known.
+#[test]
+fn a_source_is_the_same_only_when_it_is() {
+    let jira = KeptSource::git("https://github.com/acme/coqo-jira.git", Some(7));
+    assert!(jira.same(&KeptSource::git("git@github.com:Acme/coqo-jira", Some(7))));
+    assert!(jira.same(&KeptSource::git("https://github.com/acme/coqo-jira", None)));
+    assert!(!jira.same(&KeptSource::git(
+        "https://github.com/acme/coqo-jira",
+        Some(8)
+    )));
+    assert!(!jira.same(&KeptSource::git(
+        "https://github.com/evil/coqo-jira",
+        Some(7)
+    )));
+    assert!(!jira.same(&KeptSource::Local("/home/me/coqo-jira".into())));
+    let file = KeptSource::git("file:///tmp/a.git", None);
+    assert!(file.same(&KeptSource::git("file:///tmp/a.git/", None)));
+    assert!(!file.same(&KeptSource::git("file:///tmp/b.git", None)));
+    let local = KeptSource::Local("/home/me/notes".into());
+    assert!(local.same(&KeptSource::Local("/home/me/notes".into())));
+    assert!(!local.same(&KeptSource::Local("/home/me/other".into())));
+    assert_eq!(jira.describe(), "github.com/acme/coqo-jira");
+}

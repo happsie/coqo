@@ -102,6 +102,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
     // Mods' writes (#938): served once the services below exist.
     let mod_writes = Arc::new(mods::ModWrites::default());
     let source: Arc<dyn mods::ModSettingsSource> = Arc::new(Arc::clone(&mod_settings));
+    // Mods' own keychain names, recorded in the lock (#1018).
+    let own_secrets = mods::OwnSecrets::default();
     let mods = mods::Mods::open_full(
         ctx.data.root(),
         |changes| {
@@ -118,7 +120,8 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
                             ctx.auth.daemon_token(),
                             ctx.secrets.clone(),
                         )
-                        .with_writes(Arc::clone(&mod_writes)),
+                        .with_writes(Arc::clone(&mod_writes))
+                        .with_own_secrets(own_secrets.clone()),
                     ),
                 )
                 .with_tools(Arc::clone(&mod_tools))
@@ -134,6 +137,7 @@ pub fn router(ctx: &DaemonContext) -> Result<Router> {
         Arc::new(mods::GitHubIds::for_daemon()),
         mod_settings,
     );
+    own_secrets.attach(&mods);
     mods.follow_settings(ctx.shutdown.clone());
     views.attach(&mods, ctx.shutdown.clone());
     mods.on_lifecycle(Arc::clone(&mod_writes) as Arc<dyn mods::ModLifecycle>);

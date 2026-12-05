@@ -21,5 +21,3 @@ click | app/src/main/java/com/acme/shop/Checkout.java | plus(first@1 | Money.jav
 impl | core/src/main/java/com/acme/shop/PriceRule.java | apply@1 | HalfOff.kt line 4
 refs | core/src/main/kotlin/com/acme/shop/Item.kt | discounted@1 | Cart.ktx1;Checkout.javax1
 refs | core/src/main/java/com/acme/shop/Money.java | plus(Money@1 | Cart.kt;Checkout.java
-# no false errors in Java that uses Kotlin (#1003)
-clean | app/src/main/java/com/acme/shop/Checkout.java

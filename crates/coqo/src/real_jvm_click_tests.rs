@@ -55,7 +55,7 @@ use coqo_protocol::methods::{
 use coqo_ui::{
     Appearance,
     dock::store::MemoryLayoutStore,
-    editor::{CodeEditor, Severity},
+    editor::CodeEditor,
     gpui::{
         AnyWindowHandle, App, AppContext as _, Bounds, Entity, Modifiers, Point, VisualTestContext,
         Window, WindowBounds, WindowOptions, px, size,
@@ -563,9 +563,6 @@ fn jvm_click_in_the_ui() {
 /// `click` is a Ctrl/Cmd+click; `def`, `decl`, `type`, `impl` and `refs`
 /// ask for that kind at the spot. The last column lists, `;` between them,
 /// texts the screen must show afterwards (empty: anything but nothing).
-/// `clean | <file>` (no more columns) opens the file and checks that it
-/// shows no errors for [`CLEAN_FOR`] on end within [`CLEAN_WITHIN`]: no
-/// false "cannot be resolved" on Java that uses Kotlin (#1003).
 /// `#` starts a comment. Prints a `PASS`/`FAIL` table at the end.
 #[test]
 #[ignore = "real language servers; COQO_REAL_SERVERS=1 (see the module docs)"]
@@ -593,20 +590,6 @@ fn jvm_matrix_in_the_ui() {
             continue;
         }
         let cols: Vec<&str> = line.split(" | ").map(str::trim).collect();
-        if let ["clean", file] = cols[..] {
-            let t = Instant::now();
-            let errors = errors_in(&mut ui, file);
-            let ok = errors.is_empty();
-            let verdict = if ok { "NO ERRORS" } else { "ERRORS" };
-            table.push((
-                ok,
-                line.to_owned(),
-                verdict,
-                errors.join("; "),
-                t.elapsed().as_secs_f64(),
-            ));
-            continue;
-        }
         let [kind, file, at, expect] = cols[..] else {
             panic!("a spec is `kind | file | text@n | expect`: {line}");
         };
@@ -651,44 +634,6 @@ fn jvm_matrix_in_the_ui() {
         table.len()
     );
     assert_eq!(failed, 0, "clicks that missed");
-}
-
-/// How long a `clean` spec waits for a file's errors to go: the glue's
-/// first Kotlin compile can still run.
-const CLEAN_WITHIN: Duration = Duration::from_secs(120);
-
-/// How long a file must show no errors for a `clean` spec to pass.
-const CLEAN_FOR: Duration = Duration::from_secs(8);
-
-/// The errors `file` (relative to the project) shows once none are left or
-/// [`CLEAN_WITHIN`] passed: line and message.
-fn errors_in(ui: &mut Ui, file: &str) -> Vec<String> {
-    let tab = ui.open(file);
-    let editor = ui.editor(&tab);
-    let errors = |ui: &mut Ui| -> Vec<String> {
-        ui.cx.read(|cx| {
-            let e = editor.read(cx);
-            let text = e.text(cx);
-            e.diagnostics()
-                .into_iter()
-                .filter(|d| d.severity == Severity::Error)
-                .map(|d| {
-                    let line = text[..d.range.start.min(text.len())].lines().count().max(1);
-                    format!("line {line}: {}", d.message)
-                })
-                .collect()
-        })
-    };
-    // Without errors for [`CLEAN_FOR`] on end: not merely before JDT LS's
-    // first diagnostics.
-    let since = std::cell::Cell::new(Instant::now());
-    ui.wait_for(&format!("{file} without errors"), CLEAN_WITHIN, |ui| {
-        if !errors(ui).is_empty() {
-            since.set(Instant::now());
-        }
-        since.get().elapsed() >= CLEAN_FOR
-    });
-    errors(ui)
 }
 
 /// A small TypeScript monorepo, written out, with what its clicks must

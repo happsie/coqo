@@ -329,3 +329,165 @@ async fn a_mod_secret_setting_never_reaches_the_logs() {
         "a mod's secret setting reached the logs:\n{logs}"
     );
 }
+
+/// A mod's own keychain entry and secret setting (#1018): set, kept on
+/// Remove, then deleted because another folder claims the mod's id, all
+/// logged at `trace`; the log never has either value, only names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kept_mod_data_deleted_for_another_source_never_reaches_the_logs() {
+    use coqo_protocol::methods::mods::{self as mm, IdParams, SecretSettingParams};
+    use futures_util::StreamExt as _;
+    const OWN: &str = "own-keychain-canary-3f19a0-never-log-me";
+    const SETTING: &str = "kept-setting-canary-81c4d2-never-log-me";
+    const TIMEOUT: Duration = Duration::from_secs(10);
+    let capture = capture();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let manifest = "api = 1\nid = \"me.kept\"\nname = \"Kept\"\nversion = \"0.1.0\"\n\
+         run = [\"coqod-fake-mod\", \"script.json\"]\n\
+         [permissions]\ncoqo = [\"keychain\"]\n\
+         [[settings]]\nkey = \"token\"\ntitle = \"Token\"\ntype = \"secret\"\n";
+    let folder = |name: &str, script: serde_json::Value| {
+        let dir = tmp.path().join("mods").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("coqo-mod.toml"), manifest).unwrap();
+        std::fs::write(dir.join("script.json"), script.to_string()).unwrap();
+        std::fs::canonicalize(dir).unwrap()
+    };
+    let first = folder(
+        "first",
+        serde_json::json!([
+            { "initialize": 1 },
+            { "call": { "method": "mod/secretSet", "params": { "name": "session", "value": OWN }, "as": "set" } },
+            // Its settings to a file: the fake mod's own log lines never
+            // carry them.
+            { "settingsTo": tmp.path().join("changed.jsonl") },
+        ]),
+    );
+    let other = folder(
+        "other",
+        serde_json::json!([{ "initialize": 1 }, { "serve": {} }]),
+    );
+
+    let fake = Path::new(env!("CARGO_BIN_EXE_coqod-fake-mod"));
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(fake.parent().unwrap().to_owned()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
+    let paths = DaemonPaths::at(tmp.path().join("run"));
+    let lock = coqod::daemon::acquire(&paths).unwrap();
+    let listener = coqod::daemon::bind(&paths).unwrap();
+    let serving = tokio::spawn(coqod::daemon::serve_with_mod_host(
+        paths.clone(),
+        DataDirs::at(tmp.path().join("data")),
+        IdlePolicy {
+            stop_services_after: None,
+            exit_after: None,
+        },
+        lock,
+        listener,
+        coqod::workspace::Trash::Folder(tmp.path().join("trash")),
+        tmp.path().join("config"),
+        coqod::mods::HostConfig {
+            path: Some(path),
+            ..coqod::mods::HostConfig::default()
+        },
+    ));
+    let (client, _) = connect(&paths, ClientConfig::new("coqo-tests", "test"))
+        .await
+        .unwrap();
+    let install = |dir: &Path| mm::InstallParams {
+        source: mm::ModSource::Local(mm::LocalSource {
+            path: dir.to_str().unwrap().to_owned(),
+        }),
+        enable: false,
+        consent_sha256: None,
+        commit: None,
+    };
+
+    let info = client
+        .request::<mm::Install>(install(&first))
+        .await
+        .unwrap();
+    client
+        .request::<mm::Enable>(mm::EnableParams {
+            id: "me.kept".into(),
+            consent_sha256: info.consent.unwrap().consent_sha256,
+        })
+        .await
+        .unwrap();
+    let mut log = client
+        .subscribe::<mm::Log>(
+            IdParams {
+                id: "me.kept".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    loop {
+        let line = tokio::time::timeout(TIMEOUT, log.next())
+            .await
+            .expect("the mod sets its entry")
+            .unwrap()
+            .unwrap();
+        if line.event.text.starts_with("answer set ") {
+            break;
+        }
+    }
+    client
+        .request::<mm::SetSecretSetting>(SecretSettingParams {
+            id: "me.kept".into(),
+            key: "token".into(),
+            value: Secret::new(SETTING),
+        })
+        .await
+        .unwrap();
+    client
+        .request::<mm::Remove>(mm::RemoveParams {
+            id: "me.kept".into(),
+            keep_data: true,
+        })
+        .await
+        .unwrap();
+    let plan = client
+        .request::<mm::Inspect>(mm::InspectParams {
+            source: install(&other).source,
+        })
+        .await
+        .unwrap();
+    assert_eq!(plan.kept_data.map(|k| k.same), Some(false));
+    client
+        .request::<mm::Install>(install(&other))
+        .await
+        .unwrap();
+    let status = client
+        .request::<sm::Status>(StatusParams {
+            keys: vec![
+                "mod.me.kept:session".into(),
+                "mod-setting.me.kept:token".into(),
+            ],
+        })
+        .await
+        .unwrap();
+    assert!(status.keys.iter().all(|k| !k.set), "{status:?}");
+
+    client
+        .request::<Shutdown>(ShutdownParams { force: true })
+        .await
+        .unwrap();
+    serving.await.unwrap().unwrap();
+
+    let logs = String::from_utf8_lossy(&capture.0.lock().unwrap()).into_owned();
+    assert!(
+        logs.contains("deleted the data another source left under this id"),
+        "the daemon did not log at trace:\n{logs}"
+    );
+    for canary in [OWN, SETTING] {
+        assert!(
+            !logs.contains(&canary[..20]),
+            "a secret reached the logs:\n{logs}"
+        );
+    }
+}

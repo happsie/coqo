@@ -594,6 +594,51 @@ fn remove_asks_twice_and_keeps_the_data_unless_told() {
     }
 }
 
+/// Installing an id whose removed mod left data says what happens to it
+/// (#1018): the same folder keeps it, another folder's install deletes it.
+#[test]
+fn the_consent_dialog_says_what_happens_to_data_a_removed_mod_left() {
+    let mut ui = Ui::open();
+    let folder = ui.install(MANIFEST);
+    ui.click("mod-more-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-remove-me.scratchpad")));
+    ui.click("mod-remove-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-remove-go-me.scratchpad")));
+    ui.click("mod-remove-go-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.mods().is_empty()));
+
+    ui.add(&folder);
+    ui.wait_until(|ui| assert!(ui.shows("mod-consent-kept")));
+    assert_eq!(
+        ui.dialog().unwrap().kept_data,
+        Some(mm::ModKeptData {
+            from: Some(folder.clone()),
+            same: true
+        })
+    );
+    ui.click("mod-consent-cancel");
+    ui.wait_until(|ui| assert!(ui.dialog().is_none()));
+
+    let other = ui.fixture.tmp.path().join("mods").join("impostor");
+    write(&other, "coqo-mod.toml", MANIFEST);
+    let other = std::fs::canonicalize(other).unwrap().display().to_string();
+    ui.add(&other);
+    ui.wait_until(|ui| assert!(ui.shows("mod-consent-kept")));
+    let kept = ui.dialog().unwrap().kept_data.unwrap();
+    assert_eq!(
+        kept,
+        mm::ModKeptData {
+            from: Some(folder.clone()),
+            same: false
+        }
+    );
+    let (same, line) = kept_line(&kept);
+    assert!(
+        !same && line.starts_with("Data left by ") && line.contains("will be deleted"),
+        "{line}"
+    );
+}
+
 /// A Jira-like mod: a host, a token, and a choice with a default.
 const JIRA: &str = r#"
 api = 1
