@@ -25,10 +25,11 @@ use coqo_ui::{
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
-    widgets::{TestSupportExt as _, kbd, panel, primary, raised, section_label},
+    widgets::{TestSupportExt as _, kbd, panel, section_label},
 };
 
 use super::page::{CustomPage, KEYBOARD_PAGE, OpenSettingsAt, register_page};
+use super::widgets::{button, page_warn, warn};
 use crate::commands::{
     self, Command,
     keyfile::{self},
@@ -303,28 +304,6 @@ fn title_of(id: &str, cx: &App) -> SharedString {
         .unwrap_or_else(|| id.to_owned().into())
 }
 
-fn button(
-    id: impl Into<gpui::ElementId>,
-    label: &'static str,
-    strong: bool,
-    cx: &App,
-) -> impl StatefulInteractiveElement + IntoElement {
-    let t = cx.tokens();
-    let base = div()
-        .px(px(12.))
-        .py(px(5.))
-        .rounded(px(10.))
-        .text_size(t.metrics.text_sm)
-        .cursor_pointer()
-        .child(label);
-    let base = if strong {
-        primary(base, cx).font_weight(FontWeight::SEMIBOLD)
-    } else {
-        raised(base, cx).text_color(t.palette.text.hsla())
-    };
-    base.id(id).test_support()
-}
-
 impl Render for KeybindingsEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.focus.clone();
@@ -407,19 +386,12 @@ impl Render for KeybindingsEditor {
             )
             .when(self.confirm_reset_all, |d| {
                 d.child(
-                    div()
+                    page_warn(cx)
                         .id("kb-reset-all-confirm-bar")
                         .test_support()
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px(12.))
-                        .bg(p.surface.mix(p.rose, 0.14).hsla())
-                        .border_1()
-                        .border_color(p.rose.alpha(0.35))
-                        .text_size(t.metrics.text_sm)
                         .child(
                             div()
                                 .flex_1()
@@ -438,19 +410,12 @@ impl Render for KeybindingsEditor {
             })
             .when(!problems.is_empty(), |d| {
                 d.child(
-                    div()
+                    page_warn(cx)
                         .id("kb-problems")
                         .test_support()
                         .flex()
                         .flex_col()
                         .gap(px(4.))
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px(12.))
-                        .bg(p.surface.mix(p.rose, 0.14).hsla())
-                        .border_1()
-                        .border_color(p.rose.alpha(0.35))
-                        .text_size(t.metrics.text_sm)
                         .children(problems.into_iter().map(|line| div().child(line))),
                 )
             })
@@ -600,19 +565,12 @@ impl KeybindingsEditor {
                 .iter()
                 .map(|c| title_of(c, cx).to_string())
                 .collect();
-            div()
+            warn(cx)
                 .id(SharedString::from(format!("kb-conflict-{id}")))
                 .test_support()
                 .flex()
                 .items_center()
                 .gap(px(10.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(10.))
-                .bg(p.surface.mix(p.rose, 0.14).hsla())
-                .border_1()
-                .border_color(p.rose.alpha(0.35))
-                .text_size(t.metrics.text_sm)
                 .child(div().flex_1().child(format!(
                     "{} is already used by {}",
                     keyfile::display(&r.strokes.join(" "), mac()),

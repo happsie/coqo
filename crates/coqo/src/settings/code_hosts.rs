@@ -22,17 +22,19 @@ use coqo_protocol::methods::codehosts::{
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, FontWeight,
+        AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
         StatefulInteractiveElement, Styled as _, Subscription, Task, Window, div,
         prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, SecretInput},
-    widgets::{TestSupportExt as _, panel, primary, raised},
+    widgets::{TestSupportExt as _, panel},
 };
 
+use super::daemon_list::{self, DaemonList};
 use super::page::{CustomPage, register_page};
-use crate::daemon::{Daemon, DaemonError, DaemonEvent};
+use super::widgets::{button, page_warn, warn};
+use crate::daemon::{Daemon, DaemonError};
 
 /// The page's id in the section list.
 pub const PAGE: &str = "code-hosts";
@@ -54,9 +56,9 @@ fn key(provider: &str, host: &str) -> String {
 
 /// The Code hosts page. See the module docs.
 pub struct CodeHostsPage {
-    list: Option<CodeHostsList>,
-    /// Why the page couldn't do something, page-wide (adding a host).
-    error: Option<String>,
+    /// The hosts, and why the page couldn't do something, page-wide
+    /// (listing, adding a host).
+    list: DaemonList<CodeHostsList>,
     /// Per host: why the last action failed.
     host_errors: HashMap<String, String>,
     /// The host whose action is running.
@@ -68,8 +70,6 @@ pub struct CodeHostsPage {
     provider: String,
     address: Entity<PromptInput>,
     client_id: Entity<PromptInput>,
-    _fetch: Option<Task<()>>,
-    _follow: Option<Task<()>>,
     /// The running actions, by host (`None`: the page's), so one starting
     /// doesn't drop another.
     _actions: std::collections::HashMap<Option<String>, Task<()>>,
@@ -89,18 +89,17 @@ impl CodeHostsPage {
                 cx,
             )
         });
-        let mut subscriptions = Vec::new();
-        if let Some(daemon) = Daemon::global(cx) {
-            subscriptions.push(cx.subscribe(&daemon, |this: &mut Self, _, event, cx| {
-                if *event == DaemonEvent::Connected {
-                    this.follow(cx);
-                    this.fetch(cx);
-                }
-            }));
-        }
+        let subscriptions = daemon_list::on_reconnect(
+            |this: &mut Self, cx| {
+                this.follow(cx);
+                this.fetch(cx);
+            },
+            cx,
+        )
+        .into_iter()
+        .collect();
         let mut page = Self {
-            list: None,
-            error: None,
+            list: DaemonList::new("the code hosts"),
             host_errors: HashMap::new(),
             busy: Default::default(),
             pasting: None,
@@ -109,8 +108,6 @@ impl CodeHostsPage {
             provider: coqo_host_auth_provider(),
             address,
             client_id,
-            _fetch: None,
-            _follow: None,
             _actions: Default::default(),
             _subscriptions: subscriptions,
         };
@@ -121,46 +118,22 @@ impl CodeHostsPage {
 
     /// The hosts, as the page last fetched them.
     pub fn hosts(&self) -> &[HostStatus] {
-        self.list.as_ref().map_or(&[], |l| &l.hosts)
+        self.list.value.as_ref().map_or(&[], |l| &l.hosts)
     }
 
     /// List the hosts again.
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
-            return;
-        };
-        let list = daemon.read(cx).request::<chm::List>(ListParams {});
-        self._fetch = Some(cx.spawn(async move |this, cx| {
-            let result = list.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(list) => {
-                        this.list = Some(list);
-                        this.error = None;
-                    }
-                    Err(e) => this.error = Some(format!("Couldn't list the code hosts: {e}")),
-                }
-                cx.notify();
-            });
-        }));
+        self.list.fetch(
+            |d| d.request::<chm::List>(ListParams {}),
+            |page: &mut Self| &mut page.list,
+            cx,
+        );
     }
 
     /// Follow `codehosts/changes` (a sign-in finishing): each is a fetch.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
-            return;
-        };
-        let subscribe = daemon.read(cx).subscribe::<chm::Changes>(ListParams {});
-        self._follow = Some(cx.spawn(async move |this, cx| {
-            let Ok(mut events) = subscribe.await else {
-                return;
-            };
-            while let Some(Ok(_)) = events.next().await {
-                if this.update(cx, |this, cx| this.fetch(cx)).is_err() {
-                    break;
-                }
-            }
-        }));
+        self.list
+            .follow::<Self, chm::Changes>(ListParams {}, |this, cx| this.fetch(cx), cx);
     }
 
     /// Run `request` for `host` (or the page, for `None`): the host is busy
@@ -179,7 +152,7 @@ impl CodeHostsPage {
         if let Some(h) = &host {
             self.host_errors.remove(h);
         } else {
-            self.error = None;
+            self.list.error = None;
         }
         cx.notify();
         let action = cx.spawn(async move |this, cx| {
@@ -195,7 +168,7 @@ impl CodeHostsPage {
                         Some(h) => {
                             this.host_errors.insert(h, e.to_string());
                         }
-                        None => this.error = Some(e.to_string()),
+                        None => this.list.error = Some(e.to_string()),
                     },
                 }
                 this.fetch(cx);
@@ -215,7 +188,7 @@ impl CodeHostsPage {
     fn daemon(&mut self, cx: &mut Context<Self>) -> Option<Entity<Daemon>> {
         let daemon = Daemon::global(cx);
         if daemon.is_none() {
-            self.error = Some(DaemonError::NotConnected.to_string());
+            self.list.error = Some(DaemonError::NotConnected.to_string());
             cx.notify();
         }
         daemon
@@ -354,28 +327,6 @@ fn coqo_host_auth_provider() -> String {
     "github".into()
 }
 
-fn button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    strong: bool,
-    cx: &App,
-) -> impl StatefulInteractiveElement + IntoElement {
-    let t = cx.tokens();
-    let base = div()
-        .px(px(12.))
-        .py(px(5.))
-        .rounded(px(10.))
-        .text_size(t.metrics.text_sm)
-        .cursor_pointer()
-        .child(label.into());
-    let base = if strong {
-        primary(base, cx).font_weight(FontWeight::SEMIBOLD)
-    } else {
-        raised(base, cx).text_color(t.palette.text.hsla())
-    };
-    base.id(id).test_support()
-}
-
 /// Where the token comes from, for people.
 fn origin_text(host: &HostStatus) -> &'static str {
     match host.origin {
@@ -403,19 +354,7 @@ impl CodeHostsPage {
         let id = |what: &str| SharedString::from(format!("ch-{what}-{}", host.host));
         let busy = self.busy.contains(k.as_str());
         let signed_in = host.origin.is_some() && host.user.is_some();
-        let warn_box = |id: SharedString, text: String| {
-            div()
-                .id(id)
-                .test_support()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(10.))
-                .bg(p.surface.mix(p.rose, 0.14).hsla())
-                .border_1()
-                .border_color(p.rose.alpha(0.35))
-                .text_size(t.metrics.text_sm)
-                .child(text)
-        };
+        let warn_box = |id: SharedString, text: String| warn(cx).id(id).test_support().child(text);
 
         let who = match (&host.user, host.origin) {
             (Some(user), Some(_)) => format!("Signed in as @{user}"),
@@ -696,7 +635,11 @@ impl CodeHostsPage {
                 )
                 .into_any_element();
         }
-        let providers = self.list.as_ref().map_or(&[][..], |l| &l.providers[..]);
+        let providers = self
+            .list
+            .value
+            .as_ref()
+            .map_or(&[][..], |l| &l.providers[..]);
         let label = providers
             .iter()
             .find(|pr| pr.id == self.provider)
@@ -781,7 +724,7 @@ impl Render for CodeHostsPage {
             .iter()
             .map(|host| self.host_card(host, window, cx))
             .collect();
-        let loading = self.list.is_none();
+        let loading = self.list.loading();
         panel(p.panel, cx)
             .id("settings-code-hosts")
             .test_support()
@@ -805,20 +748,8 @@ impl Render for CodeHostsPage {
                             .child("Where your pull requests live. Coqo reads them with your own login: a token in your OS keychain, or the GitHub CLI's."),
                     ),
             )
-            .when_some(self.error.clone(), |d, error| {
-                d.child(
-                    div()
-                        .id("ch-page-error")
-                        .test_support()
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px(12.))
-                        .bg(p.surface.mix(p.rose, 0.14).hsla())
-                        .border_1()
-                        .border_color(p.rose.alpha(0.35))
-                        .text_size(t.metrics.text_sm)
-                        .child(error),
-                )
+            .when_some(self.list.error.clone(), |d, error| {
+                d.child(page_warn(cx).id("ch-page-error").test_support().child(error))
             })
             .when(loading, |d| {
                 d.child(

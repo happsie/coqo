@@ -22,11 +22,13 @@
 
 pub mod about;
 pub mod code_hosts;
+pub mod daemon_list;
 pub mod fonts;
 pub mod keybindings;
 pub mod language_servers;
 pub mod page;
 pub mod palette;
+pub mod widgets;
 
 #[cfg(test)]
 mod tests;
@@ -44,7 +46,7 @@ use coqo_ui::{
 use serde_json::Value;
 
 use crate::commands::keyfile;
-use crate::daemon::{Daemon, DaemonEvent};
+use crate::daemon::Daemon;
 use crate::workspace::KnownWorkspaces;
 
 /// The file's name in the config directory.
@@ -366,17 +368,15 @@ pub fn init(cx: &mut App) {
         return;
     }
     let sync = cx.new(|cx| {
-        let mut subscriptions = Vec::new();
-        if let Some(daemon) = Daemon::global(cx) {
-            subscriptions.push(
-                cx.subscribe(&daemon, |this: &mut SettingsSync, _, event, cx| {
-                    if *event == DaemonEvent::Connected {
-                        this.follow(cx);
-                        this.fetch(cx);
-                    }
-                }),
-            );
-        }
+        let mut subscriptions: Vec<Subscription> = daemon_list::on_reconnect(
+            |this: &mut SettingsSync, cx| {
+                this.follow(cx);
+                this.fetch(cx);
+            },
+            cx,
+        )
+        .into_iter()
+        .collect();
         if let Some(known) = KnownWorkspaces::global(cx) {
             subscriptions.push(cx.observe(&known, |this: &mut SettingsSync, _, cx| {
                 if this.asked != open_workspaces(cx) {
@@ -450,7 +450,7 @@ impl SettingsSync {
 
     /// Get the settings again.
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
+        let Some(daemon) = daemon_list::connected(cx) else {
             return;
         };
         self.asked = open_workspaces(cx);
@@ -468,19 +468,12 @@ impl SettingsSync {
 
     /// Follow `settings/changes`: each change is a fetch.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
-            return;
-        };
-        let subscribe = daemon.read(cx).subscribe::<setm::Changes>(ChangesParams {});
-        self._follow = Some(cx.spawn(async move |this, cx| {
-            let Ok(mut events) = subscribe.await else {
-                return;
-            };
-            while let Some(Ok(_)) = events.next().await {
-                if this.update(cx, |this, cx| this.fetch(cx)).is_err() {
-                    break;
-                }
-            }
-        }));
+        if let Some(task) = daemon_list::follow::<Self, setm::Changes>(
+            ChangesParams {},
+            |this, cx| this.fetch(cx),
+            cx,
+        ) {
+            self._follow = Some(task);
+        }
     }
 }

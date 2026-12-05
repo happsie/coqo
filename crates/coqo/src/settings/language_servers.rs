@@ -20,16 +20,18 @@ use coqo_protocol::methods::workspace::WorkspaceId;
 use coqo_ui::{
     ActiveTokens as _,
     gpui::{
-        AnyElement, App, AppContext as _, Context, ElementId, FontWeight, InteractiveElement as _,
+        AnyElement, App, AppContext as _, Context, FontWeight, InteractiveElement as _,
         IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
         StatefulInteractiveElement, Styled as _, Subscription, Task, Window, div,
         prelude::FluentBuilder as _, px, relative,
     },
-    widgets::{TestSupportExt as _, panel, primary, raised},
+    widgets::{TestSupportExt as _, panel},
 };
 
+use super::daemon_list::{self, DaemonList};
 use super::page::{CustomPage, register_page};
-use crate::daemon::{Daemon, DaemonError, DaemonEvent};
+use super::widgets::{button, page_warn, warn};
+use crate::daemon::{Daemon, DaemonError};
 use crate::intellisense::bytes;
 
 /// The page's id in the section list.
@@ -178,10 +180,8 @@ fn label(action: &str) -> &'static str {
 pub struct LanguageServersPage {
     /// The window's workspace: its projects' own servers are in use there.
     workspace: Option<WorkspaceId>,
-    list: Option<ListResult>,
-    error: Option<String>,
-    _fetch: Option<Task<()>>,
-    _follow: Option<Task<()>>,
+    /// The servers, and why the page couldn't do something.
+    list: DaemonList<ListResult>,
     _action: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -209,20 +209,16 @@ impl LanguageServersPage {
                 },
             ));
         }
-        if let Some(daemon) = Daemon::global(cx) {
-            subscriptions.push(cx.subscribe(&daemon, |this: &mut Self, _, event, cx| {
-                if *event == DaemonEvent::Connected {
-                    this.follow(cx);
-                    this.fetch(cx);
-                }
-            }));
-        }
+        subscriptions.extend(daemon_list::on_reconnect(
+            |this: &mut Self, cx| {
+                this.follow(cx);
+                this.fetch(cx);
+            },
+            cx,
+        ));
         let mut page = Self {
             workspace,
-            list: None,
-            error: None,
-            _fetch: None,
-            _follow: None,
+            list: DaemonList::new("the language servers"),
             _action: None,
             _subscriptions: subscriptions,
         };
@@ -239,63 +235,39 @@ impl LanguageServersPage {
 
     /// The servers, as last fetched.
     pub fn servers(&self) -> &[ManagedServer] {
-        self.list.as_ref().map_or(&[], |l| &l.servers)
+        self.list.value.as_ref().map_or(&[], |l| &l.servers)
     }
 
     /// Show `list` without a daemon (tests).
     #[cfg(test)]
     pub fn set_for_tests(&mut self, list: ListResult, cx: &mut Context<Self>) {
-        self.list = Some(list);
+        self.list.value = Some(list);
         cx.notify();
     }
 
     fn fetch(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
-            return;
-        };
-        let list = daemon.read(cx).request::<lsm::List>(ListParams {
+        let params = ListParams {
             workspace: self.workspace.clone(),
-        });
-        self._fetch = Some(cx.spawn(async move |this, cx| {
-            let result = list.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(list) => {
-                        this.list = Some(list);
-                        this.error = None;
-                    }
-                    Err(e) => {
-                        this.error = Some(format!("Couldn't list the language servers: {e}"));
-                    }
-                }
-                cx.notify();
-            });
-        }));
+        };
+        self.list.fetch(
+            |d| d.request::<lsm::List>(params),
+            |page: &mut Self| &mut page.list,
+            cx,
+        );
     }
 
     /// Each `langservers/changes` event is a fetch.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let Some(daemon) = Daemon::global(cx).filter(|d| d.read(cx).is_connected()) else {
-            return;
-        };
-        let subscribe = daemon
-            .read(cx)
-            .subscribe::<lsm::Changes>(ListParams::default());
-        self._follow = Some(cx.spawn(async move |this, cx| {
-            let Ok(mut events) = subscribe.await else {
-                return;
-            };
-            while let Some(Ok(_)) = events.next().await {
-                if this.update(cx, |this, cx| this.fetch(cx)).is_err() {
-                    break;
-                }
-            }
-        }));
+        self.list.follow::<Self, lsm::Changes>(
+            ListParams::default(),
+            |this, cx| this.fetch(cx),
+            cx,
+        );
     }
 
     fn act(&mut self, action: &'static str, server: String, cx: &mut Context<Self>) {
         let Some(daemon) = Daemon::global(cx) else {
-            self.error = Some(DaemonError::NotConnected.to_string());
+            self.list.error = Some(DaemonError::NotConnected.to_string());
             cx.notify();
             return;
         };
@@ -314,12 +286,12 @@ impl LanguageServersPage {
             "rollback" => Box::pin(d.request::<lsm::Rollback>(params)),
             _ => Box::pin(d.request::<lsm::Remove>(params)),
         };
-        self.error = None;
+        self.list.error = None;
         self._action = Some(cx.spawn(async move |this, cx| {
             let result = request.await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(e) = result {
-                    this.error = Some(e.to_string());
+                    this.list.error = Some(e.to_string());
                 }
                 this.fetch(cx);
                 cx.notify();
@@ -365,19 +337,7 @@ impl LanguageServersPage {
             (Some(_), false) => Some(("MANAGED", false)),
             _ => None,
         };
-        let warn = |id: SharedString, text: String| {
-            div()
-                .id(id)
-                .test_support()
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(10.))
-                .bg(p.surface.mix(p.rose, 0.14).hsla())
-                .border_1()
-                .border_color(p.rose.alpha(0.35))
-                .text_size(t.metrics.text_sm)
-                .child(text)
-        };
+        let warn = |id: SharedString, text: String| warn(cx).id(id).test_support().child(text);
         let title = div()
             .flex()
             .flex_wrap()
@@ -526,34 +486,12 @@ impl LanguageServersPage {
     }
 }
 
-fn button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    strong: bool,
-    cx: &App,
-) -> impl StatefulInteractiveElement + IntoElement {
-    let t = cx.tokens();
-    let base = div()
-        .px(px(12.))
-        .py(px(5.))
-        .rounded(px(10.))
-        .text_size(t.metrics.text_sm)
-        .cursor_pointer()
-        .child(label.into());
-    let base = if strong {
-        primary(base, cx).font_weight(FontWeight::SEMIBOLD)
-    } else {
-        raised(base, cx).text_color(t.palette.text.hsla())
-    };
-    base.id(id).test_support()
-}
-
 impl Render for LanguageServersPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
         let p = &t.palette;
         let rows: Vec<AnyElement> = self.servers().iter().map(|s| self.row(s, cx)).collect();
-        let loading = self.list.is_none();
+        let loading = self.list.loading();
         panel(p.panel, cx)
             .id("settings-language-servers")
             .test_support()
@@ -577,20 +515,8 @@ impl Render for LanguageServersPage {
                             .child("Turning a language on installs its server when you don't have one. Coqo keeps its copies in its own data folder, never system-wide, and a server you installed yourself always wins."),
                     ),
             )
-            .when_some(self.error.clone(), |d, error| {
-                d.child(
-                    div()
-                        .id("ls-page-error")
-                        .test_support()
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px(12.))
-                        .bg(p.surface.mix(p.rose, 0.14).hsla())
-                        .border_1()
-                        .border_color(p.rose.alpha(0.35))
-                        .text_size(t.metrics.text_sm)
-                        .child(error),
-                )
+            .when_some(self.list.error.clone(), |d, error| {
+                d.child(page_warn(cx).id("ls-page-error").test_support().child(error))
             })
             .when(loading, |d| {
                 d.child(div().text_color(p.text_muted.hsla()).child("Loading…"))

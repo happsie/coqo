@@ -327,7 +327,7 @@ fn language_servers_screenshots() {
         let image = render_offscreen(appearance, size(900., 1000.), move |window, cx| {
             cx.new(|cx| {
                 let mut page = LanguageServersPage::new(window, cx);
-                page.list = Some(shot);
+                page.list.value = Some(shot);
                 page
             })
         })
