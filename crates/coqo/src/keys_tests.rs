@@ -59,3 +59,31 @@ fn no_plain_key_binding_fires_inside_a_text_field() {
         }
     });
 }
+
+#[test]
+fn quit_is_cmd_q_on_macos_and_unbound_elsewhere() {
+    // #883: macOS sends Cmd Q to the app; Linux and Windows quit by closing
+    // the last window, and Ctrl Q stays the terminal's.
+    let cx = TestAppContext::single();
+    cx.update(|cx| {
+        coqo_ui::init(Appearance::Dark, cx);
+        windows::init(Rc::new(MemoryLayoutStore::default()), cx);
+        let bound = cx
+            .key_bindings()
+            .borrow()
+            .bindings()
+            .filter(|b| b.action().name() == "window::Quit")
+            .count();
+        let label = crate::commands::keys_label("app.quit", cx);
+        if cfg!(target_os = "macos") {
+            assert_eq!(bound, 1);
+            assert!(
+                label.is_some_and(|l| l.contains('Q')),
+                "the palette shows Cmd Q"
+            );
+        } else {
+            assert_eq!(bound, 0);
+            assert_eq!(label, None);
+        }
+    });
+}

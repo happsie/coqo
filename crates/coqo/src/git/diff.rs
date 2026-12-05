@@ -82,6 +82,11 @@ impl DiffTab {
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         // The overlay keeps its review state; the tab holds it for tests.
         let _review = ThreadsOverlay::attach(&view, window, cx);
+        let map = Rc::new(ChangeMapOverlay {
+            workspace: workspace.clone(),
+            root,
+        });
+        view.update(cx, |v, cx| v.add_overlay(map, cx));
         Self {
             workspace,
             root,
@@ -180,5 +185,22 @@ impl TabItem for DiffTab {
 impl Render for DiffTab {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(self.view.clone())
+    }
+}
+
+/// The local diff's change map button (#883), in the diff's header.
+struct ChangeMapOverlay {
+    workspace: WorkspaceId,
+    root: RootId,
+}
+
+impl crate::diff::DiffOverlay for ChangeMapOverlay {
+    fn header(&self, _window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        Some(super::history::change_map_button(
+            "diff-change-map",
+            self.workspace.clone(),
+            self.root,
+            cx,
+        ))
     }
 }

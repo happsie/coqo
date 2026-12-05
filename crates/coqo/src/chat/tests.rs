@@ -3793,6 +3793,25 @@ fn a_closed_chat_reopens_from_history_and_an_ended_one_continues_in_a_new_chat()
 }
 
 #[test]
+fn the_chat_lists_close_button_closes_the_chat() {
+    // The row's × (#883): the chat closes and moves to HISTORY.
+    let provider = ScriptedProvider::new().turn([chunk("One"), Step::Stop(StopReason::EndTurn)]);
+    let fixture = Fixture::new(provider);
+    let mut ui = open_ui(&fixture, MemoryLayoutStore::default());
+    let chat = ui.new_chat();
+    ui.send(&chat, "Remember the code word");
+    ui.wait_for("the answer", |ui| {
+        ui.agent_text(&chat) == "One" && !running(ui, &chat)
+    });
+    assert!(ui.frame(|window, _| window.try_find(("chat-row-close", 0usize)).is_some()));
+    ui.frame(|window, cx| window.click(("chat-row-close", 0usize), cx));
+    ui.wait_for("HISTORY", |ui| {
+        ui.listed().is_empty() && closed_listed(ui).len() == 1
+    });
+    assert!(ui.shows("chat-reopen"), "its tab stays, and offers Reopen");
+}
+
+#[test]
 fn a_thread_message_is_summed_up_in_its_first_line() {
     use coqo_protocol::methods::questions::{QuestionId, ThreadPrompt};
 

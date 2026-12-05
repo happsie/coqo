@@ -666,6 +666,41 @@ fn review_a_diff_then_stage_a_hunk_and_a_line() {
 }
 
 #[test]
+fn the_git_pane_and_the_diff_open_the_change_map() {
+    // The change map (#883), from the Git pane's History and the local
+    // diff's header.
+    let (tmp, repo) = fixture_repo();
+    repo.write("src/lib.rs", &numbered(10));
+    repo.commit_all("Ten lines");
+    repo.write("src/lib.rs", &numbered(10).replace("line 5\n", "five\n"));
+    let mut ui = open_ui(repo.path().to_owned(), tmp);
+    let dock = ui.cx.read(|cx| ui.shell.read(cx).dock().clone());
+    let active_kind = |ui: &mut Ui| {
+        ui.cx.read(|cx| {
+            let dock = dock.read(cx);
+            dock.active_tab()
+                .and_then(|t| dock.tab(t))
+                .map(|t| t.kind(cx).to_string())
+        })
+    };
+    ui.click("sidebar-git");
+    ui.wait_for("the change", |ui| ui.rows(Group::Unstaged).len() == 1);
+    ui.click("git-change-map");
+    ui.wait_for("the change map", |ui| {
+        active_kind(ui).as_deref() == Some(super::change_map_tab::KIND)
+    });
+
+    ui.click(("git-unstaged-row", 0usize));
+    ui.wait_for("the diff", |ui| {
+        active_kind(ui).as_deref() == Some(diff::KIND)
+    });
+    ui.click("diff-change-map");
+    ui.wait_for("the change map again", |ui| {
+        active_kind(ui).as_deref() == Some(super::change_map_tab::KIND)
+    });
+}
+
+#[test]
 fn a_saved_diff_tab_restores_as_its_sides_tab() {
     use coqo_ui::{dock::TabItem as _, serde_json::json};
     let mut cx = TestAppContext::single();
