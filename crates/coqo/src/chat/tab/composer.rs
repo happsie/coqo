@@ -1865,6 +1865,7 @@ impl ChatTab {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = create.await;

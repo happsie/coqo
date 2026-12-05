@@ -779,7 +779,9 @@ impl Workspaces {
         self.opening = true;
         self._opening = Some(cx.spawn(async move |this, cx| {
             let last = match list.await {
-                Ok(list) => list.workspaces.into_iter().next(),
+                // Not Home (ADR 0057): the daemon keeps it from the start,
+                // never opened; it opens from its own rail button.
+                Ok(list) => list.workspaces.into_iter().find(|w| !w.home),
                 Err(err) => {
                     eprintln!("coqo: couldn't list workspaces: {err}");
                     None
@@ -1134,6 +1136,7 @@ mod tests {
             open: true,
             project: git.map(ProjectInfo::from_common_dir),
             rail_position: None,
+            home: false,
         }
     }
 

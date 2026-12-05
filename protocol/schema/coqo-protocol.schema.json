@@ -3917,6 +3917,17 @@
             "null"
           ]
         },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session starting this one, which becomes its parent\n([`SessionInfo::parent`], ADR 0057). Stored with the session."
+        },
         "provider": {
           "description": "Provider id, from `agents/providers`.",
           "type": "string"
@@ -17758,6 +17769,17 @@
             "null"
           ]
         },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session that started this one (`sessions/create`'s `parent`):\na Home chat's child agent (ADR 0057). Absent for a session the\nuser started."
+        },
         "provider": {
           "description": "Provider id.",
           "type": "string"
@@ -24365,6 +24387,10 @@
           "description": "When the workspace was created, in Unix milliseconds.",
           "format": "int64",
           "type": "integer"
+        },
+        "home": {
+          "description": "Whether this is the Home workspace (ADR 0057): the one workspace,\nin the `home.folder` setting's folder, whose chats orchestrate\nagents across every project. It is never in a project and can't be\nremoved. Left out when false.",
+          "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/WorkspaceId",

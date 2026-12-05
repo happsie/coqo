@@ -318,6 +318,7 @@ mod tests {
             closed: false,
             created_at: 0,
             updated_at: 0,
+            parent: None,
         }
     }
 

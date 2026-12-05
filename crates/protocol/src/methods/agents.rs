@@ -1919,6 +1919,11 @@ pub struct SessionInfo {
     pub created_at: i64,
     /// Last change to this info, Unix milliseconds.
     pub updated_at: i64,
+    /// The session that started this one (`sessions/create`'s `parent`):
+    /// a Home chat's child agent (ADR 0057). Absent for a session the
+    /// user started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionId>,
 }
 
 /// One session's folded state: what a chat tab shows before replaying the
@@ -2165,6 +2170,10 @@ pub struct CreateSessionParams {
     /// that transcript to the agent as context.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<StartFrom>,
+    /// The session starting this one, which becomes its parent
+    /// ([`SessionInfo::parent`], ADR 0057). Stored with the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionId>,
 }
 
 /// The transcript a new session starts from.

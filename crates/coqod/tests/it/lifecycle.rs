@@ -235,7 +235,9 @@ async fn workspaces_survive_a_daemon_restart() {
     let _daemon = env.foreground(&["--idle-exit", "5m"]).await;
     let client = env.client().await;
     let list = client.request::<workspace::List>(()).await.unwrap();
-    assert_eq!(list.workspaces, vec![opened]);
+    // Besides Home, which the daemon keeps itself (ADR 0057).
+    let listed: Vec<_> = list.workspaces.into_iter().filter(|w| !w.home).collect();
+    assert_eq!(listed, vec![opened]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

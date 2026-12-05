@@ -373,6 +373,7 @@ pub fn start_chat(workspace: &WorkspaceId, cx: &mut App) -> Task<Result<SessionI
                     title: None,
                     mode: None,
                     from: None,
+                    parent: None,
                 })
             })
             .map_err(|e| e.to_string())?;

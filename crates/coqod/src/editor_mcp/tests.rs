@@ -336,6 +336,7 @@ async fn a_session_bridge_reaches_its_own_workspace_until_the_session_closes() {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap();
@@ -464,6 +465,7 @@ async fn sessions_without_a_workspace_get_no_server() {
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap();
@@ -499,6 +501,7 @@ async fn every_start_and_resume_gets_the_server_with_its_own_single_use_token() 
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap();
@@ -523,6 +526,7 @@ async fn every_start_and_resume_gets_the_server_with_its_own_single_use_token() 
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap();
@@ -609,6 +613,7 @@ async fn the_daemon_injects_the_server_by_default() {
         closed: false,
         created_at: 0,
         updated_at: 0,
+        parent: None,
     };
     let servers = source(&info);
     assert_eq!(servers.len(), 1);
@@ -632,6 +637,7 @@ async fn editor_session(h: &Harness, admin: &Client) -> (TempDir, WorkspaceInfo,
             title: None,
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap();
@@ -760,6 +766,7 @@ async fn without_the_server_the_tools_are_off() {
         title: None,
         mode: None,
         from: None,
+        parent: None,
     };
     let session = manager.create(create(Some("ws-1"))).await.unwrap();
     assert_eq!(session.editor_tools, Some(EditorTools::Off));

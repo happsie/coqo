@@ -94,6 +94,12 @@ pub struct WorkspaceInfo {
     /// order they were created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rail_position: Option<i64>,
+    /// Whether this is the Home workspace (ADR 0057): the one workspace,
+    /// in the `home.folder` setting's folder, whose chats orchestrate
+    /// agents across every project. It is never in a project and can't be
+    /// removed. Left out when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
 }
 
 /// The repository a workspace's first root is in, shared by all of its

@@ -109,6 +109,7 @@ impl Fixture {
                     title: None,
                     mode: None,
                     from: None,
+                    parent: None,
                 })
                 .await
                 .unwrap();
@@ -577,8 +578,13 @@ fn the_context_menu_renames_removes_and_opens_in_a_new_window() {
     // The first window still shows its own.
     assert_eq!(ui.current_name(0).as_deref(), Some("demo-project"));
     assert!(
-        ui.cx
-            .read(|cx| KnownWorkspaces::global(cx).unwrap().read(cx).all().len())
+        ui.cx.read(|cx| KnownWorkspaces::global(cx)
+            .unwrap()
+            .read(cx)
+            .all()
+            .iter()
+            .filter(|w| !w.home)
+            .count())
             == 1
     );
 }

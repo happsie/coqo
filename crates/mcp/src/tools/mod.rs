@@ -292,6 +292,7 @@ mod tests {
             open: true,
             project: None,
             rail_position: None,
+            home: false,
         }
     }
 

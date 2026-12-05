@@ -204,6 +204,7 @@ fn workspace_info() -> WorkspaceInfo {
         open: true,
         project: None,
         rail_position: None,
+        home: false,
     }
 }
 

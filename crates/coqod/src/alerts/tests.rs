@@ -403,6 +403,7 @@ fn info(state: AgentState) -> SessionInfo {
         skeleton_mode: None,
         created_at: 0,
         updated_at: 0,
+        parent: None,
     }
 }
 
@@ -689,6 +690,7 @@ async fn session(ui: &Client, dir: &tempfile::TempDir, ws: &WorkspaceInfo) -> Se
         title: Some("Run the tests".into()),
         mode: None,
         from: None,
+        parent: None,
     })
     .await
     .unwrap()

@@ -369,6 +369,7 @@ async fn draft(
             title: Some(title.into()),
             mode: None,
             from: None,
+            parent: None,
         },
         cx,
     )

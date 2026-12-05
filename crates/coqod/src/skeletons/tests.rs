@@ -129,6 +129,7 @@ async fn session(ui: &Client, dir: &TempDir, ws: &WorkspaceInfo) -> String {
             title: Some("Partial refunds".into()),
             mode: None,
             from: None,
+            parent: None,
         })
         .await
         .unwrap()
