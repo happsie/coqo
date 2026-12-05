@@ -30,6 +30,8 @@
 //! [mod.previous]
 //! commit = "<40 hex>"
 //! consent_sha256 = "<hex>"
+//! committed_at = "2026-11-28T09:00:00Z"   # optional (#933)
+//! track = "main"                          # optional (#933)
 //!
 //! [mod.grant]
 //! consent_sha256 = "<hex>"
@@ -148,6 +150,11 @@ pub struct Previous {
     pub commit: String,
     /// Its manifest's consent hash.
     pub consent_sha256: String,
+    /// When its commit was made (RFC 3339); written since #933.
+    pub committed_at: Option<String>,
+    /// The branch or tag the mod tracked at that pin (an update to a newer
+    /// tag changes it); written since #933.
+    pub track: Option<String>,
     extra: Table,
 }
 
@@ -157,7 +164,19 @@ impl Previous {
         Self {
             commit: commit.into(),
             consent_sha256: consent_sha256.into(),
+            committed_at: None,
+            track: None,
             extra: Table::new(),
+        }
+    }
+
+    /// The pin `pin` was, with its manifest's consent hash, to keep for roll
+    /// back.
+    pub fn of(pin: &GitPin, consent_sha256: impl Into<String>) -> Self {
+        Self {
+            committed_at: Some(pin.committed_at.clone()),
+            track: Some(pin.track.clone()),
+            ..Self::new(pin.commit.clone(), consent_sha256)
         }
     }
 }
@@ -413,6 +432,8 @@ fn parse_mod(path: &str, mut t: Table) -> Result<LockedMod, LockError> {
             Some(Previous {
                 commit: commit(&mut p, &pp)?,
                 consent_sha256: required_string(&mut p, "consent_sha256", &pp)?,
+                committed_at: take_string(&mut p, "committed_at", &pp)?,
+                track: take_string(&mut p, "track", &pp)?,
                 extra: p,
             })
         }
@@ -509,6 +530,12 @@ fn mod_table(m: &LockedMod) -> Table {
         let mut pt = p.extra.clone();
         pt.insert("commit".into(), p.commit.clone().into());
         pt.insert("consent_sha256".into(), p.consent_sha256.clone().into());
+        if let Some(at) = &p.committed_at {
+            pt.insert("committed_at".into(), at.clone().into());
+        }
+        if let Some(track) = &p.track {
+            pt.insert("track".into(), track.clone().into());
+        }
         t.insert("previous".into(), Value::Table(pt));
     }
     if let Some(g) = &m.grant {

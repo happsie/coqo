@@ -508,6 +508,53 @@ fn clones_are_named_by_their_remote() {
     assert_ne!(store.repo_dir("/srv/a.git"), store.repo_dir("/srv/b.git"));
 }
 
+#[test]
+fn pruning_keeps_the_pins_named_and_counting_follows_the_history() {
+    let env = Env::new();
+    let first = env.head();
+    let export = |commit: &str| {
+        let r = env
+            .store
+            .resolve(&env.spec(None, None), Some(commit))
+            .unwrap();
+        env.store.export("acme.deploys", &r).unwrap()
+    };
+    let one = export(&first);
+    env.work.write("main.js", "console.log('v2');\n");
+    let second = env.work.commit_all("v2");
+    env.work.write("README.md", "outside the folder\n");
+    let third = env.work.commit_all("docs");
+    env.push(&["main"]);
+    let two = export(&second);
+    let three = export(&third);
+    // A staging folder an export left behind goes too.
+    let staging = env.store.mod_root("acme.deploys").join(".staging-x");
+    fs::create_dir_all(&staging).unwrap();
+
+    assert_eq!(
+        env.store
+            .prune_mod("acme.deploys", &[&third, &second])
+            .unwrap(),
+        2
+    );
+    assert!(!one.exists() && !staging.exists());
+    assert!(two.is_dir() && three.is_dir());
+    assert_read_only(&three);
+    assert_eq!(env.store.prune_mod("acme.other", &[]).unwrap(), 0);
+
+    let url = env.url();
+    let count = |from: &str, to: &str, subdir: Option<&str>| {
+        env.store.commits_between(&url, from, to, subdir).unwrap()
+    };
+    assert_eq!(count(&first, &third, None), Some(2));
+    assert_eq!(count(&first, &third, Some("mods/second")), Some(0));
+    assert_eq!(count(&third, &third, None), Some(0));
+    assert_eq!(count(&third, &first, None), None, "a step back");
+    let (date, subject) = env.store.describe(&url, &second).unwrap();
+    assert!(date.ends_with('Z'), "{date}");
+    assert_eq!(subject, "v2");
+}
+
 // ---- the extractor on synthetic tar streams ------------------------------------------
 
 /// A tar stream of `entries`: (raw path, kind, data, mode). Paths are

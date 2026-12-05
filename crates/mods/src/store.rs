@@ -381,6 +381,84 @@ impl Store {
         remove_tree(&self.mod_root(id))
     }
 
+    /// Delete the pinned folders of the mod `id` other than those of the
+    /// commits in `keep` (an update keeps the current pin and the previous
+    /// one), and any staging folder an export left. Returns how many it
+    /// deleted. Run it only while no export of `id` is under way.
+    pub fn prune_mod(&self, id: &str, keep: &[&str]) -> io::Result<usize> {
+        if !manifest::is_valid_id(id) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a mod id"));
+        }
+        let keep: Vec<PathBuf> = keep.iter().map(|c| self.mod_dir(id, c)).collect();
+        let entries = match fs::read_dir(self.mod_root(id)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let mut deleted = 0;
+        for entry in entries {
+            let path = entry?.path();
+            if !keep.contains(&path) {
+                remove_tree(&path)?;
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+
+    /// When `commit` was made (RFC 3339) and its subject, from the clone of
+    /// `url`, without fetching.
+    pub fn describe(&self, url: &str, commit: &str) -> Result<(String, String), StoreError> {
+        if !is_full_commit(commit) {
+            return Err(StoreError::Invalid("not a full commit id".into()));
+        }
+        let dir = self.repo_dir(url.trim());
+        let lock = self.repo_lock(&dir);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mirror = self
+            .git
+            .mirror(&dir)
+            .map_err(|e| StoreError::Io(e.message))?;
+        let info = mirror
+            .commit_info(commit)
+            .map_err(|e| StoreError::Io(e.message))?;
+        Ok((
+            crate::rfc3339(UNIX_EPOCH + Duration::from_secs(info.committed.max(0).unsigned_abs())),
+            info.subject,
+        ))
+    }
+
+    /// The commits from `from` to `to` in the clone of `url` (in `subdir`
+    /// when given), when `to` contains `from`; `None` when it doesn't (a
+    /// step back, or history rewritten).
+    pub fn commits_between(
+        &self,
+        url: &str,
+        from: &str,
+        to: &str,
+        subdir: Option<&str>,
+    ) -> Result<Option<u32>, StoreError> {
+        if !is_full_commit(from) || !is_full_commit(to) {
+            return Err(StoreError::Invalid("not a full commit id".into()));
+        }
+        let subdir = subdir.map(check_subdir).transpose()?.flatten();
+        let dir = self.repo_dir(url.trim());
+        let lock = self.repo_lock(&dir);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mirror = self
+            .git
+            .mirror(&dir)
+            .map_err(|e| StoreError::Io(e.message))?;
+        let io = |e: coqo_git::GitError| StoreError::Io(e.message);
+        if !mirror.is_ancestor(from, to).map_err(io)? {
+            return Ok(None);
+        }
+        mirror
+            .count_commits(from, to, subdir.as_deref())
+            .map(Some)
+            .map_err(io)
+    }
+
     /// Delete the bare clone of `url`.
     pub fn remove_repo(&self, url: &str) -> io::Result<()> {
         let dir = self.repo_dir(url);

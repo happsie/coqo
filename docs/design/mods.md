@@ -111,6 +111,22 @@ A mod's declared settings (#944, ADR 0055 "Mod settings") open under its card, f
 ![A Jira-like mod's settings with the host and token set, dark](screenshots/mods-own-settings-dark.png)
 ![The same, light](screenshots/mods-own-settings-light.png)
 
+## The update dialog
+
+**Update…** on a card that is behind upstream (after **Review changes**) and **Roll back to a1b2c3d** in the card's `⋯` menu open it (#933). The same popup card as the consent dialog, 580 px wide, scrolling when taller than the window.
+
+- Title "Update <name>?" or "Roll back <name>?", then the commit on `ground`: "To 9f8e7d6 · 4 Dec · <subject>" (the full SHA and subject in its tooltip), and under it "from a1b2c3d · 0.3.0 → 0.4.0 · 12 commits on main" (`text_xs`, `text_subtle`). "Same repository as when you installed it." when github.com confirmed it.
+- Warnings in sand with an alert icon: a moved tag, rewritten history, a commit that isn't a step forward, a repository GitHub didn't confirm.
+- **What it runs and may do**: one row per change, tinted by its sign: `+` (sage), `−` (rose, muted text), `~` (sand) in mono, then what it is (Runs, Permission, Network, Starts, Files, Tool for agents) and the item; a write permission's name is sand. "Unchanged: the same command, permissions and tools you agreed to." when nothing changed.
+- **Tabs, panes, commands and settings**: the same rows for what it adds and drops, a setting by its title.
+- **What you agree to**, only when consent is needed: the consent dialog's command, folder, sentence and chips for the new manifest.
+- **Review changes** (or the range and **Copy**) on the left; **Cancel** and the primary **Update**, **Update and agree**, **Roll back** or **Roll back and agree** on the right. A manifest with errors shows them in a rose box and has no primary button.
+
+![The update dialog with a permission change, dark](screenshots/mods-update-consent-dark.png)
+![The update dialog with a permission change, light](screenshots/mods-update-consent-light.png)
+![The update dialog without consent changes, dark](screenshots/mods-update-dark.png)
+![The update dialog without consent changes, light](screenshots/mods-update-light.png)
+
 ## Browse
 
 Settings → Mods → **Browse** (#936; the page is in [settings.md](settings.md)) lists GitHub repositories with the topic `coqo-mods`, found through the daemon. It replaces the mod cards in the page until **Close**.

@@ -90,6 +90,8 @@ repository_id = 123456789            # github.com only, when the API answers
 [mod.previous]                       # the pin before the last update, for roll back
 commit = "<40 hex>"
 consent_sha256 = "<hex>"
+committed_at = "2026-11-28T09:00:00Z"
+track = "main"
 
 [mod.grant]                          # what the user agreed to
 consent_sha256 = "<hex>"             # over api, run, permissions and tools
@@ -265,7 +267,7 @@ Details settled while building mod settings (#944):
 - **Secret keys the manifest no longer declares.** The lock records, by name only, each secret setting that was ever set (`secret_settings = ["token"]`), and a reinstall over kept data records those found in the keychain. Remove without `keepData` deletes those and the current manifest's secret keys, so a key a newer manifest dropped is still deleted. A key that is no longer declared is otherwise left alone: it isn't sent to the mod, and it is deleted with the mod.
 - **Delivery.** The host reads the settings at each handshake for `initialize`, and sends `settings/changed` when they differ from what that process last got: after a settings file change (the mods follow `settings/changes`), after a secret is set or cleared, and once after the handshake when they changed during it. A process never gets the same set twice in a row. Neither message's params are logged by coqod, and `SettingValues`' `Debug` shows keys only.
 - **The UI** (`crates/coqo/src/settings/mods_settings.rs`): the card's overflow menu has **Settings** when the mod declares any, and the card has a sand **Needs setup** row (the missing titles in its tooltip) with **Set up** while one is missing. The section, under the card, uses the settings page's switch, segmented choice and text field (saved on Enter or when the typing pauses, empty is the default, the daemon's refusal shown under the field) and the secret field: "Not set" with **Set…**, or "Set" with **Replace…** and **Remove**; the masked field empties itself as it sends. `ModsPage::open_settings(id)` opens it. The view action `open_settings` (#930) scrolls to the mod's card and, when the mod has settings, opens this section too. The consent dialog's "It asks you for" lists the titles, a secret marked "(kept in your keychain)".
-- **Not yet:** the update dialog's settings added or removed come with the update flow (#933).
+- **Updates:** the update dialog lists settings added and removed (`contributionsDiff.added.settings`, `.removed.settings`, by key) under "Tabs, panes, commands and settings". They don't need consent. Moving the pin declares the new manifest's settings at once, so a new required one makes the card say **Needs setup**; values and keychain secrets of settings that are gone stay until the mod is removed.
 
 ### Installing, pinning, checking and updating
 
@@ -400,7 +402,7 @@ All daemon token only (`Access::daemon()`). Session tokens never reach them.
 | `mods/checkUpdates` | request | `{ id? }`: fetch now; results arrive in `mods/list` |
 | `mods/updatePlan` | request | `{ id, commit? }` → what an update changes (above) |
 | `mods/update` | request | `{ id, commit, consentSha256? }` |
-| `mods/rollback` | request | `{ id }` |
+| `mods/rollback` | request | `{ id, consentSha256? }` |
 | `mods/view` | topic | `{ mod, view, kind, workspace, params }` → view updates (below) |
 | `mods/event` | request | `{ instance, id, kind, value?, values }` → `{ action? }` |
 | `mods/runCommand` | request | `{ mod, command, workspace? }` → `{ action? }` |
@@ -459,6 +461,21 @@ Details settled while building the upstream check (#932):
 - **The timer** is `Mods::start_upstream_checks(UpstreamConfig, shutdown)`: first round after 60 s, then every 24 h, each reading `mods.check_for_updates` (default on) before it checks; a round with the setting off does nothing and is still counted (`Mods::upstream_rounds()`, which the tests wait on with paused time). `mods/checkUpdates` and **Check now** ignore the setting.
 - **Unused clones:** each timed round that checks also deletes bare clones no lock entry uses that were last modified over a day ago (what an inspect that was never installed left). It holds the install lock, so a clone an install just made isn't taken.
 - **The card:** the source line ends with "12 commits behind main", "up to date", "v1.4.0 available, 12 commits" or "couldn't check" (the reason is in its tooltip); the warning is a sand line; **Review changes** opens `compareUrl` in the browser; **Check now** is in the `⋯` menu of git mods.
+
+Details settled while building update and roll back (#933):
+
+- **Where it lives.** coqod's `mods/update.rs` serves `mods/updatePlan`, `mods/update` and `mods/rollback` (daemon token). `coqo-mods`' `Store` gained `commits_between`, `describe` (a commit's date and subject from the clone, no fetch) and `prune_mod`; the lock's `previous` gained `committed_at` and `track`, optional so a hand-written one still reads. The UI is `crates/coqo/src/settings/mods_update.rs`. `ModInfo.previous` is the previous pin.
+- **The plan** is `{ id, from, to, track, rollback, versionFrom, versionTo, name, commits, runChanged: { from, to }, permissionsDiff: { coqo, network, processes, files }: { added, removed }, toolsDiff: { added, removed, changed }, contributionsDiff: { added, removed }, needsConsent, consent, repositoryCheck, warnings, compareUrl, range, problems }`. `to` carries the date and subject. `consent` is the new manifest's consent content (#929's), and its `consentSha256` is the hash to send; there is no second copy of it. `repositoryCheck` is `same`, `unchecked` or `none`.
+- **Which commit.** Without `commit`, the head of the upstream finding about the current pin; when there is none (never checked, or the daemon restarted), the plan runs the check first, like **Check now**, and keeps its finding. When that head is a newer tag's, the tag becomes what the mod tracks. Any other commit is an explicit `commit` (a downgrade too). The commit the mod is pinned to already is `MOD_INVALID`, and so is a local mod.
+- **Consent** is needed when the new manifest's hash isn't the grant's. A mod the user never agreed to has no grant: it is off, the update needs no consent and leaves it without one, and turning it on asks as usual. `mods/update` refuses with `MOD_CONSENT_MISMATCH` a missing hash when one is needed, and any hash that isn't the new manifest's even when none is; nothing changes then. A matching hash replaces the grant.
+- **The repository check** runs on every plan and update (not a roll back): github.com's id is looked up again. Another id is `MOD_REPOSITORY_CHANGED` for both. No answer is `unchecked`, with a warning in the plan. A mod installed while the API didn't answer has no id to compare (`none`); the update records the one github.com gives now.
+- **The id must stay.** A new manifest with another id is an error in the plan's `problems` (the plan has no `consent` then), and `mods/update` answers `MOD_INVALID`.
+- **Warnings:** the upstream finding's warning (the tag moved, history rewritten) when the plan goes to that finding's head; else, for an update, a commit that doesn't contain the pin ("isn't a step forward from what you have"); and an `unchecked` repository.
+- **A roll back is an update to `previous.commit`.** Its plan reads the manifest from the kept store folder and the date and subject from the clone, so it needs no network and makes no repository check; when the folder is gone, the commit is fetched and exported again. The pins swap, so rolling back twice returns to the update. It needs consent only when the previous commit's hash isn't the current grant's, which after an update that asked for more it isn't. `mods/updatePlan` with the previous commit is the roll back's plan (`rollback: true`).
+- **Applying**, under the install lock: exports the commit (an existing folder is kept), moves the pin (commit, date, track), writes `previous` with the old pin, its manifest's consent hash, date and track, then restarts the mod on the new folder when it was started, even when its consent didn't change. A mod that is off stays off. Then `store/<id>/` keeps only the current and previous folders.
+- **The upstream finding** after an update to the finding's head becomes "up to date" for the new pin; after any other move it is dropped until the next check.
+- **The UI.** **Update…** follows **Review changes** on the card when the finding's head isn't the pin ("Fetching…" with a spinner while the plan loads); **Roll back to a1b2c3d** is in the `⋯` menu when there is a previous pin. The dialog: "Update Deploys?" (or "Roll back Deploys?"), the commit row ("To 9f8e7d6 · 4 Dec · subject"), "from a1b2c3d · 0.3.0 → 0.4.0 · 12 commits on main", "Same repository as when you installed it." when checked, the warnings in sand, then "What it runs and may do" as `+`, `−` and `~` lines (write permissions in sand) or "Unchanged: …", "Tabs, panes, commands and settings" added and removed, and, when consent is needed, "What you agree to": the command, its folder, the sentence and the chips. **Review changes** (or the range with **Copy**), **Cancel** and **Update**, **Update and agree**, **Roll back** or **Roll back and agree**. A new manifest with errors shows them and has no apply button. `MOD_CONSENT_MISMATCH` loads the plan again with "The mod changed while you were reading. Review it again."
+- **Settings added and removed** (#944) are in `contributionsDiff`, by key; see "Mod settings".
 
 #### coqod ↔ mod: stdio
 

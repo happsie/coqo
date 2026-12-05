@@ -102,20 +102,37 @@ fn range(from: &str, to: &str) -> String {
     format!("{}..{}", &from[..from.len().min(7)], &to[..to.len().min(7)])
 }
 
-/// The finding as the protocol has it, with the host's links.
-fn finding(pin: &GitPin, up: Upstream, hosts: &[LinkHost]) -> ModUpstream {
-    let changed = up.head.as_deref().filter(|h| *h != pin.commit);
-    let range = changed.map(|h| range(&pin.commit, h));
-    let compare_url = changed.and_then(|head| {
-        let key = RemoteKey::parse(&pin.url)?;
+/// The host's compare page from `from` to `head` of the repository at
+/// `url`, when its kind is known (by name, or from the code hosts the user
+/// added), and the range; nothing when they are the same commit.
+pub(super) fn links(
+    url: &str,
+    from: &str,
+    head: &str,
+    hosts: &[LinkHost],
+) -> (Option<String>, Option<String>) {
+    if head == from {
+        return (None, None);
+    }
+    let compare_url = RemoteKey::parse(url).and_then(|key| {
         let (kind, web) = coqo_githost::known_host(&key.host).or_else(|| {
             hosts
                 .iter()
                 .find(|(h, _, _)| h.eq_ignore_ascii_case(&key.host))
                 .map(|(_, kind, web)| (*kind, web.clone()))
         })?;
-        coqo_githost::compare_url(kind, &web, &key.path, &pin.commit, head)
+        coqo_githost::compare_url(kind, &web, &key.path, from, head)
     });
+    (compare_url, Some(range(from, head)))
+}
+
+/// The finding as the protocol has it, with the host's links.
+fn finding(pin: &GitPin, up: Upstream, hosts: &[LinkHost]) -> ModUpstream {
+    let (compare_url, range) = up
+        .head
+        .as_deref()
+        .map(|head| links(&pin.url, &pin.commit, head, hosts))
+        .unwrap_or_default();
     ModUpstream {
         track: up.track,
         head: up.head,
@@ -158,10 +175,7 @@ impl Mods {
                 .retain(|k, _| lock.get(k).is_some());
             pins
         };
-        let hosts = match self.upstream_config.get() {
-            Some(config) => (config.hosts)().await,
-            None => Vec::new(),
-        };
+        let hosts = self.link_hosts().await;
         for (id, pin) in pins {
             let store = Arc::clone(&self.store);
             let checked = pin.clone();
@@ -185,6 +199,14 @@ impl Mods {
             self.changes.notify();
         }
         Ok(self.list().await)
+    }
+
+    /// The code hosts the user added, for compare links.
+    pub(super) async fn link_hosts(&self) -> Vec<LinkHost> {
+        match self.upstream_config.get() {
+            Some(config) => (config.hosts)().await,
+            None => Vec::new(),
+        }
     }
 
     /// The findings for `id`, when they are about its current pin.

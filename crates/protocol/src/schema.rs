@@ -1131,6 +1131,21 @@ fn entries(g: &mut SchemaGenerator) -> Vec<Entry> {
             "client→server",
             "Look at how far upstream is ahead of a git mod's pin (or every one's), now. Changes nothing installed.",
         ),
+        request::<mods::UpdatePlan>(
+            g,
+            "client→server",
+            "What updating a git mod to a commit (the upstream head by default) or rolling it back changes: the diffs, the repository check, warnings and the consent hash. Changes nothing installed.",
+        ),
+        request::<mods::Update>(
+            g,
+            "client→server",
+            "Pin a git mod to a commit the user reviewed, keeping the old pin for roll back; needs the consent hash when what it runs or may do changed.",
+        ),
+        request::<mods::Rollback>(
+            g,
+            "client→server",
+            "Swap a git mod's pin with its previous one; needs the consent hash only when that differs from the current grant.",
+        ),
         topic::<mods::Log>(
             g,
             "A mod's log lines: the last 2,000 kept first, then each new one.",
@@ -2163,6 +2178,9 @@ fn schema_covers_the_application_methods() {
         mods::CheckUpdates::NAME,
         mods::SetSecretSetting::NAME,
         mods::ClearSecretSetting::NAME,
+        mods::UpdatePlan::NAME,
+        mods::Update::NAME,
+        mods::Rollback::NAME,
     ] {
         assert_eq!(methods[name]["kind"], "request", "{name}");
     }

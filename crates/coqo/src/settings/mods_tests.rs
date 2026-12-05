@@ -271,6 +271,11 @@ impl Ui {
         self.cx.read(|cx| self.page.read(cx).mods().to_vec())
     }
 
+    fn update_dialog(&mut self) -> Option<update::UpdateDialog> {
+        self.cx
+            .read(|cx| self.page.read(cx).update_dialog().cloned())
+    }
+
     fn dialog(&mut self) -> Option<Dialog> {
         self.cx.read(|cx| self.page.read(cx).dialog().cloned())
     }
@@ -957,6 +962,7 @@ fn failed() -> ModInfo {
             path: "/srv/broken".into(),
         }),
         pin: None,
+        previous: None,
         upstream: None,
         state: ModState::Failed,
         message: Some("The manifest has 1 error.".into()),
@@ -1565,5 +1571,359 @@ fn mods_own_settings_screenshots() {
         let path = dir.join(format!("mods-own-settings-{name}.png"));
         image.save(&path).expect("save png");
         println!("wrote {}", path.display());
+    }
+}
+
+// ---- update and roll back (#933) ---------------------------------------------------
+
+fn plan(needs_consent: bool) -> mm::ModUpdatePlan {
+    let mut c = consent(&["workspace.read", "git.read", "git.write"]);
+    c.granted = !needs_consent;
+    c.folder = "/home/me/.local/share/coqo/mods/store/acme.deploys/9f8e7d6c5b4a".into();
+    c.network = vec![];
+    c.files = vec![];
+    c.processes = vec![];
+    if needs_consent {
+        c.run = vec!["node".into(), "dist/main.js".into()];
+    }
+    mm::ModUpdatePlan {
+        id: "acme.deploys".into(),
+        from: ModPin {
+            commit: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2".into(),
+            committed_at: "2026-11-30T10:00:00Z".into(),
+            subject: None,
+        },
+        to: ModPin {
+            commit: "9f8e7d6c5b4a9f8e7d6c5b4a9f8e7d6c5b4a9f8e".into(),
+            committed_at: "2026-12-04T09:00:00Z".into(),
+            subject: Some("Stage deploy notes with the release".into()),
+        },
+        track: "main".into(),
+        rollback: false,
+        version_from: "0.3.0".into(),
+        version_to: Some("0.4.0".into()),
+        name: Some("Deploys".into()),
+        commits: Some(12),
+        run_changed: needs_consent.then(|| mm::ModRunChange {
+            from: vec!["node".into(), "main.js".into()],
+            to: vec!["node".into(), "dist/main.js".into()],
+        }),
+        permissions_diff: mm::ModPermissionsDiff {
+            coqo: mm::ModListDiff {
+                added: if needs_consent {
+                    vec!["git.write".into()]
+                } else {
+                    vec![]
+                },
+                removed: vec![],
+            },
+            network: mm::ModListDiff {
+                added: vec![],
+                removed: if needs_consent {
+                    vec!["deploys.acme.example".into()]
+                } else {
+                    vec![]
+                },
+            },
+            ..Default::default()
+        },
+        tools_diff: mm::ModToolsDiff {
+            added: if needs_consent {
+                vec![mm::ModTool {
+                    name: "recent_deploys".into(),
+                    description: "List the latest deploys.".into(),
+                    input_schema: serde_json::json!({}),
+                }]
+            } else {
+                vec![]
+            },
+            ..Default::default()
+        },
+        contributions_diff: mm::ModContributionsDiff {
+            added: ModContributions {
+                tabs: vec![mm::ModTab {
+                    id: "history".into(),
+                    title: "Deploy history".into(),
+                    icon: None,
+                }],
+                ..Default::default()
+            },
+            removed: ModContributions {
+                commands: vec![mm::ModCommand {
+                    id: "refresh".into(),
+                    title: "Deploys: Refresh".into(),
+                    tab: None,
+                }],
+                ..Default::default()
+            },
+        },
+        needs_consent,
+        consent: Some(c),
+        repository_check: mm::RepositoryCheck::Same,
+        warnings: vec![],
+        compare_url: Some("https://github.com/acme/coqo-deploys/compare/a1b2c3d...9f8e7d6".into()),
+        range: Some("a1b2c3d..9f8e7d6".into()),
+        problems: vec![],
+    }
+}
+
+#[test]
+fn the_update_dialog_lists_what_changes() {
+    use update::{Sign, consent_lines, contribution_lines, update_meta};
+    let mut p = plan(true);
+    p.contributions_diff.added.settings = vec![mm::ModSetting {
+        key: "host".into(),
+        title: "Jira host".into(),
+        description: None,
+        kind: mm::ModSettingType::String,
+        default: None,
+        options: vec![],
+        placeholder: None,
+        required: true,
+        pattern: None,
+        https: true,
+        min: None,
+        max: None,
+        integer: false,
+        set: false,
+        value: None,
+        missing: true,
+    }];
+    let lines = consent_lines(&p);
+    let keys: Vec<(&str, Sign)> = lines.iter().map(|l| (l.key.as_str(), l.sign)).collect();
+    assert_eq!(
+        keys,
+        [
+            ("run-from", Sign::Removed),
+            ("run-to", Sign::Added),
+            ("perm-added-git.write", Sign::Added),
+            ("network-removed-deploys.acme.example", Sign::Removed),
+            ("tool-added-recent_deploys", Sign::Added),
+        ]
+    );
+    assert!(lines[2].write, "a write permission is sand");
+    assert_eq!(lines[2].text, "stage and commit");
+    assert_eq!(lines[1].text, "node dist/main.js");
+    let adds: Vec<String> = contribution_lines(&p).into_iter().map(|l| l.key).collect();
+    assert_eq!(
+        adds,
+        [
+            "tab-added-history",
+            "setting-added-host",
+            "command-removed-refresh"
+        ]
+    );
+    assert_eq!(
+        update_meta(&p),
+        "from a1b2c3d · 0.3.0 → 0.4.0 · 12 commits on main"
+    );
+    assert!(consent_lines(&plan(false)).is_empty());
+}
+
+#[test]
+fn update_shows_on_a_card_behind_upstream_and_roll_back_in_its_menu() {
+    let (mut cx, window, page) = headless();
+    let mut behind = git_mod(Some(found(Some(12))));
+    behind.previous = Some(ModPin {
+        commit: "0011223344556677889900112233445566778899".into(),
+        committed_at: "2026-11-20T10:00:00Z".into(),
+        subject: None,
+    });
+    let mut current = git_mod(Some({
+        let mut up = found(Some(0));
+        up.head = Some(up.pin.clone());
+        (up.compare_url, up.range) = (None, None);
+        up
+    }));
+    current.id = "acme.current".into();
+    cx.update(|cx| {
+        page.update(cx, |p, cx| {
+            p.set_for_tests(
+                ModsList {
+                    mods: vec![behind, current],
+                    lock_problem: None,
+                },
+                None,
+                cx,
+            )
+        })
+    });
+    assert!(shows(&mut cx, window, "mod-update-acme.deploys"));
+    assert!(
+        !shows(&mut cx, window, "mod-update-acme.current"),
+        "up to date"
+    );
+    click(&mut cx, window, "mod-more-acme.deploys");
+    assert!(shows(&mut cx, window, "mod-rollback-acme.deploys"));
+    click(&mut cx, window, "mod-more-acme.current");
+    assert!(
+        !shows(&mut cx, window, "mod-rollback-acme.current"),
+        "no previous pin"
+    );
+}
+
+#[test]
+fn the_update_dialog_asks_for_consent_only_when_it_changed() {
+    let (mut cx, window, page) = headless();
+    for (needs, action) in [(true, "Update and agree"), (false, "Update")] {
+        cx.update(|cx| {
+            page.update(cx, |p, cx| {
+                p.update = Some(update::UpdateDialog {
+                    name: "Deploys".into(),
+                    plan: plan(needs),
+                    error: None,
+                    busy: false,
+                });
+                assert_eq!(p.update.as_ref().unwrap().action(), action);
+                cx.notify();
+            })
+        });
+        assert!(shows(&mut cx, window, "mod-update"));
+        assert!(shows(&mut cx, window, "mod-update-review"));
+        assert!(shows(&mut cx, window, "mod-update-tab-added-history"));
+        assert_eq!(shows(&mut cx, window, "mod-update-consent"), needs);
+        assert_eq!(
+            shows(&mut cx, window, "mod-update-perm-added-git.write"),
+            needs
+        );
+        assert_eq!(shows(&mut cx, window, "mod-update-same"), !needs);
+    }
+}
+
+/// The manifest at the next commit: it asks to read git too, and adds a
+/// tab.
+fn next_manifest() -> String {
+    MANIFEST.replace(
+        "coqo = [\"workspace.read\", \"workspace.write\"]",
+        "coqo = [\"workspace.read\", \"workspace.write\", \"git.read\"]",
+    ) + "\n[[tabs]]\nid = \"board\"\ntitle = \"Board\"\n"
+}
+
+#[test]
+fn update_and_agree_applies_and_roll_back_brings_the_commit_back() {
+    use coqo_git::testing::Fixture as Repo;
+    let mut ui = Ui::open();
+    let (url, first) = ui.repository();
+    ui.click("mod-install");
+    ui.wait_until(|ui| assert!(ui.shows("mod-install-menu")));
+    ui.click("mod-install-git");
+    ui.wait_until(|ui| assert!(ui.shows("mod-git")));
+    ui.fill_git(&url, "main", "mods/notes");
+    ui.click("mod-git-check");
+    ui.wait_until(|ui| assert!(ui.shows("mod-consent-turn-on")));
+    ui.click("mod-consent-turn-on");
+    ui.wait_until(|ui| {
+        let mods = ui.mods();
+        assert_eq!(mods.len(), 1);
+        assert!(mods[0].consent.as_ref().unwrap().granted);
+    });
+
+    let work = Repo::clone_of(
+        &ui.fixture.tmp.path().join("mod-remote.git"),
+        &ui.fixture.tmp.path().join("mod-second"),
+    );
+    work.write("mods/notes/coqo-mod.toml", &next_manifest());
+    let head = work.commit_all("Read git, add a board");
+    work.git(&["push", "-q", "origin", "main"]);
+
+    ui.click("mod-more-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-check-me.scratchpad")));
+    ui.click("mod-check-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-update-me.scratchpad")));
+    ui.click("mod-update-me.scratchpad");
+    let dialog = ui.wait_until(|ui| {
+        let d = ui.update_dialog().expect("the update dialog");
+        assert!(ui.shows("mod-update"));
+        d
+    });
+    assert_eq!(dialog.plan.to.commit, head);
+    assert_eq!(
+        dialog.plan.to.subject.as_deref(),
+        Some("Read git, add a board")
+    );
+    assert!(dialog.plan.needs_consent);
+    assert_eq!(dialog.action(), "Update and agree");
+    for id in [
+        "mod-update-perm-added-git.read",
+        "mod-update-tab-added-board",
+        "mod-update-consent",
+        "mod-update-range",
+    ] {
+        assert!(ui.shows(id), "{id}");
+    }
+    assert_eq!(ui.mods()[0].pin.as_ref().unwrap().commit, first, "not yet");
+
+    ui.click("mod-update-apply");
+    ui.wait_until(|ui| {
+        assert!(ui.update_dialog().is_none());
+        let m = ui.mods()[0].clone();
+        assert_eq!(m.pin.unwrap().commit, head);
+        assert_eq!(m.previous.unwrap().commit, first);
+        assert!(m.consent.unwrap().granted, "agreed to the new manifest");
+    });
+
+    // Roll back: the first commit asked for less, so it is agreed to again.
+    ui.click("mod-more-me.scratchpad");
+    ui.wait_until(|ui| assert!(ui.shows("mod-rollback-me.scratchpad")));
+    ui.click("mod-rollback-me.scratchpad");
+    let dialog = ui.wait_until(|ui| {
+        let d = ui.update_dialog().expect("the roll back dialog");
+        assert!(ui.shows("mod-update-perm-removed-git.read"));
+        d
+    });
+    assert!(dialog.plan.rollback);
+    assert_eq!(dialog.action(), "Roll back and agree");
+    ui.click("mod-update-apply");
+    ui.wait_until(|ui| {
+        assert!(ui.update_dialog().is_none());
+        let m = ui.mods()[0].clone();
+        assert_eq!(m.pin.unwrap().commit, first);
+        assert_eq!(m.previous.unwrap().commit, head);
+        assert!(m.consent.unwrap().granted);
+    });
+}
+
+/// The update dialog with a permission change, and the card with Update…,
+/// offscreen, dark and light (`#[ignore]`: needs a GPU).
+/// `COQO_SHOT_DIR=… cargo test -p coqo --bin coqo update_screenshots --
+/// --ignored`.
+#[test]
+#[ignore = "needs a GPU"]
+fn update_screenshots() {
+    use coqo_ui::test::render_offscreen;
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let mut m = git_mod(Some(found(Some(12))));
+    m.previous = Some(ModPin {
+        commit: "0011223344556677889900112233445566778899".into(),
+        committed_at: "2026-11-20T10:00:00Z".into(),
+        subject: None,
+    });
+    let list = ModsList {
+        mods: vec![m],
+        lock_problem: None,
+    };
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for (what, needs) in [("-consent", true), ("", false)] {
+            let list = list.clone();
+            let image = render_offscreen(appearance, size(900., 1000.), move |window, cx| {
+                cx.new(|cx| {
+                    let mut page = ModsPage::new(window, cx);
+                    page.list.value = Some(list);
+                    page.update = Some(update::UpdateDialog {
+                        name: "Deploys".into(),
+                        plan: plan(needs),
+                        error: None,
+                        busy: false,
+                    });
+                    page
+                })
+            })
+            .expect("offscreen render");
+            let path = dir.join(format!("mods-update{what}-{name}.png"));
+            image.save(&path).expect("save png");
+            println!("wrote {}", path.display());
+        }
     }
 }
