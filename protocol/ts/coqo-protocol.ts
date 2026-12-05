@@ -3452,6 +3452,8 @@ export type ModInfo = {
   previous?: ModPin | null;
   /** Its manifest's problems: errors (it is `failed`) and warnings. */
   problems?: Array<ModProblem>;
+  /** Its process was started by an agent's `mod_restart`, so it runs without its secrets (secret settings, its own keychain entries) until the user starts it (#1019). */
+  secretsWithheld?: boolean;
   /** Where it comes from. For git, `ref` is the branch or tag it tracks. */
   source: ModSource;
   /** Its state. */

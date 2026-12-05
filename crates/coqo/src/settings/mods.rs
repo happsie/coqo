@@ -1288,6 +1288,17 @@ impl ModsPage {
                         .children(problems),
                 )
             })
+            .when(m.secrets_withheld, |d| {
+                // An agent started it (#1019): quiet, with the way out.
+                d.child(
+                    div()
+                        .id(id("withheld"))
+                        .test_support()
+                        .text_size(t.metrics.text_xs)
+                        .text_color(p.text_muted.hsla())
+                        .child(WITHHELD),
+                )
+            })
             .children(needs_setup)
             .children(own)
             .children(confirm)
@@ -1999,6 +2010,10 @@ impl ModsPage {
 fn relative_full() -> coqo_ui::gpui::Length {
     coqo_ui::gpui::relative(1.).into()
 }
+
+/// The card's line while an agent-started process runs without the
+/// mod's secrets (#1019).
+pub const WITHHELD: &str = "Started by an agent: secrets withheld. Restart to use them.";
 
 /// What the consent dialog says of the data a removed mod with the same id
 /// left (#1018): whether it is kept, and the line.

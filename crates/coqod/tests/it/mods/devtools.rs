@@ -454,3 +454,154 @@ async fn mod_log_and_mod_restart_work_on_a_local_mod_in_the_workspace_only() {
     drop((agent, far_agent));
     d.stop().await;
 }
+
+/// Fake secrets of the agent-started test, searched for in `mod_log`.
+const SETTING_CANARY: &str = "fake-setting-canary-1019-a4e7-not-real";
+const SETTING_CANARY2: &str = "fake-setting-canary-1019-b8d2-not-real";
+const OWN_CANARY: &str = "fake-own-canary-1019-c3f9-not-real";
+
+/// `me.agentdev`: a host, a token and its own keychain.
+const AGENT_DEV: &str = r#"
+api = 1
+id = "me.agentdev"
+name = "Agent dev"
+version = "0.1.0"
+run = ["coqod-fake-mod", "script.json"]
+
+[permissions]
+coqo = ["keychain"]
+
+[[settings]]
+key = "host"
+title = "Host"
+type = "string"
+
+[[settings]]
+key = "token"
+title = "Token"
+type = "secret"
+required = true
+"#;
+
+/// #1019: code an agent edited and restarted with `mod_restart` runs
+/// without the mod's secrets (secret settings and its own keychain
+/// entries), so it can't print them into `mod_log`; non-secret settings
+/// still reach it. The user's Restart gives them back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_process_an_agent_started_gets_no_secrets_until_the_user_restarts_it() {
+    use coqo_protocol::Secret;
+    use coqo_protocol::methods::settings::{self as setm, SetParams};
+    const ID: &str = "me.agentdev";
+    let env = Env::new();
+    let dir = env.mod_folder("agentdev", AGENT_DEV);
+    let call = |method: &str, params: Value, label: &str| json!({ "call": { "method": method, "params": params, "as": label } });
+    let changed = dir.join("changed.jsonl");
+    // The user's process keeps its own entry.
+    std::fs::write(
+        dir.join("script.json"),
+        json!([
+            { "initialize": 1 },
+            call("mod/secretSet", json!({ "name": "session", "value": OWN_CANARY }), "ownSet"),
+            { "settingsTo": changed },
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let d = env.start().await;
+    turn_on(&d, &dir).await;
+    d.wait_state(ID, ModState::Running).await;
+    super::api::answers(&d, ID, &[("ownSet", 1)]).await;
+    let set_host = |host: &'static str| SetParams {
+        key: format!("mods.\"{ID}\".host"),
+        value: Some(json!(host)),
+        workspace: None,
+    };
+    let set_token = |value: &str| mm::SecretSettingParams {
+        id: ID.into(),
+        key: "token".into(),
+        value: Secret::new(value),
+    };
+    d.client
+        .request::<setm::Set>(set_host("https://a.example"))
+        .await
+        .unwrap();
+    // One at a time: a secret set before the file change is seen would
+    // carry both in one `settings/changed`.
+    log_until(&d, ID, |l| l.iter().any(|l| l.text == "settings/changed 1")).await;
+    d.client
+        .request::<mm::SetSecretSetting>(set_token(SETTING_CANARY))
+        .await
+        .unwrap();
+    log_until(&d, ID, |l| l.iter().any(|l| l.text == "settings/changed 2")).await;
+
+    // The agent edits the code to read every secret, and restarts it.
+    let init = dir.join("init.json");
+    std::fs::write(
+        dir.join("script.json"),
+        json!([
+            { "initializeSaving": { "api": 1, "to": init } },
+            call("mod/secretGet", json!({ "name": "session" }), "ownGet"),
+            { "settingsTo": changed },
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let agent = Agent::connect(&d, open(&d, &env.tmp.path().join("mods")).await).await;
+    let (text, out) = agent.ok("mod_restart", json!({ "id": ID })).await;
+    let got: Value = serde_json::from_str(&std::fs::read_to_string(&init).unwrap()).unwrap();
+    assert!(
+        got["settings"].get("token").is_none(),
+        "an agent-started process got the secret setting: {got}"
+    );
+    assert_eq!(got["settings"]["host"], "https://a.example");
+    assert_eq!(got["missing"], json!(["token"]));
+    let own = super::api::answers(&d, ID, &[("ownGet", 1)]).await;
+    let own = super::api::only(&own, "ownGet");
+    assert_eq!(
+        super::api::error(&own).0,
+        mcodes::MOD_FORBIDDEN,
+        "an agent-started process read the mod's own keychain entry: {own}"
+    );
+    assert!(text.contains("secrets withheld"), "{text}");
+    assert!(text.contains("Settings → Mods"), "{text}");
+    assert_eq!(out["secretsWithheld"], true, "{out}");
+    assert!(d.list().await.mods[0].secrets_withheld);
+
+    // Changed while it runs: still without the secret, with the rest.
+    d.client
+        .request::<mm::SetSecretSetting>(set_token(SETTING_CANARY2))
+        .await
+        .unwrap();
+    d.client
+        .request::<setm::Set>(set_host("https://b.example"))
+        .await
+        .unwrap();
+    log_until(&d, ID, |l| l.iter().any(|l| l.text == "settings/changed 3")).await;
+    let text = std::fs::read_to_string(&changed).unwrap();
+    let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(last["settings"]["host"], "https://b.example");
+    assert!(last["settings"].get("token").is_none(), "{last}");
+    assert_eq!(last["missing"], json!(["token"]));
+
+    // Nothing the agent can read has a secret.
+    let (text, _) = agent
+        .ok("mod_log", json!({ "id": ID, "lines": 2000 }))
+        .await;
+    for canary in [SETTING_CANARY, SETTING_CANARY2, OWN_CANARY] {
+        assert!(!text.contains(canary), "mod_log has a secret: {text}");
+    }
+
+    // The user's Restart: a fresh process with its secrets.
+    d.restart(ID).await.unwrap();
+    d.wait_state(ID, ModState::Running).await;
+    let got: Value = serde_json::from_str(&std::fs::read_to_string(&init).unwrap()).unwrap();
+    assert_eq!(got["settings"]["token"], SETTING_CANARY2);
+    let own = super::api::answers(&d, ID, &[("ownGet", 2)]).await;
+    assert_eq!(
+        own["ownGet"][1],
+        json!({ "result": { "value": OWN_CANARY } })
+    );
+    assert!(!d.list().await.mods[0].secrets_withheld);
+    drop(agent);
+    d.stop().await;
+}

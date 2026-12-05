@@ -212,15 +212,18 @@ struct Shared {
     /// `settings/changed`.
     settings: Mutex<Option<SettingsChangedParams>>,
     changes: ModChanges,
+    /// What it was started with: whether its settings are sent whole.
+    launch: Arc<ModLaunch>,
 }
 
 impl Shared {
-    fn new(changes: ModChanges) -> Self {
+    fn new(changes: ModChanges, launch: Arc<ModLaunch>) -> Self {
         Self {
             state: Mutex::new(RuntimeState::Starting),
             conn: Mutex::new(None),
             settings: Mutex::new(None),
             changes,
+            launch,
         }
     }
 
@@ -252,6 +255,8 @@ impl Shared {
     /// it has them already. Never logged: they may hold a secret.
     fn send_settings(&self, settings: SettingsChangedParams) {
         let Some(conn) = self.conn() else { return };
+        // An agent-started process never gets a secret (#1019).
+        let settings = self.launch.visible_settings(settings);
         let mut sent = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         if sent.as_ref() == Some(&settings) {
             return;
@@ -456,11 +461,18 @@ impl ModRuntime for Host {
         if let Some(old) = self.started().remove(&id) {
             old.stop.cancel();
         }
-        let shared = Arc::new(Shared::new(self.changes.clone()));
+        let launch = Arc::new(launch);
+        let shared = Arc::new(Shared::new(self.changes.clone(), Arc::clone(&launch)));
         log.coqo(
             LogLevel::Info,
             &format!("Starting `{}`", launch.manifest.run.join(" ")),
         );
+        if launch.by_agent {
+            log.coqo(
+                LogLevel::Info,
+                "Started by an agent: its secrets are withheld until the user restarts it",
+            );
+        }
         let stop = CancellationToken::new();
         let spawned = self.spec(&launch).and_then(|spec| {
             self.supervisor
@@ -470,7 +482,7 @@ impl ModRuntime for Host {
         let driver = match spawned {
             Ok(child) => {
                 let driver = Driver {
-                    launch: Arc::new(launch),
+                    launch,
                     shared: Arc::clone(&shared),
                     log,
                     handler: Arc::clone(&self.handler),
@@ -641,6 +653,7 @@ impl Driver {
                             current = Some((Arc::clone(&conn), pid));
                             tokio::spawn(handshake(
                                 conn,
+                                Arc::clone(&self.launch),
                                 self.initialize_params(),
                                 self.settings_source(),
                                 self.initialize_timeout,
@@ -805,6 +818,7 @@ impl Driver {
 /// params are never logged: they may hold a secret.
 async fn handshake(
     conn: Arc<ModConn>,
+    launch: Arc<ModLaunch>,
     mut params: InitializeParams,
     settings: Option<Arc<dyn ModSettingsSource>>,
     timeout: Duration,
@@ -815,6 +829,8 @@ async fn handshake(
         Some(source) => source.current(conn.id()).await,
         None => SettingsChangedParams::default(),
     };
+    // An agent-started process never gets a secret (#1019).
+    let given = launch.visible_settings(given);
     params.settings = given.settings.clone();
     params.missing = given.missing.clone();
     let (release, hold) = oneshot::channel();
@@ -947,6 +963,7 @@ run = ["sh", "mod.sh"]
             manifest: Arc::new(manifest),
             granted: Vec::new(),
             consent_sha256: "0".repeat(64),
+            by_agent: false,
         });
         let seen = tokio::time::timeout(Duration::from_secs(10), seen)
             .await

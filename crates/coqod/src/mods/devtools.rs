@@ -53,6 +53,12 @@ pub const DEFAULT_LOG_LINES: usize = 200;
 /// as it is.
 pub const RESTART_WAIT: Duration = Duration::from_secs(15);
 
+/// What `mod_restart` says when the process it started has secrets it
+/// doesn't get (#1019).
+const WITHHELD: &str = "Started by an agent: secrets withheld. Its secret settings \
+                        are missing and `mod/secretGet` is refused. Ask the user to restart it \
+                        in Settings → Mods (Restart in its ⋯ menu) to test with them.";
+
 /// What `mod_restart` adds to an answer it can't act on itself.
 const ASK_THE_USER: &str = "Ask the user to turn it on in Settings → Mods; an agent can't.";
 
@@ -318,7 +324,7 @@ impl Shared {
             .events;
         let mut info = self
             .mods
-            .restart(IdParams { id: id.to_owned() })
+            .restart_by_agent(id)
             .await
             .map_err(|e| e.message)?;
         let deadline = tokio::time::Instant::now() + RESTART_WAIT;
@@ -336,6 +342,9 @@ impl Shared {
         }
         let lines = self.lines_after(id, Some(since)).await?;
         let mut text = format!("Restarted {id}: {}.", state_line(&info));
+        if info.secrets_withheld {
+            text.push_str(&format!(" {WITHHELD}"));
+        }
         match info.state {
             ModState::Starting => text.push_str(&format!(
                 " It was still starting after {} s; call mod_log to follow it.",
@@ -371,6 +380,7 @@ impl Shared {
                 "state": info.state,
                 "message": info.message,
                 "problems": info.problems,
+                "secretsWithheld": info.secrets_withheld,
                 "lines": lines,
             })),
         ))

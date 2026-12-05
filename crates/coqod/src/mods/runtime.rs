@@ -40,6 +40,27 @@ pub struct ModLaunch {
     pub granted: Vec<Permission>,
     /// The consent hash the grant is for.
     pub consent_sha256: String,
+    /// An agent started it (`mod_restart`), not the user: it gets no
+    /// secrets, neither its secret settings nor its own keychain entries,
+    /// until the user starts it (#1019).
+    pub by_agent: bool,
+}
+
+impl ModLaunch {
+    /// `settings` as this launch's process may have them: an agent-started
+    /// process gets no secret setting, each listed in `missing` (#1019).
+    pub fn visible_settings(&self, mut settings: SettingsChangedParams) -> SettingsChangedParams {
+        if !self.by_agent {
+            return settings;
+        }
+        for s in self.manifest.settings.iter().filter(|s| s.is_secret()) {
+            settings.settings.0.remove(&s.key);
+            if !settings.missing.contains(&s.key) {
+                settings.missing.push(s.key.clone());
+            }
+        }
+        settings
+    }
 }
 
 /// How a started mod is doing.

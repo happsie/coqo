@@ -30,6 +30,7 @@ run = ["true"]
         manifest: Arc::new(manifest),
         granted: granted.to_vec(),
         consent_sha256: "0".repeat(64),
+        by_agent: false,
     }
 }
 

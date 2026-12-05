@@ -10284,6 +10284,10 @@
           },
           "type": "array"
         },
+        "secretsWithheld": {
+          "description": "Its process was started by an agent's `mod_restart`, so it runs\nwithout its secrets (secret settings, its own keychain entries)\nuntil the user starts it (#1019).",
+          "type": "boolean"
+        },
         "source": {
           "$ref": "#/$defs/ModSource",
           "description": "Where it comes from. For git, `ref` is the branch or tag it tracks."
