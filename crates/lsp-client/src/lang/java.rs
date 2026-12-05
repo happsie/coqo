@@ -64,6 +64,7 @@
 //!   module, as Eclipse does; a project should ignore them.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use coqo_protocol::methods::lsp::Ask;
 use serde_json::{Value, json};
@@ -120,6 +121,27 @@ const JAVA_FOR_163: u32 = 25;
 const JAVA_BEFORE_163: u32 = 21;
 
 /// JDT LS's definition.
+/// How long after the last `didOpen` or `didChange` JDT LS is sent
+/// `java/validateDocument` (#1043): past its own debounce of the document's
+/// validation, which is at most 400 ms (`DOCUMENT_LIFECYCLE_MAX_DEBOUNCE`).
+///
+/// It works around a lost wake-up in Eclipse's job pool
+/// (`org.eclipse.core.jobs`, `WorkerPool.startJob`), which JDT LS runs on:
+///
+/// - `didOpen` and `didChange` schedule the "Validate documents" job with a
+///   delay, and `jobQueued()` wakes one sleeping worker for it.
+/// - A worker that has been idle for more than `BEST_BEFORE` (60 s) finds
+///   the job not due yet and expires, instead of sleeping until it is.
+/// - No other worker was woken, so the job starts only when one's own 60 s
+///   sleep ends. Until then every request waits for it
+///   (`waitForLifecycleJobs`): JDT LS answers nothing for up to a minute.
+///
+/// `java/validateDocument` (what VS Code sends when an editor gets the
+/// focus) schedules the diagnostics job, which wakes another worker: it
+/// finds the validation due and runs it. It publishes the document's
+/// diagnostics again, and nothing else.
+pub const VALIDATE_AFTER: Duration = Duration::from_millis(500);
+
 pub fn server() -> ServerDef {
     ServerDef::new(
         ID,
@@ -130,6 +152,7 @@ pub fn server() -> ServerDef {
     .roots(RootMode::Outermost, ROOT_MARKERS)
     .virtual_docs(&["jdt"], Some("java/classFileContents"))
     .ready_when("language/status", "/type", "ServiceReady")
+    .after_sync("java/validateDocument", VALIDATE_AFTER)
     .notice(notice)
     .ask(ask)
     .prepare(prepare)
@@ -1230,6 +1253,19 @@ mod jdk_tests {
     }
 
     /// A version's runtime is a JDK when there is one (#537).
+    /// #1043: past JDT LS's 400 ms debounce, or the job it wakes a worker
+    /// for is not due yet.
+    #[test]
+    fn jdt_ls_is_asked_to_validate_after_a_document_sync() {
+        let after = server().after_sync.expect("an after-sync notification");
+        assert_eq!(after.method, "java/validateDocument");
+        assert!(
+            after.delay > Duration::from_millis(400),
+            "{:?}",
+            after.delay
+        );
+    }
+
     #[test]
     fn a_jdk_is_the_runtime_over_a_plain_runtime() {
         let tmp = tempfile::tempdir().unwrap();

@@ -12,6 +12,7 @@
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::capabilities::client_capabilities;
-use crate::registry::{Configured, ServerDef};
+use crate::registry::{AfterSync, Configured, ServerDef};
 use crate::rpc::{CallError, Connection, Incoming, METHOD_NOT_FOUND, RpcError};
 use crate::text::Encoding;
 
@@ -69,6 +70,33 @@ pub struct Server {
     caps: OnceLock<Value>,
     encoding: OnceLock<Encoding>,
     watches: Mutex<Vec<Watch>>,
+    /// Counts `didOpen` and `didChange`, for [`ServerDef::after_sync`].
+    synced: Arc<AtomicU64>,
+}
+
+/// Send `after` for `uri` over `conn` once its delay has passed, unless
+/// another document sync (counted in `synced`) came in the meantime: that
+/// one sends its own. Outside a runtime nothing is sent.
+fn notify_after_sync(
+    conn: &Arc<Connection>,
+    synced: &Arc<AtomicU64>,
+    after: &AfterSync,
+    uri: String,
+) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    let mine = synced.fetch_add(1, Ordering::SeqCst) + 1;
+    let (conn, synced, after) = (Arc::downgrade(conn), Arc::clone(synced), after.clone());
+    runtime.spawn(async move {
+        tokio::time::sleep(after.delay).await;
+        if synced.load(Ordering::SeqCst) != mine {
+            return;
+        }
+        if let Some(conn) = conn.upgrade() {
+            conn.notify(&after.method, json!({"textDocument": {"uri": uri}}));
+        }
+    });
 }
 
 /// Why a session did not start.
@@ -122,6 +150,7 @@ impl Server {
             caps: OnceLock::new(),
             encoding: OnceLock::new(),
             watches: Mutex::default(),
+            synced: Arc::default(),
         });
         tokio::spawn(serve_incoming(Arc::downgrade(&server), incoming, sink));
         let folders = vec![workspace_folder(&server.root)];
@@ -340,9 +369,21 @@ impl Server {
         );
     }
 
-    /// Send a notification.
+    /// Send a notification. A `didOpen` or `didChange` is followed by the
+    /// definition's [`after_sync`](ServerDef::after_sync) notification.
     pub fn notify(&self, method: &str, params: Value) {
+        let after = match (&self.def.after_sync, method) {
+            (Some(after), "textDocument/didOpen" | "textDocument/didChange") => {
+                params["textDocument"]["uri"]
+                    .as_str()
+                    .map(|uri| (after, uri.to_owned()))
+            }
+            _ => None,
+        };
         self.conn.notify(method, params);
+        if let Some((after, uri)) = after {
+            notify_after_sync(&self.conn, &self.synced, after, uri);
+        }
     }
 
     /// Send a request. Dropping the future cancels it.
@@ -518,5 +559,45 @@ async fn serve_incoming(
                 s.conn.respond(id, result);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod after_sync_tests {
+    use tokio::io::BufReader;
+
+    use super::*;
+    use crate::rpc::read_message;
+
+    /// #1043: the notification follows the last of a burst of document
+    /// syncs, once, after its delay.
+    #[tokio::test(start_paused = true)]
+    async fn the_notification_follows_the_last_sync_once() {
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let (cr, cw) = tokio::io::split(client_io);
+        let (conn, _incoming) = Connection::start(cr, cw);
+        let (sr, _sw) = tokio::io::split(server_io);
+        let mut sr = BufReader::new(sr);
+        let synced = Arc::<AtomicU64>::default();
+        let after = AfterSync {
+            method: "java/validateDocument".into(),
+            delay: Duration::from_millis(500),
+        };
+
+        let t0 = tokio::time::Instant::now();
+        notify_after_sync(&conn, &synced, &after, "file:///a/A.java".into());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        notify_after_sync(&conn, &synced, &after, "file:///a/B.java".into());
+
+        let got = read_message(&mut sr).await.unwrap().unwrap();
+        assert_eq!(got["method"], "java/validateDocument");
+        assert_eq!(got["params"]["textDocument"]["uri"], "file:///a/B.java");
+        assert_eq!(t0.elapsed(), Duration::from_millis(800));
+
+        // Nothing for the first: the next message is the marker.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        conn.notify("test/end", Value::Null);
+        let got = read_message(&mut sr).await.unwrap().unwrap();
+        assert_eq!(got["method"], "test/end");
     }
 }
