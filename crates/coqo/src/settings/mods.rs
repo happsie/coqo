@@ -30,8 +30,8 @@ use coqo_ui::{
     gpui::{
         AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
         InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-        SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div, hsla,
-        prelude::FluentBuilder as _, px,
+        ScrollAnchor, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+        Task, Window, div, hsla, prelude::FluentBuilder as _, px,
     },
     input::{PromptInput, PromptInputEvent},
     popup,
@@ -489,6 +489,10 @@ pub struct ModsPage {
     _search: Option<Task<()>>,
     /// Why an install, a switch or a remove failed.
     notice: Option<String>,
+    /// The cards' scroll, and the card it was asked to show (a mod's
+    /// `open_settings`, "Open Mods settings" in a mod's tab).
+    scroll: ScrollHandle,
+    revealed: Option<(String, ScrollAnchor)>,
     _action: Option<Task<()>>,
     _subscriptions: Vec<coqo_ui::gpui::Subscription>,
 }
@@ -550,6 +554,8 @@ impl ModsPage {
             _debounce: None,
             _search: None,
             notice: None,
+            scroll: ScrollHandle::new(),
+            revealed: None,
             _action: None,
             _subscriptions: subscriptions,
         };
@@ -926,6 +932,17 @@ impl ModsPage {
         cx.notify();
     }
 
+    /// **Restart** in a card's menu: `mods/restart`, which also clears
+    /// `crashed` and reads the manifest again.
+    pub fn restart(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(daemon) = self.daemon(cx) else {
+            return;
+        };
+        let request = daemon.read(cx).request::<mm::Restart>(IdParams { id });
+        self.act(request, cx);
+        cx.notify();
+    }
+
     /// **Remove** of the second step.
     pub fn remove(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.removing.take() else {
@@ -994,9 +1011,9 @@ impl ModsPage {
             .bg(p.surface.mix(p.blue, 0.16).hsla())
             .text_color(p.blue.hsla())
             .child("PROCESS");
-        // The card's actions live in this one overflow menu: #930 adds Show
-        // log and Restart, and a mod's own settings (a later task) add a
-        // "Settings" entry that opens that mod's section under its card.
+        // The card's actions live in this one overflow menu: Check now (a
+        // git mod), Show log, Restart and Remove; a mod's own settings (a
+        // later task) add a "Settings" entry that opens its section.
         let more_open = self.more.as_deref() == Some(m.id.as_str());
         let mod_id = m.id.clone();
         let more = div()
@@ -1023,6 +1040,20 @@ impl ModsPage {
             )
             .when(more_open, |d| {
                 let mod_id = m.id.clone();
+                let item = |what: &str, label: &'static str| {
+                    div()
+                        .id(id(what))
+                        .test_support()
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .cursor_pointer()
+                        .text_size(t.metrics.text_sm)
+                        .text_color(p.text.hsla())
+                        .hover(|d| d.bg(p.surface.hsla()))
+                        .child(label)
+                };
+                let (log_id, restart_id) = (m.id.clone(), m.id.clone());
                 d.child(popup::below(
                     popup::dropdown(id("more-menu"), cx)
                         .test_support()
@@ -1050,6 +1081,22 @@ impl ModsPage {
                                     })),
                             )
                         })
+                        .child(item("show-log", "Show log").on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.more = None;
+                                cx.notify();
+                                let id = log_id.clone();
+                                window.defer(cx, move |window, cx| {
+                                    crate::mods::actions::open_log(&id, window, cx)
+                                });
+                            },
+                        )))
+                        .child(item("restart", "Restart").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.more = None;
+                                this.restart(restart_id.clone(), cx);
+                            },
+                        )))
                         .child(
                             div()
                                 .id(id("remove"))
@@ -1162,9 +1209,15 @@ impl ModsPage {
             .as_ref()
             .filter(|r| r.id == m.id)
             .map(|r| self.remove_confirm(m, r, cx));
+        let anchor = self
+            .revealed
+            .as_ref()
+            .filter(|(revealed, _)| *revealed == m.id)
+            .map(|(_, anchor)| anchor.clone());
         div()
             .id(id("card"))
             .test_support()
+            .anchor_scroll(anchor)
             .flex()
             .flex_col()
             .gap(px(8.))
@@ -1922,8 +1975,28 @@ fn problems_text(info: &ModInfo) -> String {
     }
 }
 
+impl ModsPage {
+    #[cfg(test)]
+    /// The mod whose card was asked for last, if its card was shown.
+    pub fn revealed(&self) -> Option<&str> {
+        self.revealed.as_ref().map(|(id, _)| id.as_str())
+    }
+
+    /// Scroll to the card a mod asked for, once it is listed.
+    fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let listed: Vec<String> = self.mods().iter().map(|m| m.id.clone()).collect();
+        let Some(id) = crate::mods::take_reveal(|id| listed.iter().any(|m| m == id), cx) else {
+            return;
+        };
+        let anchor = ScrollAnchor::for_handle(self.scroll.clone());
+        anchor.scroll_to(window, cx);
+        self.revealed = Some((id, anchor));
+    }
+}
+
 impl Render for ModsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reveal(window, cx);
         let t = cx.tokens();
         let p = &t.palette;
         let cards: Vec<AnyElement> = self.mods().iter().map(|m| self.card(m, cx)).collect();
@@ -1951,6 +2024,7 @@ impl Render for ModsPage {
             .child(
                 panel(p.panel, cx)
                     .id("settings-mods-scroll")
+                    .track_scroll(&self.scroll)
                     .size_full()
                     .px(px(18.))
                     .py(px(18.))

@@ -1,0 +1,1161 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Mods in the workbench (#930) against a real in-process daemon running a
+//! scripted mod: [`fake_mod`], this test binary started again by the mod's
+//! `run.sh`. Its script, `fake.json` in the mod's folder, says what it
+//! draws per view, what it answers to events and commands, and whether it
+//! crashes at start; each process reads it again.
+
+use std::io::{BufRead as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use coqo_protocol::methods::mods::{
+    self as mm, EnableParams, IdParams, InspectParams, InstallParams, LocalSource, ModSource,
+    ModState, RemoveParams, ViewState,
+};
+use coqo_protocol::methods::workspace::{RootId, WorkspaceId, WorkspaceRoot};
+use coqo_protocol::modview::ViewAction;
+use coqo_ui::{
+    Appearance,
+    dock::{AnyTab, Dock, store::MemoryLayoutStore},
+    gpui::{
+        AnyWindowHandle, App, AppContext as _, Bounds, ElementId, Entity, Point, Window,
+        WindowBounds, WindowOptions, px, size,
+    },
+    slots::SidebarPanes,
+    test::{TestAppContext, TestWindowExt as _},
+};
+use serde_json::{Value, json};
+
+use super::actions::{self, Origin};
+use super::log::ModLogTab;
+use super::surface::ModSurface;
+use super::tab::{self, ModTab};
+use super::{Mods, command_id, pane_id};
+use crate::codenav::Navigator;
+use crate::daemon::{self, DaemonConfig};
+use crate::files::editor::FileEditor;
+use crate::shell::{DEFAULT_WORKSPACE, Shell};
+use crate::test_support::{Fixture, wait_until, write};
+use crate::workspace::{self, Workspaces};
+
+/// What [`fake_mod`] looks for among its arguments.
+const MARKER: &str = "coqo-fake-mod";
+
+const ID: &str = "me.notes";
+const PANE: &str = "recent";
+
+const MANIFEST: &str = r#"
+api = 1
+id = "me.notes"
+name = "Notes"
+version = "0.1.0"
+description = "Notes beside the code."
+run = ["./run.sh"]
+
+[permissions]
+coqo = ["workspace.read"]
+
+[[tabs]]
+id = "board"
+title = "Board"
+icon = "layout-grid"
+
+[[panes]]
+id = "recent"
+title = "Recent"
+order = 20
+
+[[commands]]
+id = "open"
+title = "Open board"
+tab = "board"
+
+[[commands]]
+id = "jump"
+title = "Jump to main"
+"#;
+
+/// A normal run: nothing. Started with [`MARKER`]: a mod on stdio, as its
+/// `fake.json` says, until coqod hangs up.
+///
+/// - `crash: true`: a line on stderr, then exit 1 before `initialize`;
+/// - `trees`: by view id, the tree `view/open` renders (`{workspace}` in
+///   it is the workspace), with `title`;
+/// - `events`: by event id, the action `view/event` answers with;
+/// - `commands`: by command id, the action `command/run` answers with;
+/// - `fail`: by event id, the error message `view/event` answers with.
+///
+/// It logs `got <method> <id>` for every message after `initialize`.
+#[test]
+fn fake_mod() {
+    if !std::env::args().any(|a| a == MARKER) {
+        return;
+    }
+    let script: Value = std::fs::read_to_string("fake.json")
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    if script["crash"] == true {
+        eprintln!("boom: told to crash");
+        std::process::exit(1);
+    }
+    let send = |message: Value| {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{message}");
+        let _ = out.flush();
+    };
+    let log = |text: String| {
+        send(json!({ "jsonrpc": "2.0", "method": "log",
+            "params": { "level": "info", "message": text } }))
+    };
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let message: Value = serde_json::from_str(&line).unwrap_or_default();
+        let Some(method) = message["method"].as_str() else {
+            continue;
+        };
+        let params = &message["params"];
+        let answer = |result: Value| {
+            send(json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }))
+        };
+        let action = |found: &Value| {
+            if found.is_null() {
+                json!({})
+            } else {
+                json!({ "action": found })
+            }
+        };
+        match method {
+            "initialize" => answer(json!({ "api": 1 })),
+            "view/open" => {
+                let view = params["view"].as_str().unwrap_or_default();
+                let workspace = params["workspace"].as_str().unwrap_or_default();
+                let tree = script["trees"][view]
+                    .to_string()
+                    .replace("{workspace}", workspace);
+                let tree: Value = serde_json::from_str(&tree).unwrap_or_default();
+                let mut render = json!({ "instance": params["instance"], "tree": tree });
+                if let Some(title) = script["title"].as_str() {
+                    render["title"] = json!(title);
+                }
+                send(json!({ "jsonrpc": "2.0", "method": "view/render", "params": render }));
+            }
+            "view/event" => {
+                let id = params["id"].as_str().unwrap_or("");
+                match script["fail"][id].as_str() {
+                    Some(why) => send(json!({ "jsonrpc": "2.0", "id": message["id"],
+                        "error": { "code": -32000, "message": why } })),
+                    None => answer(action(&script["events"][id])),
+                }
+            }
+            "command/run" => answer(action(
+                &script["commands"][params["command"].as_str().unwrap_or("")],
+            )),
+            "shutdown" => answer(json!({})),
+            _ => {}
+        }
+        let what = params["id"]
+            .as_str()
+            .or(params["view"].as_str())
+            .or(params["command"].as_str())
+            .unwrap_or("");
+        log(format!("got {method} {what}"));
+    }
+    std::process::exit(0);
+}
+
+/// A pane listing one row whose click asks the mod (`open-main`), which
+/// answers by opening `src/main.rs` at line 2.
+fn notes_script() -> Value {
+    json!({
+        "trees": {
+            "recent": { "type": "list", "children": [
+                { "type": "row", "key": "main", "title": "main.rs",
+                  "onClick": { "type": "event", "id": "open-main" } } ] },
+            "board": { "type": "text", "text": "board of {workspace}" },
+        },
+        "events": { "open-main": { "type": "open_file", "path": "src/main.rs", "line": 2 } },
+        "commands": { "jump": { "type": "open_file", "path": "src/lib.rs", "line": 1 } },
+    })
+}
+
+fn name(id: &str) -> ElementId {
+    ElementId::Name(id.to_owned().into())
+}
+
+struct Ui {
+    fixture: Fixture,
+    cx: TestAppContext,
+    window: AnyWindowHandle,
+    shell: Entity<Shell>,
+}
+
+impl Ui {
+    fn open() -> Self {
+        Self::open_with_keys(None)
+    }
+
+    /// A window on the fixture's project; with `keys` as the user's
+    /// `keybindings.toml`.
+    fn open_with_keys(keys: Option<&str>) -> Self {
+        let fixture = Fixture::new();
+        let keyfile = keys.map(|text| {
+            let path = fixture.tmp.path().join("keybindings.toml");
+            std::fs::write(&path, text).unwrap();
+            path
+        });
+        let cx = TestAppContext::single();
+        cx.executor().allow_parking();
+        let paths = fixture.daemon.paths.clone();
+        let folder = fixture.project.clone();
+        let (window, shell) = cx.update(|cx| {
+            coqo_ui::init(Appearance::Dark, cx);
+            let mut config = DaemonConfig::at(paths);
+            config.spawn = false;
+            daemon::init(config, cx);
+            workspace::init(Some(folder), cx);
+            crate::shell::init(cx);
+            if let Some(path) = keyfile {
+                crate::commands::use_files(
+                    crate::commands::CommandFiles {
+                        keybindings: Some(path),
+                        recent: None,
+                    },
+                    cx,
+                );
+            }
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds {
+                    origin: Point::default(),
+                    size: size(px(1440.), px(900.)),
+                })),
+                ..Default::default()
+            };
+            coqo_ui::open_window(options, cx, |window, cx| {
+                let store = Rc::new(MemoryLayoutStore::default());
+                cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx))
+            })
+            .expect("open shell window")
+        });
+        let mut ui = Ui {
+            fixture,
+            cx,
+            window,
+            shell,
+        };
+        ui.wait_until(|ui| {
+            assert!(ui.workspace().is_some());
+            assert!(ui.cx.read(|cx| Mods::global(cx).unwrap().read(cx).loaded()));
+        });
+        ui
+    }
+
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.frame(|_, _| ());
+    }
+
+    fn wait_until<R>(&mut self, check: impl FnMut(&mut Self) -> R) -> R {
+        wait_until(self, Self::settle, check)
+    }
+
+    fn frame<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                f(window, cx)
+            })
+            .unwrap()
+    }
+
+    fn shows(&mut self, id: &str) -> bool {
+        let id = name(id);
+        self.frame(|window, _| window.try_find(id).is_some())
+    }
+
+    fn shows_in(&mut self, scope: &str, id: &str) -> bool {
+        let (scope, id) = (name(scope), name(id));
+        self.frame(|window, _| {
+            window.try_find(scope.clone()).is_some() && window.within(scope).try_find(id).is_some()
+        })
+    }
+
+    fn click(&mut self, id: &str) {
+        let id = name(id);
+        self.frame(|window, cx| window.click(id, cx));
+    }
+
+    fn click_in(&mut self, scope: &str, id: &str) {
+        let (scope, id) = (name(scope), name(id));
+        self.frame(|window, cx| window.within(scope).click(id, cx));
+    }
+
+    fn workspace(&mut self) -> Option<(WorkspaceId, Vec<WorkspaceRoot>)> {
+        self.cx.read(|cx| {
+            let w = Workspaces::global(cx)?;
+            let current = w.read(cx).current()?;
+            Some((current.id.clone(), current.roots.clone()))
+        })
+    }
+
+    fn dock(&mut self) -> Entity<Dock> {
+        self.cx.read(|cx| self.shell.read(cx).dock().clone())
+    }
+
+    fn active_tab(&mut self) -> Option<AnyTab> {
+        let dock = self.dock();
+        self.cx.read(|cx| {
+            let dock = dock.read(cx);
+            dock.active_tab().and_then(|id| dock.tab(id).cloned())
+        })
+    }
+
+    fn tab_count(&mut self) -> usize {
+        let dock = self.dock();
+        self.cx.read(|cx| {
+            dock.read(cx)
+                .tree()
+                .groups()
+                .iter()
+                .map(|g| g.tabs.len())
+                .sum()
+        })
+    }
+
+    fn panes(&mut self) -> Vec<String> {
+        self.cx.read(|cx| {
+            SidebarPanes::all(cx)
+                .into_iter()
+                .map(|p| p.id.to_string())
+                .collect()
+        })
+    }
+
+    fn pane_surface(&mut self) -> Option<Entity<ModSurface>> {
+        let id = pane_id(ID, PANE);
+        self.cx.read(|cx| {
+            self.shell
+                .read(cx)
+                .sidebar_pane(&id)
+                .and_then(|v| v.downcast::<ModSurface>().ok())
+        })
+    }
+
+    fn mod_state(&mut self) -> Option<ModState> {
+        self.cx.read(|cx| Mods::info(ID, cx).map(|m| m.state))
+    }
+
+    fn notice(&mut self) -> Option<String> {
+        self.frame(|window, cx| {
+            Navigator::for_window(window, cx)
+                .and_then(|n| n.read(cx).notice().map(|n| n.text.to_string()))
+        })
+    }
+
+    /// The mod's folder, with the manifest, `run.sh` and `script`.
+    fn mod_folder(&self, script: &Value) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = self.fixture.tmp.path().join("mods").join("notes");
+        write(&dir, "coqo-mod.toml", MANIFEST);
+        let exe = std::env::current_exe().unwrap();
+        write(
+            &dir,
+            "run.sh",
+            format!(
+                "#!/bin/sh\nexec '{}' mods::tests::fake_mod --exact --nocapture --quiet --test-threads=1 {MARKER}\n",
+                exe.display()
+            ),
+        );
+        std::fs::set_permissions(dir.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        set_script(&dir, script);
+        std::fs::canonicalize(dir).unwrap()
+    }
+
+    /// Install the mod in `dir` and turn it on, as the consent dialog does.
+    fn install(&mut self, dir: &Path) {
+        let source = ModSource::Local(LocalSource {
+            path: dir.display().to_string(),
+        });
+        self.fixture.daemon.with_client(async |client| {
+            let plan = client
+                .request::<mm::Inspect>(InspectParams {
+                    source: source.clone(),
+                })
+                .await
+                .unwrap();
+            let sha = plan.consent.expect("a valid manifest").consent_sha256;
+            client
+                .request::<mm::Install>(InstallParams {
+                    source,
+                    enable: true,
+                    consent_sha256: Some(sha),
+                    commit: None,
+                })
+                .await
+                .unwrap();
+        });
+    }
+
+    fn disable(&mut self) {
+        self.fixture.daemon.with_client(async |client| {
+            client
+                .request::<mm::Disable>(IdParams { id: ID.into() })
+                .await
+                .unwrap();
+        });
+    }
+
+    fn enable(&mut self) {
+        self.fixture.daemon.with_client(async |client| {
+            let list = client.request::<mm::List>(mm::ListParams {}).await.unwrap();
+            let info = list.mods.into_iter().find(|m| m.id == ID).unwrap();
+            client
+                .request::<mm::Enable>(EnableParams {
+                    id: ID.into(),
+                    consent_sha256: info.consent.unwrap().consent_sha256,
+                })
+                .await
+                .unwrap();
+        });
+    }
+
+    fn restart(&mut self) {
+        self.fixture.daemon.with_client(async |client| {
+            client
+                .request::<mm::Restart>(IdParams { id: ID.into() })
+                .await
+                .unwrap();
+        });
+    }
+
+    fn remove(&mut self) {
+        self.fixture.daemon.with_client(async |client| {
+            client
+                .request::<mm::Remove>(RemoveParams {
+                    id: ID.into(),
+                    keep_data: false,
+                })
+                .await
+                .unwrap();
+        });
+    }
+
+    /// Show the mod's pane and wait until it draws its tree.
+    fn show_pane(&mut self) -> Entity<ModSurface> {
+        let pane = pane_id(ID, PANE);
+        self.wait_until(|ui| assert!(ui.shows(&format!("sidebar-{pane}"))));
+        self.click(&format!("sidebar-{pane}"));
+        self.wait_until(|ui| {
+            let surface = ui.pane_surface().expect("the pane's view");
+            assert_eq!(
+                ui.cx.read(|cx| surface.read(cx).state()),
+                Some(ViewState::Ready)
+            );
+            assert!(ui.shows_in("mod-pane-me.notes-recent", "mv-row-0.0"));
+            surface
+        })
+    }
+
+    /// Run `f` in the window.
+    fn in_window<R>(&mut self, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        self.cx
+            .update_window(self.window, |_, window, cx| f(window, cx))
+            .unwrap()
+    }
+}
+
+fn set_script(dir: &Path, script: &Value) {
+    std::fs::write(dir.join("fake.json"), script.to_string()).unwrap();
+}
+
+fn state_of(ui: &mut Ui, tab: &Entity<ModTab>) -> Option<ViewState> {
+    ui.cx.read(|cx| tab.read(cx).surface().read(cx).state())
+}
+
+// ---- pure rules -------------------------------------------------------------
+
+#[test]
+fn paths_resolve_inside_the_roots_only() {
+    let roots = vec![
+        WorkspaceRoot {
+            id: RootId(0),
+            path: "/w/app".into(),
+            name: "app".into(),
+        },
+        WorkspaceRoot {
+            id: RootId(1),
+            path: "/w/lib".into(),
+            name: "lib".into(),
+        },
+    ];
+    let ok = |p: &str| actions::in_roots(&roots, None, p);
+    assert_eq!(ok("src/main.rs"), Ok((RootId(0), "src/main.rs".into())));
+    assert_eq!(ok("./src/./main.rs"), Ok((RootId(0), "src/main.rs".into())));
+    assert_eq!(ok("/w/lib/a/b.rs"), Ok((RootId(1), "a/b.rs".into())));
+    for bad in [
+        "../x",
+        "src/../../x",
+        "/etc/passwd",
+        "/w/applet/x",
+        "/w/app/../lib/x",
+        "",
+    ] {
+        assert!(ok(bad).is_err(), "{bad}");
+    }
+    assert_eq!(
+        actions::in_roots(&roots, Some(&roots[1]), "a.rs"),
+        Ok((RootId(1), "a.rs".into()))
+    );
+    assert!(actions::in_roots(&roots, Some(&roots[1]), "/w/app/a.rs").is_err());
+    assert!(actions::is_web_url("https://example.com"));
+    assert!(actions::is_web_url("HTTP://example.com"));
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "ftp://x",
+        "example.com",
+    ] {
+        assert!(!actions::is_web_url(bad), "{bad}");
+    }
+}
+
+#[test]
+fn a_tab_key_is_the_triple_with_sorted_params() {
+    assert_eq!(
+        tab::key("a.b", "t", &json!({ "z": 1, "a": { "y": 2, "b": 3 } })),
+        tab::key("a.b", "t", &json!({ "a": { "b": 3, "y": 2 }, "z": 1 })),
+    );
+    assert_ne!(
+        tab::key("a.b", "t", &json!({ "n": 1 })),
+        tab::key("a.b", "t", &json!({ "n": 2 }))
+    );
+    assert_eq!(command_id("a.b", "go"), "mod.a.b.go");
+    assert_eq!(pane_id("a.b", "p"), "mod:a.b:p");
+}
+
+// ---- panes ------------------------------------------------------------------
+
+#[test]
+fn a_pane_comes_and_goes_with_its_mod_and_a_click_opens_a_file_at_a_line() {
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&notes_script());
+    assert!(!ui.panes().contains(&pane_id(ID, PANE)));
+    ui.install(&dir);
+    ui.wait_until(|ui| {
+        let panes = ui.panes();
+        let at = panes.iter().position(|p| *p == pane_id(ID, PANE));
+        assert_eq!(at, Some(panes.len() - 1), "after Coqo's own: {panes:?}");
+    });
+    let surface = ui.show_pane();
+    assert_eq!(
+        ui.cx.read(|cx| surface.read(cx).title(cx)),
+        "Recent",
+        "the manifest's title"
+    );
+
+    // The click goes to the mod, which answers with a file at line 2.
+    ui.click_in("mod-pane-me.notes-recent", "mv-row-0.0");
+    let editor = ui.wait_until(|ui| {
+        let tab = ui.active_tab().expect("a tab");
+        let editor = tab.downcast::<FileEditor>().expect("a file");
+        assert_eq!(
+            ui.cx.read(|cx| editor.read(cx).path().to_owned()),
+            "src/main.rs"
+        );
+        editor
+    });
+    ui.wait_until(|ui| assert_eq!(ui.cx.read(|cx| editor.read(cx).cursor_line(cx)), Some(1)));
+
+    // Off: the pane is gone, and its view (so the instance) with it.
+    ui.disable();
+    ui.wait_until(|ui| {
+        assert!(!ui.panes().contains(&pane_id(ID, PANE)));
+        assert!(!ui.shows("sidebar-mod:me.notes:recent"));
+        assert!(ui.pane_surface().is_none());
+    });
+}
+
+#[test]
+fn the_pane_follows_the_window_to_another_workspace() {
+    let mut ui = Ui::open();
+    let mut script = notes_script();
+    script["trees"]["recent"] = json!({ "type": "list", "children": [
+        { "type": "row", "key": "ws", "title": "in {workspace}" } ] });
+    let dir = ui.mod_folder(&script);
+    ui.install(&dir);
+    let surface = ui.show_pane();
+    let (first, _) = ui.workspace().unwrap();
+    let tree_of = |ui: &mut Ui, s: &Entity<ModSurface>| {
+        ui.cx.read(|cx| {
+            s.read(cx)
+                .last_update()
+                .and_then(|u| u.tree.clone())
+                .map(|t| t["children"][0]["title"].as_str().unwrap_or("").to_owned())
+        })
+    };
+    assert_eq!(tree_of(&mut ui, &surface), Some(format!("in {first}")));
+
+    let other = ui.fixture.folder("other");
+    let workspaces = ui.cx.read(|cx| Workspaces::global(cx).unwrap());
+    ui.cx
+        .update(|cx| workspaces.update(cx, |w, cx| w.open_path(other, cx)));
+    let second = ui.wait_until(|ui| {
+        let (id, _) = ui.workspace().unwrap();
+        assert_ne!(id, first);
+        id
+    });
+    // The window shows the pane again, subscribed for the new workspace.
+    ui.click(&format!("sidebar-{}", pane_id(ID, PANE)));
+    ui.wait_until(|ui| {
+        let surface = ui.pane_surface().expect("the pane");
+        assert_eq!(
+            ui.cx.read(|cx| surface.read(cx).workspace().cloned()),
+            Some(second.clone())
+        );
+        assert_eq!(tree_of(ui, &surface), Some(format!("in {second}")));
+    });
+}
+
+// ---- tabs -------------------------------------------------------------------
+
+#[test]
+fn a_saved_mod_tab_restores_in_every_state_and_comes_back_to_life() {
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&notes_script());
+    ui.install(&dir);
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Running)));
+    ui.in_window(|window, cx| actions::open_tab(ID, "board", json!({ "n": 1 }), window, cx));
+    let tab = ui.wait_until(|ui| {
+        let tab = ui
+            .active_tab()
+            .unwrap()
+            .downcast::<ModTab>()
+            .expect("a mod tab");
+        assert_eq!(state_of(ui, &tab), Some(ViewState::Ready));
+        tab
+    });
+    let (workspace, _) = ui.workspace().unwrap();
+    ui.cx.read(|cx| {
+        let tab = AnyTab::new(tab.clone());
+        assert_eq!(tab.title(cx), "Board");
+        assert_eq!(
+            tab.save(cx),
+            json!({ "mod": ID, "tab": "board", "params": { "n": 1 } })
+        );
+    });
+    assert!(ui.shows_in("mod-tab-me.notes-board", "mv-text-0"));
+    let tree = ui.cx.read(|cx| {
+        tab.read(cx)
+            .surface()
+            .read(cx)
+            .last_update()
+            .unwrap()
+            .tree
+            .clone()
+    });
+    assert_eq!(tree.unwrap()["text"], format!("board of {workspace}"));
+
+    // The saved layout restores a ModTab in every state.
+    let dock = ui.dock();
+    let layout = ui.cx.read(|cx| dock.read(cx).snapshot(cx));
+    let restore = |ui: &mut Ui| -> Entity<ModTab> {
+        let layout = layout.clone();
+        ui.in_window(|window, cx| {
+            let dock = cx.new(|cx| Dock::restore(layout, window, cx));
+            let dock = dock.read(cx);
+            let id = dock
+                .find_tab(tab::KIND, &tab::key(ID, "board", &json!({ "n": 1 })), cx)
+                .expect("restored");
+            dock.tab(id)
+                .unwrap()
+                .downcast::<ModTab>()
+                .expect("a mod tab")
+        })
+    };
+    assert_ne!(restore(&mut ui).entity_id(), tab.entity_id());
+    ui.disable();
+    let off = restore(&mut ui);
+    ui.wait_until(|ui| {
+        assert_eq!(state_of(ui, &off), Some(ViewState::Off));
+        assert_eq!(state_of(ui, &tab), Some(ViewState::Off));
+    });
+
+    set_script(&dir, &json!({ "crash": true }));
+    ui.enable();
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Crashed)));
+    let crashed = restore(&mut ui);
+    ui.wait_until(|ui| {
+        assert_eq!(state_of(ui, &crashed), Some(ViewState::Crashed));
+        let message = ui.cx.read(|cx| {
+            crashed
+                .read(cx)
+                .surface()
+                .read(cx)
+                .last_update()
+                .unwrap()
+                .message
+                .clone()
+        });
+        assert!(message.unwrap().contains("boom"), "the stderr lines");
+    });
+
+    ui.remove();
+    let missing = restore(&mut ui);
+    ui.wait_until(|ui| {
+        assert_eq!(state_of(ui, &missing), Some(ViewState::Missing));
+        assert_eq!(state_of(ui, &off), Some(ViewState::Missing));
+    });
+
+    // Installed again, every tab comes back.
+    set_script(&dir, &notes_script());
+    ui.install(&dir);
+    ui.wait_until(|ui| {
+        for t in [&tab, &off, &crashed, &missing] {
+            assert_eq!(state_of(ui, t), Some(ViewState::Ready));
+        }
+    });
+}
+
+#[test]
+fn a_tab_shows_its_state_with_a_way_out() {
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&json!({ "crash": true }));
+    ui.install(&dir);
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Crashed)));
+    ui.in_window(|window, cx| actions::open_tab(ID, "board", Value::Null, window, cx));
+    let scope = "mod-tab-me.notes-board";
+    ui.wait_until(|ui| {
+        assert!(ui.shows_in(scope, "mod-view-restart"));
+        assert!(ui.shows_in(scope, "mod-view-log"));
+        assert!(ui.shows_in(scope, "mod-view-fold"));
+    });
+    assert!(!ui.shows_in(scope, "mod-view-lines"), "folded");
+    ui.click_in(scope, "mod-view-fold");
+    ui.wait_until(|ui| assert!(ui.shows_in(scope, "mod-view-lines")));
+
+    // Restart with a script that works: the tab comes back.
+    set_script(&dir, &notes_script());
+    ui.click_in(scope, "mod-view-restart");
+    ui.wait_until(|ui| {
+        assert_eq!(ui.mod_state(), Some(ModState::Running));
+        assert!(ui.shows_in(scope, "mv-text-0"));
+    });
+
+    // Off: Open Mods settings opens the page at the card.
+    ui.disable();
+    ui.wait_until(|ui| assert!(ui.shows_in(scope, "mod-view-settings")));
+    ui.click_in(scope, "mod-view-settings");
+    ui.wait_until(|ui| {
+        assert!(ui.shows("settings-mods"));
+        assert!(ui.shows("mod-card-me.notes"));
+    });
+}
+
+#[test]
+fn an_event_that_fails_says_so_in_the_view_only() {
+    let mut ui = Ui::open();
+    let mut script = notes_script();
+    script["fail"] = json!({ "open-main": "no such note" });
+    let dir = ui.mod_folder(&script);
+    ui.install(&dir);
+    let surface = ui.show_pane();
+    let before = ui.tab_count();
+    ui.click_in("mod-pane-me.notes-recent", "mv-row-0.0");
+    ui.wait_until(|ui| {
+        assert!(ui.shows_in("mod-pane-me.notes-recent", "mod-view-notice"));
+        let notice = ui
+            .cx
+            .read(|cx| surface.read(cx).notice().map(str::to_owned));
+        assert!(notice.unwrap().contains("no such note"));
+    });
+    assert_eq!(ui.tab_count(), before);
+    assert_eq!(ui.notice(), None, "not over the workbench");
+}
+
+// ---- commands ----------------------------------------------------------------
+
+#[test]
+fn mod_commands_are_in_the_palette_under_the_mods_name_and_take_user_keys() {
+    let mut ui = Ui::open_with_keys(Some("\"mod.me.notes.open\" = \"ctrl+alt+n\"\n"));
+    let dir = ui.mod_folder(&notes_script());
+    ui.install(&dir);
+    let open = command_id(ID, "open");
+    ui.wait_until(|ui| {
+        let keys = ui.cx.read(|cx| {
+            let registry = cx.try_global::<crate::commands::CommandRegistry>().unwrap();
+            let c = registry.get(&open).expect("registered");
+            assert_eq!(c.category, "Notes");
+            assert_eq!(c.title, "Open board");
+            registry.keys_of(&open)
+        });
+        assert_eq!(keys, ["ctrl-alt-n"]);
+    });
+    // The palette lists both, under the mod's name.
+    let dock = ui.dock();
+    let focus = ui
+        .cx
+        .read(|cx| coqo_ui::gpui::Focusable::focus_handle(dock.read(cx), cx));
+    let ranked = ui.frame(|window, cx| {
+        let scope = crate::commands::PaletteScope::capture(
+            Some(focus.clone()),
+            dock.downgrade(),
+            None,
+            window,
+            cx,
+        );
+        crate::commands::rank("Notes", &scope, cx)
+    });
+    for title in ["Open board", "Jump to main"] {
+        assert!(
+            ranked
+                .iter()
+                .any(|i| i.title == title && i.prefix.as_deref() == Some("Notes")),
+            "{title}: {ranked:?}"
+        );
+    }
+
+    // The key opens the tab, without asking the mod.
+    ui.frame(|window, cx| window.press("ctrl-alt-n", cx));
+    ui.wait_until(|ui| {
+        let tab = ui.active_tab().expect("a tab");
+        assert!(tab.downcast::<ModTab>().is_some());
+    });
+
+    // A command without a tab asks the mod, and performs its answer.
+    ui.frame(|window, cx| {
+        let scope = crate::commands::PaletteScope::capture(
+            Some(focus.clone()),
+            dock.downgrade(),
+            None,
+            window,
+            cx,
+        );
+        crate::commands::run(&command_id(ID, "jump"), &scope, window, cx)
+    });
+    ui.wait_until(|ui| {
+        let tab = ui.active_tab().expect("a tab");
+        let editor = tab.downcast::<FileEditor>().expect("a file");
+        assert_eq!(
+            ui.cx.read(|cx| editor.read(cx).path().to_owned()),
+            "src/lib.rs"
+        );
+    });
+
+    // Off, the commands leave the palette and their keys do nothing.
+    ui.disable();
+    ui.wait_until(|ui| {
+        let gone = ui.cx.read(|cx| {
+            cx.try_global::<crate::commands::CommandRegistry>()
+                .unwrap()
+                .get(&open)
+                .is_none()
+        });
+        assert!(gone);
+    });
+}
+
+// ---- refusals ----------------------------------------------------------------
+
+#[test]
+fn refused_actions_do_nothing_but_say_so() {
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&notes_script());
+    ui.install(&dir);
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Running)));
+    let (workspace, _) = ui.workspace().unwrap();
+    let origin = Origin {
+        mod_id: ID.into(),
+        workspace: Some(workspace),
+    };
+    let before = ui.tab_count();
+    for (action, says) in [
+        (
+            json!({ "type": "open_file", "path": "../secret.txt" }),
+            "outside this workspace",
+        ),
+        (
+            json!({ "type": "open_file", "path": "/etc/passwd", "line": 1 }),
+            "outside this workspace",
+        ),
+        (
+            json!({ "type": "open_url", "url": "file:///etc/passwd" }),
+            "only http and https",
+        ),
+        (
+            json!({ "type": "open_tab", "tab": "dashboard" }),
+            "opens only its own",
+        ),
+        (
+            json!({ "type": "command", "id": "git.push" }),
+            "runs only its own",
+        ),
+    ] {
+        let action: ViewAction = serde_json::from_value(action).unwrap();
+        let origin = origin.clone();
+        ui.in_window(|window, cx| actions::perform(action, &origin, window, cx));
+        ui.wait_until(|ui| {
+            let notice = ui.notice().expect("said over the workbench");
+            assert!(notice.starts_with("Notes: "), "{notice}");
+            assert!(notice.contains(says), "{notice}");
+        });
+        assert_eq!(ui.tab_count(), before, "nothing opened");
+    }
+}
+
+// ---- the log and Settings ------------------------------------------------------
+
+#[test]
+fn the_log_tab_shows_the_backlog_then_new_lines() {
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&notes_script());
+    ui.install(&dir);
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Running)));
+    ui.in_window(|window, cx| actions::open_log(ID, window, cx));
+    let log = ui.wait_until(|ui| {
+        let tab = ui.active_tab().unwrap();
+        assert_eq!(ui.cx.read(|cx| tab.title(cx)), "Notes log");
+        let log = tab.downcast::<ModLogTab>().expect("the log");
+        let count = ui.cx.read(|cx| {
+            log.read(cx)
+                .lines()
+                .iter()
+                .filter(|l| l.text.starts_with("got initialize"))
+                .count()
+        });
+        assert_eq!(count, 1, "the backlog");
+        log
+    });
+    assert!(ui.shows("mod-log"));
+    ui.restart();
+    ui.wait_until(|ui| {
+        let count = ui.cx.read(|cx| {
+            log.read(cx)
+                .lines()
+                .iter()
+                .filter(|l| l.text.starts_with("got initialize"))
+                .count()
+        });
+        assert_eq!(count, 2, "a new line after the restart");
+    });
+}
+
+#[test]
+fn restart_in_the_settings_card_clears_crashed() {
+    use crate::settings::mods::ModsPage;
+    let mut ui = Ui::open();
+    let dir = ui.mod_folder(&json!({ "crash": true }));
+    ui.install(&dir);
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Crashed)));
+    ui.in_window(|window, cx| actions::open_settings(ID, window, cx));
+    ui.wait_until(|ui| assert!(ui.shows("mod-card-me.notes")));
+    let page = ui.cx.read(|cx| {
+        let dock = ui.shell.read(cx).dock().read(cx);
+        let tab = dock.active_tab().and_then(|id| dock.tab(id)).unwrap();
+        let settings = tab
+            .downcast::<crate::settings::page::SettingsPage>()
+            .unwrap();
+        settings
+            .read(cx)
+            .custom_page_view(crate::settings::mods::PAGE)
+            .unwrap()
+            .downcast::<ModsPage>()
+            .unwrap()
+    });
+    ui.wait_until(|ui| {
+        assert_eq!(
+            ui.cx.read(|cx| page.read(cx).revealed().map(str::to_owned)),
+            Some(ID.into())
+        );
+    });
+
+    set_script(&dir, &notes_script());
+    ui.click("mod-more-me.notes");
+    ui.wait_until(|ui| {
+        assert!(ui.shows("mod-restart-me.notes") && ui.shows("mod-show-log-me.notes"))
+    });
+    ui.click("mod-restart-me.notes");
+    ui.wait_until(|ui| assert_eq!(ui.mod_state(), Some(ModState::Running)));
+
+    // Show log opens the log tab.
+    ui.click("mod-more-me.notes");
+    ui.wait_until(|ui| assert!(ui.shows("mod-show-log-me.notes")));
+    ui.click("mod-show-log-me.notes");
+    ui.wait_until(|ui| {
+        let tab = ui.active_tab().unwrap();
+        assert!(tab.downcast::<ModLogTab>().is_some());
+    });
+}
+
+// ---- screenshots ---------------------------------------------------------------
+
+/// A mod's pane in the sidebar beside its tab, and a crashed mod's tab, in
+/// both themes. Needs a GPU: `COQO_SHOT_DIR=… cargo test -p coqo --bin coqo
+/// mods::tests::mod_screenshots -- --ignored`.
+#[test]
+#[ignore = "needs a GPU"]
+fn mod_screenshots() {
+    use coqo_protocol::methods::mods::{
+        ModContributions, ModInfo, ModPane as Pane, ModTab as Tab, ViewUpdate,
+    };
+    use coqo_ui::test::render_offscreen;
+
+    let dir = std::env::var_os("COQO_SHOT_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let info = |id: &str, name: &str, state: ModState, tab: (&str, &str)| ModInfo {
+        id: id.into(),
+        name: name.into(),
+        version: "0.2.0".into(),
+        description: None,
+        authors: vec![],
+        homepage: None,
+        source: mm::ModSource::Local(LocalSource {
+            path: format!("/home/me/code/{name}").to_lowercase(),
+        }),
+        pin: None,
+        upstream: None,
+        state,
+        message: None,
+        problems: vec![],
+        consent: None,
+        contributions: ModContributions {
+            tabs: vec![Tab {
+                id: tab.0.into(),
+                title: tab.1.into(),
+                icon: Some("layout-grid".into()),
+            }],
+            panes: vec![Pane {
+                id: "mine".into(),
+                title: "Tickets".into(),
+                order: 20,
+                icon: None,
+            }],
+            ..ModContributions::default()
+        },
+    };
+    let mut deploys = info(
+        "acme.deploys",
+        "Deploys",
+        ModState::Crashed,
+        ("status", "Deploys"),
+    );
+    deploys.contributions.panes.clear();
+    let crash = "exited with code 1: Error: Cannot find module 'main.js'\n\
+        at Module._resolveFilename (node:internal/modules/cjs/loader:1145:15)\n\
+        at Module._load (node:internal/modules/cjs/loader:986:27)\n\
+        at node:internal/main/run_main_module:28:49";
+    let list = vec![
+        info(
+            "acme.tickets",
+            "Tickets",
+            ModState::Running,
+            ("board", "Ticket board"),
+        ),
+        deploys,
+    ];
+    let row = |key: &str, title: &str, detail: &str, status: &str, badge: Option<(&str, &str)>| {
+        let mut row = json!({ "type": "row", "key": key, "title": title, "detail": detail,
+            "status": status, "icon": "ticket" });
+        if let Some((text, tone)) = badge {
+            row["badges"] = json!([{ "text": text, "tone": tone }]);
+        }
+        row
+    };
+    let pane_tree = json!({ "type": "stack", "children": [
+        { "type": "stack", "direction": "horizontal", "children": [
+            { "type": "input", "id": "q", "placeholder": "Filter tickets" },
+            { "type": "select", "id": "who", "value": "me", "options": [
+                { "value": "me", "label": "Mine" }, { "value": "all", "label": "All" } ] } ] },
+        { "type": "section", "title": "In progress", "children": [ { "type": "list", "children": [
+            row("T-412", "Retry flaky uploads", "2h", "running", Some(("review", "info"))),
+            row("T-398", "Cache the symbol index", "1d", "warn", None),
+        ] } ] },
+        { "type": "section", "title": "Next", "children": [ { "type": "list", "children": [
+            row("T-420", "Split the settings page", "3d", "info", None),
+            row("T-377", "Telemetry opt-out copy", "1w", "ok", Some(("docs", "muted"))),
+        ] } ] },
+    ] });
+    let tab_tree = json!({ "type": "stack", "children": [
+        { "type": "heading", "text": "Ticket board", "level": 1 },
+        { "type": "text", "text": "Tickets of this workspace, linked to the code they touch.", "tone": "muted" },
+        { "type": "table",
+          "columns": [ { "id": "id", "title": "Ticket" }, { "id": "title", "title": "Title" },
+                       { "id": "state", "title": "State" }, { "id": "age", "title": "Age", "align": "end" } ],
+          "rows": [
+            { "key": "T-412", "cells": { "id": "T-412", "title": "Retry flaky uploads",
+              "state": { "text": "in review", "tone": "info" }, "age": "2h" } },
+            { "key": "T-398", "cells": { "id": "T-398", "title": "Cache the symbol index",
+              "state": { "text": "blocked", "tone": "warn" }, "age": "1d" } },
+            { "key": "T-420", "cells": { "id": "T-420", "title": "Split the settings page",
+              "state": { "text": "next", "tone": "muted" }, "age": "3d" } } ] },
+        { "type": "progress", "value": 0.4, "label": "Sprint 48: 4 of 10 done" },
+    ] });
+    for (name, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for crashed in [false, true] {
+            let (list, pane_tree, tab_tree) = (list.clone(), pane_tree.clone(), tab_tree.clone());
+            let image = render_offscreen(appearance, size(1440., 900.), move |window, cx| {
+                crate::shell::init(cx);
+                let mods = Mods::global(cx).unwrap();
+                mods.update(cx, |m, cx| m.set_list(list, cx));
+                let store = Rc::new(MemoryLayoutStore::default());
+                let shell = cx.new(|cx| Shell::new(store, DEFAULT_WORKSPACE, window, cx));
+                let ready = |tree: &Value, title: Option<&str>| ViewUpdate {
+                    instance: 1,
+                    state: ViewState::Ready,
+                    tree: Some(tree.clone()),
+                    title: title.map(Into::into),
+                    message: None,
+                };
+                let pane = shell
+                    .update(cx, |s, cx| s.show_pane("mod:acme.tickets:mine", window, cx))
+                    .and_then(|v| v.downcast::<ModSurface>().ok())
+                    .expect("the mod's pane");
+                pane.update(cx, |s, cx| {
+                    s.set_update_for_tests(ready(&pane_tree, None), window, cx)
+                });
+                let dock = shell.read(cx).dock().clone();
+                let board = tab::new("acme.tickets", "board", Value::Null, window, cx);
+                let surface = board
+                    .downcast::<ModTab>()
+                    .unwrap()
+                    .read(cx)
+                    .surface()
+                    .clone();
+                surface.update(cx, |s, cx| {
+                    s.set_update_for_tests(ready(&tab_tree, None), window, cx)
+                });
+                dock.update(cx, |d, cx| d.open_tab(board, window, cx));
+                if crashed {
+                    let status = tab::new("acme.deploys", "status", Value::Null, window, cx);
+                    let surface = status
+                        .downcast::<ModTab>()
+                        .unwrap()
+                        .read(cx)
+                        .surface()
+                        .clone();
+                    surface.update(cx, |s, cx| {
+                        let update = ViewUpdate {
+                            instance: 2,
+                            state: ViewState::Crashed,
+                            tree: None,
+                            title: None,
+                            message: Some(crash.into()),
+                        };
+                        s.set_update_for_tests(update, window, cx);
+                        s.unfold_for_tests(cx);
+                    });
+                    dock.update(cx, |d, cx| d.open_tab(status, window, cx));
+                }
+                shell
+            })
+            .expect("offscreen render");
+            let what = if crashed { "crashed" } else { "pane-and-tab" };
+            let path = dir.join(format!("mods-{what}-{name}.png"));
+            image.save(&path).expect("save png");
+            println!("wrote {}", path.display());
+        }
+    }
+}

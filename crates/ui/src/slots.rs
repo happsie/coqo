@@ -191,6 +191,15 @@ impl SidebarPanes {
         panes.panes.sort_by_key(|p| p.order);
     }
 
+    /// Remove a pane. Returns whether it was registered. A window showing
+    /// it shows the first pane instead.
+    pub fn unregister(cx: &mut App, id: &str) -> bool {
+        let panes = cx.default_global::<SidebarPanes>();
+        let before = panes.panes.len();
+        panes.panes.retain(|p| p.id != id);
+        panes.panes.len() != before
+    }
+
     /// Every pane, in strip order.
     pub fn all(cx: &App) -> Vec<SidebarPane> {
         cx.try_global::<SidebarPanes>()
@@ -228,6 +237,26 @@ mod tests {
             assert!(!Slots::unregister(cx, "b"));
             assert_eq!(Slots::ids(cx, Slot::StatusBarStart), ["a"]);
             assert_eq!(Slots::ids(cx, Slot::StatusBarEnd), ["c"]);
+        });
+    }
+
+    #[test]
+    fn sidebar_panes_sort_by_order_and_unregister_by_id() {
+        use gpui_kit::AppContext as _;
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            let pane = |id: &'static str, order| {
+                SidebarPane::new(id, id, order, |_, _, cx| cx.new(|_| gpui_kit::Empty).into())
+            };
+            SidebarPanes::register(cx, pane("mod:a:x", 120));
+            SidebarPanes::register(cx, pane("files", 0));
+            let ids = |cx: &App| -> Vec<SharedString> {
+                SidebarPanes::all(cx).into_iter().map(|p| p.id).collect()
+            };
+            assert_eq!(ids(cx), ["files", "mod:a:x"]);
+            assert!(SidebarPanes::unregister(cx, "mod:a:x"));
+            assert!(!SidebarPanes::unregister(cx, "mod:a:x"));
+            assert_eq!(ids(cx), ["files"]);
         });
     }
 }

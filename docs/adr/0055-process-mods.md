@@ -515,7 +515,7 @@ Details settled while building views, events and commands (#927):
 - **Limits** are counted as the renderer reads a tree: a node is the root, an item of `children` or `actions`, or an `empty`'s `action` button; an action object isn't one. The root is level 1. The size is measured by serializing the tree, stopping past 1 MiB. A tree over a limit is dropped and the mod's log gets a Coqo warning, "Dropped the tree of view `recent` (instance 3): it has more than 5000 nodes" (or "it is deeper than 32 levels", "it is over 1 MiB of JSON"); the next tree that fits is drawn.
 - **A render for an instance that isn't open on that process** (it raced `view/close`, or names another mod's instance) is dropped without a log line.
 - **After a restart** every live instance gets `view/open` again and is `loading` until the mod renders it.
-- **`primitives`** is one flat list: the 15 node types and the 7 action types the renderer reads (`modview::NODE_TYPES`, `modview::ACTION_TYPES`). `open_settings` joins it when the renderer knows it.
+- **`primitives`** is one flat list: the 15 node types and the 8 action types the renderer reads (`modview::NODE_TYPES`, `modview::ACTION_TYPES`). `open_settings` joined it with #930.
 - **Timeouts** are `HostConfig::view_event_timeout` (10 s) and `command_timeout` (30 s).
 - **Commands with `tab`** open their tab in the UI without asking the mod; the UI doesn't call `mods/runCommand` for them. coqod would still send `command/run` if it did.
 
@@ -588,7 +588,7 @@ A tree is one node. Every node is an object with a `type`. Children are in `chil
 | `open_url` | `url` | Opens `https` or `http` in the browser. The URL is in the tooltip |
 | `open_tab` | `tab`, `params` | Opens one of the mod's own tabs |
 | `open_proposal` | `proposal` | Opens one of the mod's own proposed edits for review (`edits.propose`) |
-| `open_settings` | | Opens the mod's own settings section |
+| `open_settings` | | Opens the mod's own settings section (until mod settings land, Settings → Mods scrolled to the mod's card) |
 | `command` | `id` | Runs one of the mod's own commands. Never a core command in api 1 |
 
 A button's or a row's `onClick` is an action. A button with only an `id` and no `action` sends `{ "type": "event", "id": <id> }`.
@@ -638,6 +638,18 @@ This replaces the plan's `{ "list": [ { "row": … } ] }` shape with a `type` fi
 - **MCP tools**: each tool of a running mod is added to `McpToolService` as `<id with dots as _>__<name>` (`acme_deploys__recent_deploys`), with the mod's id as the provider. `tool/call` goes to the mod with the agent's workspace. Tools leave the list when the mod stops, so `mcp/toolsChanged` tells bridges. `McpToolService` gets a remove for this.
 - **Settings → Mods** (board 8): a page with a "Mods" heading, a **Browse** button and an **Install mod** primary button (a menu: "From a git repository…", "From a local folder (development)…"). Browse opens the search list in the page (above). One card per mod: name, a **PROCESS** kind badge (the board's CORE and WASM badges don't exist in this design), the on/off switch, the one-line description, and the permission chips: write permissions in the warn tone (sand) first, then read permissions, then the declared ones, marked as declared. Under it, one line for the source: `github.com/acme/coqo-deploys · a1b2c3d · 30 Nov · 12 commits behind main`, with **Review changes**, **Update…** and, in an overflow menu, **Check now**, **Roll back to <commit>**, **Show log**, **Restart** and **Remove**. A local mod's line is `local, unpinned · ~/code/scratchpad-mod`. A crashed or failed mod shows its reason on the card. A mod with settings has a **Settings** action on its card, which opens its section in the Mods page, drawn with the settings page's widgets and the secret field; a required setting without a value shows "Needs setup" on the card.
 - The log opens a read-only tab (`mod-log`, state `{ mod }`), following `mods/log`.
+Details settled while building the workbench side (#930):
+
+- **Where it lives.** `crates/coqo/src/mods/`: `Mods` (the app's global, following `mods/list` and `mods/changes`, registering and unregistering what each mod contributes), `ModSurface` (`surface.rs`, what a pane and a tab draw, one `mods/view` subscription each), `ModTab` (`tab.rs`), the `mod-log` tab (`log.rs`) and the actions (`actions.rs`). `SidebarPanes::unregister` and `commands::registry::unregister` (which drops the removed commands' bindings from the keymap too) are the unregisters. The shell drops a pane's cached view when its pane is unregistered, which drops the subscription and so releases the instance.
+- **"On"** for registering is any state but `off`: a crashed, failed or needs-consent mod keeps its panes and commands, and they show that state with the way out. A command id stays the same across restarts, so a `keybindings.toml` entry for `mod.<id>.<command>` binds it whenever the mod is on.
+- **The palette action.** Mod commands dispatch `mods::RunModCommand { mod_id, command }`, handled on every workbench window's root. It is buildable from JSON (`{ mod, command }`) only because GPUI lists an action as available, and so the palette shows it, only when it can build one without arguments; an empty one does nothing.
+- **Workspace.** A surface subscribes for its window's current workspace and again when that changes; with none it shows "Open a folder to see this view". It also subscribes again when the daemon reconnects. It does nothing on a restart: the subscription goes `loading` → `ready` itself.
+- **Actions run in the window they came from**, deferred out of the view's update. An `event` answer's action is performed the same way; an answer that is itself an `event` is refused. `open_file` resolves `root` (by path, name or id) or the first root, takes the path lexically (no `..`; an absolute path must be inside a root), and goes to the 1-based line and column. `open_diff` with a `commit` opens the commit in the history view; with a `path`, the working-tree diff at that file. `open_url` takes `http` and `https` only. `open_tab` and `command` take only the same mod's tabs and commands. A refusal is logged (`coqo: mod <id>: …`) and said in the workbench's notice line as "<Name>: <why>".
+- **`open_proposal` is a logged no-op** ("isn't supported yet") until proposals land (#939). The button still draws enabled.
+- **`open_settings`** opens Settings → Mods and scrolls to the mod's card (`mods::reveal_in_settings`, then `OpenSettingsAt { section: "mods" }`); #944 will point it at the mod's own section.
+- **Errors from `mods/event`** (`MOD_NOT_RUNNING`, `MOD_TIMEOUT`, `INVALID_PARAMS`, an error the mod answered) are one muted line at the foot of the view, never a dialog. They clear on the next subscription.
+- **The tab** de-duplicates by `{ mod, tab, params }` with the params' keys sorted. A restored tab for a mod that is not in the list subscribes anyway and shows `missing`.
+
 - **Proposed edits** open in a tab of kind `mod-proposal` (state `{ proposal }`): the shared `DiffView` with a `ProposalDiffSource`, titled "<Mod name>: <title>", with **Accept** and **Reject** in its header. A resolved or vanished proposal restores as a closed state, not as a diff.
 
 ### Agents developing mods

@@ -30,8 +30,8 @@ The root is a column with 10 px padding and an 8 px gap, in `text_md`, `text`, a
 | `table` | A header row (`text_label`, semibold, `text_subtle`, capitals, a `border` hairline under it) when a column has a `title`, then 26 px rows with equal-width columns, cells aligned `start`, `center` or `end`. A cell is one line of text or a badge. A row with `onClick` has the row hover. |
 | `empty` | Centred in the room it has, 24 px padding: the icon at 28 px in `text_subtle`, the title semibold, the text in `text_sm` `text_muted`, and the action button 6 px below. |
 | `button` | The settings page's button: 10 px radius, 12 × 4 px padding, `text_sm`, one line. `secondary` is `raised`, `primary` is the sage `primary` with `primary_text`, `danger` is `raised` with `rose` text and a 50 % `rose` border. An icon sits before the label. `disabled` is half opacity and does nothing. |
-| `input` | A `ground` field, 1 px `border`, radius 9, 10 × 5 px padding, `text_sm`, full width. Single line sends a `submit` on Enter. `multiline` is 3 to 8 rows and Enter adds a line. `secret` shows dots (`SecretInput`) and sends no `change` of its own. |
-| `select` | The same field with a `chevron-down`, showing the chosen option's label. It opens a `popup::dropdown` under it, 26 px rows with a sage check on the chosen one, closing on a click outside, and sends a `change` when the choice changes. With no `value` the first option is chosen. |
+| `input` | A `ground` field, 1 px `border`, radius 9, 10 px side padding, `text_sm`, full width. A single-line field is 32 px tall, the height of a `select`, so the two line up in a horizontal `stack`; it sends a `submit` on Enter. `multiline` is 3 to 8 rows and Enter adds a line. `secret` shows dots (`SecretInput`) and sends no `change` of its own. |
+| `select` | The same field, 32 px tall, with a `chevron-down`, showing the chosen option's label. It opens a `popup::dropdown` under it, 26 px rows with a sage check on the chosen one, closing on a click outside, and sends a `change` when the choice changes. With no `value` the first option is chosen. |
 
 ## States the window keeps
 
@@ -48,6 +48,33 @@ Inputs and an open select, dark and light:
 ![Inputs and an open select, light](screenshots/mods-select-light.png)
 
 A node with an unknown `type`, or a field of the wrong type, isn't drawn; its siblings are. The view ends with a muted footer, `text_xs` `text_subtle`: "Coqo skipped 2 parts of this view", with each part's JSON pointer and reason in its tooltip (the first 20) and in the log. A button whose action has an unknown `type` is drawn disabled, with the reason in its tooltip. Limits are checked again: 5,000 nodes and 32 levels (the rest are skipped, with one reason).
+
+## In the workbench
+
+Issue #930. A mod's views are `ModSurface`s (`crates/coqo/src/mods/surface.rs`): a pane in the side menu (`mod:<id>:<pane>`, after Coqo's own panes) or a tab (kind `mod`). Each shows the window's workspace and draws the `ModView` above, on the surface it is in. The tab's title is the latest the mod rendered, or the manifest's; its icon is the manifest's when Coqo has it, otherwise `box`.
+
+![A mod's pane in the side menu and its tab, dark](screenshots/mods-pane-and-tab-dark.png)
+![The same, light](screenshots/mods-pane-and-tab-light.png)
+
+When the view isn't drawn, the surface shows its state, centred, one line each, with the full text in a tooltip:
+
+| State | Shows |
+|---|---|
+| no workspace | "Open a folder to see this view" |
+| loading | A `sand` spinner |
+| off | "Notes is turned off" and **Open Mods settings** |
+| missing | "The mod me.notes isn't installed" and **Open Mods settings** |
+| crashed or stopped | A `rose` alert icon, "Notes stopped: <first line of the reason>", the rest folded under a `text_xs` toggle, "Last N lines of its log" (mono, on `surface`), then **Restart** (primary) and **Show log** |
+| failed | A `rose` alert icon, the reason's first line ("Notes can't start" without one) and **Open Mods settings** |
+| needs consent | A `sand` shield, the reason ("Notes needs your agreement again" without one) and **Open Mods settings** |
+| Coqo can't reach it | "Coqo can't show this view: <why>" |
+
+![A crashed mod's tab, unfolded, dark](screenshots/mods-crashed-dark.png)
+![The same, light](screenshots/mods-crashed-light.png)
+
+**Open Mods settings** (and a mod's `open_settings` action) opens Settings → Mods scrolled to the mod's card. A failed `view/event` (the mod isn't running, didn't answer in time, or answered an error) is one muted line at the foot of the view, never a dialog. An action Coqo refuses (a path outside the workspace, a URL that isn't http or https, another mod's tab or command) does nothing; it is logged and said in the workbench's notice line, "Notes: …".
+
+The log tab (`mod-log`, "Notes log", `file-text`) is the mod's log, mono at `text_sm` on `ground`: 20 px lines, the source (`coqo`, `stderr`, `stdout`, `mod`) in a 48 px `text_subtle` column, errors in `rose`, warnings in `sand`, Coqo's own lines in `text_muted`, debug in `text_subtle`. It keeps the last 2,000 lines and stays at the bottom unless scrolled up. **Show log** and **Restart** are also in the ⋯ menu of the mod's card in Settings → Mods.
 
 ## The consent dialog
 

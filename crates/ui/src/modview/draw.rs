@@ -26,6 +26,9 @@ use crate::widgets::{
 pub(super) const ROW_H: f32 = 26.;
 /// A list with more rows than this is drawn a window at a time.
 const VIRTUAL_MIN: usize = 120;
+/// A single-line field's height (an `input` and a `select`), border
+/// included, so the two line up in a row.
+const FIELD_H: f32 = 32.;
 /// A row's height with the 1 px between rows.
 const ITEM_H: f32 = ROW_H + 1.;
 /// Rows built above and below the viewport.
@@ -543,19 +546,26 @@ impl ModView {
                     Field::Secret(e) => e.clone().into_any_element(),
                 };
                 let secret = matches!(slot.field, Field::Secret(_));
+                let single = !secret && !slot.shape.0;
                 div()
                     .id(eid("input", path))
                     .w_full()
                     .min_w(px(60.))
                     .when(!secret, |d| {
                         d.px(px(10.))
-                            .py(px(5.))
                             .rounded(look.field_radius)
                             .bg(look.p.ground.hsla())
                             .border_1()
                             .border_color(look.p.border.hsla())
                             .text_size(look.sm)
                     })
+                    // The text field brings its own padding: one line is
+                    // centred in a select's height and the rest is cut, so
+                    // the two line up in a row.
+                    .when(single, |d| {
+                        d.h(px(FIELD_H)).flex().items_center().overflow_hidden()
+                    })
+                    .when(!secret && !single, |d| d.py(px(5.)))
                     .aria_label(SharedString::from(id.clone()))
                     .test_support()
                     .child(field)
@@ -1144,8 +1154,8 @@ impl ModView {
             .id(eid("select", path))
             .w_full()
             .min_w(px(60.))
+            .h(px(FIELD_H))
             .px(px(10.))
-            .py(px(5.))
             .flex()
             .items_center()
             .gap(px(6.))

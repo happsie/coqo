@@ -23,6 +23,7 @@ mod git;
 mod inbox;
 mod intellisense;
 mod layout;
+mod mods;
 mod pr_view;
 mod problems;
 mod providers;

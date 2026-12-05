@@ -193,6 +193,13 @@ impl CommandRegistry {
         }
     }
 
+    /// Take command `id` out. Its keys stay in the keymap until the next
+    /// [`apply`]; [`unregister`] does both.
+    pub fn remove(&mut self, id: &str) -> Option<Command> {
+        let at = self.commands.iter().position(|c| c.id == id)?;
+        Some(self.commands.remove(at))
+    }
+
     /// Every command, in registration order.
     pub fn commands(&self) -> &[Command] {
         &self.commands
@@ -382,8 +389,27 @@ pub fn register(cx: &mut App, commands: impl IntoIterator<Item = Command>) {
     apply(cx);
 }
 
+/// Remove the commands with these ids (a mod's, when it is turned off) and
+/// unbind their keys. A user's keys for them stay in `keybindings.toml`,
+/// and bind again when the commands come back.
+pub fn unregister<'a>(cx: &mut App, ids: impl IntoIterator<Item = &'a str>) {
+    let registry = registry(cx);
+    let removed: Vec<Command> = ids
+        .into_iter()
+        .filter_map(|id| registry.remove(id))
+        .collect();
+    if !removed.is_empty() {
+        rebind(cx, &removed);
+    }
+}
+
 /// Rebuild the commands' bindings in the keymap (see the module docs).
 pub fn apply(cx: &mut App) {
+    rebind(cx, &[]);
+}
+
+/// [`apply`], also dropping the bindings of `removed` commands.
+fn rebind(cx: &mut App, removed: &[Command]) {
     let Some(registry) = cx.try_global::<CommandRegistry>() else {
         return;
     };
@@ -393,7 +419,10 @@ pub fn apply(cx: &mut App) {
         let mut keymap = keymap.borrow_mut();
         let kept: Vec<KeyBinding> = keymap
             .bindings()
-            .filter(|b| registry.find_action(b.action()).is_none())
+            .filter(|b| {
+                registry.find_action(b.action()).is_none()
+                    && !removed.iter().any(|c| c.runs(b.action()))
+            })
             .cloned()
             .collect();
         keymap.clear();
@@ -632,6 +661,27 @@ mod tests {
             assert!(
                 problems.iter().any(|p| p.contains("test.gamma")),
                 "{problems:?}"
+            );
+
+            // Unregistered, a command and its keys are gone; the user's
+            // keys come back with it.
+            unregister(cx, ["test.alpha"]);
+            assert!(registry(cx).get("test.alpha").is_none());
+            assert_eq!(
+                names(cx),
+                vec![
+                    ("j".into(), "registry_test::Beta".into()),
+                    ("down".into(), "registry_test::Beta".into()),
+                ]
+            );
+            register(cx, [Command::new("test.alpha", "Alpha", "Test", Alpha)]);
+            assert_eq!(
+                names(cx),
+                vec![
+                    ("j".into(), "registry_test::Beta".into()),
+                    ("down".into(), "registry_test::Beta".into()),
+                    ("ctrl-b".into(), "registry_test::Alpha".into()),
+                ]
             );
         });
     }

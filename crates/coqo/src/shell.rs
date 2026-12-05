@@ -155,6 +155,7 @@ const MODULES: &[Module] = &[
     ("threads", crate::threads::init),
     ("agents", agents::init),
     ("settings", crate::settings::page::init),
+    ("mods", crate::mods::init),
     // The terminal's own init needs a backend, which tests leave out.
     ("terminal", |cx| {
         window_actions::register(cx, "terminal", crate::terminal::window_actions)
@@ -1262,6 +1263,9 @@ impl Shell {
         let t = cx.tokens();
         let (p, m) = (t.palette.clone(), t.metrics.clone());
         let panes = SidebarPanes::all(cx);
+        // A pane that was unregistered (a mod turned off) lets its view go.
+        self.pane_views
+            .retain(|id, _| panes.iter().any(|p| &p.id == id));
         let active = self
             .sidebar_pane
             .clone()
