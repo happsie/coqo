@@ -313,10 +313,13 @@ async fn clones_nobody_installed_are_pruned_once_a_day_old() {
         .unwrap();
     let unused = env.mods.store.repo_dir(&url);
     assert!(unused.is_dir());
-    let used = env.mods.store.repo_dir(&format!(
-        "file://{}",
-        env.tmp.path().join("remote.git").display()
-    ));
+    // The URL it was installed from: `bare` gives the canonical path, and
+    // on macOS the temp folder's `/var` is `/private/var` (#980).
+    let remote = env.tmp.path().join("remote.git").canonicalize().unwrap();
+    let used = env
+        .mods
+        .store
+        .repo_dir(&format!("file://{}", remote.display()));
     assert!(used.is_dir());
     // Young clones stay, used or not.
     env.mods.prune_unused_clones().await;
