@@ -227,7 +227,7 @@ granted"). Its log says `Refused: …` once per method.
 | `git.write` | **stage and commit** | `git/stage`, `git/unstage`, `git/commit` (not `amend`) |
 | `questions.write` | **questions in your code** | `mod/createQuestion`, `mod/closeQuestion`; the user's answer comes as `question/answered { question, answer? }` |
 | `alerts.raise` | **alerts** | `mod/raiseAlert { key, workspace?, level, title, body?, link? }`, `mod/resolveAlert { key }` |
-| `edits.propose` | **propose changes** | Known, but its methods (`mod/proposeEdit`) aren't in this Coqo yet. |
+| `edits.propose` | **propose changes** | `mod/proposeEdit { workspace, root?, title, files: [{ path, text } \| { path, delete: true }] }` → `{ proposal }`, `mod/withdrawProposal { proposal }`; the outcome comes as `edit/resolved { proposal, outcome, changed? }` |
 
 The params and results of each are in `coqo-mod.ts` (`ModRequests`,
 `ModTopics`); `initialize`'s `methods` lists the ones this Coqo lets this mod
@@ -248,6 +248,15 @@ call, so a mod can check before it uses a newer one.
   `SAVE_CONFLICT`.
 - A refused write is `MOD_FORBIDDEN` with the reason ("`.claude/settings.json`
   is in `.claude`, which mods never write"). Show it to the user.
+- **Proposed edits** write nothing until the user accepts them in Coqo's
+  diff view. Paths are relative to `root` (the first root without it), each
+  file has `text` or `delete: true`, the title is one line. A proposal made
+  while answering a click is the mod's to open (answer `open_proposal`);
+  one made otherwise raises an alert, "<Name> proposes a change to N files".
+  Accept writes every file or none: a file that changed since the proposal
+  (or has unsaved edits) makes it `stale`, and `changed` lists those files.
+  `outcome` is `accepted`, `rejected`, `stale` or `withdrawn`. Proposals are
+  kept in memory: a daemon restart forgets them. At most 10 open per mod.
 - Questions: at most 50 open per mod. Alerts: at most 20 open and 10 raised
   a minute per mod; more is `MOD_BUSY`. They are marked with the mod's name.
 
@@ -318,6 +327,7 @@ The states the user sees: **off**, **starting**, **running**, **stopped**,
 | `coqo/event` | notification | `{ subscription, seq, event }` |
 | `coqo/subscriptionEnded` | notification | `{ subscription, error? }` |
 | `question/answered` | notification | `{ question, answer? }` (`questions.write`) |
+| `edit/resolved` | notification | `{ proposal, outcome, changed? }` (`edits.propose`) |
 
 Answer every request, with a result or a JSON-RPC error; one you don't
 handle with `-32601`.
@@ -424,7 +434,7 @@ A button's `action`, and a row's or table row's `onClick`, is an action:
 | `open_tab` | `tab`, `params` | Opens one of this mod's tabs; `params` reach `view/open`. |
 | `open_settings` | | Opens this mod's settings in Settings → Mods. |
 | `command` | `id` | Runs one of this mod's commands. |
-| `open_proposal` | `proposal` | For proposed edits (`edits.propose`); not in this Coqo yet. |
+| `open_proposal` | `proposal` | Opens one of this mod's proposed edits for review (`edits.propose`). |
 
 An action Coqo refuses (a path outside the workspace, another mod's tab)
 does nothing but say why in the window. A mod acts only in answer to the
